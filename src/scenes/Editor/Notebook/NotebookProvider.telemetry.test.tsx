@@ -32,6 +32,7 @@ vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 vi.mock("../../../providers/EditorProvider", () => ({
   useEditor: () => ({
     updateBuffer: mocks.updateBuffer,
+    takeNotebookBatch: () => undefined,
     activeBuffer: { id: 999 },
   }),
 }))

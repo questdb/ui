@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from "vitest"
-import { Type, type QueryRawResult } from "../questdb"
+import { describe, expect, it } from "vitest"
+import { Type } from "../questdb"
 import {
-  buildBatchTransfer,
   createTransferCells,
   createTransferView,
   splitEditorScript,
@@ -76,92 +75,6 @@ describe("notebook transfer", () => {
     expect(
       splitEditorScript("\r\n  select 'a\r\n\r\nb';\r\n\r\n  select 2;\r\n"),
     ).toEqual(["select 'a\r\n\r\nb';", "select 2;"])
-  })
-
-  it("captures only read results from a successful mixed batch, including empty results", () => {
-    const batch = buildBatchTransfer(3, [
-      {
-        sql: "create table x (a int)",
-        result: { type: Type.DDL } as QueryRawResult,
-      },
-      { sql: "select 1", result: raw("select 1"), fetchedAt: 123 },
-      {
-        sql: "select 2 where false",
-        result: raw("select 2 where false", []),
-        fetchedAt: 456,
-      },
-    ])
-    expect(batch.writeCount).toBe(1)
-    expect(batch.hasAllResults).toBe(true)
-    expect(batch.queries.map((q) => q.sql)).toEqual([
-      "select 1",
-      "select 2 where false",
-    ])
-    expect(batch.queries[0].result?.fetchedAt).toBe(123)
-    expect(batch.queries[1].result).toMatchObject({ dataset: [] })
-  })
-
-  it("carries failed results from a stopped run without adding unexecuted queries", () => {
-    const error = {
-      type: "error" as const,
-      query: "select missing",
-      error: "Invalid column",
-    }
-    const batch = buildBatchTransfer(1, [
-      { sql: error.query, error },
-      { sql: "select 2" },
-    ])
-    expect(batch.hasAllResults).toBe(true)
-    expect(batch.queries).toEqual([{ sql: error.query, result: error }])
-    const [cell] = createTransferCells(batch.queries)
-    expect(cell.lastRunStatus).toBe("error")
-    expect(cell.result?.results).toEqual([error])
-    expect(cell.autoRefresh).toBe(false)
-  })
-
-  it("offers SQL when a script has no read or error results", () => {
-    const sql = "create table x (a int)"
-    const batch = buildBatchTransfer(1, [
-      { sql, result: { type: Type.DDL, query: sql } },
-    ])
-    expect(batch.queries).toEqual([{ sql }])
-    expect(batch.hasAllResults).toBe(false)
-    expect(batch.writeCount).toBe(0)
-  })
-
-  it("does not serialize results it is going to discard", () => {
-    const stringify = vi.spyOn(JSON, "stringify")
-    const many = Array.from({ length: MAX_NOTEBOOK_CELLS + 1 }, (_, i) => ({
-      sql: `select ${i}`,
-      result: raw(`select ${i}`),
-    }))
-    const capped = buildBatchTransfer(1, many)
-    expect(capped.queries).toHaveLength(MAX_NOTEBOOK_CELLS)
-    expect(capped.omittedCount).toBe(1)
-    expect(stringify).toHaveBeenCalledTimes(MAX_NOTEBOOK_CELLS)
-    stringify.mockClear()
-
-    const large = { ...raw("select huge"), dataset: [["x".repeat(2_000_001)]] }
-    const batch = buildBatchTransfer(
-      1,
-      [large, raw("select 2"), raw("select 3")].map((result) => ({
-        sql: result.query,
-        result,
-      })),
-    )
-    expect(batch.hasAllResults).toBe(false)
-    expect(stringify).toHaveBeenCalledTimes(1)
-    stringify.mockRestore()
-  })
-
-  it("keeps oversized batch SQL without pretending its results were captured", () => {
-    const large = { ...raw("select huge"), dataset: [["x".repeat(2_000_001)]] }
-    const batch = buildBatchTransfer(1, [
-      { sql: large.query, result: large },
-      { sql: "select 2", result: raw("select 2") },
-    ])
-    expect(batch.hasAllResults).toBe(false)
-    expect(batch.queries).toEqual([{ sql: "select huge" }, { sql: "select 2" }])
   })
 
   it("carries the executed SQL and fetch time with refresh explicitly off", () => {
@@ -281,8 +194,10 @@ describe("notebook transfer", () => {
     expect(cell.mode).toBeUndefined()
     expect(() =>
       createTransferCells(
-        Array.from({ length: 201 }, () => ({ sql: "select 1" })),
+        Array.from({ length: MAX_NOTEBOOK_CELLS + 1 }, () => ({
+          sql: "select 1",
+        })),
       ),
-    ).toThrow("200")
+    ).toThrow(String(MAX_NOTEBOOK_CELLS))
   })
 })

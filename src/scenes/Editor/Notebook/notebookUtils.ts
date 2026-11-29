@@ -436,6 +436,7 @@ export type CellRunOutcome = {
   // Why a cancelled run stopped. With notStarted it was stopped before any
   // SQL launched; otherwise the result was discarded at commit.
   cancelled?: RunCancellation
+  sessionEndedError?: string
   // Barrier decisions for gated (agent) runs: a permission denial or an
   // auto-run write skip. Nothing executed when either is set.
   denied?: string

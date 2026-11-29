@@ -3,8 +3,8 @@ import { getQueriesFromPositionInText } from "../../scenes/Editor/Monaco/utils"
 import {
   computeAgentCellGridH,
   computeCellHeights,
-  computeResultBottomHeight,
   DEFAULT_CHART_BOTTOM_HEIGHT,
+  resultBottomHeightFor,
   topHeightForSql,
 } from "../../scenes/Editor/Notebook/cellSizing"
 import {
@@ -12,7 +12,6 @@ import {
   exceedsCellLineLimit,
   MAX_NOTEBOOK_CELLS,
   type DqlQueryResult,
-  type ErrorQueryResult,
   type NotebookCell,
   type NotebookViewState,
 } from "../../store/notebook"
@@ -23,27 +22,22 @@ export type NotebookTransferSource =
   | "result_chart"
   | "result_grid"
   | "result_monitor"
-  | "script_results"
+  | "editor_run"
+  | "shared_sql"
   | "editor_split"
   | "editor_single"
 
 export type TransferQuery = {
   sql: string
-  result?: DqlQueryResult | ErrorQueryResult
+  result?: DqlQueryResult
   chartConfig?: ChartConfig
 }
 
-export type EditorBatchTransfer = {
-  bufferId: number
-  queries: TransferQuery[]
-  writeCount: number
-  hasAllResults: boolean
-  omittedCount: number
+export type NotebookBatch = {
+  cells: Array<{ id: string; sql: string }>
+  stopAfterFailure: boolean
+  sharedSql?: string
 }
-
-// Keep only the last batch, with bounded rows, not a growing query history.
-export const BATCH_TRANSFER_BYTES = 10_000_000
-export const TRANSFER_RESULT_BYTES = 2_000_000
 
 export const toTransferResult = (
   result: Extract<QueryRawResult, { type: Type.DQL }>,
@@ -62,54 +56,6 @@ export const toTransferResult = (
   // drawn as if complete: draw mode refetches truncated frames.
   ...(result.count > result.dataset.length ? { truncated: true } : {}),
 })
-
-export const buildBatchTransfer = (
-  bufferId: number,
-  outcomes: ReadonlyArray<{
-    sql: string
-    result?: QueryRawResult
-    error?: ErrorQueryResult
-    fetchedAt?: number
-  }>,
-): EditorBatchTransfer => {
-  const results: Array<
-    TransferQuery & { result: NonNullable<TransferQuery["result"]> }
-  > = []
-  let writeCount = 0
-  for (const { sql, result, error, fetchedAt } of outcomes) {
-    if (error) results.push({ sql, result: error })
-    else if (result?.type === Type.DQL)
-      results.push({
-        sql: result.query,
-        result: toTransferResult(result, fetchedAt ?? Date.now()),
-      })
-    else if (result?.type === Type.DDL || result?.type === Type.DML)
-      writeCount++
-  }
-  const candidates = results.length > 0 ? results : outcomes
-  const included = candidates.slice(0, MAX_NOTEBOOK_CELLS)
-  // Measure only the results the notebook can hold, stopping at the first
-  // oversized result. A batch that exceeds the budget opens as SQL cells.
-  let bytes = 0
-  const encoder = new TextEncoder()
-  const includedResults = results.slice(0, MAX_NOTEBOOK_CELLS)
-  const hasAllResults =
-    includedResults.length > 0 &&
-    includedResults.every(({ result }) => {
-      const size = encoder.encode(JSON.stringify(result)).byteLength
-      bytes += size
-      return size <= TRANSFER_RESULT_BYTES && bytes <= BATCH_TRANSFER_BYTES
-    })
-  return {
-    bufferId,
-    queries: hasAllResults
-      ? includedResults
-      : included.map(({ sql }) => ({ sql })),
-    writeCount: results.length > 0 ? writeCount : 0,
-    hasAllResults,
-    omittedCount: candidates.length - included.length,
-  }
-}
 
 // Use the editor's SQL-aware offsets, but retain the source between statements
 // (comments and delimiters). A statement keeps the rest of its own line when
@@ -143,6 +89,7 @@ export const splitEditorScript = (sql: string): string[] => {
 
 export const createTransferCells = (
   queries: TransferQuery[],
+  { reserveResultPane = false } = {},
 ): NotebookCell[] => {
   if (queries.length === 0 || queries.length > MAX_NOTEBOOK_CELLS)
     throw new Error(`A notebook supports up to ${MAX_NOTEBOOK_CELLS} cells.`)
@@ -162,10 +109,7 @@ export const createTransferCells = (
               activeResultIndex: 0,
               timestamp: result.fetchedAt ?? Date.now(),
             },
-            lastRunStatus:
-              result.type === "error"
-                ? ("error" as const)
-                : ("success" as const),
+            lastRunStatus: "success" as const,
           }
         : {}),
       ...(chartConfig
@@ -177,8 +121,9 @@ export const createTransferCells = (
           }
         : {}),
     }
-    if (result && !chartConfig)
-      cell.bottomHeight = computeResultBottomHeight(cell.result, sql)
+    if (reserveResultPane && !chartConfig) cell.reserveResultPane = true
+    if ((result || reserveResultPane) && !chartConfig)
+      cell.bottomHeight = resultBottomHeightFor(cell, cell.result)
     return cell
   })
 }
@@ -198,9 +143,9 @@ export const createTransferView = (
       topHeight: Math.max(...pair.map((c) => c.topHeight ?? 72)),
       // Seed both panes from the taller result, without marking this as a
       // manual resize. Subsequent runs retain normal automatic sizing.
-      bottomHeight: Math.max(
-        ...pair.map((c) => computeCellHeights(c).bottomHeight),
-      ),
+      bottomHeight:
+        Math.max(...pair.map((c) => computeCellHeights(c).bottomHeight)) ||
+        undefined,
     }
   })
   let y = 0

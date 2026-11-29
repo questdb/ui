@@ -23,7 +23,6 @@
  ******************************************************************************/
 
 import type { ReactNode } from "react"
-import type { ScriptBatchTransfer } from "./types"
 import { queryExecutionKey } from "../../utils/queryExecutionKey"
 
 import type {
@@ -101,11 +100,6 @@ const setResult = (
   payload,
   source: payload ? { bufferId, fetchedAt } : undefined,
   type: QueryAT.SET_RESULT,
-})
-
-const setBatchTransfer = (payload: ScriptBatchTransfer): QueryAction => ({
-  type: QueryAT.SET_BATCH_TRANSFER,
-  payload,
 })
 
 const recordQueryExecution = (sql: string): QueryAction => ({
@@ -188,7 +182,6 @@ export default {
   updateNotificationKeys,
   moveNotificationNamespace,
   setResult,
-  setBatchTransfer,
   stopRunning,
   toggleRunning,
   setTables,

@@ -28,7 +28,11 @@ const disk = vi.hoisted(() => ({
 }))
 vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 vi.mock("../../../providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer: vi.fn(), activeBuffer: { id: 999 } }),
+  useEditor: () => ({
+    updateBuffer: vi.fn(),
+    activeBuffer: { id: 999 },
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../hooks/useQueryExecution", () => ({
   useQueryExecution: () => ({ executeSingle: vi.fn() }),

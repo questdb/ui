@@ -7,6 +7,7 @@ import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapsh
 import {
   createTransferCells,
   createTransferView,
+  type NotebookBatch,
   type NotebookTransferSource,
   type TransferQuery,
 } from "../utils/notebooks/notebookTransfer"
@@ -31,8 +32,11 @@ export type NotebookTransferRequest = {
   // The tab the transferred work came from: names the notebook and places it
   // next to that tab.
   sourceBufferId?: number
+  label?: string
   monitor?: boolean
   compare?: boolean
+  canActivate?: () => boolean
+  runBatch?: Omit<NotebookBatch, "cells">
 }
 
 // One transfer at a time, shared by every instance: "Convert to notebook"
@@ -80,15 +84,16 @@ export const useNotebookTransfer = () => {
       })
     }
     try {
-      const cells = createTransferCells(request.queries)
+      const cells = createTransferCells(request.queries, {
+        reserveResultPane: request.runBatch !== undefined,
+      })
       const view = createTransferView(cells, request.compare)
       const sourceBuffer = buffers.find(
         (buffer) => buffer.id === request.sourceBufferId,
       )
-      const label = `${sourceBuffer?.label ?? "Query"} – notebook`.slice(
-        0,
-        MAX_BUFFER_NAME_LENGTH,
-      )
+      const label = (
+        request.label ?? `${sourceBuffer?.label ?? "Query"} – notebook`
+      ).slice(0, MAX_BUFFER_NAME_LENGTH)
       stage = "create"
       const created = await addBuffer(
         {
@@ -166,13 +171,30 @@ export const useNotebookTransfer = () => {
       // A script or query started while the results were saved would be
       // aborted by switching away from the editor. The notebook stays in the
       // tab bar instead.
-      const canActivate = () => session.isCurrent() && !isEditorBusy()
+      const canActivate = () =>
+        session.isCurrent() &&
+        !isEditorBusy() &&
+        (request.canActivate?.() ?? true)
+      const notebookBatch = request.runBatch
+        ? {
+            ...request.runBatch,
+            cells: view.cells.map(({ id, value }) => ({ id, sql: value })),
+          }
+        : undefined
       if (
         !canActivate() ||
-        !(await setActiveBuffer(current, { focus: true, canActivate }))
+        !(await setActiveBuffer(current, {
+          focus: true,
+          canActivate,
+          ...(notebookBatch ? { notebookBatch } : {}),
+        }))
       ) {
         if (!session.isCurrent()) return
         trackFailure("editor_running")
+        if (notebookBatch) {
+          toast.info(`${current.label} was created. Its queries haven’t run.`)
+          return
+        }
         toast.info(
           `${current.label} is ready. Open its tab once the editor finishes running.`,
         )

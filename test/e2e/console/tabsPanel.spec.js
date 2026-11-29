@@ -567,7 +567,7 @@ describe("tabs panel", () => {
 
   it("keeps the editor read-only when the running tab is activated from its row", () => {
     // Given a script whose first statement is held in flight
-    const script = "select 1;\nselect 2;"
+    const script = "select 1;"
     createTab("Alpha", script)
     let release
     cy.intercept(

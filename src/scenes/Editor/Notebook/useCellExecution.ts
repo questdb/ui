@@ -38,7 +38,14 @@ import {
 import { hasPendingResult, statementKeysFor } from "./statementIdentity"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { updateCellSnapshotActiveIndex } from "../../../store/notebookResults"
-import { authSessionState } from "../../../modules/OAuth2/authSessionState"
+import {
+  authSessionState,
+  type AuthSession,
+} from "../../../modules/OAuth2/authSessionState"
+import {
+  isSessionEnded,
+  sessionEndedQueryMessage,
+} from "../../../modules/OAuth2/session"
 import {
   trackNotebookExecution,
   type NotebookExecutionOutcome,
@@ -123,6 +130,17 @@ const cancelledExecResult = (query: string): QueryExecResult => ({
 type StatementLaunch =
   | { launched: true; exec: QueryExecResult }
   | { launched: false }
+
+const interruptedRunMessage = (
+  launch: StatementLaunch,
+  session: AuthSession,
+) => {
+  if (session.isCurrent()) return undefined
+  if (!launch.launched) {
+    return sessionEndedQueryMessage({ requestNotSent: true })
+  }
+  if (isSessionEnded(launch.exec)) return sessionEndedQueryMessage(launch.exec)
+}
 
 // The limiter rejects a queued statement when its signal aborts, before any
 // request exists. Only a launched statement can have reached the server, so
@@ -512,6 +530,8 @@ export const useCellExecution = ({
 
       let failedCount = 0
       let cancelledCount = 0
+      let sessionEndedError: string | undefined
+      const session = authSessionState.capture()
       const runSucceeded = () => failedCount === 0 && cancelledCount === 0
       const cancelStatement = (index: number, sql: string) => {
         cancelledCount++
@@ -544,7 +564,12 @@ export const useCellExecution = ({
               perQuery.signal,
               sql,
             )
-            if (!isCurrentRun()) return
+            if (!isCurrentRun()) {
+              if (queries.length === 1) {
+                sessionEndedError = interruptedRunMessage(launch, session)
+              }
+              return
+            }
             if (!launch.launched) {
               cancelStatement(index, sql)
               return
@@ -562,6 +587,7 @@ export const useCellExecution = ({
             ok: runSucceeded(),
             superseded: true,
             cancelled: cancellationOf(controllers),
+            ...(sessionEndedError && { sessionEndedError }),
           }
         }
         const liveCell = cellsRef.current.find((c) => c.id === cellId)
@@ -772,6 +798,7 @@ export const useCellExecution = ({
       updateCell(cellId, { result: runningResult })
 
       setRunningCellIds((prev) => new Set(prev).add(cellId))
+      const session = authSessionState.capture()
       try {
         const launch = await launchStatement(
           () => executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP),
@@ -781,10 +808,12 @@ export const useCellExecution = ({
         const ok = launch.launched && launch.exec.type !== "error"
         // A newer run (or a cancel) superseded this one; don't write its result.
         if (!isCurrentRun()) {
+          const sessionEndedError = interruptedRunMessage(launch, session)
           return {
             ok,
             superseded: true,
             cancelled: cancellationOf([ac]),
+            ...(sessionEndedError && { sessionEndedError }),
           }
         }
         if (launch.launched) publishSchemaIfMutating(launch.exec)

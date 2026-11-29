@@ -42,7 +42,10 @@ import { MarkdownCell } from "./cells/MarkdownCell"
 import type { AutoRefresh, NotebookCell } from "../../../store/notebook"
 import { AddCellBottom, AddCellBetween } from "./cells/AddCellButton"
 import { Button, LoadingSpinner } from "../../../components"
-import { NotebookToolbar } from "./NotebookToolbar"
+import {
+  MaximizedNotebookBatchControls,
+  NotebookToolbar,
+} from "./NotebookToolbar"
 import { NotebookMcpPromo } from "./NotebookMcpPromo"
 import { renderEdgeHandle } from "./resize"
 import {
@@ -774,8 +777,15 @@ const useNotebookSearchReveal = () => {
 }
 
 const NotebookContent: React.FC = () => {
-  const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
-    useNotebookState()
+  const {
+    cells,
+    settings,
+    focusedCellId,
+    maximizedCellId,
+    runningCellIds,
+    batchRun,
+    batchSummary,
+  } = useNotebookState()
   const chartEngine = useCellRefresh()
   const virtualizationEngine = useCellVirtualizationEngine()
   const layoutMode = settings.layoutMode ?? "list"
@@ -826,6 +836,7 @@ const NotebookContent: React.FC = () => {
     const cell = maximizedCell
     return (
       <NotebookWrapper>
+        {(batchRun || batchSummary) && <MaximizedNotebookBatchControls />}
         <CellListContainer $maximized>
           <CellItem $maximized>
             <CellView
@@ -891,7 +902,7 @@ type SeedError = { message: string; retryable: boolean }
 // buffer object: the queue orders the read behind every committed agent write,
 // and the mount claim reroutes later agent ops to the live controller.
 export const Notebook: React.FC = () => {
-  const { activeBuffer } = useEditor()
+  const { activeBuffer, takeNotebookBatch } = useEditor()
   const [seed, setSeed] = useState<NotebookViewState | null>(null)
   const [seedError, setSeedError] = useState<SeedError | null>(null)
   const [seedAttempt, setSeedAttempt] = useState(0)
@@ -929,6 +940,7 @@ export const Notebook: React.FC = () => {
       (result) => {
         if (cancelled) return
         if (result instanceof NotebookToolError) {
+          takeNotebookBatch(bufferId)
           void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
             notebookId: bufferId,
             stage: "load",
@@ -941,6 +953,7 @@ export const Notebook: React.FC = () => {
       },
       (error) => {
         if (!cancelled) {
+          takeNotebookBatch(bufferId)
           void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
             notebookId: bufferId,
             stage: "load",
@@ -958,7 +971,14 @@ export const Notebook: React.FC = () => {
       window.clearTimeout(spinnerTimer)
       cancelNotebookMount(bufferId)
     }
-  }, [trackEvent, bufferId, isNotebook, archived, seedAttempt])
+  }, [
+    trackEvent,
+    bufferId,
+    isNotebook,
+    archived,
+    seedAttempt,
+    takeNotebookBatch,
+  ])
 
   if (bufferId === null || !isNotebook) {
     return null

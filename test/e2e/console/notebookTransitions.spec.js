@@ -7,6 +7,20 @@ const { seedConsoleStorage } = require("../utils/consoleStorage")
 const START = Date.UTC(2026, 2, 15, 12, 30)
 const SQL = `SELECT timestamp_sequence(${START * 1000}, 1000000) ts, x probe_one FROM long_sequence(4);`
 const SQL_TWO = `-- a second result\nSELECT timestamp_sequence(${START * 1000}, 1000000) ts, x probe_two FROM long_sequence(4);`
+const RESULT_PANE = '[data-hook="notebook-cell-result-pane"]'
+
+const checkBatchPaneHeights = (count) =>
+  cy.get(RESULT_PANE).should(($panes) => {
+    expect($panes).to.have.length(count)
+    const heights = Array.from($panes, (pane) => {
+      expect(pane.style.height).to.equal("424px")
+      return pane.getBoundingClientRect().height
+    })
+    // Grid items can grow into the extra space created when their container
+    // rounds up to its row step. The allocation and rendered symmetry hold.
+    expect(heights[0]).to.be.at.least(424)
+    expect(heights).to.deep.equal(Array(count).fill(heights[0]))
+  })
 
 const rows = (query, count = 4) => ({
   query,
@@ -247,8 +261,7 @@ describe("SQL work → notebook", () => {
   it("converts an editor script into one cell per query without executing it", () => {
     const source = `${SQL}\n${SQL_TWO}`
     const executions = load(source)
-    cy.getByDataHook("editor-tabs-menu-button").click()
-    cy.getByDataHook("notebook-from-editor").click()
+    cy.getByDataHook("notebook-from-editor-button").click()
     cy.get("[data-notebook-cell]").should("have.length", 2)
     readBuffers().then((buffers) => {
       const cells = buffers.find((b) => b.notebookViewState).notebookViewState
@@ -331,82 +344,574 @@ ${SQL_TWO}`,
     notification("success").should("contain.text", "4 rows")
   })
 
-  it("opens a mixed script's read results side by side without replaying them", () => {
-    cy.viewport(1600, 900)
-    const executions = load(
-      `CREATE TABLE transfer_test(x int);\n${SQL}\n${SQL_TWO}`,
-      [],
-      0,
-      "dark",
-      1,
+  it("opens the notebook before running a full script in source order", () => {
+    const create = "CREATE TABLE transfer_test(x int)"
+    const insert = "INSERT INTO transfer_test VALUES (7)"
+    const select = "SELECT x probe_one FROM transfer_test"
+    load(`${create};\n${insert};\n${select};`)
+    const executions = []
+    let finishCreate
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: /transfer_test/ } },
+      (req) => {
+        const query = String(req.query.query)
+        expect(req.query.limit).to.equal("0,10000")
+        executions.push(query)
+        if (query === create) {
+          return new Cypress.Promise((resolve) => {
+            finishCreate = () => {
+              req.reply({ ddl: "OK" })
+              resolve()
+            }
+          })
+        }
+        req.reply(query === insert ? { dml: "OK", updated: 1 } : rows(query))
+      },
     )
+
     cy.getByDataHook("button-run-query-dropdown").click()
-    cy.getByDataHook("button-run-script").click()
-    cy.getByDataHook("run-all-queries-confirm").click()
-    cy.getByDataHook("run-all-queries-confirm").should("not.exist")
-    cy.getByDataHook("notifications-collapsed")
-      .contains('[data-hook="success-notification"]', "Running completed")
-      .find('[data-hook="batch-open-notebook"]')
-      .should("have.text", "Open 2 query results")
-    cy.getByDataHook("expand-notifications").click()
-    cy.getByDataHook("notifications-expanded")
-      .contains('[data-hook="success-notification"]', "Running completed")
-      .find('[data-hook="batch-open-notebook"]')
+    cy.getByDataHook("button-run-script")
+      .should("contain", "Run all queries")
+      .find("svg")
       .should("be.visible")
-    cy.getByDataHook("collapse-notifications").click()
-    cy.getByDataHook("batch-open-notebook").focus()
-    cy.getByDataHook("tooltip").should(
-      "contain.text",
-      "Write statements aren’t included",
+    cy.getByDataHook("button-run-script").click()
+    cy.getByDataHook("run-all-queries-confirm").find("svg").should("be.visible")
+    cy.getByDataHook("run-all-queries-confirm").click()
+    cy.getEditorTabByTitle("Analysis – notebook").should("have.attr", "active")
+    cy.get("[data-notebook-cell]").should("have.length", 3)
+    cy.getByDataHook("notebook-batch-status").should(
+      "have.text",
+      "0/3 queries completed",
     )
-    cy.getByDataHook("batch-open-notebook").click()
-    cy.get("[data-notebook-cell]").should("have.length", 2)
-    cy.getByDataHook("batch-open-notebook").should("not.exist")
-    // The captured rows render without another query.
-    cy.get("[data-notebook-cell]").eq(0).should("contain.text", "probe_one")
-    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "probe_two")
-    cy.get("[data-notebook-cell]").should(($cells) => {
-      const bounds = [...$cells].map((cell) => cell.getBoundingClientRect())
-      expect(bounds[0].top).to.be.closeTo(bounds[1].top, 1)
-      expect(bounds[1].left).to.be.greaterThan(bounds[0].right)
+    cy.get('button[aria-label="Duplicate notebook"]').should("be.disabled")
+    cy.wrap(null).should(() => {
+      expect(executions).to.deep.equal([create])
+      expect(finishCreate).to.be.a("function")
     })
+    checkBatchPaneHeights(3)
+    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "Queued")
+    cy.get("[data-notebook-cell]")
+      .eq(0)
+      .find('[data-hook="loading-notification"]')
+      .should("contain.text", "Running")
+      .and(($notification) => {
+        const status = $notification[0].getBoundingClientRect()
+        const pane = $notification[0]
+          .closest(RESULT_PANE)
+          .getBoundingClientRect()
+        expect(status.height).to.be.greaterThan(0)
+        expect(status.top).to.be.at.least(pane.top)
+        expect(status.bottom).to.be.at.most(pane.bottom)
+      })
+    cy.then(() => finishCreate())
+
+    cy.getByDataHook("stop-notebook-batch").should("not.exist")
+    cy.get('button[aria-label="Duplicate notebook"]').should("be.enabled")
+    cy.getByDataHook("notebook-batch-status")
+      .invoke("text")
+      .should("match", /^Running completed in .+ with 3 successful queries$/)
+    cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
+    checkBatchPaneHeights(3)
+    cy.get('button[title="List layout"]').click()
+    checkBatchPaneHeights(3)
+    cy.then(() => expect(executions).to.deep.equal([create, insert, select]))
     readBuffers().then((buffers) => {
-      const cells = buffers.find((b) => b.notebookViewState).notebookViewState
-        .cells
-      expect(cells.every((c) => !c.value.includes("CREATE TABLE"))).to.eq(true)
-      expect(executions).to.have.length(3)
+      const notebook = buffers.find((b) => b.notebookViewState)
+      expect(
+        notebook.notebookViewState.cells.map((cell) => cell.value),
+      ).to.deep.equal([create, insert, select])
     })
-    cy.screenshot("notebook-transfer-comparison", { scale: true })
+    cy.getByDataHook("notebook-batch-status").should("not.exist")
+    cy.getEditorTabByTitle("Analysis").find(".chrome-tab-drag-handle").click()
+    cy.getEditor().should("be.visible")
+    cy.getEditorTabByTitle("Analysis – notebook")
+      .find(".chrome-tab-drag-handle")
+      .click()
+    cy.get("[data-notebook-cell]").eq(2).scrollIntoView()
+    cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
+    checkBatchPaneHeights(3)
+    cy.then(() => expect(executions).to.deep.equal([create, insert, select]))
   })
 
-  it("opens failed script outcomes in a notebook without re-running them", () => {
-    load(`${SQL}\n${SQL_TWO}`)
+  it("runs in the editor when the selection starts with a trailing block comment", () => {
+    const first = "SELECT 1 probe_one"
+    const second = "SELECT 2 probe_two"
+    const executions = load(`${first} /* tail */;\n${second};`)
+    cy.selectRange(
+      { lineNumber: 1, column: first.length + 2 },
+      { lineNumber: 2, column: second.length + 2 },
+    )
+    cy.getByDataHook("button-run-query")
+      .should("contain.text", "Run selected query")
+      .click()
+    cy.wait("@probeQuery")
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.then(() => expect(executions).to.deep.equal([second]))
+  })
+
+  it("runs only the selected SQL and continues after an error", () => {
+    const first = "SELECT 1 probe_one"
+    const second = "SELECT 2 probe_two"
+    load(`${first};\n${second};\nSELECT 3 probe_unselected;`)
     const executions = []
     cy.intercept(
       { method: "GET", pathname: "/exec", query: { query: /probe_/ } },
       (req) => {
         const query = String(req.query.query)
         executions.push(query)
-        req.reply({
-          statusCode: 400,
-          body: { query, position: 0, error: "Invalid test query" },
+        req.reply(
+          query === first
+            ? {
+                statusCode: 400,
+                body: { query, position: 0, error: "Invalid test query" },
+              }
+            : rows(query),
+        )
+      },
+    )
+    cy.selectRange(
+      { lineNumber: 1, column: 1 },
+      { lineNumber: 2, column: second.length + 2 },
+    )
+    cy.getByDataHook("button-run-query")
+      .should("contain", "Run selected queries")
+      .find("svg")
+      .should("be.visible")
+    cy.getByDataHook("button-run-query").click()
+
+    cy.get("[data-notebook-cell]").should("have.length", 2)
+    cy.get("[data-notebook-cell]")
+      .eq(0)
+      .should("contain.text", "Invalid test query")
+    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "4 rows")
+    cy.getByDataHook("notebook-batch-status")
+      .invoke("text")
+      .should(
+        "match",
+        /^Running completed in .+ with 1 successful and 1 failed queries$/,
+      )
+    cy.then(() => expect(executions).to.deep.equal([first, second]))
+  })
+
+  for (const stopAfterFailure of [true, false]) {
+    it(`honors Run all’s stop-after-failure checkbox when ${stopAfterFailure ? "checked" : "unchecked"}`, () => {
+      const executions = load(`${SQL}\n${SQL_TWO}`)
+      cy.intercept(
+        { method: "GET", pathname: "/exec", query: { query: /probe_one/ } },
+        (req) => {
+          const query = String(req.query.query)
+          executions.push(query)
+          req.reply({
+            statusCode: 400,
+            body: { query, position: 0, error: "Invalid test query" },
+          })
+        },
+      )
+      cy.getByDataHook("button-run-query-dropdown").click()
+      cy.getByDataHook("button-run-script").click()
+      if (stopAfterFailure) {
+        cy.getByDataHook("stop-after-failure-checkbox").should("be.checked")
+      } else {
+        cy.getByDataHook("stop-after-failure-checkbox").uncheck()
+      }
+      cy.getByDataHook("run-all-queries-confirm").click()
+
+      cy.get("[data-notebook-cell]")
+        .eq(0)
+        .should("contain.text", "Invalid test query")
+      cy.get("[data-notebook-cell]")
+        .eq(1)
+        .should("contain.text", stopAfterFailure ? "Not run" : "4 rows")
+      cy.getByDataHook("stop-notebook-batch").should("not.exist")
+      if (stopAfterFailure) {
+        cy.getByDataHook("notebook-batch-status").should(
+          "have.text",
+          "Stopped after running 1 failed query",
+        )
+      }
+      checkBatchPaneHeights(2)
+      cy.then(() => expect(executions).to.have.length(stopAfterFailure ? 1 : 2))
+    })
+  }
+
+  it("stops a notebook batch and leaves completed results and unstarted cells in place", () => {
+    const executions = load(`${SQL}\n${SQL_TWO}\nSELECT 3 probe_three;`)
+    let finishSecond
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: /probe_two/ } },
+      (req) => {
+        const query = String(req.query.query)
+        executions.push(query)
+        return new Cypress.Promise((resolve) => {
+          finishSecond = () => {
+            req.reply(rows(query))
+            resolve()
+          }
         })
       },
     )
-    cy.getByDataHook("button-run-query-dropdown").click()
-    cy.getByDataHook("button-run-script").click()
-    cy.getByDataHook("stop-after-failure-checkbox").uncheck()
-    cy.getByDataHook("run-all-queries-confirm").click()
-    cy.getByDataHook("notifications-collapsed")
-      .contains('[data-hook="success-notification"]', "2 failed queries")
-      .find('[data-hook="batch-open-notebook"]')
-      .should("have.text", "Open 2 query results")
+    cy.clickRunScript()
+    cy.getByDataHook("notebook-batch-status").should(
+      "have.text",
+      "1/3 queries completed",
+    )
+    cy.wrap(null).should(() => expect(finishSecond).to.be.a("function"))
+    cy.get("[data-notebook-cell]").eq(0).should("contain.text", "4 rows")
+    cy.get("[data-notebook-cell]")
+      .eq(0)
+      .find('button[aria-label="Maximize"]')
       .click()
-    cy.get("[data-notebook-cell]").should("have.length", 2)
-    cy.get("[data-notebook-cell]").each(($cell) => {
-      cy.wrap($cell).should("contain.text", "Invalid test query")
+    cy.getByDataHook("notebook-toolbar").should("not.exist")
+    cy.getByDataHook("stop-notebook-batch").should("be.visible")
+    cy.getByDataHook("stop-notebook-batch").click()
+    cy.getByDataHook("stop-notebook-batch").should("not.exist")
+    cy.getByDataHook("notebook-batch-status").should(
+      "have.text",
+      "Stopped after running 1 successful query",
+    )
+    cy.get('button[aria-label="Restore"]').click()
+    cy.get("[data-notebook-cell]").eq(2).should("contain.text", "Not run")
+    checkBatchPaneHeights(3)
+    cy.then(() => {
+      expect(executions).to.have.length(2)
+      finishSecond()
     })
-    cy.getByDataHook("batch-open-notebook").should("not.exist")
-    cy.then(() => expect(executions).to.have.length(2))
+    cy.get("[data-notebook-cell]").eq(0).should("contain.text", "4 rows")
+  })
+
+  it("continues with the remaining queries after a queued cell is deleted", () => {
+    const first = "SELECT 1 probe_one"
+    const second = "SELECT 2 probe_two"
+    const third = "SELECT 3 probe_three"
+    const executions = load(`${first};\n${second};\n${third};`)
+    let finishFirst
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: first } },
+      (req) => {
+        executions.push(first)
+        return new Cypress.Promise((resolve) => {
+          finishFirst = () => {
+            req.reply(rows(first))
+            resolve()
+          }
+        })
+      },
+    )
+    cy.clickRunScript()
+    cy.wrap(null).should(() => expect(finishFirst).to.be.a("function"))
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .scrollIntoView()
+      .find('button[aria-label="More actions"]')
+      .click()
+    cy.contains('[role="menuitem"]', "Delete").click()
+    cy.get("[data-notebook-cell]").should("have.length", 2)
+    cy.then(() => finishFirst())
+    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "4 rows")
+    cy.then(() => expect(executions).to.deep.equal([first, third]))
+  })
+
+  it("shows the query limit before running an oversized batch", () => {
+    const executions = load(
+      Array.from(
+        { length: 201 },
+        (_, index) => `SELECT ${index} probe_limit;`,
+      ).join("\n"),
+    )
+    cy.clickRunScript()
+    cy.contains("Cannot run more than 200 queries").should("be.visible")
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.then(() => expect(executions).to.be.empty)
+  })
+
+  it("executes nothing if the notebook cannot be created", () => {
+    const executions = load(
+      `${SQL}\n${SQL_TWO}`,
+      Array.from({ length: 99 }, (_, index) => ({
+        label: `Closed SQL ${index + 1}`,
+        archived: true,
+        archivedAt: index + 1,
+        position: -1,
+      })),
+    )
+    cy.clickRunScript()
+    cy.contains("Tab limit reached (100)").should("be.visible")
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.then(() => expect(executions).to.be.empty)
+  })
+
+  it("opens a multi-query link as an idle notebook when execution is omitted", () => {
+    const executions = load(SQL, [
+      { label: "Existing notebook", notebookViewState: { cells: [] } },
+    ])
+    cy.getEditorTabByTitle("Existing notebook")
+      .find(".chrome-tab-drag-handle")
+      .click()
+    cy.getEditorTabByTitle("Existing notebook").should("have.attr", "active")
+
+    cy.visit(`/?query=${encodeURIComponent(`${SQL}\n${SQL_TWO}`)}`)
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
+    )
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.get("[data-notebook-cell]").should("have.length", 2)
+    cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+    cy.getByDataHook("stop-notebook-batch").should("not.exist")
+    cy.then(() => expect(executions).to.be.empty)
+  })
+
+  it("runs shared reads in parallel even when one statement fails validation", () => {
+    const executions = load()
+    const first = "SELECT 1 probe_one"
+    const invalid = "SELECT missing_column FROM long_sequence(1)"
+    const second = "SELECT 2 probe_two"
+    cy.intercept(
+      {
+        method: "GET",
+        pathname: "/api/v1/sql/validate",
+        query: { query: invalid },
+      },
+      {
+        statusCode: 400,
+        body: { query: invalid, position: 7, error: "Invalid column" },
+      },
+    )
+    let finishFirst
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: /probe_one/ } },
+      (req) => {
+        const query = String(req.query.query)
+        executions.push(query)
+        return new Cypress.Promise((resolve) => {
+          finishFirst = () => {
+            req.reply({
+              statusCode: 400,
+              body: { query, position: 0, error: "Shared query failed" },
+            })
+            resolve()
+          }
+        })
+      },
+    )
+    cy.visit(
+      `/?query=${encodeURIComponent(`${first}; ${invalid}; ${second}`)}&executeQuery=true`,
+    )
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
+    )
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .should("contain.text", "Invalid column")
+    cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
+    cy.wrap(null).should(() => {
+      expect(executions).to.have.deep.members([first, second])
+      expect(finishFirst).to.be.a("function")
+    })
+    cy.then(() => finishFirst())
+    cy.get("[data-notebook-cell]")
+      .eq(0)
+      .should("contain.text", "Shared query failed")
+    cy.location("search").should("not.contain", "executeQuery")
+  })
+
+  for (const proceed of [true, false]) {
+    it(`opens the notebook before asking to run shared writes, then ${proceed ? "runs" : "cancels"}`, () => {
+      const executions = load()
+      const create = "CREATE TABLE transfer_test(x int)"
+      const select = "SELECT x probe_one FROM transfer_test"
+      let finishCreate
+      cy.intercept(
+        {
+          method: "GET",
+          pathname: "/exec",
+          query: { query: /^CREATE TABLE transfer_test/ },
+        },
+        (req) => {
+          executions.push(String(req.query.query))
+          return new Cypress.Promise((resolve) => {
+            finishCreate = () => {
+              req.reply({ ddl: "OK" })
+              resolve()
+            }
+          })
+        },
+      )
+      cy.visit(
+        `/?query=${encodeURIComponent(`${create}; ${select}`)}&executeQuery=true`,
+      )
+      cy.getEditorTabByTitle("Shared Query – notebook").should(
+        "have.attr",
+        "active",
+      )
+      cy.getEditorTabByTitle("Shared Query").should("not.exist")
+      cy.get("[data-notebook-cell]").should("have.length", 2)
+      cy.getByDataHook("share-link-confirmation-dialog")
+        .should("be.visible")
+        .and("contain.text", "a write statement")
+      cy.then(() => expect(executions).to.be.empty)
+
+      if (proceed) {
+        cy.getByDataHook("share-link-confirmation-confirm").click()
+        cy.wrap(null).should(() => {
+          expect(executions).to.deep.equal([create])
+          expect(finishCreate).to.be.a("function")
+        })
+        cy.then(() => finishCreate())
+        cy.get("[data-notebook-cell]").eq(1).should("contain.text", "4 rows")
+        cy.then(() => expect(executions).to.deep.equal([create, select]))
+      } else {
+        cy.getByDataHook("share-link-confirmation-cancel").click()
+        cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+        cy.getEditorTabByTitle("Shared Query – notebook").should(
+          "have.attr",
+          "active",
+        )
+        cy.getEditorTabByTitle("Shared Query").should("not.exist")
+        cy.get("[data-notebook-cell]").each(($cell) => {
+          cy.wrap($cell).should("contain.text", "Not run")
+        })
+        cy.then(() => expect(executions).to.be.empty)
+      }
+    })
+  }
+
+  it("requires confirmation in the notebook if shared SQL validation cannot complete", () => {
+    const executions = load()
+    const first = "SELECT 1 probe_one"
+    const second = "SELECT 2 probe_two"
+    cy.intercept(
+      {
+        method: "GET",
+        pathname: "/api/v1/sql/validate",
+        query: { query: /probe_/ },
+      },
+      { statusCode: 500 },
+    )
+    cy.visit(
+      `/?query=${encodeURIComponent(`${first}; ${second}`)}&executeQuery=true`,
+    )
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
+    )
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.getByDataHook("share-link-confirmation-dialog")
+      .should("be.visible")
+      .and("contain.text", "Could not classify the shared SQL")
+    cy.then(() => expect(executions).to.be.empty)
+    cy.getByDataHook("share-link-confirmation-confirm").click()
+    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "4 rows")
+    cy.then(() => expect(executions).to.deep.equal([first, second]))
+  })
+
+  it("shows a failed read gate in its cell and completes the other reads", () => {
+    const executions = load()
+    const first = "SELECT 1 probe_one"
+    const second = "SELECT 2 probe_two"
+    let validations = 0
+    cy.intercept(
+      {
+        method: "GET",
+        pathname: "/api/v1/sql/validate",
+        query: { query: first },
+      },
+      (req) => {
+        validations++
+        req.reply(
+          validations === 1
+            ? { query: first, columns: rows(first).columns, timestamp: 0 }
+            : { statusCode: 500 },
+        )
+      },
+    )
+    cy.visit(
+      `/?query=${encodeURIComponent(`${first}; ${second}`)}&executeQuery=true`,
+    )
+    cy.get("[data-notebook-cell]")
+      .eq(0)
+      .should("contain.text", "Could not validate this query")
+    cy.get("[data-notebook-cell]").eq(1).should("contain.text", "4 rows")
+    cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+    cy.then(() => expect(executions).to.deep.equal([second]))
+  })
+
+  it("aborts pending validations when a shared-link preflight request fails", () => {
+    const executions = load()
+    const first = "SELECT 1 probe_preflight_failure"
+    const second = "SELECT 2 probe_preflight_pending"
+    let failFirst
+    let pendingSignal
+    cy.visit(
+      `/?query=${encodeURIComponent(`${first}; ${second}`)}&executeQuery=true`,
+      {
+        onBeforeLoad(win) {
+          const fetch = win.fetch.bind(win)
+          win.fetch = (input, init) => {
+            const url = new URL(input, win.location.href)
+            if (url.pathname === "/api/v1/sql/validate") {
+              const sql = url.searchParams.get("query")
+              if (sql === first) {
+                return new Promise((resolve) => {
+                  failFirst = () =>
+                    resolve(new win.Response(null, { status: 500 }))
+                })
+              }
+              if (sql === second) {
+                pendingSignal = init.signal
+                return new Promise((_, reject) => {
+                  pendingSignal.addEventListener(
+                    "abort",
+                    () => reject(pendingSignal.reason),
+                    { once: true },
+                  )
+                })
+              }
+            }
+            return fetch(input, init)
+          }
+        },
+      },
+    )
+    cy.wrap(null).should(() => {
+      expect(failFirst).to.be.a("function")
+      expect(pendingSignal?.aborted).to.equal(false)
+    })
+    cy.then(() => failFirst())
+    cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
+    cy.then(() => expect(pendingSignal.aborted).to.equal(true))
+    cy.getByDataHook("share-link-confirmation-cancel").click()
+    cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+    cy.then(() => expect(executions).to.be.empty)
+  })
+
+  it("keeps a shared single query in the SQL editor", () => {
+    const executions = load()
+    const query = "SELECT 1 probe_one"
+    cy.visit(`/?query=${encodeURIComponent(query)}&executeQuery=true`)
+    cy.getEditorTabByTitle("Shared Query").should("have.attr", "active")
+    cy.getByDataHook("result-add-notebook").should("be.enabled")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.then(() => expect(executions).to.deep.equal([query]))
+  })
+
+  it("counts statements beyond the editor viewport toward the shared query cap", () => {
+    const executions = load()
+    const script = Array.from(
+      { length: 201 },
+      (_, index) => `SELECT ${index} probe_limit;`,
+    ).join("\n".repeat(4))
+    cy.visit(`/?query=${encodeURIComponent(script)}&executeQuery=true`)
+    cy.contains("Cannot run more than 200 queries").should("be.visible")
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.then(() => expect(executions).to.be.empty)
   })
 })

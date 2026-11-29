@@ -28,6 +28,11 @@ import {
 } from "../../scenes/Editor/Notebook/notebookUtils"
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
+import type { NotebookBatch } from "../../utils/notebooks/notebookTransfer"
+import {
+  authSessionState,
+  type AuthSession,
+} from "../../modules/OAuth2/authSessionState"
 import type { ConversationId } from "../AIConversationProvider/types"
 import { normalizeSql } from "../../utils/formatSql"
 import type { Buffer, PreviewContent } from "../../store/buffers"
@@ -170,8 +175,10 @@ export type EditorContext = {
       focus?: boolean
       fromSearch?: boolean
       canActivate?: () => boolean
+      notebookBatch?: NotebookBatch
     },
   ) => Promise<boolean>
+  takeNotebookBatch: (bufferId: number) => NotebookBatch | undefined
   addBuffer: (
     buffer?: Partial<Buffer>,
     options?: {
@@ -232,6 +239,7 @@ const defaultValues = {
   buffers: [],
   activeBuffer: fallbackBuffer,
   setActiveBuffer: () => Promise.resolve(false),
+  takeNotebookBatch: () => undefined,
   addBuffer: () => Promise.resolve(fallbackBuffer),
   deleteBuffer: () => Promise.resolve(),
   archiveBuffer: () => Promise.resolve(),
@@ -333,6 +341,11 @@ export const EditorProvider: React.FC = ({ children }) => {
     [activeBuffer.id, activeIsNotebook, canRerunResult],
   )
   const activeBufferRef = useRef(activeBuffer)
+  const notebookBatchRef = useRef<{
+    bufferId: number
+    batch: NotebookBatch
+    session: AuthSession
+  }>()
   const focusEditorOnMountRef = useRef(true)
   const recentBufferIdsRef = useRef<number[]>([])
   const bufferSwitchQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -466,6 +479,16 @@ export const EditorProvider: React.FC = ({ children }) => {
             !previousBuffer.isTemporary
               ? pushRecentBuffer(recentIds, previousBuffer.id as number)
               : recentIds
+          // A Run gesture belongs to this activation only. Reopening the
+          // notebook later must never replay its SQL.
+          notebookBatchRef.current =
+            options?.notebookBatch && typeof buffer.id === "number"
+              ? {
+                  bufferId: buffer.id,
+                  batch: options.notebookBatch,
+                  session: authSessionState.capture(),
+                }
+              : undefined
           activeBufferRef.current = buffer
           focusEditorOnMountRef.current = options?.focus !== false
           setActiveBufferState(buffer)
@@ -515,6 +538,22 @@ export const EditorProvider: React.FC = ({ children }) => {
     },
     [],
   )
+
+  const takeNotebookBatch = useCallback((bufferId: number) => {
+    const pending = notebookBatchRef.current
+    if (
+      pending?.bufferId !== bufferId ||
+      activeBufferRef.current.id !== bufferId
+    )
+      return
+    notebookBatchRef.current = undefined
+    if (pending.session.isCurrent()) return pending.batch
+  }, [])
+
+  useEffect(() => {
+    if (notebookBatchRef.current?.bufferId !== activeBufferRef.current.id)
+      notebookBatchRef.current = undefined
+  }, [activeBuffer.id])
 
   const highlightQuery = useCallback(
     async (queryKey: QueryKey, bufferId: number): Promise<boolean> => {
@@ -1548,6 +1587,7 @@ export const EditorProvider: React.FC = ({ children }) => {
         buffers,
         activeBuffer,
         setActiveBuffer,
+        takeNotebookBatch,
         addBuffer,
         deleteBuffer,
         archiveBuffer,

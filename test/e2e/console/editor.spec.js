@@ -4,6 +4,10 @@ const contextPath = process.env.QDB_HTTP_CONTEXT_WEB_CONSOLE || ""
 const baseUrl =
   Cypress.config("baseUrl") || `http://localhost:9999${contextPath}`
 const editorExecution = { url: "**/exec*", query: { explain: "true" } }
+const notebookExecution = { url: "**/exec*", query: { limit: "0,10000" } }
+const numberedQueries = { url: "**/exec*", query: { query: /^select [123]$/ } }
+
+const notebookCell = (index) => cy.get("[data-notebook-cell]").eq(index)
 
 const { ctrlOrCmd } = require("../utils")
 const { createNotebookBuffer } = require("../utils/editorBuffers")
@@ -133,28 +137,16 @@ describe("run query with selection", () => {
       "Run selected queries",
     )
 
-    // When
+    cy.intercept(notebookExecution).as("selectionCell")
     cy.clickRunQuery()
-    cy.wait("@selectionQuery")
+    cy.wait("@selectionCell")
       .its("request.query.query")
       .should("eq", "select 11")
-    cy.wait("@selectionQuery")
+    cy.wait("@selectionCell")
       .its("request.query.query")
       .should("eq", "select 2")
-    cy.getGridRow(0).should("contain", "2")
-    // Then
-    cy.getByDataHook("success-notification")
-      .invoke("text")
-      .should(
-        "match",
-        /Running completed in \d+ms with\s+2 successful\s+queries/,
-      )
-
-    // When
-    cy.expandNotifications()
-    // Then
-    cy.getExpandedNotifications().should("contain", "select 11")
-    cy.getExpandedNotifications().should("contain", "select 2")
+    notebookCell(0).find('[data-hook="grid-row"]').should("contain", "11")
+    notebookCell(1).find('[data-hook="grid-row"]').should("contain", "2")
   })
 
   it("runs and explains selected SQL from its statement's glyph", () => {
@@ -230,7 +222,7 @@ describe("run query with selection", () => {
     // Given a single query is running
     loadEditorWithQuery("select 1;\nselect 2;\nselect 3;")
     const requests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+    cy.intercept({ ...numberedQueries, middleware: true }, (req) => {
       requests.push(req.query.query)
     })
     const release = holdNextExecution()
@@ -264,60 +256,12 @@ describe("run query with selection", () => {
     cy.getByDataHook("run-all-queries-confirm").click()
     release()
 
-    // Then the running query is cancelled and exactly the 2 selected queries run
+    // Then only the selected queries run in the notebook.
+    notebookCell(1).find('[data-hook="grid-row"]').should("contain", "2")
+    cy.wrap(requests).should("deep.eq", ["select 1", "select 1", "select 2"])
+    cy.getEditorTabByTitle("SQL").find(".chrome-tab-drag-handle").click()
     cy.expandNotifications()
     cy.getExpandedNotifications().should("contain", "Cancelled by user")
-    cy.contains('[data-hook="success-notification"]', "Running completed", {
-      timeout: 20000,
-    })
-      .invoke("text")
-      .should("match", /Running completed in .+ with\s+2 successful\s+queries/)
-
-    cy.wrap(requests).should("deep.eq", ["select 1", "select 1", "select 2"])
-    cy.getByDataHook("button-cancel-query").should("not.exist")
-    cy.getGridRow(0).should("contain", "2")
-  })
-
-  it("should queue selected queries when starting a run while a script is busy", () => {
-    // Given a script is running
-    loadEditorWithQuery("select 1;\nselect 2;\nselect 3;")
-    const requests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
-      requests.push(req.query.query)
-    })
-    const release = holdNextExecution()
-    cy.clickRunScript()
-    cy.getByDataHook("loading-notification").should(
-      "contain",
-      'Running query "select 1"',
-    )
-
-    // When a strict subset is selected and run with the primary shortcut
-    cy.selectQueries({
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 2,
-      endColumn: 10,
-    })
-    cy.focused().type(`${ctrlOrCmd}{enter}`)
-
-    // Then the selected run is queued for confirmation instead of discarded
-    cy.getByRoleAttribute("dialog").should("be.visible")
-    cy.getByRoleAttribute("dialog").should("contain", "Run selected queries")
-    cy.getByRoleAttribute("dialog").should("contain", "2 selected queries")
-
-    // When confirmed, the active script is cancelled and the selection runs
-    cy.getByDataHook("run-all-queries-confirm").click()
-    release()
-    cy.contains('[data-hook="success-notification"]', "Running completed", {
-      timeout: 20000,
-    })
-      .invoke("text")
-      .should("match", /Running completed in .+ with\s+2 successful\s+queries/)
-
-    cy.wrap(requests).should("deep.eq", ["select 1", "select 1", "select 2"])
-    cy.getByDataHook("button-cancel-query").should("not.exist")
-    cy.getGridRow(0).should("contain", "2")
   })
 })
 
@@ -336,101 +280,23 @@ describe("run all queries in tab", () => {
     ]
     loadEditorWithQuery(statements.join(";\n") + ";\n; ;;")
     const requests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+    cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
       requests.push(req.query.query)
     })
-    cy.clickLine(1)
-    // When
     cy.clickRunScript()
-    // Then
-    cy.getByDataHook("error-notification")
-      .should("contain", "Stopped after running")
-      .and("contain", "5 successful")
-      .and("contain", "1 failed")
+
+    notebookCell(5).should("contain", "table does not exist")
+    notebookCell(6).should("contain", "Not run")
     cy.wrap(requests).should("deep.eq", statements.slice(0, 6))
-    cy.window().should((win) => {
-      const position = win.monaco.editor.getEditors()[0].getPosition()
-      expect(position.lineNumber).to.eq(6)
-      expect(position.column).to.eq(1)
-    })
-    cy.getErrorIcons().should("have.length", 1)
-    cy.getCursorQueryGlyph().should("have.length", 7)
-    // When
+
+    cy.getEditorTabByTitle("SQL").find(".chrome-tab-drag-handle").click()
     cy.then(() => {
       requests.length = 0
     })
     cy.clickRunScript(true)
-    // Then
-    cy.getByDataHook("success-notification")
-      .should("contain", "Running completed")
-      .and("contain", "6 successful")
-      .and("contain", "1 failed")
+    notebookCell(5).should("contain", "table does not exist")
+    notebookCell(6).find('[data-hook="grid-row"]').should("contain", "4")
     cy.wrap(requests).should("deep.eq", statements)
-    cy.getSuccessIcons().should("have.length", 6)
-    cy.getErrorIcons().should("have.length", 1)
-    cy.clickLine(6)
-    cy.getByDataHook("error-notification")
-      .should("contain", "table does not exist")
-      .and("contain", "drop table e2e_editor_run_all")
-    cy.expandNotifications()
-    cy.getExpandedNotifications().should("contain", "select 4")
-  })
-
-  it("should scroll to the running query and show the loading notification", () => {
-    // Given
-    const sql =
-      "select 1;\n\n\n\n\n\n\n\n\nselect 2;\n\n\n\n\n\n\n\n\nselect 3;"
-    loadEditorWithQuery(sql)
-    cy.clickLine(1)
-    let initialPosition
-    cy.window().then((win) => {
-      initialPosition = win.monaco.editor.getEditors()[0].getPosition()
-    })
-    const releases = {}
-    cy.intercept(
-      editorExecution,
-      (req) =>
-        new Cypress.Promise((resolve) => {
-          releases[req.query.query] = resolve
-        }),
-    )
-    // When
-    cy.clickRunScript()
-    for (const [query, line] of [
-      ["select 1", 1],
-      ["select 2", 10],
-      ["select 3", 19],
-    ]) {
-      // Then
-      cy.getByDataHook("loading-notification").should(
-        "contain",
-        'Running query "' + query + '"',
-      )
-      cy.getRunIconInLine(line).should("be.visible")
-      if (line === 1) {
-        cy.window().then((win) => win.monaco.editor.getEditors()[0].focus())
-        cy.focused().type("should not be inserted")
-        cy.window().should((win) =>
-          expect(win.monaco.editor.getEditors()[0].getValue()).to.eq(sql),
-        )
-      }
-      cy.wrap(null).should(() => expect(releases[query]).to.be.a("function"))
-      cy.then(() => releases[query]())
-    }
-    cy.getByDataHook("success-notification").should("contain", "3 successful")
-    cy.window().should((win) => {
-      const position = win.monaco.editor.getEditors()[0].getPosition()
-      expect(position.lineNumber).to.eq(initialPosition.lineNumber)
-      expect(position.column).to.eq(initialPosition.column)
-    })
-    // When
-    cy.typeQuery("-- editing restored")
-    // Then
-    cy.window().should((win) =>
-      expect(win.monaco.editor.getEditors()[0].getValue()).to.contain(
-        "-- editing restored",
-      ),
-    )
   })
 })
 
@@ -504,12 +370,13 @@ describe("&query URL param", () => {
     cy.getGridRow(0).should("contain", "1")
   })
 
-  it("should lock editor and show confirmation dialog for DML mixed with SELECT, then run on confirm", () => {
+  it("asks before executing shared DML with SELECT in the notebook", () => {
     // Given
     const tableName = "share_link_a1"
     cy.execAdminQuery(`DROP TABLE IF EXISTS ${tableName}`)
     cy.execAdminQuery(`CREATE TABLE ${tableName} (val INT)`)
     cy.execAdminQuery(`INSERT INTO ${tableName} VALUES (1)`)
+    cy.loadConsoleWithAuth()
     const validationReleases = []
     cy.intercept(
       "/api/v1/sql/validate*",
@@ -526,28 +393,22 @@ describe("&query URL param", () => {
         }),
     )
     const requests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+    cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
       if (req.query.query.includes(tableName)) requests.push(req.query.query)
     })
     const query = `UPDATE ${tableName} SET val=999; SELECT val FROM ${tableName}`
 
     // When
-    cy.loadConsoleWithAuth(
-      false,
-      {},
-      {
-        url: `${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`,
-      },
+    cy.visit(`${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`)
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
     )
-
-    // Then
-    cy.getByDataHook("editor-tabs-disabled").should("be.visible")
-    cy.window().then((win) => {
-      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
-        true,
-      )
-    })
-    cy.getByDataHook("success-notification").should("not.exist")
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.getByDataHook("notebook-toolbar").should(
+      "contain",
+      "Checking shared queries",
+    )
 
     // When
     cy.wrap(null).should(() =>
@@ -557,24 +418,11 @@ describe("&query URL param", () => {
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
 
-    // Then
-    cy.getByDataHook("editor-tabs").should("be.visible")
-    cy.window().then((win) => {
-      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
-        false,
-      )
-    })
-
     // When
     cy.getByDataHook("share-link-confirmation-confirm").click()
 
     // Then
-    cy.getByDataHook("success-notification")
-      .invoke("text")
-      .should(
-        "match",
-        /Running completed in \d+ms with\s+2 successful\s+queries/,
-      )
+    notebookCell(1).find('[data-hook="grid-row"]').should("contain", "999")
     cy.execAdminQuery(`SELECT val FROM ${tableName}`)
       .its("body.dataset")
       .should("deep.eq", [[999]])
@@ -585,11 +433,12 @@ describe("&query URL param", () => {
     cy.execAdminQuery(`DROP TABLE ${tableName}`)
   })
 
-  it("should lock editor and show confirmation dialog for DDL mixed with SELECT, then NOT run on cancel", () => {
+  it("leaves the shared notebook unrun when canceling DDL mixed with SELECT", () => {
     // Given
     const tableName = "share_link_a2"
     cy.execAdminQuery(`DROP TABLE IF EXISTS ${tableName}`)
     cy.execAdminQuery(`CREATE TABLE ${tableName} (val INT)`)
+    cy.loadConsoleWithAuth()
     const validationReleases = []
     cy.intercept(
       "/api/v1/sql/validate*",
@@ -612,21 +461,16 @@ describe("&query URL param", () => {
     const query = `DROP TABLE ${tableName}; SELECT 1`
 
     // When
-    cy.loadConsoleWithAuth(
-      false,
-      {},
-      {
-        url: `${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`,
-      },
+    cy.visit(`${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`)
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
     )
-
-    // Then
-    cy.getByDataHook("editor-tabs-disabled").should("be.visible")
-    cy.window().then((win) => {
-      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
-        true,
-      )
-    })
+    cy.getEditorTabByTitle("Shared Query").should("not.exist")
+    cy.getByDataHook("notebook-toolbar").should(
+      "contain",
+      "Checking shared queries",
+    )
 
     // When
     cy.wrap(null).should(() =>
@@ -636,51 +480,42 @@ describe("&query URL param", () => {
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
 
-    // Then
-    cy.getByDataHook("editor-tabs").should("be.visible")
-    cy.window().then((win) => {
-      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
-        false,
-      )
-    })
-
     // When
     cy.getByDataHook("share-link-confirmation-cancel").click()
 
     // Then
     cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
-    cy.getByDataHook("success-notification").should("not.exist")
+    cy.getEditorTabByTitle("Shared Query – notebook").should(
+      "have.attr",
+      "active",
+    )
     cy.execAdminQuery(`SELECT * FROM ${tableName}`)
     cy.wrap(requests).should("have.length", 0)
     cy.execAdminQuery(`DROP TABLE ${tableName}`)
   })
 
-  it("should auto-run multiple SELECT statements without confirmation", () => {
+  it("opens a notebook for shared SELECT statements matching the active SQL tab", () => {
     // Given
     const query = "SELECT 1; SELECT 2"
 
     // When
     const requests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
-      if (/^select [12]$/i.test(req.query.query)) requests.push(req.query.query)
+    cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
+      if (/^select [0-3]$/i.test(req.query.query))
+        requests.push(req.query.query)
     })
-    cy.loadConsoleWithAuth(
-      false,
-      {},
-      {
-        url: `${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`,
-      },
-    )
+    loadEditorWithQuery(`SELECT 0; ${query}; SELECT 3`)
+    cy.visit(`${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`)
 
     // Then
+    cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
+    cy.getEditorTabs().should("have.length", 2)
     cy.getByDataHook("share-link-confirmation-dialog").should("not.exist")
+    cy.get("[data-notebook-cell]").should("have.length", 2)
 
-    cy.wrap(requests).should("deep.eq", ["SELECT 1", "SELECT 2"])
-    cy.getGridRow(0).should("contain", "2")
-    cy.expandNotifications()
-    cy.getExpandedNotifications()
-      .should("contain", "SELECT 1")
-      .and("contain", "SELECT 2")
+    notebookCell(0).find('[data-hook="grid-row"]').should("contain", "1")
+    notebookCell(1).find('[data-hook="grid-row"]').should("contain", "2")
+    cy.wrap(requests).should("have.deep.members", ["SELECT 1", "SELECT 2"])
   })
 
   it("should drop standalone executeQuery param and not auto-run buffer contents", () => {
@@ -1298,15 +1133,14 @@ describe("multiple run buttons with dynamic query log", () => {
   it("should keep execution info per tab", () => {
     // When
     loadEditorWithQuery("select 1;\nselect a;\nselect 3;")
-    cy.clickRunScript(true)
+    cy.clickRunIconInLine(1)
+    cy.getByDataHook("success-notification").should("contain", "select 1")
+    cy.clickRunIconInLine(2)
+    cy.getByDataHook("error-notification").should("contain", "select a")
+    cy.clickRunIconInLine(3)
+    cy.getByDataHook("success-notification").should("contain", "select 3")
 
     // Then
-    cy.getByDataHook("success-notification")
-      .invoke("text")
-      .should(
-        "match",
-        /Running completed in \d+ms with\s+2 successful\s+and\s+1 failed\s+queries/,
-      )
     cy.getSuccessIcons().should("have.length", 2)
     cy.getErrorIcons().should("have.length", 1)
     cy.getCursorQueryGlyph().should("have.length", 3)
@@ -1617,7 +1451,7 @@ describe("editor settings", () => {
     cy.typeQueryDirectly("select 1; select 2;")
     cy.selectRange({ lineNumber: 1, column: 8 }, { lineNumber: 1, column: 14 })
     const selectedRequests = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+    cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
       selectedRequests.push(req.query.query)
     })
     cy.getByDataHook("button-run-query").should(
@@ -1625,8 +1459,9 @@ describe("editor settings", () => {
       "Run selected queries",
     )
     cy.clickRunQuery()
-    cy.getGridRow(0).should("contain", "2")
+    notebookCell(1).find('[data-hook="grid-row"]').should("contain", "2")
     cy.wrap(selectedRequests).should("deep.eq", ["select 1", "select 2"])
+    cy.getEditorTabByTitle("SQL").find(".chrome-tab-drag-handle").click()
     cy.typeQueryDirectly(query)
     // When the mode is set to off
     setMode("off")
@@ -2145,7 +1980,7 @@ describe("editor browser interactions", () => {
     // Given a single query is running
     loadEditorWithQuery("select 1;\nselect 2;\nselect 3;")
     const executions = []
-    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+    cy.intercept({ ...numberedQueries, middleware: true }, (req) => {
       executions.push(req.query.query)
     })
     const release = holdNextExecution()
@@ -2173,14 +2008,8 @@ describe("editor browser interactions", () => {
     cy.getByDataHook("run-all-queries-confirm").click()
     release()
 
-    // Then the running query is aborted and all 3 queries run.
-    // (Run-all clears this buffer's notifications, so "Cancelled by user" is
-    // intentionally not asserted here -- unlike the selection run above.)
-    cy.contains('[data-hook="success-notification"]', "Running completed", {
-      timeout: 20000,
-    })
-      .invoke("text")
-      .should("match", /Running completed in .+ with\s+3 successful\s+queries/)
+    // Then the running query is aborted and all 3 queries run in the notebook.
+    notebookCell(2).find('[data-hook="grid-row"]').should("contain", "3")
     cy.wrap(executions).should("deep.eq", [
       "select 1",
       "select 1",
@@ -2190,7 +2019,7 @@ describe("editor browser interactions", () => {
   })
   it("blocks both new-tab controls until a running script completes", () => {
     // Given
-    loadEditorWithQuery("select 1;\nselect 2;\nselect 3;")
+    loadEditorWithQuery("select 1;")
     const release = holdNextExecution()
 
     cy.getEditorTabs().then(($tabs) => {
@@ -2224,7 +2053,7 @@ describe("editor browser interactions", () => {
     })
 
     release()
-    cy.getByDataHook("success-notification").should("contain", "3 successful")
+    cy.getByDataHook("success-notification").should("contain", "1 successful")
     cy.getEditorTabs().should("have.length", 1)
   })
   it("completes columns, joins, aliases, and the next SQL statement", () => {

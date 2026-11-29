@@ -65,6 +65,7 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { getLastTurnWithUnactionedDiff } from "../../utils/ai/turnView"
 import { getMonacoThemeName } from "../../utils/monacoInit"
+import { useSharedNotebookLink } from "./useSharedNotebookLink"
 
 type Props = Readonly<{
   style?: CSSProperties
@@ -181,6 +182,7 @@ const Editor = ({
   const dispatch = useDispatch()
   const { activeBuffer, addBuffer, cleanupExecutionRefs, executionRefs } =
     useEditor()
+  const hasSharedNotebookLink = useSharedNotebookLink()
   const {
     chatWindowState,
     getConversationMeta,
@@ -231,7 +233,7 @@ const Editor = ({
 
   useEffect(() => {
     const { query } = readShareLinkParams()
-    if (query && !activeBuffer.editorViewState) {
+    if (query && !hasSharedNotebookLink && !activeBuffer.editorViewState) {
       void addBuffer({ label: "Shared Query", value: query.trim() })
     }
   }, [])
@@ -352,7 +354,10 @@ const Editor = ({
           <EditorPane $readOnly={isPreviewingClosedTab}>
             <ReadOnlyGuard active={isPreviewingClosedTab}>
               {activeBuffer.editorViewState && (
-                <Monaco hidden={isMonacoHidden} />
+                <Monaco
+                  hidden={isMonacoHidden}
+                  ignoreShareLink={hasSharedNotebookLink}
+                />
               )}
               {/* Diff preview mode */}
               {isDiffPreview && (
@@ -490,9 +495,6 @@ const Editor = ({
               )}
               <Notifications
                 onClearNotifications={handleClearNotifications}
-                showScriptResultAction={
-                  !isMonacoHidden && !isPreviewingClosedTab
-                }
                 targetBufferId={targetNotificationsBufferId}
               />
             </ReadOnlyGuard>

@@ -98,7 +98,6 @@ export default {
     return key !== null && (executionCounts?.[key] ?? 0) >= 2
   },
   getResultSource: (store: StoreShape) => store.query.resultSource,
-  getBatchTransfer: (store: StoreShape) => store.query.batchTransfer,
   getNotifications,
   getQueryNotifications,
   getQueryNotificationsForBuffer,

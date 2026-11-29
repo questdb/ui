@@ -45,6 +45,7 @@ type Props = {
   cell: NotebookCell
   contentMode: CellContentMode
   expectingResult: boolean
+  queued: boolean
   isFocused: boolean
   isRunning: boolean
   refreshIntervalMs: number | undefined
@@ -57,6 +58,7 @@ export const CellBottomContent: React.FC<Props> = ({
   cell,
   contentMode,
   expectingResult,
+  queued,
   isFocused,
   isRunning,
   refreshIntervalMs,
@@ -173,7 +175,26 @@ export const CellBottomContent: React.FC<Props> = ({
       />
     )
   }
-  if (!expectingResult) return null
+  if (cell.reserveResultPane && cell.lastRunError && !isRunning && !queued) {
+    return (
+      <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">
+        {cell.lastRunError}
+      </PaneEmptyState>
+    )
+  }
+  if (!expectingResult) {
+    if (!cell.reserveResultPane) return null
+    const hadResult = cell.lastRunStatus && cell.lastRunStatus !== "none"
+    return (
+      <PaneEmptyState>
+        {queued
+          ? "Queued"
+          : hadResult
+            ? "Result is no longer available"
+            : "Not run"}
+      </PaneEmptyState>
+    )
+  }
   if (resultStatus === "failed") {
     return (
       <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">

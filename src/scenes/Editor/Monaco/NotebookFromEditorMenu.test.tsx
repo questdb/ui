@@ -3,30 +3,54 @@ import React from "react"
 import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import { renderComponent } from "../../../test/component"
 import { Button, DropdownMenu } from "../../../components"
+import { ScreenSize } from "../../../hooks/useScreenSize"
+import { RunningType } from "../../../store/Query/types"
 import { MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
 import type { NotebookTransferRequest } from "../../../hooks/useNotebookTransfer"
-import { NotebookFromEditorMenu } from "./NotebookFromEditorMenu"
+import {
+  NotebookFromEditorButton,
+  NotebookFromEditorMenu,
+} from "./NotebookFromEditorMenu"
 
 const mocks = vi.hoisted(() => ({
   transfer: vi.fn<[NotebookTransferRequest], Promise<void>>(),
   value: "",
+  screenSize: 0,
 }))
 vi.mock("../../../providers/EditorProvider", () => ({
   useEditor: () => ({
     activeBuffer: { id: 1, label: "Analysis", value: mocks.value, position: 0 },
     editorRef: { current: null },
+    isTabsDisabled: () => false,
   }),
 }))
 vi.mock("../../../hooks/useNotebookTransfer", () => ({
   useNotebookTransfer: () => ({ transfer: mocks.transfer, busy: false }),
 }))
+vi.mock("../../../hooks/useScreenSize", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../hooks/useScreenSize")>()),
+  useScreenSize: () => mocks.screenSize,
+}))
+
+const renderAction = (
+  element: React.ReactElement,
+  running = RunningType.NONE,
+) =>
+  renderComponent(
+    <Provider store={createStore(() => ({ query: { running } }))}>
+      {element}
+    </Provider>,
+  )
 
 const openMenu = (value: string) => {
   mocks.value = value
+  mocks.screenSize = ScreenSize.SM
   mocks.transfer.mockClear()
-  renderComponent(
+  renderAction(
     <DropdownMenu.Root open>
       <DropdownMenu.Trigger asChild>
         <Button>Menu</Button>
@@ -71,5 +95,25 @@ describe("Convert to notebook", () => {
       { sql: "select 1;" },
       { sql: "select 2;" },
     ])
+  })
+
+  it("does not show the toolbar conversion for a single statement", () => {
+    mocks.value = "select 1"
+    mocks.screenSize = ScreenSize.XL
+    renderAction(<NotebookFromEditorButton />)
+    expect(
+      screen.queryByRole("button", { name: "Convert to notebook" }),
+    ).toBeNull()
+  })
+
+  it("disables the toolbar conversion while an editor query is running", async () => {
+    mocks.value = "select 1;\nselect 2;"
+    mocks.screenSize = ScreenSize.XL
+    mocks.transfer.mockClear()
+    renderAction(<NotebookFromEditorButton />, RunningType.QUERY)
+    const button = screen.getByRole("button", { name: "Convert to notebook" })
+    expect(button).toBeDisabled()
+    await userEvent.click(button)
+    expect(mocks.transfer).not.toHaveBeenCalled()
   })
 })

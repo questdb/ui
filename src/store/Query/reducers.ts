@@ -324,12 +324,8 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
         ...state,
         result: action.payload,
         resultSource: action.source,
-        batchTransfer: undefined,
       }
     }
-
-    case QueryAT.SET_BATCH_TRANSFER:
-      return { ...state, batchTransfer: action.payload }
 
     case QueryAT.STOP_RUNNING: {
       return {
@@ -342,7 +338,6 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
       if (action.payload !== undefined) {
         return {
           ...state,
-          batchTransfer: undefined,
           running: action.payload,
         }
       }

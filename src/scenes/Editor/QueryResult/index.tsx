@@ -98,6 +98,26 @@ export const formatTiming = (nanos: number) => {
   return `${nanos}ns`
 }
 
+export const formatScriptRunSummary = (
+  duration: number,
+  successful: number,
+  failed: number,
+  completed: boolean,
+) => {
+  if (!completed && successful + failed === 0) {
+    return "Stopped before running any query"
+  }
+  const prefix = completed
+    ? `Running completed in ${formatTiming(duration)} with`
+    : "Stopped after running"
+  const counts = [
+    successful > 0 ? `${successful} successful` : "",
+    failed > 0 ? `${failed} failed` : "",
+  ].filter(Boolean)
+  const noun = successful + failed > 1 ? "queries" : "query"
+  return `${prefix} ${counts.join(" and ")} ${noun}`
+}
+
 const QueryResult = ({
   compiler,
   authentication,

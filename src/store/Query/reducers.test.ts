@@ -3,7 +3,6 @@ import query, { initialState } from "./reducers"
 import actions from "./actions"
 import selectors from "./selectors"
 import type { StoreShape } from "../../types"
-import { RunningType } from "../../types"
 import { NotificationType } from "./types"
 import type { QueryKey, QueryNotifications, QueryStateShape } from "./types"
 import { Type } from "../../utils/questdb"
@@ -25,48 +24,17 @@ it("ties transfer metadata to the displayed result and clears it with the result
   }
   const fromEditor = query(initialState, actions.setResult(result, 7, 42))
   expect(fromEditor.resultSource).toEqual({ bufferId: 7, fetchedAt: 42 })
-  const withBatch = query(
-    fromEditor,
-    actions.setBatchTransfer({
-      bufferId: 7,
-      notificationAt: new Date(42),
-      queries: [{ sql: "select 1" }, { sql: "select 2" }],
-      writeCount: 0,
-      omittedCount: 0,
-      hasAllResults: false,
-    }),
-  )
   const fromConversation = query(
-    withBatch,
+    fromEditor,
     actions.setResult(result, undefined, 99),
   )
   expect(fromConversation.resultSource).toEqual({
     bufferId: undefined,
     fetchedAt: 99,
   })
-  expect(fromConversation.batchTransfer).toBeUndefined()
   expect(
     query(fromConversation, actions.setResult(undefined)).resultSource,
   ).toBeUndefined()
-})
-
-it("clears a script's batch transfer when the next run starts", () => {
-  const withBatch = query(
-    initialState,
-    actions.setBatchTransfer({
-      bufferId: 7,
-      notificationAt: new Date(42),
-      queries: [{ sql: "select 1" }, { sql: "select 2" }],
-      writeCount: 0,
-      omittedCount: 0,
-      hasAllResults: false,
-    }),
-  )
-  expect(withBatch.batchTransfer).toBeDefined()
-  expect(
-    query(withBatch, actions.toggleRunning(RunningType.QUERY)).batchTransfer,
-  ).toBeUndefined()
-  expect(query(withBatch, actions.stopRunning()).batchTransfer).toBeDefined()
 })
 
 const BUFFER_ID = 1

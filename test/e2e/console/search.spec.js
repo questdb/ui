@@ -533,7 +533,7 @@ describe("search while a script runs", () => {
     // Given a script the user has just written, whose first statement is held
     // in flight (the edit gives the tab list a newer copy of the buffer than
     // the active one, which a re-activation then swaps in)
-    const script = "select 1;\nselect 'needle';"
+    const script = "select 'needle';"
     loadSearchConsole([{ value: "" }])
     cy.getEditorContent().should("be.visible")
     cy.window().then((win) =>

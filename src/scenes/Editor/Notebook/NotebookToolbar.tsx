@@ -2,14 +2,21 @@ import { trackEvent as trackConsoleEvent } from "../../../modules/ConsoleEventTr
 import { notebookFailureReason } from "../../../utils/notebooks/notebookFailureReason"
 import React, { useEffect, useRef, useState } from "react"
 import styled from "styled-components"
-import { Box, Button, IconButton, Spinner, Tooltip } from "../../../components"
+import {
+  Box,
+  Button,
+  IconButton,
+  Spinner,
+  Text,
+  Tooltip,
+} from "../../../components"
 import { AISparkle } from "../../../components/AISparkle"
 import {
   DownloadSimpleIcon,
   NotebookIcon,
   PencilSimpleLineIcon,
 } from "@phosphor-icons/react"
-import { CopyAlt } from "../../../components/icons"
+import { CopyAlt, Stop } from "../../../components/icons"
 import { color } from "../../../utils"
 import { toast } from "../../../components/Toast"
 import { useNotebookTelemetry } from "./useNotebookTelemetry"
@@ -38,9 +45,11 @@ import { NotebookRenameInput } from "./NotebookRenameInput"
 const Toolbar = styled(Box).attrs({
   align: "center",
   justifyContent: "space-between",
-})`
+})<{ $batchActive?: boolean }>`
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
+  --notebook-identity-column: ${({ $batchActive }) =>
+    $batchActive ? "minmax(22rem, 1fr)" : "minmax(0, 1fr)"};
+  grid-template-columns: var(--notebook-identity-column) max-content;
   gap: 1rem;
   width: 100%;
   max-width: 100%;
@@ -80,6 +89,60 @@ const NotebookIdentity = styled(Box).attrs({ align: "center", gap: "1rem" })`
   min-width: 0;
   overflow: hidden;
 `
+
+const BatchControls = styled(Box).attrs({ align: "center", gap: "0.8rem" })`
+  min-width: 0;
+  white-space: nowrap;
+
+  > button {
+    flex-shrink: 0;
+  }
+`
+
+const BatchStatus = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`
+
+const NotebookBatchControls = () => {
+  const { batchRun, batchSummary } = useNotebookState()
+  const { stopBatchRun } = useNotebookActions()
+  const status = batchRun?.stopping
+    ? "Stopping…"
+    : (batchRun?.label ?? batchSummary)
+  if (!status) return null
+  return (
+    <BatchControls>
+      <BatchStatus
+        role="status"
+        aria-atomic="true"
+        data-hook="notebook-batch-status"
+        title={status}
+      >
+        <Text color="contentSecondary">{status}</Text>
+      </BatchStatus>
+      {batchRun && (
+        <Button
+          variant="dangerGhost"
+          size="sm"
+          disabled={batchRun.stopping}
+          prefixIcon={<Stop size="16px" />}
+          data-hook="stop-notebook-batch"
+          onClick={stopBatchRun}
+        >
+          Stop run
+        </Button>
+      )}
+    </BatchControls>
+  )
+}
+
+export const MaximizedNotebookBatchControls = () => (
+  <Toolbar $batchActive>
+    <NotebookBatchControls />
+  </Toolbar>
+)
 
 const TitleContainer = styled(Box).attrs({ align: "center", gap: "0.5rem" })`
   min-width: 0;
@@ -145,7 +208,7 @@ const TooltipButton: React.FC<{
 
 export const NotebookToolbar: React.FC = () => {
   const trackEvent = useNotebookTelemetry()
-  const { cells, settings } = useNotebookState()
+  const { cells, settings, batchRun } = useNotebookState()
   const { updateSettings } = useNotebookActions()
   const { activeBuffer, buffers, duplicateNotebook, updateBuffer } = useEditor()
   const { openNotebookChat } = useAIConversationActions()
@@ -250,7 +313,12 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   const handleDuplicate = async () => {
-    if (typeof activeBuffer.id !== "number" || isArchived || isDuplicating)
+    if (
+      typeof activeBuffer.id !== "number" ||
+      isArchived ||
+      isDuplicating ||
+      batchRun !== null
+    )
       return
     const sourceNotebookId = activeBuffer.id
     setIsDuplicating(true)
@@ -286,7 +354,7 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   return (
-    <Toolbar data-hook="notebook-toolbar">
+    <Toolbar data-hook="notebook-toolbar" $batchActive={batchRun !== null}>
       <NotebookIdentity data-hook="notebook-toolbar-identity">
         <NotebookGlyph aria-hidden="true" />
         {isRenaming ? (
@@ -318,6 +386,7 @@ export const NotebookToolbar: React.FC = () => {
             )}
           </TitleContainer>
         )}
+        <NotebookBatchControls />
       </NotebookIdentity>
       <ToolbarActions data-hook="notebook-toolbar-actions">
         <TooltipButton tooltip={aiTooltip}>
@@ -332,7 +401,9 @@ export const NotebookToolbar: React.FC = () => {
         <TooltipButton tooltip="Duplicate notebook">
           <Button
             variant="secondary"
-            disabled={!hasBuffer || isArchived || isDuplicating}
+            disabled={
+              !hasBuffer || isArchived || isDuplicating || batchRun !== null
+            }
             onClick={() => void handleDuplicate()}
             aria-label="Duplicate notebook"
             aria-busy={isDuplicating}

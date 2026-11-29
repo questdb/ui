@@ -107,6 +107,7 @@ export const sanitizeNotebookCell = (
     item.isViewMaximized === true
   if (item.type !== "markdown") {
     if (item.mode === "draw") cell.mode = "draw"
+    if (item.reserveResultPane === true) cell.reserveResultPane = true
     const chartConfig = sanitizeChartConfig(item.chartConfig)
     if (chartConfig) cell.chartConfig = chartConfig
     const highlightConfig = sanitizeHighlightConfig(item.highlightConfig)

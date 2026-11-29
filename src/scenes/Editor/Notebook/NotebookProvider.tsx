@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react"
+import { toast } from "../../../components/Toast"
 import type { MutableRefObject } from "react"
 import { unstable_batchedUpdates } from "react-dom"
 import {
@@ -41,6 +42,7 @@ import {
   createNotebookController,
   deleteCellTransition,
   duplicateCellTransition,
+  getMountEpoch,
   moveCellDownTransition,
   moveCellUpTransition,
   registerController,
@@ -59,7 +61,7 @@ import {
   generateId,
 } from "./notebookUtils"
 import {
-  computeResultBottomHeight,
+  resultBottomHeightFor,
   discardCellResult,
   releaseCellResultPatch,
 } from "./cellSizing"
@@ -121,9 +123,22 @@ import {
 } from "./resultHydration/cellResultHydration"
 import { CellResultHydrationProvider } from "./resultHydration/CellResultHydrationContext"
 import { resetChartEntryAnimation } from "./CellChart/chartEntryAnimation"
+import { SharedSqlConfirmationDialog } from "../SharedSqlConfirmationDialog"
+import { type SharedSqlConfirmation, validateSharedSql } from "../sharedSql"
+import { statementRequestLimiter } from "../../../utils/questdb/requestLimiter"
+import { formatScriptRunSummary } from "../QueryResult"
 
 // State and actions live in SEPARATE contexts: action-only consumers never
 // re-render when state changes (the actions value is ref-stable for life).
+
+type BatchProgress = {
+  cellIds: readonly string[]
+  index: number
+  label?: string
+  stopping: boolean
+}
+
+const BATCH_SUMMARY_DURATION_MS = 3000
 
 export type NotebookState = {
   cells: NotebookCell[]
@@ -131,6 +146,8 @@ export type NotebookState = {
   focusedCellId: string | null
   maximizedCellId: string | null
   runningCellIds: Set<string>
+  batchRun: BatchProgress | null
+  batchSummary: string | null
 }
 
 export type NotebookActions = {
@@ -152,6 +169,7 @@ export type NotebookActions = {
   validateForDraw: (cellId: string) => Promise<DrawGateOutcome>
   reRunResultAt: (cellId: string, index: number) => Promise<boolean>
   cancelCell: (cellId: string) => void
+  stopBatchRun: () => void
   cancelQuery: (cellId: string, index: number) => void
   setActiveStatement: (cellId: string, statementKey: string) => void
   setCellMode: (cellId: string, mode: CellMode) => void
@@ -187,6 +205,7 @@ const NOOP_ACTIONS: NotebookActions = {
   validateForDraw: () => Promise.resolve({ granted: false }),
   reRunResultAt: () => Promise.resolve(false),
   cancelCell: () => undefined,
+  stopBatchRun: () => undefined,
   cancelQuery: () => undefined,
   setActiveStatement: () => undefined,
   setCellMode: () => undefined,
@@ -242,6 +261,8 @@ const EMPTY_STATE: NotebookState = {
   focusedCellId: null,
   maximizedCellId: null,
   runningCellIds: new Set(),
+  batchRun: null,
+  batchSummary: null,
 }
 
 const createNotebookQueryKey = (
@@ -266,8 +287,18 @@ export const NotebookProvider: React.FC<{
   bufferId: number
   preview?: boolean
 }> = ({ initialState, bufferId, preview = false, children }) => {
-  const { updateBuffer } = useEditor()
+  const { updateBuffer, takeNotebookBatch, setTabsDisabled } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
+  const batchExecutionRef = useRef<{
+    controller: AbortController
+    cellIds: ReadonlySet<string>
+    activeCellIds: Set<string>
+  } | null>(null)
+  const [batchRun, setBatchRun] = useState<BatchProgress | null>(null)
+  const [batchSummary, setBatchSummary] = useState<string | null>(null)
+  const [sharedConfirmation, setSharedConfirmation] = useState<
+    (SharedSqlConfirmation & { respond: (approved: boolean) => void }) | null
+  >(null)
 
   const [focusedCellId, setFocusedCellState] = useState<string | null>(
     initialState.focusedCellId ?? null,
@@ -294,20 +325,24 @@ export const NotebookProvider: React.FC<{
 
   const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
 
-  const { persistCells, persistImmediately, persistDebounced } =
-    useNotebookPersistence({
-      bufferId,
-      updateBuffer,
-      focusedCellIdRef,
-      maximizedCellIdRef,
-      settingsRef,
-      preview,
-      flushRefreshSnapshots: () => {
-        void cellRefreshEngineRef.current
-          ?.flushPendingSnapshots()
-          .catch(() => undefined)
-      },
-    })
+  const {
+    persistCells,
+    persistImmediately,
+    persistDebounced,
+    persistInterruptedRun,
+  } = useNotebookPersistence({
+    bufferId,
+    updateBuffer,
+    focusedCellIdRef,
+    maximizedCellIdRef,
+    settingsRef,
+    preview,
+    flushRefreshSnapshots: () => {
+      void cellRefreshEngineRef.current
+        ?.flushPendingSnapshots()
+        .catch(() => undefined)
+    },
+  })
 
   // Baselines for "previous result" highlight rules live with the notebook,
   // so a cell remount (maximize, restore) keeps them.
@@ -747,6 +782,7 @@ export const NotebookProvider: React.FC<{
           expectFullValue,
           gate,
         )
+        if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
           cellRefreshEngineRef.current?.noteCellRan(cellId)
         }
@@ -760,7 +796,7 @@ export const NotebookProvider: React.FC<{
           !cell.bottomResized
         ) {
           store.updateCell(cellId, {
-            bottomHeight: computeResultBottomHeight(cell.result, cell.value),
+            bottomHeight: resultBottomHeightFor(cell, cell.result),
           })
         }
 
@@ -786,6 +822,10 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
     ) => {
+      const batch = batchExecutionRef.current
+      if (batch?.cellIds.has(cellId) && batch.controller.signal !== signal)
+        return { ok: false, superseded: false, notStarted: true }
+
       const runId = ++notebookRunIdRef.current
       const queryKey = createNotebookQueryKey(bufferId, cellId, runId)
       const scopeKey = createNotebookScopeKey(bufferId, cellId)
@@ -858,6 +898,11 @@ export const NotebookProvider: React.FC<{
     },
     [bufferId, cancelCell, questExecution, runCellNow],
   )
+
+  const stopBatchRun = () => {
+    batchExecutionRef.current?.controller.abort()
+    setBatchRun((run) => run && { ...run, stopping: true })
+  }
 
   const deleteCell = useCallback(
     // applyTransition cancels the deleted cell's in-flight run via its cleanup.
@@ -994,8 +1039,15 @@ export const NotebookProvider: React.FC<{
           cellRefreshEngineRef.current?.noteRunFinished(cellId)
         })
     },
-    cancelCell,
-    cancelQuery: execution.cancelQuery,
+    cancelCell: (cellId) => {
+      if (batchExecutionRef.current?.activeCellIds.has(cellId)) stopBatchRun()
+      else cancelCell(cellId)
+    },
+    stopBatchRun,
+    cancelQuery: (cellId, index) => {
+      if (batchExecutionRef.current?.activeCellIds.has(cellId)) stopBatchRun()
+      else execution.cancelQuery(cellId, index)
+    },
     setActiveStatement: execution.setActiveStatement,
     setCellMode,
     clearCellResult,
@@ -1017,6 +1069,225 @@ export const NotebookProvider: React.FC<{
     applyTransition: applyTransitionPersisted,
   }
 
+  useEffect(() => {
+    if (preview) return
+    const plan = takeNotebookBatch(bufferId)
+    if (!plan) return
+
+    const controller = new AbortController()
+    const { signal } = controller
+    const mountEpoch = getMountEpoch(bufferId)
+    const cellIds = plan.cells.map(({ id }) => id)
+    const batch: NonNullable<typeof batchExecutionRef.current> = {
+      controller,
+      cellIds: new Set(cellIds),
+      activeCellIds: new Set(),
+    }
+    batchExecutionRef.current = batch
+    setBatchSummary(null)
+    setTabsDisabled(true)
+    let mounted = true
+    const unsubscribe = authSessionState.onEnd(() => controller.abort())
+    let respondToConfirmation: ((approved: boolean) => void) | undefined
+    signal.addEventListener("abort", () => respondToConfirmation?.(false), {
+      once: true,
+    })
+
+    const setProgress = (label?: string, index = -1) =>
+      setBatchRun({ cellIds, index, label, stopping: false })
+
+    const runOne = async (
+      { id, sql }: (typeof plan.cells)[number],
+      gate?: RunCellGate,
+    ) => {
+      if (signal.aborted) return
+      const cell = cellsRef.current.find((cell) => cell.id === id)
+      if (!cell || cell.value !== sql || cell.mode === "draw") return
+      batch.activeCellIds.add(id)
+      try {
+        const outcome = await liveActionsRef.current.runCell(
+          id,
+          sql,
+          signal,
+          true,
+          gate,
+        )
+        if (outcome.sessionEndedError) {
+          void persistInterruptedRun(
+            id,
+            sql,
+            outcome.sessionEndedError,
+            mountEpoch,
+          ).catch(warnPersistFailure)
+        }
+        return outcome
+      } finally {
+        batch.activeCellIds.delete(id)
+      }
+    }
+
+    const run = async () => {
+      let sequentialStartedAt: number | null = null
+      let successfulQueries = 0
+      let failedQueries = 0
+      try {
+        const sharedSql = plan.sharedSql
+        if (sharedSql !== undefined) {
+          setProgress("Checking shared queries…")
+          const validationController = new AbortController()
+          const abortValidation = () => validationController.abort()
+          signal.addEventListener("abort", abortValidation, { once: true })
+          const validation = await validateSharedSql(
+            plan.cells.map(({ sql }) => sql),
+            (sql) =>
+              statementRequestLimiter(
+                () => quest.validateQuery(sql, validationController.signal),
+                validationController.signal,
+              ),
+          )
+            .catch(() => null)
+            .finally(() => {
+              signal.removeEventListener("abort", abortValidation)
+              abortValidation()
+            })
+          if (signal.aborted) return
+          const requiresConfirmation =
+            !validation || validation.writeQueryTypes.length > 0
+          if (requiresConfirmation) {
+            setProgress()
+            const approved = await new Promise<boolean>((respond) => {
+              respondToConfirmation = respond
+              setSharedConfirmation({
+                sql: sharedSql,
+                statementCount: plan.cells.length,
+                writeQueryTypes: validation?.writeQueryTypes ?? [],
+                unclassified: validation === null,
+                respond,
+              })
+            })
+            respondToConfirmation = undefined
+            if (!approved || signal.aborted) return
+            setSharedConfirmation(null)
+          }
+          void trackEvent(ConsoleEvent.EDITOR_RUN_MULTIPLE, {
+            queryCount: plan.cells.length,
+            runAll: false,
+          })
+          if (!requiresConfirmation) {
+            let remaining = plan.cells.length
+            setProgress(`Running ${remaining} queries`)
+            const outcomes = await Promise.allSettled(
+              plan.cells.map(async (cell) => {
+                try {
+                  // The read gate checks the effective SQL and displays
+                  // statement validation errors in the affected cells.
+                  const outcome = await runOne(cell, {
+                    kind: "autoRun",
+                    initiator: "user",
+                  })
+                  if (
+                    !signal.aborted &&
+                    outcome?.deniedCode === "classify_failed" &&
+                    cellsRef.current.some(
+                      ({ id, value, mode }) =>
+                        id === cell.id && value === cell.sql && mode !== "draw",
+                    )
+                  ) {
+                    liveActionsRef.current.updateCell(cell.id, {
+                      lastRunStatus: "error",
+                      lastRunError:
+                        "Could not validate this query. Run it again to retry.",
+                    })
+                  }
+                } finally {
+                  remaining--
+                  if (remaining > 0 && !signal.aborted) {
+                    setProgress(
+                      remaining === 1
+                        ? "Running 1 query"
+                        : `Running ${remaining} queries`,
+                    )
+                  }
+                }
+              }),
+            )
+            const failure = outcomes.find(
+              (outcome) => outcome.status === "rejected",
+            )
+            if (failure?.status === "rejected") throw failure.reason
+            return
+          }
+        }
+
+        sequentialStartedAt = Date.now()
+        for (const [index, cell] of plan.cells.entries()) {
+          if (signal.aborted) break
+          setProgress(
+            `${successfulQueries + failedQueries}/${cellIds.length} queries completed`,
+            index,
+          )
+          const outcome = await runOne(cell)
+          if (signal.aborted) break
+          if (!outcome?.result) continue
+          if (outcome.ok) successfulQueries++
+          else failedQueries++
+          if (!outcome.ok && plan.stopAfterFailure) break
+        }
+      } catch (error) {
+        if (!signal.aborted)
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : "Could not finish the run.",
+          )
+      } finally {
+        unsubscribe()
+        batchExecutionRef.current = null
+        if (mounted) {
+          setTabsDisabled(false)
+          setBatchRun(null)
+          setSharedConfirmation(null)
+          if (sequentialStartedAt !== null) {
+            setBatchSummary(
+              formatScriptRunSummary(
+                (Date.now() - sequentialStartedAt) * 1e6,
+                successfulQueries,
+                failedQueries,
+                successfulQueries + failedQueries === cellIds.length,
+              ),
+            )
+          }
+        }
+      }
+    }
+    void run()
+
+    return () => {
+      mounted = false
+      controller.abort()
+      unsubscribe()
+      if (batchExecutionRef.current === batch) setTabsDisabled(false)
+    }
+  }, [
+    bufferId,
+    cellsRef,
+    persistInterruptedRun,
+    preview,
+    quest,
+    setTabsDisabled,
+    takeNotebookBatch,
+    warnPersistFailure,
+  ])
+
+  useEffect(() => {
+    if (!batchSummary) return
+    const timeout = window.setTimeout(
+      () => setBatchSummary(null),
+      BATCH_SUMMARY_DURATION_MS,
+    )
+    return () => window.clearTimeout(timeout)
+  }, [batchSummary])
+
   const stateValue = useMemo<NotebookState>(
     () => ({
       cells: store.cells,
@@ -1024,6 +1295,8 @@ export const NotebookProvider: React.FC<{
       focusedCellId,
       maximizedCellId,
       runningCellIds: execution.runningCellIds,
+      batchRun,
+      batchSummary,
     }),
     [
       store.cells,
@@ -1031,6 +1304,8 @@ export const NotebookProvider: React.FC<{
       focusedCellId,
       maximizedCellId,
       execution.runningCellIds,
+      batchRun,
+      batchSummary,
     ],
   )
 
@@ -1067,6 +1342,11 @@ export const NotebookProvider: React.FC<{
               <CellResultHydrationProvider value={resultHydration}>
                 <ResultTrendProvider value={resultTrendStore}>
                   {children}
+                  <SharedSqlConfirmationDialog
+                    confirmation={sharedConfirmation}
+                    onConfirm={() => sharedConfirmation?.respond(true)}
+                    onCancel={() => sharedConfirmation?.respond(false)}
+                  />
                 </ResultTrendProvider>
               </CellResultHydrationProvider>
             </CellVirtualizationProvider>
