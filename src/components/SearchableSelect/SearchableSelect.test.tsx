@@ -153,6 +153,30 @@ describe("SearchableSelect selection order", () => {
     )
   })
 
+  it.each([
+    ["deselects", "gamma", "false"],
+    ["selects", "beta", "true"],
+  ])(
+    "keeps the highlight under a still pointer after a click %s the row",
+    async (_toggle, name, selected) => {
+      // Given
+      const user = userEvent.setup()
+      renderList()
+      const input = open()
+      const row = () => screen.getByRole("option", { name })
+      await user.pointer({ target: row() })
+      // When: a still mouse presses and releases without moving.
+      await user.pointer({ keys: "[MouseLeft]", target: row() })
+      // Then: the row under the pointer stays highlighted, but Enter would
+      // close rather than toggle it back.
+      expect(row()).toHaveAttribute("aria-selected", selected)
+      expect(row()).toHaveAttribute("data-highlighted")
+      expect(input).not.toHaveAttribute("aria-activedescendant")
+      await user.pointer({ target: input })
+      expect(row()).not.toHaveAttribute("data-highlighted")
+    },
+  )
+
   it("pins the new selection when reopened", () => {
     // Given
     renderList()

@@ -57,7 +57,13 @@ let nextId = 0
 const itemKey = (item: ListItem<SearchableSelectOption>) =>
   `${item.option === null ? "custom" : "option"}:${item.value}`
 
-type ActiveItem = { key: string; origin: "keyboard" | "pointer" | "toggled" }
+// After a toggle, the row is where arrows resume, but Enter closes instead
+// of toggling it back. A key toggle ("toggled") drops the highlight; a click
+// under a still pointer ("clicked") keeps it, as hovered, until it leaves.
+type ActiveItem = {
+  key: string
+  origin: "keyboard" | "pointer" | "toggled" | "clicked"
+}
 
 const defaultItem = <O extends SearchableSelectOption>(
   filtered: ListItem<O>[],
@@ -278,7 +284,8 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
         (item) => !item.disabled && itemKey(item) === active.key,
       )
     : -1
-  const focusedIndex = active?.origin === "toggled" ? -1 : navigationIndex
+  const highlightedIndex = active?.origin === "toggled" ? -1 : navigationIndex
+  const focusedIndex = active?.origin === "clicked" ? -1 : highlightedIndex
 
   const changeQuery = (nextQuery: string) => {
     setQuery(nextQuery)
@@ -286,7 +293,11 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
   }
 
   const clearPointer = () => {
-    setActive((current) => (current?.origin === "pointer" ? null : current))
+    setActive((current) =>
+      current?.origin === "pointer" || current?.origin === "clicked"
+        ? null
+        : current,
+    )
   }
 
   const changeOpen = (nextOpen: boolean, activateFirst = false) => {
@@ -308,13 +319,13 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     changeOpen(false)
   }
 
-  const selectItem = (item: ListItem<O>, fromActiveKey = false) => {
+  const selectItem = (item: ListItem<O>, origin?: "toggled" | "clicked") => {
     if (item.disabled) return
     onSelect(item.value, item.option)
     if (multiple) {
-      if (fromActiveKey && query === "" && item.option) {
-        // Remember where arrows should resume without making Enter undo the pick.
-        setActive({ key: itemKey(item), origin: "toggled" })
+      // Without a search, a listed option keeps its row after the toggle.
+      if (origin && query === "" && item.option) {
+        setActive({ key: itemKey(item), origin })
       } else {
         changeQuery("")
       }
@@ -363,7 +374,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     ) {
       event.preventDefault()
       if (focusedIndex >= 0) {
-        selectItem(filtered[focusedIndex], true)
+        selectItem(filtered[focusedIndex], "toggled")
         return
       }
       const typed = query.trim()
@@ -537,7 +548,9 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                       aria-disabled={item.disabled || undefined}
                       aria-posinset={index + 1}
                       aria-setsize={filtered.length}
-                      data-highlighted={focusedIndex === index ? "" : undefined}
+                      data-highlighted={
+                        highlightedIndex === index ? "" : undefined
+                      }
                       data-disabled={item.disabled ? "" : undefined}
                       data-hook={`${dataHookBase}-item`}
                       onPointerMove={(event) => {
@@ -551,10 +564,17 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                         }
                       }}
                       onPointerLeave={
-                        focusedIndex === index ? clearPointer : undefined
+                        highlightedIndex === index ? clearPointer : undefined
                       }
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => selectItem(item)}
+                      onClick={() =>
+                        selectItem(
+                          item,
+                          activeOrigin === "pointer" && focusedIndex === index
+                            ? "clicked"
+                            : undefined,
+                        )
+                      }
                     >
                       <ItemLabel>
                         {item.create ? `Add “${item.label}”` : item.label}
