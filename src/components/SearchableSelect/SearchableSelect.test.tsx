@@ -177,6 +177,103 @@ describe("SearchableSelect selection order", () => {
     },
   )
 
+  const highlightedRows = () =>
+    screen
+      .getAllByRole("option")
+      .filter((option) => option.hasAttribute("data-highlighted"))
+      .map((option) => option.textContent)
+
+  type User = ReturnType<typeof userEvent.setup>
+  const clickWithoutMoving = (user: User, target: HTMLElement) =>
+    user.pointer({ keys: "[MouseLeft]", target })
+
+  // Every origin the active row can have while the pointer rests on beta.
+  it.each<[string, (user: User, beta: HTMLElement) => Promise<void> | void]>([
+    ["hovered", () => undefined],
+    ["clicked", (user, beta) => clickWithoutMoving(user, beta)],
+    ["arrowed past", (user) => user.keyboard("{ArrowDown}")],
+    ["toggled with Enter", (user) => user.keyboard("{Enter}")],
+    [
+      "scrolled",
+      () => {
+        fireEvent.scroll(screen.getByTestId("virtuoso-scroller"))
+      },
+    ],
+  ])(
+    "keeps a row highlighted under a still pointer through repeated clicks once %s",
+    async (_origin, settle) => {
+      // Given: the pointer rests on beta.
+      const user = userEvent.setup()
+      renderList()
+      const input = open()
+      const beta = () => screen.getByRole("option", { name: "beta" })
+      await user.pointer({ target: beta() })
+      await settle(user, beta())
+      for (let click = 1; click <= 3; click++) {
+        const wasSelected = beta().getAttribute("aria-selected") === "true"
+        // When: a still mouse presses and releases again.
+        await clickWithoutMoving(user, beta())
+        // Then: beta toggles and is the only highlighted row, which Enter
+        // would not toggle back.
+        expect(beta()).toHaveAttribute("aria-selected", String(!wasSelected))
+        expect(highlightedRows()).toEqual(["beta"])
+        expect(input).not.toHaveAttribute("aria-activedescendant")
+      }
+      await user.pointer({ target: input })
+      expect(highlightedRows()).toEqual([])
+    },
+  )
+
+  it.each([
+    ["{ArrowDown}", "delta"],
+    ["{ArrowUp}", "alpha"],
+    ["a", null],
+  ])(
+    "after repeated still clicks on a row, %s moves the highlight to %s",
+    async (keys, next) => {
+      // Given: beta was selected and deselected under a still pointer.
+      const user = userEvent.setup()
+      renderList()
+      const input = open()
+      const beta = screen.getByRole("option", { name: "beta" })
+      await user.pointer({ target: beta })
+      await clickWithoutMoving(user, beta)
+      await clickWithoutMoving(user, beta)
+      // When
+      await user.keyboard(keys)
+      // Then: arrows resume from beta; typing a query drops the highlight.
+      expect(highlightedRows()).toEqual(next ? [next] : [])
+      if (next) {
+        expect(input).toHaveAttribute(
+          "aria-activedescendant",
+          screen.getByRole("option", { name: next }).id,
+        )
+      } else {
+        expect(input).not.toHaveAttribute("aria-activedescendant")
+      }
+      expect(screen.getByRole("option", { name: "beta" })).toHaveAttribute(
+        "aria-selected",
+        "false",
+      )
+    },
+  )
+
+  it("closes on Enter after repeated still clicks without toggling the row back", async () => {
+    // Given: beta was selected and deselected under a still pointer.
+    const user = userEvent.setup()
+    renderList()
+    open()
+    const beta = screen.getByRole("option", { name: "beta" })
+    await user.pointer({ target: beta })
+    await clickWithoutMoving(user, beta)
+    await clickWithoutMoving(user, beta)
+    // When
+    await user.keyboard("{Enter}")
+    // Then: only gamma stays selected.
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(screen.getByRole("button", { name: "Series: gamma" })).toHaveFocus()
+  })
+
   it("pins the new selection when reopened", () => {
     // Given
     renderList()
@@ -309,6 +406,23 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
       )
     },
   )
+
+  it("closes a single-select on a still click of the hovered row", async () => {
+    // Given
+    const { user, trigger, row, onSelect } = picker({ multiple: false })
+    await user.keyboard("{Enter}")
+    await user.pointer({ target: row("cost_actual") })
+    // When
+    await user.pointer({ keys: "[MouseLeft]", target: row("cost_actual") })
+    // Then
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(onSelect).toHaveBeenCalledWith(
+      "cost_actual",
+      expect.objectContaining({ value: "cost_actual" }),
+    )
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
 
   it("navigates a single-select on opening but leaves Space available for typing", async () => {
     // Given

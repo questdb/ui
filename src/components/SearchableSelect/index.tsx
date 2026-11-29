@@ -567,14 +567,8 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                         highlightedIndex === index ? clearPointer : undefined
                       }
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() =>
-                        selectItem(
-                          item,
-                          activeOrigin === "pointer" && focusedIndex === index
-                            ? "clicked"
-                            : undefined,
-                        )
-                      }
+                      // The pointer rests on the clicked row, whatever was active.
+                      onClick={() => selectItem(item, "clicked")}
                     >
                       <ItemLabel>
                         {item.create ? `Add “${item.label}”` : item.label}
