@@ -43,6 +43,8 @@ type Props<O extends SearchableSelectOption> = {
   dataHookBase?: string
   ariaLabel?: string
   ariaInvalid?: boolean
+  // Defaults to SelectMenuControl's size, so the two match side by side.
+  labelFontSize?: string
   // When false, typing filters but never offers to add the typed name.
   // Enter without an active row then requires an unambiguous match.
   allowCreate?: boolean
@@ -201,6 +203,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
   dataHookBase = "searchable-select",
   ariaLabel,
   ariaInvalid,
+  labelFontSize = "1.3rem",
   allowCreate = true,
 }: Props<O>) => {
   const [open, setOpen] = useState(false)
@@ -405,7 +408,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
           ref={triggerRef}
           className={className}
           label={triggerLabel}
-          labelFontSize="1.2rem"
+          labelFontSize={labelFontSize}
           fullWidth
           aria-label={
             ariaLabel && value && ariaLabel !== value

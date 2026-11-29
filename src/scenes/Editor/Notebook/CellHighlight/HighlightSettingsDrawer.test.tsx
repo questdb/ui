@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../../test/component"
 import React, { useState } from "react"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { describe, expect, it, vi } from "vitest"
@@ -109,6 +109,23 @@ describe("highlight settings validation", () => {
     expect(onClear).toHaveBeenCalledOnce()
     expect(onSave).not.toHaveBeenCalled()
   })
+})
+
+it("sizes the column pickers' labels like the drawer's compact selects", () => {
+  // Given
+  renderComponent(<Fixture onSave={vi.fn()} onClear={vi.fn()} />)
+  // When
+  fireEvent.click(screen.getByRole("button", { name: "Highlight rules" }))
+  // Then: the drawer's compact control font size, 1.2rem.
+  const labelSize = (name: string | RegExp) => {
+    const trigger = screen.getByRole("button", { name })
+    return getComputedStyle(within(trigger).getByText(trigger.title)).fontSize
+  }
+  expect({
+    identity: labelSize("Match rows using: k"),
+    column: labelSize("Column: v"),
+    condition: labelSize(/^Condition/),
+  }).toEqual({ identity: "1.2rem", column: "1.2rem", condition: "1.2rem" })
 })
 
 it.each(["pointer", "keyboard", "typed"])(

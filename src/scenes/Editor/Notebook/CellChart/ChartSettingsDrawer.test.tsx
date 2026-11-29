@@ -9,7 +9,7 @@ import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { ChartSettingsDrawer } from "./ChartSettingsDrawer"
 import { buildEchartsOption } from "./buildEchartsOption"
 import { inferChartConfig } from "./inferChartConfig"
-import type { ChartConfig, QueryChart } from "./chartTypes"
+import { CHART_TYPES, type ChartConfig, type QueryChart } from "./chartTypes"
 
 const textFallback = [
   { name: "bucket", type: "BOOLEAN" },
@@ -78,9 +78,38 @@ const setup = (
   return { user, button, save, choose, onSave, plotted }
 }
 
+// Name and label font size of every SelectMenuControl or SearchableSelect
+// trigger: both show their value as the label and title.
+const pickerLabelSizes = () =>
+  within(screen.getByRole("dialog", { name: "Chart settings" }))
+    .getAllByRole("button")
+    .filter((button) => button.hasAttribute("aria-haspopup") && button.title)
+    .map((button) => [
+      button.getAttribute("aria-label"),
+      getComputedStyle(within(button).getByText(button.title)).fontSize,
+    ])
+
 const option = (name: string, selected: boolean) =>
   screen.getByRole("option", { name, selected })
 const search = () => screen.getByRole("combobox", { name: "Series" })
+
+describe("chart settings field pickers", () => {
+  it.each(CHART_TYPES)(
+    "sizes every %s picker label like SelectMenuControl",
+    (type) => {
+      // Given / When
+      setup([{ name: "bucket", type: "SYMBOL" }, sales], [["a", 10]], {
+        type,
+        yColumns: ["sales"],
+      })
+      // Then: X-axis, Chart type and the type's own fields read at the
+      // SelectMenuControl default, 1.3rem.
+      const sizes = pickerLabelSizes()
+      expect(sizes.length).toBeGreaterThan(2)
+      expect(sizes).toEqual(sizes.map(([name]) => [name, "1.3rem"]))
+    },
+  )
+})
 
 describe("chart settings Series and Pie conversion", () => {
   it("rechecks an inferred Boolean without losing the untouched VARCHAR fallback", async () => {

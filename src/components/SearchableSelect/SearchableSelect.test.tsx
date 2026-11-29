@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { renderComponent } from "../../test/component"
+import { SelectMenuControl } from "../SelectMenu"
 import { SearchableSelect } from "."
 
 const options = [
@@ -179,6 +180,48 @@ describe("SearchableSelect selection order", () => {
       "gamma",
     ])
   })
+})
+
+describe("SearchableSelect trigger", () => {
+  const labelSize = (name: string, text: string) =>
+    getComputedStyle(
+      within(screen.getByRole("button", { name })).getByText(text),
+    ).fontSize
+
+  it.each([undefined, "1.4rem"])(
+    "sizes its label like SelectMenuControl given labelFontSize %s",
+    (labelFontSize) => {
+      // Given: both pickers share forms such as the chart settings.
+      renderComponent(
+        <>
+          <SelectMenuControl
+            name="type"
+            ariaLabel="Type"
+            value="line"
+            options={[{ label: "Line", value: "line" }]}
+            onValueChange={vi.fn()}
+            labelFontSize={labelFontSize}
+          />
+          <SearchableSelect
+            ariaLabel="Series"
+            options={options}
+            value="price"
+            onSelect={vi.fn()}
+            onReset={vi.fn()}
+            labelFontSize={labelFontSize}
+          />
+        </>,
+      )
+      // When
+      const sizes = [
+        labelSize("Type: Line", "Line"),
+        labelSize("Series: price", "price"),
+      ]
+      // Then: SelectMenuControl's default is 1.3rem.
+      const expected = labelFontSize ?? "1.3rem"
+      expect(sizes).toEqual([expected, expected])
+    },
+  )
 })
 
 describe("SearchableSelect keyboard and pointer interaction", () => {
