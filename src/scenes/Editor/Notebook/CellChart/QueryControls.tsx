@@ -1,4 +1,4 @@
-import React from "react"
+import React, { useState } from "react"
 import styled from "styled-components"
 import {
   Button,
@@ -11,7 +11,12 @@ import {
 import { HighlightedSql } from "../../../../components/HighlightedSql"
 import type { ChartType, QueryChart, SeriesAxis } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
-import { availableChartTypes, findOhlc, groupColumns } from "./inferChartConfig"
+import {
+  availableChartTypes,
+  classifyColumn,
+  findOhlc,
+  groupColumns,
+} from "./inferChartConfig"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
   CheckboxRow,
@@ -104,22 +109,26 @@ type ColumnOption = { label: string; value: string }
 
 const summarizeSeries = (value: string[], options: ColumnOption[]): string => {
   if (value.length === 0) return "None selected"
-  if (value.length === options.length && options.length > 0)
-    return `All (${options.length})`
+  // Selected-only fallback columns are also visible and checked.
+  const count = new Set([...value, ...options.map((option) => option.value)])
+    .size
+  if (value.length === count) return `All (${count})`
   if (value.length <= 2) return value.join(", ")
-  return `${value.length} of ${options.length}`
+  return `${value.length} of ${count}`
 }
 
-// Toggles a series and keeps the columns' query order, so persisted
-// selections stay stable across toggles.
 const toggleSeries = (
   value: string[],
   name: string,
-  options: ColumnOption[],
+  columns: QueryTab["columns"],
 ): string[] => {
   if (value.includes(name)) return value.filter((v) => v !== name)
+  // Keep present fallback series too, but preserve the existing behavior of
+  // dropping missing names on addition. Removal preserves survivor order.
   const next = new Set([...value, name])
-  return options.filter((o) => next.has(o.value)).map((o) => o.value)
+  return columns.flatMap((column) =>
+    next.delete(column.name) ? [column.name] : [],
+  )
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({
@@ -133,6 +142,9 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   onSetQuery,
   telemetry,
 }) => {
+  // Until the Value is picked, this is a menu choice, not a draft change.
+  const [pieValueFor, setPieValueFor] = useState<QueryChart>()
+  const choosingPieValue = pieValueFor === query
   const groups = groupColumns(activeTab.columns)
   const hasOhlc = !!findOhlc(groups.numeric)
   const baseTypes = availableChartTypes(groups, hasOhlc)
@@ -143,10 +155,45 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     label: c.name,
     value: c.name,
   }))
+  const seriesOptions = activeTab.columns
+    .filter(
+      (c) =>
+        classifyColumn(c) === "numeric" ||
+        (c.type?.toUpperCase() === "BOOLEAN" &&
+          activeTab.inferredChart.yColumns.includes(c.name)),
+    )
+    .map((c) => ({ label: c.name, value: c.name }))
+  const selectedSeries = [...new Set(query.yColumns)]
   const partitionCandidates = groups.categorical.filter(
     (c) => c.name !== xColumn,
   )
   const idx = activeTab.index
+
+  const changeType = (type: ChartType) => {
+    setPieValueFor(undefined)
+    const patch: Partial<QueryChart> = { type }
+    if (type === "pie" && query.type !== "pie") {
+      const value = query.yColumns.find((name) =>
+        numericOptions.some((option) => option.value === name),
+      )
+      if (value === undefined) {
+        setPieValueFor(query)
+        return
+      }
+      if (value !== query.yColumns[0]) {
+        patch.yColumns = [
+          value,
+          ...query.yColumns.filter((name) => name !== value),
+        ]
+      }
+    }
+    if (type === "candlestick" && !query.ohlc) {
+      const oh = findOhlc(groups.numeric)
+      if (oh) patch.ohlc = oh
+    }
+    telemetry?.onTypeChange?.(query.type, type)
+    onUpdateQuery(patch)
+  }
 
   return (
     <QueryCard>
@@ -187,16 +234,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           name={`type-${idx}`}
           ariaLabel="Chart type"
           value={query.type}
-          onValueChange={(value) => {
-            const type = value as ChartType
-            telemetry?.onTypeChange?.(query.type, type)
-            const patch: Partial<QueryChart> = { type }
-            if (type === "candlestick" && !query.ohlc) {
-              const oh = findOhlc(groups.numeric)
-              if (oh) patch.ohlc = oh
-            }
-            onUpdateQuery(patch)
-          }}
+          onValueChange={(value) => changeType(value as ChartType)}
           options={types.map((t) => ({ label: TYPE_LABELS[t], value: t }))}
         />
       </Field>
@@ -251,18 +289,25 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         </FieldGroup>
       )}
 
-      {query.type === "pie" && (
+      {(query.type === "pie" || choosingPieValue) && (
         <Field>
-          <FieldLabel>Value</FieldLabel>
+          <FieldLabel>
+            {choosingPieValue ? "Value for Pie" : "Value"}
+          </FieldLabel>
           <SelectMenuControl
             name={`value-${idx}`}
             ariaLabel="Value column"
-            value={query.yColumns[0] ?? ""}
-            onValueChange={(value) =>
-              onUpdateQuery({
-                yColumns: value ? [value] : [],
-              })
-            }
+            value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
+            onValueChange={(value) => {
+              if (choosingPieValue) {
+                if (!value) return
+                telemetry?.onTypeChange?.(query.type, "pie")
+                setPieValueFor(undefined)
+                onUpdateQuery({ type: "pie", yColumns: [value] })
+              } else {
+                onUpdateQuery({ yColumns: value ? [value] : [] })
+              }
+            }}
             options={[{ label: "Select column", value: "" }, ...numericOptions]}
           />
         </Field>
@@ -279,13 +324,13 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           <FieldLabel>Series</FieldLabel>
           <SearchableSelect
             ariaLabel="Series"
-            options={numericOptions}
-            value={summarizeSeries(query.yColumns, numericOptions)}
-            selectedValues={query.yColumns}
+            options={seriesOptions}
+            value={summarizeSeries(selectedSeries, seriesOptions)}
+            selectedValues={selectedSeries}
             allowCreate={false}
             onSelect={(name) =>
               onUpdateQuery({
-                yColumns: toggleSeries(query.yColumns, name, numericOptions),
+                yColumns: toggleSeries(query.yColumns, name, activeTab.columns),
               })
             }
             onReset={() => onUpdateQuery({ yColumns: [] })}

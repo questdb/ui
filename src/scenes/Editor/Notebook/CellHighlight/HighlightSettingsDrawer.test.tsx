@@ -2,6 +2,8 @@
 import { renderComponent } from "../../../../test/component"
 import React, { useState } from "react"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { VirtuosoMockContext } from "react-virtuoso"
 import { describe, expect, it, vi } from "vitest"
 import { Button } from "../../../../components/Button"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
@@ -108,3 +110,39 @@ describe("highlight settings validation", () => {
     expect(onSave).not.toHaveBeenCalled()
   })
 })
+
+it.each(["pointer", "keyboard", "typed"])(
+  "closes row matching on Enter after a %s pick",
+  async (method) => {
+    // Given
+    const user = userEvent.setup()
+    renderComponent(
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <Fixture onSave={vi.fn()} onClear={vi.fn()} />
+      </VirtuosoMockContext.Provider>,
+    )
+    await user.click(screen.getByRole("button", { name: "Highlight rules" }))
+    const trigger = screen.getByRole("button", { name: "Match rows using: k" })
+    if (method === "keyboard") {
+      trigger.focus()
+      await user.keyboard("{ArrowDown}")
+    } else {
+      await user.click(trigger)
+    }
+    // When: add the existing v, even if the picker offers to create “V”.
+    if (method === "pointer") {
+      await user.click(
+        screen.getByRole("option", { name: "v", selected: false }),
+      )
+    } else {
+      await user.keyboard(method === "typed" ? "V{Enter}" : "{ArrowDown} ")
+    }
+    await user.keyboard("{Enter}")
+    // Then: the second Enter closes without toggling v back off.
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(trigger).toHaveTextContent("v, k")
+  },
+)
