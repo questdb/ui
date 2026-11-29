@@ -168,6 +168,16 @@ and risk agents only read, so they run in parallel. Falsifiers run in
 parallel too: their test runs wait in the machine-wide budget ("Running heavy
 commands").
 
+Resolve project agents from the checkout that supplies the review skill and
+`.pi/agents` (`<REPO>`), not a detached worktree under `<RV>`. Before Step 1b,
+check `subagent({ action: "list", cwd: "<REPO>", agentScope: "project" })` can
+see the executable project `risk-assessor` and, at levels 1–3, `review-prober`.
+If a required role is missing, return `NOT RUN` with its name and the launch
+directory. Use that same `cwd: "<REPO>"` for the project agent launches (on
+the outer call for a workflow). Treat `<REPO>` as read-only; pass the pinned
+revision IDs and absolute scratch paths as inputs. The launch directory is
+not the code or build under review.
+
 For parallel launches, leave `sessionDir` unset so Pi allocates a separate
 session path per child. A shared `sessionDir` can make children collide on
 `run-0/session.jsonl`. When saving review outputs, use distinct output files
@@ -990,6 +1000,12 @@ from this skill. **A falsifier receives only:**
   and `<RV>/probe` with its lock rule;
 - relevant file names and raw artifact paths;
 - probe rules:
+  - Read the reviewed code from the named scratch worktree (or the pinned
+    Git revision), never from the agent's launch checkout. In each shell
+    call that runs a probe, explicitly `cd` to its assigned absolute
+    worktree before running tools. Before the first run for each side,
+    check the scratch HEAD matches the assigned SHA. A mismatch is not
+    evidence; do not fall back to the launch checkout.
   - a probe that only adds a test writes it under `<RV>/head` or `<RV>/base`
     `src/` with a unique name (`src/zz-probe-<id>.test.ts`), runs it with
     `node "<REPO>/scripts/with-slots.mjs" 1 -- env TZ=UTC yarn vitest run

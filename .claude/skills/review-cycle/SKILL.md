@@ -1,7 +1,7 @@
 ---
 name: review-cycle
 description: Review a Web Console PR, fix what the review admits with parallel fixer agents that see the history of earlier findings and fixes, and review again until it converges; then confirm with a fresh review that sees no history. Use when the user runs /review-cycle or asks to review and fix a PR in a loop.
-argument-hint: "[PR number or URL | --range=<base>..<head>] [--settled=<file>] [--max-fixers=N]"
+argument-hint: "[PR number or URL | --range=<base>..<head>] [--settled=<file>] [--max-fixers=N] [--limit=N]"
 ---
 
 # Review cycle
@@ -30,6 +30,8 @@ fixers always see the history of the findings and fixes near theirs.
   choices). Every review gets it; answers the user gives during the cycle
   are added to it.
 - `--max-fixers=N`: fixers running at once; default 4.
+- `--limit=N`: maximum cycle rounds (defined below). Omit for
+  no limit. If supplied, require a positive integer before starting work.
 
 ## Setup
 
@@ -42,7 +44,8 @@ fixers always see the history of the findings and fixes near theirs.
    the orchestrator checkout for skill files (not copies in fixer worktrees).
    Copy `--settled` to `$STATE/settled.md`, or create it empty.
    Create `$STATE/ledger.md`
-   (below). Record `START=$(git rev-parse HEAD)`.
+   (below). Save the original `START=$(git rev-parse HEAD)` in
+   `$STATE/start.sha`; retain it on retry and resume.
    Create `BUILD_CACHE=$(mktemp -d /tmp/review-cycle-builds.XXXXXX)`
    separately from `$STATE` and record it in `$STATE/build-cache.path`.
    Keep the same path across rounds, retries and discussion, never another
@@ -79,23 +82,34 @@ fixers always see the history of the findings and fixes near theirs.
 `$STATE/ledger.md` is the cycle's memory, one row per finding, never
 deleted:
 
-| ID | Round | Review | Severity | Files | Class | Status | Fix commits |
-|---|---|---|---|---|---|---|---|
+| ID | Pass | Review | Severity | Files | Class | Origin / evidence | Status | Fix commits |
+|---|---|---|---|---|---|---|---|---|
 
-- **ID** is `R<round>-<review id>` (`R1-M2`), unique without regard to case
-  (macOS file names ignore case).
+- **ID** is `R<pass>-<review id>` (`R1-M2`), unique without regard to case
+  (macOS file names ignore case). Pass IDs are numbered across the whole
+  cycle and do not reset when a cycle round changes.
 - **Class** is a short kebab-case root cause (`trigger-name-omits-value`),
   set by the fixer; reuse an existing class when it fits.
+- **Origin / evidence:** Step 2's cause and a short reason or evidence link;
+  leave blank for non-actionable findings not attributed in this step. This
+  is separate from in-diff versus out-of-diff breakage.
 - **Status:** open, fixed, rejected (a fixer showed the finding is false;
   see step 2), asked, listed (Deferred or Adjacent), or stuck.
 
 ## The cycle
 
-Number rounds from 1. A round is one review plus the fixes of what it
-found. There is no round limit; the stop rules below end a cycle that does
-not converge.
+A **cycle round** is the L2 review/fix loop through one fresh L3 review.
+Start cycle round 1 at Step 1. L2 passes and their fixes stay in that round;
+only actionable findings from a valid L3 can start the next round (Step 5).
+Number review passes separately from 1 across the entire cycle; use the
+pass number in finding and fixer group IDs.
 
-Start at step 1. For either review (steps 1 and 5), resolve the local cycle
+Record the configured limit (or unlimited), current cycle round and next
+pass in the checkpoint. Retain them on retry, discussion and resume;
+change the limit only if the user explicitly asks. The limit does not cap
+L2 passes within a round; the existing stuck and failure rules still apply.
+
+For either review (steps 1 and 5), resolve the local cycle
 branch's current HEAD just before launching the Review template. On retry
 or resume, pause if HEAD differs from the SHA pinned for that review.
 Always pass `--range=<pinned base SHA>..<local HEAD SHA>`, even if a PR was
@@ -117,7 +131,7 @@ are `NOT RUN`, not a no-findings review.
 
 If a review returns `NOT RUN`, report the reason and retry once at the same
 level and revision, without
-rerunning cleanup or counting another round. If the retry also cannot run,
+rerunning cleanup or advancing the pass or cycle round. If the retry cannot run,
 stop and report the cycle as incomplete. Record and report valid reviews
 before branching. A `needs discussion` verdict pauses the cycle for the
 user's decision, even if there are no fixable findings. Record the answer
@@ -126,30 +140,54 @@ in `settled.md` and rerun the same review before continuing.
 ### 1. Run a level-2 review
 
 - Launch `review-pr-runner` with the Review template: level 2,
-  `--settled=$STATE/settled.md`, and from round 2 on `--prior` = every
+  `--settled=$STATE/settled.md`, and on later passes `--prior` = every
   earlier report of this cycle.
-- Add every finding to the ledger. Fix: Blocking, Moderate and Minor
-  findings. List: Deferred and Adjacent findings; they are not fixed.
-- Report to the user (see "Report after every review").
-- If there are findings to fix, go to step 2.
-- Otherwise, skip to step 5.
+- Add every finding to the ledger. List Deferred and Adjacent findings.
+  Use Step 2 to attribute and group Blocking, Moderate and Minor findings
+  before dispatch. Report the verdict and these dispositions to the user.
+- Send ready groups to Step 3. If none are ready, go to Step 5 only when no
+  `open`, `asked` or `stuck` findings remain. Otherwise checkpoint and
+  report incomplete, unless waiting for a user decision.
 
 ### 2. Attribute and group
 
-For each finding to fix, look at its file and lines with `git log -L
-<start>,<end>:<file> START..HEAD`:
+For each Blocking, Moderate or Minor candidate, record its cause before
+dispatching a fixer. Reuse review evidence; compare the same behavior at the
+pinned merge base, the original `START`, and the reviewed HEAD as needed:
 
-- **A finding in lines an earlier fix of this cycle changed** is that fix's
-  regression. It joins a group with that fix's ledger rows, and the fixer is
-  told to revise the earlier fix, not to patch on top.
-- **A finding that comes back** (the same problem at the same place, or the
-  same class at a new place, after a fix) means the fixes so far treated
-  instances, not the cause. Its group becomes a **general-fix group**: the
-  fixer gets every ledger row of that class with all their fix commits, and
-  is told to find the shared cause and replace the earlier fixes with one
-  general change where that is correct, reverting or cleaning up what the
-  general change makes unneeded. The cycle handles this itself; it is not a
-  question for the user.
+- `original`: the original PR introduces or worsens the failure, or exposes
+  it on a new path. Fix that behavior without expanding what the PR does.
+- `cycle:<sha>`: an earlier cycle patch introduces or worsens the failure, or
+  exposes it on a new path. Name the picked commit and the affected behavior,
+  even at an unchanged callsite. Group with the earlier fix and prefer
+  revising or removing it to patching on top. If removing it reopens an
+  original finding, keep that finding open and address it in the same group.
+- `pre-existing`: the base has the same or worse behavior and no new path is
+  exposed. List it as Adjacent; do not dispatch a fix or change the review
+  report's verdict.
+- `unresolved`: the evidence cannot attribute the failure. Make one focused
+  evidence check; if still unresolved, mark it `stuck` and report why. Do
+  not guess or turn it into a fixer assignment.
+
+Use changed-line history (such as `git log -L <start>,<end>:<file> START..HEAD`)
+as a clue, not proof. Trace the changed behavior through its caller. Reuse
+the earlier result for an identical report with no new evidence.
+
+**When a later pass finds a second failure in a behavior already fixed
+in this cycle**, group the whole behavior even if the new finding has a
+different class, file or caller. Sharing a file alone is not recurrence. Send one general-fix group
+the relevant ledger rows, commits and smallest complete user flow. Require
+a choice among simplifying, replacing or removing the earlier fix before
+adding code. Verify the original failure and regressions together in that
+flow, including affected unchanged callers. Keep the fix within the behavior
+the PR set out to change.
+
+If that consolidated fix cannot pass the focused check or the next review
+shows the same behavior still broken, mark the unresolved rows for that
+group `stuck` and finish the other ready groups. Do not retry it on a new
+finding ID alone. Reopen only with new causal evidence or a concrete,
+materially simpler approach. Record the attempt and reason in the ledger
+checkpoint so retry or resume cannot reset the rule.
 
 - **A finding a fixer rejected earlier** (same problem, same place), raised
   again without evidence the rejection's reason does not cover, stays
@@ -159,7 +197,7 @@ Then group: findings that share a file, a component or a ledger class go to
 one fixer, so that one fixer sees the whole of a related problem and two
 fixers never edit the same file. Minor findings form groups of at most five
 (6 Minor findings make two groups, 11 make three), related ones together.
-Each group gets an ID (`R<round>-G<n>`) and a disjoint list of allowed paths.
+Each group gets an ID (`R<pass>-G<n>`) and a disjoint list of allowed paths.
 Pass that list to the fixer, including tests and identified shared code.
 Regroup overlapping work before edits.
 
@@ -189,12 +227,9 @@ rolling pool: refill when a finished result is consumed and the slot is
 free. Respect the native capacity shown in Setup. Every fixer gets:
 
 - its findings, verbatim from the review's finding files;
-- **the history:** the ledger rows of earlier rounds that share a file or a
-  class with its findings, with their fix commits (`git show --stat <sha>`
-  is enough to point at them), and the question: "These problems came up
-  before and were fixed with these commits. Is this the same kind of
-  problem? Can one general change close the class instead of fixing this
-  instance?";
+- **the history:** related earlier ledger rows, their fix commits, and the
+  attribution evidence. For a recurring group, include the whole user flow
+  and the checks to run together;
 - `$STATE/settled.md`, and the `web-console-tests` skill
   (`.claude/skills/web-console-tests/SKILL.md`).
 
@@ -202,17 +237,19 @@ Fixer replies:
 - `REJECTED`: every assigned finding is false. Verify one reason per ID,
   no commits after its base, and a clean worktree. Record the rejections
   and skip the pick; invalid results are `BLOCKED`.
-- `FIXED`: record its class and proposed commits. A finding the fixer
+- `FIXED`: record its class and proposed commits. Before picking a recurring
+  group's fix, verify its GENERAL choice and passing focused flow checks
+  in TESTS. Missing or failed checks are `BLOCKED`. A finding the fixer
   shows false (`FINDINGS: <ID>: false: <why>`) becomes `rejected` with its
   reason. Mark the other findings `fixed` only after the pick in step 4.
 - `ASK`: ask the user, add the answer to `$STATE/settled.md`, and launch the
   group again with it.
 - `BLOCKED: scope <paths>`: update the allowed paths and regroup the
   affected work before retrying. Never authorize simultaneous edits.
-- Other `BLOCKED`: the fixer could not make a change it can argue correct. Launch
-  the group once more as a general-fix group with the fixer's reason; if it
-  is blocked again, mark its findings `stuck` and report them. Finish the
-  remaining disjoint work in this round, then pause at Step 4.
+- Other `BLOCKED` after a recurring group's consolidated attempt: apply
+  Step 2's stop rule. Otherwise try once as a general-fix group with the
+  fixer's reason. If still blocked, mark it `stuck`. Finish other ready
+  groups, then checkpoint at Step 4.
 
 Take the finished fixes to step 4.
 
@@ -230,8 +267,8 @@ commits named; a group that conflicts twice is merged with the group it
 conflicts with and fixed by one fixer. Mark successfully picked findings
 `fixed` and record the cycle branch's commit SHAs in the ledger. Remove each
 worktree and branch once picked. If any findings became stuck, report them
-and the ledger checkpoint and pause before another round; never call that
-converged. Otherwise go to step 1 for the next round.
+and the ledger checkpoint and pause before another pass; never call that
+converged. Otherwise return to Step 1 in the current cycle round.
 
 ### 5. Clean up, then the fresh review
 
@@ -248,16 +285,19 @@ with the same pinned range rule and `--settled=$STATE/settled.md`, plus
 `--fresh` and **no `--prior`**. Give this fresh runner only those inputs,
 the separate `--build-cache` path and an output directory separate from
 cycle history. Do not pass the cache checkpoint file or any history files.
-Do not pass the round number, findings, fixes or review narratives. The
+Do not pass round or pass numbers, findings, fixes or review narratives. The
 explicit settled decisions are the only exception; PR metadata is still
 allowed, but no PR comments or review threads. Store each report path in
 root state so a later level-2 review can use it as `--prior`; never pass
 that index to the L3 runner.
 
-- Record every finding in the ledger and report to the user.
-- If there are actionable findings, go to step 2. Step 4 will take you back
-  to level 2. Do not count already-stuck findings as new actionable work
-  unless new evidence offers a path to fix them.
+- Record every finding in the ledger, apply Step 2 to the actionable
+  candidates, and report to the user. If there are ready groups but
+  the `--limit` has been reached, do not dispatch them. Checkpoint
+  the exact HEAD, L3 verdict and outstanding findings; stop incomplete.
+- If ready groups remain and another cycle round is allowed, increment
+  the cycle round before sending those groups to Step 3. Their fixes start
+  the new round; Step 4 returns to L2 in that round.
 - End as converged only on `approve` or `approve with comments`, with no
   actionable findings and no unresolved `open`, `asked` or `stuck` items in
   the ledger. Otherwise, if nothing can proceed, report the outstanding
@@ -270,10 +310,11 @@ After every review, level 2 or 3, tell the user exactly where the cycle is,
 before anything else starts. Write it in the main conversation; use the
 runner's report artifact and reply, not the child transcript. Say:
 
-- **Finished:** the round and review level, its verdict, and its minutes;
+- **Finished:** cycle round (and limit if set), pass and review level,
+  verdict and minutes;
   which earlier findings this review confirms fixed, and which came back.
-- **Found:** each new finding to fix (ID, severity, one line), and each one
-  listed instead (Deferred, Adjacent).
+- **Found:** each new finding to fix (ID, severity, origin, one line), and
+  each one listed instead (Deferred, Adjacent).
 - **Starts now:** the groups about to be fixed (ID, findings, general-fix or
   not), or the fresh level-3 review, or the end of the cycle.
 - **Stuck:** any finding marked stuck, with its reason.
@@ -312,11 +353,12 @@ the checkpoint, exact HEAD and blockers without declaring success.
 
 ## Final summary
 
-- One line per round: review level, verdict, findings fixed, minutes spent
-  reviewing and fixing.
+- Cycle rounds used and the limit if set. One line per review pass: cycle
+  round, level, verdict, findings fixed, and minutes spent reviewing and
+  fixing. If the limit was reached, include the checkpoint and open findings.
 - **The trend:** findings to fix per review (Blocking / Moderate / Minor),
   and whether the cycle converged steadily, stalled or went up and down,
-  with the cause where a round went up.
+  with the cause where a pass went up.
 - The ledger's classes, with the findings and commits each covers.
 - Listed findings (Deferred, Adjacent) and stuck ones.
 - Whether the cycle converged, paused for discussion, or stopped incomplete;
@@ -363,13 +405,15 @@ SHA <fix-base>). Allowed paths: <disjoint path list>. Follow the skill at
 <orchestrator repo>/.claude/skills/web-console-tests/SKILL.md. Never write to GitHub.
 
 Findings: <finding files>.
-History: <ledger rows of earlier rounds that share a file or class, with
+History: <ledger rows of earlier passes that share a file or class, with
 their fix commits> | none.
-[Regression: <finding> is in lines your group's earlier fix <sha> changed.
-Revise that fix; do not patch on top of it.]
-[General fix: these findings came back after the fixes in the history. Find
-the cause they share and replace the earlier fixes with one general change
-where that is correct; revert or clean up what it makes unneeded.]
+[Regression: <finding> was caused by <sha>; evidence: <why>. Revise or
+remove that fix rather than patching on top.]
+[Recurring behavior: <flow, original finding, regressions, affected callers>.
+Before editing, compare simplifying, replacing and removing the earlier
+fix. Record the choice in GENERAL. Validate the whole flow, not just the
+newest finding, and name the focused checks in TESTS. If no narrow solution
+passes that check, return BLOCKED; don't add another workaround.]
 Decisions to follow: <STATE>/settled.md.
 
 These problems may have come up before. Is this the same kind of problem as
