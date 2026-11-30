@@ -168,6 +168,21 @@ const finishPendingDuplicate = () =>
 const menuGivesFocusBack = () =>
   act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
 
+// The user's click: a pointer press that puts focus there. No delay, so it
+// lands before the frame in which a pending action selects its cell.
+const clickInto = (element: Element) =>
+  userEvent.setup({ delay: null }).click(element)
+
+// The browser delivers a key to the open menu's document listener outside
+// React's batching (the console renders with ReactDOM.render), so the menu
+// closes before the action the key runs starts.
+const pressInOpenMenu = (init: KeyboardEventInit) => {
+  const target = document.activeElement ?? document.body
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+  )
+}
+
 const copiedCell = { cells: [{ cell: cell("copied") }] }
 
 // A change on the history, so an undo or a redo has something to step.
@@ -325,7 +340,7 @@ describe("useCellEditActions focus", () => {
 
       // When the user clicks into the editor of cell a before it is done
       const editor = screen.getByRole("textbox", { name: "Editor a" })
-      act(() => editor.focus())
+      await clickInto(editor)
       await finish()
 
       // Then the editor keeps focus and its cell stays selected
@@ -365,50 +380,137 @@ describe("useCellEditActions focus", () => {
     expect(document.activeElement).toBe(wrapperOf("pasted"))
   })
 
-  const MENU_ITEMS: [string, RegExp, string][] = [
-    ["Duplicate", /^Duplicate/, "b-copy"],
-    ["Cut cell", /^Cut cell/, "c"],
-    ["Paste cell below", /^Paste cell below/, "pasted"],
-    ["Delete", /^Delete/, "c"],
-  ]
+  type MenuAction = {
+    item: RegExp
+    shortcut: KeyboardEventInit
+    // The cell the action selects when it is done.
+    selects: string
+  }
 
-  it.each(MENU_ITEMS)(
-    "%s from the cell menu gives focus to the cell it selects",
-    async (_, item, selects) => {
-      // Given the menu of cell b open, and a copied cell
-      setCopiedCells(copiedCell)
-      renderComponent(<FakeNotebook />)
-      await userEvent.click(screen.getByText("More actions b"))
-
-      // When the user picks the item, and the menu gives focus back to its
-      // button before a duplicate is done
-      await userEvent.click(screen.getByRole("menuitem", { name: item }))
-      await menuGivesFocusBack()
-      await finishPendingDuplicate()
-      await nextFrame()
-
-      // Then the cell the item selects has focus
-      expect(notebook.selectedCellId).toBe(selects)
-      expect(document.activeElement).toBe(wrapperOf(selects))
+  // Every item of the cell menu that selects a cell. Copy selects nothing.
+  const MENU_ACTIONS: Record<string, MenuAction> = {
+    Duplicate: {
+      item: /^Duplicate/,
+      shortcut: { key: "d", ctrlKey: true },
+      selects: "b-copy",
     },
+    "Cut cell": {
+      item: /^Cut cell/,
+      shortcut: { key: "x", ctrlKey: true },
+      selects: "c",
+    },
+    "Paste cell below": {
+      item: /^Paste cell below/,
+      shortcut: { key: "v", ctrlKey: true },
+      selects: "pasted",
+    },
+    Delete: {
+      item: /^Delete/,
+      shortcut: { key: "Delete" },
+      selects: "c",
+    },
+  }
+
+  // Each way to run a menu action while the menu is open.
+  const MENU_PICKS: Record<
+    string,
+    (action: MenuAction) => Promise<void> | void
+  > = {
+    "its item clicked": (action) =>
+      userEvent.click(screen.getByRole("menuitem", { name: action.item })),
+    "its shortcut pressed": (action) => pressInOpenMenu(action.shortcut),
+  }
+
+  const MENU_CASES = Object.entries(MENU_ACTIONS).flatMap(([name, action]) =>
+    Object.entries(MENU_PICKS).map(
+      ([pick, run]): [string, string, MenuAction, typeof run] => [
+        name,
+        pick,
+        action,
+        run,
+      ],
+    ),
   )
 
-  it("leaves focus in the editor the user clicked into before a duplicate from the menu was done", async () => {
-    // Given a duplicate of cell b picked from its menu, which gave focus
-    // back to its button
+  it("lists every item of the cell menu that selects a cell", async () => {
+    // Given the menu of cell b open, and a copied cell
+    setCopiedCells(copiedCell)
     renderComponent(<FakeNotebook />)
     await userEvent.click(screen.getByText("More actions b"))
-    await userEvent.click(screen.getByRole("menuitem", { name: /^Duplicate/ }))
-    await menuGivesFocusBack()
 
-    // When the user clicks into the editor of cell a before it is done
-    const editor = screen.getByRole("textbox", { name: "Editor a" })
-    act(() => editor.focus())
+    // When its items are checked against the table
+    const unlisted = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent ?? "")
+      .filter(
+        (name) =>
+          !name.startsWith("Copy cell") &&
+          !Object.values(MENU_ACTIONS).some(({ item }) => item.test(name)),
+      )
+
+    // Then each one has its row, so a new one says what it selects
+    expect(unlisted).toEqual([])
+  })
+
+  // R9-M1: a duplicate or paste run by its shortcut starts once the menu has
+  // closed, and reads the focus the menu gives back to its button as the
+  // user's.
+  const startsAfterMenuCloses = ([name, pick]: (typeof MENU_CASES)[number]) =>
+    pick === "its shortcut pressed" &&
+    (name === "Duplicate" || name === "Paste cell below")
+
+  const runFromMenu = async (
+    _: string,
+    __: string,
+    action: MenuAction,
+    pick: (action: MenuAction) => Promise<void> | void,
+  ) => {
+    // Given the menu of cell b open, and a copied cell
+    setCopiedCells(copiedCell)
+    renderComponent(<FakeNotebook />)
+    await userEvent.click(screen.getByText("More actions b"))
+
+    // When the user runs the action, and the menu gives focus back to its
+    // button before a duplicate is done
+    await pick(action)
+    await menuGivesFocusBack()
     await finishPendingDuplicate()
     await nextFrame()
 
-    // Then the editor keeps focus and its cell stays selected
-    expect(document.activeElement).toBe(editor)
-    expect(notebook.selectedCellId).toBe("a")
-  })
+    // Then the cell the action selects has focus
+    expect(notebook.selectedCellId).toBe(action.selects)
+    expect(document.activeElement).toBe(wrapperOf(action.selects))
+  }
+
+  it.each(MENU_CASES.filter((row) => !startsAfterMenuCloses(row)))(
+    "%s from the cell menu, %s, gives focus to the cell it selects",
+    runFromMenu,
+  )
+
+  it.fails.each(MENU_CASES.filter(startsAfterMenuCloses))(
+    "%s from the cell menu, %s, gives focus to the cell it selects",
+    runFromMenu,
+  )
+
+  it.each(Object.entries(MENU_PICKS))(
+    "leaves focus in the editor the user clicked into before a duplicate from the menu, %s, was done",
+    async (_, pick) => {
+      // Given a duplicate of cell b run from its menu, which gave focus back
+      // to its button
+      renderComponent(<FakeNotebook />)
+      await userEvent.click(screen.getByText("More actions b"))
+      await pick(MENU_ACTIONS.Duplicate)
+      await menuGivesFocusBack()
+
+      // When the user clicks into the editor of cell a before it is done
+      const editor = screen.getByRole("textbox", { name: "Editor a" })
+      await clickInto(editor)
+      await finishPendingDuplicate()
+      await nextFrame()
+
+      // Then the editor keeps focus and its cell stays selected
+      expect(document.activeElement).toBe(editor)
+      expect(notebook.selectedCellId).toBe("a")
+    },
+  )
 })
