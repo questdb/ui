@@ -555,7 +555,9 @@ describe("EditorProvider: agent tab tools in one batch", () => {
     )
   type ToolResult = Awaited<ReturnType<typeof dispatchTool>>
   const expectSucceeded = (result: ToolResult | undefined) =>
-    expect(result, result?.content).toEqual({ content: expect.any(String) })
+    expect(result, result?.content).toEqual({
+      content: expect.any(String) as string,
+    })
 
   const notebookView: NotebookViewState = {
     cells: [{ id: "c1", position: 0, value: "select 1" }],
