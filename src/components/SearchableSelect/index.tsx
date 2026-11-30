@@ -70,8 +70,9 @@ const itemText = (item: ListItem<SearchableSelectOption>) =>
 //   - Enter picks it, unless "enterCloses" is set: then Enter closes without
 //     a change. It is set on the row just picked, so Enter, Enter adds a row
 //     and closes, and on the selection a keyboard open starts on, so opening
-//     and pressing Enter never changes anything. Moving to another row
-//     clears it.
+//     and pressing Enter never changes a selection. Without a selection, a
+//     keyboard open starts on the first row, which Enter picks. Moving to
+//     another row clears it.
 // "via" is how it became active. A pointer row is hover feedback: it clears
 // when the pointer leaves it or the list scrolls under it. Only keyboard
 // rows scroll into view.
@@ -246,6 +247,8 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
   // place while the menu is open, so toggling never moves rows under the
   // pointer.
   const [pinned, setPinned] = useState<string[]>([])
+  // A row to scroll into view once it is listed, such as a name just added.
+  const [revealKey, setRevealKey] = useState<string | null>(null)
   const [listId] = useState(() => `searchable-select-${++nextId}`)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<VirtuosoHandle>(null)
@@ -357,7 +360,8 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
             .find(Boolean)
         : enabled.find((item) => item.label === value)
       const first = selected ?? enabled[0]
-      if (first) activate(first, "keyboard", true)
+      // Only a selection is protected; with none, Enter picks the first row.
+      if (first) activate(first, "keyboard", selected !== undefined)
     }
   }
 
@@ -378,6 +382,13 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     }
     onSelect(item.value, item.option)
     if (multiple) {
+      // A custom name stays listed until the menu closes, as one selected
+      // when it opened, wherever it was added or deselected.
+      if (item.option === null) {
+        setPinned((current) =>
+          current.includes(item.value) ? current : [...current, item.value],
+        )
+      }
       if (via && !searching) {
         setQuery("")
         activate(item, via, true)
@@ -385,7 +396,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
         changeQuery("")
       }
       inputRef.current?.focus()
-      if (item.create) listRef.current?.scrollToIndex({ index: 0 })
+      if (item.create) setRevealKey(itemKey(item))
     } else {
       changeOpen(false)
     }
@@ -399,6 +410,13 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
   useEffect(() => {
     if (open) listRef.current?.scrollToIndex({ index: 0 })
   }, [search, open])
+
+  useEffect(() => {
+    if (revealKey === null) return
+    const index = filtered.findIndex((item) => itemKey(item) === revealKey)
+    if (open && index >= 0) listRef.current?.scrollIntoView({ index })
+    setRevealKey(null)
+  }, [revealKey, filtered, open])
 
   useEffect(() => {
     if (open && activeIndex >= 0 && activeVia === "keyboard") {

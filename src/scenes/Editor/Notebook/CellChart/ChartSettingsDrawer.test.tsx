@@ -550,4 +550,25 @@ describe("chart settings Series picker in a drawer mounted open", () => {
       "gone",
     ])
   })
+
+  it("keeps the other missing series checked when a series is added", async () => {
+    // Given: the carried draft names two series the result no longer has.
+    const { user, drawer, onSave } = mountOpen({
+      xColumn: "bucket",
+      queries: [{ type: "bar", yColumns: ["gone1", "gone2"] }],
+    })
+    await user.click(drawer.getByRole("button", { name: /^Series/ }))
+    // When
+    await user.click(option("sales", false))
+    // Then: only the clicked row changed.
+    expect(option("gone1", true)).toBeVisible()
+    expect(option("gone2", true)).toBeVisible()
+    await user.keyboard("{Escape}")
+    await user.click(drawer.getByRole("button", { name: "Save" }))
+    expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
+      "sales",
+      "gone1",
+      "gone2",
+    ])
+  })
 })

@@ -128,15 +128,15 @@ const toggleSeries = (
   columns: QueryTab["columns"],
 ): string[] => {
   if (value.includes(name)) return value.filter((v) => v !== name)
-  // Keep present fallback series too, but preserve the existing behavior of
-  // dropping missing names on addition, except the one the user adds: the
-  // picker keeps a deselected missing name listed while open, so it can be
-  // selected again. Removal preserves survivor order.
+  // A toggle changes only its own row: present series follow the query's
+  // column order, and a series the result no longer has, which the picker
+  // lists checked, stays after them until the user unchecks it. Removal
+  // preserves survivor order.
   const next = new Set([...value, name])
   const present = columns.flatMap((column) =>
     next.delete(column.name) ? [column.name] : [],
   )
-  return next.has(name) ? [...present, name] : present
+  return [...present, ...next]
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({

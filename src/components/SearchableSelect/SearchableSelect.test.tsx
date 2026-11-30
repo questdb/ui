@@ -838,4 +838,44 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
       within(row("adjusted_price")).getByText("adjusted_price"),
     ).toHaveAttribute("title", "adjusted_price")
   })
+
+  it.each([
+    ["multi-select", { selected: [] }, "adjusted_price"],
+    ["single-select", { multiple: false, value: "" }, "adjusted_price"],
+  ])(
+    "starts a %s without a selection on its first row, which Enter picks",
+    async (_mode, props, first) => {
+      // Given
+      const { user, input, row, picked } = picker(props)
+      // When
+      await user.keyboard("{Enter}")
+      // Then
+      expect(input()).toHaveAttribute("aria-activedescendant", row(first).id)
+      // When
+      await user.keyboard("{Enter}")
+      // Then
+      expect(picked()).toEqual([first])
+    },
+  )
+
+  it("keeps a name added while open listed when it is deselected", async () => {
+    // Given: "typed" is added from the search.
+    const { user, input, row, picked } = picker({ selected: [] })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    await user.keyboard("typed{Enter}")
+    expect(row("typed")).toHaveAttribute("aria-selected", "true")
+    const optionNames = () =>
+      screen.getAllByRole("option").map((option) => option.textContent)
+    const before = optionNames()
+    await user.pointer({ target: row("typed") })
+    // When: two still clicks, then Space.
+    await user.pointer({ keys: "[MouseLeft]", target: row("typed") })
+    await user.pointer({ keys: "[MouseLeft]", target: row("typed") })
+    await user.keyboard(" ")
+    // Then: every action hits "typed", which never moves.
+    expect(optionNames()).toEqual(before)
+    expect(picked()).toEqual(["typed", "typed", "typed", "typed"])
+    expect(row("typed")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveValue("")
+  })
 })
