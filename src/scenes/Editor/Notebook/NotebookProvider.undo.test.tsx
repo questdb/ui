@@ -111,6 +111,77 @@ const mountNotebook = (cells: NotebookCell[], preview = false) =>
     </NotebookProvider>,
   )
 
+// Holds every document write until the returned release is called.
+const holdDocumentWrites = () => {
+  let release!: () => void
+  storage.persisted = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return () =>
+    act(async () => {
+      storage.persisted = undefined
+      release()
+    })
+}
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+const startAgentMove = async (cellId: string) => {
+  let response!: ReturnType<typeof dispatchTool>
+  await act(async () => {
+    response = dispatchTool(
+      "move_cell_down",
+      { buffer_id: BUFFER_ID, cell_id: cellId },
+      {} as Parameters<typeof dispatchTool>[2],
+      () => undefined,
+      { grantSchemaAccess: true, read: true, write: true },
+      () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+    )
+    await flushMicrotasks()
+  })
+  return { response }
+}
+
+// Every way a user change goes on the undo history, made on cells a, b and
+// c. A change may return a promise that settles once it is saved.
+type UserChange = (actions: NotebookActions) => unknown
+
+const USER_CHANGES: [string, UserChange][] = [
+  ["Add Cell", (actions) => actions.addCell()],
+  [
+    "Paste cell below",
+    (actions) =>
+      actions.pasteCells("c", [{ cell: { ...cell("copied"), value: "" } }]),
+  ],
+  ["Duplicate", (actions) => actions.duplicateCell("c")],
+  ["Delete", (actions) => actions.deleteCell("b")],
+  ["Move down", (actions) => actions.moveCellDown("b")],
+  [
+    "Resize",
+    (actions) =>
+      actions.arrange(["c"], () =>
+        actions.updateCell("c", { topHeight: 240, topResized: true }),
+      ),
+  ],
+]
+
+const QUERY_PICKER_ADD: [string, UserChange] = [
+  "Query Picker add",
+  () => appendCellToNotebook(BUFFER_ID, "SELECT 42"),
+]
+
+const makeUserChange = async (change: UserChange) => {
+  let saved: unknown
+  await act(async () => {
+    saved = change(probe.actions as NotebookActions)
+    // A change that awaits before it commits, e.g. Duplicate, commits here.
+    await flushMicrotasks()
+  })
+  return { saved }
+}
+
 beforeEach(() => {
   dismissUndoToast(BUFFER_ID)
   vi.clearAllMocks()
@@ -121,6 +192,88 @@ beforeEach(() => {
   storage.snapshots.clear()
   storage.deleteCellSnapshot.mockClear()
   storage.removeNotebookCellLayouts.mockClear()
+})
+
+// Undo order equals commit order: a change goes on the history in the commit
+// that makes it, whenever its document write completes.
+describe("NotebookProvider undo order across pending writes", () => {
+  const clearedByLaterAgentEdit = async (
+    _route: string,
+    change: UserChange,
+  ) => {
+    // Given a user change on the undo history whose document write is
+    // still pending
+    mountNotebook(["a", "b", "c"].map((id) => ({ ...cell(id), value: "" })))
+    const releaseWrites = holdDocumentWrites()
+    const { saved: userSave } = await makeUserChange(change)
+    expect(peekUndoEntry(BUFFER_ID)).toBeDefined()
+
+    // When an agent edit commits before that write completes, and then
+    // both writes complete
+    const { response: agentEdit } = await startAgentMove("a")
+    const afterAgentEdit = probe.cellIds
+    await releaseWrites()
+    await act(async () => {
+      await userSave
+      expect((await agentEdit).is_error).toBeFalsy()
+    })
+
+    // Then Undo has nothing to step back over the agent's edit
+    let step: ReturnType<NotebookActions["undo"]> | undefined
+    act(() => {
+      step = probe.actions?.undo()
+    })
+    expect(step).toEqual({ kind: "empty" })
+    expect(probe.cellIds).toEqual(afterAgentEdit)
+  }
+
+  it.each(USER_CHANGES)(
+    "clears a %s made before an agent edit while its write is pending",
+    clearedByLaterAgentEdit,
+  )
+  it.fails.each([QUERY_PICKER_ADD])(
+    "clears a %s made before an agent edit while its write is pending",
+    clearedByLaterAgentEdit,
+  )
+
+  const undoneAfterLaterAddCell = async (
+    _route: string,
+    change: UserChange,
+  ) => {
+    // Given a user change whose document write is still pending, then a cell
+    // added with Add Cell
+    mountNotebook(["a", "b", "c"].map((id) => ({ ...cell(id), value: "" })))
+    const releaseWrites = holdDocumentWrites()
+    const { saved: userSave } = await makeUserChange(change)
+    const afterChange = probe.cellIds
+    let added = ""
+    act(() => {
+      added = probe.actions?.addCell() ?? ""
+    })
+    await releaseWrites()
+    await act(async () => {
+      await userSave
+    })
+
+    // When the user clicks Undo
+    let step: ReturnType<NotebookActions["undo"]> | undefined
+    act(() => {
+      step = probe.actions?.undo()
+    })
+
+    // Then the later Add Cell is undone first
+    expect(step).toMatchObject({ kind: "removed", cellIds: [added] })
+    expect(probe.cellIds).toEqual(afterChange)
+  }
+
+  it.each(USER_CHANGES)(
+    "undoes an Add Cell made while a %s was saving before it",
+    undoneAfterLaterAddCell,
+  )
+  it.fails.each([QUERY_PICKER_ADD])(
+    "undoes an Add Cell made while a %s was saving before it",
+    undoneAfterLaterAddCell,
+  )
 })
 
 describe("NotebookProvider undo wiring", () => {
