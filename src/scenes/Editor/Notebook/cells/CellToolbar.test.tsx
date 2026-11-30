@@ -9,7 +9,12 @@ import { MAX_NOTEBOOK_CELLS } from "../../../../store/notebook"
 import type { NotebookCell } from "../../../../store/notebook"
 import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
 import { setCopiedCells } from "../cellEditing/copiedCellsStore"
+import type { CellToolbarTier } from "../notebookUtils"
 import { CellToolbar } from "./CellToolbar"
+
+// The wiring from the toolbar's inputs to the menu it renders. Which items
+// and dividers each state offers is cellToolbarMenuFlags's rule, proved on
+// every state in notebookUtils.test.ts.
 
 const notebook = vi.hoisted(() => ({ preview: false }))
 
@@ -52,6 +57,8 @@ const ranCell = (id: string): NotebookCell => ({
   },
 })
 
+const chartCell = (id: string): NotebookCell => ({ ...cell(id), mode: "draw" })
+
 const copyCells = (count: number) => {
   if (count === 0) return
   act(() =>
@@ -62,37 +69,6 @@ const copyCells = (count: number) => {
     }),
   )
 }
-
-// The narrow toolbar, whose menu lists every edit action.
-const openCellMenu = async (totalCells: number) => {
-  renderComponent(
-    <CellToolbar
-      cellId="a"
-      cell={cell("a")}
-      cellIndex={0}
-      totalCells={totalCells}
-      layoutMode="list"
-      isMaximized={false}
-      toolbarTier="compact"
-    />,
-  )
-  await userEvent.click(screen.getByRole("button", { name: "More actions" }))
-}
-
-const EDIT_ITEMS = [
-  "Duplicate",
-  "Copy cell",
-  "Cut cell",
-  "Paste cell below",
-  "Delete",
-]
-
-// The edit items on the open menu, without their shortcut labels.
-const editItems = () =>
-  screen
-    .getAllByRole("menuitem")
-    .map((item) => item.textContent?.replace(/ \(.*\)$/, "") ?? "")
-    .filter((name) => EDIT_ITEMS.includes(name))
 
 const DIVIDER = "divider"
 
@@ -105,77 +81,42 @@ const menuEntries = () =>
       : DIVIDER,
   )
 
-const menuItemNames = (entries: string[]) =>
-  entries.filter((entry) => entry !== DIVIDER)
-
 type ToolbarState = {
   cell: NotebookCell
   layoutMode: "list" | "grid"
-  toolbarTier: "compact" | "expanded"
+  toolbarTier: CellToolbarTier
   cellIndex: number
   totalCells: number
+  chartZoomed?: boolean
 }
 
-// The ⋮ menu as the user finds it: null when the toolbar shows no ⋮
-// trigger, else the entries of the menu it opens.
-const openMenuIfShown = async ({
-  cell: toolbarCell,
-  layoutMode,
-  toolbarTier,
-  cellIndex,
-  totalCells,
-}: ToolbarState) => {
+const renderToolbar = ({ cell: toolbarCell, ...state }: ToolbarState) =>
   renderComponent(
     <CellToolbar
       cellId={toolbarCell.id}
       cell={toolbarCell}
-      cellIndex={cellIndex}
-      totalCells={totalCells}
-      layoutMode={layoutMode}
       isMaximized={false}
-      toolbarTier={toolbarTier}
+      {...state}
     />,
   )
+
+// The ⋮ menu as the user finds it: null when the toolbar shows no ⋮
+// trigger, else the entries of the menu it opens.
+const openMenuIfShown = async (state: ToolbarState) => {
+  renderToolbar(state)
   const trigger = screen.queryByRole("button", { name: "More actions" })
   if (!trigger) return null
   await userEvent.click(trigger)
   return menuEntries()
 }
 
-const TOOLBAR_STATES = [false, true].flatMap((preview) =>
-  (["list", "grid"] as const).flatMap((layoutMode) =>
-    [
-      { cellKind: "markdown", cell: markdownCell("a") },
-      { cellKind: "SQL never run", cell: cell("a") },
-      { cellKind: "SQL table", cell: ranCell("a") },
-    ].flatMap(({ cellKind, cell: stateCell }) =>
-      (["compact", "expanded"] as const).flatMap((toolbarTier) =>
-        [
-          { size: "only cell", cellIndex: 0, totalCells: 1 },
-          { size: "first of 3", cellIndex: 0, totalCells: 3 },
-          {
-            size: "last at the cell limit",
-            cellIndex: MAX_NOTEBOOK_CELLS - 1,
-            totalCells: MAX_NOTEBOOK_CELLS,
-          },
-        ].map(
-          ({ size, cellIndex, totalCells }) =>
-            [
-              `${preview ? "preview" : "editable"}, ${cellKind}, ${layoutMode} layout, ${toolbarTier} tier, ${size}`,
-              preview,
-              {
-                cell: stateCell,
-                layoutMode,
-                toolbarTier,
-                cellIndex,
-                totalCells,
-              },
-            ] as const,
-        ),
-      ),
-    ),
-  ),
-)
+const SQL_TABLE_ONLY_CELL_IN_GRID: ToolbarState = {
+  cell: ranCell("a"),
+  layoutMode: "grid",
+  toolbarTier: "expanded",
+  cellIndex: 0,
+  totalCells: 1,
+}
 
 beforeEach(() => {
   // Nothing copied
@@ -184,163 +125,135 @@ beforeEach(() => {
 })
 
 describe("CellToolbar menu", () => {
-  it.each<[string, number, number, string[]]>([
+  it.each<[string, boolean, number, ToolbarState, string[] | null]>([
     [
       "leaves Cut and Delete out for a notebook's only cell",
+      false,
       0,
-      1,
-      ["Duplicate", "Copy cell"],
-    ],
-    [
-      "leaves Paste and Duplicate out at the cell limit",
-      1,
-      MAX_NOTEBOOK_CELLS,
-      ["Copy cell", "Cut cell", "Delete"],
-    ],
-    [
-      "leaves Paste out while the copied cells do not fit",
-      2,
-      MAX_NOTEBOOK_CELLS - 1,
-      ["Duplicate", "Copy cell", "Cut cell", "Delete"],
-    ],
-    [
-      "offers every edit item while the copied cells fit",
-      1,
-      MAX_NOTEBOOK_CELLS - 1,
-      ["Duplicate", "Copy cell", "Cut cell", "Paste cell below", "Delete"],
-    ],
-  ])("%s", async (_, copiedCellCount, totalCells, offered) => {
-    // Given copiedCellCount copied cells and a notebook of totalCells cells
-    copyCells(copiedCellCount)
-
-    // When the user opens a cell's menu
-    await openCellMenu(totalCells)
-
-    // Then it lists only the edit items whose action fits the notebook
-    expect(editItems()).toEqual(offered)
-  })
-
-  it.each(TOOLBAR_STATES)(
-    "a rendered ⋮ trigger always has at least one item: %s",
-    async (_, preview, toolbar) => {
-      // Given a cell in that state, with a cell copied
-      notebook.preview = preview
-      copyCells(1)
-
-      // When the user opens its ⋮ menu, wherever the toolbar shows one
-      const entries = await openMenuIfShown(toolbar)
-
-      // Then an editable notebook always shows it, as Duplicate applies
-      // below the cell limit and Delete above one cell
-      if (!preview) expect(entries).not.toBeNull()
-      // And a shown ⋮ trigger opens at least one item
-      if (entries) expect(menuItemNames(entries)).not.toEqual([])
-    },
-  )
-
-  it.each(TOOLBAR_STATES)(
-    "places a divider only between two items: %s",
-    async (_, preview, toolbar) => {
-      // Given a cell in that state, with a cell copied
-      notebook.preview = preview
-      copyCells(1)
-
-      // When the user opens its ⋮ menu, wherever the toolbar shows one
-      const entries = (await openMenuIfShown(toolbar)) ?? []
-
-      // Then no divider comes first, last or right after another
-      const misplacedDividers = entries.flatMap((entry, index) =>
-        entry === DIVIDER &&
-        (index === 0 ||
-          index === entries.length - 1 ||
-          entries[index - 1] === DIVIDER)
-          ? [index]
-          : [],
-      )
-      expect(misplacedDividers).toEqual([])
-    },
-  )
-
-  it.each<[string, ToolbarState, string[] | null]>([
-    [
-      "a markdown cell in grid layout",
-      {
-        cell: markdownCell("a"),
-        layoutMode: "grid",
-        toolbarTier: "compact",
-        cellIndex: 0,
-        totalCells: 3,
-      },
-      null,
-    ],
-    [
-      "a never-run SQL cell in grid layout, expanded tier",
       {
         cell: cell("a"),
-        layoutMode: "grid",
-        toolbarTier: "expanded",
-        cellIndex: 0,
-        totalCells: 3,
-      },
-      null,
-    ],
-    [
-      "a notebook's only cell, a markdown one",
-      {
-        cell: markdownCell("a"),
         layoutMode: "list",
         toolbarTier: "compact",
         cellIndex: 0,
         totalCells: 1,
       },
-      null,
+      ["Run", "Draw", DIVIDER, "Duplicate", "Copy cell"],
     ],
     [
-      "a never-run SQL cell in grid layout, compact tier",
+      "leaves Paste out while the copied cells do not fit",
+      false,
+      2,
       {
         cell: cell("a"),
+        layoutMode: "list",
+        toolbarTier: "compact",
+        cellIndex: 0,
+        totalCells: MAX_NOTEBOOK_CELLS - 1,
+      },
+      [
+        "Run",
+        "Draw",
+        DIVIDER,
+        "Move down",
+        "Duplicate",
+        "Copy cell",
+        "Cut cell",
+        "Delete",
+      ],
+    ],
+    [
+      "divides the groups of a zoomed chart in the middle of a list",
+      false,
+      1,
+      {
+        cell: chartCell("a"),
+        layoutMode: "list",
+        toolbarTier: "compact",
+        cellIndex: 1,
+        totalCells: 3,
+        chartZoomed: true,
+      },
+      [
+        "View table",
+        "View chart",
+        "Show editor",
+        DIVIDER,
+        "Reset zoom",
+        "Auto-refresh",
+        "Refresh now",
+        "Chart settings",
+        DIVIDER,
+        "Move up",
+        "Move down",
+        "Duplicate",
+        "Copy cell",
+        "Cut cell",
+        "Paste cell below",
+        "Delete",
+      ],
+    ],
+    [
+      "places Highlight rules before the divider of the edit items",
+      false,
+      1,
+      SQL_TABLE_ONLY_CELL_IN_GRID,
+      ["Highlight rules", DIVIDER, "Duplicate", "Paste cell below"],
+    ],
+    [
+      "leaves the cell edit items out of an archived preview",
+      true,
+      1,
+      SQL_TABLE_ONLY_CELL_IN_GRID,
+      ["Highlight rules"],
+    ],
+    [
+      "shows no ⋮ in an archived preview where no item applies",
+      true,
+      1,
+      {
+        cell: markdownCell("a"),
         layoutMode: "grid",
         toolbarTier: "compact",
         cellIndex: 0,
         totalCells: 3,
       },
-      ["Run", "Draw"],
+      null,
     ],
-    [
-      "a markdown cell first of 3 in list layout",
-      {
-        cell: markdownCell("a"),
-        layoutMode: "list",
-        toolbarTier: "expanded",
-        cellIndex: 0,
-        totalCells: 3,
-      },
-      ["Move down"],
-    ],
-    [
-      "a SQL table in grid layout, expanded tier",
-      {
-        cell: ranCell("a"),
-        layoutMode: "grid",
-        toolbarTier: "expanded",
-        cellIndex: 0,
-        totalCells: 3,
-      },
-      ["Highlight rules"],
-    ],
-  ])(
-    "an archived preview of %s offers no cell edit item and shows ⋮ only with an item",
-    async (_, toolbar, offered) => {
-      // Given that cell in an archived preview, with a cell copied
-      notebook.preview = true
-      copyCells(1)
+  ])("%s", async (_, preview, copiedCellCount, toolbar, entries) => {
+    // Given a cell in that state, editable or in an archived preview, with
+    // copiedCellCount cells copied
+    notebook.preview = preview
+    copyCells(copiedCellCount)
 
-      // When the user opens its ⋮ menu, wherever the toolbar shows one
-      const entries = await openMenuIfShown(toolbar)
+    // When the user opens its ⋮ menu, wherever the toolbar shows one
+    const shown = await openMenuIfShown(toolbar)
 
-      // Then the menu lists only the items that apply outside the cell edit
-      // actions, and the toolbar shows no ⋮ trigger when none does
-      expect(entries && menuItemNames(entries)).toEqual(offered)
-    },
-  )
+    // Then the menu lists the items the state offers, in their groups and
+    // with a divider only between two groups, or the toolbar shows no ⋮
+    expect(shown).toEqual(entries)
+  })
+})
+
+describe("CellToolbar Copy button", () => {
+  it.each<[CellToolbarTier, boolean]>([
+    ["compact", false],
+    ["standard", true],
+    ["expanded", true],
+  ])("in the %s tier shows the Copy cell button: %s", (toolbarTier, shown) => {
+    // Given a cell whose header width puts its toolbar in that tier
+    // When the toolbar renders
+    renderToolbar({
+      cell: cell("a"),
+      layoutMode: "list",
+      toolbarTier,
+      cellIndex: 0,
+      totalCells: 3,
+    })
+
+    // Then the button shows outside the compact tier, whose menu offers
+    // Copy cell instead
+    expect(screen.queryByRole("button", { name: "Copy cell" }) !== null).toBe(
+      shown,
+    )
+  })
 })
