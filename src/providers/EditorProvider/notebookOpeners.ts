@@ -10,7 +10,10 @@ import { EventType } from "../../modules/EventBus/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
-import { resolveAutoRefresh } from "../../scenes/Editor/Notebook/notebookUtils"
+import {
+  MOUNTED_MID_RUN_NOTE,
+  resolveAutoRefresh,
+} from "../../scenes/Editor/Notebook/notebookUtils"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
 import { appendCellToNotebook } from "../../utils/notebooks/appendCellToNotebook"
@@ -18,6 +21,7 @@ import { emitUserAction } from "../../utils/notebooks/notebookAIBridge"
 import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
+  type RunCellSummary,
 } from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
 import {
@@ -79,10 +83,26 @@ export const revealCellForEditing = (bufferId: number, cellId: string) => {
   eventBus.publish(EventType.NOTEBOOK_REVEAL_CELL)
 }
 
+const runCellAutomatically = (bufferId: number, cellId: string) =>
+  withBoundNotebook(bufferId, (controller) =>
+    controller.runCell(cellId, undefined, undefined, {
+      kind: "autoRun",
+      initiator: "user",
+    }),
+  )
+
+// A background run that finishes after the user opened the notebook is not
+// recorded, and the open notebook does not run grid cells by itself.
+const lostToNotebookOpening = (summary: RunCellSummary) =>
+  summary.unverified === true && summary.note === MOUNTED_MID_RUN_NOTE
+
 // Runs cells through the auto-run gate, one at a time, so a write statement
 // never runs unattended. A cell that fails or is refused does not stop the
-// others, and the user is told how many did not run. A cell deleted meanwhile
-// is skipped; a notebook closed meanwhile stops the run.
+// others, and the user is told how many did not run. A cell whose background
+// result was lost because the user opened the notebook is run once more, in
+// the open notebook (or in the background again if the user already left it).
+// A cell deleted meanwhile is skipped; a notebook closed meanwhile stops the
+// run.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
@@ -90,13 +110,17 @@ export const runCellsAutomatically = async (
   let notRun = 0
   for (const cellId of cellIds) {
     try {
-      const summary = await withBoundNotebook(bufferId, (controller) =>
-        controller.runCell(cellId, undefined, undefined, {
-          kind: "autoRun",
-          initiator: "user",
-        }),
-      )
-      if (summary.denied !== undefined) notRun += 1
+      let summary = await runCellAutomatically(bufferId, cellId)
+      if (lostToNotebookOpening(summary)) {
+        summary = await runCellAutomatically(bufferId, cellId)
+      }
+      if (
+        summary.denied !== undefined ||
+        summary.skipped !== undefined ||
+        lostToNotebookOpening(summary)
+      ) {
+        notRun += 1
+      }
     } catch (error) {
       if (isNotebookGone(error)) break
       if (isCellGone(error)) continue

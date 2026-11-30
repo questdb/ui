@@ -5,6 +5,11 @@ import type {
   RunCellSummary,
 } from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
+import {
+  MOUNTED_MID_RUN_NOTE,
+  UNVERIFIED_RUN_NOTE,
+} from "../../scenes/Editor/Notebook/notebookUtils"
+import { SUPERSEDED_RUN_NOTE } from "../../scenes/Editor/Notebook/runCancellation"
 import { runCellsAutomatically } from "./notebookOpeners"
 
 const toastError = vi.hoisted(() => vi.fn())
@@ -23,6 +28,39 @@ const denied = (): RunCellSummary => ({
   results: [],
   denied: "could not classify SQL",
 })
+const skipped = (): RunCellSummary => ({
+  success: false,
+  queryCount: 0,
+  results: [],
+  skipped: "AUTO_RUN_SKIPPED: this cell contains a 'CREATE TABLE' statement",
+})
+// The background run finished after the user opened the notebook, so its
+// result was not recorded.
+const droppedByMount = (): RunCellSummary => ({
+  success: true,
+  queryCount: 1,
+  results: ["success"],
+  unverified: true,
+  note: MOUNTED_MID_RUN_NOTE,
+})
+const superseded = (): RunCellSummary => ({
+  success: true,
+  queryCount: 1,
+  results: ["success"],
+  unverified: true,
+  cancelled: "superseded",
+  note: SUPERSEDED_RUN_NOTE,
+})
+// A recorded run whose request ended without a confirmation.
+const unconfirmed = (): RunCellSummary => ({
+  success: false,
+  queryCount: 1,
+  results: ["ERROR: interrupted"],
+  unverified: true,
+  note: UNVERIFIED_RUN_NOTE,
+})
+const ONE_CELL_NOT_RUN =
+  "1 cell could not be run automatically. Run it from the notebook."
 
 // Each cell's run outcome, by cell id.
 const bindNotebook = (
@@ -80,6 +118,84 @@ describe("runCellsAutomatically", () => {
     expect(toastError).toHaveBeenCalledWith(
       "2 cells could not be run automatically. Run them from the notebook.",
     )
+  })
+
+  it.each([
+    {
+      outcome: "a write cell the auto-run gate skips",
+      runs: [skipped],
+      reported: [ONE_CELL_NOT_RUN],
+    },
+    {
+      outcome: "a cell whose run the gate refuses",
+      runs: [denied],
+      reported: [ONE_CELL_NOT_RUN],
+    },
+    {
+      outcome: "a cell whose run lost its result to the notebook opening",
+      runs: [droppedByMount, ran],
+      reported: [],
+    },
+    {
+      outcome: "a cell that loses its result to the notebook opening twice",
+      runs: [droppedByMount, droppedByMount],
+      reported: [ONE_CELL_NOT_RUN],
+    },
+    {
+      outcome: "a cell whose second run the gate skips",
+      runs: [droppedByMount, skipped],
+      reported: [ONE_CELL_NOT_RUN],
+    },
+    {
+      outcome: "a cell whose second run fails",
+      runs: [droppedByMount, () => Promise.reject(new Error("network"))],
+      reported: [ONE_CELL_NOT_RUN],
+    },
+    {
+      outcome: "a cell closed with its notebook before its second run",
+      runs: [
+        droppedByMount,
+        () => Promise.reject(new NotebookToolError("archived", "closed")),
+      ],
+      reported: [],
+    },
+    {
+      outcome: "a cell whose run a newer run of it superseded",
+      runs: [superseded],
+      reported: [],
+    },
+    {
+      outcome: "a cell whose recorded run was not confirmed",
+      runs: [unconfirmed],
+      reported: [],
+    },
+  ])("handles $outcome", async ({ runs, reported }) => {
+    // Given a cell whose runs end with these outcomes, in order
+    const pendingRuns: Array<() => RunCellSummary | Promise<RunCellSummary>> = [
+      ...runs,
+    ]
+    const runCell = bindNotebook({
+      a: async () => {
+        const next = pendingRuns.shift()
+        if (!next) throw new Error("ran more often than expected")
+        return next()
+      },
+    })
+
+    // When the cell is run automatically
+    await runCellsAutomatically(1, ["a"])
+
+    // Then it ran once per outcome, gated each time, and the user is told
+    // only about a cell left without a run
+    expect(runCell.mock.calls).toEqual(
+      runs.map(() => [
+        "a",
+        undefined,
+        undefined,
+        { kind: "autoRun", initiator: "user" },
+      ]),
+    )
+    expect(toastError.mock.calls).toEqual(reported.map((message) => [message]))
   })
 
   it("skips a cell deleted meanwhile without reporting it", async () => {
