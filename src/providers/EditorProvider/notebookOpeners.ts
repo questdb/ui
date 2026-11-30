@@ -13,7 +13,16 @@ import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
 import {
   MOUNTED_MID_RUN_NOTE,
   resolveAutoRefresh,
+  UNVERIFIED_RUN_NOTE,
+  USER_CHANGED_MID_RUN_NOTE,
 } from "../../scenes/Editor/Notebook/notebookUtils"
+import {
+  CELL_DELETED_MID_RUN_NOTE,
+  NOTEBOOK_ARCHIVED_MID_RUN_NOTE,
+  NOTEBOOK_DELETED_MID_RUN_NOTE,
+  SUPERSEDED_RUN_NOTE,
+  type RunCancellation,
+} from "../../scenes/Editor/Notebook/runCancellation"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
 import { appendCellToNotebook } from "../../utils/notebooks/appendCellToNotebook"
@@ -91,18 +100,71 @@ const runCellAutomatically = (bufferId: number, cellId: string) =>
     }),
   )
 
-// A background run that finishes after the user opened the notebook is not
-// recorded, and the open notebook does not run grid cells by itself.
-const lostToNotebookOpening = (summary: RunCellSummary) =>
-  summary.unverified === true && summary.note === MOUNTED_MID_RUN_NOTE
+// How an automatic run left its cell. "settled": the cell holds the run's
+// result, or something else took the cell over (a newer run of it, its chart,
+// its deletion or the notebook's). "retry": the result was dropped only
+// because the user opened, left or changed the notebook while the run was in
+// flight, so one more run fills the cell. "notRun": the cell is left without a
+// result, and the user is told.
+type AutoRunOutcome = "settled" | "retry" | "notRun"
+
+const cancelledAutoRunOutcome = (
+  reason: RunCancellation,
+  midRun: boolean,
+): AutoRunOutcome => {
+  switch (reason) {
+    case "superseded":
+    case "mode_changed":
+    case "cell_deleted":
+    case "notebook_archived":
+    case "notebook_deleted":
+      return "settled"
+    case "result_cleared":
+      return "notRun"
+    case "cancelled":
+      // A run whose SQL was sent is dropped without a reason only when its
+      // notebook unmounts (the user left it) or the session ends; Stop records
+      // it as cancelled. Before the SQL is sent, Stop drops it too, and is not
+      // overridden.
+      return midRun ? "retry" : "notRun"
+  }
+}
+
+// Runs that were not cancelled but whose result was not recorded, by the note
+// the controller gives; any other note leaves the cell without a result.
+const UNRECORDED_RUN_OUTCOMES: ReadonlyMap<string, AutoRunOutcome> = new Map([
+  // Recorded; only the request's confirmation is missing.
+  [UNVERIFIED_RUN_NOTE, "settled"],
+  [SUPERSEDED_RUN_NOTE, "settled"],
+  [CELL_DELETED_MID_RUN_NOTE, "settled"],
+  [NOTEBOOK_DELETED_MID_RUN_NOTE, "settled"],
+  [NOTEBOOK_ARCHIVED_MID_RUN_NOTE, "settled"],
+  // A background result is not recorded under a notebook the user opened or
+  // changed, and the open notebook does not run grid cells by itself.
+  [MOUNTED_MID_RUN_NOTE, "retry"],
+  [USER_CHANGED_MID_RUN_NOTE, "retry"],
+])
+
+const autoRunOutcome = (summary: RunCellSummary): AutoRunOutcome => {
+  if (summary.denied !== undefined || summary.skipped !== undefined) {
+    return "notRun"
+  }
+  if (summary.cancelled !== undefined) {
+    return cancelledAutoRunOutcome(
+      summary.cancelled,
+      summary.unverified === true,
+    )
+  }
+  if (summary.unverified !== true) return "settled"
+  return UNRECORDED_RUN_OUTCOMES.get(summary.note ?? "") ?? "notRun"
+}
 
 // Runs cells through the auto-run gate, one at a time, so a write statement
 // never runs unattended. A cell that fails or is refused does not stop the
-// others, and the user is told how many did not run. A cell whose background
-// result was lost because the user opened the notebook is run once more, in
-// the open notebook (or in the background again if the user already left it).
-// A cell deleted meanwhile is skipped; a notebook closed meanwhile stops the
-// run.
+// others, and the user is told how many did not run. A cell whose result the
+// user's moves dropped is run once more, in the notebook as it is by then
+// (open, or in the background). A cell deleted meanwhile is skipped; a
+// notebook closed meanwhile stops the run.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
@@ -110,17 +172,11 @@ export const runCellsAutomatically = async (
   let notRun = 0
   for (const cellId of cellIds) {
     try {
-      let summary = await runCellAutomatically(bufferId, cellId)
-      if (lostToNotebookOpening(summary)) {
-        summary = await runCellAutomatically(bufferId, cellId)
+      let outcome = autoRunOutcome(await runCellAutomatically(bufferId, cellId))
+      if (outcome === "retry") {
+        outcome = autoRunOutcome(await runCellAutomatically(bufferId, cellId))
       }
-      if (
-        summary.denied !== undefined ||
-        summary.skipped !== undefined ||
-        lostToNotebookOpening(summary)
-      ) {
-        notRun += 1
-      }
+      if (outcome !== "settled") notRun += 1
     } catch (error) {
       if (isNotebookGone(error)) break
       if (isCellGone(error)) continue
