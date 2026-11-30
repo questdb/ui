@@ -390,63 +390,48 @@ const runCases = runEntries.flatMap((row) =>
   ]),
 )
 
-// Schema "Query" runs the cell it adds to a same-named notebook outside
-// runCellsAutomatically (R10-M1, R10-M2).
-const BROKEN_ENTRY = 'Schema "Query" adding its cell to the same-named notebook'
-
 describe("the console's own runs of notebook cells", () => {
-  it.each(runCases.filter(([, row]) => row.entry !== BROKEN_ENTRY))(
-    "%s",
-    (_name, row) => runsAsTheConsole(row),
-  )
+  it.each(runCases)("%s", (_name, row) => runsAsTheConsole(row))
 
-  it.fails.each(runCases.filter(([, row]) => row.entry === BROKEN_ENTRY))(
-    "%s",
-    (_name, row) => runsAsTheConsole(row),
-  )
+  it('does not announce a Schema "Query" run as an agent change when its notebook opened before the run read the cell and was left mid-run', async () => {
+    // Given the user's notebook named after the table, without the table's
+    // query, and IndexedDB slow to serve the notebook's next read
+    await seedNotebook([sqlCell("analysis", "select 99", 0)], "trades")
+    const pending = holdQueries()
+    const agentEdits = recordAgentEdits()
+    let serveRead!: () => void
+    const slowRead = new Promise<void>((resolve) => {
+      serveRead = resolve
+    })
+    let activated = false
+    const openers = consoleOpeners({
+      onActivate: () => {
+        activated = true
+        void enqueueBufferTask(BUFFER_ID, () => slowRead)
+      },
+    })
 
-  it.fails(
-    'does not announce a Schema "Query" run as an agent change when its notebook opened before the run read the cell and was left mid-run',
-    async () => {
-      // Given the user's notebook named after the table, without the table's
-      // query, and IndexedDB slow to serve the notebook's next read
-      await seedNotebook([sqlCell("analysis", "select 99", 0)], "trades")
-      const pending = holdQueries()
-      const agentEdits = recordAgentEdits()
-      let serveRead!: () => void
-      const slowRead = new Promise<void>((resolve) => {
-        serveRead = resolve
-      })
-      let activated = false
-      const openers = consoleOpeners({
-        onActivate: () => {
-          activated = true
-          void enqueueBufferTask(BUFFER_ID, () => slowRead)
-        },
-      })
+    // When the schema's Query brings the notebook to the front, the notebook
+    // mounts before the run reads its cell, and the user switches to another
+    // tab before the query returns
+    const opened = openTradesTable(openers)
+    await vi.waitFor(() => expect(activated).toBe(true))
+    const mounting = openNotebook()
+    serveRead()
+    const notebook = await mounting
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    notebook.leave()
+    pending[0].resolve(dqlResult)
+    await opened
 
-      // When the schema's Query brings the notebook to the front, the notebook
-      // mounts before the run reads its cell, and the user switches to another
-      // tab before the query returns
-      const opened = openTradesTable(openers)
-      await vi.waitFor(() => expect(activated).toBe(true))
-      const mounting = openNotebook()
-      serveRead()
-      const notebook = await mounting
-      await vi.waitFor(() => expect(pending).toHaveLength(1))
-      notebook.leave()
-      pending[0].resolve(dqlResult)
-      await opened
-
-      // Then the cell keeps its result and nothing is announced as the agent's
-      const { id: cellId } = await cellHolding(TABLE_QUERY)
-      expect(await loadCellSnapshot(BUFFER_ID, cellId)).toMatchObject({
-        results: [{ type: "dql", query: TABLE_QUERY }],
-      })
-      expect(toastError).not.toHaveBeenCalled()
-      expect(agentEdits).toEqual([])
-    },
-  )
+    // Then the cell keeps its result and nothing is announced as the agent's
+    const { id: cellId } = await cellHolding(TABLE_QUERY)
+    expect(await loadCellSnapshot(BUFFER_ID, cellId)).toMatchObject({
+      results: [{ type: "dql", query: TABLE_QUERY }],
+    })
+    expect(toastError).not.toHaveBeenCalled()
+    expect(agentEdits).toEqual([])
+  })
 })
 
 describe("the console's own edits of notebooks", () => {
@@ -491,40 +476,37 @@ const CONSOLE_CONTROLLER_CALLS: Record<
 }
 
 describe("console calls into notebook controllers", () => {
-  it.fails(
-    "runs cells only through runCellsAutomatically and edits only through appendCellToNotebook",
-    () => {
-      // Given every source module of the console
-      const modules = readdirSync("src", { encoding: "utf8", recursive: true })
-        .map((path) => `src/${path}`)
-        .filter(
-          (path) =>
-            /\.tsx?$/.test(path) &&
-            !/\.test\.tsx?$/.test(path) &&
-            !path.startsWith(CONTROLLER_SUBSYSTEM) &&
-            !AGENT_TOOL_MODULES.some((agent) => path.startsWith(agent)),
-        )
-
-      // When the ones reaching a notebook controller are listed
-      const controllerCalls = Object.fromEntries(
-        modules.flatMap((path) => {
-          const source = readFileSync(path, "utf8")
-          if (!/\bwithBoundNotebook\(/.test(source)) return []
-          return [
-            [
-              path,
-              {
-                runCell: source.match(/\.runCell\(/g)?.length ?? 0,
-                mutate:
-                  source.match(/\.mutate(WithResultStatus)?\(/g)?.length ?? 0,
-              },
-            ],
-          ]
-        }),
+  it("runs cells only through runCellsAutomatically and edits only through appendCellToNotebook", () => {
+    // Given every source module of the console
+    const modules = readdirSync("src", { encoding: "utf8", recursive: true })
+      .map((path) => `src/${path}`)
+      .filter(
+        (path) =>
+          /\.tsx?$/.test(path) &&
+          !/\.test\.tsx?$/.test(path) &&
+          !path.startsWith(CONTROLLER_SUBSYSTEM) &&
+          !AGENT_TOOL_MODULES.some((agent) => path.startsWith(agent)),
       )
 
-      // Then they are exactly the console's two doors, each called once
-      expect(controllerCalls).toEqual(CONSOLE_CONTROLLER_CALLS)
-    },
-  )
+    // When the ones reaching a notebook controller are listed
+    const controllerCalls = Object.fromEntries(
+      modules.flatMap((path) => {
+        const source = readFileSync(path, "utf8")
+        if (!/\bwithBoundNotebook\(/.test(source)) return []
+        return [
+          [
+            path,
+            {
+              runCell: source.match(/\.runCell\(/g)?.length ?? 0,
+              mutate:
+                source.match(/\.mutate(WithResultStatus)?\(/g)?.length ?? 0,
+            },
+          ],
+        ]
+      }),
+    )
+
+    // Then they are exactly the console's two doors, each called once
+    expect(controllerCalls).toEqual(CONSOLE_CONTROLLER_CALLS)
+  })
 })

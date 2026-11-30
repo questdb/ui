@@ -424,13 +424,7 @@ export const createNotebookOpeners = ({
     emitUserAction({ kind: "user_added_cell", bufferId, cellId })
     await setActiveBuffer(target)
     revealCellForEditing(bufferId, cellId)
-    try {
-      await withBoundNotebook(bufferId, (controller) =>
-        controller.runCell(cellId),
-      )
-    } catch (error) {
-      console.error("Could not run the table query:", error)
-    }
+    await runCellsAutomatically(bufferId, [cellId])
   }
 
   // Schema tree "Query": a notebook named after the table with a cell reading
