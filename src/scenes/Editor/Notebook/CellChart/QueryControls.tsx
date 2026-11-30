@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React from "react"
 import styled from "styled-components"
 import {
   Button,
@@ -100,6 +100,11 @@ export type QueryControlsProps = {
   anchorLabel: string
   isAnchorTab: boolean
   ohlcError: boolean
+  // Pie was picked but no selected series can be its Value. The choice is
+  // not in the draft until a Value is picked, so the settings own it.
+  choosingPieValue: boolean
+  onChoosingPieValueChange: (choosing: boolean) => void
+  pieValueError: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
   onSetQuery: (next: QueryChart) => void
   telemetry?: ChartSettingsTelemetry
@@ -138,13 +143,13 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   anchorLabel,
   isAnchorTab,
   ohlcError,
+  choosingPieValue,
+  onChoosingPieValueChange,
+  pieValueError,
   onUpdateQuery,
   onSetQuery,
   telemetry,
 }) => {
-  // Until the Value is picked, this is a menu choice, not a draft change.
-  const [pieValueFor, setPieValueFor] = useState<QueryChart>()
-  const choosingPieValue = pieValueFor === query
   const groups = groupColumns(activeTab.columns)
   const hasOhlc = !!findOhlc(groups.numeric)
   const baseTypes = availableChartTypes(groups, hasOhlc)
@@ -170,14 +175,14 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   const idx = activeTab.index
 
   const changeType = (type: ChartType) => {
-    setPieValueFor(undefined)
+    onChoosingPieValueChange(false)
     const patch: Partial<QueryChart> = { type }
     if (type === "pie" && query.type !== "pie") {
       const value = query.yColumns.find((name) =>
         numericOptions.some((option) => option.value === name),
       )
       if (value === undefined) {
-        setPieValueFor(query)
+        onChoosingPieValueChange(true)
         return
       }
       if (value !== query.yColumns[0]) {
@@ -290,27 +295,40 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
       )}
 
       {(query.type === "pie" || choosingPieValue) && (
-        <Field>
-          <FieldLabel>
-            {choosingPieValue ? "Value for Pie" : "Value"}
-          </FieldLabel>
-          <SelectMenuControl
-            name={`value-${idx}`}
-            ariaLabel="Value column"
-            value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
-            onValueChange={(value) => {
-              if (choosingPieValue) {
-                if (!value) return
-                telemetry?.onTypeChange?.(query.type, "pie")
-                setPieValueFor(undefined)
-                onUpdateQuery({ type: "pie", yColumns: [value] })
-              } else {
-                onUpdateQuery({ yColumns: value ? [value] : [] })
-              }
-            }}
-            options={[{ label: "Select column", value: "" }, ...numericOptions]}
-          />
-        </Field>
+        <FieldGroup>
+          <Field>
+            <FieldLabel>
+              {choosingPieValue ? "Value for Pie" : "Value"}
+            </FieldLabel>
+            <SelectMenuControl
+              name={`value-${idx}`}
+              ariaLabel="Value column"
+              value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
+              onValueChange={(value) => {
+                if (choosingPieValue) {
+                  if (!value) return
+                  telemetry?.onTypeChange?.(query.type, "pie")
+                  onChoosingPieValueChange(false)
+                  onUpdateQuery({ type: "pie", yColumns: [value] })
+                } else {
+                  onUpdateQuery({ yColumns: value ? [value] : [] })
+                }
+              }}
+              options={[
+                { label: "Select column", value: "" },
+                ...numericOptions,
+              ]}
+            />
+          </Field>
+          {choosingPieValue && pieValueError && (
+            <IncompatibleNote>
+              <IncompatibleIcon size={14} weight="fill" />
+              <Text color="statusWarning" size="xs" lineHeight="1.2">
+                Pick a Value to switch to Pie, or choose another type
+              </Text>
+            </IncompatibleNote>
+          )}
+        </FieldGroup>
       )}
 
       {(query.type === "line" ||
@@ -390,6 +408,8 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         variant="secondary"
         onClick={() => {
           telemetry?.onResetAuto?.(query.type)
+          // The inferred query can be the one already in the draft.
+          onChoosingPieValueChange(false)
           onSetQuery(activeTab.inferredChart)
         }}
       >
