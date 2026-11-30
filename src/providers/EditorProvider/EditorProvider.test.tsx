@@ -991,7 +991,7 @@ describe("EditorProvider: adding tabs", () => {
     expect(created.filter(Boolean)).toHaveLength(1)
     expect(await db.buffers.count()).toBe(MAX_TABS)
     expect(toastError).toHaveBeenCalledWith(
-      expect.stringContaining("Tab limit reached"),
+      `Tab limit reached (${MAX_TABS}). Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.`,
     )
   })
 })

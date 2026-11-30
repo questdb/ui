@@ -57,6 +57,7 @@ import {
   sortOpenBuffers,
 } from "../../../utils/buffers/tabOrder"
 import { acceptRowActionClick } from "../../../utils/buffers/rowActionClickGuard"
+import { importTabLimitMessage } from "../../../utils/buffers/tabLimit"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 
@@ -237,7 +238,11 @@ export const Tabs = () => {
 
           if (existingTabCount + importTabCount > MAX_TABS) {
             toast.error(
-              `Cannot import: importing ${importTabCount} tab${importTabCount === 1 ? "" : "s"} would exceed the ${MAX_TABS} tab limit (${existingTabCount} existing). Please clear history before importing.`,
+              importTabLimitMessage({
+                importTabCount,
+                existingTabCount,
+                maxTabs: MAX_TABS,
+              }),
             )
             return
           }

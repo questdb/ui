@@ -45,6 +45,7 @@ import {
 } from "../../utils/buffers/nextActiveBuffer"
 import { promoteActivePreview } from "../../utils/buffers/previewPromotion"
 import { appendQueryTarget } from "../../utils/buffers/appendQueryTarget"
+import { tabLimitReachedMessage } from "../../utils/buffers/tabLimit"
 import {
   fetchExampleDashboard,
   type ExampleDashboardContent,
@@ -601,9 +602,7 @@ export const EditorProvider: React.FC = ({ children }) => {
         return { buffer: { ...buffer, id }, count: storedBuffers.length + 1 }
       })
       if (!created) {
-        toast.error(
-          `Tab limit reached (${MAX_TABS}). Delete closed tabs from the Tabs panel to free up space.`,
-        )
+        toast.error(tabLimitReachedMessage(MAX_TABS))
         return undefined
       }
 

@@ -5,6 +5,7 @@ import type {
 } from "../../providers/SettingsProvider/types"
 import { isFreshWorkspace } from "./isFreshWorkspace"
 import { hasExampleDashboards } from "./hasExampleDashboards"
+import { tabLimitReachedMessage } from "../buffers/tabLimit"
 
 const TEMPLATE_PARAM = "templateId"
 
@@ -115,7 +116,7 @@ export const planExampleStartup = (
     if (buffers.length >= maxTabs) {
       return {
         kind: "stored",
-        error: `Tab limit reached (${maxTabs}). Delete closed tabs from the Tabs panel to free up space.`,
+        error: tabLimitReachedMessage(maxTabs),
         markAutoOpened: false,
       }
     }
