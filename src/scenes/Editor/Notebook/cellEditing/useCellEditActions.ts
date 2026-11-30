@@ -157,22 +157,26 @@ export const useCellEditActions = () => {
 
   // Every undo and redo entry (the toolbar, the shortcuts and the toast's
   // Undo) steps here, so they all run, refuse or say why alike. A step that
-  // runs selects the cell it changed; one that does not run says why.
+  // runs selects the cell it changed; one that does not run says why. The
+  // block that held a step back is returned: its entry stays for later.
   const stepHistory = useCallback(
-    (direction: HistoryDirection, method: CellEditMethod) => {
+    (
+      direction: HistoryDirection,
+      method: CellEditMethod,
+    ): HistoryStepBlock | null => {
       const pending =
         direction === "undo" ? peekUndoEntry(bufferId) : peekRedoEntry(bufferId)
-      if (!pending) return
+      if (!pending) return null
       const block = historyStepBlockOf(getMaximizedCellId())
       if (block) {
         warnBlockedStep(direction, block)
-        return
+        return block
       }
       const step = direction === "undo" ? undoInNotebook() : redoInNotebook()
-      if (step.kind === "empty") return
+      if (step.kind === "empty") return null
       if (step.kind === "stale") {
         warnCannotStep(direction)
-        return
+        return null
       }
       void trackEvent(
         direction === "undo"
@@ -184,6 +188,7 @@ export const useCellEditActions = () => {
       else if (step.kind === "removed") {
         announceRemoved(step.cellIds, step.neighbourId, true)
       } else announceArranged(step.cellIds, step.arrangement)
+      return null
     },
     [
       bufferId,
@@ -198,26 +203,31 @@ export const useCellEditActions = () => {
   )
 
   const undo = useCallback(
-    (method: CellEditMethod) => stepHistory("undo", method),
+    (method: CellEditMethod) => void stepHistory("undo", method),
     [stepHistory],
   )
 
   const redo = useCallback(
-    (method: CellEditMethod) => stepHistory("redo", method),
+    (method: CellEditMethod) => void stepHistory("redo", method),
     [stepHistory],
   )
 
   // The toast undoes its own change only, never a later one. When its change
   // is no longer the last one, the click says so instead of doing nothing.
+  // An undo held back by a drawer or a maximized cell keeps the toast, so
+  // its Undo works once the user is back in the notebook.
   const offerUndo = useCallback(
     (message: string) => {
       const entry = peekUndoEntry(bufferId)
       showUndoToast(bufferId, message, () => {
-        if (peekUndoEntry(bufferId) === entry) undo("toast")
-        else warnCannotStep("undo")
+        if (peekUndoEntry(bufferId) !== entry) {
+          warnCannotStep("undo")
+          return true
+        }
+        return stepHistory("undo", "toast") === null
       })
     },
-    [bufferId, undo],
+    [bufferId, stepHistory],
   )
 
   // The cell that takes the removed cell's place becomes the selected one.

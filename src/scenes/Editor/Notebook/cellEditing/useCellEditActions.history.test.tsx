@@ -25,13 +25,24 @@ import { useCellShortcuts } from "./useCellShortcuts"
 // delete toast's Undo) in every view of the notebook, with the real
 // provider, history, edit actions, shortcuts and toolbar.
 
-const toast = vi.hoisted(() => ({
-  success: vi.fn((_content: React.ReactNode) => "undo-toast"),
-  warning: vi.fn(),
-  info: vi.fn(),
-  error: vi.fn(),
-  dismiss: vi.fn(),
-}))
+// The success toasts on screen, by id: shown until dismissed.
+const toast = vi.hoisted(() => {
+  const shown = new Map<string, React.ReactNode>()
+  let created = 0
+  return {
+    shown,
+    success: vi.fn((content: React.ReactNode) => {
+      created += 1
+      const toastId = `toast-${created}`
+      shown.set(toastId, content)
+      return toastId
+    }),
+    warning: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    dismiss: vi.fn((toastId: string) => void shown.delete(toastId)),
+  }
+})
 vi.mock("../../../../components/Toast", () => ({ toast }))
 vi.mock("../../../../store/notebookResults", () => ({
   loadSnapshotCellIds: () => Promise.resolve([]),
@@ -246,7 +257,8 @@ const ENTRIES: Entry[] = [
     direction: "undo",
     onToast: true,
     step: () => {
-      const content = toast.success.mock.calls.at(-1)?.[0]
+      const content = [...toast.shown.values()].at(-1)
+      expect(content).toBeDefined()
       const shown = renderComponent(<>{content}</>)
       fireEvent.click(within(shown.container).getByText("Undo"))
     },
@@ -256,8 +268,9 @@ const ENTRIES: Entry[] = [
 type View = {
   name: string
   enter: () => void
-  // What a step says instead of acting, or undefined when it acts.
-  blocked?: (direction: Direction) => string
+  // A view where a step does not act: what the step says instead, and how
+  // the user leaves the view, after which the same entry acts.
+  blocked?: { says: (direction: Direction) => string; leave: () => void }
 }
 
 // Cell "c" is never the changed cell, so it can be maximized or carry the
@@ -267,12 +280,18 @@ const VIEWS: View[] = [
   {
     name: "a maximized cell",
     enter: () => notebook.actions?.setMaximizedCellId("c"),
-    blocked: (direction) => `Restore the maximized cell to ${direction}.`,
+    blocked: {
+      says: (direction) => `Restore the maximized cell to ${direction}.`,
+      leave: () => notebook.actions?.setMaximizedCellId(null),
+    },
   },
   {
     name: "an open settings drawer",
     enter: () => notebook.openDrawer?.("c"),
-    blocked: (direction) => `Close the settings drawer to ${direction}.`,
+    blocked: {
+      says: (direction) => `Close the settings drawer to ${direction}.`,
+      leave: () => notebook.openDrawer?.(null),
+    },
   },
 ]
 
@@ -290,6 +309,7 @@ const CASES = CHANGES.flatMap((change) =>
 
 beforeEach(() => {
   dismissUndoToast(BUFFER_ID)
+  toast.shown.clear()
   vi.clearAllMocks()
   __resetNotebookUndoHistoryForTests()
   // jsdom has no layout, so no scrolling.
@@ -336,16 +356,20 @@ describe("undo and redo entries", () => {
     act(() => entry.step())
     await nextFrame()
 
-    // Then the step acts and selects the cell it changed, or does nothing
-    // and says what to do first
+    // Then the step acts and selects the cell it changed; or it does nothing
+    // and says what to do first, and once the user has left the view the
+    // same entry acts
     if (view.blocked) {
       expect(notebook.cellIds).toEqual(beforeStep)
       expect(pendingEntry(entry.direction)).toBe(pending)
       expect(toast.warning).toHaveBeenCalledWith(
-        view.blocked(entry.direction),
+        view.blocked.says(entry.direction),
         expect.anything(),
       )
-      return
+      act(() => view.blocked?.leave())
+      toast.warning.mockClear()
+      act(() => entry.step())
+      await nextFrame()
     }
     const selects =
       entry.direction === "undo" ? change.undoSelects : change.redoSelects

@@ -35,15 +35,16 @@ export const dismissUndoToast = (bufferId: number): void => {
   toast.dismiss(shown.toastId)
 }
 
+// `onUndo` returns whether the toast is done. False keeps it up: its Undo
+// could not run yet and can once the user has done what it said.
 export const showUndoToast = (
   bufferId: number,
   message: string,
-  onUndo: () => void,
+  onUndo: () => boolean,
 ): void => {
   dismissUndoToast(bufferId)
   const handleUndo = () => {
-    dismissUndoToast(bufferId)
-    onUndo()
+    if (onUndo()) dismissUndoToast(bufferId)
   }
   const toastId = toast.success(
     <Content>
