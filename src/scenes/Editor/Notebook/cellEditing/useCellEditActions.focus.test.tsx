@@ -1,0 +1,388 @@
+// @vitest-environment jsdom
+import "../../../../test/fakeBroadcastChannel"
+import React, { useMemo, useRef, useState } from "react"
+import { act, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { renderComponent } from "../../../../test/component"
+import { Button, DropdownMenu } from "../../../../components"
+import type { NotebookCell } from "../../../../store/notebook"
+import type { NotebookActions } from "../NotebookProvider"
+import type { HistoryStep } from "../undo/stepUndoHistory"
+import {
+  __resetNotebookUndoHistoryForTests,
+  peekUndoEntry,
+  recordUndoEntry,
+  settleUndo,
+} from "../undo/notebookUndoHistory"
+import { setCopiedCells } from "./copiedCellsStore"
+import { CellEditMenuItems } from "./CellEditMenuItems"
+import { useCellEditActions } from "./useCellEditActions"
+
+// Every edit action that selects a cell once it is done, and where focus is
+// then: on that cell, unless the user put it somewhere else after the
+// action started.
+
+const BUFFER_ID = 1
+
+const notebook = vi.hoisted(() => ({
+  actions: null as Partial<NotebookActions> | null,
+  edits: null as ReturnType<typeof useCellEditActions> | null,
+  selectedCellId: null as string | null,
+  // What the next undo or redo does.
+  historyStep: { kind: "empty" } as HistoryStep,
+  // Ends the copy of a duplicated cell's stored rows, which takes as long as
+  // the test says.
+  finishDuplicate: undefined as (() => Promise<string>) | undefined,
+}))
+
+vi.mock("../NotebookProvider", () => ({
+  useNotebookActions: () => notebook.actions,
+  useNotebookBufferId: () => BUFFER_ID,
+  useNotebookPreview: () => false,
+}))
+vi.mock("../../../../components/Toast", () => ({
+  toast: {
+    success: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}))
+vi.mock("../../../../modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
+
+const cell = (id: string): NotebookCell => ({
+  id,
+  position: 0,
+  value: `SELECT '${id}'`,
+})
+
+const insertAfter = (cellIds: string[], afterCellId: string, newId: string) =>
+  cellIds.flatMap((id) => (id === afterCellId ? [id, newId] : [id]))
+
+const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
+      <DropdownMenu.Trigger asChild>
+        <Button>{`More actions ${cellId}`}</Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content>
+          <CellEditMenuItems
+            cellId={cellId}
+            showDuplicate
+            showCopy
+            showCut
+            showPaste
+            showDelete
+            onClose={() => setOpen(false)}
+          />
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  )
+}
+
+// Cells a, b and c, each with an editor and a menu. Focus landing in a cell
+// selects it, as in Cell.tsx.
+const FakeNotebook: React.FC = () => {
+  const [cellIds, setCellIds] = useState(["a", "b", "c"])
+  const [selectedCellId, setSelectedCellId] = useState<string | null>(null)
+  const cellIdsRef = useRef(cellIds)
+  cellIdsRef.current = cellIds
+  notebook.selectedCellId = selectedCellId
+
+  notebook.actions = useMemo<Partial<NotebookActions>>(
+    () => ({
+      getCellsSnapshot: () => cellIdsRef.current.map(cell),
+      getSettings: () => ({}),
+      deleteCell: (cellId) => {
+        setCellIds((previous) => previous.filter((id) => id !== cellId))
+        recordUndoEntry(BUFFER_ID, { change: "remove", placements: [] })
+      },
+      duplicateCell: (cellId) => {
+        const copyId = `${cellId}-copy`
+        let resolveCopy: (id: string) => void = () => undefined
+        const copied = new Promise<string>((resolve) => {
+          resolveCopy = resolve
+        })
+        notebook.finishDuplicate = () => {
+          setCellIds((previous) => insertAfter(previous, cellId, copyId))
+          resolveCopy(copyId)
+          return copied
+        }
+        return copied
+      },
+      pasteCells: (afterCellId) => {
+        setCellIds((previous) =>
+          insertAfter(previous, afterCellId ?? "c", "pasted"),
+        )
+        return ["pasted"]
+      },
+      undo: () => notebook.historyStep,
+      redo: () => notebook.historyStep,
+      setFocusedCell: setSelectedCellId,
+      getMaximizedCellId: () => null,
+    }),
+    [],
+  )
+  notebook.edits = useCellEditActions()
+
+  return (
+    <div data-notebook-root>
+      {cellIds.map((id) => (
+        <div
+          key={id}
+          data-notebook-cell
+          data-cell-id={id}
+          tabIndex={-1}
+          onFocusCapture={() => setSelectedCellId(id)}
+        >
+          <textarea aria-label={`Editor ${id}`} />
+          <CellMenu cellId={id} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+const wrapperOf = (cellId: string) =>
+  document.querySelector<HTMLElement>(`[data-cell-id="${cellId}"]`)
+
+const nextFrame = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  )
+
+const finishPendingDuplicate = () =>
+  act(async () => {
+    await notebook.finishDuplicate?.()
+  })
+
+// Radix gives focus back to the menu's button in a timeout once it closes.
+const menuGivesFocusBack = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+
+const copiedCell = { cells: [{ cell: cell("copied") }] }
+
+// A change on the history, so an undo or a redo has something to step.
+const recordChange = (direction: "undo" | "redo", step: HistoryStep) => {
+  notebook.historyStep = step
+  recordUndoEntry(BUFFER_ID, { change: "insert", placements: [] })
+  if (direction === "redo") {
+    settleUndo(BUFFER_ID, peekUndoEntry(BUFFER_ID), new Set())
+  }
+}
+
+type EditActions = ReturnType<typeof useCellEditActions>
+
+type SelectingAction = {
+  name: string
+  prepare?: () => void
+  run: (edits: EditActions) => unknown
+  // The cell the action selects when it is done.
+  selects: string
+}
+
+// Every action useCellEditActions returns, with each way it selects a cell.
+// Copy selects nothing, and the shortcuts run the actions listed here.
+const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
+  copyCell: [],
+  runCellShortcut: [],
+  duplicateCell: [
+    {
+      name: "a duplicate of b",
+      run: (edits) => edits.duplicateCell("b", "shortcut"),
+      selects: "b-copy",
+    },
+  ],
+  deleteCell: [
+    {
+      name: "a delete of b",
+      run: (edits) => edits.deleteCell("b", "shortcut"),
+      selects: "c",
+    },
+  ],
+  cutCell: [
+    {
+      name: "a cut of b",
+      run: (edits) => edits.cutCell("b", "shortcut"),
+      selects: "c",
+    },
+  ],
+  pasteCells: [
+    {
+      name: "a paste below b",
+      run: (edits) => edits.pasteCells(copiedCell, "b", "button"),
+      selects: "pasted",
+    },
+  ],
+  undo: [
+    {
+      name: "an undo that brings back b",
+      prepare: () => recordChange("undo", { kind: "inserted", cellIds: ["b"] }),
+      run: (edits) => edits.undo("button"),
+      selects: "b",
+    },
+    {
+      name: "an undo that removes a cell before c",
+      prepare: () =>
+        recordChange("undo", {
+          kind: "removed",
+          cellIds: ["added"],
+          neighbourId: "c",
+        }),
+      run: (edits) => edits.undo("button"),
+      selects: "c",
+    },
+  ],
+  redo: [
+    {
+      name: "a redo that moves b",
+      prepare: () =>
+        recordChange("redo", {
+          kind: "arranged",
+          cellIds: ["b"],
+          arrangement: { order: ["a", "b", "c"] },
+        }),
+      run: (edits) => edits.redo("button"),
+      selects: "b",
+    },
+  ],
+}
+
+const CASES = Object.values(SELECTING_ACTIONS)
+  .flat()
+  .map((action): [string, SelectingAction] => [action.name, action])
+
+// Starts the action from cell b, which has focus, and ends it: a duplicate
+// once the test lets its copy finish, every other one on the next frame.
+const startFromCellB = (action: SelectingAction) => {
+  renderComponent(<FakeNotebook />)
+  act(() => wrapperOf("b")?.focus())
+  action.prepare?.()
+  let done: unknown
+  act(() => {
+    done = action.run(notebook.edits as EditActions)
+  })
+  return async () => {
+    await finishPendingDuplicate()
+    await act(async () => {
+      await done
+    })
+    await nextFrame()
+  }
+}
+
+beforeEach(() => {
+  __resetNotebookUndoHistoryForTests()
+  notebook.historyStep = { kind: "empty" }
+  notebook.finishDuplicate = undefined
+  Element.prototype.scrollIntoView = () => undefined
+  Object.defineProperty(document, "execCommand", {
+    value: vi.fn(() => true),
+    configurable: true,
+  })
+})
+
+describe("useCellEditActions focus", () => {
+  it("lists every action useCellEditActions returns", () => {
+    // Given the edit actions of a notebook
+    renderComponent(<FakeNotebook />)
+
+    // When the table is checked against them
+    const listed = Object.keys(SELECTING_ACTIONS).sort()
+
+    // Then each action has its row, so a new one says how it selects
+    expect(Object.keys(notebook.edits ?? {}).sort()).toEqual(listed)
+  })
+
+  it.each(CASES)(
+    "%s selects its cell and gives it focus",
+    async (_, action) => {
+      // Given the action started from cell b
+      const finish = startFromCellB(action)
+
+      // When it is done, focus still where it was
+      await finish()
+
+      // Then the cell it acted on is selected and has focus
+      expect(notebook.selectedCellId).toBe(action.selects)
+      expect(document.activeElement).toBe(wrapperOf(action.selects))
+    },
+  )
+
+  it.fails.each(CASES)(
+    "%s leaves focus in the editor the user clicked into before it was done",
+    async (_, action) => {
+      // Given the action started from cell b
+      const finish = startFromCellB(action)
+
+      // When the user clicks into the editor of cell a before it is done
+      const editor = screen.getByRole("textbox", { name: "Editor a" })
+      act(() => editor.focus())
+      await finish()
+
+      // Then the editor keeps focus and its cell stays selected
+      expect(document.activeElement).toBe(editor)
+      expect(notebook.selectedCellId).toBe("a")
+    },
+  )
+
+  const MENU_ITEMS: [string, RegExp, string][] = [
+    ["Duplicate", /^Duplicate/, "b-copy"],
+    ["Cut cell", /^Cut cell/, "c"],
+    ["Paste cell below", /^Paste cell below/, "pasted"],
+    ["Delete", /^Delete/, "c"],
+  ]
+
+  it.each(MENU_ITEMS)(
+    "%s from the cell menu gives focus to the cell it selects",
+    async (_, item, selects) => {
+      // Given the menu of cell b open, and a copied cell
+      setCopiedCells(copiedCell)
+      renderComponent(<FakeNotebook />)
+      await userEvent.click(screen.getByText("More actions b"))
+
+      // When the user picks the item, and the menu gives focus back to its
+      // button before a duplicate is done
+      await userEvent.click(screen.getByRole("menuitem", { name: item }))
+      await menuGivesFocusBack()
+      await finishPendingDuplicate()
+      await nextFrame()
+
+      // Then the cell the item selects has focus
+      expect(notebook.selectedCellId).toBe(selects)
+      expect(document.activeElement).toBe(wrapperOf(selects))
+    },
+  )
+
+  it.fails(
+    "leaves focus in the editor the user clicked into before a duplicate from the menu was done",
+    async () => {
+      // Given a duplicate of cell b picked from its menu, which gave focus
+      // back to its button
+      renderComponent(<FakeNotebook />)
+      await userEvent.click(screen.getByText("More actions b"))
+      await userEvent.click(
+        screen.getByRole("menuitem", { name: /^Duplicate/ }),
+      )
+      await menuGivesFocusBack()
+
+      // When the user clicks into the editor of cell a before it is done
+      const editor = screen.getByRole("textbox", { name: "Editor a" })
+      act(() => editor.focus())
+      await finishPendingDuplicate()
+      await nextFrame()
+
+      // Then the editor keeps focus and its cell stays selected
+      expect(document.activeElement).toBe(editor)
+      expect(notebook.selectedCellId).toBe("a")
+    },
+  )
+})
