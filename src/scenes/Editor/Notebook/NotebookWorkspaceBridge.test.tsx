@@ -148,11 +148,11 @@ describe("NotebookWorkspaceBridge — archiveTab", () => {
     // When the agent closes the middle one
     await requireWorkspace().archiveTab(2)
 
-    // Then it is archived on the agent's behalf
+    // Then it is archived on the agent's behalf, leaving keyboard focus alone
     expect(editor.archiveBuffer).toHaveBeenCalledTimes(1)
     expect(editor.archiveBuffer.mock.calls[0]).toEqual([
       2,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.find((b) => b.id === 2)?.archived).toBe(true)
     expect(editor.openOrder()).toEqual([1, 3])
@@ -376,11 +376,11 @@ describe("NotebookWorkspaceBridge — deleteTab", () => {
     await requireWorkspace().deleteTab(1)
 
     // Then it is deleted on the agent's behalf (not reported as a user
-    // deletion)
+    // deletion), leaving keyboard focus alone
     expect(editor.deleteBuffer).toHaveBeenCalledTimes(1)
     expect(editor.deleteBuffer.mock.calls[0]).toEqual([
       1,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.map((b) => b.id)).toEqual([2, 3])
   })
@@ -392,10 +392,11 @@ describe("NotebookWorkspaceBridge — deleteTab", () => {
     // When the agent deletes the closed tab
     await requireWorkspace().deleteTab(2)
 
-    // Then only the closed tab is removed, on the agent's behalf
+    // Then only the closed tab is removed, on the agent's behalf, leaving
+    // keyboard focus alone
     expect(editor.deleteBuffer.mock.calls[0]).toEqual([
       2,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.map((b) => b.id)).toEqual([1])
   })

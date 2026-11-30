@@ -1,5 +1,9 @@
 import React, { useContext, useEffect, useRef } from "react"
-import { MAX_TABS, useEditor } from "../../../providers/EditorProvider"
+import {
+  MAX_TABS,
+  useEditor,
+  type RemoveBufferOptions,
+} from "../../../providers/EditorProvider"
 import { QuestContext } from "../../../providers/QuestProvider"
 import {
   registerNotebookAgentDeps,
@@ -33,6 +37,10 @@ const FIRST_LINE_RANGE = {
   endLineNumber: 1,
   endColumn: 1,
 }
+
+// An agent's removal leaves keyboard focus where the user has it: they may be
+// typing in another field while the agent works.
+const AGENT_REMOVAL: RemoveBufferOptions = { initiator: "agent", focus: false }
 
 export const NotebookWorkspaceBridge: React.FC = () => {
   const {
@@ -161,7 +169,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         assertNotRunningScript(bufferId, "close")
-        await archiveBuffer(bufferId, { initiator: "agent" })
+        await archiveBuffer(bufferId, AGENT_REMOVAL)
       },
       async restoreTab(bufferId) {
         const target = await findTab(bufferId)
@@ -218,7 +226,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         assertNotRunningScript(bufferId, "delete")
-        await deleteBuffer(bufferId, { initiator: "agent" })
+        await deleteBuffer(bufferId, AGENT_REMOVAL)
       },
       async activateNotebook(bufferId, cellToFocus) {
         // The buffer is claimed by the live side (it is, or is becoming, the

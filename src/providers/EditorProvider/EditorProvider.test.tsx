@@ -944,18 +944,7 @@ describe("EditorProvider: agent tab tools and keyboard focus", () => {
     expect(document.activeElement).toBe(field)
   }
 
-  const movesFocusToday = new Set(["archiveTab", "deleteTab"])
-
-  it.each(
-    backgroundCases.filter(({ operation }) => !movesFocusToday.has(operation)),
-  )(
-    "$tool on a background $tab leaves keyboard focus where the user is typing",
-    runOnBackgroundTab,
-  )
-
-  it.fails.each(
-    backgroundCases.filter(({ operation }) => movesFocusToday.has(operation)),
-  )(
+  it.each(backgroundCases)(
     "$tool on a background $tab leaves keyboard focus where the user is typing",
     runOnBackgroundTab,
   )
