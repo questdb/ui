@@ -76,7 +76,7 @@ describe("useCellEditActions paste", () => {
       undefined,
       undefined,
       false,
-      { kind: "autoRun", initiator: "user" },
+      { kind: "autoRun" },
     )
   })
 
@@ -159,7 +159,7 @@ describe("useCellEditActions paste", () => {
       undefined,
       undefined,
       false,
-      { kind: "autoRun", initiator: "user" },
+      { kind: "autoRun" },
     )
   })
 

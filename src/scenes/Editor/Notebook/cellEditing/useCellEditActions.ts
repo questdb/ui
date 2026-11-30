@@ -303,7 +303,6 @@ export const useCellEditActions = () => {
     (cellId: string) =>
       void runCell(cellId, undefined, undefined, false, {
         kind: "autoRun",
-        initiator: "user",
       }).then((outcome) => {
         if (outcome.skipped !== undefined) {
           toast.info(

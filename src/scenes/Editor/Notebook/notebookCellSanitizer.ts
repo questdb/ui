@@ -74,8 +74,7 @@ const clampPaneHeights = (cell: NotebookCell): NotebookCell => ({
 })
 
 // Whitelists notebook content fields; session/display state (results,
-// editorViewState and deferInitialDraw) is dropped. An imported or pasted
-// chart has no source snapshot to wait for, so it uses normal auto-run.
+// editorViewState) is dropped, so an imported or pasted cell starts fresh.
 export const sanitizeNotebookCell = (
   item: Record<string, unknown>,
   index: number,
