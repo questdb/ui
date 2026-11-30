@@ -106,10 +106,20 @@ export const useQueryActivity = ({
     retryPolicy: autoRefresh ? POLLING_RETRY_POLICY : MANUAL_RETRY_POLICY,
     transformResponse,
   })
-  const [pollGeneration, setPollGeneration] = useState(0)
-  // A manual refresh fetches right away, so the restarted poll loop waits one
-  // interval instead of repeating that fetch.
-  const skipNextPollFetchRef = useRef(false)
+  const pollingEnabled = enabled && autoRefresh
+  const [polling, setPolling] = useState({
+    enabled: pollingEnabled,
+    generation: 0,
+    skipInitialFetch: false,
+  })
+  if (polling.enabled !== pollingEnabled) {
+    setPolling({
+      enabled: pollingEnabled,
+      generation: polling.generation + 1,
+      skipInitialFetch: false,
+    })
+  }
+  const lastSkippedPollGenerationRef = useRef<number | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const isRefreshing = useDelayedFlag(
     isFetching,
@@ -158,24 +168,38 @@ export const useQueryActivity = ({
     }
   }, [poll, trackFetch])
 
-  const consumeSkipNextPollFetch = useCallback(() => {
-    const skip = skipNextPollFetchRef.current
-    skipNextPollFetchRef.current = false
-    return skip
-  }, [])
+  const consumeSkipInitialFetch = useCallback(() => {
+    if (
+      !polling.skipInitialFetch ||
+      lastSkippedPollGenerationRef.current === polling.generation
+    ) {
+      return false
+    }
+    lastSkippedPollGenerationRef.current = polling.generation
+    return true
+  }, [polling])
 
   useAdaptivePoll({
     fetchFn: pollOnce,
-    enabled: enabled && autoRefresh,
-    key: `query-activity:${pollGeneration}`,
+    enabled: polling.enabled,
+    key: `query-activity:${polling.generation}`,
     minIntervalMs: POLL_MIN_MS,
     maxIntervalMs: POLL_MAX_MS,
-    getSkipInitialFetch: consumeSkipNextPollFetch,
+    getSkipInitialFetch: consumeSkipInitialFetch,
   })
 
   const refresh = () => {
-    skipNextPollFetchRef.current = autoRefresh
-    setPollGeneration((generation) => generation + 1)
+    // A cancel can finish after polling was toggled. Only restart an active
+    // loop, and skip its first poll because this refresh fetches immediately.
+    setPolling((current) =>
+      current.enabled
+        ? {
+            ...current,
+            generation: current.generation + 1,
+            skipInitialFetch: true,
+          }
+        : current,
+    )
     void trackFetch(fetchNow)
   }
 

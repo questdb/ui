@@ -92,6 +92,12 @@ const ChartSettings: React.FC<SettingsProps> = ({
   const [draft, setDraft] = useState<ChartConfig>(initialDraft ?? config)
   const [activeIndex, setActiveIndex] = useState<number>(tabs[0]?.index ?? 0)
   const [saveAttempted, setSaveAttempted] = useState(false)
+  // A Pie still waiting for its Value. It holds the query it was picked on,
+  // so any edit to that query, which replaces it, drops the choice.
+  const [pendingPie, setPendingPie] = useState<{
+    index: number
+    query: QueryChart
+  } | null>(null)
   // Mounting already open means a remount mid-session: keep the draft.
   const drawerWasOpenRef = useRef(open)
 
@@ -109,6 +115,7 @@ const ChartSettings: React.FC<SettingsProps> = ({
     updateDraft(config)
     setActiveIndex(tabs[0]?.index ?? 0)
     setSaveAttempted(false)
+    setPendingPie(null)
   }, [config, tabs, updateDraft])
 
   useEffect(() => {
@@ -129,6 +136,7 @@ const ChartSettings: React.FC<SettingsProps> = ({
           : (tabs[0]?.index ?? 0),
       )
       setSaveAttempted(false)
+      setPendingPie(null)
     }
   }, [config, open, presentation, resetDraft, tabs, updateDraft])
 
@@ -158,6 +166,11 @@ const ChartSettings: React.FC<SettingsProps> = ({
       : undefined
 
   const hasRight = draft.queries.some((q) => q?.axis === "right")
+
+  const pendingPieIndex =
+    pendingPie != null && draft.queries[pendingPie.index] === pendingPie.query
+      ? pendingPie.index
+      : null
 
   const updateQuery = (index: number, patch: Partial<QueryChart>) =>
     updateDraft({
@@ -190,6 +203,12 @@ const ChartSettings: React.FC<SettingsProps> = ({
       telemetry?.onSaveBlocked?.("ohlc_incomplete")
       setSaveAttempted(true)
       setActiveIndex(badIdx)
+      return
+    }
+    if (pendingPieIndex != null) {
+      telemetry?.onSaveBlocked?.("pie_value_missing")
+      setSaveAttempted(true)
+      setActiveIndex(pendingPieIndex)
       return
     }
     const primary = anchorTab != null ? draft.queries[anchorTab.index] : null
@@ -314,6 +333,11 @@ const ChartSettings: React.FC<SettingsProps> = ({
           anchorLabel={anchorTab?.label ?? "Q1"}
           isAnchorTab={isAnchorTab}
           ohlcError={saveAttempted && candlestickMissingOhlc(query)}
+          choosingPieValue={pendingPieIndex === activeTab.index}
+          onChoosingPieValueChange={(choosing) =>
+            setPendingPie(choosing ? { index: activeTab.index, query } : null)
+          }
+          pieValueError={saveAttempted}
           onUpdateQuery={(patch) => updateQuery(activeTab.index, patch)}
           onSetQuery={(next) => setQuery(activeTab.index, next)}
           telemetry={telemetry}
