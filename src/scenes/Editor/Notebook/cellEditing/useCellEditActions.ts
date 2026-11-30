@@ -28,6 +28,11 @@ import { neighbourOfRemovedCells, resolveCellView } from "../notebookUtils"
 import type { Arrangement } from "../undo/cellArrangement"
 import { writeClipboardData } from "./systemClipboard"
 import { findMissingVariables } from "./missingVariables"
+import {
+  markCellActionStart,
+  userMovedOnSince,
+  type CellActionStart,
+} from "./cellActionStart"
 
 export type CellEditMethod = "shortcut" | "menu" | "button" | "toast"
 
@@ -100,11 +105,22 @@ export const useCellEditActions = () => {
   // the page body, and a removed cell takes it with it. A cell that moved is
   // also scrolled into view. A cell that is not on screen, e.g. behind a
   // maximized one, is not selected: the shortcuts would act on it unseen.
+  // Nor is any cell once the user has moved on since the action started, e.g.
+  // clicked into an editor while a duplicate copies its rows: selection and
+  // focus stay where the user put them. An action that awaits passes the
+  // start it marked before awaiting; the others select within their own
+  // call, where the default marks it.
   const selectCell = useCallback(
-    (cellId: string, reveal: boolean = false) => {
+    (
+      cellId: string,
+      {
+        reveal = false,
+        start = markCellActionStart(),
+      }: { reveal?: boolean; start?: CellActionStart } = {},
+    ) => {
       requestAnimationFrame(() => {
         const wrapper = cellWrapperOf(cellId)
-        if (!wrapper) return
+        if (!wrapper || userMovedOnSince(start)) return
         setFocusedCell(cellId)
         wrapper.focus({ preventScroll: true })
         if (reveal) wrapper.scrollIntoView({ block: "nearest" })
@@ -124,7 +140,7 @@ export const useCellEditActions = () => {
       cellIds.forEach((cellId) =>
         emitUserAction({ kind: "user_deleted_cell", bufferId, cellId }),
       )
-      if (neighbourId) selectCell(neighbourId, reveal)
+      if (neighbourId) selectCell(neighbourId, { reveal })
     },
     [bufferId, selectCell],
   )
@@ -150,7 +166,7 @@ export const useCellEditActions = () => {
         emitUserAction({ kind: "user_changed_grid_layout", bufferId })
       }
       if (arrangement.sizes) signalUserEdit(bufferId)
-      selectCell(cellIds[0], true)
+      selectCell(cellIds[0], { reveal: true })
     },
     [bufferId, selectCell],
   )
@@ -288,7 +304,8 @@ export const useCellEditActions = () => {
     })
   }, [trackEvent])
 
-  // The copy lands right below the original and becomes the selected cell.
+  // The copy lands right below the original and becomes the selected cell,
+  // unless the user moved on while its stored rows were copied.
   const duplicateCell = useCallback(
     async (cellId: string, method: CellEditMethod) => {
       const cells = getCellsSnapshot()
@@ -298,6 +315,7 @@ export const useCellEditActions = () => {
         warnCellLimit()
         return
       }
+      const start = markCellActionStart()
       const newCellId = await duplicateInNotebook(cellId)
       void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DUPLICATE, {
         cellId,
@@ -314,7 +332,7 @@ export const useCellEditActions = () => {
         cellId,
         newCellId,
       })
-      selectCell(newCellId)
+      selectCell(newCellId, { start })
     },
     [
       getCellsSnapshot,

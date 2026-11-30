@@ -20,8 +20,8 @@ import { CellEditMenuItems } from "./CellEditMenuItems"
 import { useCellEditActions } from "./useCellEditActions"
 
 // Every edit action that selects a cell once it is done, and where focus is
-// then: on that cell, unless the user put it somewhere else after the
-// action started.
+// then: on that cell, unless the user put focus somewhere else or started a
+// newer action after it started.
 
 const BUFFER_ID = 1
 
@@ -317,7 +317,7 @@ describe("useCellEditActions focus", () => {
     },
   )
 
-  it.fails.each(CASES)(
+  it.each(CASES)(
     "%s leaves focus in the editor the user clicked into before it was done",
     async (_, action) => {
       // Given the action started from cell b
@@ -333,6 +333,37 @@ describe("useCellEditActions focus", () => {
       expect(notebook.selectedCellId).toBe("a")
     },
   )
+
+  it("keeps the selection of a paste made while a duplicate copied its rows", async () => {
+    // Given a duplicate of cell b started from it
+    const finish = startFromCellB(SELECTING_ACTIONS.duplicateCell[0])
+
+    // When the user pastes below cell c before the duplicate is done
+    act(() => notebook.edits?.pasteCells(copiedCell, "c", "shortcut"))
+    await nextFrame()
+    await finish()
+
+    // Then the pasted cell, the newer one, keeps selection and focus
+    expect(notebook.selectedCellId).toBe("pasted")
+    expect(document.activeElement).toBe(wrapperOf("pasted"))
+  })
+
+  it("selects the cell of the newer of two actions done in one frame", async () => {
+    // Given cell b focused
+    renderComponent(<FakeNotebook />)
+    act(() => wrapperOf("b")?.focus())
+
+    // When the user deletes b and pastes below a before the next frame
+    act(() => {
+      notebook.edits?.deleteCell("b", "shortcut")
+      notebook.edits?.pasteCells(copiedCell, "a", "shortcut")
+    })
+    await nextFrame()
+
+    // Then the pasted cell is selected and has focus, not the one in b's place
+    expect(notebook.selectedCellId).toBe("pasted")
+    expect(document.activeElement).toBe(wrapperOf("pasted"))
+  })
 
   const MENU_ITEMS: [string, RegExp, string][] = [
     ["Duplicate", /^Duplicate/, "b-copy"],
@@ -362,27 +393,22 @@ describe("useCellEditActions focus", () => {
     },
   )
 
-  it.fails(
-    "leaves focus in the editor the user clicked into before a duplicate from the menu was done",
-    async () => {
-      // Given a duplicate of cell b picked from its menu, which gave focus
-      // back to its button
-      renderComponent(<FakeNotebook />)
-      await userEvent.click(screen.getByText("More actions b"))
-      await userEvent.click(
-        screen.getByRole("menuitem", { name: /^Duplicate/ }),
-      )
-      await menuGivesFocusBack()
+  it("leaves focus in the editor the user clicked into before a duplicate from the menu was done", async () => {
+    // Given a duplicate of cell b picked from its menu, which gave focus
+    // back to its button
+    renderComponent(<FakeNotebook />)
+    await userEvent.click(screen.getByText("More actions b"))
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Duplicate/ }))
+    await menuGivesFocusBack()
 
-      // When the user clicks into the editor of cell a before it is done
-      const editor = screen.getByRole("textbox", { name: "Editor a" })
-      act(() => editor.focus())
-      await finishPendingDuplicate()
-      await nextFrame()
+    // When the user clicks into the editor of cell a before it is done
+    const editor = screen.getByRole("textbox", { name: "Editor a" })
+    act(() => editor.focus())
+    await finishPendingDuplicate()
+    await nextFrame()
 
-      // Then the editor keeps focus and its cell stays selected
-      expect(document.activeElement).toBe(editor)
-      expect(notebook.selectedCellId).toBe("a")
-    },
-  )
+    // Then the editor keeps focus and its cell stays selected
+    expect(document.activeElement).toBe(editor)
+    expect(notebook.selectedCellId).toBe("a")
+  })
 })
