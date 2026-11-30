@@ -18,7 +18,7 @@ import {
 import { emitUserAction } from "../../../../utils/notebooks/notebookAIBridge"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
-import { useCopiedCells } from "../cellEditing/copiedCellsStore"
+import { cellsToPaste, useCopiedCells } from "../cellEditing/copiedCellsStore"
 import { useCellEditActions } from "../cellEditing/useCellEditActions"
 
 type AddVariant = "primary" | "secondary"
@@ -231,7 +231,10 @@ const PasteCellAction: React.FC<PasteCellActionProps> = ({
       variant="secondary"
       tier={tier}
       atLimit={atLimit}
-      onClick={() => pasteCells(copiedCells, afterCellId, "button")}
+      onClick={() => {
+        const payload = cellsToPaste()
+        if (payload) pasteCells(payload, afterCellId, "button")
+      }}
     />
   )
 }

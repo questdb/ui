@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { FakeBroadcastChannel } from "../../../../test/fakeBroadcastChannel"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { act, fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { Button, DropdownMenu } from "../../../../components"
 import type { NotebookCell } from "../../../../store/notebook"
@@ -11,9 +12,15 @@ import {
   CELL_CLIPBOARD_MIME,
   serializeCellClipboardPayload,
 } from "./cellClipboardPayload"
-import { getCopiedCells, setCopiedCells } from "./copiedCellsStore"
+import {
+  COPIED_CELLS_CHANNEL,
+  getCopiedCells,
+  setCopiedCells,
+} from "./copiedCellsStore"
 import { CellEditMenuItems } from "./CellEditMenuItems"
 import { useCellShortcuts } from "./useCellShortcuts"
+import { AddCellBottom } from "../cells/AddCellButton"
+import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
 import { ToastContainer, toast } from "../../../../components/Toast"
 import type { HistoryStep } from "../undo/stepUndoHistory"
 import {
@@ -26,12 +33,14 @@ const notebook = vi.hoisted(() => ({
   actions: null as Partial<NotebookActions> | null,
   enterNotebook: null as (() => void) | null,
   preview: false,
+  pasted: [] as string[][],
 }))
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => notebook.actions,
   useNotebookBufferId: () => 1,
   useNotebookPreview: () => notebook.preview,
+  useNotebookState: () => ({ cells: [] }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -99,7 +108,8 @@ const FakeNotebook: React.FC<Props> = ({
         )
         return Promise.resolve(copyId)
       },
-      pasteCells: (afterCellId) => {
+      pasteCells: (afterCellId, pastedCells) => {
+        notebook.pasted.push(pastedCells.map(({ cell: c }) => c.value))
         onPaste?.(afterCellId)
         return []
       },
@@ -127,6 +137,7 @@ const FakeNotebook: React.FC<Props> = ({
           )}
         </div>
       ))}
+      <AddCellBottom />
     </div>
   )
 }
@@ -138,25 +149,36 @@ const nextFrame = () =>
       new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
   )
 
-const pasteCopiedCells = () => {
-  const copied = getCopiedCells()
+const pasteFromSystemClipboard = (cellsData: string) => {
   const sink = document.querySelector("[data-clipboard-paste-sink]")
-  if (!copied || !sink) return
+  if (!sink) return
   const event = new Event("paste", { bubbles: true, cancelable: true })
   Object.defineProperty(event, "clipboardData", {
     value: {
       getData: (type: string) =>
-        type === CELL_CLIPBOARD_MIME
-          ? serializeCellClipboardPayload(copied)
-          : "",
+        type === CELL_CLIPBOARD_MIME ? cellsData : "",
     },
   })
   sink.dispatchEvent(event)
 }
 
+const pasteCopiedCells = () => {
+  const copied = getCopiedCells()
+  if (copied) pasteFromSystemClipboard(serializeCellClipboardPayload(copied))
+}
+
+// A user paste, given the cell data on the system clipboard.
+type Paste = (systemClipboard: string) => void | Promise<void>
+
+// The clipboard data of a cell copied in another console tab or on another
+// origin.
+const copiedElsewhere = (id: string) =>
+  serializeCellClipboardPayload({ cells: [{ cell: cell(id) }] })
+
 beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
   notebook.preview = false
+  notebook.pasted = []
   Object.defineProperty(document, "execCommand", {
     value: vi.fn(() => true),
     configurable: true,
@@ -478,6 +500,104 @@ describe("useCellShortcuts", () => {
 
     // Then cell "b" is copied
     expect(getCopiedCells()?.cells[0].cell.id).toBe("b")
+  })
+
+  describe("on every paste entry", () => {
+    // The ways to paste a cell. Each gets the cell data of the system
+    // clipboard, which only a browser paste event carries.
+    const PASTE_ENTRIES: [string, Paste][] = [
+      [
+        "Cmd+V with the menu closed",
+        (systemClipboard) => {
+          fireEvent.keyDown(document.body, { key: "v", metaKey: true })
+          pasteFromSystemClipboard(systemClipboard)
+        },
+      ],
+      [
+        "Cmd+V in the cell menu",
+        async () => {
+          await userEvent.click(screen.getByText("More actions a"))
+          fireEvent.keyDown(document.activeElement ?? document.body, {
+            key: "v",
+            metaKey: true,
+          })
+        },
+      ],
+      [
+        "Paste cell below",
+        async () => {
+          await userEvent.click(screen.getByText("More actions a"))
+          await userEvent.click(
+            screen.getByRole("menuitem", { name: /^Paste cell below/ }),
+          )
+        },
+      ],
+      [
+        "the Paste Cell button",
+        async () => {
+          await userEvent.click(
+            screen.getByRole("button", { name: "Paste Cell" }),
+          )
+        },
+      ],
+    ]
+    let otherTab: FakeBroadcastChannel
+
+    beforeEach(() => {
+      otherTab = new FakeBroadcastChannel(COPIED_CELLS_CHANNEL)
+    })
+
+    afterEach(() => otherTab.close())
+
+    const pastesLastCopyOfAnyTab = async (_: string, paste: Paste) => {
+      // Given cell "b" copied in this tab, then cell "c" copied in another
+      // console tab, which also put it on the system clipboard
+      renderComponent(<FakeNotebook selectedCellId="b" />)
+      fireEvent.keyDown(document.body, { key: "c", metaKey: true })
+      act(() => otherTab.postMessage(copiedElsewhere("c")))
+
+      // When the user pastes
+      await paste(copiedElsewhere("c"))
+
+      // Then cell "c" is pasted
+      expect(notebook.pasted).toEqual([["SELECT 'c'"]])
+    }
+
+    const pastesTabCopyOverOtherOrigin = async (_: string, paste: Paste) => {
+      // Given cell "b" copied in this tab, then cell "c" copied in a console
+      // on another origin, which reaches the system clipboard only
+      renderComponent(<FakeNotebook selectedCellId="b" />)
+      fireEvent.keyDown(document.body, { key: "c", metaKey: true })
+
+      // When the user pastes
+      await paste(copiedElsewhere("c"))
+
+      // Then this tab's cell "b" is pasted
+      expect(notebook.pasted).toEqual([["SELECT 'b'"]])
+    }
+
+    it.each(PASTE_ENTRIES)(
+      "%s pastes the cell copied last in any console tab",
+      pastesLastCopyOfAnyTab,
+    )
+    it.each(PASTE_ENTRIES)(
+      "%s pastes this tab's copy over cells copied on another origin",
+      pastesTabCopyOverOtherOrigin,
+    )
+
+    it("pastes the system clipboard's cells on Cmd+V while this tab holds no copy", () => {
+      // Given no copy in this tab, as after a sign-out, and cell "c" copied
+      // in a console on another origin
+      act(() => authSessionState.endSession())
+      renderComponent(<FakeNotebook selectedCellId="a" />)
+
+      // When the user presses Cmd+V
+      fireEvent.keyDown(document.body, { key: "v", metaKey: true })
+      pasteFromSystemClipboard(copiedElsewhere("c"))
+
+      // Then cell "c" is pasted
+      expect(notebook.pasted).toEqual([["SELECT 'c'"]])
+    })
   })
 
   describe("in the preview of an archived notebook", () => {

@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react"
 import { DropdownMenu } from "../../../../components"
 import { Trash } from "../../../../components/icons"
-import { getCopiedCells, useCopiedCells } from "./copiedCellsStore"
+import { cellsToPaste, useCopiedCells } from "./copiedCellsStore"
 import {
   CELL_SHORTCUT_LABELS,
   isCellActionShortcut,
@@ -28,8 +28,8 @@ type Props = {
 // outside the notebook, so the menu runs the shortcuts on its own cell.
 // The document listener runs before the notebook's window listener, and
 // preventDefault keeps that one out. Paste does what "Paste cell below"
-// does: it pastes the last cell copied in this tab, as the open menu keeps
-// focus and so the browser paste never reaches the notebook.
+// does: the open menu keeps focus, so no browser paste event brings the
+// system clipboard's cells.
 const useMenuShortcuts = (
   cellId: string,
   onClose: () => void,
@@ -43,7 +43,7 @@ const useMenuShortcuts = (
       const shortcut = unhandledCellShortcutOf(event)
       if (!shortcut) return
       if (shortcut === "paste") {
-        const copiedCells = getCopiedCells()
+        const copiedCells = cellsToPaste()
         if (!copiedCells) return
         event.preventDefault()
         onClose()
@@ -101,7 +101,10 @@ export const CellEditMenuItems: React.FC<Props> = ({
       </DropdownMenu.Item>
       {copiedCells && (
         <DropdownMenu.Item
-          onSelect={() => pasteCells(copiedCells, cellId, "menu")}
+          onSelect={() => {
+            const payload = cellsToPaste()
+            if (payload) pasteCells(payload, cellId, "menu")
+          }}
           icon={<ClipboardTextIcon size={16} />}
         >
           {`Paste cell below (${CELL_SHORTCUT_LABELS.paste})`}

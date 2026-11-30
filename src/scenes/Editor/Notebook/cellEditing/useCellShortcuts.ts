@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
-import {
-  CELL_CLIPBOARD_MIME,
-  parseCellClipboardPayload,
-} from "./cellClipboardPayload"
+import { cellsToPaste } from "./copiedCellsStore"
 import {
   hasOpenModalIn,
   unhandledCellShortcutOf,
@@ -75,14 +72,19 @@ export const useCellShortcuts = (
         else redo("shortcut")
         return
       }
+      // This tab's copy needs no browser paste; only the system clipboard's
+      // cells do.
       if (shortcut === "paste") {
+        const afterCellId = focusedCellId ?? undefined
+        const copiedCells = cellsToPaste()
+        if (copiedCells) {
+          event.preventDefault()
+          pasteCells(copiedCells, afterCellId, "shortcut")
+          return
+        }
         redirectNextPaste((data) => {
-          const payload = parseCellClipboardPayload(
-            data.getData(CELL_CLIPBOARD_MIME),
-          )
-          if (payload) {
-            pasteCells(payload, focusedCellId ?? undefined, "shortcut")
-          }
+          const payload = cellsToPaste(data)
+          if (payload) pasteCells(payload, afterCellId, "shortcut")
         })
         return
       }
