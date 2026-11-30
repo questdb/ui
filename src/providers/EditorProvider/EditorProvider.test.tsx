@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import {
   afterEach,
   beforeAll,
@@ -27,7 +27,8 @@ import {
 import * as notebookControllers from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
 import { SettingContext } from "../SettingsProvider/context"
-import type { ConsoleConfig } from "../SettingsProvider/types"
+import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
+import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
   on,
@@ -93,9 +94,23 @@ const exampleFile = (label: string) => ({
   },
 })
 
+// The Tabs panel's example rows, marked active the way TabLists marks them.
+const ExampleRows = ({ examples }: { examples: ExampleDashboard[] }) => {
+  const { buffers, activeBuffer } = useEditor()
+  return (
+    <ExampleList
+      examples={examples}
+      activeTemplateId={
+        buffers.find((buffer) => buffer.id === activeBuffer.id)?.templateId
+      }
+    />
+  )
+}
+
 const renderProvider = (
   consoleConfig: ConsoleConfig = {},
   withWorkspace = false,
+  panel?: React.ReactNode,
 ) =>
   renderComponent(
     <SettingContext.Provider
@@ -110,6 +125,7 @@ const renderProvider = (
     >
       <EditorProvider>
         {withWorkspace && <NotebookWorkspaceBridge />}
+        {panel}
         <Probe />
       </EditorProvider>
     </SettingContext.Provider>,
@@ -1902,6 +1918,101 @@ describe("EditorProvider: example dashboards", () => {
       expect(opened("y")).toHaveLength(1)
       expect(editor.activeBuffer.id).toBe(opened(active)[0].id)
       expect(await activeId()).toBe(opened(active)[0].id)
+    },
+  )
+
+  // "click <id>" clicks the example's row and "press <id>" activates it with
+  // Enter; "arrive <id>" delivers its file; "switch" moves the user to tab
+  // Other. `active` is the label of the tab active at the end.
+  it.each([
+    { steps: "click x, click y, arrive x, arrive y", active: "Y" },
+    { steps: "click x, click y, arrive y, arrive x", active: "Y" },
+    { steps: "click x, click y, click x, arrive x, arrive y", active: "X" },
+    { steps: "click x, click y, click x, arrive y, arrive x", active: "X" },
+    { steps: "press x, press y, press x, arrive y, arrive x", active: "X" },
+    { steps: "click x, click y, arrive y, click x, arrive x", active: "X" },
+    { steps: "click x, switch, arrive x", active: "Other" },
+    { steps: "click x, click y, switch, arrive y, arrive x", active: "Other" },
+    { steps: "click x, switch, click x, arrive x", active: "X" },
+  ])(
+    "shows tab $active after the example row steps $steps",
+    async ({ steps, active }) => {
+      // Given the Tabs panel's example rows while tab Start is active, and
+      // example files that load only when released
+      const [, other] = await seed([
+        { label: "Start", value: "select 1" },
+        { label: "Other", value: "select 2" },
+      ])
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      const respond = new Map<string, (response: Response) => void>()
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (path: string) =>
+            new Promise<Response>((resolve) => respond.set(path, resolve)),
+        ),
+      )
+      const examples = [
+        { id: "x", title: "X", path: "x.json" },
+        { id: "y", title: "Y", path: "y.json" },
+      ]
+      const exampleOf = (id: string) =>
+        examples.find((example) => example.id === id) ?? examples[0]
+      renderProvider(
+        { exampleDashboards: examples },
+        false,
+        <ExampleRows examples={examples} />,
+      )
+      await waitForReady()
+      const row = (id: string) =>
+        screen.getByRole("treeitem", { name: exampleOf(id).title })
+
+      // When the user and the network take these steps
+      for (const step of steps.split(", ")) {
+        const [action, id] = step.split(" ")
+        if (action === "click") {
+          act(() => {
+            fireEvent.click(row(id))
+          })
+        } else if (action === "press") {
+          act(() => {
+            fireEvent.keyDown(row(id), { key: "Enter" })
+          })
+        } else if (action === "switch") {
+          await act(() =>
+            editor.setActiveBuffer(
+              editor.buffers.find((buffer) => buffer.id === other) as Buffer,
+            ),
+          )
+        } else {
+          const { title, path } = exampleOf(id)
+          await waitFor(() => expect(respond.has(path)).toBe(true))
+          act(() => {
+            respond.get(path)?.(
+              new Response(JSON.stringify(exampleFile(title))),
+            )
+          })
+          await waitFor(() => expect(row(id)).not.toHaveAttribute("aria-busy"))
+        }
+      }
+
+      // Then each example asked for opened once, the expected tab is active,
+      // and only its row is marked active
+      const stored = await bufferStore.getAll()
+      const asked = new Set(steps.split(", ").map((step) => step.split(" ")[1]))
+      for (const { id } of examples) {
+        expect(
+          stored.filter((buffer) => buffer.templateId === id),
+        ).toHaveLength(asked.has(id) ? 1 : 0)
+      }
+      const expected = stored.find((buffer) => buffer.label === active)
+      expect(editor.activeBuffer.id).toBe(expected?.id)
+      expect(await activeId()).toBe(expected?.id)
+      expect(
+        examples
+          .filter(({ id }) => row(id).getAttribute("aria-current") === "page")
+          .map(({ title }) => title),
+      ).toEqual(active === "Other" ? [] : [active])
     },
   )
 

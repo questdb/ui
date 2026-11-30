@@ -224,6 +224,13 @@ const addCellOrFallBack = async (
   }
 }
 
+// The user's latest request to open an example, and the tab that was active
+// when they made it.
+export type ExampleRequest = {
+  exampleId: string
+  activeBufferId: Buffer["id"]
+}
+
 type NotebookOpenerDependencies = {
   buffers: Buffer[]
   temporaryBufferId: number | null
@@ -232,7 +239,7 @@ type NotebookOpenerDependencies = {
   addBuffer: EditorContext["addBuffer"]
   setActiveBuffer: EditorContext["setActiveBuffer"]
   exampleRequests: Map<string, Promise<void>>
-  lastRequestedExampleIdRef: MutableRefObject<string | null>
+  lastExampleRequestRef: MutableRefObject<ExampleRequest | null>
   tableNotebookRequests: Map<string, Promise<void>>
   setOpeningExampleIds: Dispatch<SetStateAction<string[]>>
 }
@@ -247,7 +254,7 @@ export const createNotebookOpeners = ({
   addBuffer,
   setActiveBuffer,
   exampleRequests,
-  lastRequestedExampleIdRef,
+  lastExampleRequestRef,
   tableNotebookRequests,
   setOpeningExampleIds,
 }: NotebookOpenerDependencies) => {
@@ -287,17 +294,18 @@ export const createNotebookOpeners = ({
       await setActiveBuffer(open)
       return
     }
-    const activeAtRequest = activeBufferRef.current.id
     try {
       const { notebookViewState } = await fetchExampleDashboard(example.path)
-      // A user who moved to another tab, or asked for another example, while
-      // the file loaded gets that; this example opens in the background.
+      // A user who asked for another example, or moved to another tab, after
+      // their last request for this one gets that; this example opens in the
+      // background.
+      const request = lastExampleRequestRef.current
       const created = await addBuffer(
         { label: example.title, notebookViewState, templateId: example.id },
         {
           activate:
-            lastRequestedExampleIdRef.current === example.id &&
-            activeBufferRef.current.id === activeAtRequest,
+            request?.exampleId === example.id &&
+            request.activeBufferId === activeBufferRef.current.id,
         },
       )
       if (created?.id !== undefined) {
@@ -321,10 +329,14 @@ export const createNotebookOpeners = ({
 
   // A second activation while the file is still being fetched joins the first
   // one instead of creating another copy; the row shows a spinner meanwhile.
+  // Every activation, a joining one too, is recorded as the latest request.
   const openExampleDashboard: EditorContext["openExampleDashboard"] = (
     example,
   ) => {
-    lastRequestedExampleIdRef.current = example.id
+    lastExampleRequestRef.current = {
+      exampleId: example.id,
+      activeBufferId: activeBufferRef.current.id,
+    }
     return singleFlight(exampleRequests, example.id, async () => {
       setOpeningExampleIds((ids) => [...ids, example.id])
       try {

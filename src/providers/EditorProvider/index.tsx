@@ -79,6 +79,7 @@ import {
   exampleErrorMessage,
   runCellsAutomatically,
   runNotebookAutomatically,
+  type ExampleRequest,
 } from "./notebookOpeners"
 import { db } from "../../store/db"
 import {
@@ -339,8 +340,9 @@ export const EditorProvider: React.FC = ({ children }) => {
   // two tabs while the first is still being fetched or written.
   const exampleRequestsRef = useRef(new Map<string, Promise<void>>())
   // The example the user asked for last: only its tab is activated when it
-  // loads, whichever example's file arrives first.
-  const lastRequestedExampleIdRef = useRef<string | null>(null)
+  // loads, whichever example's file arrives first, and only while the tab
+  // active at that request still is.
+  const lastExampleRequestRef = useRef<ExampleRequest | null>(null)
   const [openingExampleIds, setOpeningExampleIds] = useState<string[]>([])
   const tableNotebookRequestsRef = useRef(new Map<string, Promise<void>>())
 
@@ -1305,7 +1307,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     addBuffer,
     setActiveBuffer,
     exampleRequests: exampleRequestsRef.current,
-    lastRequestedExampleIdRef,
+    lastExampleRequestRef,
     tableNotebookRequests: tableNotebookRequestsRef.current,
     setOpeningExampleIds,
   })
