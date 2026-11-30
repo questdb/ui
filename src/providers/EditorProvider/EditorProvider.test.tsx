@@ -55,6 +55,13 @@ import { dispatchTool } from "../../utils/tools/dispatch"
 import { ALL_DEFINITIONS } from "../../utils/tools/tools"
 import type { Permissions } from "../../utils/tools/permissions"
 import {
+  loadSnapshotCellIds,
+  MAX_PERSISTED_PASSIVE_NOTEBOOKS,
+  pruneToRecentNotebooks,
+  saveCellSnapshot,
+} from "../../store/notebookResults"
+import { persistCellSnapshot } from "../../scenes/Editor/Notebook/persistCellSnapshot"
+import {
   EditorProvider,
   MAX_TABS,
   useEditor,
@@ -1429,6 +1436,123 @@ describe("EditorProvider: removing a tab", () => {
       ["C", 1],
     ])
   })
+})
+
+describe("EditorProvider: deleting the open notebook", () => {
+  const example = { id: "trades", title: "Trades", path: "t.json" }
+  const cells = [{ id: "c1", position: 0, value: "select 1" }]
+  const frame = [
+    {
+      type: "dql" as const,
+      query: "select 1",
+      columns: [{ name: "x", type: "INT" }],
+      dataset: [[1]],
+      count: 1,
+    },
+  ]
+  const unmountSaves: Promise<boolean>[] = []
+
+  // The active notebook's teardown saves the frame its refresh throttle held
+  // back (cellRefreshEngine's destroy), after the tab is already deleted.
+  const MountedNotebook = () => {
+    const { activeBuffer } = useEditor()
+    const bufferId = activeBuffer.notebookViewState
+      ? activeBuffer.id
+      : undefined
+    React.useEffect(
+      () => () => {
+        if (typeof bufferId !== "number") return
+        unmountSaves.push(
+          persistCellSnapshot({
+            bufferId,
+            cellId: "held-frame",
+            results: frame,
+            savedAt: Date.now(),
+          }),
+        )
+      },
+      [bufferId],
+    )
+    return null
+  }
+
+  const deletePaths = [
+    {
+      path: "the X of an unedited example",
+      templateId: example.id,
+      remove: (id: number) => editor.closeBuffer(id),
+    },
+    {
+      path: "Delete in the Tabs panel",
+      templateId: undefined,
+      remove: (id: number) => editor.deleteBuffer(id, { focus: false }),
+    },
+    {
+      path: "the agent tool delete_tab",
+      templateId: undefined,
+      remove: (id: number) => requireWorkspace().deleteTab(id),
+    },
+  ]
+
+  it.each(deletePaths)(
+    "leaves no results of a notebook deleted by $path to take a closed notebook's place",
+    async ({ templateId, remove }) => {
+      // Given an open notebook in front of a SQL tab, and as many closed
+      // notebooks with older saved results as the recency budget keeps
+      unmountSaves.length = 0
+      const [, notebook, ...closed] = await seed(
+        [
+          { label: "A", value: "select 1" },
+          { label: "Trades", templateId, notebookViewState: { cells } },
+          ...Array.from({ length: MAX_PERSISTED_PASSIVE_NOTEBOOKS }, () => ({
+            archived: true,
+            position: -1,
+            notebookViewState: { cells },
+          })),
+        ],
+        1,
+      )
+      await db.notebook_results.clear()
+      for (const [index, id] of closed.entries()) {
+        await saveCellSnapshot({
+          bufferId: id,
+          cellId: "c1",
+          results: frame,
+          savedAt: index + 1,
+        })
+      }
+      await saveCellSnapshot({
+        bufferId: notebook,
+        cellId: "c1",
+        results: frame,
+        savedAt: Date.now(),
+      })
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      renderProvider(
+        { exampleDashboards: [example] },
+        true,
+        <MountedNotebook />,
+      )
+      await waitForReady()
+      expect(editor.activeBuffer.id).toBe(notebook)
+
+      // When the open notebook is deleted, its unmount saves the held frame,
+      // and the next notebook open prunes the saved results
+      await act(() => remove(notebook))
+      expect(await db.buffers.get(notebook)).toBeUndefined()
+      await waitFor(() => expect(unmountSaves).toHaveLength(1))
+      await Promise.all(unmountSaves)
+      await pruneToRecentNotebooks()
+
+      // Then no results of the deleted notebook remain, and every closed
+      // notebook keeps its own
+      expect(await loadSnapshotCellIds(notebook)).toEqual([])
+      const owners = new Set(
+        (await db.notebook_results.toArray()).map((row) => row.bufferId),
+      )
+      expect([...owners].sort((a, b) => a - b)).toEqual(closed)
+    },
+  )
 })
 
 describe("EditorProvider: user actions", () => {

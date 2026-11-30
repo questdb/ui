@@ -98,6 +98,18 @@ const seedNotebook = (
     notebookViewState: view,
   })
 
+// Other stored notebooks: the recency prune keeps results of stored tabs only.
+const seedOtherNotebooks = (ids: number[]) =>
+  db.buffers.bulkPut(
+    ids.map((id) => ({
+      id,
+      label: `nb ${id}`,
+      value: "",
+      position: id,
+      notebookViewState: { cells: [cell("a", "SELECT 1")] },
+    })),
+  )
+
 const persistedView = async (): Promise<NotebookViewState> => {
   const buffer = await db.buffers.get(BUFFER_ID)
   if (!buffer?.notebookViewState) throw new Error("no persisted view")
@@ -1932,6 +1944,7 @@ describe("createDexieNotebookController — runCell", () => {
 
     // Then the archived buffer is no longer pinned and prunes like any passive
     // notebook once newer ones exceed the budget
+    await seedOtherNotebooks([2, 3])
     await saveCellSnapshot({
       bufferId: 2,
       cellId: "a",
@@ -2280,7 +2293,9 @@ describe("createDexieNotebookController — field preservation", () => {
 describe("createDexieNotebookController — persisted snapshot cap", () => {
   it("a headless run commit evicts results beyond the 10 most recent notebooks", async () => {
     // Given 11 other notebooks already holding persisted results
-    for (let bufferId = 101; bufferId <= 111; bufferId++) {
+    const others = Array.from({ length: 11 }, (_, index) => 101 + index)
+    await seedOtherNotebooks(others)
+    for (const bufferId of others) {
       await saveCellSnapshot({
         bufferId,
         cellId: "c",
