@@ -4378,6 +4378,7 @@ describe("dispatchTool — tab management", () => {
     ["activate_tab", { buffer_id: 7 }, "activateTab"],
     ["rename_tab", { buffer_id: 7, label: "Trades" }, "renameTab"],
     ["delete_tab", { buffer_id: 7 }, "deleteTab"],
+    ["delete_notebook", { buffer_id: 7 }, "archiveTab"],
   ] as const)(
     "%s marks the turn replay-unsafe without requiring a notebook read",
     async (toolName, input, method) => {

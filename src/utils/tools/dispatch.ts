@@ -20,7 +20,10 @@ import {
   exceedsCellNameLimit,
 } from "../../store/notebook"
 import {
+  BufferType,
   MAX_BUFFER_NAME_LENGTH,
+  bufferStore,
+  bufferTypeOf,
   exceedsBufferNameLimit,
 } from "../../store/buffers"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -546,6 +549,25 @@ export const dispatchTool = async (
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.ClosingTab)
         return routeNotebookTool(() => modelToolsClient.archiveTab(buffer_id))
+      }
+      // Retired for archive_tab (RETIRED_MCP_TOOL_REPLACEMENTS); the bridge at
+      // EXPECTED_MCP_VERSION still offers it to close a notebook tab.
+      case "delete_notebook": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.ClosingTab)
+        return routeNotebookTool(async () => {
+          const buffer =
+            typeof buffer_id === "number"
+              ? await bufferStore.getById(buffer_id)
+              : undefined
+          if (buffer && bufferTypeOf(buffer) !== BufferType.NOTEBOOK) {
+            throw new NotebookToolError(
+              "not_a_notebook",
+              `Buffer ${buffer_id} is not a notebook.`,
+            )
+          }
+          await modelToolsClient.archiveTab(buffer_id)
+        })
       }
       case "restore_tab": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
