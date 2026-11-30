@@ -199,8 +199,10 @@ export type CellToolbarMenuFlags = {
   showCut: boolean
   showPaste: boolean
   showDelete: boolean
-  groupAHasItems: boolean
-  groupBHasItems: boolean
+  // A divider follows a group of items only when an item comes after it,
+  // so the menu never starts, ends or doubles with one.
+  dividerAfterGroupA: boolean
+  dividerAfterGroupB: boolean
   // At least one item shows; the toolbar renders its ⋮ trigger only then.
   menuHasItems: boolean
 }
@@ -304,8 +306,8 @@ export const cellToolbarMenuFlags = (params: {
     showCut,
     showPaste,
     showDelete,
-    groupAHasItems,
-    groupBHasItems,
+    dividerAfterGroupA: groupAHasItems && (groupBHasItems || groupCHasItems),
+    dividerAfterGroupB: groupBHasItems && groupCHasItems,
     menuHasItems: groupAHasItems || groupBHasItems || groupCHasItems,
   }
 }

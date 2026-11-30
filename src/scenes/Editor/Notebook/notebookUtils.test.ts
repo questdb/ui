@@ -2644,6 +2644,25 @@ describe("cellToolbarMenuFlags", () => {
   const MENU_ITEM_FLAGS = Object.keys(MENU_ITEMS) as MenuItemFlag[]
   const itemsShown = (f: CellToolbarMenuFlags) =>
     MENU_ITEM_FLAGS.filter((item) => f[item])
+  // Whether each of the menu's groups, in its order, has an item: the view
+  // controls, the result actions, then the move and edit items.
+  const groupsWithItems = (f: CellToolbarMenuFlags) => ({
+    groupA: f.showViewTable || f.showViewChart || f.showEditorToggleItem,
+    groupB:
+      f.showResetZoom ||
+      f.showAutoRefreshItem ||
+      f.showRefreshItem ||
+      f.showChartSettings ||
+      f.showHighlightSettings,
+    groupC:
+      f.showMoveUp ||
+      f.showMoveDown ||
+      f.showDuplicate ||
+      f.showCopy ||
+      f.showCut ||
+      f.showPaste ||
+      f.showDelete,
+  })
 
   it("knows what every menu item does to the cell count and in a preview", () => {
     // Given the flags of the cell menu
@@ -2662,8 +2681,8 @@ describe("cellToolbarMenuFlags", () => {
     expect(f.showViewChart).toBe(true)
     expect(f.showEditorToggleItem).toBe(false)
     expect(f.showRefreshItem).toBe(false)
-    expect(f.groupAHasItems).toBe(true)
-    expect(f.groupBHasItems).toBe(false)
+    expect(f.dividerAfterGroupA).toBe(true)
+    expect(f.dividerAfterGroupB).toBe(false)
   })
 
   it("compact grid view carries all three checkable view controls plus refresh", () => {
@@ -2792,8 +2811,8 @@ describe("cellToolbarMenuFlags", () => {
     expect(f.showViewTable).toBe(false)
     expect(f.showViewChart).toBe(false)
     expect(f.showChartSettings).toBe(false)
-    expect(f.groupAHasItems).toBe(false)
-    expect(f.groupBHasItems).toBe(false)
+    expect(f.dividerAfterGroupA).toBe(false)
+    expect(f.dividerAfterGroupB).toBe(false)
   })
 
   it("hides move up/down in grid mode and at the list ends", () => {
@@ -2960,6 +2979,20 @@ describe("cellToolbarMenuFlags", () => {
       },
     )
 
+    it.each(EDITABLE_AND_PREVIEW_STATES)(
+      "places a divider only between two groups' items: %s",
+      (_, params) => {
+        // Given a cell in one of the menu's states
+        // When the menu flags are computed
+        const f = flags(params)
+        // Then a divider follows a group only when the group has an item and
+        // an item comes after it
+        const { groupA, groupB, groupC } = groupsWithItems(f)
+        expect(f.dividerAfterGroupA).toBe(groupA && (groupB || groupC))
+        expect(f.dividerAfterGroupB).toBe(groupB && groupC)
+      },
+    )
+
     it.each(MENU_STATES)(
       "an editable notebook always offers an item: %s",
       (_, params) => {
@@ -3021,17 +3054,11 @@ describe("cellToolbarMenuFlags", () => {
           expect(f.showEditorToggleItem).toBe(false)
           expect(f.showResetZoom).toBe(false)
         }
-        // And a divider flag is set iff at least one of its items shows
-        expect(f.groupAHasItems).toBe(
-          f.showViewTable || f.showViewChart || f.showEditorToggleItem,
-        )
-        expect(f.groupBHasItems).toBe(
-          f.showResetZoom ||
-            f.showAutoRefreshItem ||
-            f.showRefreshItem ||
-            f.showChartSettings ||
-            f.showHighlightSettings,
-        )
+        // And a divider follows a group iff one of the group's items shows
+        // and an item comes after it
+        const { groupA, groupB, groupC } = groupsWithItems(f)
+        expect(f.dividerAfterGroupA).toBe(groupA && (groupB || groupC))
+        expect(f.dividerAfterGroupB).toBe(groupB && groupC)
       }
     }
   })

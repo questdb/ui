@@ -179,8 +179,8 @@ export const CellToolbar: React.FC<Props> = ({
     showCut,
     showPaste,
     showDelete,
-    groupAHasItems,
-    groupBHasItems,
+    dividerAfterGroupA,
+    dividerAfterGroupB,
     menuHasItems,
   } = cellToolbarMenuFlags({
     tier,
@@ -361,7 +361,7 @@ export const CellToolbar: React.FC<Props> = ({
                 </DropdownMenu.CheckboxItem>
               )}
 
-              {groupAHasItems && <DropdownMenu.Divider />}
+              {dividerAfterGroupA && <DropdownMenu.Divider />}
 
               {showResetZoom && (
                 <DropdownMenu.Item
@@ -418,7 +418,7 @@ export const CellToolbar: React.FC<Props> = ({
                 </DropdownMenu.Item>
               )}
 
-              {groupBHasItems && <DropdownMenu.Divider />}
+              {dividerAfterGroupB && <DropdownMenu.Divider />}
 
               {showMoveUp && (
                 <DropdownMenu.Item

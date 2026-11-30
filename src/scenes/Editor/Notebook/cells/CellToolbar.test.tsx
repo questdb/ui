@@ -238,6 +238,29 @@ describe("CellToolbar menu", () => {
     },
   )
 
+  it.each(TOOLBAR_STATES)(
+    "places a divider only between two items: %s",
+    async (_, preview, toolbar) => {
+      // Given a cell in that state, with a cell copied
+      notebook.preview = preview
+      copyCells(1)
+
+      // When the user opens its ⋮ menu, wherever the toolbar shows one
+      const entries = (await openMenuIfShown(toolbar)) ?? []
+
+      // Then no divider comes first, last or right after another
+      const misplacedDividers = entries.flatMap((entry, index) =>
+        entry === DIVIDER &&
+        (index === 0 ||
+          index === entries.length - 1 ||
+          entries[index - 1] === DIVIDER)
+          ? [index]
+          : [],
+      )
+      expect(misplacedDividers).toEqual([])
+    },
+  )
+
   it.each<[string, ToolbarState, string[] | null]>([
     [
       "a markdown cell in grid layout",
