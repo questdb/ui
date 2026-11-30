@@ -1,109 +1,43 @@
 import "../../../src/test/stubBrowserGlobals"
-import { createElement } from "react"
-import { act, create } from "react-test-renderer"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { runNotebookAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
-import { useCellExecution } from "../../../src/scenes/Editor/Notebook/useCellExecution"
-import type { QueryExecResult } from "../../../src/hooks/useQueryExecution"
-import {
-  __resetNotebookAIBridgeForTests,
-  registerNotebookAgentDeps,
-} from "../../../src/utils/notebooks/notebookAIBridge"
+import { __resetNotebookAIBridgeForTests } from "../../../src/utils/notebooks/notebookAIBridge"
 import {
   __resetNotebookControllerForTests,
   __resetNotebookDexieControllerForTests,
   beginNotebookMount,
   cancelNotebookMount,
-  createNotebookController,
   registerController,
-  unregisterController,
   type NotebookController,
-  type NotebookControllerActions,
   type RunCellSummary,
 } from "../../../src/utils/notebooks/notebookController"
 import { __resetNotebookBufferQueuesForTests } from "../../../src/utils/notebooks/notebookBufferQueue"
 import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
-import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
-import type { NotebookCell } from "../../../src/store/notebook"
-import type { Client } from "../../../src/utils/questdb/client"
+import {
+  BUFFER_ID,
+  dqlResult,
+  dqlValidation,
+  holdQueries,
+  mountNotebook,
+  ONE_CELL_NOT_RUN,
+  persistedCells,
+  seedNotebook,
+  sqlCell,
+  USER_AUTO_RUN,
+} from "./support/autoRunHarness"
 
 const toastError = vi.hoisted(() => vi.fn())
 vi.mock("../../../src/components/Toast", () => ({
   toast: { error: toastError, success: vi.fn(), info: vi.fn() },
 }))
 
-const BUFFER_ID = 7
-const USER_AUTO_RUN = { kind: "autoRun", initiator: "user" }
-const ONE_CELL_NOT_RUN =
-  "1 cell could not be run automatically. Run it from the notebook."
-
-const dqlValidation = {
-  query: "q",
-  columns: [{ name: "x", type: "INT" }],
-  timestamp: 0,
-}
-const dqlResult = { type: "dql" as const, columns: [], dataset: [], count: 1 }
 const ran: RunCellSummary = {
   success: true,
   queryCount: 1,
   results: ["success"],
-}
-
-const sqlCell = (
-  id: string,
-  value: string,
-  position: number,
-): NotebookCell => ({
-  id,
-  position,
-  value,
-})
-
-const seedNotebook = (cells: NotebookCell[]) =>
-  db.buffers.put({
-    id: BUFFER_ID,
-    label: "Example",
-    value: "",
-    position: 0,
-    notebookViewState: { cells },
-  })
-
-const persistedCells = async () =>
-  (await db.buffers.get(BUFFER_ID))?.notebookViewState?.cells ?? []
-
-// A check of the SQL that the server has not answered yet; it fails once its
-// request is aborted, as a fetch does.
-const unansweredValidation = (signal?: AbortSignal) =>
-  new Promise<ValidateQueryResult>((_resolve, reject) => {
-    signal?.addEventListener(
-      "abort",
-      () => reject(new DOMException("Aborted", "AbortError")),
-      { once: true },
-    )
-  })
-
-// Holds every query until the test answers it, standing in for a slow server.
-const holdQueries = (
-  validate: (sql: string) => unknown = () => dqlValidation,
-) => {
-  const pending: Array<{ sql: string; resolve: (result: unknown) => void }> = []
-  const quest = {
-    queryRaw: (sql: string) => {
-      let resolve!: (result: unknown) => void
-      const promise = new Promise((res) => {
-        resolve = res
-      })
-      pending.push({ sql, resolve })
-      return { promise, queryId: `q-${pending.length}` }
-    },
-    validateQuery: (sql: string) => Promise.resolve(validate(sql)),
-    abort: vi.fn(),
-  } as unknown as Client
-  registerNotebookAgentDeps({ getQuest: () => quest })
-  return pending
 }
 
 // The open notebook's controller; only its runs are observed here.
@@ -117,86 +51,6 @@ const openNotebook = (
   readView: () => Promise.reject(new Error("not used")),
   runCell,
 })
-
-// The notebook open in the console: the real cell execution behind the live
-// controller, with its queries held until the test answers them. With
-// `validation: "unanswered"`, its checks of the SQL are held too.
-const mountNotebook = async (
-  cells: NotebookCell[],
-  { validation = "answered" }: { validation?: "answered" | "unanswered" } = {},
-) => {
-  await beginNotebookMount(BUFFER_ID)
-  const cellsRef = { current: cells }
-  const validations: string[] = []
-  const answers: Array<(exec: QueryExecResult) => void> = []
-  const executeSingle = vi.fn(
-    (_sql: string) =>
-      new Promise<QueryExecResult>((resolve) => {
-        answers.push(resolve)
-      }),
-  )
-  const updateCell = (cellId: string, updates: Partial<NotebookCell>) => {
-    cellsRef.current = cellsRef.current.map((cell) =>
-      cell.id === cellId ? { ...cell, ...updates } : cell,
-    )
-  }
-  const actionsRef = { current: {} as NotebookControllerActions }
-  const cancelCellRef: { current: (cellId: string) => void } = {
-    current: () => undefined,
-  }
-  const Notebook = () => {
-    const { runCell, cancelCell } = useCellExecution({
-      bufferId: BUFFER_ID,
-      cellsRef,
-      executeSingle,
-      validateWithGlobals: (sql: string, signal?: AbortSignal) => {
-        validations.push(sql)
-        return validation === "answered"
-          ? Promise.resolve(dqlValidation)
-          : unansweredValidation(signal)
-      },
-      updateCellResult: vi.fn(),
-      updateCell,
-      updateCells: vi.fn(),
-      setScriptSummary: vi.fn(),
-      onSnapshotPersisted: vi.fn(),
-    })
-    cancelCellRef.current = cancelCell
-    actionsRef.current = {
-      runCell,
-      getCellsSnapshot: () => cellsRef.current,
-      getSettings: () => ({}),
-      getMaximizedCellId: () => null,
-    } as unknown as NotebookControllerActions
-    return null
-  }
-  let renderer!: ReturnType<typeof create>
-  act(() => {
-    renderer = create(createElement(Notebook))
-  })
-  registerController(createNotebookController(BUFFER_ID, actionsRef))
-  return {
-    executeSingle,
-    validations,
-    answer: (index: number, sql: string) =>
-      answers[index]({
-        type: "dql",
-        query: sql,
-        columns: [],
-        dataset: [],
-        count: 1,
-      }),
-    // A run the user starts from the cell, outside the auto-run gate.
-    runByUser: (cellId: string) => actionsRef.current.runCell(cellId),
-    // The cell's Stop button.
-    stop: (cellId: string) => cancelCellRef.current(cellId),
-    // Activating another tab unmounts the notebook and frees its buffer.
-    leave: () => {
-      act(() => renderer.unmount())
-      unregisterController(BUFFER_ID)
-    },
-  }
-}
 
 beforeEach(async () => {
   __resetNotebookControllerForTests()
