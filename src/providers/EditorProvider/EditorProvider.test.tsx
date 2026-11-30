@@ -181,6 +181,29 @@ const openPositions = async () =>
     .sort((left, right) => left.position - right.position)
     .map((buffer) => [buffer.label, buffer.position])
 
+// An agent tool call through the dispatcher, with every permission granted.
+const allGranted: Permissions = {
+  grantSchemaAccess: true,
+  read: true,
+  write: true,
+}
+const dqlValidator = () =>
+  Promise.resolve({ query: "", columns: [], timestamp: 0 })
+const callTool = (tool: string, args: Record<string, unknown>) =>
+  dispatchTool(
+    tool,
+    args,
+    createModelToolsClient({} as Client),
+    () => undefined,
+    allGranted,
+    dqlValidator,
+  )
+type ToolResult = Awaited<ReturnType<typeof dispatchTool>>
+const expectSucceeded = (result: ToolResult | undefined) =>
+  expect(result, result?.content).toEqual({
+    content: expect.any(String) as string,
+  })
+
 // Example files are parsed with importTabs, loaded on demand; a cold import
 // takes seconds, so load it once up front.
 beforeAll(async () => {
@@ -573,28 +596,6 @@ describe("EditorProvider: agent tab tools in one batch", () => {
     },
   )
 
-  const allGranted: Permissions = {
-    grantSchemaAccess: true,
-    read: true,
-    write: true,
-  }
-  const dqlValidator = () =>
-    Promise.resolve({ query: "", columns: [], timestamp: 0 })
-  const callTool = (tool: string, args: Record<string, unknown>) =>
-    dispatchTool(
-      tool,
-      args,
-      createModelToolsClient({} as Client),
-      () => undefined,
-      allGranted,
-      dqlValidator,
-    )
-  type ToolResult = Awaited<ReturnType<typeof dispatchTool>>
-  const expectSucceeded = (result: ToolResult | undefined) =>
-    expect(result, result?.content).toEqual({
-      content: expect.any(String) as string,
-    })
-
   const notebookView: NotebookViewState = {
     cells: [{ id: "c1", position: 0, value: "select 1" }],
   }
@@ -796,6 +797,168 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       shown: "M",
     })
   })
+})
+
+describe("EditorProvider: agent tab tools and keyboard focus", () => {
+  type BackgroundToolCall = {
+    tool: string
+    tab: string
+    fields: Partial<Buffer>
+    args: (target: number) => Record<string, unknown>
+  }
+
+  const closedTab = { archived: true, archivedAt: 1, position: -1 }
+  const notebookTab = {
+    notebookViewState: {
+      cells: [{ id: "c1", position: 0, value: "select 1" }],
+    },
+  }
+  const onTarget = (target: number) => ({ buffer_id: target })
+
+  // Every agent tool of each workspace operation, called on tab T while SQL
+  // tab A is on screen.
+  const backgroundCalls: Record<
+    keyof NotebookWorkspaceController,
+    BackgroundToolCall[]
+  > = {
+    createNotebook: [
+      {
+        tool: "create_notebook",
+        tab: "SQL tab",
+        fields: { value: "select 2" },
+        args: () => ({ label: "M" }),
+      },
+    ],
+    duplicateNotebook: [
+      {
+        tool: "duplicate_notebook",
+        tab: "notebook",
+        fields: notebookTab,
+        args: onTarget,
+      },
+    ],
+    archiveTab: [
+      {
+        tool: "archive_tab",
+        tab: "SQL tab",
+        fields: { value: "select 2" },
+        args: onTarget,
+      },
+      {
+        tool: "delete_notebook",
+        tab: "notebook",
+        fields: notebookTab,
+        args: onTarget,
+      },
+    ],
+    restoreTab: [
+      {
+        tool: "restore_tab",
+        tab: "closed SQL tab",
+        fields: { value: "select 2", ...closedTab },
+        args: onTarget,
+      },
+    ],
+    renameTab: [
+      {
+        tool: "rename_tab",
+        tab: "SQL tab",
+        fields: { value: "select 2" },
+        args: (target) => ({ buffer_id: target, label: "M" }),
+      },
+    ],
+    deleteTab: [
+      {
+        tool: "delete_tab",
+        tab: "SQL tab",
+        fields: { value: "select 2" },
+        args: onTarget,
+      },
+      {
+        tool: "delete_tab",
+        tab: "closed SQL tab",
+        fields: { value: "select 2", ...closedTab },
+        args: onTarget,
+      },
+    ],
+    // The activations bring T on screen, the same way the user's View click
+    // on an agent change does: they are not background actions.
+    activateTab: [],
+    activateNotebook: [],
+  }
+
+  const backgroundCases = Object.entries(backgroundCalls).flatMap(
+    ([operation, calls]) => calls.map((call) => ({ ...call, operation })),
+  )
+
+  it("lists the agent tools of every workspace operation", async () => {
+    // Given the mounted workspace
+    await seed([{ label: "A", value: "select 1" }])
+    renderProvider({}, true)
+    await waitForReady()
+
+    // When its operations are listed
+    const operations = Object.keys(requireWorkspace()).sort()
+
+    // Then each one lists its tools, or none for an activation
+    expect(operations).toEqual(Object.keys(backgroundCalls).sort())
+  })
+
+  const runOnBackgroundTab = async ({
+    tool,
+    fields,
+    args,
+  }: (typeof backgroundCases)[number]) => {
+    // Given SQL tab A in the editor, tab T behind it, and the user typing in a
+    // field outside the editor
+    const [, t] = await seed([
+      { label: "A", value: "select 1" },
+      { label: "T", ...fields },
+    ])
+    renderProvider(
+      {},
+      true,
+      <>
+        <input aria-label="Tables filter" />
+        <textarea aria-label="SQL editor" />
+      </>,
+    )
+    await waitForReady()
+    // Monaco takes keyboard focus into its hidden textarea
+    editor.editorRef.current = {
+      focus: () => screen.getByRole("textbox", { name: "SQL editor" }).focus(),
+    } as unknown as NonNullable<EditorContext["editorRef"]["current"]>
+    const field = screen.getByRole("textbox", { name: "Tables filter" })
+    field.focus()
+    let result: ToolResult | undefined
+
+    // When the agent calls the tool on T
+    await act(async () => {
+      result = await callTool(tool, args(t))
+    })
+
+    // Then the tool succeeds, A stays on screen and the keystrokes still go
+    // to the field
+    expectSucceeded(result)
+    expect(editor.activeBuffer.label).toBe("A")
+    expect(document.activeElement).toBe(field)
+  }
+
+  const movesFocusToday = new Set(["archiveTab", "deleteTab"])
+
+  it.each(
+    backgroundCases.filter(({ operation }) => !movesFocusToday.has(operation)),
+  )(
+    "$tool on a background $tab leaves keyboard focus where the user is typing",
+    runOnBackgroundTab,
+  )
+
+  it.fails.each(
+    backgroundCases.filter(({ operation }) => movesFocusToday.has(operation)),
+  )(
+    "$tool on a background $tab leaves keyboard focus where the user is typing",
+    runOnBackgroundTab,
+  )
 })
 
 describe("EditorProvider: archive_tab and the user's X", () => {
