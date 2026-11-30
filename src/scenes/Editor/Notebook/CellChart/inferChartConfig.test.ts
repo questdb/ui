@@ -269,12 +269,20 @@ describe("inferChartConfig", () => {
     expect(config.chart.yColumns).toEqual(["y"])
   })
 
-  it("falls back to bar for unclassifiable shapes", () => {
+  it("leaves the series empty for a result with only unsupported columns", () => {
     const columns = [col("u", "UUID"), col("b", "BINARY")]
     const config = inferChartConfig(columns, [], "SELECT u, b FROM t")
     expect(config.chart.type).toBe("bar")
     expect(config.xColumn).toBe("u")
-    expect(config.chart.yColumns).toEqual(["b"])
+    expect(config.chart.yColumns).toEqual([])
+  })
+
+  it("keeps numeric series in the fallback alongside unsupported columns", () => {
+    const columns = [col("u", "UUID"), col("b", "BINARY"), col("n", "LONG")]
+    const config = inferChartConfig(columns, [], "SELECT u, b, n FROM t")
+    expect(config.chart.type).toBe("bar")
+    expect(config.xColumn).toBe("u")
+    expect(config.chart.yColumns).toEqual(["n"])
   })
 
   it("caps default series at MAX_DEFAULT_SERIES", () => {

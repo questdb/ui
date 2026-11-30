@@ -196,7 +196,7 @@ export const inferChartConfig = (
   }
 
   const x = columns[0]?.name ?? null
-  const ys = columns.slice(1, 1 + MAX_DEFAULT_SERIES).map((c) => c.name)
+  const ys = capSeries(groups.numeric.filter((c) => c.name !== x))
   return { xColumn: x, chart: { type: "bar", yColumns: ys } }
 }
 

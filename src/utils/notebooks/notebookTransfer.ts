@@ -30,6 +30,7 @@ export type NotebookTransferSource =
 export type TransferQuery = {
   sql: string
   result?: DqlQueryResult
+  mode?: "draw"
   chartConfig?: ChartConfig
 }
 
@@ -93,9 +94,10 @@ export const createTransferCells = (
 ): NotebookCell[] => {
   if (queries.length === 0 || queries.length > MAX_NOTEBOOK_CELLS)
     throw new Error(`A notebook supports up to ${MAX_NOTEBOOK_CELLS} cells.`)
-  return queries.map(({ sql, result, chartConfig }, position) => {
+  return queries.map(({ sql, result, mode, chartConfig }, position) => {
     if (exceedsCellLineLimit(sql))
       throw new Error("A query is too large for a notebook cell.")
+    const draw = mode === "draw" || chartConfig !== undefined
     const cell: NotebookCell = {
       ...createCell(position, sql),
       name: queries.length > 1 ? `Query ${position + 1}` : undefined,
@@ -112,17 +114,16 @@ export const createTransferCells = (
             lastRunStatus: "success" as const,
           }
         : {}),
-      ...(chartConfig
+      ...(draw
         ? {
             mode: "draw" as const,
-            chartConfig,
-            deferInitialDraw: true,
+            ...(chartConfig ? { chartConfig, deferInitialDraw: true } : {}),
             bottomHeight: DEFAULT_CHART_BOTTOM_HEIGHT,
           }
         : {}),
     }
-    if (reserveResultPane && !chartConfig) cell.reserveResultPane = true
-    if ((result || reserveResultPane) && !chartConfig)
+    if (reserveResultPane && !draw) cell.reserveResultPane = true
+    if ((result || reserveResultPane) && !draw)
       cell.bottomHeight = resultBottomHeightFor(cell, cell.result)
     return cell
   })

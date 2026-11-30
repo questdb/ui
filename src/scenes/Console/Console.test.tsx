@@ -66,6 +66,9 @@ vi.mock("../../components/AIStatusIndicator", () => ({
 vi.mock("../Result", () => ({
   default: () => <div data-testid="result" />,
 }))
+vi.mock("../../hooks/useNotebookTransfer", () => ({
+  useNotebookTransfer: () => ({ transfer: vi.fn(), busy: false }),
+}))
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 
 const storage = vi.hoisted(() => {

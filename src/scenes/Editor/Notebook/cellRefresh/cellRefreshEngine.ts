@@ -1012,9 +1012,13 @@ export class CellRefreshEngine {
     }
     const current = this.getDeps().getCellResult(entry.cellId)
     const chartResult = toChartResult(current, queries)
+    // A matching successful frame can be empty, as when it came from the
+    // editor grid. It should settle without immediately executing again.
     if (
       chartResult.kind === "settled" &&
-      (chartResult.results.length > 0 || settledKey === queriesKey)
+      (chartResult.results.length > 0 ||
+        settledKey === queriesKey ||
+        current?.results.every((result) => result.type === "dql"))
     ) {
       this.setState(entry, { settledKey: queriesKey })
       this.deriveChartSlotErrors(entry)

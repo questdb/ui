@@ -39,13 +39,7 @@ const rows = (query, count = 4) => ({
   timings: { compiler: 10, authentication: 0, count: 0, execute: 20, fetch: 0 },
 })
 
-const load = (
-  sql = SQL,
-  notebooks = [],
-  chartDelayMs = 0,
-  theme = "dark",
-  rowCount = 4,
-) => {
+const load = (sql = SQL, notebooks = [], rowCount = 4) => {
   const executions = []
   cy.intercept("GET", "**/settings", {
     config: {
@@ -75,16 +69,20 @@ const load = (
     ) {
       executions.push(query)
       req.alias = "probeQuery"
-      req.reply({
-        delay: req.query.src === "vis" ? chartDelayMs : 0,
-        body: /^CREATE/i.test(query) ? { ddl: "OK" } : rows(query, rowCount),
-      })
+      if (/^CREATE/i.test(query)) {
+        req.reply({ ddl: "OK" })
+      } else {
+        const result = rows(query, rowCount)
+        if (req.query.limit === "0,1000")
+          result.dataset = result.dataset.slice(0, 1000)
+        req.reply(result)
+      }
     } else req.reply({ query, columns: [], dataset: [], count: 0 })
   })
   let seeded
   cy.handleStorageAndVisit("/", true, {}, (win) => {
     win.sessionStorage.clear()
-    win.localStorage.setItem("appearance.themePreference", theme)
+    win.localStorage.setItem("appearance.themePreference", "dark")
     seeded = seedConsoleStorage(win, {
       buffers: [{ label: "Analysis", value: sql }, ...notebooks],
       activeBufferId: 1,
@@ -178,34 +176,103 @@ describe("SQL work → notebook", () => {
     })
   })
 
-  it("saves the applied chart configuration and its frame without another query", () => {
+  it("opens the displayed query in a new notebook with its chart below the SQL", () => {
     const executions = load()
     run()
-    cy.getByDataHook("chart-panel-button").click()
-    cy.wait("@probeQuery")
-    cy.getByDataHook("chart-settings-panel")
-      .find('button[aria-label^="Chart type"]')
+    cy.window().then((win) =>
+      win.monaco.editor.getEditors()[0].setValue(SQL_TWO),
+    )
+    cy.getByDataHook("chart-panel-button")
+      .should("have.attr", "aria-label", "Chart in notebook")
       .click()
-    cy.contains('[role="menuitemradio"]', "Bar").click()
-    cy.getByDataHook("chart-settings-panel").contains("button", "Apply").click()
-    cy.getByDataHook("result-add-notebook")
-      .should("contain.text", "Save chart")
-      .click()
-    cy.getByDataHook("draw-canvas").find("canvas").should("be.visible")
+    cy.getEditorTabByTitle("Analysis – notebook").should("have.attr", "active")
+    cy.get("[data-notebook-cell]").should("have.length", 1)
+    cy.get("[data-notebook-cell] .monaco-editor").should("be.visible")
+    cy.get(RESULT_PANE)
+      .find('[data-hook="draw-canvas"] canvas')
+      .should("be.visible")
     readBuffers().then((buffers) => {
       const cell = buffers.find((b) => b.notebookViewState).notebookViewState
         .cells[0]
+      expect(cell.value).to.contain("probe_one")
       expect(cell.mode).to.eq("draw")
-      expect(cell.chartConfig.queries[0].type).to.eq("bar")
+      expect(cell.paneView).to.eq("editor_result")
       expect(cell.autoRefresh).to.eq(false)
-      expect(executions).to.have.length(2)
+      expect(executions).to.have.length(1)
     })
     cy.screenshot("notebook-transfer-chart")
     cy.getEditorTabByTitle("Analysis").find(".chrome-tab-drag-handle").click()
-    cy.getByDataHook("chart-settings-panel")
-      .find('button[aria-label^="Chart type"]')
-      .should("contain.text", "Bar")
+    cy.getByDataHook("result-add-notebook").should("be.visible")
+    cy.then(() => expect(executions).to.have.length(1))
+  })
+
+  it("fetches the notebook chart frame when the grid only loaded the first page", () => {
+    const executions = load(SQL, [], 1001)
+    run()
+    cy.getByDataHook("chart-panel-button").click()
+    cy.wait("@probeQuery").its("request.query.limit").should("eq", "0,10000")
+    cy.getByDataHook("draw-canvas").find("canvas").should("be.visible")
     cy.then(() => expect(executions).to.have.length(2))
+  })
+
+  it("leaves the editor error visible and removes the previous result's chart action", () => {
+    const invalid = "SELECT probe_missing FROM long_sequence(1)"
+    load(`${SQL}\n${invalid}`)
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: invalid } },
+      {
+        statusCode: 400,
+        body: {
+          query: invalid,
+          error: "Invalid column: probe_missing",
+          position: 7,
+        },
+      },
+    ).as("invalidQuery")
+    run()
+    cy.getByDataHook("chart-panel-button").should("be.visible")
+    cy.clickRunIconInLine(2)
+    cy.wait("@invalidQuery")
+    cy.contains("Invalid column: probe_missing").should("be.visible")
+    cy.getByDataHook("chart-panel-button").should("not.exist")
+    cy.getEditorTabs().should("have.length", 1)
+  })
+
+  it("keeps an empty result in the chart pane without running the query again", () => {
+    const executions = load(SQL, [], 0)
+    run()
+    cy.getByDataHook("chart-panel-button").click()
+    cy.get(RESULT_PANE).contains("No data to plot.").should("be.visible")
+    cy.getByDataHook("draw-canvas").should("not.exist")
+    cy.then(() => expect(executions).to.have.length(1))
+  })
+
+  it("shows a message for a result with no chartable series", () => {
+    load()
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: /probe_one/ } },
+      (req) => {
+        req.reply({
+          ...rows(String(req.query.query), 1),
+          columns: [
+            { name: "first_id", type: "UUID" },
+            { name: "second_id", type: "UUID" },
+          ],
+          dataset: [
+            [
+              "00000000-0000-4000-8000-000000000001",
+              "00000000-0000-4000-8000-000000000002",
+            ],
+          ],
+        })
+      },
+    ).as("uuidResult")
+    cy.clickRunIconInLine(1)
+    cy.wait("@uuidResult")
+    cy.getByDataHook("chart-panel-button").click()
+    cy.get(RESULT_PANE).contains("No chartable series.").should("be.visible")
+    cy.getByDataHook("draw-canvas").should("not.exist")
+    cy.get("@uuidResult.all").should("have.length", 1)
   })
 
   it("re-runs the displayed query and keeps its transfer attached to the source tab", () => {
@@ -411,6 +478,7 @@ ${SQL_TWO}`,
       .invoke("text")
       .should("match", /^Running completed in .+ with 3 successful queries$/)
     cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
+    cy.getByDataHook("chart-panel-button").should("not.exist")
     checkBatchPaneHeights(3)
     cy.get('button[title="List layout"]').click()
     checkBatchPaneHeights(3)

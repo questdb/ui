@@ -229,8 +229,10 @@ export const DrawCanvas: React.FC<Props> = ({
     [resolution],
   )
 
-  const empty =
-    classifyBlock !== null || queries.length === 0 || results.length === 0
+  const hasSeries =
+    option.series != null &&
+    (!Array.isArray(option.series) || option.series.length > 0)
+  const empty = classifyBlock !== null || queries.length === 0 || !hasSeries
   const settledForCurrentQueries = settledKey === queriesKey
   const cancelled = state.fetchCancelled && results.length === 0 && !loading
   const waitingForDraw =
@@ -252,6 +254,8 @@ export const DrawCanvas: React.FC<Props> = ({
     emptyMessage = "Drawing…"
   } else if (hadError) {
     emptyMessage = "Query failed: check the SQL editor for the error."
+  } else if (results.length > 0) {
+    emptyMessage = "No chartable series."
   } else {
     emptyMessage = "No data to plot."
   }
