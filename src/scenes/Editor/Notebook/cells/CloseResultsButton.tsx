@@ -5,7 +5,8 @@ import { IconButton, Tooltip } from "../../../../components"
 import { color } from "../../../../utils"
 import { CLOSE_RESULTS_RESERVED_WIDTH } from "../result-table/styles"
 import type { CellView } from "../notebookUtils"
-import type { CellPaneLayout } from "../cellSizing"
+import { hasResultPane, type CellPaneLayout } from "../cellSizing"
+import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEngine"
 import { useCellViewActions } from "./useCellViewActions"
 
 // Floats over the end of the result area's top row, so it takes no height:
@@ -59,6 +60,7 @@ type Props = {
   cellId: string
   view: CellView
   paneLayout: CellPaneLayout
+  contentMode: CellContentMode
   isCellBusy: boolean
   // Closing removes the button. When it had focus, e.g. Enter on it, focus
   // moves here instead of falling to the page body.
@@ -69,6 +71,7 @@ export const CloseResultsButton: React.FC<Props> = ({
   cellId,
   view,
   paneLayout,
+  contentMode,
   isCellBusy,
   onClosedWhileFocused,
 }) => {
@@ -79,6 +82,10 @@ export const CloseResultsButton: React.FC<Props> = ({
     isCellBusy,
     method: "button",
   })
+
+  // Shows over every result pane, including a stored result's pane while it
+  // loads or after it failed to load, but not over an off-screen placeholder.
+  if (!hasResultPane(paneLayout) || contentMode !== "full") return null
 
   return (
     <Placement className="cell-close-results" $view={view}>

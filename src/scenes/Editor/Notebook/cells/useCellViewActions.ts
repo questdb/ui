@@ -6,7 +6,7 @@ import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
 import { resetChartZoom } from "../cellVirtualization/chartZoomStore"
 import type { CellView } from "../notebookUtils"
-import type { CellPaneLayout } from "../cellSizing"
+import { hasResultPane, type CellPaneLayout } from "../cellSizing"
 
 type CellViewActionMethod = "menu" | "toggle" | "button"
 
@@ -58,10 +58,12 @@ export const useCellViewActions = ({
   }
 
   // Drops the rows and the stored result, so the cell shows its editor only.
-  // A chart goes through the draw toggle, which also leaves chart mode.
-  // Returns whether the results closed.
+  // A stored result that is still loading or failed to load (view "none")
+  // clears the same way, without running the cell. A chart goes through the
+  // draw toggle, which also leaves chart mode. Returns whether the results
+  // closed.
   const closeResults = (): boolean => {
-    if (isCellBusy || view === "none") return false
+    if (isCellBusy || !hasResultPane(paneLayout)) return false
     void trackEvent(ConsoleEvent.NOTEBOOK_CELL_VIEW_CHANGE, {
       to: "none",
       method,

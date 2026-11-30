@@ -40,6 +40,7 @@ import {
   MAX_PANE_HEIGHT_PX,
   MIN_EDITOR_HEIGHT,
   clampPaneHeight,
+  hasResultPane,
   isDoubleView,
   isExpectingResult,
   minBottomHeightFor,
@@ -186,7 +187,7 @@ const CellInner: React.FC<Props> = ({
   const paneLayout = resolveCellPaneLayout(cell, expectingResult)
 
   const resultOnly = paneLayout === "result"
-  const showBottomSlot = paneLayout !== "editor"
+  const showBottomSlot = hasResultPane(paneLayout)
   const isSplit = paneLayout === "split"
   const isCellBusy = isRunning || (isDrawMode && chartLoading)
   const runActive = !isDrawMode && doubleView
@@ -637,15 +638,14 @@ const CellInner: React.FC<Props> = ({
               onYieldFocus={() => editorRef.current?.focus()}
             />
           </CellOverlayProvider>
-          {view !== "none" && contentMode === "full" && (
-            <CloseResultsButton
-              cellId={cell.id}
-              view={view}
-              paneLayout={paneLayout}
-              isCellBusy={isCellBusy}
-              onClosedWhileFocused={focusCellToolbar}
-            />
-          )}
+          <CloseResultsButton
+            cellId={cell.id}
+            view={view}
+            paneLayout={paneLayout}
+            contentMode={contentMode}
+            isCellBusy={isCellBusy}
+            onClosedWhileFocused={focusCellToolbar}
+          />
         </BottomSlot>
       )}
     </CellWrapper>

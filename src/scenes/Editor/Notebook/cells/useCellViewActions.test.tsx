@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { EventType } from "../../../../modules/EventBus/types"
 import type { CellView } from "../notebookUtils"
+import type { CellPaneLayout } from "../cellSizing"
 import { useCellViewActions } from "./useCellViewActions"
 
 const publish = vi.hoisted(() => vi.fn())
@@ -25,19 +26,33 @@ vi.mock("../NotebookProvider", () => ({
 
 const probe: { actions?: ReturnType<typeof useCellViewActions> } = {}
 
-const ViewActions = ({ view, busy }: { view: CellView; busy?: boolean }) => {
+const ViewActions = ({
+  view,
+  busy,
+  paneLayout,
+}: {
+  view: CellView
+  busy?: boolean
+  paneLayout: CellPaneLayout
+}) => {
   probe.actions = useCellViewActions({
     cellId: "a",
     view,
-    paneLayout: "split",
+    paneLayout,
     isCellBusy: busy ?? false,
     method: "toggle",
   })
   return null
 }
 
-const renderWith = (view: CellView, busy?: boolean) => {
-  renderComponent(<ViewActions view={view} busy={busy} />)
+const renderWith = (
+  view: CellView,
+  busy?: boolean,
+  paneLayout: CellPaneLayout = "split",
+) => {
+  renderComponent(
+    <ViewActions view={view} busy={busy} paneLayout={paneLayout} />,
+  )
   return probe.actions!
 }
 
@@ -98,10 +113,28 @@ describe("useCellViewActions", () => {
     expect(actions.clearCellResult).not.toHaveBeenCalled()
   })
 
-  it("does not close the results while the cell is busy or has no view", () => {
-    renderWith("grid", true).closeResults()
-    renderWith("chart", true).closeResults()
-    renderWith("none").closeResults()
+  it("closes a stored result that is not in memory by clearing it", () => {
+    // Given a ran cell whose pane waits for its stored result, or reports
+    // that it failed to load
+    // When its results are closed
+    const closed = renderWith("none").closeResults()
+    // Then the stored result is cleared, without running the cell again
+    expect(closed).toBe(true)
+    expect(actions.clearCellResult).toHaveBeenCalledWith("a")
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it("does not close the results while the cell is busy or shows no result pane", () => {
+    // Given a busy cell over each pane, and a cell with its editor only
+    // When its results are closed
+    const closed = [
+      renderWith("grid", true).closeResults(),
+      renderWith("chart", true).closeResults(),
+      renderWith("none", true).closeResults(),
+      renderWith("none", false, "editor").closeResults(),
+    ]
+    // Then nothing closes
+    expect(closed).toEqual([false, false, false, false])
     expect(actions.clearCellResult).not.toHaveBeenCalled()
     expect(publish).not.toHaveBeenCalled()
   })
