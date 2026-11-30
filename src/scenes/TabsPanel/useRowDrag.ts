@@ -159,12 +159,21 @@ export const useRowDrag = ({
     }
     const handlePointerUp = (event: PointerEvent) => end(event, true)
     const handlePointerCancel = (event: PointerEvent) => end(event, false)
+    // The click a drop produces follows its pointerup with no press between.
+    // A new press anywhere means that click went elsewhere (a release outside
+    // the rows), so it must not swallow the next row click. Capture phase:
+    // the press may start no drag, or its target may stop propagation.
+    const handlePointerDown = () => {
+      droppedRef.current = false
+    }
 
+    document.addEventListener("pointerdown", handlePointerDown, true)
     document.addEventListener("pointermove", handlePointerMove)
     document.addEventListener("pointerup", handlePointerUp)
     document.addEventListener("pointercancel", handlePointerCancel)
     return () => {
       stopAutoScroll()
+      document.removeEventListener("pointerdown", handlePointerDown, true)
       document.removeEventListener("pointermove", handlePointerMove)
       document.removeEventListener("pointerup", handlePointerUp)
       document.removeEventListener("pointercancel", handlePointerCancel)
