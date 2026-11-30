@@ -8,8 +8,8 @@ type CellPresentation = Pick<
 >
 
 // Appends a SQL cell the way the notebook's "Add cell" button does: at the
-// end, full width in grid mode. Mark the insertion so the controller can
-// record it for undo after saving. A full notebook throws cell_limit.
+// end, full width in grid mode. Mark the insertion so the notebook records it
+// for undo with the commit that adds it. A full notebook throws cell_limit.
 export const appendCellToNotebook = async (
   bufferId: number,
   value: string,

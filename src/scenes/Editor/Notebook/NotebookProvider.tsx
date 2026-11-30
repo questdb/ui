@@ -532,6 +532,25 @@ export const NotebookProvider: React.FC<{
     [resultTrendStore, resultHydration],
   )
 
+  // User changes to the cell list go on the notebook's undo history. Reads
+  // the document after the change, which commitTransition has already synced.
+  // A preview is never saved, so it records nothing: its entries would
+  // outlive it and act on the restored notebook.
+  const recordInsertedCells = useCallback(
+    (cellIds: string[]) => {
+      if (preview || cellIds.length === 0) return
+      recordUndoEntry(bufferId, {
+        change: "insert",
+        placements: cellPlacementsOf(
+          store.cellsRef.current,
+          settingsRef.current.layout,
+          cellIds,
+        ),
+      })
+    },
+    [bufferId, preview, store.cellsRef],
+  )
+
   const commitTransition = useCallback(
     <T,>(
       run: (parts: ViewParts) => NotebookTransitionResult<T>,
@@ -567,6 +586,11 @@ export const NotebookProvider: React.FC<{
       // Clear only the history preceding an agent edit. Later gestures must
       // survive while its storage write is pending.
       if (out.clearUndoHistory) clearNotebookUndoHistory(bufferId)
+      // An insertion goes on the history with the commit that makes it, not
+      // once it is saved, so undo order is commit order.
+      if (out.undoInsertCellId !== undefined) {
+        recordInsertedCells([out.undoInsertCellId])
+      }
       const persisted = persistImmediately(parts.cells, true)
       // A deleted cell's in-flight run is discarded, not cancelled: superseding
       // it makes a late completion report the deletion instead of a cleared
@@ -601,7 +625,14 @@ export const NotebookProvider: React.FC<{
       )
       return { result: out.result, persisted }
     },
-    [store, persistImmediately, bufferId, abortCellRun, noteResultMissing],
+    [
+      store,
+      persistImmediately,
+      bufferId,
+      abortCellRun,
+      noteResultMissing,
+      recordInsertedCells,
+    ],
   )
 
   // A gesture sees its transition land at once; a failed document write only
@@ -640,25 +671,6 @@ export const NotebookProvider: React.FC<{
         ),
       ),
     [applyTransition, bufferId],
-  )
-
-  // User changes to the cell list go on the notebook's undo history. Reads
-  // the document after the change, which commitTransition has already synced.
-  // A preview is never saved, so it records nothing: its entries would
-  // outlive it and act on the restored notebook.
-  const recordInsertedCells = useCallback(
-    (cellIds: string[]) => {
-      if (preview || cellIds.length === 0) return
-      recordUndoEntry(bufferId, {
-        change: "insert",
-        placements: cellPlacementsOf(
-          store.cellsRef.current,
-          settingsRef.current.layout,
-          cellIds,
-        ),
-      })
-    },
-    [bufferId, preview, store.cellsRef],
   )
 
   const detachCells = useCallback(

@@ -1,54 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { NotebookCell } from "../../store/notebook"
+import "../../test/stubBrowserGlobals"
+import { beforeEach, describe, expect, it } from "vitest"
+import type { NotebookCell, NotebookSettings } from "../../store/notebook"
+import { db } from "../../store/db"
 import {
   __resetNotebookUndoHistoryForTests,
   peekUndoEntry,
   recordUndoEntry,
 } from "../../scenes/Editor/Notebook/undo/notebookUndoHistory"
-import type {
-  NotebookController,
-  NotebookControllerActions,
-  ViewParts,
+import {
+  __resetNotebookControllerForTests,
+  __resetNotebookDexieControllerForTests,
 } from "./notebookController"
+import { __resetNotebookBufferQueuesForTests } from "./notebookBufferQueue"
 import { appendCellToNotebook } from "./appendCellToNotebook"
 
-const notebook = vi.hoisted(() => ({ parts: null as ViewParts | null }))
-
-// Use the live controller for undo registration. Only the mounted notebook's
-// state and persistence are simulated.
-vi.mock("./notebookController", async (importActual) => {
-  const actual = await importActual<typeof import("./notebookController")>()
-  const applyTransition: NotebookControllerActions["applyTransition"] = async (
-    transition,
-  ) => {
-    const applied = transition(notebook.parts as ViewParts)
-    notebook.parts = applied.parts
-    return applied.result
-  }
-  return {
-    ...actual,
-    withBoundNotebook: <T>(
-      bufferId: number,
-      fn: (controller: NotebookController) => Promise<T>,
-    ) =>
-      fn(
-        actual.createNotebookController(bufferId, {
-          current: {
-            applyTransition,
-            readRefreshState: () => new Map(),
-            readResultStatus: () => "unrequested",
-            noteResultMissing: () => undefined,
-            runCell: vi.fn(),
-            getCellsSnapshot: () => notebook.parts?.cells ?? [],
-            getSettings: () => notebook.parts?.settings ?? {},
-            getMaximizedCellId: () => null,
-            flushChartSnapshots: async () => undefined,
-          },
-        }),
-      ),
-  }
-})
-
+// A notebook that is not open takes the append on the passive route, which
+// records it for undo in its commit. NotebookProvider.undo.test.tsx covers
+// the open notebook.
 const BUFFER_ID = 7
 
 const cell = (id: string): NotebookCell => ({
@@ -57,24 +25,30 @@ const cell = (id: string): NotebookCell => ({
   value: `SELECT '${id}'`,
 })
 
-const partsWith = (
-  cells: NotebookCell[],
-  settings: ViewParts["settings"] = {},
-): ViewParts => ({
-  cells,
-  settings,
-  maximizedCellId: null,
-  focusedCellId: null,
-})
+const storeNotebook = (cells: NotebookCell[], settings?: NotebookSettings) =>
+  db.buffers.put({
+    id: BUFFER_ID,
+    label: "Notebook",
+    value: "",
+    position: 0,
+    notebookViewState: { cells, settings },
+  })
 
-beforeEach(() => {
+const storedCellIds = async () =>
+  (await db.buffers.get(BUFFER_ID))?.notebookViewState?.cells.map((c) => c.id)
+
+beforeEach(async () => {
   __resetNotebookUndoHistoryForTests()
+  __resetNotebookControllerForTests()
+  __resetNotebookDexieControllerForTests()
+  __resetNotebookBufferQueuesForTests()
+  await db.buffers.clear()
 })
 
 describe("appendCellToNotebook", () => {
   it("puts the appended cell on top of the undo history", async () => {
     // Given a notebook whose last user change was a move
-    notebook.parts = partsWith([cell("a"), cell("b")])
+    await storeNotebook([cell("a"), cell("b")])
     recordUndoEntry(BUFFER_ID, {
       change: "arrange",
       cellIds: ["a"],
@@ -86,7 +60,7 @@ describe("appendCellToNotebook", () => {
     const cellId = await appendCellToNotebook(BUFFER_ID, "SELECT 42")
 
     // Then the cell lands at the end, and undo takes it away before the move
-    expect(notebook.parts.cells.map((c) => c.id)).toEqual(["a", "b", cellId])
+    expect(await storedCellIds()).toEqual(["a", "b", cellId])
     const entry = peekUndoEntry(BUFFER_ID)
     expect(entry?.change).toBe("insert")
     const placements = entry?.change === "insert" ? entry.placements : []
@@ -97,7 +71,7 @@ describe("appendCellToNotebook", () => {
 
   it("records the grid position, so redo puts the cell back in place", async () => {
     // Given a grid notebook
-    notebook.parts = partsWith([cell("a")], {
+    await storeNotebook([cell("a")], {
       layoutMode: "grid",
       layout: [{ i: "a", x: 0, y: 0, w: 12, h: 10 }],
     })

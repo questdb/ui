@@ -89,7 +89,8 @@ export type NotebookTransitionResult<T = void> = {
   parts: ViewParts
   result: T
   touchedCellId?: string
-  // A user insertion to record after the controller commits the document.
+  // A user insertion each shell records on the undo history in the same
+  // step that commits the document, so undo order is commit order.
   undoInsertCellId?: string
   cleanup?: { cellIds: string[] }
   cancelRuns?: { cellIds: string[]; reason: RunCancelReason }

@@ -131,8 +131,9 @@ export type NotebookController = {
 
 // The subset of the live provider's actions the live controller composes over.
 // `applyTransition` runs a transition against React state (cancelling any run of
-// a deleted cell via its cleanup list) and settles once the document is
-// durable; the reads are synchronous ref snapshots.
+// a deleted cell via its cleanup list, and recording its undo entry with the
+// commit) and settles once the document is durable; the reads are synchronous
+// ref snapshots.
 export type NotebookControllerActions = {
   readRefreshState: () => ReadonlyMap<string, CellRefreshView>
   readResultStatus: (cellId: string) => CellResultStatus
@@ -231,6 +232,7 @@ const snapshotsOutdatedBy = async (
   return outdated
 }
 
+// The passive route's counterpart of the live commit's undo recording.
 const recordCommittedInsertion = (
   bufferId: number,
   { parts, undoInsertCellId }: NotebookTransitionResult<unknown>,
@@ -256,7 +258,6 @@ export const createNotebookController = (
     run: (parts: ViewParts) => NotebookTransitionResult<T>,
   ): Promise<T> => {
     let snapshotEdits: SqlEdit[] = []
-    let pendingUndo: NotebookTransitionResult<T> | undefined
     let withSnapshotsCleared: ((cellIds: string[]) => T) | undefined
     const result = await liveActionsRef.current.applyTransition((parts) => {
       const out = run(parts)
@@ -264,10 +265,8 @@ export const createNotebookController = (
         (edit) => !edit.heldResult,
       )
       withSnapshotsCleared = out.withSnapshotsCleared
-      if (out.undoInsertCellId !== undefined) pendingUndo = out
       return out
     })
-    if (pendingUndo) recordCommittedInsertion(bufferId, pendingUndo)
     if (!withSnapshotsCleared) return result
     const outdatedSnapshots = await snapshotsOutdatedBy(bufferId, snapshotEdits)
     for (const cellId of outdatedSnapshots) {

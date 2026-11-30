@@ -117,11 +117,10 @@ const holdDocumentWrites = () => {
   storage.persisted = new Promise<void>((resolve) => {
     release = resolve
   })
-  return () =>
-    act(async () => {
-      storage.persisted = undefined
-      release()
-    })
+  return () => {
+    storage.persisted = undefined
+    release()
+  }
 }
 
 const flushMicrotasks = async () => {
@@ -165,11 +164,7 @@ const USER_CHANGES: [string, UserChange][] = [
         actions.updateCell("c", { topHeight: 240, topResized: true }),
       ),
   ],
-]
-
-const QUERY_PICKER_ADD: [string, UserChange] = [
-  "Query Picker add",
-  () => appendCellToNotebook(BUFFER_ID, "SELECT 42"),
+  ["Query Picker add", () => appendCellToNotebook(BUFFER_ID, "SELECT 42")],
 ]
 
 const makeUserChange = async (change: UserChange) => {
@@ -212,7 +207,7 @@ describe("NotebookProvider undo order across pending writes", () => {
     // both writes complete
     const { response: agentEdit } = await startAgentMove("a")
     const afterAgentEdit = probe.cellIds
-    await releaseWrites()
+    releaseWrites()
     await act(async () => {
       await userSave
       expect((await agentEdit).is_error).toBeFalsy()
@@ -231,10 +226,6 @@ describe("NotebookProvider undo order across pending writes", () => {
     "clears a %s made before an agent edit while its write is pending",
     clearedByLaterAgentEdit,
   )
-  it.fails.each([QUERY_PICKER_ADD])(
-    "clears a %s made before an agent edit while its write is pending",
-    clearedByLaterAgentEdit,
-  )
 
   const undoneAfterLaterAddCell = async (
     _route: string,
@@ -250,7 +241,7 @@ describe("NotebookProvider undo order across pending writes", () => {
     act(() => {
       added = probe.actions?.addCell() ?? ""
     })
-    await releaseWrites()
+    releaseWrites()
     await act(async () => {
       await userSave
     })
@@ -267,10 +258,6 @@ describe("NotebookProvider undo order across pending writes", () => {
   }
 
   it.each(USER_CHANGES)(
-    "undoes an Add Cell made while a %s was saving before it",
-    undoneAfterLaterAddCell,
-  )
-  it.fails.each([QUERY_PICKER_ADD])(
     "undoes an Add Cell made while a %s was saving before it",
     undoneAfterLaterAddCell,
   )
@@ -320,6 +307,37 @@ describe("NotebookProvider undo wiring", () => {
       autoRefresh: "1s",
       paneView: "editor_result",
     })
+  })
+
+  it("records the grid position of a Query Picker cell, so redo puts it back", async () => {
+    // Given an open grid notebook
+    renderComponent(
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{
+          cells: [cell("a")],
+          settings: {
+            layoutMode: "grid",
+            layout: [{ i: "a", x: 0, y: 0, w: 12, h: 10 }],
+          },
+        }}
+      >
+        <Probe />
+      </NotebookProvider>,
+    )
+
+    // When a query is appended from the Query Picker
+    let added!: string
+    await act(async () => {
+      added = await appendCellToNotebook(BUFFER_ID, "SELECT 1")
+    })
+
+    // Then the undo entry carries the new cell's grid item
+    const entry = peekUndoEntry(BUFFER_ID)
+    expect(entry?.change).toBe("insert")
+    expect(
+      entry?.change === "insert" ? entry.placements[0].layoutItem?.i : null,
+    ).toBe(added)
   })
 
   it("lets the delete toast undo its change after keyboard undo and redo", () => {
