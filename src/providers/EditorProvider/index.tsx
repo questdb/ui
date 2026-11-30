@@ -337,6 +337,9 @@ export const EditorProvider: React.FC = ({ children }) => {
   // One request per example or table at a time: a double-click must not create
   // two tabs while the first is still being fetched or written.
   const exampleRequestsRef = useRef(new Map<string, Promise<void>>())
+  // The example the user asked for last: only its tab is activated when it
+  // loads, whichever example's file arrives first.
+  const lastRequestedExampleIdRef = useRef<string | null>(null)
   const [openingExampleIds, setOpeningExampleIds] = useState<string[]>([])
   const tableNotebookRequestsRef = useRef(new Map<string, Promise<void>>())
 
@@ -1301,6 +1304,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     addBuffer,
     setActiveBuffer,
     exampleRequests: exampleRequestsRef.current,
+    lastRequestedExampleIdRef,
     tableNotebookRequests: tableNotebookRequestsRef.current,
     setOpeningExampleIds,
   })

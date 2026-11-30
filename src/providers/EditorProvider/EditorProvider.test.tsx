@@ -1621,6 +1621,61 @@ describe("EditorProvider: example dashboards", () => {
     expect(await activeId()).toBe(other)
   })
 
+  it.each([
+    { clicks: ["x", "y"], arrivals: ["x", "y"], active: "y" },
+    { clicks: ["x", "y"], arrivals: ["y", "x"], active: "y" },
+    { clicks: ["x", "y", "x"], arrivals: ["y", "x"], active: "x" },
+  ])(
+    "opens the last-clicked example when clicks $clicks load as $arrivals",
+    async ({ clicks, arrivals, active }) => {
+      // Given examples clicked one after another while tab A is active, before
+      // any file has loaded
+      await seed([{ label: "A", value: "select 1" }])
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      const respond = new Map<string, (response: Response) => void>()
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (path: string) =>
+            new Promise<Response>((resolve) => respond.set(path, resolve)),
+        ),
+      )
+      const examples = [
+        { id: "x", title: "X", path: "x.json" },
+        { id: "y", title: "Y", path: "y.json" },
+      ]
+      const exampleOf = (id: string) =>
+        examples.find((example) => example.id === id) ?? examples[0]
+      renderProvider({ exampleDashboards: examples })
+      await waitForReady()
+      const opening = new Map<string, Promise<void>>()
+      for (const id of clicks) {
+        act(() => {
+          opening.set(id, editor.openExampleDashboard(exampleOf(id)))
+        })
+      }
+      await waitFor(() => expect(respond.size).toBe(2))
+
+      // When their files arrive in this order
+      for (const id of arrivals) {
+        const { title, path } = exampleOf(id)
+        await act(async () => {
+          respond.get(path)?.(new Response(JSON.stringify(exampleFile(title))))
+          await opening.get(id)
+        })
+      }
+
+      // Then each example opened once, and the last-clicked one is active
+      const stored = await bufferStore.getAll()
+      const opened = (id: string) =>
+        stored.filter((buffer) => buffer.templateId === id)
+      expect(opened("x")).toHaveLength(1)
+      expect(opened("y")).toHaveLength(1)
+      expect(editor.activeBuffer.id).toBe(opened(active)[0].id)
+      expect(await activeId()).toBe(opened(active)[0].id)
+    },
+  )
+
   it("shows a spinner while a first visitor's example loads", async () => {
     // Given a fresh workspace on a showcase deployment, with a slow file
     await seed([{ value: "" }])

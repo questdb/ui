@@ -232,6 +232,7 @@ type NotebookOpenerDependencies = {
   addBuffer: EditorContext["addBuffer"]
   setActiveBuffer: EditorContext["setActiveBuffer"]
   exampleRequests: Map<string, Promise<void>>
+  lastRequestedExampleIdRef: MutableRefObject<string | null>
   tableNotebookRequests: Map<string, Promise<void>>
   setOpeningExampleIds: Dispatch<SetStateAction<string[]>>
 }
@@ -246,6 +247,7 @@ export const createNotebookOpeners = ({
   addBuffer,
   setActiveBuffer,
   exampleRequests,
+  lastRequestedExampleIdRef,
   tableNotebookRequests,
   setOpeningExampleIds,
 }: NotebookOpenerDependencies) => {
@@ -288,11 +290,15 @@ export const createNotebookOpeners = ({
     const activeAtRequest = activeBufferRef.current.id
     try {
       const { notebookViewState } = await fetchExampleDashboard(example.path)
-      // A user who moved to another tab while the file loaded stays there;
-      // the example opens in the background.
+      // A user who moved to another tab, or asked for another example, while
+      // the file loaded gets that; this example opens in the background.
       const created = await addBuffer(
         { label: example.title, notebookViewState, templateId: example.id },
-        { activate: activeBufferRef.current.id === activeAtRequest },
+        {
+          activate:
+            lastRequestedExampleIdRef.current === example.id &&
+            activeBufferRef.current.id === activeAtRequest,
+        },
       )
       if (created?.id !== undefined) {
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
@@ -317,8 +323,9 @@ export const createNotebookOpeners = ({
   // one instead of creating another copy; the row shows a spinner meanwhile.
   const openExampleDashboard: EditorContext["openExampleDashboard"] = (
     example,
-  ) =>
-    singleFlight(exampleRequests, example.id, async () => {
+  ) => {
+    lastRequestedExampleIdRef.current = example.id
+    return singleFlight(exampleRequests, example.id, async () => {
       setOpeningExampleIds((ids) => [...ids, example.id])
       try {
         await openExampleDashboardNow(example)
@@ -326,6 +333,7 @@ export const createNotebookOpeners = ({
         setOpeningExampleIds((ids) => ids.filter((id) => id !== example.id))
       }
     })
+  }
 
   const openTableNotebookNow = async ({
     name,
