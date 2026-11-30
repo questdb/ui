@@ -61,9 +61,16 @@ describe("Client over QWP", () => {
     const qwp = transport(() =>
       Promise.resolve({
         kind: "result",
-        columns: [{ name: "x", type: "LONG" }],
-        dataset: [["1"], ["2"]],
+        columns: [
+          { name: "x", type: "LONG" },
+          { name: "ts", type: "TIMESTAMP" },
+        ],
+        dataset: [
+          ["1", "2024-01-01T00:00:00.000000Z"],
+          ["2", "2024-01-01T00:00:01.000000Z"],
+        ],
         rowCount: 10,
+        timestamp: 1,
         stats,
       }),
     )
@@ -77,10 +84,17 @@ describe("Client over QWP", () => {
 
     expect(result).toMatchObject({
       query: "select x",
-      columns: [{ name: "x", type: "LONG" }],
-      dataset: [["1"], ["2"]],
+      columns: [
+        { name: "x", type: "LONG" },
+        { name: "ts", type: "TIMESTAMP" },
+      ],
+      dataset: [
+        ["1", "2024-01-01T00:00:00.000000Z"],
+        ["2", "2024-01-01T00:00:01.000000Z"],
+      ],
       count: 10,
-      timestamp: -1,
+      // The column QuestDB designates, as `/exec` reports it.
+      timestamp: 1,
       explain: { jitCompiled: true },
       timings: { compiler: 1_000, execute: 4_000, count: 0, authentication: 0 },
       type: Type.DQL,
@@ -102,11 +116,13 @@ describe("Client over QWP", () => {
         columns: [],
         dataset: [],
         rowCount: 0,
+        timestamp: -1,
         stats,
       }),
     )
     const result = await clientWith(qwp).queryRaw("select 1")
     expect(result).not.toHaveProperty("explain")
+    expect(result).toMatchObject({ timestamp: -1 })
   })
 
   it.each([

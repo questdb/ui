@@ -32,6 +32,8 @@ export type QwpQueryOutcome =
       dataset: DatasetType[]
       /** The rows of the whole result, whatever the row window streamed. */
       rowCount: number
+      /** The designated timestamp column, or -1, as `/exec` reports it. */
+      timestamp: number
       stats?: QwpQueryStats
     }
   | { kind: "statement"; operationType: number; stats?: QwpQueryStats }
@@ -188,6 +190,7 @@ export class QwpTransport {
         query = await lease.session.query(request.sql, {
           errorPosition: true,
           stats: true,
+          designatedTimestamp: true,
           countRows: request.countRows,
           skipRows: request.window.skipRows,
           maxRows: request.window.maxRows,
@@ -335,6 +338,7 @@ export class QwpTransport {
             : streamed > 0
               ? window.skipRows + streamed
               : 0,
+        timestamp: completion.designatedTimestamp ?? -1,
         stats: completion.stats,
       }
     } catch (error) {

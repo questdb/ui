@@ -721,8 +721,7 @@ export class Client {
         result: {
           query,
           columns: outcome.columns,
-          // QWP does not say which column is the designated timestamp.
-          timestamp: -1,
+          timestamp: outcome.timestamp,
           dataset: outcome.dataset,
           count: outcome.rowCount,
           timings: timingsFromStats(outcome.stats, (Date.now() - sentAt) * 1e6),

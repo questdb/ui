@@ -10,6 +10,9 @@ const loadNotebookCell = (sql) => {
 // Every run returns a larger value than the run before it.
 const RISING_VALUE_QUERY = "select 'A' as k, cast(now() as long) as v"
 
+// A run with `--expose sqlTransport=http` sends the console's SQL over HTTP.
+const sqlOverHttp = Cypress.expose("sqlTransport") === "http"
+
 const openHighlightDrawer = () => {
   cy.get("[data-notebook-cell] button[aria-label='More actions']").click()
   cy.contains("[role='menuitem']", "Highlight rules").click()
@@ -399,6 +402,52 @@ describe("notebook highlight rules", () => {
     cy.get("[data-hook=grid-cell][data-highlight]").should("not.exist")
     openHighlightDrawer()
     cy.getByDataHook("highlight-rule").should("not.exist")
+  })
+
+  describe("server result metadata", () => {
+    const table = "notebook_highlight_designated_ts"
+
+    afterEach(() => cy.execAdminQuery(`drop table if exists ${table}`))
+
+    it("matches rows by the designated timestamp of a result without text columns", () => {
+      // Given a result whose only key is its designated timestamp
+      const query = `select * from ${table}`
+      cy.execAdminQuery(`drop table if exists ${table}`)
+      cy.execAdminQuery(
+        `create table ${table} (event_time timestamp, v long) timestamp(event_time)`,
+      )
+      cy.execAdminQuery(
+        `insert into ${table} values('2024-01-01T00:00:00.000000Z',1),('2024-01-01T00:00:01.000000Z',2)`,
+      )
+      const httpQueries = []
+      cy.intercept("GET", "**/exec*", (request) => {
+        httpQueries.push(new URL(request.url).searchParams.get("query"))
+      })
+      loadNotebookCell(query)
+      // The console sends SQL over HTTP until a QWP connection has worked.
+      if (!sqlOverHttp)
+        cy.window().its("__sqlRequests.qwp").should("be.above", 0)
+      runCell()
+
+      // When a comparison rule is saved
+      openHighlightDrawer()
+      cy.getByDataHook("highlight-identity-trigger").should(
+        "contain.text",
+        "event_time",
+      )
+      addRule("v", "> previous")
+      cy.contains("button", "Save").click()
+
+      // Then the rows match by the designated timestamp
+      cy.getByDataHook("highlight-settings-drawer").should("not.exist")
+      // QWP answered the query, unless the run sends its SQL over HTTP.
+      cy.then(() =>
+        expect(
+          httpQueries.some((sent) => sent?.includes(table)),
+          "sent over HTTP",
+        ).to.equal(sqlOverHttp),
+      )
+    })
   })
 
   it("keeps a chart draft, saves it, and discards a later change", () => {

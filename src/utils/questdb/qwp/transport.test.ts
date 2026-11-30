@@ -48,11 +48,16 @@ const egressQuery = ({ batches = [], completion, cancel }: FakeQuery) => {
   }
 }
 
-const resultEnd = (rowCount?: number, totalRows = 0): QwpQueryCompletion =>
+const resultEnd = (
+  rowCount?: number,
+  totalRows = 0,
+  designatedTimestamp = -1,
+): QwpQueryCompletion =>
   ({
     kind: "result-end",
     totalRows: BigInt(totalRows),
     rowCount: rowCount === undefined ? undefined : BigInt(rowCount),
+    designatedTimestamp,
   }) as QwpQueryCompletion
 
 const batch = (values: number[]) =>
@@ -131,14 +136,35 @@ describe("QwpTransport", () => {
       columns: [{ name: "x", type: "INT" }],
       dataset: [[1], [2]],
       rowCount: 5,
+      timestamp: -1,
     })
     expect(connect).toHaveBeenCalledTimes(1)
     expect(session.queryMock).toHaveBeenCalledWith("select x", {
       errorPosition: true,
       stats: true,
+      designatedTimestamp: true,
       countRows: true,
       skipRows: 0,
       maxRows: 1000,
+    })
+  })
+
+  it("reports the column the server designates as the timestamp", async () => {
+    const session = fakeSession([
+      () =>
+        Promise.resolve(
+          egressQuery({
+            batches: [batch([1])],
+            completion: Promise.resolve(resultEnd(1, 1, 0)),
+          }),
+        ),
+    ])
+    const { transport } = await readyTransport(session)
+
+    await expect(transport.execute(request())).resolves.toMatchObject({
+      kind: "result",
+      rowCount: 1,
+      timestamp: 0,
     })
   })
 
