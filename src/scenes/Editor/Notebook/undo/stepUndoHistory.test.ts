@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
+import type {
+  CellLayoutItem,
+  NotebookCell,
+  NotebookSettings,
+} from "../../../../store/notebook"
 import {
+  addCellTransition,
   arrangeCellsTransition,
   attachCellsTransition,
   detachCellsTransition,
+  duplicateCellTransition,
   moveCellDownTransition,
+  pasteCellsTransition,
+  updateCellTransition,
   type ViewParts,
 } from "../../../../utils/notebooks/notebookController"
 import { silently } from "../../../../utils/notebooks/notebookToolError"
@@ -16,7 +24,7 @@ import {
   recordUndoEntry,
 } from "./notebookUndoHistory"
 import { stepUndoHistory } from "./stepUndoHistory"
-import type { Arrangement } from "./cellArrangement"
+import { sizesOf, type Arrangement } from "./cellArrangement"
 import { recordArrangement, type ArrangeOptions } from "./recordArrangement"
 
 vi.mock("../../../../store/notebookResults", () => ({
@@ -30,6 +38,20 @@ const cell = (
   value: string,
   overrides: Partial<NotebookCell> = {},
 ): NotebookCell => ({ id, position: 0, value, ...overrides })
+
+// A user change that adds cells: the document after it, and the cells added.
+type AddCells = (current: ViewParts) => { parts: ViewParts; cellIds: string[] }
+
+const addedCell = ({
+  parts,
+  result,
+}: {
+  parts: ViewParts
+  result: string
+}) => ({
+  parts,
+  cellIds: [result],
+})
 
 // A document the steps act on through the real transitions.
 const createNotebook = (cells: NotebookCell[], settings: NotebookSettings) => {
@@ -90,6 +112,20 @@ const createNotebook = (cells: NotebookCell[], settings: NotebookSettings) => {
     undo: () => stepUndoHistory(BUFFER_ID, "undo", deps()),
     redo: () => stepUndoHistory(BUFFER_ID, "redo", deps()),
     removeWithoutHistory: (cellId: string) => deps().detach([cellId]),
+    // Adds cells the way the provider does: the insert goes on the history
+    // with the document as it is after the add.
+    addCells: (add: AddCells) => {
+      const out = add(parts)
+      parts = out.parts
+      recordUndoEntry(BUFFER_ID, {
+        change: "insert",
+        placements: cellPlacementsOf(
+          parts.cells,
+          parts.settings.layout,
+          out.cellIds,
+        ),
+      })
+    },
     deleteCell: (cellId: string) => {
       const placements = deps().detach([cellId])
       if (placements) {
@@ -103,6 +139,200 @@ const createNotebook = (cells: NotebookCell[], settings: NotebookSettings) => {
 }
 
 const idsOf = (parts: ViewParts) => parts.cells.map((c) => c.id)
+
+type Notebook = ReturnType<typeof createNotebook>
+
+// Cells a and b side by side at half width, and c below them at full width.
+const GRID: NotebookSettings = {
+  layoutMode: "grid",
+  layout: [
+    { i: "a", x: 0, y: 0, w: 6, h: 30 },
+    { i: "b", x: 6, y: 0, w: 6, h: 30 },
+    { i: "c", x: 0, y: 30, w: 12, h: 30 },
+  ],
+}
+const LIST: NotebookSettings = { layoutMode: "list" }
+
+const withLayout =
+  (layout: CellLayoutItem[]) =>
+  (current: ViewParts): ViewParts => ({
+    ...current,
+    settings: { ...current.settings, layout },
+  })
+
+const withCellSizes =
+  (cellId: string, sizes: Partial<NotebookCell>) =>
+  (current: ViewParts): ViewParts => ({
+    ...current,
+    cells: current.cells.map((c) => (c.id === cellId ? { ...c, ...sizes } : c)),
+  })
+
+type EarlierChange = {
+  name: string
+  settings: NotebookSettings
+  make: (notebook: Notebook) => void
+}
+
+// Every kind of change the history holds, by what it records: an arrangement
+// part, or a cell the change removed or added. A new part needs a row here.
+const EARLIER_CHANGES: Record<
+  keyof Arrangement | "remove" | "insert",
+  EarlierChange[]
+> = {
+  layout: [
+    {
+      name: "grid drag of c beside b",
+      settings: GRID,
+      make: (notebook) =>
+        notebook.arrangeCells(
+          ["c"],
+          withLayout([
+            { i: "a", x: 0, y: 0, w: 6, h: 30 },
+            { i: "b", x: 6, y: 0, w: 6, h: 30 },
+            { i: "c", x: 6, y: 30, w: 6, h: 30 },
+          ]),
+        ),
+    },
+    {
+      name: "grid expand of a to the full width",
+      settings: GRID,
+      make: (notebook) =>
+        notebook.arrangeCells(
+          ["a"],
+          withLayout([
+            { i: "a", x: 0, y: 0, w: 12, h: 30 },
+            { i: "b", x: 6, y: 0, w: 6, h: 30 },
+            { i: "c", x: 0, y: 30, w: 12, h: 30 },
+          ]),
+        ),
+    },
+    {
+      name: "grid resize of c",
+      settings: GRID,
+      make: (notebook) =>
+        notebook.arrangeCells(["c"], (current) =>
+          withCellSizes("c", { topHeight: 400, topResized: true })(
+            withLayout([
+              { i: "a", x: 0, y: 0, w: 6, h: 30 },
+              { i: "b", x: 6, y: 0, w: 6, h: 30 },
+              { i: "c", x: 0, y: 30, w: 8, h: 45 },
+            ])(current),
+          ),
+        ),
+    },
+  ],
+  order: [
+    {
+      name: "list move of a below b",
+      settings: LIST,
+      make: (notebook) =>
+        notebook.arrangeCells(
+          ["a"],
+          (current) => moveCellDownTransition(current, BUFFER_ID, "a").parts,
+        ),
+    },
+  ],
+  sizes: [
+    {
+      name: "list result resize of c",
+      settings: LIST,
+      make: (notebook) =>
+        notebook.arrangeCells(
+          ["c"],
+          withCellSizes("c", { bottomHeight: 400, bottomResized: true }),
+        ),
+    },
+  ],
+  remove: [
+    {
+      name: "grid delete of a",
+      settings: GRID,
+      make: (notebook) => notebook.deleteCell("a"),
+    },
+  ],
+  insert: [
+    {
+      name: "grid Add Cell below a, left empty",
+      settings: GRID,
+      make: (notebook) =>
+        notebook.addCells((current) =>
+          addedCell(
+            addCellTransition(current, BUFFER_ID, {
+              id: "untouched",
+              value: "",
+              afterCellId: "a",
+            }),
+          ),
+        ),
+    },
+  ],
+}
+
+// Every way a user adds a cell, each making the cell "added".
+const ADDED_CELLS: [string, AddCells][] = [
+  [
+    "Add Cell below b",
+    (current) =>
+      addedCell(
+        addCellTransition(current, BUFFER_ID, {
+          id: "added",
+          value: "",
+          afterCellId: "b",
+        }),
+      ),
+  ],
+  [
+    "Paste cell below b",
+    (current) => {
+      const out = pasteCellsTransition(current, BUFFER_ID, {
+        afterCellId: "b",
+        cells: [{ cell: cell("added", "SELECT 'b'"), gridWidth: 6 }],
+      })
+      return { parts: out.parts, cellIds: out.result }
+    },
+  ],
+  [
+    "Duplicate of b",
+    (current) =>
+      addedCell(duplicateCellTransition(current, BUFFER_ID, "b", "added")),
+  ],
+  [
+    "Query Picker add",
+    (current) =>
+      addedCell(
+        addCellTransition(current, BUFFER_ID, {
+          id: "added",
+          value: "SELECT 42",
+        }),
+      ),
+  ],
+]
+
+const TYPED = "SELECT symbol, avg(price) FROM trades SAMPLE BY 1h"
+
+// What the user sees of every cell but one: the cell order, the grid items
+// and the pane sizes.
+const documentWithout = (parts: ViewParts, cellId: string) => {
+  const cells = parts.cells.filter((c) => c.id !== cellId)
+  const cellIds = new Set(cells.map((c) => c.id))
+  return {
+    order: cells.map((c) => c.id),
+    layout: (parts.settings.layout ?? [])
+      .filter(({ i }) => cellIds.has(i))
+      .sort((first, second) => first.i.localeCompare(second.i)),
+    sizes: cells.map((c) => ({ id: c.id, ...sizesOf(c) })),
+  }
+}
+
+// Where a cell is: its SQL, the cell it follows and its grid item.
+const placeOf = (parts: ViewParts, cellId: string) => {
+  const index = parts.cells.findIndex((c) => c.id === cellId)
+  return {
+    value: parts.cells[index]?.value,
+    follows: index > 0 ? parts.cells[index - 1].id : null,
+    layoutItem: parts.settings.layout?.find(({ i }) => i === cellId),
+  }
+}
 
 // Each cell field, changed after the cell was added, and what Undo of the add
 // must then do. Undo puts the cell on the redo stack, which the next recorded
@@ -259,6 +489,89 @@ describe("stepUndoHistory", () => {
       })
       expect(idsOf(notebook.parts())).toEqual(["a"])
     }
+  })
+
+  it.each(
+    Object.values(EARLIER_CHANGES).flatMap((changes) =>
+      changes.flatMap((change) =>
+        ADDED_CELLS.map(
+          ([added, add]) => [change.name, added, change, add] as const,
+        ),
+      ),
+    ),
+  )(
+    "undoes a %s around a later %s typed into",
+    (_change, _added, { settings, make }, add) => {
+      // Given a change, then a cell added and typed into
+      const notebook = createNotebook(
+        [
+          cell("a", "SELECT 'a'"),
+          cell("b", "SELECT 'b'"),
+          cell("c", "SELECT 'c'"),
+        ],
+        settings,
+      )
+      const beforeChange = documentWithout(notebook.parts(), "added")
+      make(notebook)
+      const afterChange = documentWithout(notebook.parts(), "added")
+      notebook.addCells(add)
+      notebook.editWithoutHistory(
+        (current) =>
+          updateCellTransition(current, BUFFER_ID, "added", { value: TYPED })
+            .parts,
+      )
+      const added = placeOf(notebook.parts(), "added")
+      expect(added.value).toBe(TYPED)
+
+      // When the user clicks Undo
+      const skipped = notebook.undo()
+
+      // Then the typed cell stays as it is
+      expect(skipped).toEqual({ kind: "stale" })
+      expect(placeOf(notebook.parts(), "added")).toEqual(added)
+
+      // When the user clicks Undo again
+      notebook.undo()
+
+      // Then the change is undone, and the typed cell keeps its SQL, its
+      // place and its grid item
+      expect(documentWithout(notebook.parts(), "added")).toEqual(beforeChange)
+      expect(placeOf(notebook.parts(), "added")).toEqual(added)
+
+      // When the user clicks Redo
+      notebook.redo()
+
+      // Then the change is made again around the typed cell
+      expect(documentWithout(notebook.parts(), "added")).toEqual(afterChange)
+      expect(placeOf(notebook.parts(), "added")).toEqual(added)
+    },
+  )
+
+  it("undoes a drag of a cell the saved layout had no item for", () => {
+    // Given "n" added in list mode, so the saved grid layout has no item for
+    // it, then dragged to the top right
+    const saved: CellLayoutItem[] = [
+      { i: "a", x: 0, y: 0, w: 6, h: 30 },
+      { i: "b", x: 6, y: 0, w: 6, h: 30 },
+    ]
+    const notebook = createNotebook(
+      [cell("a", "SELECT 1"), cell("b", "SELECT 2"), cell("n", "SELECT 3")],
+      { layoutMode: "grid", layout: saved },
+    )
+    notebook.arrangeCells(
+      ["n"],
+      withLayout([
+        { i: "a", x: 0, y: 30, w: 6, h: 30 },
+        { i: "b", x: 6, y: 30, w: 6, h: 30 },
+        { i: "n", x: 6, y: 0, w: 6, h: 30 },
+      ]),
+    )
+
+    // When the drag is undone
+    notebook.undo()
+
+    // Then the saved layout is as before, so "n" goes back below the others
+    expect(notebook.parts().settings.layout).toEqual(saved)
   })
 
   it("drops a change that no longer fits the notebook", () => {

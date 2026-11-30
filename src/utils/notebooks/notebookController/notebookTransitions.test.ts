@@ -48,6 +48,18 @@ const partsOf = (
   ...overrides,
 })
 
+// The grid renders the merged layout after vertical compaction.
+const renderedLayout = (parts: ViewParts) => {
+  const merged = mergeCellLayout(parts.settings.layout ?? [], parts.cells, {
+    gridCols: 12,
+    defaultCellH: 30,
+    minW: 2,
+    minH: 5,
+  })
+  const compacted = verticalCompactor.compact(merged, 12)
+  return new Map(compacted.map((item) => [item.i, item]))
+}
+
 describe("setCellDimensionsTransition", () => {
   it("shows the editor by expanding the derived footprint and preserving both panes", () => {
     // Given a result-only draw cell placed in a grid at its result-only height
@@ -984,18 +996,6 @@ describe("pasteCellsTransition", () => {
     expect(out.parts.cells[1].value).toBe("SELECT @from, @missing")
   })
 
-  // The grid renders the merged layout after vertical compaction.
-  const renderedLayout = (parts: ViewParts) => {
-    const merged = mergeCellLayout(parts.settings.layout ?? [], parts.cells, {
-      gridCols: 12,
-      defaultCellH: 30,
-      minW: 2,
-      minH: 5,
-    })
-    const compacted = verticalCompactor.compact(merged, 12)
-    return new Map(compacted.map((item) => [item.i, item]))
-  }
-
   it.each([
     ["alone in the right half", [{ i: "t", x: 6, y: 0, w: 6, h: 30 }]],
     [
@@ -1184,11 +1184,14 @@ describe("arrangeCellsTransition", () => {
 
     // When the arrangement from before the move is restored
     const out = arrangeCellsTransition(parts, BUFFER_ID, {
-      layout: [
-        { i: "a", x: 0, y: 0, w: 6, h: 10 },
-        { i: "b", x: 6, y: 0, w: 6, h: 10 },
-        { i: "gone", x: 0, y: 10, w: 12, h: 10 },
-      ],
+      layout: {
+        items: [
+          { i: "a", x: 0, y: 0, w: 6, h: 10 },
+          { i: "b", x: 6, y: 0, w: 6, h: 10 },
+          { i: "gone", x: 0, y: 10, w: 12, h: 10 },
+        ],
+        cellIds: ["a", "b", "gone"],
+      },
     })
 
     // Then "b" is back beside "a", and no item comes back for "gone"
@@ -1208,13 +1211,129 @@ describe("arrangeCellsTransition", () => {
     })
 
     // When the arrangement from before the resize is restored
-    const out = arrangeCellsTransition(parts, BUFFER_ID, { layout: [] })
+    const out = arrangeCellsTransition(parts, BUFFER_ID, {
+      layout: { items: [], cellIds: ["a"] },
+    })
 
     // Then the layout is unsaved again and follows the cell order
     expect(out.parts.settings.layout).toEqual([])
   })
 
-  it("refuses an order for a different set of cells", () => {
+  it("keeps the grid item of a cell added since the layout was read", () => {
+    // Given "c" dragged beside "b", then "p" pasted below "a" at half width
+    const parts = partsOf([cell("a"), cell("p"), cell("b"), cell("c")], {
+      settings: {
+        layoutMode: "grid",
+        layout: [
+          { i: "a", x: 0, y: 0, w: 6, h: 30 },
+          { i: "b", x: 6, y: 0, w: 6, h: 30 },
+          { i: "c", x: 6, y: 30, w: 6, h: 30 },
+          { i: "p", x: 0, y: 1, w: 6, h: 30 },
+        ],
+      },
+    })
+
+    // When the layout from before the drag, read before "p" existed, is
+    // restored
+    const out = arrangeCellsTransition(parts, BUFFER_ID, {
+      layout: {
+        items: [
+          { i: "a", x: 0, y: 0, w: 6, h: 30 },
+          { i: "b", x: 6, y: 0, w: 6, h: 30 },
+          { i: "c", x: 0, y: 30, w: 12, h: 30 },
+        ],
+        cellIds: ["a", "b", "c"],
+      },
+    })
+
+    // Then "c" is back at the full width, and "p" stays below "a" at half
+    // width, above "c"
+    expect(out.parts.settings.layout).toEqual([
+      { i: "a", x: 0, y: 0, w: 6, h: 30 },
+      { i: "b", x: 6, y: 0, w: 6, h: 30 },
+      { i: "c", x: 0, y: 30, w: 12, h: 30 },
+      { i: "p", x: 0, y: 1, w: 6, h: 30 },
+    ])
+    const rendered = renderedLayout(out.parts)
+    expect(rendered.get("p")).toMatchObject({ x: 0, y: 30, w: 6 })
+    expect(rendered.get("c")).toMatchObject({ x: 0, y: 60, w: 12 })
+  })
+
+  it("leaves without an item a cell that had none when the layout was read", () => {
+    // Given "n" added in list mode, so the saved grid layout had no item for
+    // it, then dragged to the top right
+    const parts = partsOf([cell("a"), cell("n")], {
+      settings: {
+        layoutMode: "grid",
+        layout: [
+          { i: "a", x: 0, y: 30, w: 12, h: 30 },
+          { i: "n", x: 6, y: 0, w: 6, h: 30 },
+        ],
+      },
+    })
+
+    // When the layout from before the drag is restored
+    const out = arrangeCellsTransition(parts, BUFFER_ID, {
+      layout: {
+        items: [{ i: "a", x: 0, y: 0, w: 12, h: 30 }],
+        cellIds: ["a", "n"],
+      },
+    })
+
+    // Then "n" goes back below the saved cells at the full width
+    expect(out.parts.settings.layout).toEqual([
+      { i: "a", x: 0, y: 0, w: 12, h: 30 },
+    ])
+    expect(renderedLayout(out.parts).get("n")).toMatchObject({
+      x: 0,
+      y: 30,
+      w: 12,
+    })
+  })
+
+  it("keeps an unsaved layout unsaved when a cell was added since", () => {
+    // Given a grid whose first drag saved a layout, then "p" added with
+    // its own item
+    const parts = partsOf([cell("a"), cell("b"), cell("p")], {
+      settings: {
+        layoutMode: "grid",
+        layout: [
+          { i: "a", x: 6, y: 0, w: 6, h: 30 },
+          { i: "b", x: 0, y: 0, w: 6, h: 30 },
+          { i: "p", x: 0, y: 30, w: 12, h: 1 },
+        ],
+      },
+    })
+
+    // When the arrangement from before the drag is restored
+    const out = arrangeCellsTransition(parts, BUFFER_ID, {
+      layout: { items: [], cellIds: ["a", "b"] },
+    })
+
+    // Then the layout is unsaved again, so every cell follows the cell order
+    expect(out.parts.settings.layout).toEqual([])
+  })
+
+  it("keeps cells added since an order was read after the cell they follow", () => {
+    // Given "a" moved below "b", then "p" and "q" added below "a"
+    const parts = partsOf(["b", "a", "p", "q", "c"].map((id) => cell(id)))
+
+    // When the order from before the move is restored
+    const out = arrangeCellsTransition(parts, BUFFER_ID, {
+      order: ["a", "b", "c"],
+    })
+
+    // Then "a" is back on top, still followed by "p" and "q"
+    expect(out.parts.cells.map((c) => [c.id, c.position])).toEqual([
+      ["a", 0],
+      ["p", 1],
+      ["q", 2],
+      ["b", 3],
+      ["c", 4],
+    ])
+  })
+
+  it("refuses an order that lists a cell no longer there", () => {
     expect(() =>
       arrangeCellsTransition(partsOf([cell("a"), cell("b")]), BUFFER_ID, {
         order: ["b", "a", "c"],

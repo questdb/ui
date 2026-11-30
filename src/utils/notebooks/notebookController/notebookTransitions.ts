@@ -1,6 +1,7 @@
 import {
   MAX_NOTEBOOK_CELLS,
   type AutoRefresh,
+  type CellLayoutItem,
   type CellMode,
   type CellPaneView,
   type CellType,
@@ -54,7 +55,10 @@ import {
 } from "../../../scenes/Editor/Notebook/cellSizing"
 import { type RunCancelReason } from "../../../scenes/Editor/Notebook/runCancellation"
 import { reconcileCellResultForValue } from "../../../scenes/Editor/Notebook/statementIdentity"
-import type { Arrangement } from "../../../scenes/Editor/Notebook/undo/cellArrangement"
+import type {
+  Arrangement,
+  LayoutSnapshot,
+} from "../../../scenes/Editor/Notebook/undo/cellArrangement"
 
 // The single home for every notebook mutation's behavior. Each transition is a
 // pure function `(parts, ...) → { parts, result, ... }` that validates its op
@@ -399,9 +403,27 @@ export const attachCellsTransition = (
   }
 }
 
+// A saved layout put back keeps the item of each cell added since it was
+// read; vertical compaction settles any overlap. An unsaved layout stays
+// unsaved: it follows the cell order.
+const layoutWithAddedCells = (
+  target: LayoutSnapshot,
+  current: CellLayoutItem[] | undefined,
+  present: ReadonlyMap<string, NotebookCell>,
+): CellLayoutItem[] => {
+  if (target.items.length === 0) return []
+  const readCellIds = new Set(target.cellIds)
+  return [
+    ...target.items.filter(({ i }) => present.has(i)),
+    ...(current ?? []).filter(({ i }) => present.has(i) && !readCellIds.has(i)),
+  ]
+}
+
 // Puts cells back where an arrangement says: their order, saved grid
-// layout and pane sizes. The order needs the same cells; the layout and the
-// sizes apply to the cells that are still there.
+// layout and pane sizes. A cell added since the arrangement was read keeps
+// its place: after the cell it follows, and its grid item. The order needs
+// every cell it lists; the layout and the sizes apply to the cells that are
+// still there.
 export const arrangeCellsTransition = (
   parts: ViewParts,
   bufferId: number,
@@ -411,17 +433,27 @@ export const arrangeCellsTransition = (
   let cells = parts.cells
   if (target.order) {
     const order = target.order
-    if (
-      order.length !== cells.length ||
-      !order.every((cellId) => present.has(cellId))
-    ) {
+    if (!order.every((cellId) => present.has(cellId))) {
       throw new NotebookToolError(
         "validation",
         `The cells of notebook ${bufferId} changed since this arrangement.`,
       )
     }
-    cells = reindexCells(
+    const readCellIds = new Set(order)
+    const addedSince = parts.cells.flatMap((cell, index) =>
+      readCellIds.has(cell.id)
+        ? []
+        : [
+            {
+              cell,
+              index,
+              afterCellId: index > 0 ? parts.cells[index - 1].id : null,
+            },
+          ],
+    )
+    cells = insertPlacedCells(
       order.map((cellId) => present.get(cellId) as NotebookCell),
+      addedSince,
     )
   }
   const sizes = target.sizes ?? {}
@@ -436,9 +468,8 @@ export const arrangeCellsTransition = (
       sizes[cell.id] ? { ...cell, ...sizes[cell.id] } : cell,
     )
   }
-  // An empty layout is the unsaved one, which follows the cell order.
   const layout = target.layout
-    ? target.layout.filter(({ i }) => present.has(i))
+    ? layoutWithAddedCells(target.layout, parts.settings.layout, present)
     : parts.settings.layout
   return {
     parts: {

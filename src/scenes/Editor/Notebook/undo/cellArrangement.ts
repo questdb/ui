@@ -10,13 +10,17 @@ const SIZE_FIELDS = [
 
 export type CellSizes = Pick<NotebookCell, (typeof SIZE_FIELDS)[number]>
 
+// A saved grid layout and the cells the notebook had when it was read. A cell
+// added since is not among them: putting the layout back keeps its item.
+export type LayoutSnapshot = { items: CellLayoutItem[]; cellIds: string[] }
+
 // Where the cells are and how big they are: the cell order, the saved grid
 // layout, and the pane sizes of some cells. A recorded change keeps only the
 // parts, and only the size fields, that the gesture changed: an editor that
 // grew with its text since keeps its height when a result resize is undone.
 export type Arrangement = {
   order?: string[]
-  layout?: CellLayoutItem[]
+  layout?: LayoutSnapshot
   sizes?: Record<string, Partial<CellSizes>>
 }
 
@@ -38,18 +42,21 @@ export const arrangementOf = (
   layout: CellLayoutItem[] | undefined,
   cellIds: string[],
   startCells: NotebookCell[] = [],
-): FullArrangement => ({
-  order: cells.map((cell) => cell.id),
-  layout: layout ?? [],
-  sizes: Object.fromEntries(
-    cellIds.flatMap((cellId) => {
-      const cell =
-        startCells.find((c) => c.id === cellId) ??
-        cells.find((c) => c.id === cellId)
-      return cell ? [[cellId, sizesOf(cell)]] : []
-    }),
-  ),
-})
+): FullArrangement => {
+  const order = cells.map((cell) => cell.id)
+  return {
+    order,
+    layout: { items: layout ?? [], cellIds: order },
+    sizes: Object.fromEntries(
+      cellIds.flatMap((cellId) => {
+        const cell =
+          startCells.find((c) => c.id === cellId) ??
+          cells.find((c) => c.id === cellId)
+        return cell ? [[cellId, sizesOf(cell)]] : []
+      }),
+    ),
+  }
+}
 
 const sameOrder = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((cellId, index) => cellId === b[index])
@@ -85,7 +92,7 @@ export const arrangementChange = (
     changed.before.order = before.order
     changed.after.order = after.order
   }
-  if (!sameLayout(before.layout, after.layout)) {
+  if (!sameLayout(before.layout.items, after.layout.items)) {
     changed.before.layout = before.layout
     changed.after.layout = after.layout
   }
@@ -164,7 +171,7 @@ export const effectiveChange = ({
   if (
     before.layout &&
     after.layout &&
-    !sameLayout(before.layout, after.layout)
+    !sameLayout(before.layout.items, after.layout.items)
   ) {
     effective.before.layout = before.layout
     effective.after.layout = after.layout

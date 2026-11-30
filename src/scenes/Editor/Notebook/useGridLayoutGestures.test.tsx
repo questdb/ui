@@ -196,6 +196,49 @@ describe("useGridLayoutGestures", () => {
     },
   )
 
+  it("keeps the grid item of a cell pasted and typed into when an earlier drag is undone", () => {
+    // Given cell "a" dragged below "b", then a cell pasted below "b" at half
+    // width and typed into
+    mountGrid()
+    const dragged: CellLayoutItem[] = [
+      { i: "a", x: 0, y: 7, w: 6, h: 7 },
+      { i: "b", x: 6, y: 0, w: 6, h: 7 },
+    ]
+    act(() => probe.gestures!.handleDragStop(...stopArgs(dragged)))
+    let pasted = ""
+    act(() => {
+      ;[pasted] = probe.actions!.pasteCells("b", [
+        { cell: sqlCell("copied"), gridWidth: 6 },
+      ])
+    })
+    const pastedItem = { i: pasted, x: 6, y: 1, w: 6, h: 7 }
+    expect(probe.layout).toEqual([...dragged, pastedItem])
+    act(() => probe.actions!.updateCell(pasted, { value: "SELECT 'typed'" }))
+
+    // When the user undoes twice: the first undo keeps the typed cell
+    act(() => {
+      probe.actions?.undo()
+    })
+    act(() => {
+      probe.actions?.undo()
+    })
+
+    // Then "a" is back beside "b", and the pasted cell keeps its SQL and its
+    // place below "b"
+    expect(probe.layout).toEqual([...START_LAYOUT, pastedItem])
+    expect(probe.cells?.find((cell) => cell.id === pasted)?.value).toBe(
+      "SELECT 'typed'",
+    )
+
+    // When the user redoes
+    act(() => {
+      probe.actions?.redo()
+    })
+
+    // Then "a" is below "b" again, and the pasted cell stays in its place
+    expect(probe.layout).toEqual([...dragged, pastedItem])
+  })
+
   it.each<{
     gesture: string
     perform: (gestures: ReturnType<typeof useGridLayoutGestures>) => void

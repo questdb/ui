@@ -71,7 +71,7 @@ export type HistoryStepDeps = {
 // removal reads the cells as they are now, so a redo brings back the latest
 // content. An entry that no longer fits the document is dropped, as is the
 // add of a cell the user changed since: the cell stays, and the next undo
-// reaches the change before it.
+// reaches the change before it, which leaves the cell in its place.
 export const stepUndoHistory = (
   bufferId: number,
   from: "undo" | "redo",
