@@ -533,13 +533,29 @@ export const NotebookProvider: React.FC<{
     [resultTrendStore, resultHydration],
   )
 
+  // The undo history is kept per notebook for the life of the page, so it
+  // outlives this provider. Only a provider whose changes are saved writes it:
+  // not a preview, and not one that has unmounted (a tab switch), as its
+  // persistence stops with it. A change that reaches it late, e.g. a Duplicate
+  // that finished copying stored rows, would leave entries acting on the
+  // notebook as it is reopened.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const writesUndoHistory = useCallback(
+    () => !preview && mountedRef.current,
+    [preview],
+  )
+
   // User changes to the cell list go on the notebook's undo history. Reads
   // the document after the change, which commitTransition has already synced.
-  // A preview is never saved, so it records nothing: its entries would
-  // outlive it and act on the restored notebook.
   const recordInsertedCells = useCallback(
     (cellIds: string[]) => {
-      if (preview || cellIds.length === 0) return
+      if (!writesUndoHistory() || cellIds.length === 0) return
       recordUndoEntry(bufferId, {
         change: "insert",
         placements: cellPlacementsOf(
@@ -549,7 +565,7 @@ export const NotebookProvider: React.FC<{
         ),
       })
     },
-    [bufferId, preview, store.cellsRef],
+    [bufferId, writesUndoHistory, store.cellsRef],
   )
 
   const commitTransition = useCallback(
@@ -586,7 +602,9 @@ export const NotebookProvider: React.FC<{
       })
       // Clear only the history preceding an agent edit. Later gestures must
       // survive while its storage write is pending.
-      if (out.clearUndoHistory) clearNotebookUndoHistory(bufferId)
+      if (out.clearUndoHistory && writesUndoHistory()) {
+        clearNotebookUndoHistory(bufferId)
+      }
       // An insertion goes on the history with the commit that makes it, not
       // once it is saved, so undo order is commit order.
       if (out.undoInsertCellId !== undefined) {
@@ -633,6 +651,7 @@ export const NotebookProvider: React.FC<{
       abortCellRun,
       noteResultMissing,
       recordInsertedCells,
+      writesUndoHistory,
     ],
   )
 
@@ -703,9 +722,8 @@ export const NotebookProvider: React.FC<{
 
   const arrange = useCallback(
     (cellIds: string[], apply: () => void, options?: ArrangeOptions) =>
-      preview
-        ? apply()
-        : recordArrangement(
+      writesUndoHistory()
+        ? recordArrangement(
             bufferId,
             () => ({
               cells: store.cellsRef.current,
@@ -714,8 +732,9 @@ export const NotebookProvider: React.FC<{
             cellIds,
             apply,
             options,
-          ),
-    [bufferId, preview, store.cellsRef],
+          )
+        : apply(),
+    [bufferId, writesUndoHistory, store.cellsRef],
   )
 
   const applyArrangement = useCallback(
@@ -730,17 +749,17 @@ export const NotebookProvider: React.FC<{
 
   const stepHistory = useCallback(
     (from: "undo" | "redo"): HistoryStep =>
-      preview
-        ? { kind: "empty" }
-        : stepUndoHistory(bufferId, from, {
+      writesUndoHistory()
+        ? stepUndoHistory(bufferId, from, {
             cells: store.cellsRef.current,
             detach: detachCells,
             attach: attachCells,
             arrange: applyArrangement,
-          }),
+          })
+        : { kind: "empty" },
     [
       bufferId,
-      preview,
+      writesUndoHistory,
       store.cellsRef,
       detachCells,
       attachCells,
@@ -958,14 +977,14 @@ export const NotebookProvider: React.FC<{
   const deleteCell = useCallback(
     (cellId: string) => {
       const placements = detachCells([cellId])
-      if (placements && !preview) {
+      if (placements && writesUndoHistory()) {
         recordUndoEntry(bufferId, {
           change: "remove",
           placements,
         })
       }
     },
-    [detachCells, bufferId, preview],
+    [detachCells, bufferId, writesUndoHistory],
   )
 
   const duplicateCell = useCallback(
@@ -1000,12 +1019,15 @@ export const NotebookProvider: React.FC<{
         await deleteCellSnapshot(bufferId, newId).catch(() => undefined)
         snapshotsCopied = 0
       }
-      const applied =
-        silently(() =>
-          applyTransition((parts) =>
-            duplicateCellTransition(parts, bufferId, cellId, newId),
-          ),
-        ) ?? ""
+      // A notebook that unmounted while the rows were copied is never saved
+      // again, so the duplicate is not made and its copied rows go.
+      const applied = mountedRef.current
+        ? (silently(() =>
+            applyTransition((parts) =>
+              duplicateCellTransition(parts, bufferId, cellId, newId),
+            ),
+          ) ?? "")
+        : ""
       if (!applied) {
         if (snapshotsCopied > 0) {
           await deleteCellSnapshot(bufferId, newId).catch(() => undefined)
