@@ -185,6 +185,44 @@ describe("NotebookProvider undo wiring", () => {
     expect(toast.warning).not.toHaveBeenCalled()
   })
 
+  it("keeps SQL typed into an added cell, and undoes the change before it", () => {
+    // Given a deleted cell, then a cell added and typed into
+    const typed = "SELECT symbol, avg(price) FROM trades SAMPLE BY 1h"
+    mountNotebook([cell("a"), cell("b"), cell("c")])
+    act(() => probe.edits?.deleteCell("b", "shortcut"))
+    let added = ""
+    act(() => {
+      added = probe.actions?.addCell("c") ?? ""
+    })
+    act(() => probe.actions?.updateCell(added, { value: typed }))
+
+    // When the user clicks the toolbar Undo
+    act(() => probe.edits?.undo("button"))
+
+    // Then the typed cell stays, and the user is told why nothing changed
+    expect(probe.cellIds).toEqual(["a", "c", added])
+    expect(probe.cells?.[2].value).toBe(typed)
+    expect(toast.warning).toHaveBeenCalledWith(
+      "Cannot undo this change.",
+      expect.anything(),
+    )
+
+    // When the user clicks Undo again, then adds another cell
+    act(() => probe.edits?.undo("button"))
+    act(() => {
+      probe.actions?.addCell(added)
+    })
+
+    // Then the deleted cell is back, the typed cell keeps its SQL, and its
+    // stored result stays
+    expect(probe.cellIds?.slice(0, 4)).toEqual(["a", "b", "c", added])
+    expect(probe.cells?.[3].value).toBe(typed)
+    expect(storage.deleteCellSnapshot).not.toHaveBeenCalledWith(
+      BUFFER_ID,
+      added,
+    )
+  })
+
   it("refuses toast Undo when a different change is on top", () => {
     mountNotebook([cell("a"), cell("b"), cell("c")])
     act(() => probe.edits?.deleteCell("b", "shortcut"))

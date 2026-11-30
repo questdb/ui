@@ -1,3 +1,4 @@
+import isEqual from "lodash.isequal"
 import type { NotebookCell } from "../../../../store/notebook"
 import { neighbourOfRemovedCells, type CellPlacement } from "../notebookUtils"
 import type { Arrangement } from "./cellArrangement"
@@ -6,8 +7,50 @@ import {
   peekUndoEntry,
   settleRedo,
   settleUndo,
+  type CellListEntry,
   type UndoEntry,
 } from "./notebookUndoHistory"
+
+// What each cell field holds: what the user wrote into the cell ("content"),
+// or what the notebook keeps about it: its place, runs, sizes and view
+// ("state"). Every field is listed, so a new one has to say which it is.
+const CELL_FIELD_KINDS: Record<keyof NotebookCell, "content" | "state"> = {
+  id: "state",
+  position: "state",
+  value: "content",
+  name: "content",
+  type: "content",
+  editorViewState: "state",
+  result: "state",
+  topHeight: "state",
+  bottomHeight: "state",
+  topResized: "state",
+  bottomResized: "state",
+  spotlightEditorRatio: "state",
+  mode: "content",
+  chartConfig: "content",
+  highlightConfig: "content",
+  autoRefresh: "content",
+  paneView: "state",
+  lastRunStatus: "state",
+  lastRunError: "state",
+}
+
+const CELL_CONTENT_FIELDS = (
+  Object.keys(CELL_FIELD_KINDS) as (keyof NotebookCell)[]
+).filter((field) => CELL_FIELD_KINDS[field] === "content")
+
+// Undo of an add moves the cells to the redo stack, which the next recorded
+// change drops for good. So it never takes a cell whose content the user
+// changed since the add, e.g. by typing SQL into it.
+const changedSinceAdded = (entry: CellListEntry, cells: NotebookCell[]) =>
+  entry.placements.some(({ cell: added }) => {
+    const live = cells.find((cell) => cell.id === added.id)
+    return (
+      live !== undefined &&
+      CELL_CONTENT_FIELDS.some((field) => !isEqual(live[field], added[field]))
+    )
+  })
 
 // What an undo or redo did, so the UI can select and announce it.
 export type HistoryStep =
@@ -26,7 +69,9 @@ export type HistoryStepDeps = {
 
 // Undo does the opposite of the entry's change and redo does it again. A
 // removal reads the cells as they are now, so a redo brings back the latest
-// content. An entry that no longer fits the document is dropped.
+// content. An entry that no longer fits the document is dropped, as is the
+// add of a cell the user changed since: the cell stays, and the next undo
+// reaches the change before it.
 export const stepUndoHistory = (
   bufferId: number,
   from: "undo" | "redo",
@@ -52,6 +97,10 @@ export const stepUndoHistory = (
   const cellIds = entry.placements.map(({ cell }) => cell.id)
   const removes = (entry.change === "insert") === (from === "undo")
   if (removes) {
+    if (from === "undo" && changedSinceAdded(entry, cells)) {
+      settle(undefined)
+      return { kind: "stale" }
+    }
     const neighbourId = neighbourOfRemovedCells(cells, cellIds)
     const placements = detach(cellIds)
     // Keep the entry identity used by the Undo toast through a round trip.

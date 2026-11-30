@@ -331,6 +331,29 @@ describe("useCellShortcuts", () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
   })
 
+  it("brings the cell that takes a removed cell's place into view after an undo", async () => {
+    // Given cell "a" selected, and a notebook whose last change added a cell,
+    // e.g. one far below the visible cells
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const onUndo = vi.fn(
+      (): HistoryStep => ({
+        kind: "removed",
+        cellIds: ["added"],
+        neighbourId: "b",
+      }),
+    )
+    renderComponent(<FakeNotebook selectedCellId="a" onUndo={onUndo} />)
+
+    // When the user presses Cmd+Z and the undo removes the added cell
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true })
+    await nextFrame()
+
+    // Then the cell in its place is selected and scrolled into view
+    expect(document.activeElement).toHaveAttribute("data-cell-id", "b")
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" })
+  })
+
   it("keeps the selection when the undone cell is not on screen", async () => {
     // Given cell "a" selected, and an undo that changes a cell not shown,
     // e.g. behind a maximized cell

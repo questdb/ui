@@ -11,6 +11,7 @@ import { silently } from "../../../../utils/notebooks/notebookToolError"
 import { cellPlacementsOf } from "../notebookUtils"
 import {
   __resetNotebookUndoHistoryForTests,
+  peekRedoEntry,
   peekUndoEntry,
   recordUndoEntry,
 } from "./notebookUndoHistory"
@@ -103,6 +104,48 @@ const createNotebook = (cells: NotebookCell[], settings: NotebookSettings) => {
 
 const idsOf = (parts: ViewParts) => parts.cells.map((c) => c.id)
 
+// Each cell field, changed after the cell was added, and what Undo of the add
+// must then do. Undo puts the cell on the redo stack, which the next recorded
+// change drops, so a cell holding the user's work stays. A field added to the
+// cell needs a row here.
+const CHANGES_AFTER_ADD: {
+  [Field in Exclude<keyof NotebookCell, "id">]-?: {
+    to: Required<NotebookCell>[Field]
+    undo: "keeps the cell" | "removes the cell"
+  }
+} = {
+  value: { to: "SELECT symbol FROM trades", undo: "keeps the cell" },
+  name: { to: "Trades", undo: "keeps the cell" },
+  type: { to: "markdown", undo: "keeps the cell" },
+  mode: { to: "draw", undo: "keeps the cell" },
+  chartConfig: {
+    to: { xColumn: "ts", queries: [{ type: "line", yColumns: ["price"] }] },
+    undo: "keeps the cell",
+  },
+  highlightConfig: {
+    to: { identityColumns: ["symbol"], rules: [] },
+    undo: "keeps the cell",
+  },
+  autoRefresh: { to: "5s", undo: "keeps the cell" },
+  position: { to: 7, undo: "removes the cell" },
+  editorViewState: {
+    to: {} as Required<NotebookCell>["editorViewState"],
+    undo: "removes the cell",
+  },
+  result: {
+    to: { results: [], activeResultIndex: 0, timestamp: 1 },
+    undo: "removes the cell",
+  },
+  topHeight: { to: 300, undo: "removes the cell" },
+  bottomHeight: { to: 300, undo: "removes the cell" },
+  topResized: { to: true, undo: "removes the cell" },
+  bottomResized: { to: true, undo: "removes the cell" },
+  spotlightEditorRatio: { to: 0.5, undo: "removes the cell" },
+  paneView: { to: "result", undo: "removes the cell" },
+  lastRunStatus: { to: "success", undo: "removes the cell" },
+  lastRunError: { to: "table does not exist", undo: "removes the cell" },
+}
+
 beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
 })
@@ -170,6 +213,52 @@ describe("stepUndoHistory", () => {
 
     // Then the cell returns without changing the variables
     expect(notebook.parts().settings.variables).toBe(variables)
+  })
+
+  it.each(
+    Object.entries(CHANGES_AFTER_ADD).map(
+      ([field, { to, undo }]) => [field, undo, to] as const,
+    ),
+  )("after %s changes, undo of the add %s", (field, undo, to) => {
+    // Given an added cell, then a change to one of its fields
+    const notebook = createNotebook(
+      [cell("a", "SELECT 1"), cell("added", "")],
+      {},
+    )
+    recordUndoEntry(BUFFER_ID, {
+      change: "insert",
+      placements: cellPlacementsOf(notebook.parts().cells, undefined, [
+        "added",
+      ]),
+    })
+    notebook.editWithoutHistory((current) => ({
+      ...current,
+      cells: current.cells.map((c) =>
+        c.id === "added" ? { ...c, [field]: to } : c,
+      ),
+    }))
+
+    // When the add is undone
+    const step = notebook.undo()
+
+    // Then a cell holding the user's work stays as it is, and the add leaves
+    // the history so the next undo reaches the change before it
+    if (undo === "keeps the cell") {
+      expect(step).toEqual({ kind: "stale" })
+      expect(notebook.parts().cells[1]).toMatchObject({
+        id: "added",
+        [field]: to,
+      })
+      expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
+      expect(peekRedoEntry(BUFFER_ID)).toBeUndefined()
+    } else {
+      expect(step).toEqual({
+        kind: "removed",
+        cellIds: ["added"],
+        neighbourId: "a",
+      })
+      expect(idsOf(notebook.parts())).toEqual(["a"])
+    }
   })
 
   it("drops a change that no longer fits the notebook", () => {

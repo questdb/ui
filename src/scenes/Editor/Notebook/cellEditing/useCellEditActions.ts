@@ -77,12 +77,18 @@ export const useCellEditActions = () => {
     [setFocusedCell],
   )
 
+  // A delete acts on the selected cell, which is on screen. An undo or redo
+  // may remove a cell out of view, so it reveals the cell in its place.
   const announceRemoved = useCallback(
-    (cellIds: string[], neighbourId: string | undefined) => {
+    (
+      cellIds: string[],
+      neighbourId: string | undefined,
+      reveal: boolean = false,
+    ) => {
       cellIds.forEach((cellId) =>
         emitUserAction({ kind: "user_deleted_cell", bufferId, cellId }),
       )
-      if (neighbourId) selectCell(neighbourId)
+      if (neighbourId) selectCell(neighbourId, reveal)
     },
     [bufferId, selectCell],
   )
@@ -129,7 +135,7 @@ export const useCellEditActions = () => {
       )
       if (step.kind === "inserted") announceInserted(step.cellIds)
       else if (step.kind === "removed") {
-        announceRemoved(step.cellIds, step.neighbourId)
+        announceRemoved(step.cellIds, step.neighbourId, true)
       } else announceArranged(step.cellIds, step.arrangement)
     },
     [
