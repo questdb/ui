@@ -167,11 +167,11 @@ describe("SearchableSelect selection order", () => {
       await user.pointer({ target: row() })
       // When: a still mouse presses and releases without moving.
       await user.pointer({ keys: "[MouseLeft]", target: row() })
-      // Then: the row under the pointer stays highlighted, but Enter would
-      // close rather than toggle it back.
+      // Then: the row under the pointer stays highlighted and active, but
+      // Enter would close rather than toggle it back.
       expect(row()).toHaveAttribute("aria-selected", selected)
       expect(row()).toHaveAttribute("data-highlighted")
-      expect(input).not.toHaveAttribute("aria-activedescendant")
+      expect(input).toHaveAttribute("aria-activedescendant", row().id)
       await user.pointer({ target: input })
       expect(row()).not.toHaveAttribute("data-highlighted")
     },
@@ -217,7 +217,7 @@ describe("SearchableSelect selection order", () => {
         // would not toggle back.
         expect(beta()).toHaveAttribute("aria-selected", String(!wasSelected))
         expect(highlightedRows()).toEqual(["beta"])
-        expect(input).not.toHaveAttribute("aria-activedescendant")
+        expect(input).toHaveAttribute("aria-activedescendant", beta().id)
       }
       await user.pointer({ target: input })
       expect(highlightedRows()).toEqual([])
@@ -346,27 +346,67 @@ describe("SearchableSelect trigger", () => {
 })
 
 describe("SearchableSelect keyboard and pointer interaction", () => {
-  // jsdom needs a viewport to render all option rows.
-  const picker = ({ multiple = true, allowCreate = true } = {}) => {
-    const onSelect = vi.fn()
+  const pickerOptions = [
+    { label: "disabled", value: "disabled", disabled: true },
+    { label: "price", value: "price" },
+    { label: "cost_actual", value: "cost_actual" },
+    { label: "adjusted_price", value: "adjusted_price" },
+  ]
+
+  // A controlled multi-select, so toggles show up as aria-selected.
+  const MultiPicker = ({
+    onSelect,
+    allowCreate,
+  }: {
+    onSelect: (name: string, option: unknown) => void
+    allowCreate: boolean
+  }) => {
+    const [selected, setSelected] = React.useState(["disabled", "price"])
+    return (
+      <SearchableSelect
+        ariaLabel="Series"
+        options={pickerOptions}
+        value={selected.join(", ")}
+        selectedValues={selected}
+        allowCreate={allowCreate}
+        onSelect={(name, option) => {
+          onSelect(name, option)
+          setSelected((current) =>
+            current.includes(name)
+              ? current.filter((v) => v !== name)
+              : [...current, name],
+          )
+        }}
+        onReset={() => setSelected([])}
+      />
+    )
+  }
+
+  // jsdom needs a viewport to render all option rows. It has no layout, so
+  // the mock renders from the row a list opens on: a single-select's value
+  // is the first row by default to keep every row rendered.
+  const picker = ({
+    multiple = true,
+    allowCreate = true,
+    value = "adjusted_price",
+  } = {}) => {
+    const onSelect = vi.fn<[string, unknown], void>()
     renderComponent(
       <VirtuosoMockContext.Provider
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
-        <SearchableSelect
-          ariaLabel="Series"
-          options={[
-            { label: "disabled", value: "disabled", disabled: true },
-            { label: "price", value: "price" },
-            { label: "cost_actual", value: "cost_actual" },
-            { label: "adjusted_price", value: "adjusted_price" },
-          ]}
-          value={multiple ? "disabled, price" : "price"}
-          selectedValues={multiple ? ["disabled", "price"] : undefined}
-          allowCreate={allowCreate}
-          onSelect={onSelect}
-          onReset={vi.fn()}
-        />
+        {multiple ? (
+          <MultiPicker onSelect={onSelect} allowCreate={allowCreate} />
+        ) : (
+          <SearchableSelect
+            ariaLabel="Series"
+            options={pickerOptions}
+            value={value}
+            allowCreate={allowCreate}
+            onSelect={onSelect}
+            onReset={vi.fn()}
+          />
+        )}
       </VirtuosoMockContext.Provider>,
     )
     const trigger = screen.getByRole("button", {
@@ -374,31 +414,32 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     })
     const input = () => screen.getByRole("combobox", { name: "Series" })
     const row = (name: string) => screen.getByRole("option", { name })
+    const picked = () => onSelect.mock.calls.map(([name]) => name)
     const user = userEvent.setup()
     trigger.focus()
-    return { user, trigger, input, row, onSelect }
+    return { user, trigger, input, row, onSelect, picked }
   }
 
   it.each([
     ["{ArrowDown}", "{Enter}"],
+    ["{ArrowUp}", "{Enter}"],
     ["{Enter}", "{Enter}"],
     [" ", " "],
   ])(
     "opens with %s and toggles with %s from the first enabled pinned row",
     async (openKey, pickKey) => {
       // Given
-      const { user, input, row, onSelect } = picker()
+      const { user, input, row, picked } = picker()
       // When / Then
       await user.keyboard(openKey)
       expect(input()).toHaveFocus()
       expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
       await user.keyboard(pickKey)
-      expect(onSelect).toHaveBeenCalledOnce()
-      expect(onSelect).toHaveBeenCalledWith(
-        "price",
-        expect.objectContaining({ value: "price" }),
-      )
-      expect(input()).not.toHaveAttribute("aria-activedescendant")
+      expect(picked()).toEqual(["price"])
+      // The toggled row stays the highlighted, active row.
+      expect(row("price")).toHaveAttribute("aria-selected", "false")
+      expect(row("price")).toHaveAttribute("data-highlighted")
+      expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
       await user.keyboard("{ArrowDown}")
       expect(input()).toHaveAttribute(
         "aria-activedescendant",
@@ -406,6 +447,118 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
       )
     },
   )
+
+  it("toggles the active row on every Space and never types it", async () => {
+    // Given
+    const { user, input, row, picked } = picker()
+    await user.keyboard(" ")
+    // When
+    await user.keyboard("   ")
+    // Then: off, on, off; the row stays active and the search stays empty.
+    expect(picked()).toEqual(["price", "price", "price"])
+    expect(row("price")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
+    expect(input()).toHaveValue("")
+  })
+
+  it("undoes an Enter pick with Space, then closes on Enter", async () => {
+    // Given
+    const { user, trigger, input, row, picked } = picker()
+    await user.keyboard("{Enter}{ArrowDown}{Enter}")
+    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "true")
+    // When: Space toggles the picked row back.
+    await user.keyboard(" ")
+    // Then
+    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveAttribute(
+      "aria-activedescendant",
+      row("adjusted_price").id,
+    )
+    // When: Enter after a pick closes instead of toggling.
+    await user.keyboard("{Enter}")
+    // Then
+    expect(picked()).toEqual(["adjusted_price", "adjusted_price"])
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
+
+  it("toggles with Space after a still click on the clicked row", async () => {
+    // Given
+    const { user, input, row, picked } = picker()
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    await user.pointer({ target: row("cost_actual") })
+    await user.pointer({ keys: "[MouseLeft]", target: row("cost_actual") })
+    // When
+    await user.keyboard(" ")
+    // Then
+    expect(picked()).toEqual(["cost_actual", "cost_actual"])
+    expect(row("cost_actual")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveValue("")
+  })
+
+  it("does not let a typed leading space stop Space from toggling", async () => {
+    // Given: a pointer open has no active row, so Space is typed.
+    const { user, input, row, picked } = picker()
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    await user.keyboard(" ")
+    expect(input()).toHaveValue(" ")
+    // When
+    await user.keyboard("{ArrowDown} ")
+    // Then: blank text is no search; Space toggles and clears it.
+    expect(picked()).toEqual(["price"])
+    expect(row("price")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveValue("")
+  })
+
+  it("leaves modified Enter and Space to the shortcuts around it", async () => {
+    // Given
+    const { user, trigger, input, picked } = picker()
+    // When: Ctrl+Shift+Enter runs a notebook, not the picker.
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}")
+    // Then
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(trigger).not.toHaveAttribute("aria-expanded", "true")
+    // When
+    await user.keyboard("{Enter}")
+    await user.keyboard("{Control>}{Enter}{/Control}{Meta>} {/Meta}")
+    // Then
+    expect(picked()).toEqual([])
+    expect(input()).toHaveFocus()
+  })
+
+  it("ignores Enter while an IME composes", async () => {
+    // Given
+    const { user, input, picked } = picker()
+    await user.keyboard("{Enter}")
+    // When
+    fireEvent.keyDown(input(), { key: "Enter", isComposing: true })
+    fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 })
+    // Then
+    expect(picked()).toEqual([])
+  })
+
+  it("opens a single-select on its value, and Enter keeps it", async () => {
+    // Given
+    const { user, trigger, input, onSelect } = picker({
+      multiple: false,
+      value: "cost_actual",
+    })
+    // When
+    await user.keyboard("{ArrowDown}")
+    // Then
+    // The mock renders no rows around a centered row, which a browser does,
+    // so check the id: cost_actual is the second row, after adjusted_price.
+    expect(input()).toHaveAttribute(
+      "aria-activedescendant",
+      `${screen.getByRole("listbox").id}-1`,
+    )
+    // When
+    await user.keyboard("{Enter}")
+    // Then: the value is unchanged and nothing is reported.
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
 
   it("closes a single-select on a still click of the hovered row", async () => {
     // Given
@@ -437,39 +590,38 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     await user.keyboard(" ")
     expect(input()).toHaveValue(" ")
     expect(onSelect).not.toHaveBeenCalled()
-    await user.keyboard("{Backspace}{ArrowDown}{Enter}")
+    await user.keyboard("{Backspace}{ArrowDown}{ArrowDown}{Enter}")
     expect(trigger).toHaveFocus()
     expect(onSelect).toHaveBeenCalledWith(
-      "adjusted_price",
-      expect.objectContaining({ value: "adjusted_price" }),
+      "cost_actual",
+      expect.objectContaining({ value: "cost_actual" }),
     )
   })
 
-  it("requires a decisive implicit match when creation is disabled and respects IME", async () => {
+  it("requires a decisive implicit match when creation is disabled", async () => {
     // Given
-    const { user, input, onSelect } = picker({ allowCreate: false })
+    const { user, input, row, picked } = picker({ allowCreate: false })
     await user.keyboard("{Enter}")
-    // When / Then
+    // When: "pri" matches adjusted_price and price.
     await user.keyboard("pri{Enter}")
-    expect(onSelect).not.toHaveBeenCalled()
+    // Then: nothing is picked; the first match is shown for a second Enter.
+    expect(picked()).toEqual([])
+    expect(input()).toHaveAttribute(
+      "aria-activedescendant",
+      row("adjusted_price").id,
+    )
+    // When / Then: Space inside a search is text.
     await user.keyboard(" ")
     expect(input()).toHaveValue("pri ")
-    await user.keyboard("{Backspace>4/}PRICE")
-    fireEvent.keyDown(input(), { key: "Enter", isComposing: true })
-    expect(onSelect).not.toHaveBeenCalled()
-    await user.keyboard("{Enter}")
-    expect(onSelect.mock.calls.map(([name]) => name)).toEqual(["price"])
-    await user.keyboard("pri{ArrowDown}{Enter}cost{Enter}")
-    expect(onSelect.mock.calls.map(([name]) => name)).toEqual([
-      "price",
-      "adjusted_price",
-      "cost_actual",
-    ])
+    await user.keyboard("{Backspace>4/}PRICE{Enter}")
+    expect(picked()).toEqual(["price"])
+    await user.keyboard("pri{Enter}{Enter}cost{Enter}")
+    expect(picked()).toEqual(["price", "adjusted_price", "cost_actual"])
   })
 
   it("lets actual pointer movement override a keyboard opening and clears it on leave or scroll", async () => {
     // Given
-    const { user, trigger, input, row, onSelect } = picker()
+    const { user, trigger, input, row, picked } = picker()
     await user.keyboard("{Enter}")
     // When: an incidental boundary event isn't pointer intent.
     fireEvent.pointerOver(row("cost_actual"), { pointerType: "mouse" })
@@ -481,7 +633,7 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     )
     await user.keyboard("{Enter}")
     // Then
-    expect(onSelect.mock.calls.map(([name]) => name)).toEqual(["cost_actual"])
+    expect(picked()).toEqual(["cost_actual"])
     await user.pointer({ target: input() })
     expect(input()).not.toHaveAttribute("aria-activedescendant")
     await user.pointer({ target: row("price") })
@@ -493,8 +645,9 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     )
     await user.pointer({ target: row("price") })
     fireEvent.scroll(screen.getByTestId("virtuoso-scroller"))
+    expect(input()).not.toHaveAttribute("aria-activedescendant")
     await user.keyboard("{Enter}")
     expect(trigger).toHaveFocus()
-    expect(onSelect).toHaveBeenCalledOnce()
+    expect(picked()).toEqual(["cost_actual"])
   })
 })
