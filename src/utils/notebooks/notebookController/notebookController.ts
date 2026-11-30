@@ -75,11 +75,17 @@ export type RunCellSummary = {
   skipped?: string
 }
 
+// `initiator: "user"` marks an edit the console makes for the user (a query
+// added to a notebook): like a run with that initiator, it is not reported as
+// an agent change. Agent edits leave it unset.
+type NotebookMutateOptions = { initiator?: "user" }
+
 // Runs a transition against the bound document and resolves its result. A
 // transition's typed throw (unknown_cell, last_cell, …) surfaces as a rejection,
 // identically on both routes.
 export type NotebookMutate = <T>(
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
+  options?: NotebookMutateOptions,
 ) => Promise<T>
 
 // For the transitions that size a result pane: they also receive the cell
@@ -400,6 +406,7 @@ export const createDexieNotebookController = (
 
   const runMutation = async <T>(
     produce: (parts: ViewParts) => Promise<NotebookTransitionResult<T>>,
+    { initiator }: NotebookMutateOptions = {},
   ): Promise<T> => {
     requireActive()
     requireUnclaimed()
@@ -463,11 +470,13 @@ export const createDexieNotebookController = (
         }
       },
     )
-    emitAgentEdit({ bufferId, cellId: touchedCellId })
+    if (initiator !== "user") {
+      emitAgentEdit({ bufferId, cellId: touchedCellId })
+    }
     return result
   }
-  const mutate: NotebookMutate = (transition) =>
-    runMutation((parts) => Promise.resolve(transition(parts)))
+  const mutate: NotebookMutate = (transition, options) =>
+    runMutation((parts) => Promise.resolve(transition(parts)), options)
   const mutateWithResultStatus: NotebookMutateWithResultStatus = (transition) =>
     runMutation(async (parts) =>
       transition(parts, await loadPassiveResultStatusReader(bufferId)),

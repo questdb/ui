@@ -2254,57 +2254,54 @@ describe("EditorProvider: schema Query", () => {
     expect(notebooks).toHaveLength(1)
   })
 
-  it.fails(
-    "adds the query to a same-named notebook in the background as the user's cell, not an agent change",
-    async () => {
-      // Given a SQL tab in front of the user's notebook named after the table,
-      // which holds another query
-      const [, notebookId] = await seed([
-        { label: "A", value: "select 1" },
-        {
-          label: "trades",
-          notebookViewState: {
-            cells: [{ id: "analysis", position: 0, value: "select 99" }],
-          },
+  it("adds the query to a same-named notebook in the background as the user's cell, not an agent change", async () => {
+    // Given a SQL tab in front of the user's notebook named after the table,
+    // which holds another query
+    const [, notebookId] = await seed([
+      { label: "A", value: "select 1" },
+      {
+        label: "trades",
+        notebookViewState: {
+          cells: [{ id: "analysis", position: 0, value: "select 99" }],
         },
-      ])
-      renderProvider()
-      await waitForReady()
-      const agentEdits: AgentEdit[] = []
-      const offAgentEdits = onAgentEdit((edit) => agentEdits.push(edit))
-      const addedCells: UserActionEvent[] = []
-      const offUserActions = on("user-action", (event) => {
-        if (event.kind === "user_added_cell") addedCells.push(event)
-      })
+      },
+    ])
+    renderProvider()
+    await waitForReady()
+    const agentEdits: AgentEdit[] = []
+    const offAgentEdits = onAgentEdit((edit) => agentEdits.push(edit))
+    const addedCells: UserActionEvent[] = []
+    const offUserActions = on("user-action", (event) => {
+      if (event.kind === "user_added_cell") addedCells.push(event)
+    })
 
-      // When the schema's Query opens the table
-      try {
-        await act(() =>
-          editor.openTableNotebook({
-            name: "trades",
-            designatedTimestamp: "ts",
-          }),
-        )
-      } finally {
-        offAgentEdits()
-        offUserActions()
-      }
+    // When the schema's Query opens the table
+    try {
+      await act(() =>
+        editor.openTableNotebook({
+          name: "trades",
+          designatedTimestamp: "ts",
+        }),
+      )
+    } finally {
+      offAgentEdits()
+      offUserActions()
+    }
 
-      // Then the query is appended to that notebook, which comes to the front,
-      // and the new cell is reported as the user's, not as an agent change
-      const cells =
-        (await db.buffers.get(notebookId))?.notebookViewState?.cells ?? []
-      expect(cells.map((cell) => cell.value)).toEqual([
-        "select 99",
-        "SELECT * FROM trades ORDER BY ts DESC",
-      ])
-      expect(editor.activeBuffer.id).toBe(notebookId)
-      expect(addedCells).toEqual([
-        { kind: "user_added_cell", bufferId: notebookId, cellId: cells[1].id },
-      ])
-      expect(agentEdits).toEqual([])
-    },
-  )
+    // Then the query is appended to that notebook, which comes to the front,
+    // and the new cell is reported as the user's, not as an agent change
+    const cells =
+      (await db.buffers.get(notebookId))?.notebookViewState?.cells ?? []
+    expect(cells.map((cell) => cell.value)).toEqual([
+      "select 99",
+      "SELECT * FROM trades ORDER BY ts DESC",
+    ])
+    expect(editor.activeBuffer.id).toBe(notebookId)
+    expect(addedCells).toEqual([
+      { kind: "user_added_cell", bufferId: notebookId, cellId: cells[1].id },
+    ])
+    expect(agentEdits).toEqual([])
+  })
 })
 
 describe("EditorProvider: example links", () => {

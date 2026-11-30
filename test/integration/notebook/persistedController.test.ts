@@ -2138,13 +2138,7 @@ describe("createDexieNotebookController — agent-change announcements", () => {
     )
   }
 
-  // The console's added cell is announced as an agent change (R7-M1).
-  const announcedBeforeFix = BACKGROUND_WRITES[1]
-  it.each(BACKGROUND_WRITES.filter((write) => write !== announcedBeforeFix))(
-    "announces $write by $by only when the agent made it",
-    announcesOnlyTheAgent,
-  )
-  it.fails.each([announcedBeforeFix])(
+  it.each(BACKGROUND_WRITES)(
     "announces $write by $by only when the agent made it",
     announcesOnlyTheAgent,
   )
