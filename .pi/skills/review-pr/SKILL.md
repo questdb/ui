@@ -670,20 +670,19 @@ listeners; Monaco models, decorations and commands in
 `src/scenes/Editor/Monaco/**` and notebook cell editors), state updates after
 unmount, misused refs, broken controlled/uncontrolled patterns, a wrong `key`
 that loses state, event handler reference stability, needless
-`requestAnimationFrame` or layout effects. Check the reviewed revision's
-React version and root API. React 17 does not automatically batch updates
-outside React event handlers. React 18+ with `createRoot` also batches
-updates in promises, timers, epics and native listeners: do not assume the
-DOM or an effect-synced ref has updated immediately after a `setState`.
-Refs that advance before render must stay consistent with each other.
-On React 19, function components ignore `defaultProps`, transitions must
-use `nodeRef` instead of `findDOMNode`, and `ref` is a regular prop.
-A `setTimeout` used only to defer a state update is a smell.
+`requestAnimationFrame` or layout effects. The console runs React 19 on
+`createRoot`, which batches updates in promises, timers, epics and native
+listeners too: flag code that assumes a `setState` outside an event handler
+renders at once, or reads the DOM or an effect-synced ref right after a
+`setState` (`flushSync` forces it). Refs that advance before render must stay
+consistent with each other. Function components ignore `defaultProps`; every
+`CSSTransition`/`Transition` needs a `nodeRef` (`findDOMNode` is gone); `ref`
+is a regular prop. A `setTimeout` used only to defer a state update is a
+smell.
 
 **Agent 3 — Async, timers and cancellation.** Timers, requests, streams and
-epics anywhere, including `src/store/epics.ts` (check the installed
-redux-observable and RxJS versions at the reviewed revision) and
-the AI Assistant (`src/providers/AIConversationProvider`,
+epics anywhere, including `src/store/epics.ts` (redux-observable 3, RxJS 7)
+and the AI Assistant (`src/providers/AIConversationProvider`,
 `src/scenes/Editor/AIChatWindow`, `src/components/SetupAIAssistant`:
 streaming, stop, partial output, tool calls). `setTimeout`/`setInterval`
 uncleared on unmount or before re-scheduling; a query re-fired into a
