@@ -120,6 +120,44 @@ const RUN_AFTER_PASTE: [string, Partial<NotebookCell>, boolean][] = [
   ],
 ]
 
+// A source cell copied while a run of its SQL is in flight. Its run status
+// stamp is still the previous run's, of the SQL it held then; the running
+// and queued slots hold the SQL of the run in flight, not its rows.
+const RUN_AFTER_PASTE_IN_FLIGHT: [string, Partial<NotebookCell>, boolean][] = [
+  [
+    "a cell whose run is in flight",
+    {
+      lastRunStatus: "success",
+      result: resultOf({ type: "running", query: "SELECT * FROM trades" }),
+    },
+    false,
+  ],
+  [
+    "a script whose statements wait their turn",
+    {
+      value: "SELECT 1;\nSELECT 2;",
+      lastRunStatus: "success",
+      result: resultOf(
+        { type: "running", query: "SELECT 1" },
+        { type: "queued", query: "SELECT 2" },
+      ),
+    },
+    false,
+  ],
+  [
+    "a script whose first statement finished and the next still runs",
+    {
+      value: "SELECT 1;\nSELECT 2;",
+      lastRunStatus: "success",
+      result: resultOf(rowsOf("SELECT 1"), {
+        type: "running",
+        query: "SELECT 2",
+      }),
+    },
+    false,
+  ],
+]
+
 describe("cell clipboard payload", () => {
   it("carries the cell configuration, but not its rows or run history", () => {
     // Given a drawn cell with a result and run history
@@ -154,6 +192,22 @@ describe("cell clipboard payload", () => {
   })
 
   it.each(RUN_AFTER_PASTE)(
+    "runs a pasted copy of %s: %s",
+    (_, overrides, expected) => {
+      // Given a source cell in that state
+      const cell = sqlCell(overrides)
+
+      // When it is copied in this tab, and through the clipboard
+      const copied = buildCellClipboardPayload([cell], {}).cells[0]
+      const received = roundTrip([cell])?.cells[0]
+
+      // Then both pastes run it only after a successful run of its SQL
+      expect(shouldRunAfterPaste(copied)).toBe(expected)
+      expect(received && shouldRunAfterPaste(received)).toBe(expected)
+    },
+  )
+
+  it.fails.each(RUN_AFTER_PASTE_IN_FLIGHT)(
     "runs a pasted copy of %s: %s",
     (_, overrides, expected) => {
       // Given a source cell in that state

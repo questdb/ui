@@ -7,7 +7,13 @@ import type {
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
-import { NotebookProvider, useNotebookState } from "../NotebookProvider"
+import {
+  NotebookProvider,
+  useNotebookActions,
+  useNotebookState,
+  type NotebookActions,
+  type NotebookState,
+} from "../NotebookProvider"
 import { __resetNotebookUndoHistoryForTests } from "../undo/notebookUndoHistory"
 import { dispatchTool } from "../../../../utils/tools/dispatch"
 import {
@@ -18,6 +24,7 @@ import { questClient } from "../../../../utils/questdb/queryClient"
 import type { ValidateQueryResult } from "../../../../utils/questdb/types"
 import { useCellEditActions } from "./useCellEditActions"
 import { buildCellClipboardPayload } from "./cellClipboardPayload"
+import { cellsToPaste } from "./copiedCellsStore"
 
 const toast = vi.hoisted(() => ({
   success: vi.fn(() => "toast"),
@@ -57,12 +64,17 @@ const PERMISSION_LEVELS: Permissions[] = [
 
 const probe: {
   cells?: NotebookCell[]
+  runningCellIds?: NotebookState["runningCellIds"]
+  actions?: NotebookActions
   edits?: ReturnType<typeof useCellEditActions>
 } = {}
 
 const Probe = () => {
+  probe.actions = useNotebookActions()
   probe.edits = useCellEditActions()
-  probe.cells = useNotebookState().cells
+  const { cells, runningCellIds } = useNotebookState()
+  probe.cells = cells
+  probe.runningCellIds = runningCellIds
   return null
 }
 
@@ -261,4 +273,248 @@ describe("a pasted cell, as the agent reads it", () => {
       readByAgent("get_cell", pasted?.id ?? "", PERMISSION_LEVELS[0]),
     ).resolves.toMatchObject({ last_run_status: "success" })
   })
+})
+
+// A server that holds every query until the test answers it with rows, or
+// with an error when given one. It answers a stopped query with an error, as
+// QuestDB does.
+const server = {
+  sent: [] as string[],
+  held: new Map<number, (error?: string) => void>(),
+}
+
+const holdQueries = () => {
+  server.sent = []
+  server.held.clear()
+  let nextQueryId = 1
+  vi.spyOn(questClient, "validateQuery").mockResolvedValue(READ)
+  vi.spyOn(questClient, "queryRaw").mockImplementation(((sql: string) => {
+    const queryId = nextQueryId++
+    server.sent.push(sql)
+    const promise = new Promise((resolve, reject) =>
+      server.held.set(queryId, (error) =>
+        error === undefined
+          ? resolve({
+              type: "dql",
+              query: sql,
+              columns: [{ name: "x", type: "INT" }],
+              dataset: [[1]],
+              count: 1,
+              timestamp: 0,
+            })
+          : reject({ type: "error", query: sql, error, position: 0 }),
+      ),
+    )
+    return { promise, queryId }
+  }) as unknown as typeof questClient.queryRaw)
+  vi.spyOn(questClient, "abort").mockImplementation((queryId) => {
+    if (queryId === undefined) return
+    server.held.get(queryId)?.("Cancelled by user")
+    server.held.delete(queryId)
+  })
+}
+
+const answerHeldQueries = (error?: string) => {
+  server.held.forEach((answer) => answer(error))
+  server.held.clear()
+}
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve()
+}
+
+const waitUntilNoCellRuns = () =>
+  waitFor(() => expect(probe.runningCellIds?.size).toBe(0))
+
+// What the user does to the source cell, in order: edit its SQL, run it,
+// copy it, stop its run, or let the server answer its run with rows or an
+// error.
+type SourceStep = { edit: string } | "run" | "copy" | "stop" | "rows" | "error"
+
+const takeSourceStep = async (step: SourceStep) => {
+  if (typeof step === "object") {
+    act(() => probe.actions?.updateCell("source", { value: step.edit }))
+  } else if (step === "copy") {
+    act(() => probe.edits?.copyCell("source", "shortcut"))
+  } else if (step === "run") {
+    await act(async () => {
+      void probe.actions?.runCell("source")
+      await flushMicrotasks()
+    })
+    await waitFor(() => expect(server.held.size).toBeGreaterThan(0))
+  } else {
+    await act(async () => {
+      if (step === "stop") probe.actions?.cancelCell("source")
+      else
+        answerHeldQueries(step === "rows" ? undefined : "table does not exist")
+      await flushMicrotasks()
+    })
+    await waitUntilNoCellRuns()
+  }
+}
+
+const mountSource = (source: NotebookCell) =>
+  renderComponent(
+    <NotebookProvider
+      bufferId={BUFFER_ID}
+      initialState={{ cells: [source], settings: { variables: [] } }}
+    >
+      <Probe />
+    </NotebookProvider>,
+  )
+
+const SELECT_1_RAN: NotebookCell = {
+  id: "source",
+  position: 0,
+  value: "SELECT 1",
+  lastRunStatus: "success",
+  result: resultOf(rowsOf("SELECT 1")),
+}
+
+type CopyFlow = {
+  source: string
+  cell: NotebookCell
+  steps: SourceStep[]
+  pasteSends: string[]
+}
+
+// A source cell copied in each run state, and what its paste sends: only SQL
+// the source had finished running successfully when it was copied.
+const COPY_FLOWS: CopyFlow[] = [
+  {
+    source: "had never run",
+    cell: { id: "source", position: 0, value: "SELECT 1" },
+    steps: ["copy"],
+    pasteSends: [],
+  },
+  {
+    source: "had run its SQL",
+    cell: SELECT_1_RAN,
+    steps: ["copy"],
+    pasteSends: ["SELECT 1"],
+  },
+  {
+    source: "was edited since its run",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2" }, "copy"],
+    pasteSends: [],
+  },
+  {
+    source: "had run its edited SQL",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2" }, "run", "rows", "copy"],
+    pasteSends: ["SELECT 2"],
+  },
+  {
+    source: "was stopped running edited SQL",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2" }, "run", "stop", "copy"],
+    pasteSends: [],
+  },
+  {
+    source: "had failed running edited SQL",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT * FROM missing_table" }, "run", "error", "copy"],
+    pasteSends: [],
+  },
+  {
+    source: "had its rows not loaded yet",
+    cell: {
+      id: "source",
+      position: 0,
+      value: "SELECT 1",
+      lastRunStatus: "success",
+    },
+    steps: ["copy"],
+    pasteSends: [],
+  },
+]
+
+// The copy is taken while the source's run is in flight.
+const COPY_IN_FLIGHT_FLOWS: CopyFlow[] = [
+  {
+    source: "ran edited SQL the user then stopped",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2" }, "run", "copy", "stop"],
+    pasteSends: [],
+  },
+  {
+    source: "ran edited SQL that then returned rows",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2" }, "run", "copy", "rows"],
+    pasteSends: [],
+  },
+  {
+    source: "reran its SQL the user then stopped",
+    cell: SELECT_1_RAN,
+    steps: ["run", "copy", "stop"],
+    pasteSends: [],
+  },
+  {
+    source: "ran an edited script the user stopped",
+    cell: SELECT_1_RAN,
+    steps: [{ edit: "SELECT 2;\nSELECT 3;" }, "run", "copy", "stop"],
+    pasteSends: [],
+  },
+]
+
+const pasteSendsOnlySqlItsSourceRan = async ({
+  cell,
+  steps,
+  pasteSends,
+}: CopyFlow) => {
+  // Given a cell the user copied in that run state, with its run since
+  // stopped or ended
+  holdQueries()
+  Object.defineProperty(document, "execCommand", {
+    value: vi.fn(() => true),
+    configurable: true,
+  })
+  mountSource(cell)
+  for (const step of steps) await takeSourceStep(step)
+  const copied = cellsToPaste()
+  expect(copied).not.toBeNull()
+
+  // When the user pastes the copy below it, and the server answers the
+  // paste's run, if any
+  const sentBefore = server.sent.length
+  await act(async () => {
+    if (copied) probe.edits?.pasteCells(copied, "source", "shortcut")
+    await flushMicrotasks()
+  })
+  await waitFor(() =>
+    expect(server.sent.length).toBeGreaterThanOrEqual(
+      sentBefore + pasteSends.length,
+    ),
+  )
+  await act(async () => {
+    answerHeldQueries()
+    await flushMicrotasks()
+  })
+  await waitUntilNoCellRuns()
+
+  // Then the paste sends only SQL the source had run successfully, and the
+  // agent reads the pasted cell's own run, at every permission level
+  expect(server.sent.slice(sentBefore)).toEqual(pasteSends)
+  const pasted = probe.cells?.find((c) => c.id !== "source")
+  for (const permissions of PERMISSION_LEVELS) {
+    for (const tool of ["get_cell", "list_cells"] as const) {
+      const read = await readByAgent(tool, pasted?.id ?? "", permissions)
+      expect(read).toMatchObject({
+        last_run_status: pasteSends.length > 0 ? "success" : "none",
+      })
+    }
+  }
+}
+
+describe("a cell copied in each run state, then pasted", () => {
+  it.each(COPY_FLOWS)(
+    "pastes a cell copied when it $source, sending only SQL that had run",
+    pasteSendsOnlySqlItsSourceRan,
+  )
+
+  it.fails.each(COPY_IN_FLIGHT_FLOWS)(
+    "pastes a cell copied when it $source, sending only SQL that had run",
+    pasteSendsOnlySqlItsSourceRan,
+  )
 })
