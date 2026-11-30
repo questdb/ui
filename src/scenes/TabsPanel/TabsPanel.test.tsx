@@ -161,6 +161,185 @@ describe("TabsPanel", () => {
   })
 })
 
+describe("TabsPanel folder expansion", () => {
+  type ConsoleKind = "regular" | "showcase"
+  type View = "Groups" | "List"
+
+  const showcaseConfig = mocks.settings.consoleConfig
+  const consoleConfigs = {
+    regular: { exampleDashboards: [] },
+    showcase: showcaseConfig,
+  } satisfies Record<ConsoleKind, typeof showcaseConfig>
+
+  // Every folder the panel shows, with whether it starts expanded. A showcase
+  // console folds the tab groups to keep the eye on the examples. A folder
+  // the panel shows but this catalog lacks fails the first test below.
+  const folders: Record<ConsoleKind, Record<View, Record<string, boolean>>> = {
+    regular: {
+      Groups: {
+        "tabs-panel-group-notebook": true,
+        "tabs-panel-group-sql": true,
+        "tabs-panel-group-metrics": true,
+      },
+      List: { "tabs-panel-open": true, "tabs-panel-closed": true },
+    },
+    showcase: {
+      Groups: {
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": false,
+        "tabs-panel-group-sql": false,
+        "tabs-panel-group-metrics": false,
+      },
+      List: { "tabs-panel-open": true, "tabs-panel-closed": true },
+    },
+  }
+
+  const views = (consoleKind: ConsoleKind) =>
+    (Object.keys(folders[consoleKind]) as View[]).map(
+      (view) => [consoleKind, view] as const,
+    )
+
+  const otherView = (view: View): View =>
+    view === "Groups" ? "List" : "Groups"
+
+  // One tab of each kind and a closed tab, so every folder is shown. The
+  // active tab is the AI diff, which no folder lists, so no folder is forced
+  // open by it.
+  const renderPanel = (consoleKind: ConsoleKind, view: View) => {
+    mocks.settings.consoleConfig = consoleConfigs[consoleKind]
+    mocks.editor.buffers = [
+      { id: 1, label: "SQL 1", value: "", position: 0 },
+      {
+        id: 2,
+        label: "NB 1",
+        value: "",
+        position: 1,
+        notebookViewState: { cells: [] },
+      },
+      {
+        id: 3,
+        label: "Metrics 1",
+        value: "",
+        position: 2,
+        metricsViewState: { metrics: [] },
+      },
+      { id: 4, label: "Closed SQL", value: "", position: -1, archived: true },
+      {
+        id: 5,
+        label: "AI diff",
+        value: "",
+        position: 3,
+        isPreviewBuffer: true,
+      },
+    ]
+    mocks.editor.activeBuffer = { id: 5 }
+    const result = renderComponent(<TabsPanel open />)
+    if (view === "List") switchTo("List")
+    return result
+  }
+
+  const shownFolders = (): Record<string, boolean> =>
+    Object.fromEntries(
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="treeitem"][aria-expanded]',
+        ),
+        (header): [string, boolean] => [
+          header.dataset.hook ?? "",
+          header.getAttribute("aria-expanded") === "true",
+        ],
+      ),
+    )
+
+  afterEach(() => {
+    mocks.settings.consoleConfig = showcaseConfig
+  })
+
+  it.each([...views("regular"), ...views("showcase")])(
+    "lists every folder a %s console shows in %s view",
+    (consoleKind, view) => {
+      // When the panel opens in the view
+      renderPanel(consoleKind, view)
+
+      // Then it shows exactly the cataloged folders, in their default state
+      expect(shownFolders()).toEqual(folders[consoleKind][view])
+    },
+  )
+
+  it.each(
+    [...views("regular"), ...views("showcase")].flatMap(([consoleKind, view]) =>
+      Object.keys(folders[consoleKind][view]).map(
+        (folder) => [consoleKind, view, folder] as const,
+      ),
+    ),
+  )(
+    "keeps a toggled folder on a %s console in %s view: %s",
+    (consoleKind, view, folder) => {
+      // Given the user toggled one folder away from its default
+      const { rerender } = renderPanel(consoleKind, view)
+      toggleSection(folder)
+      const expected = {
+        ...folders[consoleKind][view],
+        [folder]: !folders[consoleKind][view][folder],
+      }
+      expect(shownFolders()).toEqual(expected)
+
+      // When the panel is hidden and shown again
+      rerender(<TabsPanel open={false} />)
+      rerender(<TabsPanel open />)
+
+      // Then every folder is as the user left it
+      expect(shownFolders()).toEqual(expected)
+
+      // When the user switches to the other view and back
+      switchTo(otherView(view))
+      switchTo(view)
+
+      // Then every folder is still as the user left it
+      expect(shownFolders()).toEqual(expected)
+
+      // When a filter hides every tab and is cleared again
+      const filter = screen.getByRole("textbox", { name: "Filter tabs" })
+      fireEvent.change(filter, { target: { value: "no such tab" } })
+      fireEvent.change(filter, { target: { value: "" } })
+
+      // Then every folder is still as the user left it
+      expect(shownFolders()).toEqual(expected)
+    },
+  )
+
+  it("opens the folder holding the active tab again when the panel is shown", () => {
+    // Given the user collapsed Notebooks and Editors, which holds the active
+    // tab
+    const { rerender } = renderPanel("regular", "Groups")
+    mocks.editor.activeBuffer = { id: 1 }
+    rerender(<TabsPanel open />)
+    toggleSection("tabs-panel-group-notebook")
+    toggleSection("tabs-panel-group-sql")
+    expect(shownFolders()).toEqual({
+      "tabs-panel-group-notebook": false,
+      "tabs-panel-group-sql": false,
+      "tabs-panel-group-metrics": true,
+    })
+    scrollIntoView.mockClear()
+
+    // When the panel is hidden and shown again
+    rerender(<TabsPanel open={false} />)
+    rerender(<TabsPanel open />)
+
+    // Then Editors is open again with its active row scrolled into view,
+    // and Notebooks stays collapsed
+    expect(shownFolders()).toEqual({
+      "tabs-panel-group-notebook": false,
+      "tabs-panel-group-sql": true,
+      "tabs-panel-group-metrics": true,
+    })
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(
+      document.querySelector('[data-buffer-id="1"]'),
+    )
+  })
+})
+
 describe("TabsPanel filtering and sorting", () => {
   it("filters Groups by title and restores the folders when cleared", () => {
     mocks.editor.buffers = [

@@ -19,6 +19,7 @@ import { StoreKey } from "../../utils/localStorage/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { TabLists, type SortOrder, type ViewMode } from "./TabLists"
+import type { SectionExpansion } from "./TabSection"
 import {
   enterTabListFromFilter,
   focusAndReveal,
@@ -164,6 +165,18 @@ export const TabsPanel = ({ open }: Props) => {
   const [includeClosed, setIncludeClosed] = useState(readIncludeClosed)
   const [viewMode, setViewMode] = useState<ViewMode>(readViewMode)
   const [sortOrder, setSortOrder] = useState(readSortOrder)
+  const [expandedSections, setExpandedSections] = useState<
+    SectionExpansion["expanded"]
+  >({})
+  const sectionExpansion: SectionExpansion = {
+    expanded: expandedSections,
+    setExpanded: (section, expanded) =>
+      setExpandedSections((current) =>
+        current[section] === expanded
+          ? current
+          : { ...current, [section]: expanded },
+      ),
+  }
   const sortLabel = sortLabels[sortOrder]
   const sortTriggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -352,6 +365,7 @@ export const TabsPanel = ({ open }: Props) => {
               includeClosed={includeClosed}
               viewMode={viewMode}
               sortOrder={sortOrder}
+              expansion={sectionExpansion}
             />
           )}
         </ListScroller>

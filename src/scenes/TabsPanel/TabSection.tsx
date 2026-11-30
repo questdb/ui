@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react"
+import React, { useLayoutEffect, useRef } from "react"
 import styled from "styled-components"
 import { CaretRightIcon } from "@phosphor-icons/react"
 import { Text } from "../../components"
@@ -6,10 +6,20 @@ import { statusInfoFocus } from "../../theme"
 import { getTreeBranchAction } from "../../utils/treeKeyboard"
 import { canNavigate, isOwnActivationKey } from "./keyboard"
 
+// Folder expansion by section data-hook. TabsPanel owns it because TabLists
+// unmounts while the panel is hidden and remounts its sections on a view
+// switch or when a filter hides a whole group. A folder without an entry is in
+// its default state.
+export type SectionExpansion = {
+  expanded: Partial<Record<string, boolean>>
+  setExpanded: (section: string, expanded: boolean) => void
+}
+
 type Props = {
   title: string
   // Rendered as-is next to the title, e.g. "3" or "2 open · 1 closed".
   count: string
+  expansion: SectionExpansion
   defaultExpanded?: boolean
   hasRows?: boolean
   // Set only on the section containing the visible active row. The tab id,
@@ -78,6 +88,7 @@ const Count = styled.span`
 export const TabSection = ({
   title,
   count,
+  expansion,
   defaultExpanded = true,
   hasRows = true,
   activeTabId,
@@ -85,14 +96,13 @@ export const TabSection = ({
   "data-hook": dataHook,
 }: Props) => {
   const rootRef = useRef<HTMLElement>(null)
-  const [expanded, setExpanded] = useState(
-    defaultExpanded || activeTabId !== undefined,
-  )
+  const expanded = expansion.expanded[dataHook] ?? defaultExpanded
 
-  // A manual collapse survives ordinary renders. Only a new active tab (or
-  // its arrival in this section) opens the folder again.
+  // A manual collapse survives ordinary renders and remounts. Only a new
+  // active tab, its arrival in this section, or showing the section with it
+  // opens the folder again.
   useLayoutEffect(() => {
-    if (activeTabId !== undefined) setExpanded(true)
+    if (activeTabId !== undefined) expansion.setExpanded(dataHook, true)
   }, [activeTabId])
 
   // A collapsed section mounts its rows after expanding. Scroll after that
@@ -113,7 +123,7 @@ export const TabSection = ({
       })
   }, [activeTabId, expanded])
 
-  const toggle = () => setExpanded((value) => !value)
+  const toggle = () => expansion.setExpanded(dataHook, !expanded)
 
   return (
     <Root

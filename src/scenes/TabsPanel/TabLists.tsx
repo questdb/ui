@@ -8,7 +8,7 @@ import {
   sortClosedBuffers,
   sortPinnedBuffers,
 } from "../../utils/buffers/tabOrder"
-import { TabSection } from "./TabSection"
+import { TabSection, type SectionExpansion } from "./TabSection"
 import { TabGroupList } from "./TabGroupList"
 import { OpenTabList } from "./OpenTabList"
 import { ExampleList } from "./ExampleList"
@@ -22,6 +22,7 @@ type Props = {
   includeClosed: boolean
   viewMode: ViewMode
   sortOrder: SortOrder
+  expansion: SectionExpansion
 }
 
 const Lists = styled.div`
@@ -50,6 +51,7 @@ export const TabLists = ({
   includeClosed,
   viewMode,
   sortOrder,
+  expansion,
 }: Props) => {
   const { buffers, activeBuffer } = useEditor()
   // Read the link from the live rows: a rename detaches the notebook from its
@@ -90,6 +92,7 @@ export const TabLists = ({
         <React.Fragment key="groups">
           {hasExamples && (
             <TabSection
+              expansion={expansion}
               title="Example dashboards"
               count={String(examples.length)}
               hasRows={examples.length > 0}
@@ -115,6 +118,7 @@ export const TabLists = ({
           {groups.map((group) => (
             <TabSection
               key={group.type}
+              expansion={expansion}
               title={group.title}
               count={groupCountLabel(group, includeClosed)}
               activeTabId={activeIdIn(group.rows)}
@@ -137,6 +141,7 @@ export const TabLists = ({
       ) : (
         <React.Fragment key="list">
           <TabSection
+            expansion={expansion}
             title="Open"
             count={String(openTabs.length)}
             hasRows={openTabs.length > 0}
@@ -156,6 +161,7 @@ export const TabLists = ({
             )}
           </TabSection>
           <TabSection
+            expansion={expansion}
             title="Closed"
             count={String(closedTabs.length)}
             hasRows={closedTabs.length > 0}
