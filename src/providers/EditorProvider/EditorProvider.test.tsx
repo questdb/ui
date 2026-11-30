@@ -25,6 +25,7 @@ import {
   unregisterController,
 } from "../../utils/notebooks/notebookController"
 import * as notebookControllers from "../../utils/notebooks/notebookController"
+import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
 import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig } from "../SettingsProvider/types"
 import { StoreKey } from "../../utils/localStorage/types"
@@ -411,6 +412,123 @@ describe("EditorProvider: workspace activation", () => {
       // Then the restored tab becomes active with its saved content
       expect(await activeId()).toBe(closed)
       expect(editor.activeBuffer).toMatchObject({ ...tab, archived: false })
+    },
+  )
+})
+
+describe("EditorProvider: agent tab tools in one batch", () => {
+  type Workspace = ReturnType<typeof requireWorkspace>
+  type Call = (
+    workspace: Workspace,
+    ids: Record<string, number>,
+  ) => Promise<unknown>
+
+  const open = (label: string) => ({ label, value: `select '${label}'` })
+  const closed = (label: string) => ({
+    label,
+    archived: true,
+    archivedAt: 1,
+    position: -1,
+  })
+
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => "resolved",
+      (error: unknown) =>
+        error instanceof NotebookToolError ? error.code : String(error),
+    )
+
+  // Each batch runs a tool on a tab that an earlier call of the same batch has
+  // just changed, before the provider re-renders the tab list.
+  it.each<{
+    batch: string
+    tabs: Array<Partial<Buffer> & { label: string }>
+    calls: Call[]
+    outcomes: string[]
+    openTabs: Array<[string, number]>
+  }>([
+    {
+      batch: "restore_tab E, then restore_tab D",
+      tabs: [open("A"), closed("D"), closed("E")],
+      calls: [
+        (ws, ids) => ws.restoreTab(ids.E),
+        (ws, ids) => ws.restoreTab(ids.D),
+      ],
+      outcomes: ["resolved", "resolved"],
+      openTabs: [
+        ["A", 0],
+        ["E", 1],
+        ["D", 2],
+      ],
+    },
+    {
+      batch: "restore_tab D, then archive_tab D",
+      tabs: [open("A"), closed("D")],
+      calls: [
+        (ws, ids) => ws.restoreTab(ids.D),
+        (ws, ids) => ws.archiveTab(ids.D),
+      ],
+      outcomes: ["resolved", "resolved"],
+      openTabs: [["A", 0]],
+    },
+    {
+      batch: "restore_tab D, then archive_tab A",
+      tabs: [open("A"), closed("D")],
+      calls: [
+        (ws, ids) => ws.restoreTab(ids.D),
+        (ws, ids) => ws.archiveTab(ids.A),
+      ],
+      outcomes: ["resolved", "resolved"],
+      openTabs: [["D", 0]],
+    },
+    {
+      batch: "restore_tab D, then delete_tab A",
+      tabs: [open("A"), closed("D")],
+      calls: [
+        (ws, ids) => ws.restoreTab(ids.D),
+        (ws, ids) => ws.deleteTab(ids.A),
+      ],
+      outcomes: ["resolved", "resolved"],
+      openTabs: [["D", 0]],
+    },
+    {
+      batch: "create_notebook N, then rename_tab N",
+      tabs: [open("A")],
+      calls: [
+        async (ws, ids) => {
+          ids.N = (await ws.createNotebook({ label: "N" })).bufferId
+        },
+        (ws, ids) => ws.renameTab(ids.N, "Renamed"),
+      ],
+      outcomes: ["resolved", "resolved"],
+      openTabs: [
+        ["A", 0],
+        ["Renamed", 1],
+      ],
+    },
+  ])(
+    "acts on the stored tabs for $batch",
+    async ({ tabs, calls, outcomes, openTabs }) => {
+      // Given the tabs, with the first one active
+      const seeded = await seed(tabs)
+      const ids = Object.fromEntries(
+        tabs.map((tab, index): [string, number] => [tab.label, seeded[index]]),
+      )
+      renderProvider({}, true)
+      await waitForReady()
+      const workspace = requireWorkspace()
+      const results: string[] = []
+
+      // When the agent sends the calls in one tool batch
+      await act(async () => {
+        for (const call of calls) {
+          results.push(await outcome(call(workspace, ids)))
+        }
+      })
+
+      // Then each call sees what the earlier ones did
+      expect(results).toEqual(outcomes)
+      expect(await openPositions()).toEqual(openTabs)
     },
   )
 })

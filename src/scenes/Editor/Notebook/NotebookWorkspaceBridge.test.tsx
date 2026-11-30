@@ -39,6 +39,9 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
   vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
     Dexie.Promise.resolve(buffers.find((buffer) => buffer.id === id)),
   )
+  vi.spyOn(bufferStore, "getAll").mockImplementation(() =>
+    Dexie.Promise.resolve(buffers),
+  )
 
   const rerender = () => {
     holder.editor = snapshot()

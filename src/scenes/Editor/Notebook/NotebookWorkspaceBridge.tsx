@@ -68,12 +68,12 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     return () => unregisterNotebookAgentDeps()
   }, [])
 
+  // Tab tools read the stored tabs, not the render-time list: an earlier call
+  // of the same tool batch may have changed them before the next render.
   // The AI suggestion tab is not in <workspace>: tab tools cannot target it.
-  const findTab = (bufferId: number) => {
-    const target = buffersRef.current.find(
-      (b) => b.id === bufferId && !b.isPreviewBuffer,
-    )
-    if (!target) {
+  const findTab = async (bufferId: number) => {
+    const target = await bufferStore.getById(bufferId)
+    if (!target || target.isPreviewBuffer) {
       throw new NotebookToolError(
         "deleted",
         `Tab ${bufferId} is not in the workspace.`,
@@ -82,8 +82,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     return target
   }
 
-  const remainingOpenTabs = (bufferId: number) =>
-    pinnedBuffersWithout(buffersRef.current, bufferId)
+  const remainingOpenTabs = async (bufferId: number) =>
+    pinnedBuffersWithout(await bufferStore.getAll(), bufferId)
 
   // Removing the active tab switches to another one, which a running script
   // must not see: its markers and remaining statements belong to this tab.
@@ -154,9 +154,9 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         return { bufferId: created.id, label: created.label }
       },
       async archiveTab(bufferId) {
-        const target = findTab(bufferId)
+        const target = await findTab(bufferId)
         if (target.archived) return
-        const remaining = remainingOpenTabs(bufferId)
+        const remaining = await remainingOpenTabs(bufferId)
         if (remaining.length === 0) {
           throw new NotebookToolError(
             "last_tab",
@@ -167,13 +167,13 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         await archiveBuffer(bufferId, { initiator: "agent" })
       },
       async restoreTab(bufferId) {
-        const target = findTab(bufferId)
+        const target = await findTab(bufferId)
         if (!target.archived) return
         await updateBuffer(bufferId, {
           archived: false,
           archivedAt: undefined,
           isTemporary: false,
-          position: nextOpenPosition(buffersRef.current),
+          position: nextOpenPosition(await bufferStore.getAll()),
         })
       },
       async activateTab(bufferId) {
@@ -201,7 +201,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         }
       },
       async renameTab(bufferId, label) {
-        findTab(bufferId)
+        await findTab(bufferId)
         const trimmed = label.trim()
         if (trimmed === "" || exceedsBufferNameLimit(trimmed)) {
           throw new NotebookToolError(
@@ -212,8 +212,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         await updateBuffer(bufferId, { label: trimmed })
       },
       async deleteTab(bufferId) {
-        const target = findTab(bufferId)
-        const remaining = remainingOpenTabs(bufferId)
+        const target = await findTab(bufferId)
+        const remaining = await remainingOpenTabs(bufferId)
         if (!target.archived && remaining.length === 0) {
           throw new NotebookToolError(
             "last_tab",
