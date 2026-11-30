@@ -11,11 +11,18 @@ import {
   seedChat,
   editorAdapter,
 } from "./support/chatHarness"
+import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { waitFor, within } from "@testing-library/react"
+import { act, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
+import { db } from "../../../src/store/db"
+import { bufferStore, makeBuffer } from "../../../src/store/buffers"
+import {
+  useEditor,
+  type EditorContext,
+} from "../../../src/providers/EditorProvider"
 
 const suggestion = (
   provider: "openai" | "anthropic",
@@ -226,5 +233,114 @@ it("sends decisions created by Accept and Reject in later requests and persists 
       .join("\n"),
   ).toMatch(
     /User accepted[\s\S]*SELECT 2[\s\S]*User rejected[\s\S]*User accepted[\s\S]*SELECT 5/,
+  )
+})
+
+describe("accepting a suggestion from a chat bound to no tab", () => {
+  let editor: EditorContext | undefined
+  const CaptureEditor = () => {
+    editor = useEditor()
+    return null
+  }
+
+  // The one SQL editor every SQL tab shares, showing the script tab. It
+  // records which tab's text gets the AI highlight and the scroll.
+  const showScriptTabInEditor = (context: EditorContext) => {
+    const calls: string[] = []
+    const model = (tab: string) => ({
+      tab,
+      getValue: () => "",
+      getFullModelRange: () => ({}),
+      getPositionAt: (offset: number) => ({
+        lineNumber: 1,
+        column: offset + 1,
+      }),
+      deltaDecorations: (_old: string[], next: unknown[]) => {
+        if (next.length > 0) calls.push(`highlight ${tab}`)
+        return ["ai-highlight"]
+      },
+      isDisposed: () => false,
+      dispose: () => undefined,
+    })
+    let shown = model("script tab")
+    context.editorRef.current = {
+      getModel: () => shown,
+      setModel: (next: typeof shown) => {
+        shown = next
+      },
+      revealPositionNearTop: () => calls.push(`scroll ${shown.tab}`),
+      saveViewState: () => null,
+      restoreViewState: () => undefined,
+      setSelection: () => undefined,
+      focus: () => undefined,
+    } as unknown as NonNullable<EditorContext["editorRef"]["current"]>
+    context.monacoRef.current = {
+      editor: {
+        createModel: () => model("new tab"),
+        setModelMarkers: () => undefined,
+      },
+    } as unknown as NonNullable<EditorContext["monacoRef"]["current"]>
+    return calls
+  }
+
+  it.each([
+    {
+      tabs: "free",
+      tabsDisabled: false,
+      activeTab: "new tab",
+      editorCalls: ["highlight new tab", "scroll new tab"],
+    },
+    {
+      tabs: "locked by a running script",
+      tabsDisabled: true,
+      activeTab: "script tab",
+      editorCalls: [],
+    },
+  ])(
+    "highlights the query only in a tab on screen when tabs are $tabs",
+    async ({ tabsDisabled, activeTab, editorCalls }) => {
+      // Given a script tab in the editor and a chat bound to no tab
+      await db.buffers.clear()
+      if (!(await bufferStore.getActiveId())) {
+        await db.editor_settings.add({ key: "activeBufferId", value: 0 })
+      }
+      const script = await db.buffers.add(
+        makeBuffer({
+          label: "Script",
+          value: "insert into t values(1);\ninsert into t values(2);",
+          position: 0,
+        }),
+      )
+      await bufferStore.setActiveId(script)
+      chatServer("openai", suggestion("openai", "SELECT 42", "Here it is."))
+      renderChat("openai", <CaptureEditor />, undefined, { withEditor: true })
+      await waitFor(() => expect(editor?.activeBuffer.id).toBe(script))
+      const context = editor as EditorContext
+      const calls = showScriptTabInEditor(context)
+      act(() => context.setTabsDisabled(tabsDisabled))
+      await openChat()
+      await sendMessage("Give me a query")
+      await finishTurn("Here it is.")
+
+      // When the user accepts the suggestion
+      await userEvent.click(getByHook("message-action-accept"))
+      await waitFor(() =>
+        expect(getAllByHook("inline-diff-container")[0]).toHaveTextContent(
+          "Accepted",
+        ),
+      )
+
+      // Then the query opens in a new tab that the chat now follows, and only
+      // a tab on screen gets the highlight and the scroll
+      const newTab = (await db.buffers.toArray()).find((b) => b.id !== script)
+      expect(newTab?.value).toMatch(/^SELECT\s+42;$/)
+      expect(
+        (await db.ai_conversations.toArray()).map((chat) => chat.bufferId),
+      ).toEqual([newTab?.id])
+      expect((await bufferStore.getActiveId())?.value).toBe(
+        activeTab === "new tab" ? newTab?.id : script,
+      )
+      expect(calls).toEqual(editorCalls)
+    },
   )
 })

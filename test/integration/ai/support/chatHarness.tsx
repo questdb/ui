@@ -22,7 +22,10 @@ import { AIChatButton } from "../../../../src/scenes/Layout/AIChatButton"
 import AIChatWindow from "../../../../src/scenes/Editor/AIChatWindow"
 import type { AiAssistantSettings } from "../../../../src/providers/LocalStorageProvider/types"
 import type { AIConversation } from "../../../../src/providers/AIConversationProvider/types"
-import type { EditorContext } from "../../../../src/providers/EditorProvider"
+import {
+  EditorProvider,
+  type EditorContext,
+} from "../../../../src/providers/EditorProvider"
 
 const editorAdapter = vi.hoisted(() => ({
   overrides: {} as Partial<EditorContext>,
@@ -111,6 +114,9 @@ export const renderChat = (
   provider: ProviderName = "openai",
   children?: React.ReactNode,
   settings?: AiAssistantSettings,
+  // Mounts the real EditorProvider around the chat, as the app does, for flows
+  // that open or change tabs. It renders once IndexedDB holds an active tab.
+  { withEditor = false }: { withEditor?: boolean } = {},
 ) => {
   const configured =
     provider === "anthropic"
@@ -121,19 +127,22 @@ export const renderChat = (
     settings ? JSON.stringify(settings) : configured["ai.assistant.settings"],
   )
   const store = createStore(rootReducer)
+  const chat = (
+    <AIConversationProvider>
+      <AIStatusProvider>
+        <AIChatButton />
+        <AIChatWindow />
+        <ToastContainer />
+        {children}
+      </AIStatusProvider>
+    </AIConversationProvider>
+  )
   const result = render(
     <ThemeProvider theme={darkTheme}>
       <TooltipProvider>
         <Provider store={store}>
           <LocalStorageProvider>
-            <AIConversationProvider>
-              <AIStatusProvider>
-                <AIChatButton />
-                <AIChatWindow />
-                <ToastContainer />
-                {children}
-              </AIStatusProvider>
-            </AIConversationProvider>
+            {withEditor ? <EditorProvider>{chat}</EditorProvider> : chat}
           </LocalStorageProvider>
         </Provider>
       </TooltipProvider>

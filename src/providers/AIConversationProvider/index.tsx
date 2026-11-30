@@ -36,6 +36,7 @@ import {
   shiftQueryKey,
 } from "../../scenes/Editor/Monaco/utils"
 import { useEditor } from "../EditorProvider"
+import { bufferStore } from "../../store/buffers"
 import { normalizeSql } from "../../utils/formatSql"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
@@ -969,47 +970,54 @@ export const AIConversationProvider: React.FC<{
       })
       if (!newBuffer) return
 
-      await new Promise((resolve) => setTimeout(resolve, 200))
-
-      if (!editorRef.current) return
-
-      const model = editorRef.current.getModel()
-      if (!model) return
-
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
-      const queryEndOffset = normalizedQuery.length
 
-      const startPosition = model.getPositionAt(queryStartOffset)
-      const endPosition = model.getPositionAt(queryEndOffset)
+      // While a script runs, addBuffer opens the tab in the background and
+      // the editor keeps showing the script, which must not be highlighted.
+      const isNewTabShown =
+        (await bufferStore.getActiveId())?.value === newBuffer.id
+      if (isNewTabShown) {
+        await new Promise((resolve) => setTimeout(resolve, 200))
 
-      const highlightRange = {
-        startLineNumber: startPosition.lineNumber,
-        startColumn: startPosition.column,
-        endLineNumber: endPosition.lineNumber,
-        endColumn: endPosition.column,
-      }
+        if (!editorRef.current) return
 
-      const decorationId = model.deltaDecorations(
-        [],
-        [
-          {
-            range: highlightRange,
-            options: {
-              isWholeLine: false,
-              className: "aiQueryHighlight",
-            },
-          },
-        ],
-      )
+        const model = editorRef.current.getModel()
+        if (!model) return
 
-      editorRef.current.revealPositionNearTop(startPosition)
+        const queryEndOffset = normalizedQuery.length
 
-      setTimeout(() => {
-        if (!model.isDisposed()) {
-          model.deltaDecorations(decorationId, [])
+        const startPosition = model.getPositionAt(queryStartOffset)
+        const endPosition = model.getPositionAt(queryEndOffset)
+
+        const highlightRange = {
+          startLineNumber: startPosition.lineNumber,
+          startColumn: startPosition.column,
+          endLineNumber: endPosition.lineNumber,
+          endColumn: endPosition.column,
         }
-      }, 2000)
+
+        const decorationId = model.deltaDecorations(
+          [],
+          [
+            {
+              range: highlightRange,
+              options: {
+                isWholeLine: false,
+                className: "aiQueryHighlight",
+              },
+            },
+          ],
+        )
+
+        editorRef.current.revealPositionNearTop(startPosition)
+
+        setTimeout(() => {
+          if (!model.isDisposed()) {
+            model.deltaDecorations(decorationId, [])
+          }
+        }, 2000)
+      }
 
       const newQueryKey = createQueryKey(normalizedQuery, queryStartOffset)
       await acceptSuggestionChanges(conversationId, messageId, {
