@@ -16,6 +16,7 @@ import {
 import { saveNotebookColumnLayout } from "./notebookColumnLayoutStore"
 import {
   __resetNotebookUndoHistoryForTests,
+  peekRedoEntry,
   peekUndoEntry,
   recordUndoEntry,
 } from "./undo/notebookUndoHistory"
@@ -23,6 +24,10 @@ import { useCellEditActions } from "./cellEditing/useCellEditActions"
 import { dismissUndoToast } from "./cellEditing/undoToast"
 import { dispatchTool } from "../../../utils/tools/dispatch"
 import { appendCellToNotebook } from "../../../utils/notebooks/appendCellToNotebook"
+import {
+  moveCellDownTransition,
+  withBoundNotebook,
+} from "../../../utils/notebooks/notebookController"
 
 const toast = vi.hoisted(() => ({
   success: vi.fn((_content: React.ReactNode) => "undo-toast"),
@@ -37,6 +42,14 @@ const storage = vi.hoisted(() => ({
   snapshotCellIds: [] as string[],
   snapshots: new Map<string, NotebookResultSnapshot>(),
   deleteCellSnapshot: vi.fn(() => Promise.resolve()),
+  // Resolves to the number of stored results copied to the new cell ids.
+  copyNotebookSnapshots: vi.fn(
+    (
+      _fromBufferId: number,
+      _toBufferId: number,
+      _newCellIds: Map<string, string>,
+    ): Promise<number> => Promise.resolve(0),
+  ),
   removeNotebookCellLayouts: vi.fn(),
   persisted: undefined as Promise<void> | undefined,
 }))
@@ -46,7 +59,7 @@ vi.mock("../../../store/notebookResults", () => ({
   deleteCellSnapshot: storage.deleteCellSnapshot,
   loadCellSnapshot: (_bufferId: number, cellId: string) =>
     Promise.resolve(storage.snapshots.get(cellId)),
-  copyNotebookSnapshots: () => Promise.resolve(0),
+  copyNotebookSnapshots: storage.copyNotebookSnapshots,
   pinNotebookSnapshots: vi.fn(),
   pruneToRecentNotebooks: () => Promise.resolve(),
 }))
@@ -260,6 +273,190 @@ describe("NotebookProvider undo order across pending writes", () => {
   it.each(USER_CHANGES)(
     "undoes an Add Cell made while a %s was saving before it",
     undoneAfterLaterAddCell,
+  )
+})
+
+// A closed notebook is never saved again, so the undo history, which outlives
+// it, takes nothing that reaches it late.
+describe("NotebookProvider undo once the notebook closed", () => {
+  // A deleted cell d on Undo and an undone Add Cell on Redo. The notebook as
+  // saved is a, b and c.
+  const mountWithUndoAndRedo = () => {
+    const view = mountNotebook([cell("a"), cell("b"), cell("c"), cell("d")])
+    act(() => probe.actions?.deleteCell("d"))
+    let added = ""
+    act(() => {
+      added = probe.actions?.addCell() ?? ""
+    })
+    act(() => {
+      probe.actions?.undo()
+    })
+    return {
+      view,
+      added,
+      undo: peekUndoEntry(BUFFER_ID),
+      redo: peekRedoEntry(BUFFER_ID),
+    }
+  }
+
+  // The user comes back to the notebook as it was saved.
+  const reopenSavedNotebook = () =>
+    mountNotebook([cell("a"), cell("b"), cell("c")])
+
+  // Closes the notebook before the change commits. The change reaches it
+  // through the handlers it took while the notebook was open, as a change that
+  // finishes after an await does; a change that first awaits the open
+  // notebook, e.g. a Query Picker add, is started before it closes.
+  const makeUserChangeOnClosingNotebook = async (
+    change: UserChange,
+    closeNotebook: () => void,
+  ) => {
+    let closed = false
+    const close = () => {
+      if (closed) return
+      closed = true
+      closeNotebook()
+    }
+    const openActions = probe.actions as NotebookActions
+    const actions = Object.fromEntries(
+      Object.entries(openActions).map(([name, action]) => [
+        name,
+        (...args: unknown[]) => {
+          close()
+          return (action as (...args: unknown[]) => unknown)(...args)
+        },
+      ]),
+    ) as NotebookActions
+    const saved = change(actions)
+    close()
+    await act(async () => {
+      await flushMicrotasks()
+      await saved
+    })
+  }
+
+  // Redo brings the added cell back, then Undo takes it away and the delete.
+  const expectUndoAndRedoAsSaved = (added: string) => {
+    act(() => {
+      probe.actions?.redo()
+    })
+    expect(probe.cellIds).toEqual(["a", "b", "c", added])
+    act(() => {
+      probe.actions?.undo()
+    })
+    act(() => {
+      probe.actions?.undo()
+    })
+    expect(probe.cellIds).toEqual(["a", "b", "c", "d"])
+  }
+
+  it.fails.each(USER_CHANGES)(
+    "keeps Undo and Redo when the notebook closes before a %s commits",
+    async (_route, change) => {
+      // Given a delete on Undo and an undone Add Cell on Redo
+      const { view, added, undo, redo } = mountWithUndoAndRedo()
+
+      // When the user switches to another tab before the change commits, and
+      // comes back
+      await makeUserChangeOnClosingNotebook(change, view.unmount)
+      reopenSavedNotebook()
+
+      // Then the change is not on the history, which keeps the added cell's
+      // stored rows, and Undo and Redo act on the notebook as saved
+      expect(peekUndoEntry(BUFFER_ID)).toBe(undo)
+      expect(peekRedoEntry(BUFFER_ID)).toBe(redo)
+      expect(storage.deleteCellSnapshot).not.toHaveBeenCalledWith(
+        BUFFER_ID,
+        added,
+      )
+      expectUndoAndRedoAsSaved(added)
+    },
+  )
+
+  it.fails(
+    "drops a Duplicate whose stored rows finish copying after a tab switch",
+    async () => {
+      // Given a delete on Undo, an undone Add Cell on Redo, and a Duplicate of b
+      // whose stored rows are being copied
+      const { view, added, undo, redo } = mountWithUndoAndRedo()
+      let finishCopy!: (copied: number) => void
+      storage.copyNotebookSnapshots.mockImplementationOnce(
+        () =>
+          new Promise<number>((resolve) => {
+            finishCopy = resolve
+          }),
+      )
+      let duplicated!: Promise<string>
+      await act(async () => {
+        duplicated = (probe.actions as NotebookActions).duplicateCell("b")
+        await flushMicrotasks()
+      })
+      const [copyId] = storage.copyNotebookSnapshots.mock.calls[0][2].values()
+
+      // When the user switches to another tab and back before the copy ends
+      view.unmount()
+      reopenSavedNotebook()
+      await act(async () => {
+        finishCopy(1)
+        await duplicated
+      })
+
+      // Then no duplicate is made, its copied rows go, and the history is as
+      // it was, so Undo and Redo act on the notebook as saved
+      expect(await duplicated).toBe("")
+      expect(probe.cellIds).toEqual(["a", "b", "c"])
+      expect(storage.deleteCellSnapshot).toHaveBeenCalledWith(BUFFER_ID, copyId)
+      expect(peekUndoEntry(BUFFER_ID)).toBe(undo)
+      expect(peekRedoEntry(BUFFER_ID)).toBe(redo)
+      expect(storage.deleteCellSnapshot).not.toHaveBeenCalledWith(
+        BUFFER_ID,
+        added,
+      )
+      expectUndoAndRedoAsSaved(added)
+    },
+  )
+
+  it.fails(
+    "keeps Undo and Redo when an agent edit commits after the notebook closed",
+    async () => {
+      // Given a delete on Undo and an undone Add Cell on Redo
+      const { view, undo, redo } = mountWithUndoAndRedo()
+
+      // When an agent edit bound to the open notebook commits after the user
+      // switched to another tab
+      const agentEdit = withBoundNotebook(BUFFER_ID, (controller) =>
+        controller.mutate((parts) => ({
+          ...moveCellDownTransition(parts, BUFFER_ID, "a"),
+          clearUndoHistory: true,
+        })),
+      )
+      view.unmount()
+      await act(async () => {
+        await agentEdit
+      })
+
+      // Then the history is as it was
+      expect(peekUndoEntry(BUFFER_ID)).toBe(undo)
+      expect(peekRedoEntry(BUFFER_ID)).toBe(redo)
+    },
+  )
+
+  it.fails(
+    "steps nothing when Undo or Redo reaches the notebook after it closed",
+    () => {
+      // Given a delete on Undo and an undone Add Cell on Redo
+      const { view, undo, redo } = mountWithUndoAndRedo()
+      const openActions = probe.actions as NotebookActions
+
+      // When Undo and Redo reach the notebook after the user switched tabs
+      view.unmount()
+      const steps = [openActions.undo(), openActions.redo()]
+
+      // Then neither steps, and the history is as it was
+      expect(steps).toEqual([{ kind: "empty" }, { kind: "empty" }])
+      expect(peekUndoEntry(BUFFER_ID)).toBe(undo)
+      expect(peekRedoEntry(BUFFER_ID)).toBe(redo)
+    },
   )
 })
 
