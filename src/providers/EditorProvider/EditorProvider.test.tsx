@@ -415,6 +415,122 @@ describe("EditorProvider: workspace activation", () => {
   )
 })
 
+describe("EditorProvider: SQL editor position of a background tab", () => {
+  const viewStateAt = (lineNumber: number) => ({
+    cursorState: [
+      {
+        inSelectionMode: false,
+        selectionStart: { lineNumber, column: 1 },
+        position: { lineNumber, column: 1 },
+      },
+    ],
+    contributionsState: {},
+    viewState: {
+      scrollLeft: 0,
+      firstPosition: { lineNumber, column: 1 },
+      firstPositionDeltaTop: 0,
+    },
+  })
+
+  // The one SQL editor every SQL tab shares: it holds the active tab's model
+  // and that tab's cursor and scroll.
+  const showInEditor = (viewState: ReturnType<typeof viewStateAt>) => {
+    let shown: ReturnType<typeof viewStateAt> | null = viewState
+    let model = fakeModel("")
+    editor.editorRef.current = {
+      getModel: () => model,
+      setModel: (next: typeof model) => {
+        model = next
+        shown = null
+      },
+      saveViewState: () => shown,
+      restoreViewState: (next: ReturnType<typeof viewStateAt>) => {
+        shown = next
+      },
+      focus: () => undefined,
+    } as unknown as NonNullable<EditorContext["editorRef"]["current"]>
+    editor.monacoRef.current = {
+      editor: { createModel: fakeModel, setModelMarkers: () => undefined },
+    } as unknown as NonNullable<EditorContext["monacoRef"]["current"]>
+  }
+
+  const closed = { archived: true, archivedAt: 1, position: -1 }
+
+  it.each([
+    {
+      action: "renamed by the agent",
+      fields: {},
+      run: (b: number) => requireWorkspace().renameTab(b, "Renamed"),
+    },
+    {
+      action: "closed by the agent",
+      fields: {},
+      run: (b: number) => requireWorkspace().archiveTab(b),
+    },
+    {
+      action: "reopened by the agent",
+      fields: closed,
+      run: (b: number) => requireWorkspace().restoreTab(b),
+    },
+    {
+      action: "renamed from the tab bar",
+      fields: {},
+      run: (b: number) => editor.updateBuffer(b, { label: "Renamed" }),
+    },
+    {
+      action: "closed from the tab bar or the Tabs panel",
+      fields: {},
+      run: (b: number) => editor.closeBuffer(b),
+    },
+    {
+      action: "reopened from the Tabs panel",
+      fields: closed,
+      run: (b: number) => editor.restoreBuffer(b),
+    },
+  ])("keeps its own position when it is $action", async ({ fields, run }) => {
+    // Given SQL tab A in the editor with its cursor on line 1, and SQL tab B
+    // whose cursor was saved on line 200
+    const [, b] = await seed([
+      { label: "A", value: "select 1" },
+      {
+        label: "B",
+        value: "select 2",
+        editorViewState: viewStateAt(200),
+        ...fields,
+      },
+    ])
+    renderProvider({}, true)
+    await waitForReady()
+    showInEditor(viewStateAt(1))
+
+    // When B is changed while A is in the editor
+    await act(() => run(b))
+
+    // Then B keeps its own cursor, the one it reopens at
+    expect((await db.buffers.get(b))?.editorViewState).toEqual(viewStateAt(200))
+  })
+
+  it("saves the active tab's own position with its edits", async () => {
+    // Given SQL tab A in the editor with its cursor on line 40
+    const [a] = await seed([
+      { label: "A", value: "select 1", editorViewState: viewStateAt(1) },
+      { label: "B", value: "select 2" },
+    ])
+    renderProvider()
+    await waitForReady()
+    showInEditor(viewStateAt(40))
+
+    // When A's text changes
+    await act(() => editor.updateBuffer(a, { value: "select 10" }))
+
+    // Then A is saved with the cursor on line 40
+    expect(await db.buffers.get(a)).toMatchObject({
+      value: "select 10",
+      editorViewState: viewStateAt(40),
+    })
+  })
+})
+
 describe("EditorProvider: adding tabs", () => {
   it("assigns distinct positions and default names to concurrent creations", async () => {
     // Given one open tab and the same creation callback for both requests

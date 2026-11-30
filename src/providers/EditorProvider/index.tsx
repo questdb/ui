@@ -825,7 +825,12 @@ export const EditorProvider: React.FC = ({ children }) => {
     payload,
     setNewActiveBuffer = false,
   ) => {
-    const editorViewState = editorRef.current?.saveViewState()
+    // The SQL editor holds the active tab's cursor and scroll; for any other
+    // tab it would save the active tab's position as that tab's.
+    const editorViewState =
+      id === activeBufferRef.current.id
+        ? editorRef.current?.saveViewState()
+        : undefined
     const bufferType = await bufferStore.getBufferTypeById(id)
     let newPosition = null
 
