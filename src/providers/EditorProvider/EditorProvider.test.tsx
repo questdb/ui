@@ -33,6 +33,7 @@ import {
 } from "../../utils/notebooks/notebookController"
 import * as notebookControllers from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
+import { notebookErrorHint } from "../../utils/notebooks/notebookToolMessages"
 import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
 import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
@@ -52,7 +53,13 @@ import { NotebookWorkspaceBridge } from "../../scenes/Editor/Notebook/NotebookWo
 import { createModelToolsClient } from "../../utils/ai/aiAssistant"
 import type { Client } from "../../utils/questdb/client"
 import { dispatchTool } from "../../utils/tools/dispatch"
-import { ALL_DEFINITIONS } from "../../utils/tools/tools"
+import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
+import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
+import type { ToolSurface } from "../../utils/ai/types"
+import {
+  ALL_DEFINITIONS,
+  RETIRED_MCP_TOOL_REPLACEMENTS,
+} from "../../utils/tools/tools"
 import type { Permissions } from "../../utils/tools/permissions"
 import {
   loadSnapshotCellIds,
@@ -947,6 +954,150 @@ describe("EditorProvider: agent tab tools and keyboard focus", () => {
   it.each(backgroundCases)(
     "$tool on a background $tab leaves keyboard focus where the user is typing",
     runOnBackgroundTab,
+  )
+})
+
+describe("EditorProvider: malformed agent tab tool calls", () => {
+  const missingBufferId = "buffer_id is required: a number."
+
+  // The console agent's call, with the tool context its chat providers pass,
+  // and an MCP bridge's call, each answering as its client sees it.
+  const surfaces: Record<
+    ToolSurface,
+    (
+      tool: string,
+      args: Record<string, unknown>,
+    ) => Promise<{ isError: boolean; text: string }>
+  > = {
+    ai: async (tool, args) => {
+      const out = await dispatchTool(
+        tool,
+        args,
+        createModelToolsClient({} as Client),
+        () => undefined,
+        allGranted,
+        dqlValidator,
+        undefined,
+        { notebookFreshness: createNotebookFreshness() },
+      )
+      return { isError: out.is_error === true, text: out.content }
+    },
+    mcp: async (tool, args) => {
+      const out = await dispatchMCPTool(
+        {
+          v: "0.5.0",
+          type: "tool_call",
+          requestId: `r-${tool}`,
+          name: tool,
+          arguments: args,
+          deadlineMs: 15_000,
+        },
+        {
+          modelToolsClient: createModelToolsClient({} as Client),
+          freshness: createNotebookFreshness(),
+          metaToolContext: {
+            getActiveBufferId: () => null,
+            getWorkspace: () => null,
+            getDigest: () => null,
+          },
+          permissions: { get: () => allGranted, consumeDirty: () => false },
+          validateSql: dqlValidator,
+        },
+      )
+      return { isError: out.isError === true, text: out.content[0].text }
+    },
+  }
+
+  // Each tool on the surfaces that offer it; the retired delete_notebook only
+  // reaches the console from a bridge.
+  const surfacesOf = (tool: string): ToolSurface[] =>
+    RETIRED_MCP_TOOL_REPLACEMENTS.has(tool)
+      ? ["mcp"]
+      : (ALL_DEFINITIONS.find((definition) => definition.name === tool)
+          ?.surfaces ?? [])
+
+  const malformedCalls: Array<{
+    call: string
+    tool: string
+    args: (notebook: number) => Record<string, unknown>
+    message: (notebook: number) => string
+  }> = [
+    {
+      call: "rename_tab without a label",
+      tool: "rename_tab",
+      args: (notebook) => ({ buffer_id: notebook }),
+      message: () => "label is required: a string of 1 to 100 characters.",
+    },
+    {
+      call: "rename_tab with a numeric label",
+      tool: "rename_tab",
+      args: (notebook) => ({ buffer_id: notebook, label: 5 }),
+      message: () => "label must be a string of 1 to 100 characters; got 5.",
+    },
+    {
+      call: "rename_tab without a buffer_id",
+      tool: "rename_tab",
+      args: () => ({ label: "x" }),
+      message: () => missingBufferId,
+    },
+    ...[
+      "archive_tab",
+      "restore_tab",
+      "activate_tab",
+      "delete_tab",
+      "delete_notebook",
+    ].map((tool) => ({
+      call: `${tool} without a buffer_id`,
+      tool,
+      args: () => ({}),
+      message: () => missingBufferId,
+    })),
+    {
+      call: "archive_tab with a buffer_id string",
+      tool: "archive_tab",
+      args: (notebook) => ({ buffer_id: String(notebook) }),
+      message: (notebook) => `buffer_id must be a number; got "${notebook}".`,
+    },
+  ]
+
+  it.each(
+    malformedCalls.flatMap((malformed) =>
+      surfacesOf(malformed.tool).map((surface) => ({ ...malformed, surface })),
+    ),
+  )(
+    "answers $call on the $surface surface with a validation error and changes no tab",
+    async ({ surface, tool, args, message }) => {
+      // Given SQL tab A, active, and notebook N
+      const [a, notebook] = await seed([
+        { label: "A", value: "select 1" },
+        {
+          label: "N",
+          notebookViewState: {
+            cells: [{ id: "c1", position: 0, value: "select 1" }],
+          },
+        },
+      ])
+      renderProvider({}, true)
+      await waitForReady()
+      const before = await db.buffers.toArray()
+
+      // When the agent makes the malformed call
+      let result: { isError: boolean; text: string } | undefined
+      await act(async () => {
+        result = await surfaces[surface](tool, args(notebook))
+      })
+
+      // Then it gets a validation error naming the argument, with a hint
+      expect(result?.isError).toBe(true)
+      expect(JSON.parse(result?.text ?? "")).toEqual({
+        error_code: "validation",
+        message: `VALIDATION_ERROR: ${message(notebook)}`,
+        hint: notebookErrorHint("validation"),
+      })
+      // And every tab, and the active one, stay as they were
+      expect(await db.buffers.toArray()).toEqual(before)
+      expect(await activeId()).toBe(a)
+    },
   )
 })
 
