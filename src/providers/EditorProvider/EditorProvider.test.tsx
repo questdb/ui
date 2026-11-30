@@ -30,6 +30,7 @@ import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
 import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
 import { StoreKey } from "../../utils/localStorage/types"
+import type { ExampleStartup } from "../../utils/examples/exampleLink"
 import {
   on,
   requireWorkspace,
@@ -2259,4 +2260,129 @@ describe("EditorProvider: example links", () => {
     expect(toastError).toHaveBeenCalled()
     expect(location.search).toBe("?keep=yes")
   })
+})
+
+// Each console tab's context, by its index among console tabs (browser tabs)
+// rendered together on one IndexedDB and localStorage.
+const consoleTabs: EditorContext[] = []
+const ConsoleTabProbe = ({ index }: { index: number }) => {
+  consoleTabs[index] = useEditor()
+  return <div data-hook={`console-tab-ready-${index}`} />
+}
+
+describe("EditorProvider: one example opened by two console tabs at once", () => {
+  const example = { id: "trades", title: "Trades", path: "t.json" }
+  const view: NotebookViewState = {
+    cells: [{ id: "c1", position: 0, value: "select 1" }],
+  }
+  // Every way a console tab opens an example, named as the open is tracked:
+  // at startup (a first visit on a showcase deployment, or a `?templateId=`
+  // link), and by a click on the example's row in the Tabs panel. A new
+  // startup source fails to compile here until it is given a case.
+  type ExampleOpenSource =
+    | Extract<ExampleStartup, { kind: "open" }>["source"]
+    | "manual"
+  const exampleOpenSources: Record<ExampleOpenSource, ExampleOpenSource> = {
+    automatic: "automatic",
+    link: "link",
+    manual: "manual",
+  }
+  // Each source in two console tabs, and the pairs one visitor can make: a
+  // first visit beside a link, and a link beside a click in an open console.
+  const sourcePairs: Array<[ExampleOpenSource, ExampleOpenSource]> = [
+    ...Object.values(exampleOpenSources).map(
+      (source): [ExampleOpenSource, ExampleOpenSource] => [source, source],
+    ),
+    ["automatic", "link"],
+    ["link", "manual"],
+  ]
+
+  it.fails.each(sourcePairs.map((sources) => ({ sources })))(
+    "leaves one copy of the example, run once, for $sources",
+    async ({ sources }) => {
+      // Given a fresh workspace and an example file that loads only when
+      // released
+      consoleTabs.length = 0
+      await seed([{ value: "" }])
+      if (sources.includes("manual")) {
+        localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      }
+      const respond: Array<(response: Response) => void> = []
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>((resolve) => respond.push(resolve))),
+      )
+      const runCell = vi.fn(() =>
+        Promise.resolve({ success: true, queryCount: 1, results: ["OK"] }),
+      )
+      vi.spyOn(notebookControllers, "withBoundNotebook").mockImplementation(
+        async (bufferId, run) =>
+          run({
+            bufferId,
+            kind: "live",
+            readView: () => Promise.resolve(view),
+            mutate: vi.fn(),
+            mutateWithResultStatus: vi.fn(),
+            runCell,
+          }),
+      )
+
+      // When two console tabs ask for it before either file arrives
+      for (const [index, source] of sources.entries()) {
+        history.replaceState(
+          null,
+          "",
+          source === "link" ? `/?templateId=${example.id}` : "/",
+        )
+        renderProvider(
+          { exampleDashboards: [example] },
+          false,
+          <ConsoleTabProbe index={index} />,
+        )
+      }
+      // A console tab opening the example at startup shows its spinner once it
+      // has read the stored tabs
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll('[data-hook="example-dashboard-loading"]'),
+        ).toHaveLength(sources.filter((source) => source !== "manual").length),
+      )
+      const opening: Array<Promise<void>> = []
+      for (const [index, source] of sources.entries()) {
+        if (source !== "manual") continue
+        await findHook(`console-tab-ready-${index}`)
+        act(() => {
+          opening.push(consoleTabs[index].openExampleDashboard(example))
+        })
+      }
+      await waitFor(() => expect(respond).toHaveLength(2))
+      await act(async () => {
+        for (const release of respond) {
+          release(new Response(JSON.stringify(exampleFile("Trades"))))
+        }
+        await Promise.all(opening)
+      })
+
+      // Then one copy exists, both console tabs show it, and its cell ran once
+      await waitFor(() =>
+        expect(consoleTabs.map((tab) => tab.activeBuffer.templateId)).toEqual([
+          example.id,
+          example.id,
+        ]),
+      )
+      const copies = (await bufferStore.getAll()).filter(
+        (buffer) => buffer.templateId === example.id,
+      )
+      expect(copies).toHaveLength(1)
+      expect(copies[0].archived).toBeFalsy()
+      expect(consoleTabs.map((tab) => tab.activeBuffer.id)).toEqual([
+        copies[0].id,
+        copies[0].id,
+      ])
+      await waitFor(() => expect(runCell).toHaveBeenCalled())
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+      expect(runCell).toHaveBeenCalledTimes(1)
+      expect(toastError).not.toHaveBeenCalled()
+    },
+  )
 })
