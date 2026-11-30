@@ -99,10 +99,12 @@ export default defineConfig(({ mode }) => {
           ],
         },
       }),
-      checker({
-        typescript: true,
-        overlay: false,
-      }),
+      // Vitest reads this config; a type checker per test run costs ~2.6 GB.
+      !process.env.VITEST &&
+        checker({
+          typescript: true,
+          overlay: false,
+        }),
       wasm(),
       topLevelAwait(),
       viteStaticCopy({
