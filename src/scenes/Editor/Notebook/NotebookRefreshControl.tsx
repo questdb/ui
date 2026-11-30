@@ -7,6 +7,7 @@ import { useTriggerTooltip } from "./cells/useTriggerTooltip"
 import {
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookMode,
   useNotebookState,
 } from "./NotebookProvider"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
@@ -47,6 +48,7 @@ export const NotebookRefreshControl: React.FC = () => {
   const { refreshAllCells, resetAutoRefreshOverrides, updateSettings } =
     useNotebookActions()
   const bufferId = useNotebookBufferId()
+  const canResetOverrides = useNotebookMode() === "edit"
   const trackEvent = useNotebookTelemetry()
   const cellRefresh = useCellRefresh()
   const storedDefault = settings.autoRefreshDefault
@@ -134,7 +136,7 @@ export const NotebookRefreshControl: React.FC = () => {
               onSelect={handleSelectDefault}
               onClose={() => handleMenuOpenChange(false)}
             />
-            {overrideCount > 0 && (
+            {canResetOverrides && overrideCount > 0 && (
               <>
                 <SelectMenu.Divider />
                 <DropdownMenu.Item

@@ -3,7 +3,15 @@ import styled from "styled-components"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
-import { buildEchartsOption } from "../CellChart/buildEchartsOption"
+import {
+  buildEchartsOption,
+  withLegendSelection,
+} from "../CellChart/buildEchartsOption"
+import {
+  FULL_ZOOM_WINDOW,
+  type ZoomValues,
+  type ZoomWindow,
+} from "../CellChart/chartZoomWindow"
 import {
   ChartRenderer,
   type ChartRendererHandle,
@@ -30,11 +38,19 @@ import {
   getChartZoom,
   setChartZoom,
 } from "../cellVirtualization/chartZoomStore"
+import {
+  getChartLegend,
+  setChartLegend,
+} from "../cellVirtualization/chartLegendStore"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import type { ChartSettingsTelemetry } from "../CellChart/chartSettingsTelemetry"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookMode,
+} from "../NotebookProvider"
 import { PaneEmptyState } from "../PaneEmptyState"
 
 const NO_RESULTS: QueryExecResult[] = []
@@ -99,7 +115,6 @@ const VisuallyHiddenStatus = styled.span`
 
 type Props = {
   cell: NotebookCell
-  isFocused: boolean
   refreshIntervalMs: number | undefined
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
@@ -107,7 +122,6 @@ type Props = {
 
 export const DrawCanvas: React.FC<Props> = ({
   cell,
-  isFocused,
   refreshIntervalMs,
   onConfigChange,
   onRetryUnmountWhileFocused,
@@ -156,14 +170,12 @@ export const DrawCanvas: React.FC<Props> = ({
       "Chart settings were updated by the assistant. Reopen chart configuration to edit.",
   })
   const bufferId = useNotebookBufferId()
+  const previewing = useNotebookMode() === "preview"
   const drawState = useCellFetchSelector(cell.id, selectDrawState, shallowEqual)
   const { loading } = useChartLoading(cell)
 
-  const [zoomStart, setZoomStart] = useState(
-    () => getChartZoom(cell.id)?.start ?? 0,
-  )
-  const [zoomEnd, setZoomEnd] = useState(
-    () => getChartZoom(cell.id)?.end ?? 100,
+  const [zoom, setZoom] = useState<ZoomWindow>(
+    () => getChartZoom(cell.id) ?? FULL_ZOOM_WINDOW,
   )
 
   const chartRendererRef = useRef<ChartRendererHandle | null>(null)
@@ -192,18 +204,16 @@ export const DrawCanvas: React.FC<Props> = ({
   }, [drawnOnce, cell.id, updateCell])
 
   const handleZoomChange = useCallback(
-    (start: number, end: number) => {
-      setZoomStart(start)
-      setZoomEnd(end)
-      setChartZoom(cell.id, start, end)
+    (start: number, end: number, values?: ZoomValues) => {
+      setZoom(values ? { start, end, values } : { start, end })
+      setChartZoom(cell.id, start, end, values)
     },
     [cell.id],
   )
 
   const handleResetZoom = useCallback(() => {
     chartRendererRef.current?.resetZoom()
-    setZoomStart(0)
-    setZoomEnd(100)
+    setZoom(FULL_ZOOM_WINDOW)
     setChartZoom(cell.id, 0, 100)
   }, [cell.id])
 
@@ -224,9 +234,19 @@ export const DrawCanvas: React.FC<Props> = ({
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
+  // The legend is read when the option is built: a refresh keeps what ECharts
+  // shows, and a remount restores it.
   const option = useMemo(
-    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
-    [resolution],
+    () =>
+      withLegendSelection(
+        buildEchartsOption(resolution.chart, resolution.renderQueries),
+        getChartLegend(cell.id),
+      ),
+    [resolution, cell.id],
+  )
+  const handleLegendSelect = useCallback(
+    (selected: Record<string, boolean>) => setChartLegend(cell.id, selected),
+    [cell.id],
   )
 
   const empty =
@@ -306,23 +326,25 @@ export const DrawCanvas: React.FC<Props> = ({
             ref={chartRendererRef}
             option={option}
             onZoomChange={handleZoomChange}
-            isFocused={isFocused}
+            onLegendSelect={handleLegendSelect}
             animate={animatesAt(refreshIntervalMs)}
-            zoomWindow={{ start: zoomStart, end: zoomEnd }}
+            zoomWindow={zoom}
           />
         </Canvas>
       )}
-      <ChartSettingsDrawer
-        open={settingsDrawer.open}
-        appearInPlace={settingsDrawer.appearInPlace}
-        onClose={settingsDrawer.close}
-        initialDraft={settingsDrawer.initialDraft}
-        onDraftChange={settingsDrawer.keepDraft}
-        tabs={resolution.tabs}
-        config={resolution.effectiveConfig}
-        onSave={onConfigChange}
-        telemetry={notebookChartSettingsTelemetry}
-      />
+      {!previewing && (
+        <ChartSettingsDrawer
+          open={settingsDrawer.open}
+          appearInPlace={settingsDrawer.appearInPlace}
+          onClose={settingsDrawer.close}
+          initialDraft={settingsDrawer.initialDraft}
+          onDraftChange={settingsDrawer.keepDraft}
+          tabs={resolution.tabs}
+          config={resolution.effectiveConfig}
+          onSave={onConfigChange}
+          telemetry={notebookChartSettingsTelemetry}
+        />
+      )}
     </Wrapper>
   )
 }

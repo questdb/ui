@@ -3,6 +3,7 @@ import { toast } from "../components"
 import { useEditor } from "../providers/EditorProvider"
 import { bufferStore, MAX_BUFFER_NAME_LENGTH } from "../store/buffers"
 import { buildPersistPayload } from "../scenes/Editor/Notebook/notebookUtils"
+import { partsOf } from "../utils/notebooks/notebookDexieView"
 import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapshot"
 import {
   createTransferCells,
@@ -98,12 +99,7 @@ export const useNotebookTransfer = () => {
       const created = await addBuffer(
         {
           label,
-          notebookViewState: buildPersistPayload(
-            view.cells,
-            view.focusedCellId ?? null,
-            null,
-            view.settings,
-          ),
+          notebookViewState: buildPersistPayload(partsOf(view)),
         },
         {
           activate: false,

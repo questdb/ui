@@ -55,7 +55,7 @@ vi.mock("../utils/notebooks/notebookTransfer", () => ({
   createTransferView: vi.fn(),
 }))
 vi.mock("../scenes/Editor/Notebook/notebookUtils", () => ({
-  buildPersistPayload: (cells: unknown) => ({ cells }),
+  buildPersistPayload: ({ cells }: { cells: unknown }) => ({ cells }),
 }))
 
 const request = {

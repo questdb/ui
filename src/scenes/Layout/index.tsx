@@ -49,6 +49,7 @@ import { EventType } from "../../modules/EventBus/types"
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
 import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
+import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
   display: flex;
@@ -116,31 +117,38 @@ const Layout = () => {
         <AIConversationProvider>
           <AIStatusProvider>
             <MCPBridgeProvider>
-              <TopBar />
-              <Warnings />
-              <Root>
-                <Main>
-                  <Page>
-                    <Console />
-                  </Page>
-                </Main>
+              <FullscreenProvider>
+                <ConsoleChrome>
+                  <TopBar />
+                  <Warnings />
+                </ConsoleChrome>
+                <Root>
+                  <Main>
+                    <Page>
+                      <Console />
+                    </Page>
+                  </Main>
 
-                <Sidebar align="top">
-                  <AIChatButton />
-                  <TableDetailsButton />
-                  <QueryActivityButton />
-                  <News />
-                  <Help />
-                </Sidebar>
-                <TableDetailsDrawer />
-                <QueryActivityDrawer />
-                <AIChatWindowLazy />
-              </Root>
+                  <ConsoleChrome>
+                    <Sidebar align="top">
+                      <AIChatButton />
+                      <TableDetailsButton />
+                      <QueryActivityButton />
+                      <News />
+                      <Help />
+                    </Sidebar>
+                  </ConsoleChrome>
+                  <TableDetailsDrawer />
+                  <QueryActivityDrawer />
+                  <AIChatWindowLazy />
+                </Root>
 
-              <SideMenu />
-
-              <Footer />
-              <NotebookOnboardingModal />
+                <ConsoleChrome>
+                  <SideMenu />
+                  <Footer />
+                </ConsoleChrome>
+                <NotebookOnboardingModal />
+              </FullscreenProvider>
             </MCPBridgeProvider>
           </AIStatusProvider>
         </AIConversationProvider>

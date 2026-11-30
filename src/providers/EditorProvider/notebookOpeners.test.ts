@@ -17,6 +17,12 @@ const ran = (): RunCellSummary => ({
   queryCount: 1,
   results: ["OK"],
 })
+const openedMidRun = (): RunCellSummary => ({
+  success: false,
+  queryCount: 0,
+  results: [],
+  interruption: "mounted",
+})
 const denied = (): RunCellSummary => ({
   success: false,
   queryCount: 0,
@@ -64,6 +70,22 @@ describe("runCellsAutomatically", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
+  it("runs a cell again in the notebook opened while it ran", async () => {
+    // Given a cell whose background run the user interrupts by opening the
+    // notebook, and which then runs in the open notebook
+    const outcomes = [openedMidRun(), ran()]
+    const runCell = bindNotebook({
+      a: () => Promise.resolve(outcomes.shift() ?? ran()),
+    })
+
+    // When the cell is run automatically
+    await runCellsAutomatically(1, ["a"])
+
+    // Then it runs a second time, and nothing is reported
+    expect(runCell).toHaveBeenCalledTimes(2)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
   it("keeps going after a failed or refused cell and reports how many did not run", async () => {
     // Given a cell that fails and a cell the gate refuses before a good one
     const runCell = bindNotebook({
@@ -97,18 +119,46 @@ describe("runCellsAutomatically", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
-  it("stops quietly when the notebook is closed meanwhile", async () => {
-    // Given a notebook closed while its first cell runs
+  it("reports nothing when the notebook is closed meanwhile", async () => {
+    // Given a notebook closed while its cells run
     const runCell = bindNotebook({
       a: () => Promise.reject(new NotebookToolError("archived", "closed")),
-      b: () => Promise.resolve(ran()),
+      b: () => Promise.reject(new NotebookToolError("deleted", "gone")),
     })
 
     // When the cells are run automatically
     await runCellsAutomatically(1, ["a", "b"])
 
-    // Then no other cell runs and nothing is reported
-    expect(runCell).toHaveBeenCalledTimes(1)
+    // Then nothing is reported
+    expect(runCell).toHaveBeenCalledTimes(2)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("runs the cells side by side", async () => {
+    // Given a first cell whose run has not finished
+    let finishFirst = () => {}
+    const runCell = bindNotebook({
+      a: () =>
+        new Promise<RunCellSummary>((resolve) => {
+          finishFirst = () => resolve(ran())
+        }),
+      b: () => Promise.resolve(ran()),
+    })
+
+    // When the cells are run automatically
+    const running = runCellsAutomatically(1, ["a", "b"])
+
+    // Then the second cell starts without waiting for the first
+    await vi.waitFor(() =>
+      expect(runCell).toHaveBeenCalledWith(
+        "b",
+        undefined,
+        undefined,
+        expect.anything(),
+      ),
+    )
+    finishFirst()
+    await running
     expect(toastError).not.toHaveBeenCalled()
   })
 })

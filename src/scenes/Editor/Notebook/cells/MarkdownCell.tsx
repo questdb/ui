@@ -470,3 +470,5 @@ const MarkdownCellInner: React.FC<Props> = ({
 }
 
 export const MarkdownCell = React.memo(MarkdownCellInner)
+
+export { Body as MarkdownBody, Rendered as RenderedMarkdown }

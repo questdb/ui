@@ -17,6 +17,7 @@ import type {
   CellType,
   ErrorQueryResult,
   NotebookCell,
+  NotebookMode,
   NotebookSettings,
   NotebookVariable,
   NotebookViewState,
@@ -31,6 +32,7 @@ import {
   exceedsCellNameLimit,
 } from "../../../store/notebook"
 import { sanitizeForPromptContext } from "../../../utils/ai/sanitizeForPromptContext"
+import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { sqlHash } from "../../../utils/sqlHash"
 import type { ChartConfig, QueryChart } from "./CellChart/chartTypes"
@@ -514,16 +516,30 @@ export const stripCellResults = (cells: NotebookCell[]): NotebookCell[] =>
     return persisted
   })
 
-export const buildPersistPayload = (
+// Default display state is left out, so a notebook nobody switched to Preview
+// or Fullscreen keeps the document shape it had before either existed.
+// The maximized cell is shared by both modes, but Preview shows a maximized
+// Markdown cell at its normal size: there is nothing to read more of.
+export const shownMaximizedCell = (
   cells: NotebookCell[],
-  focusedCellId: string | null,
   maximizedCellId: string | null,
-  settings: NotebookViewState["settings"],
-): NotebookViewState => ({
-  cells: stripCellResults(cells),
-  focusedCellId: focusedCellId ?? undefined,
-  maximizedCellId: maximizedCellId ?? undefined,
-  settings,
+  notebookMode: NotebookMode,
+): NotebookCell | undefined =>
+  maximizedCellId === null
+    ? undefined
+    : cells.find(
+        (cell) =>
+          cell.id === maximizedCellId &&
+          (notebookMode === "edit" || cell.type !== "markdown"),
+      )
+
+export const buildPersistPayload = (parts: ViewParts): NotebookViewState => ({
+  cells: stripCellResults(parts.cells),
+  focusedCellId: parts.focusedCellId ?? undefined,
+  maximizedCellId: parts.maximizedCellId ?? undefined,
+  notebookMode: parts.notebookMode === "preview" ? "preview" : undefined,
+  fullscreen: parts.fullscreen ? true : undefined,
+  settings: parts.settings,
 })
 
 type MergeLayoutOptions = {

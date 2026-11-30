@@ -15,9 +15,9 @@ import { SessionEndedError } from "../../modules/OAuth2/session"
 import type { NotebookCell } from "../../store/notebook"
 import {
   cellsToRunAfterApply,
-  runCellsAfterApply,
   type CellRunOutcome,
 } from "../notebooks/runCellsAfterApply"
+import { runCellsRetryingOpened } from "../notebooks/runCellsRetryingOpened"
 
 export type MonitoringRequest = {
   target: MonitoringTarget
@@ -32,9 +32,6 @@ export type MonitoringOpenResult = {
   // First runs of a created dashboard's grid cells.
   runs?: CellRunOutcome[]
 }
-
-const wasOpenedMidRun = (run: CellRunOutcome): boolean =>
-  "summary" in run && run.summary.interruption === "mounted"
 
 const requests = new Map<string, Promise<MonitoringOpenResult | undefined>>()
 
@@ -63,32 +60,18 @@ export const openMonitoringDashboard = (
   const requireSession = () => {
     if (!session.isCurrent()) throw new SessionEndedError()
   }
-  const firstRuns = async (
+  // A tab closed meanwhile fails its runs as deleted or archived, which is not
+  // reported.
+  const firstRuns = (
     bufferId: number,
     toRun: NotebookCell[],
-  ): Promise<CellRunOutcome[]> => {
-    const cells = toRun.map((cell) => ({ cellId: cell.id, sql: cell.value }))
-    const gate = { kind: "autoRun", initiator: "user" } as const
-    const runs = await runCellsAfterApply(bufferId, cells, abort.signal, gate)
-    // The tab is in the tab bar while its first runs are in flight. If the user
-    // opens it then, a background run's result is refused at commit (the live
-    // notebook owns the cell now) and nothing else would ever run the cell: its
-    // auto-refresh only starts once the cell has a result. Run those cells
-    // again; the run now goes to the open notebook. A tab closed meanwhile
-    // fails the run as deleted or archived, which is not reported.
-    const interrupted = new Set(
-      runs.filter(wasOpenedMidRun).map((run) => run.cellId),
-    )
-    if (interrupted.size === 0) return runs
-    const retried = await runCellsAfterApply(
+  ): Promise<CellRunOutcome[]> =>
+    runCellsRetryingOpened(
       bufferId,
-      cells.filter((cell) => interrupted.has(cell.cellId)),
+      toRun.map((cell) => ({ cellId: cell.id, sql: cell.value })),
       abort.signal,
-      gate,
+      { kind: "autoRun", initiator: "user" },
     )
-    const byCell = new Map(retried.map((run) => [run.cellId, run]))
-    return runs.map((run) => byCell.get(run.cellId) ?? run)
-  }
   const open = async (): Promise<MonitoringOpenResult | undefined> => {
     requireSession()
     const buffers = await bufferStore.getAll()

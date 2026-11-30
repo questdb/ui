@@ -3,7 +3,7 @@ import type {
   AutoRefresh,
   CellType,
   NotebookCell,
-  NotebookSettings,
+  NotebookMode,
   NotebookVariable,
   NotebookViewState,
 } from "../../../store/notebook"
@@ -29,6 +29,7 @@ import {
 import { snapshotResultsHaveMatchingStatement } from "../../../scenes/Editor/Notebook/statementIdentity"
 import { removeNotebookCellLayouts } from "../../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { clearChartZoom } from "../../../scenes/Editor/Notebook/cellVirtualization/chartZoomStore"
+import { clearChartLegends } from "../../../scenes/Editor/Notebook/cellVirtualization/chartLegendStore"
 import {
   deleteCellSnapshot,
   loadCellSnapshot,
@@ -147,8 +148,7 @@ export type NotebookControllerActions = {
     run: (parts: ViewParts) => NotebookTransitionResult<T>,
   ) => Promise<T>
   getCellsSnapshot: () => NotebookCell[]
-  getSettings: () => NotebookSettings
-  getMaximizedCellId: () => string | null
+  readDocument: () => Omit<ViewParts, "cells">
   flushChartSnapshots: () => Promise<void>
 }
 
@@ -175,6 +175,7 @@ export type ApplyNotebookStateRequest = {
   layoutMode?: "list" | "grid" | null
   autoRefreshDefault?: AutoRefresh | null
   maximizedCellId?: string | null
+  notebookMode?: NotebookMode | null
   variables?: NotebookVariable[] | null
   cells: ApplyNotebookStateCellRequest[]
 }
@@ -274,13 +275,16 @@ export const createNotebookController = (
     kind: "live",
     mutate,
     mutateWithResultStatus,
-    readView: () =>
-      Promise.resolve({
+    readView: () => {
+      const document = liveActionsRef.current.readDocument()
+      return Promise.resolve({
         cells: liveActionsRef.current.getCellsSnapshot(),
-        settings: { ...liveActionsRef.current.getSettings() },
-        maximizedCellId:
-          liveActionsRef.current.getMaximizedCellId() ?? undefined,
-      }),
+        settings: { ...document.settings },
+        maximizedCellId: document.maximizedCellId ?? undefined,
+        notebookMode: document.notebookMode,
+        fullscreen: document.fullscreen,
+      })
+    },
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),
@@ -444,6 +448,7 @@ export const createDexieNotebookController = (
             void deleteCellSnapshot(bufferId, cellId).catch(() => undefined)
             removeNotebookCellLayouts(bufferId, cellId)
             clearChartZoom(cellId)
+            clearChartLegends([cellId])
           }
         }
         const outdatedSnapshots = await snapshotsOutdatedBy(

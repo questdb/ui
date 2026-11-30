@@ -12,7 +12,10 @@ import {
 } from "../../../components"
 import { AISparkle } from "../../../components/AISparkle"
 import {
+  CornersInIcon,
+  CornersOutIcon,
   DownloadSimpleIcon,
+  EyeIcon,
   NotebookIcon,
   PencilSimpleLineIcon,
 } from "@phosphor-icons/react"
@@ -28,7 +31,7 @@ import {
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { exportBuffers } from "../Monaco/exportTabs"
 import { useNotebookActions, useNotebookState } from "./NotebookProvider"
-import type { NotebookLayoutMode } from "../../../store/notebook"
+import type { NotebookLayoutMode, NotebookMode } from "../../../store/notebook"
 import { BufferType, MAX_BUFFER_NAME_LENGTH } from "../../../store/buffers"
 import { useEditor } from "../../../providers/EditorProvider"
 import { useAIConversationActions } from "../../../providers/AIConversationProvider"
@@ -206,10 +209,66 @@ const TooltipButton: React.FC<{
   </Tooltip>
 )
 
+const NotebookModeToggle = ({
+  notebookMode,
+  onChange,
+}: {
+  notebookMode: NotebookMode
+  onChange: (next: NotebookMode) => void
+}) =>
+  notebookMode === "preview" ? (
+    <Button
+      variant="secondary"
+      prefixIcon={<PencilSimpleLineIcon size={18} />}
+      onClick={() => onChange("edit")}
+      dataHook="notebook-edit"
+    >
+      Edit
+    </Button>
+  ) : (
+    <Button
+      variant="secondary"
+      prefixIcon={<EyeIcon size={18} />}
+      onClick={() => onChange("preview")}
+      dataHook="notebook-preview"
+    >
+      Preview
+    </Button>
+  )
+
+const FullscreenToggle = ({
+  fullscreen,
+  onChange,
+}: {
+  fullscreen: boolean
+  onChange: (next: boolean) => void
+}) => {
+  const label = fullscreen ? "Exit fullscreen" : "Fullscreen"
+  return (
+    <TooltipButton tooltip={label}>
+      <Button
+        variant="secondary"
+        onClick={() => onChange(!fullscreen)}
+        aria-label={label}
+        dataHook="notebook-fullscreen"
+      >
+        {fullscreen ? (
+          <CornersInIcon size={18} />
+        ) : (
+          <CornersOutIcon size={18} />
+        )}
+      </Button>
+    </TooltipButton>
+  )
+}
+
 export const NotebookToolbar: React.FC = () => {
   const trackEvent = useNotebookTelemetry()
-  const { cells, settings, batchRun } = useNotebookState()
-  const { updateSettings } = useNotebookActions()
+  const { cells, settings, batchRun, notebookMode, fullscreen } =
+    useNotebookState()
+  const { updateSettings, setNotebookMode, setFullscreen } =
+    useNotebookActions()
+  const previewing = notebookMode === "preview"
   const { activeBuffer, buffers, duplicateNotebook, updateBuffer } = useEditor()
   const { openNotebookChat } = useAIConversationActions()
   const { canUse, status: aiStatus } = useAIStatus()
@@ -304,6 +363,22 @@ export const NotebookToolbar: React.FC = () => {
     }
   }
 
+  const handleNotebookModeChange = (next: NotebookMode) => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+      mode: next,
+      trigger: "button",
+    })
+    setNotebookMode(next)
+  }
+
+  const handleFullscreenChange = (next: boolean) => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE, {
+      fullscreen: next,
+      trigger: "button",
+    })
+    setFullscreen(next)
+  }
+
   const handleBuildWithAI = () => {
     if (typeof activeBuffer.id !== "number") return
     void trackEvent(ConsoleEvent.NOTEBOOK_BUILD_WITH_AI, {
@@ -373,7 +448,7 @@ export const NotebookToolbar: React.FC = () => {
             <Name title={label} data-hook="notebook-toolbar-name">
               {label}
             </Name>
-            {hasBuffer && (
+            {hasBuffer && !previewing && (
               <Tooltip content="Rename notebook">
                 <EditButton
                   onClick={startRename}
@@ -389,15 +464,18 @@ export const NotebookToolbar: React.FC = () => {
         <NotebookBatchControls />
       </NotebookIdentity>
       <ToolbarActions data-hook="notebook-toolbar-actions">
-        <TooltipButton tooltip={aiTooltip}>
-          <BuildWithAIButton
-            disabled={!canUse || isOperationInProgress || !hasBuffer}
-            onClick={handleBuildWithAI}
-            aria-label="Build with AI"
-          >
-            <AISparkle size={18} variant="hollow" />
-          </BuildWithAIButton>
-        </TooltipButton>
+        {/* The AI chat docks beside the notebook, which Fullscreen hides. */}
+        {!fullscreen && (
+          <TooltipButton tooltip={aiTooltip}>
+            <BuildWithAIButton
+              disabled={!canUse || isOperationInProgress || !hasBuffer}
+              onClick={handleBuildWithAI}
+              aria-label="Build with AI"
+            >
+              <AISparkle size={18} variant="hollow" />
+            </BuildWithAIButton>
+          </TooltipButton>
+        )}
         <TooltipButton tooltip="Duplicate notebook">
           <Button
             variant="secondary"
@@ -425,13 +503,27 @@ export const NotebookToolbar: React.FC = () => {
             <DownloadSimpleIcon size={18} />
           </Button>
         </TooltipButton>
-        <VariablesPopover />
+        {!previewing && <VariablesPopover />}
         <NotebookRefreshControl />
-        <NotebookLayoutToggle
-          mode={mode}
-          onChange={handleModeChange}
-          ariaLabel="Notebook layout"
-        />
+        {!previewing && (
+          <NotebookLayoutToggle
+            mode={mode}
+            onChange={handleModeChange}
+            ariaLabel="Notebook layout"
+          />
+        )}
+        {!isArchived && (
+          <>
+            <FullscreenToggle
+              fullscreen={fullscreen}
+              onChange={handleFullscreenChange}
+            />
+            <NotebookModeToggle
+              notebookMode={notebookMode}
+              onChange={handleNotebookModeChange}
+            />
+          </>
+        )}
       </ToolbarActions>
     </Toolbar>
   )

@@ -95,7 +95,6 @@ const setup = () => {
       <CellRefreshProvider value={engine}>
         <DrawCanvas
           cell={cell}
-          isFocused={false}
           refreshIntervalMs={undefined}
           onConfigChange={() => {}}
           onRetryUnmountWhileFocused={() => {}}

@@ -46,6 +46,12 @@ import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+
+vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
 
 const cell = (
   id: string,
@@ -83,6 +89,8 @@ const mountLive = (
       settings: opts.settings ?? {},
       maximizedCellId: opts.maximizedCellId ?? null,
       focusedCellId: null,
+      notebookMode: "edit",
+      fullscreen: false,
     },
   }
   const inner =
@@ -2380,6 +2388,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         settings: {},
         maximizedCellId: null,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       },
     }
     const controller: NotebookController = {
@@ -2791,6 +2801,88 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("validation")
     expect(parsed.message).toMatch(/VALIDATION_ERROR/)
+  })
+
+  it("set_notebook_mode switches the notebook to Preview and reports the change once", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent switches it to Preview, twice
+    for (let i = 0; i < 2; i++) {
+      const res = await dispatchTool(
+        "set_notebook_mode",
+        { buffer_id: 1, mode: "preview" },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+      expect(res.is_error).toBeFalsy()
+    }
+
+    // Then the notebook is in Preview, and only the real change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(
+      vi
+        .mocked(trackEvent)
+        .mock.calls.filter(
+          ([event]) => event === ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        ),
+    ).toEqual([
+      [
+        ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        { notebookId: 1, mode: "preview", trigger: "agent" },
+      ],
+    ])
+  })
+
+  it("set_notebook_mode rejects a mode other than edit or preview", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+
+    // When the agent asks for an unknown mode
+    const res = await dispatchTool(
+      "set_notebook_mode",
+      { buffer_id: 1, mode: "present" },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the call fails and the notebook stays in Edit
+    expect(res.is_error).toBe(true)
+    expect(res.content).toMatch(/Invalid mode/)
+    expect(state.parts.notebookMode).toBe("edit")
+  })
+
+  it("apply_notebook_state switches the mode with notebook_mode", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("a", "SELECT 1")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent applies a state in Preview
+    await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        notebook_mode: "preview",
+        cells: [{ id: "a", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the notebook is in Preview, and the change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+      notebookId: 1,
+      mode: "preview",
+      trigger: "agent",
+    })
   })
 
   it("set_cell_maximized allows null to clear the spotlight", async () => {

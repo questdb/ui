@@ -5,7 +5,7 @@ import {
   EXAMPLE_LINK_NOT_FOUND,
   planExampleStartup,
   readExampleLink,
-  withoutTemplateParam,
+  withoutExampleLinkParams,
   type ExampleStartup,
 } from "./exampleLink"
 
@@ -330,9 +330,37 @@ describe("example links", () => {
   )
 })
 
-describe("withoutTemplateParam", () => {
+describe("withoutExampleLinkParams", () => {
   it("returns the search untouched when there is no template", () => {
-    expect(withoutTemplateParam("?a=1&b=%20")).toBe("?a=1&b=%20")
+    expect(withoutExampleLinkParams("?a=1&fullscreen=true")).toBe(
+      "?a=1&fullscreen=true",
+    )
+  })
+})
+
+describe("fullscreen example links", () => {
+  const read = (search: string) =>
+    readExampleLink({
+      search,
+      consoleConfig: { exampleDashboards: examples },
+      autoOpened: true,
+    })
+
+  it("opens a linked example in Fullscreen and consumes the parameter", () => {
+    // Given a template link that asks for Fullscreen
+    const link = read("?templateId=linked&fullscreen=true&keep=yes")
+
+    // Then the example opens in Fullscreen and the address keeps the rest
+    expect(link.fullscreen).toBe(true)
+    expect(link.search).toBe("?keep=yes")
+  })
+
+  it("ignores Fullscreen for a link to an unknown example", () => {
+    // Given a template link to an example this deployment does not have
+    const link = read("?templateId=missing&fullscreen=true")
+
+    // Then nothing opens in Fullscreen
+    expect(link.fullscreen).toBe(false)
   })
 })
 

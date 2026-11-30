@@ -31,6 +31,8 @@ const makeController = (
         settings: {},
         maximizedCellId: null,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       }).result,
     ),
   mutateWithResultStatus: (transition) =>
@@ -41,6 +43,8 @@ const makeController = (
           settings: {},
           maximizedCellId: null,
           focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
         },
         () => "unrequested",
       ).result,

@@ -21,6 +21,7 @@ import {
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
+import { runCellsRetryingOpened } from "../../utils/notebooks/runCellsRetryingOpened"
 import {
   buildTablePreviewCell,
   TABLE_PREVIEW_AUTO_REFRESH,
@@ -80,28 +81,27 @@ export const revealCellForEditing = (bufferId: number, cellId: string) => {
   eventBus.publish(EventType.NOTEBOOK_REVEAL_CELL)
 }
 
-// Runs cells through the auto-run gate, one at a time, so a write statement
-// never runs unattended. A cell that fails or is refused does not stop the
-// others, and the user is told how many did not run. A cell deleted meanwhile
-// is skipped; a notebook closed meanwhile stops the run.
+// Runs cells side by side through the auto-run gate, which classifies each
+// cell before it launches, so a write statement never runs unattended. A cell
+// that fails or is refused does not hold up the others, and the user is told
+// how many did not run. A cell deleted or a notebook closed meanwhile is not
+// reported.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
 ) => {
+  const runs = await runCellsRetryingOpened(
+    bufferId,
+    cellIds.map((cellId) => ({ cellId })),
+    undefined,
+    { kind: "autoRun", initiator: "user" },
+  )
   let notRun = 0
-  for (const cellId of cellIds) {
-    try {
-      const summary = await withBoundNotebook(bufferId, (controller) =>
-        controller.runCell(cellId, undefined, undefined, {
-          kind: "autoRun",
-          initiator: "user",
-        }),
-      )
-      if (summary.denied !== undefined) notRun += 1
-    } catch (error) {
-      if (isNotebookGone(error)) break
-      if (isCellGone(error)) continue
-      console.error("Could not run a cell automatically:", error)
+  for (const run of runs) {
+    if ("summary" in run) {
+      if (run.summary.denied !== undefined) notRun += 1
+    } else if (!isNotebookGone(run.error) && !isCellGone(run.error)) {
+      console.error("Could not run a cell automatically:", run.error)
       notRun += 1
     }
   }

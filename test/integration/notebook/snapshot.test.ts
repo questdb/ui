@@ -44,13 +44,26 @@ const makeController = (
   kind: "live",
   mutate: (transition) =>
     Promise.resolve(
-      transition({ cells, settings, maximizedCellId, focusedCellId: null })
-        .result,
+      transition({
+        cells,
+        settings,
+        maximizedCellId,
+        focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
+      }).result,
     ),
   mutateWithResultStatus: (transition) =>
     Promise.resolve(
       transition(
-        { cells, settings, maximizedCellId, focusedCellId: null },
+        {
+          cells,
+          settings,
+          maximizedCellId,
+          focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
+        },
         readResultStatus ?? (() => "unrequested"),
       ).result,
     ),

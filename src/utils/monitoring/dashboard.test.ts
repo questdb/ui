@@ -19,6 +19,14 @@ const build = (kind: "table" | "matview" = "table", history = true) =>
   })
 
 describe("monitoring templates", () => {
+  it("opens the dashboard in Preview", () => {
+    // When a monitoring dashboard is built
+    const view = build()
+
+    // Then it shows only its results until the user edits it
+    expect(view.notebookMode).toBe("preview")
+  })
+
   it.each([
     ["MINUTE", 1, 30],
     ["MINUTE", 10, 60],

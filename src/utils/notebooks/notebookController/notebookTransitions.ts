@@ -5,6 +5,7 @@ import {
   type CellPaneView,
   type CellType,
   type NotebookCell,
+  type NotebookMode,
 } from "../../../store/notebook"
 import { NotebookToolError } from "../notebookToolError"
 import type { ViewParts } from "../notebookDexieView"
@@ -548,6 +549,22 @@ export const setCellMaximizedTransition = (
   }
 }
 
+export const setNotebookModeTransition = (
+  parts: ViewParts,
+  notebookMode: NotebookMode,
+): NotebookTransitionResult => ({
+  parts: { ...parts, notebookMode },
+  result: undefined,
+})
+
+export const setFullscreenTransition = (
+  parts: ViewParts,
+  fullscreen: boolean,
+): NotebookTransitionResult => ({
+  parts: { ...parts, fullscreen },
+  result: undefined,
+})
+
 // `resultsCleared` lists every cell whose whole result the apply discarded:
 // a view:"editor" discard, or an SQL rewrite that kept none of its
 // statements' results.
@@ -590,6 +607,7 @@ export const applyNotebookStateTransition = (
       cells: next.cells,
       settings: next.settings,
       maximizedCellId: next.maximizedCellId,
+      notebookMode: request.notebookMode ?? parts.notebookMode,
       // A full-state apply can drop the focused cell; a dangling id would aim
       // the next mount's scroll at a ghost.
       focusedCellId:

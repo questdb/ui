@@ -92,7 +92,7 @@ const EditorContainer = styled.div<{ $spotlight: boolean }>`
         `}
 `
 
-const BottomSlot = styled.div<{ $spotlight: boolean }>`
+export const BottomSlot = styled.div<{ $spotlight: boolean }>`
   display: flex;
   flex-direction: column;
   min-height: 0;

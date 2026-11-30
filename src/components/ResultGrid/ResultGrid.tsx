@@ -224,6 +224,7 @@ type Props = {
   onSelectionChange?: (hasSelection: boolean) => void
   onCellCopy?: () => void
   onColumnCopy?: () => void
+  lockColumnLayout?: boolean
 }
 
 export type ResultGridHandle = {
@@ -293,6 +294,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       onSelectionChange,
       onCellCopy,
       onColumnCopy,
+      lockColumnLayout = false,
     },
     ref,
   ) => {
@@ -308,17 +310,19 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const gridRef = useRef<HTMLDivElement>(null)
     const scrollRef = useRef<HTMLDivElement>(null)
 
-    useLayoutEffect(
-      () => () => {
-        const viewport = scrollRef.current
-        if (!viewport) return
-        onViewportSave?.({
-          scrollTop: viewport.scrollTop,
-          scrollLeft: viewport.scrollLeft,
-        })
-      },
-      [onViewportSave],
-    )
+    const saveViewport = useCallback(() => {
+      const viewport = scrollRef.current
+      if (!viewport) return
+      onViewportSave?.({
+        scrollTop: viewport.scrollTop,
+        scrollLeft: viewport.scrollLeft,
+      })
+    }, [onViewportSave])
+
+    // Saved on unmount, and on every scroll: a grid that replaces this one in
+    // the same commit (a notebook switching Edit and Preview) reads it before
+    // this one unmounts.
+    useLayoutEffect(() => () => saveViewport(), [saveViewport])
 
     const containerWidth = useContainerWidth(gridRef)
     const fontsReady = useFontsReady()
@@ -569,7 +573,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const handleViewportScroll = useCallback(() => {
       hideCellTooltip()
       handleScroll()
-    }, [hideCellTooltip, handleScroll])
+      saveViewport()
+    }, [hideCellTooltip, handleScroll, saveViewport])
 
     useEffect(() => {
       hideCellTooltip()
@@ -602,7 +607,13 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           return
         }
         // stopPropagation so "/" doesn't reach DocSearch's global shortcut.
-        if (e.key === "/" && !e.metaKey && !e.ctrlKey && focusedCell) {
+        if (
+          e.key === "/" &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          focusedCell &&
+          !lockColumnLayout
+        ) {
           e.preventDefault()
           e.stopPropagation()
           shuffleFocusedColumnToFront()
@@ -612,7 +623,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
         if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
           e.preventDefault()
           e.stopPropagation()
-          resetLayout()
+          if (!lockColumnLayout) resetLayout()
           return
         }
         onKeyDown(e)
@@ -624,6 +635,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
         onYieldFocus,
         setFocusedCell,
         resetLayout,
+        lockColumnLayout,
       ],
     )
 
@@ -795,7 +807,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
               />
             </HeaderNameRow>
             <HeaderType title={formattedType}>{formattedType}</HeaderType>
-            {!pos.frozen && renderResizer(header)}
+            {!pos.frozen && !lockColumnLayout && renderResizer(header)}
           </HeaderCell>
         )
       }
@@ -825,6 +837,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       headers,
       onColumnCopy,
       renderResizer,
+      lockColumnLayout,
     ])
 
     const sizingInfo = table.getState().columnSizingInfo
@@ -967,7 +980,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             style={{ left: frozenWidth }}
           />
         )}
-        {(frozenCount > 0 || headers.length > 1) && (
+        {!lockColumnLayout && (frozenCount > 0 || headers.length > 1) && (
           <FreezeHandle
             data-hook="grid-freeze-handle"
             $dragging={freezeDragX !== null}
@@ -981,7 +994,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             }
           />
         )}
-        {frozenCount > 0 && (
+        {frozenCount > 0 && !lockColumnLayout && (
           <ResizerOverlay>
             {headers.slice(0, frozenCount).map((header) =>
               renderResizer(header, {

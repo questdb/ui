@@ -154,6 +154,8 @@ describe("formatNotebookContextPrefix", () => {
       layout_mode: "list",
       auto_refresh_default: true,
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       cells: [],
     }
     const digest = createEmptyDigest()
@@ -172,6 +174,8 @@ describe("formatNotebookContextPrefix", () => {
       layout_mode: "list",
       auto_refresh_default: true,
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       cells: [],
     }
     const digest = createEmptyDigest()

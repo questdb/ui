@@ -14,10 +14,12 @@ import type {
   AgentCellView,
   CellMode,
   NotebookCell,
+  NotebookMode,
 } from "../../store/notebook"
 import {
   MAX_CELL_NAME_LENGTH,
   exceedsCellNameLimit,
+  isNotebookMode,
 } from "../../store/notebook"
 import {
   MAX_BUFFER_NAME_LENGTH,
@@ -49,6 +51,8 @@ import {
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
 import { buildRunQueryPayload, RUN_QUERY_DEFAULT_LIMIT } from "./runQuery"
 import { eventBus } from "../../modules/EventBus"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { EventType } from "../../modules/EventBus/types"
 import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
@@ -91,6 +95,7 @@ import {
   setCellModeTransition,
   setLayoutModeTransition,
   setNotebookAutoRefreshTransition,
+  setNotebookModeTransition,
   updateCellTransition,
   type ViewParts,
   type NotebookTransitionResult,
@@ -1216,6 +1221,36 @@ export const dispatchTool = async (
             signal,
           ),
         )
+      }
+      case "set_notebook_mode": {
+        const { buffer_id, mode } =
+          (input as { buffer_id: number; mode: NotebookMode }) || {}
+        if (!isNotebookMode(mode)) {
+          return {
+            content: `Invalid mode: ${String(mode)}. Use "edit" or "preview".`,
+            is_error: true,
+          }
+        }
+        setStatus(AIOperationStatus.ConfiguringLayout)
+        let modeBefore: NotebookMode | undefined
+        const routed = await routeNotebookTool(() =>
+          runTransition(
+            buffer_id,
+            (parts) => {
+              modeBefore = parts.notebookMode
+              return setNotebookModeTransition(parts, mode)
+            },
+            signal,
+          ),
+        )
+        if (!routed.is_error && modeBefore !== mode) {
+          void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+            notebookId: buffer_id,
+            mode,
+            trigger: "agent",
+          })
+        }
+        return routed
       }
       case "run_query": {
         return dispatchRunQuery(

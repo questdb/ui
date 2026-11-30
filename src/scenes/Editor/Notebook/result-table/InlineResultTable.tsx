@@ -8,6 +8,7 @@ import type { StatementSlotView } from "./statementSlotView"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { useNotebookMode } from "../NotebookProvider"
 
 type Props = {
   slots: StatementSlotView[]
@@ -44,11 +45,16 @@ export const InlineResultTable: React.FC<Props> = ({
   cellColumns,
   refreshIntervalMs,
 }) => {
+  const previewing = useNotebookMode() === "preview"
   const activeSlot = slots[activeSlotIndex] ?? slots[0]
   const activeResult = activeSlot?.result
-  const isMultiQuery = slots.length > 1
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
+  const showsTabs = !previewing && slots.length > 1
+  // Above a grid, Preview keeps the status line only to report a failed
+  // refresh; without a grid the status line is the result itself.
+  const showsStatus =
+    !previewing || !hasGrid || activeSlot.refreshError !== undefined
 
   // A run or an error takes the grid away; the drawer session it carried must
   // not bring the drawer back when a later result mounts a grid again.
@@ -66,7 +72,7 @@ export const InlineResultTable: React.FC<Props> = ({
 
   return (
     <ResultWrapper>
-      {isMultiQuery && (
+      {showsTabs && (
         <TabBar
           cellId={cellId}
           slots={slots}
@@ -75,12 +81,14 @@ export const InlineResultTable: React.FC<Props> = ({
         />
       )}
 
-      <StatusNotification
-        cellId={cellId}
-        key={`status-${activeSlot.key}`}
-        slot={activeSlot}
-        onCancelQuery={onCancelQuery}
-      />
+      {showsStatus && (
+        <StatusNotification
+          cellId={cellId}
+          key={`status-${activeSlot.key}`}
+          slot={activeSlot}
+          onCancelQuery={onCancelQuery}
+        />
+      )}
 
       {hasGrid && (
         <ResultGridPanel

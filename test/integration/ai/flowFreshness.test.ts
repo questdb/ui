@@ -40,6 +40,8 @@ describe("buildNotebookFreshness — per-turn flow freshness tracker", () => {
       layout_mode: "list",
       auto_refresh_default: true,
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       cells: [],
     }
     const freshness = buildNotebookFreshness({

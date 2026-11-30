@@ -17,8 +17,12 @@ import type {
   CellMode,
   CellType,
   NotebookCell,
+  NotebookMode,
   NotebookVariable,
 } from "../../store/notebook"
+import { isNotebookMode } from "../../store/notebook"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
@@ -210,6 +214,7 @@ export const dispatchApplyNotebookState = async (
     layout_mode,
     auto_refresh_default,
     maximized_cell_id,
+    notebook_mode,
     variables,
     cells,
   } =
@@ -218,6 +223,7 @@ export const dispatchApplyNotebookState = async (
       layout_mode?: "list" | "grid" | null
       auto_refresh_default?: boolean | string | null
       maximized_cell_id?: string | null
+      notebook_mode?: NotebookMode | null
       variables?: NotebookVariable[] | null
       cells: Array<{
         id?: string | null
@@ -413,6 +419,7 @@ export const dispatchApplyNotebookState = async (
       : null,
     maximizedCellId:
       maximized_cell_id === undefined ? undefined : maximized_cell_id,
+    notebookMode: isNotebookMode(notebook_mode) ? notebook_mode : null,
     variables:
       variables === undefined || variables === null ? undefined : variables,
     cells: cells.map<ApplyNotebookStateCellRequest>((c) => {
@@ -489,19 +496,28 @@ export const dispatchApplyNotebookState = async (
     return applyStaleNotebookResult(toolContext)
   }
   let committed: AppliedNotebookState | undefined
+  let modeBefore: NotebookMode | undefined
   try {
     committed = await withBoundNotebook(
       buffer_id,
       (ctrl) =>
-        ctrl.mutateWithResultStatus((parts, resultStatusOf) =>
-          applyNotebookStateTransition(
+        ctrl.mutateWithResultStatus((parts, resultStatusOf) => {
+          modeBefore = parts.notebookMode
+          return applyNotebookStateTransition(
             parts,
             withHighlightConfigs(parts.cells),
             resultStatusOf,
-          ),
-        ),
+          )
+        }),
       signal,
     )
+    if (request.notebookMode && request.notebookMode !== modeBefore) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+        notebookId: buffer_id,
+        mode: request.notebookMode,
+        trigger: "agent",
+      })
+    }
     const out = committed
     // New-cell ids arrive in request order via `applied.added`.
     const resolved: ResolvedRun[] = []

@@ -66,6 +66,7 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { getLastTurnWithUnactionedDiff } from "../../utils/ai/turnView"
 import { getMonacoThemeName } from "../../utils/monacoInit"
 import { useSharedNotebookLink } from "./useSharedNotebookLink"
+import { ConsoleChrome } from "../Layout/fullscreen"
 
 type Props = Readonly<{
   style?: CSSProperties
@@ -348,7 +349,9 @@ const Editor = ({
     <EditorPaneWrapper ref={innerRef} {...rest}>
       <NotebookWorkspaceBridge />
       <EditorLeftPane>
-        <Tabs />
+        <ConsoleChrome>
+          <Tabs />
+        </ConsoleChrome>
         {isPreviewingClosedTab && <PreviewBar />}
         <EditorContent>
           <EditorPane $readOnly={isPreviewingClosedTab}>
@@ -493,10 +496,12 @@ const Editor = ({
                   key={`${activeBuffer.id}:${activeBuffer.archived ? "archived" : "live"}`}
                 />
               )}
-              <Notifications
-                onClearNotifications={handleClearNotifications}
-                targetBufferId={targetNotificationsBufferId}
-              />
+              <ConsoleChrome>
+                <Notifications
+                  onClearNotifications={handleClearNotifications}
+                  targetBufferId={targetNotificationsBufferId}
+                />
+              </ConsoleChrome>
             </ReadOnlyGuard>
           </EditorPane>
           {isPreviewingClosedTab && <ReadOnlyOverlay />}

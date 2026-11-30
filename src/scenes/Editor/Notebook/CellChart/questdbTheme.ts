@@ -1,5 +1,7 @@
 import type { ColorShape } from "../../../../types"
 
+export const CHART_TOOLTIP_CLASS = "qdb-chart-tooltip"
+
 export const createQuestdbTheme = (colors: ColorShape) => {
   const seriesPalette = [
     colors.chartSeries1,
@@ -44,6 +46,7 @@ export const createQuestdbTheme = (colors: ColorShape) => {
     },
     tooltip: {
       appendToBody: true,
+      className: CHART_TOOLTIP_CLASS,
       backgroundColor: colors.surfaceRaised,
       borderColor: colors.borderDefault,
       borderWidth: 1,
@@ -102,6 +105,9 @@ export const createQuestdbTheme = (colors: ColorShape) => {
     toolbox: {
       iconStyle: { borderColor: colors.contentSecondary },
       emphasis: { iconStyle: { borderColor: colors.contentPrimary } },
+      feature: {
+        dataZoom: { brushStyle: { color: colors.interactionAccentActive } },
+      },
     },
   }
 }

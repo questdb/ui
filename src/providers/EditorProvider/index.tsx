@@ -101,6 +101,8 @@ import {
   getController,
   forgetBuffer,
   releaseArchivedBuffer,
+  setFullscreenTransition,
+  withBoundNotebook,
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { enqueueBufferTask } from "../../utils/notebooks/notebookBufferQueue"
@@ -296,6 +298,13 @@ const ActiveBufferSummaryContext = createContext<ActiveBufferSummary>({
   isNotebook: false,
   canRerunResult: false,
 })
+
+const trackFullscreenLink = (notebookId: number) =>
+  void trackEvent(ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE, {
+    notebookId,
+    fullscreen: true,
+    trigger: "link",
+  })
 
 export const EditorProvider: React.FC = ({ children }) => {
   const editorRef = useRef<IStandaloneCodeEditor>(null)
@@ -821,6 +830,12 @@ export const EditorProvider: React.FC = ({ children }) => {
       activeBufferRef.current = open
       setActiveBufferState(open)
       void bufferStore.setActiveId(open.id as number)
+      if (exampleLink.fullscreen) {
+        trackFullscreenLink(open.id as number)
+        void withBoundNotebook(open.id as number, (controller) =>
+          controller.mutate((parts) => setFullscreenTransition(parts, true)),
+        ).catch(() => undefined)
+      }
       void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
         id: startup.example.id,
         source: "link",
@@ -860,13 +875,17 @@ export const EditorProvider: React.FC = ({ children }) => {
         return
       }
       try {
+        const { notebookViewState } = result.content
         const buffer = makeBuffer({
           label: example.title,
-          notebookViewState: result.content.notebookViewState,
+          notebookViewState: exampleLink.fullscreen
+            ? { ...notebookViewState, fullscreen: true }
+            : notebookViewState,
           templateId: example.id,
           position: nextOpenPosition(buffers),
         })
         const id = await db.buffers.add(buffer)
+        if (exampleLink.fullscreen) trackFullscreenLink(id)
         await bufferStore.setActiveId(id)
         if (markAutoOpened)
           setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")

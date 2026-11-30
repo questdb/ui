@@ -1,25 +1,30 @@
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
+import type { ZoomValues, ZoomWindow } from "../CellChart/chartZoomWindow"
 
-const zoomWindows = new Map<string, { start: number; end: number }>()
+const zoomWindows = new Map<string, ZoomWindow>()
 const listeners = new Map<string, Set<() => void>>()
 
 const notify = (cellId: string) => {
   listeners.get(cellId)?.forEach((listener) => listener())
 }
 
-export const setChartZoom = (cellId: string, start: number, end: number) => {
+export const setChartZoom = (
+  cellId: string,
+  start: number,
+  end: number,
+  values?: ZoomValues,
+) => {
   if (start <= 0 && end >= 100) {
     clearChartZoom(cellId)
     return
   }
-  zoomWindows.set(cellId, { start, end })
+  zoomWindows.set(cellId, values ? { start, end, values } : { start, end })
   notify(cellId)
 }
 
-export const getChartZoom = (
-  cellId: string,
-): { start: number; end: number } | undefined => zoomWindows.get(cellId)
+export const getChartZoom = (cellId: string): ZoomWindow | undefined =>
+  zoomWindows.get(cellId)
 
 export const clearChartZoom = (cellId: string) => {
   if (!zoomWindows.delete(cellId)) return

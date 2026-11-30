@@ -9,11 +9,19 @@ import React, {
 } from "react"
 import ReactECharts from "echarts-for-react/lib/core"
 import type { EChartsOption } from "echarts"
-import { useTheme } from "styled-components"
+import { createGlobalStyle, useTheme } from "styled-components"
 import { echarts } from "./echartsSetup"
 import { withZoomDensity } from "./buildEchartsOption"
 import { chartZoomDensity, type ChartZoomDensity } from "./chartDensity"
-import { createQuestdbTheme } from "./questdbTheme"
+import {
+  isZoomed,
+  mountedZoomControls,
+  zoomAction,
+  zoomWindowOf,
+  type ZoomValues,
+  type ZoomWindow,
+} from "./chartZoomWindow"
+import { CHART_TOOLTIP_CLASS, createQuestdbTheme } from "./questdbTheme"
 import { useNotebookBufferId } from "../NotebookProvider"
 import {
   settleChartEntryAnimation,
@@ -27,8 +35,8 @@ export type ChartRendererHandle = {
 type Props = {
   option: EChartsOption
   height?: number | string
-  onZoomChange?: (start: number, end: number) => void
-  isFocused?: boolean
+  onZoomChange?: (start: number, end: number, values?: ZoomValues) => void
+  onLegendSelect?: (selected: Record<string, boolean>) => void
   animateEntry?: boolean
   animate?: boolean
   zoomWindow: ZoomWindow
@@ -71,26 +79,33 @@ const structuralKey = (option: EChartsOption): string => {
   ].join("::")
 }
 
-type DataZoomEvent = {
-  start?: number
-  end?: number
-  batch?: Array<{ start?: number; end?: number }>
-}
-
-type ZoomWindow = { start: number; end: number }
-
-const isZoomed = ({ start, end }: ZoomWindow): boolean => start > 0 || end < 100
+type EChartsInstance = ReturnType<ReactECharts["getEchartsInstance"]>
 
 const zoomControlsHidden = (density: ChartZoomDensity): boolean =>
   !density.slider && !density.wheel
 
-type MountedZoomControl = { type?: string; disabled?: boolean; show?: boolean }
-
 const hasActiveZoomControl = (mounted: { dataZoom?: unknown }): boolean =>
-  Array.isArray(mounted.dataZoom) &&
-  (mounted.dataZoom as MountedZoomControl[]).some((control) =>
+  mountedZoomControls(mounted).some((control) =>
     control.type === "inside" ? !control.disabled : control.show === true,
   )
+
+const armDragZoom = (instance: EChartsInstance, armed: boolean) =>
+  instance.dispatchAction({
+    type: "takeGlobalCursor",
+    key: "dataZoomSelect",
+    dataZoomSelectActive: armed,
+  })
+
+// A press becomes a drag selection once the pointer travels this far.
+const DRAG_SELECT_THRESHOLD_PX = 2
+
+// The tooltip lives in the document body, outside the chart. Only the chart
+// under the pointer shows one, so the selecting chart hides them all.
+const HideChartTooltips = createGlobalStyle`
+  .${CHART_TOOLTIP_CLASS} {
+    visibility: hidden !important;
+  }
+`
 
 export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
   function ChartRenderer(
@@ -98,7 +113,7 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
       option,
       height = "100%",
       onZoomChange,
-      isFocused = true,
+      onLegendSelect,
       animateEntry = true,
       animate = true,
       zoomWindow,
@@ -144,20 +159,27 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
       [optionToDraw, suppressEntryAnimation, animate],
     )
     const events = useMemo(() => {
-      if (!onZoomChange) return undefined
-      return {
-        datazoom: (evt: unknown) => {
-          const e = evt as DataZoomEvent
-          const first = e.batch?.[0] ?? e
-          if (
-            typeof first.start === "number" &&
-            typeof first.end === "number"
-          ) {
-            onZoomChange(first.start, first.end)
-          }
-        },
+      const handlers: Record<string, (event: unknown) => void> = {}
+      if (onZoomChange) {
+        handlers.datazoom = (event) => {
+          const instance = reactEchartsRef.current?.getEchartsInstance()
+          const zoom =
+            instance &&
+            zoomWindowOf(instance.getOption() as { dataZoom?: unknown }, event)
+          if (zoom) onZoomChange(zoom.start, zoom.end, zoom.values)
+        }
       }
-    }, [onZoomChange])
+      if (onLegendSelect) {
+        const report = (event: unknown) => {
+          const { selected } = event as { selected?: Record<string, boolean> }
+          if (selected) onLegendSelect(selected)
+        }
+        handlers.legendselectchanged = report
+        handlers.legendselectall = report
+        handlers.legendinverseselect = report
+      }
+      return Object.keys(handlers).length > 0 ? handlers : undefined
+    }, [onZoomChange, onLegendSelect])
 
     const measureDensity = useCallback((width: number) => {
       if (width <= 0) return
@@ -182,15 +204,13 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
     >(
       (instance) => {
         firstInstanceDoneRef.current = true
+        armDragZoom(instance, zoomDensity?.wheel ?? false)
+        instance.getZr().on("dblclick", resetZoom)
         const zoom = zoomWindowRef.current
         if (isZoomed(zoom)) {
           const mounted = instance.getOption() as { dataZoom?: unknown }
           if (hasActiveZoomControl(mounted)) {
-            instance.dispatchAction({
-              type: "dataZoom",
-              start: zoom.start,
-              end: zoom.end,
-            })
+            instance.dispatchAction(zoomAction(zoom))
           } else {
             // The remounted chart has no control that could move the window
             // back: report the zoom as gone, or the owner's Reset button keeps
@@ -206,7 +226,7 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
           instance.on("finished", onFinished)
         }
       },
-      [bufferId],
+      [bufferId, zoomDensity, resetZoom],
     )
 
     // The density measurement reads the option from a layout effect, so the
@@ -223,18 +243,63 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
       onZoomChangeRef.current = onZoomChange
     }, [onZoomChange])
 
-    // Capture-phase wheel listener must intercept BEFORE ECharts' inner
-    // listeners so the page scrolls instead of ECharts preventDefaulting.
     useEffect(() => {
-      if (isFocused) return
+      const instance = reactEchartsRef.current?.getEchartsInstance()
+      if (instance && zoomDensity) armDragZoom(instance, zoomDensity.wheel)
+    }, [zoomDensity])
+
+    // The tooltip would cover the range being selected, so it hides from the
+    // moment a press turns into a drag until the button is released.
+    const [selectingRange, setSelectingRange] = useState(false)
+    const dragZoomArmed = zoomDensity?.wheel ?? false
+    useEffect(() => {
+      const node = wrapperRef.current
+      if (!node || !dragZoomArmed) return
+      let cancelPress: (() => void) | undefined
+      const onPointerDown = (down: PointerEvent) => {
+        if (down.button !== 0) return
+        cancelPress?.()
+        const onMove = (move: PointerEvent) => {
+          const travel = Math.hypot(
+            move.clientX - down.clientX,
+            move.clientY - down.clientY,
+          )
+          if (travel >= DRAG_SELECT_THRESHOLD_PX) setSelectingRange(true)
+        }
+        const endPress = () => {
+          setSelectingRange(false)
+          window.removeEventListener("pointermove", onMove)
+          window.removeEventListener("pointerup", endPress)
+          window.removeEventListener("pointercancel", endPress)
+          cancelPress = undefined
+        }
+        window.addEventListener("pointermove", onMove)
+        window.addEventListener("pointerup", endPress)
+        window.addEventListener("pointercancel", endPress)
+        cancelPress = endPress
+      }
+      node.addEventListener("pointerdown", onPointerDown, { capture: true })
+      return () => {
+        node.removeEventListener("pointerdown", onPointerDown, {
+          capture: true,
+        })
+        cancelPress?.()
+      }
+    }, [dragZoomArmed])
+
+    // ECharts swallows every wheel over the plot once in-plot zoom is armed,
+    // even one its Ctrl-only zoom ignores. A plain wheel is stopped before
+    // ECharts sees it, so it scrolls the page.
+    useEffect(() => {
       const node = wrapperRef.current
       if (!node) return
-      const stop = (e: WheelEvent) => {
-        e.stopPropagation()
+      const passPlainWheel = (e: WheelEvent) => {
+        if (!e.ctrlKey) e.stopPropagation()
       }
-      node.addEventListener("wheel", stop, { capture: true })
-      return () => node.removeEventListener("wheel", stop, { capture: true })
-    }, [isFocused])
+      node.addEventListener("wheel", passPlainWheel, { capture: true })
+      return () =>
+        node.removeEventListener("wheel", passPlainWheel, { capture: true })
+    }, [])
 
     useEffect(() => {
       const wrapper = wrapperRef.current
@@ -294,6 +359,7 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
           height: typeof height === "number" ? `${height}px` : height,
         }}
       >
+        {selectingRange && <HideChartTooltips />}
         {zoomDensity !== null && (
           <ReactECharts
             key={`${theme.mode}:${key}`}

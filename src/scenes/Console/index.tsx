@@ -34,6 +34,7 @@ import { SearchPanel } from "../Search"
 import { TabsPanel } from "../TabsPanel"
 import { LeftPanelType } from "../../providers/LocalStorageProvider/types"
 import { AIStatusIndicator } from "../../components/AIStatusIndicator"
+import { ConsoleChrome, useFullscreen } from "../Layout/fullscreen"
 import { useActiveBufferSummary } from "../../providers/EditorProvider"
 
 const Root = styled.div`
@@ -115,6 +116,7 @@ const viewModes: {
 ]
 
 const Console = () => {
+  const fullscreen = useFullscreen()
   const dispatch = useDispatch()
   const screenSize = useScreenSize()
   const {
@@ -145,10 +147,12 @@ const Console = () => {
 
   // Showcase deployments (console-configuration.json ships example dashboards)
   // open the Tabs panel on the first visit, so the examples are the first thing
-  // a visitor sees. Once the user has toggled any panel, their choice wins.
+  // a visitor sees. Once the user has toggled any panel, their choice wins. A
+  // link that opens a dashboard in Fullscreen shows only the dashboard.
   const showcase = hasExampleDashboards(consoleConfig)
   useEffect(() => {
-    if (!showcase || getValue(StoreKey.LEFT_PANEL_STATE) !== "") return
+    if (!showcase || fullscreen || getValue(StoreKey.LEFT_PANEL_STATE) !== "")
+      return
     if (leftPanelState.type !== LeftPanelType.TABS) {
       updateLeftPanelState({
         type: LeftPanelType.TABS,
@@ -247,148 +251,157 @@ const Console = () => {
         <Allotment.Pane priority={LayoutPriority.High}>
           <MainContent>
             <ContentArea>
-              <Sidebar align="top">
-                <Tooltip
-                  placement="right"
-                  content={`${isDataSourcesPanelOpen ? "Hide" : "Show"} data sources`}
-                >
-                  <Navigation
-                    aria-label={
-                      isDataSourcesPanelOpen
-                        ? "Hide data sources"
-                        : "Show data sources"
-                    }
-                    data-hook="tables-panel-button"
-                    direction="left"
-                    onClick={() => {
-                      if (isDataSourcesPanelOpen) {
-                        void trackEvent(ConsoleEvent.SCHEMA_OPEN)
-                        updateLeftPanelState({
-                          type: null,
-                          width: leftPanelState.width,
-                        })
-                      } else {
-                        void trackEvent(ConsoleEvent.SCHEMA_CLOSE)
-                        updateLeftPanelState({
-                          type: LeftPanelType.DATASOURCES,
-                          width: leftPanelState.width,
-                        })
+              <ConsoleChrome>
+                <Sidebar align="top">
+                  <Tooltip
+                    placement="right"
+                    content={`${isDataSourcesPanelOpen ? "Hide" : "Show"} data sources`}
+                  >
+                    <Navigation
+                      aria-label={
+                        isDataSourcesPanelOpen
+                          ? "Hide data sources"
+                          : "Show data sources"
                       }
-                    }}
-                    selected={isDataSourcesPanelOpen}
+                      data-hook="tables-panel-button"
+                      direction="left"
+                      onClick={() => {
+                        if (isDataSourcesPanelOpen) {
+                          void trackEvent(ConsoleEvent.SCHEMA_OPEN)
+                          updateLeftPanelState({
+                            type: null,
+                            width: leftPanelState.width,
+                          })
+                        } else {
+                          void trackEvent(ConsoleEvent.SCHEMA_CLOSE)
+                          updateLeftPanelState({
+                            type: LeftPanelType.DATASOURCES,
+                            width: leftPanelState.width,
+                          })
+                        }
+                      }}
+                      selected={isDataSourcesPanelOpen}
+                    >
+                      <Database2 size={SIDEBAR_ICON_SIZE} />
+                    </Navigation>
+                  </Tooltip>
+                  <Tooltip
+                    placement="right"
+                    content={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
                   >
-                    <Database2 size={SIDEBAR_ICON_SIZE} />
-                  </Navigation>
-                </Tooltip>
-                <Tooltip
-                  placement="right"
-                  content={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
-                >
-                  <Navigation
-                    aria-label={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
-                    data-hook="tabs-panel-button"
-                    direction="left"
-                    onClick={toggleTabsPanel}
-                    selected={isTabsPanelOpen}
-                  >
-                    <CardsThreeIcon size={SIDEBAR_ICON_SIZE} />
-                  </Navigation>
-                </Tooltip>
-                <Tooltip
-                  placement="right"
-                  content={
-                    isSearchPanelOpen ? "Hide search in tabs" : "Search in tabs"
-                  }
-                >
-                  <Navigation
-                    aria-label={
+                    <Navigation
+                      aria-label={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
+                      data-hook="tabs-panel-button"
+                      direction="left"
+                      onClick={toggleTabsPanel}
+                      selected={isTabsPanelOpen}
+                    >
+                      <CardsThreeIcon size={SIDEBAR_ICON_SIZE} />
+                    </Navigation>
+                  </Tooltip>
+                  <Tooltip
+                    placement="right"
+                    content={
                       isSearchPanelOpen
                         ? "Hide search in tabs"
                         : "Search in tabs"
                     }
-                    data-hook="search-panel-button"
-                    direction="left"
-                    onClick={() => {
-                      if (!isSearchPanelOpen) {
-                        void trackEvent(ConsoleEvent.SEARCH_OPEN)
-                      }
-                      setSearchPanelOpen(!isSearchPanelOpen)
-                    }}
-                    selected={isSearchPanelOpen}
                   >
-                    <FileSearch size={SIDEBAR_ICON_SIZE} />
-                  </Navigation>
-                </Tooltip>
-                <SidebarSpacer />
-                {result &&
-                  !hideResult &&
-                  viewModes.map(({ icon, mode, tooltipText }) => (
-                    <Tooltip key={mode} placement="right" content={tooltipText}>
-                      <Navigation
-                        aria-label={`${tooltipText} result panel`}
-                        aria-pressed={
-                          activeBottomPanel === "result" &&
-                          resultViewMode === mode
+                    <Navigation
+                      aria-label={
+                        isSearchPanelOpen
+                          ? "Hide search in tabs"
+                          : "Search in tabs"
+                      }
+                      data-hook="search-panel-button"
+                      direction="left"
+                      onClick={() => {
+                        if (!isSearchPanelOpen) {
+                          void trackEvent(ConsoleEvent.SEARCH_OPEN)
                         }
-                        data-hook={`${mode}-panel-button`}
-                        direction="left"
-                        onClick={() => {
-                          const isActive =
+                        setSearchPanelOpen(!isSearchPanelOpen)
+                      }}
+                      selected={isSearchPanelOpen}
+                    >
+                      <FileSearch size={SIDEBAR_ICON_SIZE} />
+                    </Navigation>
+                  </Tooltip>
+                  <SidebarSpacer />
+                  {result &&
+                    !hideResult &&
+                    viewModes.map(({ icon, mode, tooltipText }) => (
+                      <Tooltip
+                        key={mode}
+                        placement="right"
+                        content={tooltipText}
+                      >
+                        <Navigation
+                          aria-label={`${tooltipText} result panel`}
+                          aria-pressed={
                             activeBottomPanel === "result" &&
                             resultViewMode === mode
+                          }
+                          data-hook={`${mode}-panel-button`}
+                          direction="left"
+                          onClick={() => {
+                            const isActive =
+                              activeBottomPanel === "result" &&
+                              resultViewMode === mode
+                            void trackEvent(ConsoleEvent.PANEL_BOTTOM_SWITCH, {
+                              panel: isActive ? "zeroState" : mode,
+                            })
+                            dispatch(
+                              actions.console.setActiveBottomPanel(
+                                isActive ? "zeroState" : "result",
+                              ),
+                            )
+                            setResultViewMode(mode)
+                          }}
+                          selected={
+                            activeBottomPanel === "result" &&
+                            resultViewMode === mode
+                          }
+                        >
+                          {icon}
+                        </Navigation>
+                      </Tooltip>
+                    ))}
+                  <Tooltip
+                    placement="right"
+                    content={
+                      consoleConfig.readOnly
+                        ? "To use this feature, turn off read-only mode in the configuration file"
+                        : "Import files from CSV"
+                    }
+                  >
+                    <PrimaryToggleButton
+                      readOnly={consoleConfig.readOnly}
+                      aria-disabled={consoleConfig.readOnly}
+                      {...(!consoleConfig.readOnly && {
+                        onClick: () => {
+                          const isActive = activeBottomPanel === "import"
                           void trackEvent(ConsoleEvent.PANEL_BOTTOM_SWITCH, {
-                            panel: isActive ? "zeroState" : mode,
+                            panel: isActive ? "zeroState" : "import",
                           })
                           dispatch(
                             actions.console.setActiveBottomPanel(
-                              isActive ? "zeroState" : "result",
+                              isActive ? "zeroState" : "import",
                             ),
                           )
-                          setResultViewMode(mode)
-                        }}
-                        selected={
-                          activeBottomPanel === "result" &&
-                          resultViewMode === mode
-                        }
-                      >
-                        {icon}
-                      </Navigation>
-                    </Tooltip>
-                  ))}
-                <Tooltip
-                  placement="right"
-                  content={
-                    consoleConfig.readOnly
-                      ? "To use this feature, turn off read-only mode in the configuration file"
-                      : "Import files from CSV"
-                  }
-                >
-                  <PrimaryToggleButton
-                    readOnly={consoleConfig.readOnly}
-                    aria-disabled={consoleConfig.readOnly}
-                    {...(!consoleConfig.readOnly && {
-                      onClick: () => {
-                        const isActive = activeBottomPanel === "import"
-                        void trackEvent(ConsoleEvent.PANEL_BOTTOM_SWITCH, {
-                          panel: isActive ? "zeroState" : "import",
-                        })
-                        dispatch(
-                          actions.console.setActiveBottomPanel(
-                            isActive ? "zeroState" : "import",
-                          ),
-                        )
-                      },
-                    })}
-                    selected={
-                      !consoleConfig.readOnly && activeBottomPanel === "import"
-                    }
-                    aria-label="Import CSV"
-                    data-hook="import-panel-button"
-                  >
-                    <ImportIcon size={SIDEBAR_ICON_SIZE} />
-                  </PrimaryToggleButton>
-                </Tooltip>
-              </Sidebar>
+                        },
+                      })}
+                      selected={
+                        !consoleConfig.readOnly &&
+                        activeBottomPanel === "import"
+                      }
+                      aria-label="Import CSV"
+                      data-hook="import-panel-button"
+                    >
+                      <ImportIcon size={SIDEBAR_ICON_SIZE} />
+                    </PrimaryToggleButton>
+                  </Tooltip>
+                </Sidebar>
+              </ConsoleChrome>
               <Allotment
                 vertical
                 onDragEnd={(sizes) => {
@@ -416,9 +429,10 @@ const Console = () => {
                       <Allotment.Pane
                         preferredSize={leftPanelState.width}
                         visible={
-                          isDataSourcesPanelOpen ||
-                          isTabsPanelOpen ||
-                          isSearchPanelOpen
+                          !fullscreen &&
+                          (isDataSourcesPanelOpen ||
+                            isTabsPanelOpen ||
+                            isSearchPanelOpen)
                         }
                         minSize={320}
                         priority={LayoutPriority.Low}
@@ -442,6 +456,7 @@ const Console = () => {
                 <Allotment.Pane
                   minSize={0}
                   visible={
+                    !fullscreen &&
                     activeBottomPanel !== "zeroState" &&
                     !(hideResult && activeBottomPanel === "result")
                   }
@@ -463,12 +478,14 @@ const Console = () => {
               </Allotment>
             </ContentArea>
           </MainContent>
-          <AIStatusIndicator />
+          <ConsoleChrome>
+            <AIStatusIndicator />
+          </ConsoleChrome>
         </Allotment.Pane>
         <Allotment.Pane
           minSize={470}
           preferredSize={aiChatPanelWidth}
-          visible={!!activeSidebar}
+          visible={!fullscreen && !!activeSidebar}
           priority={LayoutPriority.Low}
         >
           <SidePanelRight id="side-panel-right" />
