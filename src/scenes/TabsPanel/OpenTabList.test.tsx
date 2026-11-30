@@ -40,6 +40,9 @@ vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 vi.mock("../../modules/EventBus", () => ({
   eventBus: { publish: vi.fn() },
 }))
+// The dialog portals into react-dom, which react-test-renderer cannot host;
+// these tests read the props the list passes to it.
+vi.mock("./DeleteTabDialog", () => ({ DeleteTabDialog: () => null }))
 // Pointer listeners on `document` are irrelevant here; node has no DOM.
 vi.mock("./useRowDrag", () => ({
   useRowDrag: () => ({
@@ -50,6 +53,7 @@ vi.mock("./useRowDrag", () => ({
 }))
 
 import { OpenTabList } from "./OpenTabList"
+import { DeleteTabDialog } from "./DeleteTabDialog"
 
 const buffer = (id: number, label: string, extra: Partial<Buffer> = {}) =>
   ({ id, label, value: "", position: id - 1, ...extra }) as Buffer
@@ -139,32 +143,49 @@ describe("OpenTabList row semantics", () => {
 })
 
 describe("OpenTabList row action double-click guard", () => {
-  it.each([
-    ["tabs-panel-close", "closeBuffer"],
-    ["tabs-panel-delete", "deleteBuffer"],
-  ] as const)(
-    "ignores a second %s click inside the guard window",
-    (hook, action) => {
-      // Given three open tabs
-      const tabs = [buffer(1, "alpha"), buffer(2, "beta"), buffer(3, "gamma")]
-      renderList(tabs, tabs)
-      const click = (index: number) =>
-        act(() => {
-          ;(
-            buttons(hook)[index].props as {
-              onClick: (event: unknown) => void
-            }
-          ).onClick({ currentTarget: { closest: () => null } })
-        })
+  const tabs = [buffer(1, "alpha"), buffer(2, "beta"), buffer(3, "gamma")]
+  const click = (hook: string, index: number) =>
+    act(() => {
+      ;(
+        buttons(hook)[index].props as {
+          onClick: (event: unknown) => void
+        }
+      ).onClick({ currentTarget: { closest: () => null } })
+    })
 
-      // When the button is clicked on the first row, then on the row that
-      // slid up under the pointer, as the second click of a double-click
-      click(0)
-      click(1)
+  it("ignores a second tabs-panel-close click inside the guard window", () => {
+    // Given three open tabs
+    renderList(tabs, tabs)
 
-      // Then only the first tab is affected, and the panel keeps focus
-      expect(mocks.editor[action]).toHaveBeenCalledTimes(1)
-      expect(mocks.editor[action]).toHaveBeenCalledWith(1, { focus: false })
-    },
-  )
+    // When the button is clicked on the first row, then on the row that
+    // slid up under the pointer, as the second click of a double-click
+    click("tabs-panel-close", 0)
+    click("tabs-panel-close", 1)
+
+    // Then only the first tab is affected, and the panel keeps focus
+    expect(mocks.editor.closeBuffer).toHaveBeenCalledTimes(1)
+    expect(mocks.editor.closeBuffer).toHaveBeenCalledWith(1, { focus: false })
+  })
+
+  it("asks about the first tab only when Delete is double-clicked, and deletes it once confirmed", () => {
+    // Given three open tabs
+    renderList(tabs, tabs)
+
+    // When Delete is clicked on the first row, then on the next row, as the
+    // second click of a double-click
+    click("tabs-panel-delete", 0)
+    click("tabs-panel-delete", 1)
+
+    // Then the confirmation names the first tab, and nothing is deleted yet
+    const dialog = () => renderer!.root.findByType(DeleteTabDialog)
+    expect(dialog().props).toMatchObject({ open: true, label: "alpha" })
+    expect(mocks.editor.deleteBuffer).not.toHaveBeenCalled()
+
+    // When the user confirms
+    act(() => (dialog().props as { onConfirm: () => void }).onConfirm())
+
+    // Then only the first tab is deleted, and the panel keeps focus
+    expect(mocks.editor.deleteBuffer).toHaveBeenCalledTimes(1)
+    expect(mocks.editor.deleteBuffer).toHaveBeenCalledWith(1, { focus: false })
+  })
 })

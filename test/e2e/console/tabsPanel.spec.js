@@ -132,6 +132,15 @@ const awaitMcpToolResult = (requestId) => {
   })
 }
 
+// Delete of an open tab asks first: confirm it in the dialog.
+const confirmDeleteTab = (label) => {
+  cy.getByDataHook("tabs-panel-delete-dialog").should(
+    "contain",
+    `Delete "${label}"?`,
+  )
+  cy.getByDataHook("tabs-panel-delete-confirm").click()
+}
+
 const closeFromPanel = (label) => {
   openRow(label).find('[data-hook="tabs-panel-close"]').click()
   cy.getEditorTabByTitle(label).should("not.exist")
@@ -334,12 +343,14 @@ describe("tabs panel", () => {
     // Then it is gone for good
     cy.get('[data-hook="tabs-panel-closed-row"]').should("not.exist")
 
-    // When the user deletes two open tabs in the middle
+    // When the user deletes two open tabs in the middle, confirming each
     cy.wait(600)
     openRow("Beta").find('[data-hook="tabs-panel-delete"]').click()
+    confirmDeleteTab("Beta")
     cy.getEditorTabByTitle("Beta").should("not.exist")
     cy.wait(600)
     openRow("Gamma").find('[data-hook="tabs-panel-delete"]').click()
+    confirmDeleteTab("Gamma")
 
     // Then they are gone from the tab bar and are not listed as closed
     cy.getEditorTabByTitle("Gamma").should("not.exist")
@@ -375,9 +386,14 @@ describe("tabs panel", () => {
     cy.realType("x")
     cy.waitForActiveBufferValue("select 2;")
 
-    // When the user deletes the active tab from its row
+    // When the user deletes the active tab from its row, and confirms with
+    // the keyboard (the dialog opens on Keep)
     cy.wait(600)
     chooseRowAction(openRow("Beta"), "Delete tab")
+    cy.getByDataHook("tabs-panel-delete-dismiss").should("have.focus")
+    cy.realPress("Tab")
+    cy.getByDataHook("tabs-panel-delete-confirm").should("have.focus")
+    cy.realPress("Enter")
     cy.getEditorTabByTitle("Beta").should("not.exist")
 
     // Then the panel keeps focus while another tab becomes active
@@ -1470,6 +1486,7 @@ describe("AI diff tab", () => {
     openTabsPanel()
     cy.wait(600)
     openRow("Gamma").find('[data-hook="tabs-panel-delete"]').click()
+    confirmDeleteTab("Gamma")
     cy.getEditorTabByTitle("Gamma").should("not.exist")
     cy.window()
       .then((win) =>

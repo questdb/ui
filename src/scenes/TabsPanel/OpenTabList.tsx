@@ -8,6 +8,7 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { TabRow, type LeadingVisibility } from "./TabRow"
 import { BufferIcon } from "./bufferIcon"
 import { getTabRowActions } from "./rowActions"
+import { DeleteTabDialog } from "./DeleteTabDialog"
 import { useRowDrag, type RowDragState } from "./useRowDrag"
 import { isOwnActivationKey } from "./keyboard"
 import { useRowActions } from "./useRowActions"
@@ -156,6 +157,7 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
           />
         </RowSlot>
       ))}
+      <DeleteTabDialog {...rowActions.deleteDialog} />
     </div>
   )
 }

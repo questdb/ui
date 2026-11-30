@@ -6,6 +6,7 @@ import { fetchUserLocale, getLocaleFromLanguage } from "../../utils"
 import { TabRow } from "./TabRow"
 import { BufferIcon } from "./bufferIcon"
 import { getTabRowActions } from "./rowActions"
+import { DeleteTabDialog } from "./DeleteTabDialog"
 import { isOwnActivationKey } from "./keyboard"
 import { useRowActions } from "./useRowActions"
 
@@ -60,6 +61,7 @@ export const TabGroupList = ({ rows }: Props) => {
           />
         </div>
       ))}
+      <DeleteTabDialog {...rowActions.deleteDialog} />
     </div>
   )
 }

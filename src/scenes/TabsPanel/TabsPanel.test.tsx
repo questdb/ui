@@ -831,8 +831,9 @@ describe("TabsPanel Delete of a tab", () => {
   // Every surface that runs a row action, in both views: Groups lists rows
   // with TabGroupList, List's Open section with OpenTabList.
   const chooseDelete = {
-    "row button": async (row: HTMLElement) => {
+    "row button": (row: HTMLElement) => {
       fireEvent.click(within(row).getByRole("button", { name: "Delete tab" }))
+      return Promise.resolve()
     },
     "row menu": async (row: HTMLElement) => {
       row.focus()
@@ -842,13 +843,16 @@ describe("TabsPanel Delete of a tab", () => {
       )
     },
   }
+  // The next row in the tree. List sorts Open by name (Other, Work SQL), and
+  // its Closed section follows.
+  const rowAfterWorkSql = { Groups: "Other", List: "Closed SQL" }
   const surfaces = (["Groups", "List"] as const).flatMap((view) =>
     (["row button", "row menu"] as const).map(
       (surface) => [surface, view] as const,
     ),
   )
 
-  it.fails.each(surfaces)(
+  it.each(surfaces)(
     "asks before deleting an open tab from the %s in %s, and Keep leaves it",
     async (surface, view) => {
       // Given an open tab with content, beside the active tab
@@ -880,14 +884,16 @@ describe("TabsPanel Delete of a tab", () => {
     },
   )
 
-  it.fails.each(surfaces)(
+  it.each(surfaces)(
     "deletes an open tab from the %s in %s once confirmed, and keeps focus in the panel",
     async (surface, view) => {
       // Given an open tab with content, beside the active tab
       renderComponent(<TabsPanel open />)
       switchTo(view)
       const row = screen.getByRole("treeitem", { name: "Work SQL" })
-      const neighbour = screen.getByRole("treeitem", { name: "Other" })
+      const neighbour = screen.getByRole("treeitem", {
+        name: rowAfterWorkSql[view],
+      })
 
       // When the user chooses Delete on its row and confirms
       await chooseDelete[surface](row)

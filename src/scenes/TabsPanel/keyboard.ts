@@ -158,19 +158,29 @@ export const navigateTabList = (event: React.KeyboardEvent<HTMLDivElement>) => {
   if (nextIndex !== index) focusAndReveal(items[nextIndex], block)
 }
 
-// Move focus before an action removes or moves its row. The section is a
-// fallback when this is the only visible tab.
-export const focusNeighbourRow = (action: Element) => {
-  const row = action.closest(ROW_SELECTOR)
+export const getActionRow = (action: Element) =>
+  action.closest<HTMLElement>(ROW_SELECTOR)
+
+// The item that takes focus when an action removes or moves its row. The
+// section is a fallback when this is the only visible tab.
+export const getNeighbourRow = (action: Element): HTMLElement | null => {
+  const row = getActionRow(action)
   const tree = action.closest('[role="tree"]')
-  if (!row || !tree) return
+  if (!row || !tree) return null
   const rows = Array.from(
     tree.querySelectorAll<HTMLElement>(`${ITEM_SELECTOR}${ROW_SELECTOR}`),
   )
   const index = rows.findIndex((item) => item === row)
-  const neighbour =
+  return (
     rows[index + 1] ??
     rows[index - 1] ??
-    row.parentElement?.closest<HTMLElement>(SECTION_SELECTOR)
+    row.parentElement?.closest<HTMLElement>(SECTION_SELECTOR) ??
+    null
+  )
+}
+
+// Move focus before an action removes or moves its row.
+export const focusNeighbourRow = (action: Element) => {
+  const neighbour = getNeighbourRow(action)
   if (neighbour) focusAndReveal(neighbour)
 }
