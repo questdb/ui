@@ -14,7 +14,14 @@ import { findHook, queryHook, renderComponent } from "../../test/component"
 import { db } from "../../store/db"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import { bufferStore, makeBuffer, type Buffer } from "../../store/buffers"
+import {
+  BufferType,
+  bufferStore,
+  makeBuffer,
+  type Buffer,
+  type Metric,
+} from "../../store/buffers"
+import { MetricType } from "../../scenes/Editor/Metrics/utils"
 import type { NotebookViewState } from "../../store/notebook"
 import {
   enqueueBufferTask,
@@ -41,6 +48,7 @@ import { NotebookWorkspaceBridge } from "../../scenes/Editor/Notebook/NotebookWo
 import { createModelToolsClient } from "../../utils/ai/aiAssistant"
 import type { Client } from "../../utils/questdb/client"
 import { dispatchTool } from "../../utils/tools/dispatch"
+import { ALL_DEFINITIONS } from "../../utils/tools/tools"
 import type { Permissions } from "../../utils/tools/permissions"
 import {
   EditorProvider,
@@ -777,6 +785,130 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       shown: "M",
     })
   })
+})
+
+describe("EditorProvider: archive_tab and the user's X", () => {
+  const archiveTabDescription =
+    ALL_DEFINITIONS.find((tool) => tool.name === "archive_tab")?.description ??
+    ""
+  const historyPromise =
+    /moves to the closed-tabs history with its content intact/
+  const comparisonWithTheX = /\bthe X\b/
+
+  const example = { id: "trades", title: "Trades", path: "t.json" }
+  const cells = [{ id: "c1", position: 0, value: "select 1" }]
+  const metric: Metric = {
+    tableId: 1,
+    metricType: MetricType.WAL_ROW_THROUGHPUT,
+    position: 0,
+    color: "#ff0000",
+    removed: false,
+  }
+  // Each tab kind with and without content. A new kind fails to compile here
+  // until it has both cases.
+  const contentByKind: Record<
+    BufferType,
+    Record<"with content" | "empty", Partial<Buffer>>
+  > = {
+    [BufferType.SQL]: {
+      "with content": { value: "select 1" },
+      empty: { value: "" },
+    },
+    [BufferType.METRICS]: {
+      "with content": { metricsViewState: { metrics: [metric] } },
+      empty: { metricsViewState: { metrics: [] } },
+    },
+    [BufferType.NOTEBOOK]: {
+      "with content": { notebookViewState: { cells } },
+      empty: { notebookViewState: { cells: [] } },
+    },
+  }
+  // The tab as seeded, and the content a close into the history keeps.
+  const tabCases: Array<{
+    tab: string
+    fields: Partial<Buffer>
+    content: Partial<Buffer>
+  }> = [
+    ...Object.entries(contentByKind).flatMap(([kind, variants]) =>
+      Object.entries(variants).map(([variant, content]) => ({
+        tab: `${kind} tab, ${variant}`,
+        fields: content,
+        content,
+      })),
+    ),
+    {
+      tab: "example dashboard the user has not edited",
+      fields: { templateId: example.id, notebookViewState: { cells } },
+      content: { notebookViewState: { cells } },
+    },
+  ]
+
+  // Where a close leaves the tab.
+  const fateOf = (row: Buffer | undefined) =>
+    row === undefined
+      ? "deleted"
+      : row.archived
+        ? "closed-tabs history"
+        : "open"
+
+  // Seeds tab T after the active tab A, closes T the given way, and returns
+  // what is stored of T.
+  const closeTab = async (
+    fields: Partial<Buffer>,
+    close: (t: number) => Promise<unknown>,
+  ) => {
+    const [, t] = await seed([
+      { label: "A", value: "select 'A'" },
+      { label: "T", ...fields },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    const { unmount } = renderProvider({ exampleDashboards: [example] }, true)
+    await waitForReady()
+    await act(() => close(t))
+    unmount()
+    return db.buffers.get(t)
+  }
+
+  const archiveTabDoesWhatItsDescriptionSays = async ({
+    fields,
+    content,
+  }: (typeof tabCases)[number]) => {
+    // Given tab T next to the active tab A
+    // When the user closes T with its X, and in a fresh workspace the agent
+    // closes the same T with archive_tab
+    const byX = await closeTab(fields, (t) => editor.closeBuffer(t))
+    const byAgent = await closeTab(fields, (t) =>
+      requireWorkspace().archiveTab(t),
+    )
+
+    // Then T is in the closed-tabs history with its content, as the
+    // description says
+    expect(archiveTabDescription).toMatch(historyPromise)
+    expect(byAgent).toMatchObject({ archived: true, ...content })
+    // and the description promises no other fate: it likens archive_tab to
+    // the X only where the X also leaves T in the history
+    const promised = new Set([
+      "closed-tabs history",
+      ...(comparisonWithTheX.test(archiveTabDescription) ? [fateOf(byX)] : []),
+    ])
+    expect([...promised]).toEqual([fateOf(byAgent)])
+  }
+
+  // The X deletes these tabs, while the description says archive_tab closes
+  // them the same as the X (R6-N1).
+  const deletedByTheX = [
+    "SQL tab, empty",
+    "Metrics tab, empty",
+    "example dashboard the user has not edited",
+  ]
+  it.each(tabCases.filter(({ tab }) => !deletedByTheX.includes(tab)))(
+    "archive_tab does what its description says with a $tab",
+    archiveTabDoesWhatItsDescriptionSays,
+  )
+  it.fails.each(tabCases.filter(({ tab }) => deletedByTheX.includes(tab)))(
+    "archive_tab does what its description says with a $tab",
+    archiveTabDoesWhatItsDescriptionSays,
+  )
 })
 
 describe("EditorProvider: SQL editor position of a background tab", () => {
