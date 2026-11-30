@@ -1,5 +1,5 @@
 import { createElement } from "react"
-import { act, create } from "react-test-renderer"
+import { act, create, type ReactTestRenderer } from "react-test-renderer"
 import { describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
@@ -87,6 +87,76 @@ describe("useCellExecution at session end", () => {
     expect(persistCellSnapshot).not.toHaveBeenCalled()
     act(() => renderer.unmount())
   })
+})
+
+describe("useCellExecution when its notebook goes away", () => {
+  // How a notebook's runs end for good, and how the runs report it.
+  const ENDINGS = [
+    {
+      ending: "the user leaves the notebook",
+      end: (renderer: ReactTestRenderer) => renderer.unmount(),
+      cancelled: "notebook_left",
+    },
+    {
+      ending: "the session ends",
+      end: () => authSessionState.endSession(),
+      cancelled: "cancelled",
+    },
+  ] as const
+
+  it.each(ENDINGS)(
+    "reports a run still checking its SQL as not started when $ending",
+    async ({ end, cancelled }) => {
+      // Given an automatic run of a cell whose SQL the server is still checking
+      const sql = "select 1"
+      const cellsRef = {
+        current: [{ id: "c1", position: 0, value: sql }] as NotebookCell[],
+      }
+      const validateWithGlobals = vi.fn(
+        (_sql: string, signal?: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            )
+          }),
+      )
+      const executeSingle = vi.fn()
+      let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+      const Harness = () => {
+        runCell = useCellExecution({
+          bufferId: 1,
+          cellsRef,
+          executeSingle,
+          validateWithGlobals,
+          updateCellResult: vi.fn(),
+          updateCell: vi.fn(),
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        }).runCell
+        return null
+      }
+      const renderer = create(createElement(Harness))
+      const run = runCell("c1", undefined, undefined, true, {
+        kind: "autoRun",
+        initiator: "user",
+      })
+      await vi.waitFor(() => expect(validateWithGlobals).toHaveBeenCalledOnce())
+
+      // When the notebook's runs end this way
+      act(() => end(renderer))
+
+      // Then the run sent nothing and names why it stopped
+      await expect(run).resolves.toEqual({
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled,
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+      act(() => renderer.unmount())
+    },
+  )
 })
 
 describe("abortCellRunsOnUnmount", () => {

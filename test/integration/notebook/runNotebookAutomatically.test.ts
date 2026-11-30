@@ -24,6 +24,7 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import { __resetNotebookBufferQueuesForTests } from "../../../src/utils/notebooks/notebookBufferQueue"
 import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
+import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import type { NotebookCell } from "../../../src/store/notebook"
@@ -73,6 +74,17 @@ const seedNotebook = (cells: NotebookCell[]) =>
 const persistedCells = async () =>
   (await db.buffers.get(BUFFER_ID))?.notebookViewState?.cells ?? []
 
+// A check of the SQL that the server has not answered yet; it fails once its
+// request is aborted, as a fetch does.
+const unansweredValidation = (signal?: AbortSignal) =>
+  new Promise<ValidateQueryResult>((_resolve, reject) => {
+    signal?.addEventListener(
+      "abort",
+      () => reject(new DOMException("Aborted", "AbortError")),
+      { once: true },
+    )
+  })
+
 // Holds every query until the test answers it, standing in for a slow server.
 const holdQueries = (
   validate: (sql: string) => unknown = () => dqlValidation,
@@ -107,10 +119,15 @@ const openNotebook = (
 })
 
 // The notebook open in the console: the real cell execution behind the live
-// controller, with its queries held until the test answers them.
-const mountNotebook = async (cells: NotebookCell[]) => {
+// controller, with its queries held until the test answers them. With
+// `validation: "unanswered"`, its checks of the SQL are held too.
+const mountNotebook = async (
+  cells: NotebookCell[],
+  { validation = "answered" }: { validation?: "answered" | "unanswered" } = {},
+) => {
   await beginNotebookMount(BUFFER_ID)
   const cellsRef = { current: cells }
+  const validations: string[] = []
   const answers: Array<(exec: QueryExecResult) => void> = []
   const executeSingle = vi.fn(
     (_sql: string) =>
@@ -124,18 +141,27 @@ const mountNotebook = async (cells: NotebookCell[]) => {
     )
   }
   const actionsRef = { current: {} as NotebookControllerActions }
+  const cancelCellRef: { current: (cellId: string) => void } = {
+    current: () => undefined,
+  }
   const Notebook = () => {
-    const { runCell } = useCellExecution({
+    const { runCell, cancelCell } = useCellExecution({
       bufferId: BUFFER_ID,
       cellsRef,
       executeSingle,
-      validateWithGlobals: () => Promise.resolve(dqlValidation),
+      validateWithGlobals: (sql: string, signal?: AbortSignal) => {
+        validations.push(sql)
+        return validation === "answered"
+          ? Promise.resolve(dqlValidation)
+          : unansweredValidation(signal)
+      },
       updateCellResult: vi.fn(),
       updateCell,
       updateCells: vi.fn(),
       setScriptSummary: vi.fn(),
       onSnapshotPersisted: vi.fn(),
     })
+    cancelCellRef.current = cancelCell
     actionsRef.current = {
       runCell,
       getCellsSnapshot: () => cellsRef.current,
@@ -151,6 +177,7 @@ const mountNotebook = async (cells: NotebookCell[]) => {
   registerController(createNotebookController(BUFFER_ID, actionsRef))
   return {
     executeSingle,
+    validations,
     answer: (index: number, sql: string) =>
       answers[index]({
         type: "dql",
@@ -161,6 +188,8 @@ const mountNotebook = async (cells: NotebookCell[]) => {
       }),
     // A run the user starts from the cell, outside the auto-run gate.
     runByUser: (cellId: string) => actionsRef.current.runCell(cellId),
+    // The cell's Stop button.
+    stop: (cellId: string) => cancelCellRef.current(cellId),
     // Activating another tab unmounts the notebook and frees its buffer.
     leave: () => {
       act(() => renderer.unmount())
@@ -240,30 +269,74 @@ describe("runNotebookAutomatically", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
-  it("runs a cell again in the background when the user leaves the notebook mid-run", async () => {
-    // Given an open example notebook running its grid cell, the query still
-    // on the server
+  // Where the open notebook's automatic run of a cell is when the user
+  // leaves: its SQL still being checked, or its query on the server.
+  const LEAVE_PHASES = [
+    {
+      phase: "before its query is sent",
+      validation: "unanswered",
+      liveQueries: 0,
+    },
+    { phase: "mid-run", validation: "answered", liveQueries: 1 },
+  ] as const
+
+  it.each(LEAVE_PHASES)(
+    "runs a cell again in the background when the user leaves the notebook $phase",
+    async ({ validation, liveQueries }) => {
+      // Given an open example notebook running its grid cell, in that phase
+      const sql = "SELECT x FROM trades"
+      await seedNotebook([sqlCell("g1", sql, 0)])
+      const pending = holdQueries()
+      const notebook = await mountNotebook([sqlCell("g1", sql, 0)], {
+        validation,
+      })
+      const run = runNotebookAutomatically(BUFFER_ID)
+      await vi.waitFor(() => expect(notebook.validations).toHaveLength(1))
+      await vi.waitFor(() =>
+        expect(notebook.executeSingle).toHaveBeenCalledTimes(liveQueries),
+      )
+
+      // When the user activates another tab, and then the query it sent, if
+      // any, returns
+      notebook.leave()
+      for (let index = 0; index < liveQueries; index++) {
+        notebook.answer(index, sql)
+      }
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+      pending[0].resolve(dqlResult)
+      await run
+
+      // Then the cell was sent again in the background and that result is
+      // saved, with nothing reported
+      expect(pending.map((query) => query.sql)).toEqual([sql])
+      expect((await persistedCells())[0].lastRunStatus).toBe("success")
+      expect(await loadCellSnapshot(BUFFER_ID, "g1")).toMatchObject({
+        results: [{ type: "dql", query: sql }],
+      })
+      expect(toastError).not.toHaveBeenCalled()
+    },
+  )
+
+  it("reports a cell the user stops before its query is sent, and does not run it again", async () => {
+    // Given an open example notebook whose grid cell's SQL is being checked
     const sql = "SELECT x FROM trades"
     await seedNotebook([sqlCell("g1", sql, 0)])
     const pending = holdQueries()
-    const notebook = await mountNotebook([sqlCell("g1", sql, 0)])
+    const notebook = await mountNotebook([sqlCell("g1", sql, 0)], {
+      validation: "unanswered",
+    })
     const run = runNotebookAutomatically(BUFFER_ID)
-    await vi.waitFor(() => expect(notebook.executeSingle).toHaveBeenCalled())
+    await vi.waitFor(() => expect(notebook.validations).toHaveLength(1))
 
-    // When the user activates another tab, and then the query returns
-    notebook.leave()
-    notebook.answer(0, sql)
-    await vi.waitFor(() => expect(pending).toHaveLength(1))
-    pending[0].resolve(dqlResult)
+    // When the user presses the cell's Stop button
+    notebook.stop("g1")
     await run
 
-    // Then the cell was sent again in the background and that result is saved
-    expect(pending.map((query) => query.sql)).toEqual([sql])
-    expect((await persistedCells())[0].lastRunStatus).toBe("success")
-    expect(await loadCellSnapshot(BUFFER_ID, "g1")).toMatchObject({
-      results: [{ type: "dql", query: sql }],
-    })
-    expect(toastError).not.toHaveBeenCalled()
+    // Then the cell is sent nowhere, and the user is told it did not run
+    expect(notebook.executeSingle).not.toHaveBeenCalled()
+    expect(pending).toEqual([])
+    expect(toastError.mock.calls).toEqual([[ONE_CELL_NOT_RUN]])
+    notebook.leave()
   })
 
   it("leaves a cell to the user's own run started while its automatic run was in flight", async () => {

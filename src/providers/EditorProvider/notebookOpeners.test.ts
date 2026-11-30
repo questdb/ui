@@ -98,28 +98,25 @@ const ONE_CELL_NOT_RUN =
 // "notRun" when the user is told it did not run.
 type AutoRunOutcome = "settled" | "retry" | "notRun"
 
-// A cancelled run, before its SQL was sent and after.
-type CancelledRunOutcome = {
-  beforeLaunch: AutoRunOutcome
-  midRun: AutoRunOutcome
-}
-
-// Every reason a run is cancelled for.
+// Every reason a run is cancelled for. A run ends the same whether it was
+// cancelled before its SQL was sent or while it ran.
 const CANCELLED_RUN_OUTCOMES = {
   // A newer run of the cell fills it.
-  superseded: { beforeLaunch: "settled", midRun: "settled" },
+  superseded: "settled",
   // The cell became a chart, which draws itself.
-  mode_changed: { beforeLaunch: "settled", midRun: "settled" },
+  mode_changed: "settled",
   // Nothing is left to fill.
-  cell_deleted: { beforeLaunch: "settled", midRun: "settled" },
-  notebook_archived: { beforeLaunch: "settled", midRun: "settled" },
-  notebook_deleted: { beforeLaunch: "settled", midRun: "settled" },
+  cell_deleted: "settled",
+  notebook_archived: "settled",
+  notebook_deleted: "settled",
+  // The user left the notebook: the cell runs once more, in the background.
+  notebook_left: "retry",
   // The cell's result was discarded while it ran.
-  result_cleared: { beforeLaunch: "notRun", midRun: "notRun" },
-  // Mid-run: the user left the notebook. Before launch it may be the cell's
-  // Stop button, which must not be overridden.
-  cancelled: { beforeLaunch: "notRun", midRun: "retry" },
-} satisfies Record<RunCancellation, CancelledRunOutcome>
+  result_cleared: "notRun",
+  // The cell's Stop button, which must not be overridden, or the end of the
+  // session.
+  cancelled: "notRun",
+} satisfies Record<RunCancellation, AutoRunOutcome>
 
 // Every way the live and background controllers end a cell's run.
 const RUN_OUTCOMES: Array<{
@@ -197,18 +194,18 @@ const RUN_OUTCOMES: Array<{
   },
   ...(
     Object.entries(CANCELLED_RUN_OUTCOMES) as Array<
-      [RunCancellation, CancelledRunOutcome]
+      [RunCancellation, AutoRunOutcome]
     >
-  ).flatMap(([reason, { beforeLaunch, midRun }]) => [
+  ).flatMap(([reason, expected]) => [
     {
       run: `a run cancelled (${reason}) before it started`,
       summary: cancelledBeforeLaunchSummary(reason),
-      expected: beforeLaunch,
+      expected,
     },
     {
       run: `a run cancelled (${reason}) while it ran`,
       summary: cancelledMidRun(reason),
-      expected: midRun,
+      expected,
     },
   ]),
 ]
@@ -304,7 +301,12 @@ describe("runCellsAutomatically", () => {
     },
     {
       outcome: "a cell whose run the user left the notebook during",
-      runs: [() => cancelledMidRun("cancelled"), ran],
+      runs: [() => cancelledMidRun("notebook_left"), ran],
+      reported: [],
+    },
+    {
+      outcome: "a cell whose run the user left the notebook before it started",
+      runs: [() => cancelledBeforeLaunchSummary("notebook_left"), ran],
       reported: [],
     },
     {

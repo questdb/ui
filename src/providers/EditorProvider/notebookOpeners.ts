@@ -109,10 +109,9 @@ const runCellAutomatically = (bufferId: number, cellId: string) =>
 // result, and the user is told.
 type AutoRunOutcome = "settled" | "retry" | "notRun"
 
-const cancelledAutoRunOutcome = (
-  reason: RunCancellation,
-  midRun: boolean,
-): AutoRunOutcome => {
+// A cancelled run's outcome follows its reason alone, the same whether the
+// run was stopped before its SQL was sent or after.
+const cancelledAutoRunOutcome = (reason: RunCancellation): AutoRunOutcome => {
   switch (reason) {
     case "superseded":
     case "mode_changed":
@@ -120,14 +119,13 @@ const cancelledAutoRunOutcome = (
     case "notebook_archived":
     case "notebook_deleted":
       return "settled"
+    case "notebook_left":
+      return "retry"
     case "result_cleared":
       return "notRun"
     case "cancelled":
-      // A run whose SQL was sent is dropped without a reason only when its
-      // notebook unmounts (the user left it) or the session ends; Stop records
-      // it as cancelled. Before the SQL is sent, Stop drops it too, and is not
-      // overridden.
-      return midRun ? "retry" : "notRun"
+      // The cell's Stop button, or the end of the session.
+      return "notRun"
   }
 }
 
@@ -151,10 +149,7 @@ const autoRunOutcome = (summary: RunCellSummary): AutoRunOutcome => {
     return "notRun"
   }
   if (summary.cancelled !== undefined) {
-    return cancelledAutoRunOutcome(
-      summary.cancelled,
-      summary.unverified === true,
-    )
+    return cancelledAutoRunOutcome(summary.cancelled)
   }
   if (summary.unverified !== true) return "settled"
   return UNRECORDED_RUN_OUTCOMES.get(summary.note ?? "") ?? "notRun"

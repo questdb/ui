@@ -41,12 +41,14 @@ export const NOTEBOOK_ARCHIVED_MID_RUN_NOTE =
 
 // Why an in-flight run was cancelled. Transitions name the cause; the shells
 // carry it on the abort signal so both exits can report it.
+// "notebook_left": the open notebook unmounted (the user left it).
 export type RunCancelReason =
   | "result_cleared"
   | "mode_changed"
   | "cell_deleted"
   | "notebook_archived"
   | "notebook_deleted"
+  | "notebook_left"
   | "superseded"
 
 // A signal aborted without a known reason (the tool call itself was aborted).
@@ -58,6 +60,7 @@ const RUN_CANCEL_REASONS: ReadonlySet<string> = new Set<RunCancelReason>([
   "cell_deleted",
   "notebook_archived",
   "notebook_deleted",
+  "notebook_left",
   "superseded",
 ])
 
@@ -83,6 +86,8 @@ const describeRunCancellation = (reason: RunCancellation): string => {
       return "the notebook was archived"
     case "notebook_deleted":
       return "the notebook was deleted"
+    case "notebook_left":
+      return "the user left the notebook"
     case "superseded":
       return "a newer run of this cell started"
     case "cancelled":
@@ -101,6 +106,11 @@ const MODE_CHANGED_MID_RUN_NOTE =
   "Call get_notebook_state to see the current cell state, and verify before " +
   "re-running anything with side effects."
 
+const NOTEBOOK_LEFT_MID_RUN_NOTE =
+  "Run completed, but the user left the notebook while it was running, so " +
+  "the result was not recorded. Call get_notebook_state to see the current " +
+  "cell state, and verify before re-running anything with side effects."
+
 const CANCELLED_MID_RUN_NOTE =
   "Run completed, but it was cancelled while it was running, so the result " +
   "was not recorded. Call get_notebook_state to see the current cell state, " +
@@ -118,6 +128,8 @@ export const midRunCancellationNote = (reason: RunCancellation): string => {
       return NOTEBOOK_ARCHIVED_MID_RUN_NOTE
     case "notebook_deleted":
       return NOTEBOOK_DELETED_MID_RUN_NOTE
+    case "notebook_left":
+      return NOTEBOOK_LEFT_MID_RUN_NOTE
     case "superseded":
       return SUPERSEDED_RUN_NOTE
     case "cancelled":
