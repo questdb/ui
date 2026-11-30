@@ -47,17 +47,13 @@ import {
   mergeCellLayout,
 } from "./notebookUtils"
 import {
-  paneHeightsFromGridRows,
   computeCellGridBounds,
   isExpectingResult,
   NOTEBOOK_GRID_COLS,
   NOTEBOOK_GRID_MARGIN_Y,
   NOTEBOOK_GRID_ROW_HEIGHT,
 } from "./cellSizing"
-import {
-  emitUserAction,
-  on as onUserAction,
-} from "../../../utils/notebooks/notebookAIBridge"
+import { on as onUserAction } from "../../../utils/notebooks/notebookAIBridge"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
@@ -72,6 +68,7 @@ import {
 } from "./resultHydration/CellResultHydrationContext"
 import { editorStageSurfaceStyles } from "../sharedStyles"
 import { useCellShortcuts } from "./cellEditing/useCellShortcuts"
+import { useGridLayoutGestures } from "./useGridLayoutGestures"
 
 const GRID_COLS = NOTEBOOK_GRID_COLS
 const ROW_HEIGHT = NOTEBOOK_GRID_ROW_HEIGHT
@@ -414,9 +411,7 @@ const GridLayout: React.FC = () => {
   // Re-render when a cell's known-missing state flips — the only status
   // boundary the layout math below reads (via statusOf).
   const resultStatusVersion = useResultStatusVersion()
-  const { setFocusedCell, updateSettings, updateCell, arrange } =
-    useNotebookActions()
-  const { activeBuffer } = useEditor()
+  const { setFocusedCell } = useNotebookActions()
   // measureBeforeMount: don't render the grid until the container width is
   // measured, so cells first paint at their real width instead of animating
   // from the guessed initialWidth (react-grid-layout transitions the change).
@@ -479,143 +474,10 @@ const GridLayout: React.FC = () => {
     [currentLayout],
   )
 
-  const mapLayoutXYW = useCallback(
-    (rglLayout: Layout): CellLayoutItem[] => {
-      const cellIds = new Set(cells.map((c) => c.id))
-      return [...rglLayout]
-        .filter((item: LayoutItem) => cellIds.has(item.i))
-        .map((item: LayoutItem) => ({
-          i: item.i,
-          x: item.x,
-          y: item.y,
-          w: item.w,
-          // Persist whatever h react-grid-layout reports; it's recomputed
-          // on next render by computeCellGridH anyway. Keeping it here
-          // means we don't have to special-case the persisted shape.
-          h: item.h,
-        }))
-    },
-    [cells],
+  const { handleDragStop, handleResizeStop } = useGridLayoutGestures(
+    currentLayout,
+    autoScroll.stop,
   )
-
-  // Drag-stop = move (x/y change). Just persist positions. Only a real move
-  // goes on the undo history: a click on the header also stops a drag.
-  const handleDragStop = useCallback<EventCallback>(
-    (newLayout, oldItem, newItem) => {
-      const moved =
-        oldItem &&
-        newItem &&
-        (oldItem.x !== newItem.x || oldItem.y !== newItem.y)
-      if (moved) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, { method: "drag" })
-      }
-      autoScroll.stop()
-      const saveLayout = () =>
-        updateSettings({ layout: mapLayoutXYW(newLayout) })
-      if (moved) arrange([newItem.i], saveLayout)
-      else saveLayout()
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    },
-    [autoScroll, mapLayoutXYW, updateSettings, arrange, activeBuffer.id],
-  )
-
-  const handleResizeStop = useCallback<EventCallback>(
-    (newLayout, oldItem, newItem, _placeholder, _event, element) => {
-      const region = element?.dataset.axis
-      const resized =
-        oldItem &&
-        newItem &&
-        (oldItem.x !== newItem.x ||
-          oldItem.w !== newItem.w ||
-          oldItem.h !== newItem.h)
-      if (region && resized) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, { region })
-      }
-      const saveResize = () => {
-        updateSettings({ layout: mapLayoutXYW(newLayout) })
-        if (oldItem && newItem && oldItem.h !== newItem.h) {
-          const cell = cells.find((candidate) => candidate.id === newItem.i)
-          if (cell) {
-            const expectingResult = isExpectingResult(
-              cell,
-              resultHydration?.statusOf(cell.id) ?? "unrequested",
-            )
-            const patch = paneHeightsFromGridRows(
-              cell,
-              newItem.h,
-              ROW_HEIGHT,
-              GRID_MARGIN_Y,
-              expectingResult,
-            )
-            if (Object.keys(patch).length > 0) updateCell(cell.id, patch)
-          }
-        }
-      }
-      if (resized) arrange([newItem.i], saveResize)
-      else saveResize()
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    },
-    [
-      mapLayoutXYW,
-      updateSettings,
-      updateCell,
-      arrange,
-      cells,
-      activeBuffer.id,
-      resultHydration,
-    ],
-  )
-
-  useEffect(() => {
-    const handler = (payload?: {
-      cellId?: string
-      kind?: "full" | "right" | "left"
-    }) => {
-      const cellId = payload?.cellId
-      const kind = payload?.kind
-      if (!cellId || !kind) return
-      const cur = currentLayout.find((l) => l.i === cellId)
-      if (!cur) return
-      let nextX = cur.x
-      let nextW = cur.w
-      if (kind === "full") {
-        nextX = 0
-        nextW = GRID_COLS
-      } else if (kind === "right") {
-        nextW = GRID_COLS - cur.x
-      } else if (kind === "left") {
-        nextX = 0
-        nextW = cur.x + cur.w
-      }
-      if (nextX === cur.x && nextW === cur.w) return
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind })
-      const nextLayout: CellLayoutItem[] = currentLayout.map((l) =>
-        l.i === cellId
-          ? { i: l.i, x: nextX, y: l.y, w: nextW, h: l.h }
-          : { i: l.i, x: l.x, y: l.y, w: l.w, h: l.h },
-      )
-      arrange([cellId], () => updateSettings({ layout: nextLayout }))
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    }
-    eventBus.subscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-    return () =>
-      eventBus.unsubscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-  }, [currentLayout, updateSettings, arrange, activeBuffer.id])
 
   return (
     <GridScrollContainer
