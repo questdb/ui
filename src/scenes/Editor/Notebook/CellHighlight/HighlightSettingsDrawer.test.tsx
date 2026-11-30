@@ -129,7 +129,7 @@ it("sizes the column pickers' labels like the drawer's compact selects", () => {
 })
 
 it.each(["pointer", "keyboard", "typed"])(
-  "closes row matching on Enter after a %s pick",
+  "keeps a %s pick when row matching closes on Escape",
   async (method) => {
     // Given
     const user = userEvent.setup()
@@ -156,8 +156,8 @@ it.each(["pointer", "keyboard", "typed"])(
     } else {
       await user.keyboard(method === "typed" ? "V{Enter}" : "{ArrowDown} ")
     }
-    await user.keyboard("{Enter}")
-    // Then: the second Enter closes without toggling v back off.
+    await user.keyboard("{Escape}")
+    // Then
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
     expect(trigger).toHaveTextContent("v, k")

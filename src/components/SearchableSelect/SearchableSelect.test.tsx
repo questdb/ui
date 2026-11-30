@@ -167,8 +167,7 @@ describe("SearchableSelect selection order", () => {
       await user.pointer({ target: row() })
       // When: a still mouse presses and releases without moving.
       await user.pointer({ keys: "[MouseLeft]", target: row() })
-      // Then: the row under the pointer stays highlighted and active, but
-      // Enter would close rather than toggle it back.
+      // Then: the row under the pointer stays highlighted and active.
       expect(row()).toHaveAttribute("aria-selected", selected)
       expect(row()).toHaveAttribute("data-highlighted")
       expect(input).toHaveAttribute("aria-activedescendant", row().id)
@@ -213,8 +212,7 @@ describe("SearchableSelect selection order", () => {
         const wasSelected = beta().getAttribute("aria-selected") === "true"
         // When: a still mouse presses and releases again.
         await clickWithoutMoving(user, beta())
-        // Then: beta toggles and is the only highlighted row, which Enter
-        // would not toggle back.
+        // Then: beta toggles and is the only highlighted row.
         expect(beta()).toHaveAttribute("aria-selected", String(!wasSelected))
         expect(highlightedRows()).toEqual(["beta"])
         expect(input).toHaveAttribute("aria-activedescendant", beta().id)
@@ -258,20 +256,27 @@ describe("SearchableSelect selection order", () => {
     },
   )
 
-  it("closes on Enter after repeated still clicks without toggling the row back", async () => {
+  it("toggles the clicked row with Enter, and closes once the pointer leaves", async () => {
     // Given: beta was selected and deselected under a still pointer.
     const user = userEvent.setup()
     renderList()
-    open()
+    const input = open()
     const beta = screen.getByRole("option", { name: "beta" })
     await user.pointer({ target: beta })
     await clickWithoutMoving(user, beta)
     await clickWithoutMoving(user, beta)
     // When
     await user.keyboard("{Enter}")
-    // Then: only gamma stays selected.
+    // Then
+    expect(beta).toHaveAttribute("aria-selected", "true")
+    // When: with no row active, Enter closes.
+    await user.pointer({ target: input })
+    await user.keyboard("{Enter}")
+    // Then
     expect(screen.queryByRole("listbox")).toBeNull()
-    expect(screen.getByRole("button", { name: "Series: gamma" })).toHaveFocus()
+    expect(
+      screen.getByRole("button", { name: "Series: gamma, beta" }),
+    ).toHaveFocus()
   })
 
   it("pins the new selection when reopened", () => {
@@ -428,7 +433,7 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
   }
 
   it.each(["{ArrowDown}", "{ArrowUp}", "{Enter}", " "])(
-    "opens with %s on the first enabled selected row, where Enter closes unchanged",
+    "opens with %s on the first enabled selected row, which Enter toggles",
     async (openKey) => {
       // Given
       const { user, trigger, input, row, picked } = picker()
@@ -440,11 +445,15 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
       expect(row("price")).toHaveAttribute("data-highlighted")
       // When
       await user.keyboard("{Enter}")
+      // Then: the row toggles, stays active, and the list stays open.
+      expect(picked()).toEqual(["price"])
+      expect(row("price")).toHaveAttribute("aria-selected", "false")
+      expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
+      // When
+      await user.keyboard("{Escape}")
       // Then
-      expect(picked()).toEqual([])
       expect(screen.queryByRole("listbox")).toBeNull()
       expect(trigger).toHaveFocus()
-      expect(trigger).toHaveAccessibleName("Series: disabled, price")
     },
   )
 
@@ -468,21 +477,25 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     )
   })
 
-  it("picks an arrowed row with Enter, and a second Enter closes", async () => {
+  it("toggles an arrowed row on every Enter, as Space does", async () => {
     // Given
-    const { user, trigger, row, picked } = picker()
+    const { user, row, picked } = picker()
     await user.keyboard("{Enter}{ArrowDown}")
     // When
     await user.keyboard("{Enter}")
     // Then
-    expect(picked()).toEqual(["adjusted_price"])
-    expect(row("adjusted_price")).toHaveAttribute("data-highlighted")
+    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "true")
     // When
-    await user.keyboard("{Enter}")
-    // Then
-    expect(picked()).toEqual(["adjusted_price"])
-    expect(screen.queryByRole("listbox")).toBeNull()
-    expect(trigger).toHaveFocus()
+    await user.keyboard("{Enter} {Enter}")
+    // Then: off, on, off, and the list is still open.
+    expect(picked()).toEqual([
+      "adjusted_price",
+      "adjusted_price",
+      "adjusted_price",
+      "adjusted_price",
+    ])
+    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "false")
+    expect(row("adjusted_price")).toHaveAttribute("data-highlighted")
   })
 
   it("toggles the active row on every Space and never types it", async () => {
@@ -498,25 +511,24 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     expect(input()).toHaveValue("")
   })
 
-  it("undoes an Enter pick with Space, then closes on Enter", async () => {
+  it("keeps a row picked from a search active, so Enter toggles it back", async () => {
     // Given
-    const { user, trigger, input, row, picked } = picker()
-    await user.keyboard("{Enter}{ArrowDown}{Enter}")
-    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "true")
-    // When: Space toggles the picked row back.
-    await user.keyboard(" ")
+    const { user, input, row, picked } = picker({ allowCreate: false })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    // When: "cost" matches one row; the search clears after the pick.
+    await user.keyboard("cost{Enter}")
     // Then
-    expect(row("adjusted_price")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveValue("")
+    expect(row("cost_actual")).toHaveAttribute("aria-selected", "true")
     expect(input()).toHaveAttribute(
       "aria-activedescendant",
-      row("adjusted_price").id,
+      row("cost_actual").id,
     )
-    // When: Enter after a pick closes instead of toggling.
+    // When
     await user.keyboard("{Enter}")
     // Then
-    expect(picked()).toEqual(["adjusted_price", "adjusted_price"])
-    expect(screen.queryByRole("listbox")).toBeNull()
-    expect(trigger).toHaveFocus()
+    expect(picked()).toEqual(["cost_actual", "cost_actual"])
+    expect(row("cost_actual")).toHaveAttribute("aria-selected", "false")
   })
 
   it("toggles with Space after a still click on the clicked row", async () => {

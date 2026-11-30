@@ -38,7 +38,7 @@ describe("chart Series picker", () => {
     cy.getByDataHook("chart-series-dropdown").realClick({ x: 2, y: 20 })
     search().should("have.focus")
 
-    // When / Then: End and Home reach the ends; Enter picks, then closes.
+    // When / Then: End and Home reach the ends; Enter toggles like Space.
     cy.realPress("End")
     rows().last().should("have.attr", "data-highlighted")
     cy.realPress("Home")
@@ -47,6 +47,12 @@ describe("chart Series picker", () => {
     cy.realPress("Enter")
     rows().eq(1).should("have.attr", "aria-selected", "false")
     cy.realPress("Enter")
+    rows().eq(1).should("have.attr", "aria-selected", "true")
+    cy.realPress("Enter")
+    rows().eq(1).should("have.attr", "aria-selected", "false")
+
+    // When / Then: Escape closes and keeps the selection.
+    cy.realPress("Escape")
     cy.get('[role="listbox"][aria-label="Series"]').should("not.exist")
     seriesTrigger().should("have.focus").and("contain.text", "a, c")
   })

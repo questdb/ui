@@ -167,7 +167,7 @@ describe("chart settings Series and Pie conversion", () => {
     expect(button("Series: metric")).toHaveTextContent("metric")
     await user.type(search(), "SEE", { skipClick: true })
     expect(search()).not.toHaveAttribute("aria-activedescendant")
-    await user.keyboard("{Enter}{Enter}")
+    await user.keyboard("{Enter}{Escape}")
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAccessibleName("Series: All (2)")
     await save()
@@ -209,7 +209,7 @@ describe("chart settings Series and Pie conversion", () => {
     await user.click(button("Series: in_stock"))
     await user.click(option("sales", false))
     expect(option("in_stock", true)).toBeVisible()
-    await user.keyboard("{Enter}")
+    await user.keyboard("{Escape}")
     expect(button("Series: in_stock, sales")).toBeVisible()
     await choose("Chart type: Bar", "Pie")
     // Then
@@ -284,7 +284,7 @@ describe("chart settings Series and Pie conversion", () => {
     await user.click(option("sales", true))
     expect(button("Series: seen, metric")).toBeVisible()
     await user.click(option("sales", false))
-    await user.keyboard("{Enter}")
+    await user.keyboard("{Escape}")
     await save()
     expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
       "metric",
