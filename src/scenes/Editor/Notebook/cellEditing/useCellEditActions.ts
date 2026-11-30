@@ -16,10 +16,14 @@ import {
   shouldRunAfterPaste,
   type CellClipboardPayload,
 } from "./cellClipboardPayload"
-import { CELL_SHORTCUT_LABELS, type CellActionShortcut } from "./cellShortcut"
+import {
+  CELL_SHORTCUT_LABELS,
+  hasOpenModalIn,
+  type CellActionShortcut,
+} from "./cellShortcut"
 import { setCopiedCells } from "./copiedCellsStore"
 import { showUndoToast } from "./undoToast"
-import { peekUndoEntry } from "../undo/notebookUndoHistory"
+import { peekRedoEntry, peekUndoEntry } from "../undo/notebookUndoHistory"
 import { neighbourOfRemovedCells, resolveCellView } from "../notebookUtils"
 import type { Arrangement } from "../undo/cellArrangement"
 import { writeClipboardData } from "./systemClipboard"
@@ -33,10 +37,41 @@ const PASTE_HINT = `${CELL_SHORTCUT_LABELS.paste} to paste.`
 // delete toasts keep the default, to leave time for their Undo button.
 const BRIEF_TOAST_MS = 2000
 
+type HistoryDirection = "undo" | "redo"
+
 // One warning at a time, however often the user presses the key.
-const warnCannotStep = (direction: "undo" | "redo") =>
+const warnCannotStep = (direction: HistoryDirection) =>
   toast.warning(`Cannot ${direction} this change.`, {
     toastId: "notebook-history-stale",
+    autoClose: BRIEF_TOAST_MS,
+  })
+
+// Why an undo or redo may not run now. A step can change any cell, so it
+// runs only while the user sees the notebook's cells: not behind a settings
+// drawer, whose unsaved settings a removed cell would take with it, and not
+// in a maximized cell, which hides the others.
+type HistoryStepBlock = "drawer" | "maximized"
+
+const historyStepBlockOf = (
+  maximizedCellId: string | null,
+): HistoryStepBlock | null => {
+  if (hasOpenModalIn(document.querySelector("[data-notebook-root]"))) {
+    return "drawer"
+  }
+  return maximizedCellId === null ? null : "maximized"
+}
+
+const HISTORY_STEP_BLOCK_HINT: Record<HistoryStepBlock, string> = {
+  drawer: "Close the settings drawer",
+  maximized: "Restore the maximized cell",
+}
+
+const warnBlockedStep = (
+  direction: HistoryDirection,
+  block: HistoryStepBlock,
+) =>
+  toast.warning(`${HISTORY_STEP_BLOCK_HINT[block]} to ${direction}.`, {
+    toastId: "notebook-history-blocked",
     autoClose: BRIEF_TOAST_MS,
   })
 
@@ -56,6 +91,7 @@ export const useCellEditActions = () => {
     redo: redoInNotebook,
     runCell,
     setFocusedCell,
+    getMaximizedCellId,
   } = useNotebookActions()
   const bufferId = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry()
@@ -119,8 +155,19 @@ export const useCellEditActions = () => {
     [bufferId, selectCell],
   )
 
+  // Every undo and redo entry (the toolbar, the shortcuts and the toast's
+  // Undo) steps here, so they all run, refuse or say why alike. A step that
+  // runs selects the cell it changed; one that does not run says why.
   const stepHistory = useCallback(
-    (direction: "undo" | "redo", method: CellEditMethod) => {
+    (direction: HistoryDirection, method: CellEditMethod) => {
+      const pending =
+        direction === "undo" ? peekUndoEntry(bufferId) : peekRedoEntry(bufferId)
+      if (!pending) return
+      const block = historyStepBlockOf(getMaximizedCellId())
+      if (block) {
+        warnBlockedStep(direction, block)
+        return
+      }
       const step = direction === "undo" ? undoInNotebook() : redoInNotebook()
       if (step.kind === "empty") return
       if (step.kind === "stale") {
@@ -139,6 +186,8 @@ export const useCellEditActions = () => {
       } else announceArranged(step.cellIds, step.arrangement)
     },
     [
+      bufferId,
+      getMaximizedCellId,
       trackEvent,
       undoInNotebook,
       redoInNotebook,

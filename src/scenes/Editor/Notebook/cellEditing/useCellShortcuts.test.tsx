@@ -76,6 +76,11 @@ const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
 
 const nothingToStep = (): HistoryStep => ({ kind: "empty" })
 
+// A change on the notebook's history, so there is something to undo. The
+// FakeNotebook's `onUndo` stands in for stepping it.
+const recordUndoableChange = () =>
+  recordUndoEntry(1, { change: "insert", placements: [] })
+
 type Props = {
   selectedCellId?: string
   drawerOnCellId?: string
@@ -99,8 +104,10 @@ const FakeNotebook: React.FC<Props> = ({
     () => ({
       getCellsSnapshot: () => cellsRef.current,
       getSettings: () => ({}),
-      deleteCell: (cellId) =>
-        setCells((previous) => previous.filter((c) => c.id !== cellId)),
+      deleteCell: (cellId) => {
+        setCells((previous) => previous.filter((c) => c.id !== cellId))
+        recordUndoEntry(1, { change: "remove", placements: [] })
+      },
       duplicateCell: (cellId) => {
         const copyId = `${cellId}-copy`
         setCells((previous) =>
@@ -116,6 +123,7 @@ const FakeNotebook: React.FC<Props> = ({
       undo: onUndo,
       redo: nothingToStep,
       setFocusedCell: setFocusedCellId,
+      getMaximizedCellId: () => null,
     }),
     [onPaste, onUndo],
   )
@@ -298,6 +306,7 @@ describe("useCellShortcuts", () => {
     const onUndo = vi.fn(
       (): HistoryStep => ({ kind: "inserted", cellIds: ["b"] }),
     )
+    recordUndoableChange()
     renderComponent(<FakeNotebook onUndo={onUndo} />)
 
     // When the user presses Cmd+Z with no field focused
@@ -320,6 +329,7 @@ describe("useCellShortcuts", () => {
         arrangement: { order: ["a", "b"] },
       }),
     )
+    recordUndoableChange()
     renderComponent(<FakeNotebook onUndo={onUndo} />)
 
     // When the user presses Cmd+Z
@@ -343,6 +353,7 @@ describe("useCellShortcuts", () => {
         neighbourId: "b",
       }),
     )
+    recordUndoableChange()
     renderComponent(<FakeNotebook selectedCellId="a" onUndo={onUndo} />)
 
     // When the user presses Cmd+Z and the undo removes the added cell
@@ -355,8 +366,8 @@ describe("useCellShortcuts", () => {
   })
 
   it("keeps the selection when the undone cell is not on screen", async () => {
-    // Given cell "a" selected, and an undo that changes a cell not shown,
-    // e.g. behind a maximized cell
+    // Given cell "a" selected, and an undo that changes a cell not rendered
+    // (a maximized cell stops undo before it gets here)
     const onUndo = vi.fn(
       (): HistoryStep => ({
         kind: "arranged",
@@ -364,9 +375,11 @@ describe("useCellShortcuts", () => {
         arrangement: { order: ["a", "b", "hidden"] },
       }),
     )
+    recordUndoableChange()
     renderComponent(<FakeNotebook selectedCellId="a" onUndo={onUndo} />)
     fireEvent.keyDown(document.body, { key: "z", metaKey: true })
     await nextFrame()
+    expect(onUndo).toHaveBeenCalledTimes(1)
 
     // When the user presses Delete
     fireEvent.keyDown(document.body, { key: "Delete" })
@@ -484,25 +497,32 @@ describe("useCellShortcuts", () => {
   it.each([
     ["Delete", { key: "Delete" }],
     ["Cmd+Z", { key: "z", metaKey: true }],
-  ])("leaves %s alone while the cell's settings drawer is open", (_, init) => {
-    // Given cell "a" selected under its open settings drawer, with focus
-    // outside the drawer, e.g. after a click on its backdrop
+  ])(
+    "keeps the cells on %s while the cell's settings drawer is open",
+    (_, init) => {
+      // Given cell "a" selected under its open settings drawer, with focus
+      // outside the drawer, e.g. after a click on its backdrop, and a change
+      // to undo
+      const onUndo = vi.fn(nothingToStep)
+      recordUndoableChange()
+      renderComponent(
+        <FakeNotebook selectedCellId="a" drawerOnCellId="a" onUndo={onUndo} />,
+      )
+
+      // When the user presses the key
+      fireEvent.keyDown(document.body, init)
+
+      // Then the notebook does nothing behind the drawer
+      expect(screen.getByText("More actions a")).toBeInTheDocument()
+      expect(onUndo).not.toHaveBeenCalled()
+    },
+  )
+
+  it("does not undo on Cmd+Z on any cell while a drawer is open", () => {
+    // Given cell "b" selected while cell "a" has its settings drawer open,
+    // and a change to undo
     const onUndo = vi.fn(nothingToStep)
-    renderComponent(
-      <FakeNotebook selectedCellId="a" drawerOnCellId="a" onUndo={onUndo} />,
-    )
-
-    // When the user presses the key
-    fireEvent.keyDown(document.body, init)
-
-    // Then the notebook does nothing behind the drawer
-    expect(screen.getByText("More actions a")).toBeInTheDocument()
-    expect(onUndo).not.toHaveBeenCalled()
-  })
-
-  it("leaves Cmd+Z alone on any cell while a drawer is open", () => {
-    // Given cell "b" selected while cell "a" has its settings drawer open
-    const onUndo = vi.fn(nothingToStep)
+    recordUndoableChange()
     renderComponent(
       <FakeNotebook selectedCellId="b" drawerOnCellId="a" onUndo={onUndo} />,
     )
@@ -648,10 +668,12 @@ describe("useCellShortcuts", () => {
     )
 
     it("neither duplicates, pastes nor undoes", () => {
-      // Given a preview with cell "a" selected and an existing clipboard
+      // Given a preview with cell "a" selected, an existing clipboard and a
+      // change on the history
       const onPaste = vi.fn()
       const onUndo = vi.fn(nothingToStep)
       setCopiedCells({ cells: [{ cell: cell("previous") }] })
+      recordUndoableChange()
       renderComponent(
         <FakeNotebook selectedCellId="a" onPaste={onPaste} onUndo={onUndo} />,
       )

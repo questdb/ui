@@ -184,6 +184,7 @@ export type NotebookActions = {
   setCellPaneView: (cellId: string, view: CellPaneView) => void
   setFocusedCell: (cellId: string | null) => void
   setMaximizedCellId: (cellId: string | null) => void
+  getMaximizedCellId: () => string | null
   getCellsSnapshot: () => NotebookCell[]
 }
 
@@ -221,12 +222,12 @@ const NOOP_ACTIONS: NotebookActions = {
   setCellPaneView: () => undefined,
   setFocusedCell: () => undefined,
   setMaximizedCellId: () => undefined,
+  getMaximizedCellId: () => null,
   getCellsSnapshot: () => [],
 }
 
 const NOOP_LIVE_ACTIONS: LiveNotebookActions = {
   ...NOOP_ACTIONS,
-  getMaximizedCellId: () => null,
   readRefreshState: () => new Map(),
   readResultStatus: () => "unrequested",
   noteResultMissing: () => undefined,

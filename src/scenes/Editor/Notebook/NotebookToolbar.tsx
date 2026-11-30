@@ -41,10 +41,7 @@ import { NotebookRefreshControl } from "./NotebookRefreshControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
 import { NotebookRenameInput } from "./NotebookRenameInput"
 import { useCellEditActions } from "./cellEditing/useCellEditActions"
-import {
-  CELL_SHORTCUT_LABELS,
-  hasOpenModalIn,
-} from "./cellEditing/cellShortcut"
+import { CELL_SHORTCUT_LABELS } from "./cellEditing/cellShortcut"
 import {
   peekRedoEntry,
   peekUndoEntry,
@@ -171,14 +168,6 @@ const HistoryButtons = () => {
     return unsubscribe
   }, [bufferId])
 
-  const stepHistory =
-    (step: typeof undo) => (event: React.MouseEvent<Element>) => {
-      if (hasOpenModalIn(event.currentTarget.closest("[data-notebook-root]"))) {
-        return
-      }
-      step("button")
-    }
-
   return (
     <Box align="center" gap="0.4rem" role="group" aria-label="Notebook history">
       <TooltipButton tooltip={`Undo (${CELL_SHORTCUT_LABELS.undo})`}>
@@ -186,7 +175,7 @@ const HistoryButtons = () => {
           label="Undo"
           variant="secondary"
           disabled={preview || !peekUndoEntry(bufferId)}
-          onClick={stepHistory(undo)}
+          onClick={() => undo("button")}
         >
           <ArrowUUpLeftIcon size={18} />
         </IconButton>
@@ -196,7 +185,7 @@ const HistoryButtons = () => {
           label="Redo"
           variant="secondary"
           disabled={preview || !peekRedoEntry(bufferId)}
-          onClick={stepHistory(redo)}
+          onClick={() => redo("button")}
         >
           <ArrowUUpRightIcon size={18} />
         </IconButton>
