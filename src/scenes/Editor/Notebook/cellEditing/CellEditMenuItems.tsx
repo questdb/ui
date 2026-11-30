@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react"
 import { DropdownMenu } from "../../../../components"
 import { Trash } from "../../../../components/icons"
-import { cellsToPaste, useCopiedCells } from "./copiedCellsStore"
+import { cellsToPaste } from "./copiedCellsStore"
 import {
   CELL_SHORTCUT_LABELS,
   isCellActionShortcut,
@@ -16,10 +16,13 @@ import {
 import { useCellEditActions } from "./useCellEditActions"
 import { useNotebookPreview } from "../NotebookProvider"
 
+// The show flags come from cellToolbarMenuFlags.
 type Props = {
   cellId: string
-  showCopy?: boolean
   showDuplicate: boolean
+  showCopy: boolean
+  showCut: boolean
+  showPaste: boolean
   showDelete: boolean
   onClose: () => void
 }
@@ -63,12 +66,13 @@ const useMenuShortcuts = (
 
 export const CellEditMenuItems: React.FC<Props> = ({
   cellId,
-  showCopy = true,
   showDuplicate,
+  showCopy,
+  showCut,
+  showPaste,
   showDelete,
   onClose,
 }) => {
-  const copiedCells = useCopiedCells()
   const { copyCell, cutCell, duplicateCell, deleteCell, pasteCells } =
     useCellEditActions()
   const preview = useNotebookPreview()
@@ -93,13 +97,15 @@ export const CellEditMenuItems: React.FC<Props> = ({
           {`Copy cell (${CELL_SHORTCUT_LABELS.copy})`}
         </DropdownMenu.Item>
       )}
-      <DropdownMenu.Item
-        onSelect={() => cutCell(cellId, "menu")}
-        icon={<ScissorsIcon size={16} />}
-      >
-        {`Cut cell (${CELL_SHORTCUT_LABELS.cut})`}
-      </DropdownMenu.Item>
-      {copiedCells && (
+      {showCut && (
+        <DropdownMenu.Item
+          onSelect={() => cutCell(cellId, "menu")}
+          icon={<ScissorsIcon size={16} />}
+        >
+          {`Cut cell (${CELL_SHORTCUT_LABELS.cut})`}
+        </DropdownMenu.Item>
+      )}
+      {showPaste && (
         <DropdownMenu.Item
           onSelect={() => {
             const payload = cellsToPaste()

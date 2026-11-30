@@ -59,6 +59,7 @@ import {
   swapCellDown,
   swapCellUp,
   upsertCellLayout,
+  type CellToolbarMenuFlags,
 } from "./notebookUtils"
 
 const cell = (
@@ -2599,6 +2600,7 @@ describe("cellToolbarMenuFlags", () => {
       isGridMode: false,
       cellIndex: 1,
       totalCells: 3,
+      copiedCellCount: 0,
       ...over,
     })
 
@@ -2763,6 +2765,92 @@ describe("cellToolbarMenuFlags", () => {
     expect(flags({ totalCells: MAX_NOTEBOOK_CELLS - 1 }).showDuplicate).toBe(
       true,
     )
+  })
+
+  describe("against the notebook's cell bounds", () => {
+    // The cells each menu item's action adds (+) or removes (-), or null for
+    // an item that leaves the cell count alone. A new menu item must say
+    // which, so an item that adds or removes cells cannot skip the bounds.
+    type MenuItemFlag = Extract<keyof CellToolbarMenuFlags, `show${string}`>
+    type CellCounts = { totalCells: number; copiedCellCount: number }
+    const CELLS_ADDED_BY_ITEM: Record<
+      MenuItemFlag,
+      ((counts: CellCounts) => number) | null
+    > = {
+      showViewTable: null,
+      showViewChart: null,
+      showEditorToggleItem: null,
+      showResetZoom: null,
+      showAutoRefreshItem: null,
+      showRefreshItem: null,
+      showChartSettings: null,
+      showHighlightSettings: null,
+      showMoveUp: null,
+      showMoveDown: null,
+      showDuplicate: () => 1,
+      showCopy: null,
+      showCut: () => -1,
+      showPaste: ({ copiedCellCount }) => copiedCellCount,
+      showDelete: () => -1,
+    }
+
+    // A notebook keeps at least one cell and holds at most
+    // MAX_NOTEBOOK_CELLS. An action outside those bounds, or one with no
+    // cells to add or remove, could only warn.
+    const actionApplies = (added: number, { totalCells }: CellCounts) =>
+      added !== 0 &&
+      totalCells + added >= 1 &&
+      totalCells + added <= MAX_NOTEBOOK_CELLS
+
+    const NOTEBOOK_CELL_COUNTS: CellCounts[] = [
+      1,
+      2,
+      MAX_NOTEBOOK_CELLS - 2,
+      MAX_NOTEBOOK_CELLS - 1,
+      MAX_NOTEBOOK_CELLS,
+    ].flatMap((totalCells) =>
+      [0, 1, 2].map((copiedCellCount) => ({ totalCells, copiedCellCount })),
+    )
+
+    const CELL_COUNT_CASES = Object.entries(CELLS_ADDED_BY_ITEM).flatMap(
+      ([item, cellsAdded]) =>
+        cellsAdded === null
+          ? []
+          : NOTEBOOK_CELL_COUNTS.map((counts) => ({
+              item: item as MenuItemFlag,
+              ...counts,
+              offered: actionApplies(cellsAdded(counts), counts),
+            })),
+    )
+
+    it("knows what every menu item does to the cell count", () => {
+      // Given the flags of the cell menu
+      // When listing its items
+      const items = Object.keys(flags()).filter((key) => key.startsWith("show"))
+      // Then each one is in the table above
+      expect(items.sort()).toEqual(Object.keys(CELLS_ADDED_BY_ITEM).sort())
+    })
+
+    it.each(CELL_COUNT_CASES)(
+      "$item with $totalCells cells and $copiedCellCount copied: offered $offered",
+      ({ item, totalCells, copiedCellCount, offered }) => {
+        // Given a notebook of totalCells cells, with copiedCellCount cells
+        // copied
+        // When the menu flags are computed
+        const f = flags({ cellIndex: 0, totalCells, copiedCellCount })
+        // Then the item is offered only when its action fits the bounds
+        expect(f[item]).toBe(offered)
+      },
+    )
+  })
+
+  it("offers Copy in the menu only in the compact tier, which has no Copy button", () => {
+    // Given each toolbar tier
+    // When the menu flags are computed
+    // Then only the compact tier, without the inline Copy button, lists it
+    expect(flags({ tier: "compact" }).showCopy).toBe(true)
+    expect(flags({ tier: "standard" }).showCopy).toBe(false)
+    expect(flags({ tier: "expanded" }).showCopy).toBe(false)
   })
 
   it("never shows a menu item that is also a visible inline toolbar button", () => {

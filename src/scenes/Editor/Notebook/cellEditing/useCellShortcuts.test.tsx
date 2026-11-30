@@ -16,6 +16,7 @@ import {
   COPIED_CELLS_CHANNEL,
   getCopiedCells,
   setCopiedCells,
+  useCopiedCells,
 } from "./copiedCellsStore"
 import { CellEditMenuItems } from "./CellEditMenuItems"
 import { useCellShortcuts } from "./useCellShortcuts"
@@ -52,8 +53,11 @@ const cell = (id: string): NotebookCell => ({
   value: `SELECT '${id}'`,
 })
 
+// The notebook stays well inside its cell bounds, so every edit item is on
+// the menu, Paste once there are copied cells.
 const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
   const [open, setOpen] = useState(false)
+  const copiedCells = useCopiedCells()
 
   return (
     <DropdownMenu.Root open={open} onOpenChange={setOpen}>
@@ -65,6 +69,9 @@ const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
           <CellEditMenuItems
             cellId={cellId}
             showDuplicate
+            showCopy
+            showCut
+            showPaste={copiedCells !== null}
             showDelete
             onClose={() => setOpen(false)}
           />

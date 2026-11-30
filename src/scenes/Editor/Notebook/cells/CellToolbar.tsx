@@ -47,6 +47,7 @@ import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useCellViewActions } from "./useCellViewActions"
 import { CellEditMenuItems } from "../cellEditing/CellEditMenuItems"
 import { CELL_SHORTCUT_LABELS } from "../cellEditing/cellShortcut"
+import { useCopiedCells } from "../cellEditing/copiedCellsStore"
 import { useCellEditActions } from "../cellEditing/useCellEditActions"
 
 const ToolbarWrapper = styled.div<{
@@ -146,6 +147,7 @@ export const CellToolbar: React.FC<Props> = ({
   // A write cell never ticks, so the menu must not offer an interval the
   // engine would ignore — same gate the inline selector applies.
   const autoRefreshBlocked = useCellFetchSelector(cellId, selectWriteBlocked)
+  const copiedCells = useCopiedCells()
   const [menuOpen, setMenuOpen] = useState(false)
   const moreActionsTooltip = useTriggerTooltip()
   const {
@@ -173,6 +175,9 @@ export const CellToolbar: React.FC<Props> = ({
     showMoveUp,
     showMoveDown,
     showDuplicate,
+    showCopy,
+    showCut,
+    showPaste,
     showDelete,
     groupAHasItems,
     groupBHasItems,
@@ -185,6 +190,7 @@ export const CellToolbar: React.FC<Props> = ({
     isGridMode,
     cellIndex,
     totalCells,
+    copiedCellCount: copiedCells?.cells.length ?? 0,
   })
 
   const handleMaximizeCell = () => {
@@ -430,8 +436,10 @@ export const CellToolbar: React.FC<Props> = ({
               )}
               <CellEditMenuItems
                 cellId={cellId}
-                showCopy={!showInlineCopy}
                 showDuplicate={showDuplicate}
+                showCopy={showCopy}
+                showCut={showCut}
+                showPaste={showPaste}
                 showDelete={showDelete}
                 onClose={() => handleMenuOpenChange(false)}
               />
