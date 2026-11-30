@@ -340,15 +340,25 @@ describe("NotebookProvider undo wiring", () => {
     ).toBe(added)
   })
 
-  it("lets the delete toast undo its change after keyboard undo and redo", () => {
+  it("closes the delete toast once the keyboard undoes the delete", () => {
+    // Given a deleted cell and its undo toast
     mountNotebook([cell("a"), cell("b"), cell("c")])
     act(() => probe.edits?.deleteCell("b", "shortcut"))
-    const content = toast.success.mock.calls[0][0]
+
+    // When the user undoes the delete from the keyboard
     act(() => probe.edits?.undo("shortcut"))
+
+    // Then the toast closes
+    expect(toast.dismiss).toHaveBeenCalledWith("undo-toast")
+
+    // When the user edits the cell and redoes the delete
     act(() => probe.actions?.updateCell("b", { value: "SELECT 'edited'" }))
     act(() => probe.edits?.redo("shortcut"))
-    const shown = renderComponent(<>{content}</>)
-    fireEvent.click(shown.getByText("Undo"))
+
+    // Then the redo opens no toast, and the keyboard still undoes the
+    // delete with the edited cell
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    act(() => probe.edits?.undo("shortcut"))
     expect(probe.cellIds).toEqual(["a", "b", "c"])
     expect(probe.cells?.find((cell) => cell.id === "b")?.value).toBe(
       "SELECT 'edited'",
@@ -394,21 +404,31 @@ describe("NotebookProvider undo wiring", () => {
     )
   })
 
-  it("refuses toast Undo when a different change is on top", () => {
-    mountNotebook([cell("a"), cell("b"), cell("c")])
-    act(() => probe.edits?.deleteCell("b", "shortcut"))
-    const content = toast.success.mock.calls[0][0]
-    act(() => {
-      probe.actions?.addCell()
-    })
-    const shown = renderComponent(<>{content}</>)
-    fireEvent.click(shown.getByText("Undo"))
-    expect(probe.cellIds).not.toContain("b")
-    expect(toast.warning).toHaveBeenCalledWith(
-      "Cannot undo this change.",
-      expect.anything(),
-    )
-  })
+  it.each(USER_CHANGES)(
+    "closes the delete toast after a later %s, and the delete stays on the history",
+    async (_, change) => {
+      // Given cell d deleted, and its undo toast
+      mountNotebook([cell("a"), cell("b"), cell("c"), cell("d")])
+      act(() => probe.edits?.deleteCell("d", "shortcut"))
+      const content = toast.success.mock.calls[0][0]
+
+      // When the user makes another change
+      await makeUserChange(change)
+
+      // Then the toast closes, and a click as it slides out does nothing
+      expect(toast.dismiss).toHaveBeenCalledWith("undo-toast")
+      const changed = probe.cellIds
+      const closing = renderComponent(<>{content}</>)
+      fireEvent.click(closing.getByText("Undo"))
+      expect(probe.cellIds).toEqual(changed)
+      expect(toast.warning).not.toHaveBeenCalled()
+
+      // And two keyboard undos take back the change, then the delete
+      act(() => probe.edits?.undo("shortcut"))
+      act(() => probe.edits?.undo("shortcut"))
+      expect(probe.cellIds).toEqual(["a", "b", "c", "d"])
+    },
+  )
 
   it.each([
     ["move_cell_down", { buffer_id: BUFFER_ID, cell_id: "a" }],

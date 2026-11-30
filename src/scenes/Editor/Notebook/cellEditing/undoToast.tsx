@@ -2,7 +2,10 @@ import React from "react"
 import styled from "styled-components"
 import { toast } from "../../../../components/Toast"
 import { TextButton } from "../../../../components"
-import { onUndoHistoryCleared } from "../undo/notebookUndoHistory"
+import {
+  peekUndoEntry,
+  subscribeUndoHistory,
+} from "../undo/notebookUndoHistory"
 
 type ToastId = ReturnType<typeof toast.success>
 
@@ -18,33 +21,35 @@ const UndoButton = styled(TextButton)`
   white-space: nowrap;
 `
 
-// One undo toast per notebook: a newer change replaces it, and a closing
-// notebook takes it away, as its undo would act on an unmounted notebook. A
-// cleared history (an agent edit) also takes it away: its Undo would have
-// nothing left to step.
+// One undo toast per notebook, for the change just recorded, and only while
+// that change is the newest on the history: a later change, its undo from
+// another entry or a cleared history (an agent edit) takes the toast away.
+// A refused undo, e.g. behind a settings drawer, leaves the history as it
+// is, so the toast stays for when the step can run. A closing notebook takes
+// it away too, as its undo would act on an unmounted notebook.
 const toastByNotebook = new Map<
   number,
-  { toastId: ToastId; stopWatchingClear: () => void }
+  { toastId: ToastId; stopWatchingHistory: () => void }
 >()
 
 export const dismissUndoToast = (bufferId: number): void => {
   const shown = toastByNotebook.get(bufferId)
   if (shown === undefined) return
   toastByNotebook.delete(bufferId)
-  shown.stopWatchingClear()
+  shown.stopWatchingHistory()
   toast.dismiss(shown.toastId)
 }
 
-// `onUndo` returns whether the toast is done. False keeps it up: its Undo
-// could not run yet and can once the user has done what it said.
 export const showUndoToast = (
   bufferId: number,
   message: string,
-  onUndo: () => boolean,
+  onUndo: () => void,
 ): void => {
   dismissUndoToast(bufferId)
+  const change = peekUndoEntry(bufferId)
+  // A click as the toast slides out must not undo a later change.
   const handleUndo = () => {
-    if (onUndo()) dismissUndoToast(bufferId)
+    if (peekUndoEntry(bufferId) === change) onUndo()
   }
   const toastId = toast.success(
     <Content>
@@ -55,8 +60,8 @@ export const showUndoToast = (
   )
   toastByNotebook.set(bufferId, {
     toastId,
-    stopWatchingClear: onUndoHistoryCleared(bufferId, () =>
-      dismissUndoToast(bufferId),
-    ),
+    stopWatchingHistory: subscribeUndoHistory(bufferId, () => {
+      if (peekUndoEntry(bufferId) !== change) dismissUndoToast(bufferId)
+    }),
   })
 }

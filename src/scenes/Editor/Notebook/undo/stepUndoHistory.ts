@@ -103,9 +103,7 @@ export const stepUndoHistory = (
     }
     const neighbourId = neighbourOfRemovedCells(cells, cellIds)
     const placements = detach(cellIds)
-    // Keep the entry identity used by the Undo toast through a round trip.
-    if (placements) entry.placements = placements
-    settle(placements ? entry : undefined)
+    settle(placements && { ...entry, placements })
     return placements
       ? { kind: "removed", cellIds, neighbourId }
       : { kind: "stale" }

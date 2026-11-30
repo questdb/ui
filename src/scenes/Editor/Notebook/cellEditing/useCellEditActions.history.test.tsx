@@ -349,6 +349,7 @@ describe("undo and redo entries", () => {
     await nextFrame()
     const beforeStep = notebook.cellIds
     const pending = pendingEntry(entry.direction)
+    const toastsUp = [...toast.shown.keys()]
     act(() => view.enter())
     toast.warning.mockClear()
 
@@ -356,12 +357,13 @@ describe("undo and redo entries", () => {
     act(() => entry.step())
     await nextFrame()
 
-    // Then the step acts and selects the cell it changed; or it does nothing
-    // and says what to do first, and once the user has left the view the
-    // same entry acts
+    // Then the step acts, selects the cell it changed and leaves no undo
+    // toast up; or it does nothing, keeps the toast and says what to do
+    // first, and once the user has left the view the same entry acts
     if (view.blocked) {
       expect(notebook.cellIds).toEqual(beforeStep)
       expect(pendingEntry(entry.direction)).toBe(pending)
+      expect([...toast.shown.keys()]).toEqual(toastsUp)
       expect(toast.warning).toHaveBeenCalledWith(
         view.blocked.says(entry.direction),
         expect.anything(),
@@ -380,6 +382,7 @@ describe("undo and redo entries", () => {
       "data-cell-id",
       selects === ADDED ? added : selects,
     )
+    expect(toast.shown.size).toBe(0)
     expect(toast.warning).not.toHaveBeenCalled()
   })
 

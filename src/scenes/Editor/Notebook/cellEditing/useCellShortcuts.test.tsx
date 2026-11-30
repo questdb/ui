@@ -404,9 +404,11 @@ describe("useCellShortcuts", () => {
 
   it.each([
     ["undoes the delete from its toast", false, 1],
-    ["warns instead of undoing after a later change", true, 0],
+    ["closes the toast after a later change", true, 0],
   ])("%s", async (_, laterChange, undoCalls) => {
     // Given a deleted cell and its undo toast
+    const dismiss = vi.spyOn(toast, "dismiss")
+    const warning = vi.spyOn(toast, "warning")
     const onUndo = vi.fn(nothingToStep)
     renderComponent(
       <>
@@ -416,20 +418,22 @@ describe("useCellShortcuts", () => {
     )
     fireEvent.keyDown(document.body, { key: "Delete" })
     const undoButton = await screen.findByRole("button", { name: "Undo" })
+    dismiss.mockClear()
     if (laterChange) {
-      recordUndoEntry(1, { change: "insert", placements: [] })
+      act(() => recordUndoEntry(1, { change: "insert", placements: [] }))
     }
 
-    // When the user clicks Undo on the toast
+    // When the user clicks Undo on the toast, after a later change as it
+    // slides out (jsdom never ends the exit animation, so the node stays)
     await userEvent.click(undoButton)
 
-    // Then only the delete's own toast undoes it, and a stale one says so
+    // Then only the delete's own toast undoes it, and a later change closes
+    // it without a warning
     expect(onUndo).toHaveBeenCalledTimes(undoCalls)
-    if (laterChange) {
-      expect(
-        await screen.findByText("Cannot undo this change."),
-      ).toBeInTheDocument()
-    }
+    if (laterChange) expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(warning).not.toHaveBeenCalled()
+    dismiss.mockRestore()
+    warning.mockRestore()
   })
 
   it("closes the undo toast when the history is cleared", async () => {

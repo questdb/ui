@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { NotebookCell } from "../../store/notebook"
 import {
   __resetNotebookUndoHistoryForTests,
-  onUndoHistoryCleared,
   peekUndoEntry,
   recordUndoEntry,
+  subscribeUndoHistory,
 } from "../../scenes/Editor/Notebook/undo/notebookUndoHistory"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import {
@@ -74,22 +74,24 @@ describe("dispatch: the user's undo history after an agent edit", () => {
         })),
       },
     ],
-  ])("%s clears it and closes its undo toast", async (tool, input) => {
-    // Given a user change on the notebook's undo history, with its toast
+  ])("%s clears it and tells its undo toast", async (tool, input) => {
+    // Given a user change on the notebook's undo history, whose undo toast
+    // watches the history
     recordUndoEntry(BUFFER_ID, {
       change: "remove",
       placements: [{ cell: cell("x"), index: 3, afterCellId: "c" }],
     })
-    const closeToast = vi.fn()
-    onUndoHistoryCleared(BUFFER_ID, closeToast)
+    const historyChanged = vi.fn()
+    subscribeUndoHistory(BUFFER_ID, historyChanged)
 
     // When an agent tool changes the notebook
     const response = await runAgentTool(tool, input)
 
-    // Then the history the edit may have broken is gone, and so is the toast
+    // Then the history the edit may have broken is gone, and the toast is
+    // told, so it closes
     expect(response.is_error).toBeFalsy()
     expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
-    expect(closeToast).toHaveBeenCalledTimes(1)
+    expect(historyChanged).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the history when the agent's transition is rejected", async () => {
@@ -98,14 +100,14 @@ describe("dispatch: the user's undo history after an agent edit", () => {
       placements: [{ cell: cell("x"), index: 3, afterCellId: "c" }],
     })
     const before = peekUndoEntry(BUFFER_ID)
-    const closeToast = vi.fn()
-    onUndoHistoryCleared(BUFFER_ID, closeToast)
+    const historyChanged = vi.fn()
+    subscribeUndoHistory(BUFFER_ID, historyChanged)
     const response = await runAgentTool("delete_cell", {
       buffer_id: BUFFER_ID,
       cell_id: "unknown",
     })
     expect(response.is_error).toBe(true)
     expect(peekUndoEntry(BUFFER_ID)).toBe(before)
-    expect(closeToast).not.toHaveBeenCalled()
+    expect(historyChanged).not.toHaveBeenCalled()
   })
 })
