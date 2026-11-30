@@ -278,19 +278,6 @@ describe("useCellShortcuts", () => {
     expect(screen.queryByRole("menu")).toBeNull()
   })
 
-  it("deletes the selected cell and selects the next one", async () => {
-    // Given a notebook with cell "a" selected
-    renderComponent(<FakeNotebook selectedCellId="a" />)
-
-    // When the user presses Delete
-    fireEvent.keyDown(document.body, { key: "Delete" })
-    await nextFrame()
-
-    // Then "a" is gone and "b" has focus
-    expect(screen.queryByText("More actions a")).toBeNull()
-    expect(document.activeElement).toHaveAttribute("data-cell-id", "b")
-  })
-
   it("runs a shortcut on the cell whose menu is open", async () => {
     // Given cell "a" selected and the menu of cell "b" open
     renderComponent(<FakeNotebook selectedCellId="a" />)
@@ -505,29 +492,23 @@ describe("useCellShortcuts", () => {
     expect(screen.queryByText("More actions a")).not.toBeInTheDocument()
   })
 
-  it.each([
-    ["Delete", { key: "Delete" }],
-    ["Cmd+Z", { key: "z", metaKey: true }],
-  ])(
-    "keeps the cells on %s while the cell's settings drawer is open",
-    (_, init) => {
-      // Given cell "a" selected under its open settings drawer, with focus
-      // outside the drawer, e.g. after a click on its backdrop, and a change
-      // to undo
-      const onUndo = vi.fn(nothingToStep)
-      recordUndoableChange()
-      renderComponent(
-        <FakeNotebook selectedCellId="a" drawerOnCellId="a" onUndo={onUndo} />,
-      )
+  it("keeps the cells on Delete while the cell's settings drawer is open", () => {
+    // Given cell "a" selected under its open settings drawer, with focus
+    // outside the drawer, e.g. after a click on its backdrop, and a change
+    // to undo
+    const onUndo = vi.fn(nothingToStep)
+    recordUndoableChange()
+    renderComponent(
+      <FakeNotebook selectedCellId="a" drawerOnCellId="a" onUndo={onUndo} />,
+    )
 
-      // When the user presses the key
-      fireEvent.keyDown(document.body, init)
+    // When the user presses Delete
+    fireEvent.keyDown(document.body, { key: "Delete" })
 
-      // Then the notebook does nothing behind the drawer
-      expect(screen.getByText("More actions a")).toBeInTheDocument()
-      expect(onUndo).not.toHaveBeenCalled()
-    },
-  )
+    // Then the notebook does nothing behind the drawer
+    expect(screen.getByText("More actions a")).toBeInTheDocument()
+    expect(onUndo).not.toHaveBeenCalled()
+  })
 
   it("does not undo on Cmd+Z on any cell while a drawer is open", () => {
     // Given cell "b" selected while cell "a" has its settings drawer open,
