@@ -714,12 +714,5 @@ describe("useCellShortcuts", () => {
       expect(notHandled).toBe(true)
       expect(getCopiedCells()).toBe(existing)
     })
-
-    it("offers no clipboard or editing actions in a preview menu", async () => {
-      renderComponent(<FakeNotebook selectedCellId="b" />)
-      await userEvent.click(screen.getByText("More actions a"))
-
-      expect(screen.queryAllByRole("menuitem")).toEqual([])
-    })
   })
 })

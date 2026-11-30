@@ -2601,8 +2601,57 @@ describe("cellToolbarMenuFlags", () => {
       cellIndex: 1,
       totalCells: 3,
       copiedCellCount: 0,
+      preview: false,
       ...over,
     })
+
+  // What each menu item's action does: the cells it adds (+) or removes (-),
+  // or null when it leaves the cell count alone; and whether it is a cell edit
+  // action, which an archived preview leaves out as nothing there is saved. A
+  // new menu item must say both, so it cannot skip the bounds or the preview.
+  type MenuItemFlag = Extract<keyof CellToolbarMenuFlags, `show${string}`>
+  type NotebookState = {
+    totalCells: number
+    copiedCellCount: number
+    preview: boolean
+  }
+  const MENU_ITEMS: Record<
+    MenuItemFlag,
+    {
+      cellsAdded: ((state: NotebookState) => number) | null
+      cellEdit: boolean
+    }
+  > = {
+    showViewTable: { cellsAdded: null, cellEdit: false },
+    showViewChart: { cellsAdded: null, cellEdit: false },
+    showEditorToggleItem: { cellsAdded: null, cellEdit: false },
+    showResetZoom: { cellsAdded: null, cellEdit: false },
+    showAutoRefreshItem: { cellsAdded: null, cellEdit: false },
+    showRefreshItem: { cellsAdded: null, cellEdit: false },
+    showChartSettings: { cellsAdded: null, cellEdit: false },
+    showHighlightSettings: { cellsAdded: null, cellEdit: false },
+    showMoveUp: { cellsAdded: null, cellEdit: false },
+    showMoveDown: { cellsAdded: null, cellEdit: false },
+    showDuplicate: { cellsAdded: () => 1, cellEdit: true },
+    showCopy: { cellsAdded: null, cellEdit: true },
+    showCut: { cellsAdded: () => -1, cellEdit: true },
+    showPaste: {
+      cellsAdded: ({ copiedCellCount }) => copiedCellCount,
+      cellEdit: true,
+    },
+    showDelete: { cellsAdded: () => -1, cellEdit: true },
+  }
+  const MENU_ITEM_FLAGS = Object.keys(MENU_ITEMS) as MenuItemFlag[]
+  const itemsShown = (f: CellToolbarMenuFlags) =>
+    MENU_ITEM_FLAGS.filter((item) => f[item])
+
+  it("knows what every menu item does to the cell count and in a preview", () => {
+    // Given the flags of the cell menu
+    // When listing its items
+    const items = Object.keys(flags()).filter((key) => key.startsWith("show"))
+    // Then each one is in the table above
+    expect(items.sort()).toEqual([...MENU_ITEM_FLAGS].sort())
+  })
 
   it("compact none-view cell offers Run and Draw entry, nothing else in group A", () => {
     // Given a narrow SQL cell with no result yet
@@ -2768,80 +2817,183 @@ describe("cellToolbarMenuFlags", () => {
   })
 
   describe("against the notebook's cell bounds", () => {
-    // The cells each menu item's action adds (+) or removes (-), or null for
-    // an item that leaves the cell count alone. A new menu item must say
-    // which, so an item that adds or removes cells cannot skip the bounds.
-    type MenuItemFlag = Extract<keyof CellToolbarMenuFlags, `show${string}`>
-    type CellCounts = { totalCells: number; copiedCellCount: number }
-    const CELLS_ADDED_BY_ITEM: Record<
-      MenuItemFlag,
-      ((counts: CellCounts) => number) | null
-    > = {
-      showViewTable: null,
-      showViewChart: null,
-      showEditorToggleItem: null,
-      showResetZoom: null,
-      showAutoRefreshItem: null,
-      showRefreshItem: null,
-      showChartSettings: null,
-      showHighlightSettings: null,
-      showMoveUp: null,
-      showMoveDown: null,
-      showDuplicate: () => 1,
-      showCopy: null,
-      showCut: () => -1,
-      showPaste: ({ copiedCellCount }) => copiedCellCount,
-      showDelete: () => -1,
-    }
-
     // A notebook keeps at least one cell and holds at most
     // MAX_NOTEBOOK_CELLS. An action outside those bounds, or one with no
     // cells to add or remove, could only warn.
-    const actionApplies = (added: number, { totalCells }: CellCounts) =>
+    const actionApplies = (added: number, { totalCells }: NotebookState) =>
       added !== 0 &&
       totalCells + added >= 1 &&
       totalCells + added <= MAX_NOTEBOOK_CELLS
 
-    const NOTEBOOK_CELL_COUNTS: CellCounts[] = [
+    const NOTEBOOK_STATES: NotebookState[] = [
       1,
       2,
       MAX_NOTEBOOK_CELLS - 2,
       MAX_NOTEBOOK_CELLS - 1,
       MAX_NOTEBOOK_CELLS,
     ].flatMap((totalCells) =>
-      [0, 1, 2].map((copiedCellCount) => ({ totalCells, copiedCellCount })),
+      [0, 1, 2].flatMap((copiedCellCount) =>
+        [false, true].map((preview) => ({
+          totalCells,
+          copiedCellCount,
+          preview,
+        })),
+      ),
     )
 
-    const CELL_COUNT_CASES = Object.entries(CELLS_ADDED_BY_ITEM).flatMap(
-      ([item, cellsAdded]) =>
-        cellsAdded === null
-          ? []
-          : NOTEBOOK_CELL_COUNTS.map((counts) => ({
-              item: item as MenuItemFlag,
-              ...counts,
-              offered: actionApplies(cellsAdded(counts), counts),
-            })),
-    )
-
-    it("knows what every menu item does to the cell count", () => {
-      // Given the flags of the cell menu
-      // When listing its items
-      const items = Object.keys(flags()).filter((key) => key.startsWith("show"))
-      // Then each one is in the table above
-      expect(items.sort()).toEqual(Object.keys(CELLS_ADDED_BY_ITEM).sort())
+    const CELL_COUNT_CASES = MENU_ITEM_FLAGS.flatMap((item) => {
+      const { cellsAdded, cellEdit } = MENU_ITEMS[item]
+      return cellsAdded === null
+        ? []
+        : NOTEBOOK_STATES.map((state) => ({
+            item,
+            ...state,
+            offered:
+              !(state.preview && cellEdit) &&
+              actionApplies(cellsAdded(state), state),
+          }))
     })
 
     it.each(CELL_COUNT_CASES)(
-      "$item with $totalCells cells and $copiedCellCount copied: offered $offered",
-      ({ item, totalCells, copiedCellCount, offered }) => {
+      "$item with $totalCells cells and $copiedCellCount copied, preview $preview: offered $offered",
+      ({ item, totalCells, copiedCellCount, preview, offered }) => {
         // Given a notebook of totalCells cells, with copiedCellCount cells
-        // copied
+        // copied, editable or an archived preview
         // When the menu flags are computed
-        const f = flags({ cellIndex: 0, totalCells, copiedCellCount })
-        // Then the item is offered only when its action fits the bounds
+        const f = flags({ cellIndex: 0, totalCells, copiedCellCount, preview })
+        // Then the item is offered only when its action fits the bounds and
+        // the notebook is not a preview of an archived one
         expect(f[item]).toBe(offered)
       },
     )
+  })
+
+  describe("across the states of a cell and its notebook", () => {
+    const CELL_KINDS = [
+      {
+        cellKind: "markdown",
+        isMarkdown: true,
+        view: "none",
+        hasResultGrid: false,
+      },
+      {
+        cellKind: "SQL never run",
+        isMarkdown: false,
+        view: "none",
+        hasResultGrid: false,
+      },
+      {
+        cellKind: "SQL table",
+        isMarkdown: false,
+        view: "grid",
+        hasResultGrid: true,
+      },
+      {
+        cellKind: "SQL chart",
+        isMarkdown: false,
+        view: "chart",
+        hasResultGrid: false,
+      },
+    ] as const
+    const NOTEBOOK_SIZES = [
+      { size: "only cell", cellIndex: 0, totalCells: 1 },
+      { size: "first of 3", cellIndex: 0, totalCells: 3 },
+      {
+        size: "last at the cell limit",
+        cellIndex: MAX_NOTEBOOK_CELLS - 1,
+        totalCells: MAX_NOTEBOOK_CELLS,
+      },
+    ]
+    const MENU_STATES = [false, true].flatMap((isGridMode) =>
+      CELL_KINDS.flatMap(({ cellKind, ...cellParams }) =>
+        (["compact", "standard", "expanded"] as const).flatMap((tier) =>
+          NOTEBOOK_SIZES.map(
+            ({ size, ...sizeParams }) =>
+              [
+                `${cellKind}, ${isGridMode ? "grid" : "list"} layout, ${tier} tier, ${size}`,
+                {
+                  ...cellParams,
+                  ...sizeParams,
+                  isGridMode,
+                  tier,
+                  chartZoomed: true,
+                  copiedCellCount: 1,
+                },
+              ] as const,
+          ),
+        ),
+      ),
+    )
+    const EDITABLE_AND_PREVIEW_STATES = MENU_STATES.flatMap(([state, params]) =>
+      [false, true].map(
+        (preview) =>
+          [
+            `${state}, ${preview ? "preview" : "editable"}`,
+            { ...params, preview },
+          ] as const,
+      ),
+    )
+
+    it.each(MENU_STATES)(
+      "a preview leaves out only the cell edit items: %s",
+      (_, params) => {
+        // Given a cell in an editable notebook and in an archived preview
+        const editable = flags({ ...params, preview: false })
+        // When the menu flags are computed for the preview
+        const preview = flags({ ...params, preview: true })
+        // Then it offers what the editable notebook offers, minus the cell
+        // edit items
+        expect(itemsShown(preview)).toEqual(
+          itemsShown(editable).filter((item) => !MENU_ITEMS[item].cellEdit),
+        )
+      },
+    )
+
+    it.each(EDITABLE_AND_PREVIEW_STATES)(
+      "a rendered ⋮ trigger always has at least one item: %s",
+      (_, params) => {
+        // Given a cell in one of the menu's states
+        // When the menu flags are computed
+        const f = flags(params)
+        // Then the ⋮ trigger is shown exactly when an item is offered
+        expect(f.menuHasItems).toBe(itemsShown(f).length > 0)
+      },
+    )
+
+    it.each(MENU_STATES)(
+      "an editable notebook always offers an item: %s",
+      (_, params) => {
+        // Given a cell in an editable notebook, which offers Duplicate below
+        // the cell limit and Delete above one cell
+        // When the menu flags are computed
+        const f = flags({ ...params, preview: false })
+        // Then the ⋮ trigger is shown
+        expect(f.menuHasItems).toBe(true)
+      },
+    )
+
+    it.each<[string, Partial<Parameters<typeof cellToolbarMenuFlags>[0]>]>([
+      [
+        "a markdown cell in grid layout",
+        { isMarkdown: true, view: "none", isGridMode: true, tier: "compact" },
+      ],
+      [
+        "a never-run SQL cell in grid layout, expanded tier",
+        { view: "none", isGridMode: true, tier: "expanded" },
+      ],
+      [
+        "the only cell, a markdown one",
+        { isMarkdown: true, view: "none", cellIndex: 0, totalCells: 1 },
+      ],
+    ])("an archived preview of %s offers no item", (_, params) => {
+      // Given that cell in an archived preview, where only the move and cell
+      // edit items would apply
+      // When the menu flags are computed
+      const f = flags({ ...params, copiedCellCount: 1, preview: true })
+      // Then nothing is offered and the ⋮ trigger is hidden
+      expect(itemsShown(f)).toEqual([])
+      expect(f.menuHasItems).toBe(false)
+    })
   })
 
   it("offers Copy in the menu only in the compact tier, which has no Copy button", () => {

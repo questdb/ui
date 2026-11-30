@@ -201,6 +201,8 @@ export type CellToolbarMenuFlags = {
   showDelete: boolean
   groupAHasItems: boolean
   groupBHasItems: boolean
+  // At least one item shows; the toolbar renders its ⋮ trigger only then.
+  menuHasItems: boolean
 }
 
 // Which items the "more actions" menu shows. An item appears only when it is
@@ -213,6 +215,7 @@ export type CellToolbarMenuFlags = {
 // An edit item that adds or removes cells appears only while the notebook
 // stays within its bounds: at least one cell, at most MAX_NOTEBOOK_CELLS.
 // `copiedCellCount` is the number of cells a paste would add, 0 when none.
+// An archived notebook's `preview` is never saved, so it has no edit items.
 export const cellToolbarMenuFlags = (params: {
   tier: CellToolbarTier
   view: CellView
@@ -223,6 +226,7 @@ export const cellToolbarMenuFlags = (params: {
   cellIndex: number
   totalCells: number
   copiedCellCount: number
+  preview: boolean
 }): CellToolbarMenuFlags => {
   const {
     tier,
@@ -234,6 +238,7 @@ export const cellToolbarMenuFlags = (params: {
     cellIndex,
     totalCells,
     copiedCellCount,
+    preview,
   } = params
   const isCompact = tier === "compact"
   const isChartView = view === "chart"
@@ -254,15 +259,34 @@ export const cellToolbarMenuFlags = (params: {
   const showHighlightSettings = hasResultGrid
   const showMoveUp = !isGridMode && cellIndex > 0
   const showMoveDown = !isGridMode && cellIndex < totalCells - 1
-  const showDuplicate = totalCells < MAX_NOTEBOOK_CELLS
+  const canEditCells = !preview
+  const showDuplicate = canEditCells && totalCells < MAX_NOTEBOOK_CELLS
   // The wider tiers show Copy as a toolbar button.
-  const showCopy = isCompact
+  const showCopy = canEditCells && isCompact
   // Cut and Delete remove the cell, and a notebook keeps its only cell.
-  const canRemoveCell = totalCells > 1
+  const canRemoveCell = canEditCells && totalCells > 1
   const showCut = canRemoveCell
   const showDelete = canRemoveCell
   const showPaste =
-    copiedCellCount > 0 && totalCells + copiedCellCount <= MAX_NOTEBOOK_CELLS
+    canEditCells &&
+    copiedCellCount > 0 &&
+    totalCells + copiedCellCount <= MAX_NOTEBOOK_CELLS
+
+  const groupAHasItems = showViewTable || showViewChart || showEditorToggleItem
+  const groupBHasItems =
+    showResetZoom ||
+    showAutoRefreshItem ||
+    showRefreshItem ||
+    showChartSettings ||
+    showHighlightSettings
+  const groupCHasItems =
+    showMoveUp ||
+    showMoveDown ||
+    showDuplicate ||
+    showCopy ||
+    showCut ||
+    showPaste ||
+    showDelete
 
   return {
     showViewTable,
@@ -280,13 +304,9 @@ export const cellToolbarMenuFlags = (params: {
     showCut,
     showPaste,
     showDelete,
-    groupAHasItems: showViewTable || showViewChart || showEditorToggleItem,
-    groupBHasItems:
-      showResetZoom ||
-      showAutoRefreshItem ||
-      showRefreshItem ||
-      showChartSettings ||
-      showHighlightSettings,
+    groupAHasItems,
+    groupBHasItems,
+    menuHasItems: groupAHasItems || groupBHasItems || groupCHasItems,
   }
 }
 

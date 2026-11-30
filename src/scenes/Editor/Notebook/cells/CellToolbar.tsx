@@ -181,6 +181,7 @@ export const CellToolbar: React.FC<Props> = ({
     showDelete,
     groupAHasItems,
     groupBHasItems,
+    menuHasItems,
   } = cellToolbarMenuFlags({
     tier,
     view,
@@ -191,6 +192,7 @@ export const CellToolbar: React.FC<Props> = ({
     cellIndex,
     totalCells,
     copiedCellCount: copiedCells?.cells.length ?? 0,
+    preview,
   })
 
   const handleMaximizeCell = () => {
@@ -284,7 +286,7 @@ export const CellToolbar: React.FC<Props> = ({
           )}
         </CellIconButton>
       </Tooltip>
-      {!isMaximized && (
+      {!isMaximized && menuHasItems && (
         <DropdownMenu.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
           <Tooltip content="More actions" {...moreActionsTooltip.tooltipProps}>
             <DropdownMenu.Trigger asChild>

@@ -16,7 +16,8 @@ import {
 import { useCellEditActions } from "./useCellEditActions"
 import { useNotebookPreview } from "../NotebookProvider"
 
-// The show flags come from cellToolbarMenuFlags.
+// The show flags come from cellToolbarMenuFlags, which also turns them off in
+// an archived notebook's preview.
 type Props = {
   cellId: string
   showDuplicate: boolean
@@ -77,7 +78,6 @@ export const CellEditMenuItems: React.FC<Props> = ({
     useCellEditActions()
   const preview = useNotebookPreview()
   useMenuShortcuts(cellId, onClose, preview)
-  if (preview) return null
 
   return (
     <>
