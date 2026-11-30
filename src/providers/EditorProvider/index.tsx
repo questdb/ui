@@ -1065,12 +1065,8 @@ export const EditorProvider: React.FC = ({ children }) => {
         // The example menu can then open a fresh copy of the template.
         ...(target.templateId !== undefined ? { templateId: undefined } : {}),
       })
-      await setActiveBufferOnRemoved(id, focus, snapshot)
-      await compactPositionsAfterRemoval(target, snapshot)
-      eventBus.publish(EventType.BUFFERS_UPDATED, {
-        type: "archive",
-        bufferId: id,
-      })
+      // Reported as soon as the tab leaves the tab bar, not after the next tab
+      // is activated, so an agent never sees the tab gone but not closed.
       if (initiator === "user") {
         emitUserAction({
           kind: "user_archived_tab",
@@ -1079,6 +1075,12 @@ export const EditorProvider: React.FC = ({ children }) => {
           label: target.label,
         })
       }
+      await setActiveBufferOnRemoved(id, focus, snapshot)
+      await compactPositionsAfterRemoval(target, snapshot)
+      eventBus.publish(EventType.BUFFERS_UPDATED, {
+        type: "archive",
+        bufferId: id,
+      })
       if (target.notebookViewState) {
         releaseArchivedBuffer(id)
       }
@@ -1167,15 +1169,10 @@ export const EditorProvider: React.FC = ({ children }) => {
     if (id === temporaryBufferId) {
       setTemporaryBufferId(null)
     }
-    if (activateNext) {
-      await setActiveBufferOnRemoved(id, focus, snapshot)
-    }
-    eventBus.publish(EventType.BUFFERS_UPDATED, {
-      type: "delete",
-      bufferId: id,
-    })
     // The AI diff tab is not a user tab and agents never see it in
     // <workspace>: its removal is not a user deletion, whatever path closed it.
+    // Reported as soon as the tab leaves the tab bar, not after the next tab is
+    // activated, so an agent never sees the tab gone but not deleted.
     if (initiator === "user" && !target.isPreviewBuffer) {
       emitUserAction({
         kind: "user_deleted_tab",
@@ -1184,6 +1181,13 @@ export const EditorProvider: React.FC = ({ children }) => {
         label: target.label,
       })
     }
+    if (activateNext) {
+      await setActiveBufferOnRemoved(id, focus, snapshot)
+    }
+    eventBus.publish(EventType.BUFFERS_UPDATED, {
+      type: "delete",
+      bufferId: id,
+    })
     if (target.notebookViewState) {
       void deleteNotebookSnapshots(id)
       removeNotebookBufferLayouts(id)
