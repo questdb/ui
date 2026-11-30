@@ -878,4 +878,30 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     expect(row("typed")).toHaveAttribute("aria-selected", "false")
     expect(input()).toHaveValue("")
   })
+
+  it("adds the typed text on Enter when it names no row in full", async () => {
+    // Given
+    const { user, input, picked } = picker({ selected: [] })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    // When: "pri" matches adjusted_price and price, and is listed to add.
+    await user.keyboard("pri")
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Add “pri”")
+    await user.keyboard("{Enter}")
+    // Then: the listed "Add" row is what Enter does.
+    expect(picked()).toEqual(["pri"])
+    expect(input()).toHaveValue("")
+  })
+
+  it("never offers to add a name listed in another case", async () => {
+    // Given
+    const { user } = picker({ selected: [] })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    // When
+    await user.keyboard("PRICE")
+    // Then
+    expect(screen.queryByText(/^Add /)).toBeNull()
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["adjusted_price", "price"])
+  })
 })

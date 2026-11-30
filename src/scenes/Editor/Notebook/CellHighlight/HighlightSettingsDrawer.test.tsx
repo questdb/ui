@@ -148,7 +148,7 @@ it.each(["pointer", "keyboard", "typed"])(
     } else {
       await user.click(trigger)
     }
-    // When: add the existing v, even if the picker offers to create “V”.
+    // When: add the existing v, also when typed as “V”.
     if (method === "pointer") {
       await user.click(
         screen.getByRole("option", { name: "v", selected: false }),

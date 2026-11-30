@@ -31,7 +31,9 @@ type Props<O extends SearchableSelectOption> = {
   // Controlled multi-selection; value remains the closed trigger label.
   selectedValues?: string[]
   // Custom names are reported with option null. Without an active row to
-  // pick, Enter uses the typed search, or closes if the search is empty.
+  // pick, Enter uses the typed search, or closes if the search is empty: a
+  // name typed in full, in any case, picks its row; any other text is added
+  // as typed, the "Add" row listed first.
   onSelect: (value: string, option: O | null) => void
   // Clearing controlled state is required for the built-in Reset action.
   onReset: () => void
@@ -46,8 +48,8 @@ type Props<O extends SearchableSelectOption> = {
   // Defaults to SelectMenuControl's size, so the two match side by side.
   labelFontSize?: string
   // When false, typing filters but never offers to add the typed name.
-  // Enter without an active row then picks only an unambiguous match, and
-  // otherwise highlights the first match for a second Enter.
+  // Enter without an active row then picks a name typed in full or the only
+  // match, and otherwise highlights the first match for a second Enter.
   allowCreate?: boolean
 }
 
@@ -95,10 +97,12 @@ const isImeEvent = (event: React.KeyboardEvent) =>
 const hasCommandModifier = (event: React.KeyboardEvent) =>
   event.ctrlKey || event.metaKey || event.altKey
 
+// The row Enter picks for the typed search when no row is active, or none
+// when only the user can choose among several matches.
 const defaultItem = <O extends SearchableSelectOption>(
   filtered: ListItem<O>[],
   query: string,
-  requireUnambiguous: boolean,
+  allowCreate: boolean,
 ): ListItem<O> | undefined => {
   const selectable = filtered.filter((entry) => !entry.disabled)
   const existing = selectable.filter((entry) => !entry.create)
@@ -111,10 +115,9 @@ const defaultItem = <O extends SearchableSelectOption>(
     existing.find((entry) => entry.label === query) ??
     (exact.length === 1 ? exact[0] : undefined)
   if (match) return match
-  if (requireUnambiguous) {
-    return existing.length === 1 ? existing[0] : undefined
-  }
-  return existing[0] ?? selectable[0]
+  // As the placeholder says, Enter adds what was typed: the "Add" row.
+  if (allowCreate) return selectable.find((entry) => entry.create)
+  return existing.length === 1 ? existing[0] : undefined
 }
 
 const Trigger = styled(SelectMenuTriggerButton)`
@@ -306,7 +309,8 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     }
     const q = search.toLowerCase()
     const matches = items.filter((item) => item.label.toLowerCase().includes(q))
-    if (allowCreate && !items.some((item) => item.label === search)) {
+    // A name listed in another case is that column, never a new name.
+    if (allowCreate && !items.some((item) => item.label.toLowerCase() === q)) {
       matches.unshift({
         label: search,
         value: search,
@@ -488,7 +492,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
         closeAndFocusTrigger()
         return
       }
-      const item = defaultItem(filtered, search, !allowCreate)
+      const item = defaultItem(filtered, search, allowCreate)
       if (item) {
         selectItem(item)
         return
