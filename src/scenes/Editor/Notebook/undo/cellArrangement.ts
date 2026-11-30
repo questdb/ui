@@ -1,11 +1,13 @@
 import type { CellLayoutItem, NotebookCell } from "../../../../store/notebook"
 
+// The pane sizes the whole notebook shows. A maximized cell's
+// spotlightEditorRatio is not one: undo does not run in the maximized view,
+// the only one that shows it.
 const SIZE_FIELDS = [
   "topHeight",
   "bottomHeight",
   "topResized",
   "bottomResized",
-  "spotlightEditorRatio",
 ] as const
 
 export type CellSizes = Pick<NotebookCell, (typeof SIZE_FIELDS)[number]>

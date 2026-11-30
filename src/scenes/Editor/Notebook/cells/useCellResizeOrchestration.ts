@@ -74,9 +74,11 @@ export const useCellResizeOrchestration = ({
       : topHeightForSql(cell.value)
   }, [cell.value, getEditorContentHeight])
 
-  // Every resize and reset goes on the undo history as one change. A split
-  // drag in the grid writes the store before it ends, so the change starts
-  // from the cell as the drag found it.
+  // Every resize and reset goes on the undo history as one change, except
+  // the maximized cell's editor/result ratio: only the maximized view shows
+  // it and undo does not run there, so like maximizing it is not recorded. A
+  // split drag in the grid writes the store before it ends, so the change
+  // starts from the cell as the drag found it.
   const recordResize = useCallback(
     (apply: () => void) =>
       arrange(
@@ -201,11 +203,7 @@ export const useCellResizeOrchestration = ({
   const splitResizeEnd = (height: number) => {
     if (isMaximized) {
       setSpotlightLiveRatio(null)
-      recordResize(() =>
-        updateCell(cell.id, {
-          spotlightEditorRatio: spotlightRatioFor(height),
-        }),
-      )
+      updateCell(cell.id, { spotlightEditorRatio: spotlightRatioFor(height) })
       return
     }
     setSplitDragStartCell(null)
@@ -218,7 +216,7 @@ export const useCellResizeOrchestration = ({
 
   const resetSpotlightRatio = () => {
     setSpotlightLiveRatio(null)
-    recordResize(() => updateCell(cell.id, { spotlightEditorRatio: undefined }))
+    updateCell(cell.id, { spotlightEditorRatio: undefined })
   }
 
   const resetEditorHeight = () => {

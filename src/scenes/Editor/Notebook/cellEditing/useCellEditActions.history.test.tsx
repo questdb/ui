@@ -16,6 +16,7 @@ import {
   peekRedoEntry,
   peekUndoEntry,
 } from "../undo/notebookUndoHistory"
+import { useCellResizeOrchestration } from "../cells/useCellResizeOrchestration"
 import { dismissUndoToast } from "./undoToast"
 import { useCellEditActions } from "./useCellEditActions"
 import { useCellShortcuts } from "./useCellShortcuts"
@@ -72,18 +73,47 @@ vi.mock("../NotebookViewToggle", () => ({ NotebookLayoutToggle: () => null }))
 
 const BUFFER_ID = 81
 
-const cell = (id: string): NotebookCell => ({
+const cell = (id: string, sizes: Partial<NotebookCell> = {}): NotebookCell => ({
   id,
   position: 0,
   value: `SELECT '${id}'`,
+  ...sizes,
 })
 
 const notebook: {
   actions?: NotebookActions
   edits?: ReturnType<typeof useCellEditActions>
+  cells: NotebookCell[]
   cellIds: string[]
-  openDrawer?: (cellId: string) => void
-} = { cellIds: [] }
+  openDrawer?: (cellId: string | null) => void
+  panesOfC?: ReturnType<typeof useCellResizeOrchestration>
+} = { cells: [], cellIds: [] }
+
+// jsdom has no layout: cell c's editor and result panes are 200 px each.
+const paneOf = (height: number) => ({
+  current: { getBoundingClientRect: () => ({ height }) } as HTMLDivElement,
+})
+const EDITOR_PANE = paneOf(200)
+const RESULT_PANE = paneOf(200)
+
+// The pane resizes of cell c, as Cell.tsx wires them.
+const PanesOfC: React.FC<{ cell: NotebookCell; isMaximized: boolean }> = ({
+  cell: c,
+  isMaximized,
+}) => {
+  notebook.panesOfC = useCellResizeOrchestration({
+    cell: c,
+    layoutMode: "list",
+    isMaximized,
+    isSplit: true,
+    showBottomSlot: true,
+    expectingResult: false,
+    editorContainerRef: EDITOR_PANE,
+    resultRef: RESULT_PANE,
+    getEditorContentHeight: () => null,
+  })
+  return null
+}
 
 // Stands in for NotebookContent in index.tsx: the shortcuts are mounted above
 // the views, a maximized cell is the only one shown, and a settings drawer is
@@ -93,6 +123,7 @@ const Notebook: React.FC = () => {
   notebook.actions = useNotebookActions()
   notebook.edits = useCellEditActions()
   const { cells, focusedCellId, maximizedCellId } = useNotebookState()
+  notebook.cells = cells
   notebook.cellIds = cells.map(({ id }) => id)
   useCellShortcuts(focusedCellId)
   const [drawerCellId, setDrawerCellId] = useState<string | null>(null)
@@ -103,10 +134,13 @@ const Notebook: React.FC = () => {
   return (
     <div data-notebook-root>
       <NotebookToolbar />
-      {shown.map(({ id }) => (
-        <div key={id} data-notebook-cell data-cell-id={id} tabIndex={-1}>
-          {id === drawerCellId && (
+      {shown.map((c) => (
+        <div key={c.id} data-notebook-cell data-cell-id={c.id} tabIndex={-1}>
+          {c.id === drawerCellId && (
             <div role="dialog" aria-modal="true" aria-label="Chart settings" />
+          )}
+          {c.id === "c" && (
+            <PanesOfC cell={c} isMaximized={maximizedCellId === "c"} />
           )}
         </div>
       ))}
@@ -273,12 +307,9 @@ beforeEach(() => {
 const pendingEntry = (direction: Direction) =>
   direction === "undo" ? peekUndoEntry(BUFFER_ID) : peekRedoEntry(BUFFER_ID)
 
-const mountNotebook = () =>
+const mountNotebook = (cells = [cell("a"), cell("b"), cell("c")]) =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{ cells: [cell("a"), cell("b"), cell("c")] }}
-    >
+    <NotebookProvider bufferId={BUFFER_ID} initialState={{ cells }}>
       <Notebook />
     </NotebookProvider>,
   )
@@ -344,6 +375,52 @@ describe("undo and redo entries", () => {
 
       // Then no warning sends the user to leave the view for nothing
       expect(notebook.cellIds).toEqual(["a", "b", "c"])
+      expect(toast.warning).not.toHaveBeenCalled()
+    },
+  )
+})
+
+// Every pane resize a maximized cell takes, and the editor share of its
+// split it leaves. The split shows only in the maximized view, where undo
+// does not run, so like maximizing it stays off the history.
+const MAXIMIZED_PANE_CHANGES: [string, () => void, number | undefined][] = [
+  // The editor dragged to 100 px of the 400 px the panes fill.
+  ["a split drag", () => notebook.panesOfC?.splitResizeEnd(100), 0.25],
+  ["a split reset", () => notebook.panesOfC?.resetSplit(), undefined],
+  ["a size reset", () => notebook.panesOfC?.resetBottomArea(), undefined],
+]
+
+describe("pane changes in a maximized cell", () => {
+  it.each(MAXIMIZED_PANE_CHANGES)(
+    "%s is not an undo step after Restore",
+    async (_, change, editorShare) => {
+      // Given an added cell, and cell c maximized with 40% of it the editor
+      mountNotebook([
+        cell("a"),
+        cell("b"),
+        cell("c", { spotlightEditorRatio: 0.4 }),
+      ])
+      const original = notebook.cellIds
+      act(() => void notebook.actions?.addCell("a"))
+      const addition = peekUndoEntry(BUFFER_ID)
+      act(() => notebook.actions?.setMaximizedCellId("c"))
+
+      // When the user changes the panes of c, restores it and presses Cmd+Z
+      act(() => change())
+      const historyTop = peekUndoEntry(BUFFER_ID)
+      act(() => notebook.actions?.setMaximizedCellId(null))
+      act(() => {
+        fireEvent.keyDown(document.body, { key: "z", metaKey: true })
+      })
+      await nextFrame()
+
+      // Then the pane change is not on the history, that one press undoes the
+      // add, and c keeps the split the user set
+      expect(historyTop).toBe(addition)
+      expect(notebook.cellIds).toEqual(original)
+      expect(
+        notebook.cells.find(({ id }) => id === "c")?.spotlightEditorRatio,
+      ).toBe(editorShare)
       expect(toast.warning).not.toHaveBeenCalled()
     },
   )
