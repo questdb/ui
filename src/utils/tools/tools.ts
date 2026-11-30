@@ -20,14 +20,18 @@ const _DEF_BY_NAME = new Map(ALL_DEFINITIONS.map((d) => [d.name, d]))
 
 // Tools this console replaced that the MCP bridge at EXPECTED_MCP_VERSION
 // still lists from its bundled catalog and forwards here. Each keeps its own
-// dispatch case and takes its replacement's definition (category, workspace
-// mutation). Drop an entry once EXPECTED_MCP_VERSION names a bridge that no
-// longer lists the tool.
+// dispatch case; everything else looked up by tool name (category, workspace
+// mutation, console analytics event) answers for its replacement through
+// resolveRetiredMcpToolName. Drop an entry once EXPECTED_MCP_VERSION names a
+// bridge that no longer lists the tool.
 export const RETIRED_MCP_TOOL_REPLACEMENTS: ReadonlyMap<string, string> =
   new Map([["delete_notebook", "archive_tab"]])
 
+export const resolveRetiredMcpToolName = (name: string): string =>
+  RETIRED_MCP_TOOL_REPLACEMENTS.get(name) ?? name
+
 const definitionOf = (name: string): ToolDefinition | undefined =>
-  _DEF_BY_NAME.get(RETIRED_MCP_TOOL_REPLACEMENTS.get(name) ?? name)
+  _DEF_BY_NAME.get(resolveRetiredMcpToolName(name))
 
 export const aiTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("ai"),

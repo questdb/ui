@@ -13,6 +13,7 @@ import type { Client } from "../../../src/utils/questdb/client"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import type { ToolCallMessage } from "../../../src/utils/mcp/types"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
+import { mcpToolCallEvent } from "../../../src/modules/ConsoleEventTracker/mcpToolEvents"
 import {
   RETIRED_MCP_TOOL_REPLACEMENTS,
   mcpTools,
@@ -175,6 +176,21 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
 
       // Then a handler answers it: the console knows the tool
       expect(result.content[0].text).not.toMatch(/^Unknown tool:/)
+    },
+  )
+
+  it.each(BRIDGE_0_5_0_TOOL_NAMES)(
+    "%s forwarded by the bridge is logged as a known tool call",
+    (name) => {
+      // Given a bridge 0.5.0 call to a tool it advertises
+      // When the console maps the call to its analytics event
+      const event = mcpToolCallEvent(name)
+
+      // Then it is the event of the registered tool that answers the call, so
+      // its outcome and duration are logged instead of an unknown tool
+      expect(event).toBe(
+        `mcp.${RETIRED_MCP_TOOL_REPLACEMENTS.get(name) ?? name}`,
+      )
     },
   )
 
