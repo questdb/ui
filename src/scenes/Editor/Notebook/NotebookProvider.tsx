@@ -56,6 +56,7 @@ import {
   releaseCellResultPatch,
 } from "./cellSizing"
 import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
   statementKeysFor,
@@ -755,35 +756,29 @@ export const NotebookProvider: React.FC<{
       const scopeKey = createNotebookScopeKey(bufferId, cellId)
 
       return new Promise<CellRunOutcome>((resolve) => {
-        const execute = () => {
-          void runCellNow(
-            cellId,
-            queryKey,
-            scopeKey,
-            sql,
-            signal,
-            expectFullValue,
-            gate,
-          ).then(resolve)
-        }
-        const request = () =>
-          questExecution.requestExecution({
+        requestCellRun(
+          questExecution,
+          {
             abort: (reason) => cancelCell(cellId, runCancelReasonOf(reason)),
             bufferId,
-            execute,
+            execute: () => {
+              void runCellNow(
+                cellId,
+                queryKey,
+                scopeKey,
+                sql,
+                signal,
+                expectFullValue,
+                gate,
+              ).then(resolve)
+            },
             onDismiss: () => resolve({ ok: false, superseded: false }),
             queryKey,
             scopeKey,
-          })
-
-        if (signal) {
-          questExecution.dismissPending(scopeKey)
-          questExecution.abortActiveByScope(scopeKey, "superseded")
-          request()
-          return
-        }
-
-        request()
+          },
+          signal,
+          gate,
+        )
       })
     },
     [bufferId, cancelCell, questExecution, runCellNow],

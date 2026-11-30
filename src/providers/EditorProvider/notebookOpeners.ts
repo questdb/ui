@@ -159,8 +159,9 @@ const autoRunOutcome = (summary: RunCellSummary): AutoRunOutcome => {
 // never runs unattended. A cell that fails or is refused does not stop the
 // others, and the user is told how many did not run. A cell whose result the
 // user's moves dropped is run once more, in the notebook as it is by then
-// (open, or in the background). A cell deleted meanwhile is skipped; a
-// notebook closed meanwhile stops the run.
+// (open, or in the background). A cell already running is left to that run,
+// without asking the user. A cell deleted meanwhile is skipped; a notebook
+// closed meanwhile stops the run.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
