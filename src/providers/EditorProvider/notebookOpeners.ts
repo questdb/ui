@@ -359,9 +359,10 @@ export const createNotebookOpeners = ({
   }
 
   // Schema tree "Query": a notebook named after the table with a cell reading
-  // its newest rows, refreshing on Auto. A notebook with that name is reused: the
-  // cell holding this query is focused, or, without one, the cell is appended
-  // and run. A user notebook that happens to share the name keeps its cells.
+  // its rows (newest first when it has a designated timestamp), refreshing on
+  // Auto. A notebook with that name is reused: the cell holding this query is
+  // focused, or, without one, the cell is appended and run. A user notebook
+  // that happens to share the name keeps its cells.
   const openTableNotebook: EditorContext["openTableNotebook"] = (table) => {
     if (tabsDisabled) return Promise.resolve()
     return singleFlight(tableNotebookRequests, table.name, () =>

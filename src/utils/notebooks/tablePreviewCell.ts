@@ -24,22 +24,37 @@ const quoteIdentifier = (name: string) =>
 // override, so the cell shows no override marker.
 export const TABLE_PREVIEW_AUTO_REFRESH: AutoRefresh = true
 
-// The query behind the schema tree's "Query" action. Tables with a designated
-// timestamp are read newest-first, so an Auto refresh shows the rows arriving;
-// anything else is plain `SELECT * FROM t`.
+// The query behind the schema tree's "Query" action and the cell title that
+// describes it, chosen together so the title never claims an order the query
+// lacks. Tables with a designated timestamp are read newest-first, so an Auto
+// refresh shows the rows arriving; anything else is plain `SELECT * FROM t`.
+const tablePreview = (
+  name: string,
+  designatedTimestamp?: string,
+): { sql: string; title: string } =>
+  designatedTimestamp
+    ? {
+        sql: `SELECT * FROM ${quoteIdentifier(name)} ORDER BY ${quoteIdentifier(designatedTimestamp)} DESC`,
+        title: `Latest rows of ${name}`,
+      }
+    : {
+        sql: `SELECT * FROM ${quoteIdentifier(name)}`,
+        title: `Rows of ${name}`,
+      }
+
 export const tablePreviewSql = (
   name: string,
   designatedTimestamp?: string,
-): string =>
-  designatedTimestamp
-    ? `SELECT * FROM ${quoteIdentifier(name)} ORDER BY ${quoteIdentifier(designatedTimestamp)} DESC`
-    : `SELECT * FROM ${quoteIdentifier(name)}`
+): string => tablePreview(name, designatedTimestamp).sql
 
 export const buildTablePreviewCell = (
   name: string,
   designatedTimestamp?: string,
-): NotebookCell => ({
-  ...createCell(0, tablePreviewSql(name, designatedTimestamp)),
-  name: `Latest rows of ${name}`,
-  paneView: "editor_result",
-})
+): NotebookCell => {
+  const { sql, title } = tablePreview(name, designatedTimestamp)
+  return {
+    ...createCell(0, sql),
+    name: title,
+    paneView: "editor_result",
+  }
+}
