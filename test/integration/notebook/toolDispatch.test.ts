@@ -947,11 +947,14 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what editor_height accepts, and the cell is
+    // untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain(
-      "editor_height must be a number, auto, or null",
-    )
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "c")?.topHeight).toBeUndefined()
   })
 
@@ -4119,9 +4122,14 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what the cell's editor_height accepts, and the
+    // cell is untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain("has an invalid editor_height")
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
   })
 })

@@ -32,6 +32,7 @@ import {
   notebookErrorHint,
 } from "../../../src/utils/notebooks/notebookToolMessages"
 import { classifyToolResult } from "../../../src/modules/ConsoleEventTracker/mcpToolEvents"
+import { toolArgumentsError } from "../../../src/utils/tools/toolArguments"
 import {
   __resetNotebookAIBridgeForTests,
   getBufferActionSeq,
@@ -639,6 +640,28 @@ describe("agent and MCP tool arguments", () => {
 
     // Then each has at least one malformed-argument row
     expect(expected.filter((entry) => !covered.has(entry))).toEqual([])
+  })
+
+  // The check runs before every handler on both surfaces, so a call its
+  // schema accepts must pass it: optional and nullable arguments left out or
+  // null, each enum value and anyOf branch, the bounds, nested objects.
+  it.each(
+    CALLABLE_TOOLS.map(({ name, schema }): [string, JsonSchema] => [
+      name,
+      schema,
+    ]),
+  )("%s takes every argument value its schema accepts", (tool, schema) => {
+    // Given each value the tool's schema accepts for each argument
+    const variants = objectVariants(schema)
+
+    // When the arguments are checked before dispatch
+    const refused = variants.flatMap((args) => {
+      const error = toolArgumentsError(tool, args)
+      return error ? [`${JSON.stringify(args)} -> ${error.message}`] : []
+    })
+
+    // Then none is refused
+    expect(refused).toEqual([])
   })
 
   it.each(

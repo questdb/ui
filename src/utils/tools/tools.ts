@@ -33,6 +33,10 @@ export const resolveRetiredMcpToolName = (name: string): string =>
 const definitionOf = (name: string): ToolDefinition | undefined =>
   _DEF_BY_NAME.get(resolveRetiredMcpToolName(name))
 
+export const inputSchemaOf = (
+  name: string,
+): ToolDefinition["inputSchema"] | undefined => definitionOf(name)?.inputSchema
+
 export const aiTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("ai"),
 )

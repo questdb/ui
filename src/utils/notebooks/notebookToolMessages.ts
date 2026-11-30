@@ -1,4 +1,7 @@
-import type { NotebookToolErrorCode } from "./notebookToolError"
+import {
+  NotebookToolError,
+  type NotebookToolErrorCode,
+} from "./notebookToolError"
 import type { ToolExecutionContext } from "../ai/shared"
 
 // Agent-facing recovery texts shared by the in-app dispatcher and the MCP
@@ -41,7 +44,7 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
     case "persist_failed":
       return "The change is applied in the open notebook but was not saved to local storage. Tell the user to free up space (clear old query history or notebooks). Call get_notebook_state to re-sync; do not repeat the change."
     case "validation":
-      return "Correct the invalid notebook field and retry."
+      return "Fix the request as the message describes, then retry."
     default:
       return "Notebook tool failed."
   }
@@ -58,6 +61,24 @@ const STALE_RETRY_GUIDANCE =
   "get_cell (get_full_content: true) first so the user's edits survive."
 
 type NotebookErrorResult = { content: string; is_error: true }
+
+// What the agent receives for a NotebookToolError, on both surfaces.
+export const notebookToolErrorResult = (
+  error: NotebookToolError,
+): NotebookErrorResult => ({
+  is_error: true,
+  content: JSON.stringify({
+    error_code: error.code,
+    message:
+      error.code === "validation"
+        ? `VALIDATION_ERROR: ${error.message}`
+        : error.message,
+    hint: notebookErrorHint(error.code),
+  }),
+})
+
+export const validationErrorResult = (message: string): NotebookErrorResult =>
+  notebookToolErrorResult(new NotebookToolError("validation", message))
 
 const errorResult = (
   error_code: string,
