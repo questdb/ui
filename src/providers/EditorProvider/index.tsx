@@ -59,6 +59,7 @@ import {
   planExampleStartup,
 } from "../../utils/examples/exampleLink"
 import { examplePersonalizationReason } from "../../utils/examples/examplePersonalization"
+import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
 import { stripCellResults } from "../../scenes/Editor/Notebook/notebookUtils"
 import { getValue, setValue } from "../../utils/localStorage"
 import { StoreKey } from "../../utils/localStorage/types"
@@ -264,6 +265,113 @@ const loadStoredBuffers = async () =>
   (await bufferStore.getAll()).filter(
     (buffer) => !isPendingImportDeletion(buffer),
   )
+
+type AddBufferOptions = NonNullable<Parameters<EditorContext["addBuffer"]>[1]>
+
+export type AddedBuffer = {
+  buffer: Buffer
+  // The number of stored tabs afterwards.
+  count: number
+  // The example's open copy was returned: no tab was added.
+  reused: boolean
+}
+
+// addBuffer, also telling whether the example's open copy was used instead of
+// adding a tab.
+export type AddOrReuseBuffer = (
+  ...args: Parameters<EditorContext["addBuffer"]>
+) => Promise<AddedBuffer | undefined>
+
+// Adds a tab in one store transaction, named and placed from the stored tabs:
+// a render's tab list can miss a tab another request or console tab has just
+// added. A tab for an example (`templateId`) is not added while a copy of that
+// example is open, and the open copy is returned instead: console tabs or
+// requests that load the same example together leave one copy. Resolves
+// undefined at the tab limit.
+const addStoredBuffer = (
+  newBuffer: Partial<Buffer> | undefined,
+  {
+    afterBufferId,
+    signal,
+  }: Pick<AddBufferOptions, "afterBufferId" | "signal"> = {},
+): Promise<AddedBuffer | undefined> => {
+  const fallback = makeFallbackBuffer(bufferTypeOf(newBuffer ?? {}))
+  return db.transaction("rw", db.buffers, async () => {
+    const storedBuffers = await loadStoredBuffers()
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    const openExample =
+      newBuffer?.templateId === undefined
+        ? undefined
+        : findOpenExampleCopy(storedBuffers, newBuffer.templateId)
+    if (openExample) {
+      return { buffer: openExample, count: storedBuffers.length, reused: true }
+    }
+    if (storedBuffers.length >= MAX_TABS) return undefined
+
+    const currentDefaultTabNumbers = storedBuffers
+      .filter((buffer) => {
+        if (!buffer.label.startsWith(fallback.label)) return false
+        if (newBuffer?.notebookViewState)
+          return buffer.notebookViewState !== undefined
+        if (newBuffer?.metricsViewState)
+          return buffer.metricsViewState !== undefined
+        return true
+      })
+      .map((buffer) => buffer.label.slice(fallback.label.length + 1))
+      .filter(Boolean)
+      .map((n) => parseInt(n, 10))
+      .sort()
+
+    const nextNumber = () => {
+      for (let i = 0; i <= currentDefaultTabNumbers.length; i++) {
+        const next = i + 1
+        if (!currentDefaultTabNumbers.includes(next)) {
+          return next
+        }
+      }
+    }
+
+    const activeBuffers = sortPinnedBuffers(storedBuffers)
+    const insertAfter =
+      afterBufferId !== undefined
+        ? activeBuffers.find((b) => b.id === afterBufferId)
+        : undefined
+    const position = insertAfter
+      ? insertAfter.position + 1
+      : nextOpenPosition(storedBuffers)
+
+    const buffer = makeBuffer({
+      ...newBuffer,
+      label: newBuffer?.label ?? `${fallback.label} ${nextNumber()}`,
+      position,
+    })
+
+    if (insertAfter) {
+      const toShift = activeBuffers.filter(
+        (b) => typeof b.id === "number" && b.position >= position,
+      )
+      for (const b of toShift) {
+        if (signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError")
+        }
+        await db.buffers.update(b.id as number, {
+          position: b.position + 1,
+        })
+      }
+    }
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    const id = await db.buffers.add(buffer)
+    return {
+      buffer: { ...buffer, id },
+      count: storedBuffers.length + 1,
+      reused: false,
+    }
+  })
+}
 
 const EditorContext = createContext<EditorContext>(defaultValues)
 
@@ -529,7 +637,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     [buffers, activeBuffer.id, setActiveBuffer],
   )
 
-  const addBuffer: EditorContext["addBuffer"] = useCallback(
+  const addOrReuseBuffer: AddOrReuseBuffer = useCallback(
     async (
       newBuffer,
       { shouldSelectAll = false, afterBufferId, activate = true, signal } = {},
@@ -537,79 +645,19 @@ export const EditorProvider: React.FC = ({ children }) => {
       if (signal?.aborted) {
         throw new DOMException("Aborted", "AbortError")
       }
-      const bufferType = bufferTypeOf(newBuffer ?? {})
-      const fallback = makeFallbackBuffer(bufferType)
-      const created = await db.transaction("rw", db.buffers, async () => {
-        const storedBuffers = await loadStoredBuffers()
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError")
-        }
-        if (storedBuffers.length >= MAX_TABS) return undefined
-
-        const currentDefaultTabNumbers = storedBuffers
-          .filter((buffer) => {
-            if (!buffer.label.startsWith(fallback.label)) return false
-            if (newBuffer?.notebookViewState)
-              return buffer.notebookViewState !== undefined
-            if (newBuffer?.metricsViewState)
-              return buffer.metricsViewState !== undefined
-            return true
-          })
-          .map((buffer) => buffer.label.slice(fallback.label.length + 1))
-          .filter(Boolean)
-          .map((n) => parseInt(n, 10))
-          .sort()
-
-        const nextNumber = () => {
-          for (let i = 0; i <= currentDefaultTabNumbers.length; i++) {
-            const next = i + 1
-            if (!currentDefaultTabNumbers.includes(next)) {
-              return next
-            }
-          }
-        }
-
-        const activeBuffers = sortPinnedBuffers(storedBuffers)
-        const insertAfter =
-          afterBufferId !== undefined
-            ? activeBuffers.find((b) => b.id === afterBufferId)
-            : undefined
-        const position = insertAfter
-          ? insertAfter.position + 1
-          : nextOpenPosition(storedBuffers)
-
-        const buffer = makeBuffer({
-          ...newBuffer,
-          label: newBuffer?.label ?? `${fallback.label} ${nextNumber()}`,
-          position,
-        })
-
-        if (insertAfter) {
-          const toShift = activeBuffers.filter(
-            (b) => typeof b.id === "number" && b.position >= position,
-          )
-          for (const b of toShift) {
-            if (signal?.aborted) {
-              throw new DOMException("Aborted", "AbortError")
-            }
-            await db.buffers.update(b.id as number, {
-              position: b.position + 1,
-            })
-          }
-        }
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError")
-        }
-        const id = await db.buffers.add(buffer)
-        return { buffer: { ...buffer, id }, count: storedBuffers.length + 1 }
-      })
-      if (!created) {
+      const added = await addStoredBuffer(newBuffer, { afterBufferId, signal })
+      if (!added) {
         toast.error(tabLimitReachedMessage(MAX_TABS))
         return undefined
       }
 
-      const { buffer, count } = created
-      void trackEvent(ConsoleEvent.TAB_ADD, { type: bufferType, count })
+      const { buffer, count, reused } = added
+      if (!reused) {
+        void trackEvent(ConsoleEvent.TAB_ADD, {
+          type: bufferTypeOf(newBuffer ?? {}),
+          count,
+        })
+      }
 
       const shouldActivate = activate && !tabsDisabledRef.current
       if (shouldActivate) {
@@ -628,9 +676,15 @@ export const EditorProvider: React.FC = ({ children }) => {
         }
       }
 
-      return buffer
+      return added
     },
     [setActiveBuffer],
+  )
+
+  const addBuffer: EditorContext["addBuffer"] = useCallback(
+    async (newBuffer, options) =>
+      (await addOrReuseBuffer(newBuffer, options))?.buffer,
+    [addOrReuseBuffer],
   )
 
   const showPreviewBuffer: EditorContext["showPreviewBuffer"] = useCallback(
@@ -744,7 +798,8 @@ export const EditorProvider: React.FC = ({ children }) => {
     // First visit on a showcase deployment, or a template link: create the
     // example tab and make it the active one. A spinner shows while the file is
     // fetched; a file that cannot be loaded is reported once and the visitor
-    // gets the stored tab.
+    // gets the stored tab. A copy another console tab opened meanwhile is
+    // activated instead of adding a second one.
     const { example, source, markAutoOpened } = startup
     setLoadingFirstExample(true)
     void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
@@ -768,20 +823,21 @@ export const EditorProvider: React.FC = ({ children }) => {
         return
       }
       try {
-        const buffer = makeBuffer({
+        const added = await addStoredBuffer({
           label: example.title,
           notebookViewState: result.content.notebookViewState,
           templateId: example.id,
-          position: nextOpenPosition(buffers),
         })
-        const id = await db.buffers.add(buffer)
+        if (!added) throw new Error(tabLimitReachedMessage(MAX_TABS))
+        const { buffer, reused } = added
+        const id = buffer.id as number
         await bufferStore.setActiveId(id)
         if (markAutoOpened)
           setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
-        const created = { ...buffer, id }
-        activeBufferRef.current = created
-        setActiveBufferState(created)
-        setAutoOpenedId(id)
+        activeBufferRef.current = buffer
+        setActiveBufferState(buffer)
+        // The console tab that added the copy runs its cells.
+        if (!reused) setAutoOpenedId(id)
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
           source,
@@ -1305,6 +1361,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     tabsDisabled,
     activeBufferRef,
     addBuffer,
+    addOrReuseBuffer,
     setActiveBuffer,
     exampleRequests: exampleRequestsRef.current,
     lastExampleRequestRef,

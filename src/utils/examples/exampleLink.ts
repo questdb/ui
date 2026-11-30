@@ -4,6 +4,7 @@ import type {
   ExampleDashboard,
 } from "../../providers/SettingsProvider/types"
 import { isFreshWorkspace } from "./isFreshWorkspace"
+import { findOpenExampleCopy } from "./findOpenExampleCopy"
 import { hasExampleDashboards } from "./hasExampleDashboards"
 import { tabLimitReachedMessage } from "../buffers/tabLimit"
 
@@ -106,12 +107,7 @@ export const planExampleStartup = (
   }
   const { linkedExample, fetchExample } = link
   if (linkedExample) {
-    const open = buffers.find(
-      (buffer) =>
-        buffer.templateId === linkedExample.id &&
-        !buffer.archived &&
-        !buffer.isTemporary,
-    )
+    const open = findOpenExampleCopy(buffers, linkedExample.id)
     if (open) return { kind: "reuse", buffer: open, example: linkedExample }
     if (buffers.length >= maxTabs) {
       return {

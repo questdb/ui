@@ -3,7 +3,7 @@ import type { Buffer } from "../../store/buffers"
 import { bufferStore } from "../../store/buffers"
 import { createCell, type NotebookCell } from "../../store/notebook"
 import type { ExampleDashboard } from "../SettingsProvider/types"
-import type { EditorContext } from "./index"
+import type { AddOrReuseBuffer, EditorContext } from "./index"
 import { toast } from "../../components/Toast"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
@@ -25,6 +25,7 @@ import {
 } from "../../scenes/Editor/Notebook/runCancellation"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
+import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
 import { appendCellToNotebook } from "../../utils/notebooks/appendCellToNotebook"
 import { emitUserAction } from "../../utils/notebooks/notebookAIBridge"
 import {
@@ -237,6 +238,7 @@ type NotebookOpenerDependencies = {
   tabsDisabled: boolean
   activeBufferRef: MutableRefObject<Buffer>
   addBuffer: EditorContext["addBuffer"]
+  addOrReuseBuffer: AddOrReuseBuffer
   setActiveBuffer: EditorContext["setActiveBuffer"]
   exampleRequests: Map<string, Promise<void>>
   lastExampleRequestRef: MutableRefObject<ExampleRequest | null>
@@ -252,6 +254,7 @@ export const createNotebookOpeners = ({
   tabsDisabled,
   activeBufferRef,
   addBuffer,
+  addOrReuseBuffer,
   setActiveBuffer,
   exampleRequests,
   lastExampleRequestRef,
@@ -282,9 +285,7 @@ export const createNotebookOpeners = ({
   }
 
   const openExampleDashboardNow = async (example: ExampleDashboard) => {
-    const open = buffers.find(
-      (b) => b.templateId === example.id && !b.archived && !b.isTemporary,
-    )
+    const open = findOpenExampleCopy(buffers, example.id)
     void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
       id: example.id,
       source: "manual",
@@ -298,9 +299,10 @@ export const createNotebookOpeners = ({
       const { notebookViewState } = await fetchExampleDashboard(example.path)
       // A user who asked for another example, or moved to another tab, after
       // their last request for this one gets that; this example opens in the
-      // background.
+      // background. A copy another console tab opened meanwhile is used
+      // instead of adding a second one.
       const request = lastExampleRequestRef.current
-      const created = await addBuffer(
+      const added = await addOrReuseBuffer(
         { label: example.title, notebookViewState, templateId: example.id },
         {
           activate:
@@ -308,13 +310,14 @@ export const createNotebookOpeners = ({
             request.activeBufferId === activeBufferRef.current.id,
         },
       )
-      if (created?.id !== undefined) {
+      if (added?.buffer.id !== undefined) {
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
           source: "manual",
           outcome: "success",
         })
-        void runNotebookAutomatically(created.id)
+        // The console tab that added the copy runs its cells.
+        if (!added.reused) void runNotebookAutomatically(added.buffer.id)
       }
     } catch (error) {
       console.error(error)

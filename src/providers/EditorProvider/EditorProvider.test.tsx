@@ -2297,7 +2297,7 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
     ["link", "manual"],
   ]
 
-  it.fails.each(sourcePairs.map((sources) => ({ sources })))(
+  it.each(sourcePairs.map((sources) => ({ sources })))(
     "leaves one copy of the example, run once, for $sources",
     async ({ sources }) => {
       // Given a fresh workspace and an example file that loads only when
