@@ -1,39 +1,43 @@
-// The start of a cell edit action that selects a cell once it is done: its
-// place among those actions and where keyboard focus was. When it is done,
-// the action selects its cell only if the user has not moved on since.
-export type CellActionStart = {
-  sequence: number
-  focused: Element | null
-  // A menu gives focus back to its button when it closes, so for an action
-  // picked in a menu that button is the same place.
-  menuButton: Element | null
-}
+// The start of a cell edit action that selects a cell once it is done. The
+// action selects its cell only if the user has not moved on since: started a
+// newer action, whose selection wins, or pressed a key or the pointer. Focus
+// the page moves on its own is not the user's move, whenever it lands: a
+// closed menu giving focus back to its button, a removed cell or toast taking
+// it with it.
+export type CellActionStart = number
 
+// Each action start and each user press since the first action.
 let latestSequence = 0
 
-export const markCellActionStart = (): CellActionStart => {
+// A modifier pressed alone begins the next shortcut, and a held key repeats
+// the press that started the action: neither is a move.
+const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"])
+
+const countKeyPress = (event: KeyboardEvent) => {
+  if (event.repeat || MODIFIER_KEYS.has(event.key)) return
   latestSequence += 1
-  const focused = document.activeElement
-  const menuButtonId = focused
-    ?.closest('[role="menu"]')
-    ?.getAttribute("aria-labelledby")
-  return {
-    sequence: latestSequence,
-    focused,
-    menuButton: menuButtonId ? document.getElementById(menuButtonId) : null,
-  }
 }
 
-// The user has moved on once a newer action started, whose selection wins,
-// or once focus is somewhere else. Focus falls back to the page body when the
-// element holding it goes away, e.g. a removed cell or a closed menu; that is
-// not the user's move. Focus on the body while that element is still there
-// is: the user clicked away.
-export const userMovedOnSince = (start: CellActionStart): boolean => {
-  if (start.sequence !== latestSequence) return true
-  const focused = document.activeElement
-  if (focused === start.focused) return false
-  if (focused !== null && focused === start.menuButton) return false
-  const onBody = focused === null || focused === document.body
-  return !onBody || (start.focused?.isConnected ?? false)
+const countPointerPress = () => {
+  latestSequence += 1
 }
+
+let listening = false
+
+// The window's capture phase comes before every handler that starts an
+// action, so the press that starts one counts before its start.
+const listenForUserPresses = () => {
+  if (listening) return
+  listening = true
+  window.addEventListener("keydown", countKeyPress, true)
+  window.addEventListener("pointerdown", countPointerPress, true)
+}
+
+export const markCellActionStart = (): CellActionStart => {
+  listenForUserPresses()
+  latestSequence += 1
+  return latestSequence
+}
+
+export const userMovedOnSince = (start: CellActionStart): boolean =>
+  start !== latestSequence

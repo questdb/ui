@@ -20,8 +20,8 @@ import { CellEditMenuItems } from "./CellEditMenuItems"
 import { useCellEditActions } from "./useCellEditActions"
 
 // Every edit action that selects a cell once it is done, and where focus is
-// then: on that cell, unless the user put focus somewhere else or started a
-// newer action after it started.
+// then: on that cell, unless the user moved on after it started, e.g. clicked
+// into an editor or started a newer action.
 
 const BUFFER_ID = 1
 
@@ -452,44 +452,25 @@ describe("useCellEditActions focus", () => {
     expect(unlisted).toEqual([])
   })
 
-  // R9-M1: a duplicate or paste run by its shortcut starts once the menu has
-  // closed, and reads the focus the menu gives back to its button as the
-  // user's.
-  const startsAfterMenuCloses = ([name, pick]: (typeof MENU_CASES)[number]) =>
-    pick === "its shortcut pressed" &&
-    (name === "Duplicate" || name === "Paste cell below")
-
-  const runFromMenu = async (
-    _: string,
-    __: string,
-    action: MenuAction,
-    pick: (action: MenuAction) => Promise<void> | void,
-  ) => {
-    // Given the menu of cell b open, and a copied cell
-    setCopiedCells(copiedCell)
-    renderComponent(<FakeNotebook />)
-    await userEvent.click(screen.getByText("More actions b"))
-
-    // When the user runs the action, and the menu gives focus back to its
-    // button before a duplicate is done
-    await pick(action)
-    await menuGivesFocusBack()
-    await finishPendingDuplicate()
-    await nextFrame()
-
-    // Then the cell the action selects has focus
-    expect(notebook.selectedCellId).toBe(action.selects)
-    expect(document.activeElement).toBe(wrapperOf(action.selects))
-  }
-
-  it.each(MENU_CASES.filter((row) => !startsAfterMenuCloses(row)))(
+  it.each(MENU_CASES)(
     "%s from the cell menu, %s, gives focus to the cell it selects",
-    runFromMenu,
-  )
+    async (_, __, action, pick) => {
+      // Given the menu of cell b open, and a copied cell
+      setCopiedCells(copiedCell)
+      renderComponent(<FakeNotebook />)
+      await userEvent.click(screen.getByText("More actions b"))
 
-  it.fails.each(MENU_CASES.filter(startsAfterMenuCloses))(
-    "%s from the cell menu, %s, gives focus to the cell it selects",
-    runFromMenu,
+      // When the user runs the action, and the menu gives focus back to its
+      // button before a duplicate is done
+      await pick(action)
+      await menuGivesFocusBack()
+      await finishPendingDuplicate()
+      await nextFrame()
+
+      // Then the cell the action selects has focus
+      expect(notebook.selectedCellId).toBe(action.selects)
+      expect(document.activeElement).toBe(wrapperOf(action.selects))
+    },
   )
 
   it.each(Object.entries(MENU_PICKS))(
