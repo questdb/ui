@@ -211,9 +211,9 @@ const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
 
 // The recovery the agent gets for error_code archived: a closed tab of any
-// kind is reopened with restore_tab.
+// kind is reopened with restore_tab, or by the user when the agent lacks it.
 const CLOSED_TAB_HINT =
-  "The tab is closed. Ask the user whether to reopen it; call restore_tab, then retry."
+  "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry."
 
 // A default live controller for buffer 1 with an empty notebook, so reads
 // (readBasics / cellValueOf) in gate-rejection and no-op tests have a bound
