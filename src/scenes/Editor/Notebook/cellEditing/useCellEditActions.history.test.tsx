@@ -165,58 +165,23 @@ const nextFrame = () =>
       new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
   )
 
-// Stands for the cell a change added, whose id the notebook generates.
-const ADDED = "<added>"
-
-type Change = {
-  name: string
-  make: () => void
-  // The cell each step selects: the one it changed or the one in its place.
-  undoSelects: string
-  redoSelects: string
-  // Only a delete or a cut offers an Undo on its toast.
-  offersToastUndo?: true
-}
-
-const CHANGES: Change[] = [
-  {
-    name: "an added cell",
-    make: () => notebook.actions?.addCell("a"),
-    undoSelects: "b",
-    redoSelects: ADDED,
-  },
-  {
-    name: "a deleted cell",
-    make: () => notebook.edits?.deleteCell("b", "menu"),
-    undoSelects: "b",
-    redoSelects: "c",
-    offersToastUndo: true,
-  },
-  {
-    name: "a moved cell",
-    make: () => notebook.actions?.moveCellDown("a"),
-    undoSelects: "a",
-    redoSelects: "a",
-  },
-  {
-    name: "a pasted cell",
-    make: () =>
-      notebook.edits?.pasteCells(
-        { cells: [{ cell: cell("copied") }] },
-        "a",
-        "button",
-      ),
-    undoSelects: "b",
-    redoSelects: ADDED,
-  },
-]
+// The change every entry steps: cell b deleted. Every change kind passes
+// the same gate in stepHistory, so one stands for all, and a delete is the
+// one whose toast offers an Undo, stays up while a step is refused and
+// closes once one runs. The step each change kind makes is in
+// stepUndoHistory.test.ts and NotebookProvider.undo.test.tsx, and the cell
+// each kind of step selects in useCellEditActions.focus.test.tsx and
+// useCellShortcuts.test.tsx.
+const deleteB = () => notebook.edits?.deleteCell("b", "menu")
 
 type Direction = "undo" | "redo"
+
+// The cell each step selects: b back on undo, c in its place on redo.
+const SELECTS: Record<Direction, string> = { undo: "b", redo: "c" }
 
 type Entry = {
   name: string
   direction: Direction
-  onToast?: true
   step: () => void
 }
 
@@ -255,7 +220,6 @@ const ENTRIES: Entry[] = [
   {
     name: "the delete toast's Undo",
     direction: "undo",
-    onToast: true,
     step: () => {
       const content = [...toast.shown.values()].at(-1)
       expect(content).toBeDefined()
@@ -295,17 +259,13 @@ const VIEWS: View[] = [
   },
 ]
 
-const CASES = CHANGES.flatMap((change) =>
-  ENTRIES.filter((entry) => !entry.onToast || change.offersToastUndo).flatMap(
-    (entry) =>
-      VIEWS.map((view) => [
-        `${entry.name} on ${change.name} in ${view.name}`,
-        change,
-        entry,
-        view,
-      ]),
-  ),
-) as [string, Change, Entry, View][]
+const CASES = ENTRIES.flatMap((entry) =>
+  VIEWS.map((view): [string, Entry, View] => [
+    `${entry.name} on a deleted cell in ${view.name}`,
+    entry,
+    view,
+  ]),
+)
 
 beforeEach(() => {
   dismissUndoToast(BUFFER_ID)
@@ -335,14 +295,13 @@ const mountNotebook = (cells = [cell("a"), cell("b"), cell("c")]) =>
   )
 
 describe("undo and redo entries", () => {
-  it.each(CASES)("%s", async (_, change, entry, view) => {
+  it.each(CASES)("%s", async (_, entry, view) => {
     // Given the user's change, undone first when the entry redoes it, and the
     // notebook in the view
     mountNotebook()
     const original = notebook.cellIds
-    act(() => change.make())
+    act(() => deleteB())
     const changed = notebook.cellIds
-    const added = changed.find((id) => !original.includes(id))
     if (entry.direction === "redo") {
       act(() => void notebook.edits?.undo("button"))
     }
@@ -373,14 +332,12 @@ describe("undo and redo entries", () => {
       act(() => entry.step())
       await nextFrame()
     }
-    const selects =
-      entry.direction === "undo" ? change.undoSelects : change.redoSelects
     expect(notebook.cellIds).toEqual(
       entry.direction === "undo" ? original : changed,
     )
     expect(document.activeElement).toHaveAttribute(
       "data-cell-id",
-      selects === ADDED ? added : selects,
+      SELECTS[entry.direction],
     )
     expect(toast.shown.size).toBe(0)
     expect(toast.warning).not.toHaveBeenCalled()
