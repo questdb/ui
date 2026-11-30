@@ -1,7 +1,8 @@
 /// <reference types="cypress" />
 
-// Cell controls that only a real browser exercises: the keyboard pane resize
-// and the Stop control of a first run or first chart fetch.
+// Cell controls that only a real browser exercises: the keyboard pane resize,
+// the Stop control of a first run or first chart fetch, and Close results
+// over a real cell.
 
 const { createNotebookBuffer } = require("../utils/editorBuffers")
 
@@ -19,6 +20,17 @@ const runFocusedCell = () =>
 
 const editorSeparator = () =>
   cy.get('[role="separator"][aria-label="Resize editor pane"]')
+
+const resultSeparator = () =>
+  cy.get('[role="separator"][aria-label="Resize result pane"]')
+
+const drawToggle = () =>
+  cy.get("[data-notebook-cell] button[aria-label='Draw']")
+
+const closeResults = () => {
+  cy.get("[data-notebook-cell]").realHover()
+  cy.getByDataHook("cell-close-results").should("be.visible").click()
+}
 
 const valueNow = ($separator) => Number($separator.attr("aria-valuenow"))
 
@@ -198,6 +210,37 @@ describe("notebook cell controls", () => {
       })
       cy.getByDataHook("draw-canvas-cancelled").should("not.exist")
       cy.getByDataHook("draw-canvas").find("canvas").should("be.visible")
+    })
+  })
+
+  describe("Close results", () => {
+    it("closes a table, then a chart, back to the editor alone", () => {
+      // Given a cell that ran and shows its table
+      loadNotebookCell(CHART_SQL)
+      runFocusedCell()
+      cy.get("[data-notebook-cell] [data-hook='grid-cell']").should("exist")
+      resultSeparator().should("exist")
+
+      // When the user hovers the cell and closes its results
+      closeResults()
+
+      // Then the table and its pane are gone, and the header offers Draw again
+      cy.get("[data-notebook-cell] [data-hook='grid-cell']").should("not.exist")
+      resultSeparator().should("not.exist")
+      cy.getByDataHook("cell-close-results").should("not.exist")
+      drawToggle().should("have.attr", "aria-pressed", "false")
+
+      // Given the cell draws its chart
+      drawToggle().click()
+      cy.getByDataHook("draw-canvas").find("canvas").should("be.visible")
+
+      // When the user closes its results
+      closeResults()
+
+      // Then the chart is gone and the cell left draw mode
+      cy.getByDataHook("draw-canvas").should("not.exist")
+      resultSeparator().should("not.exist")
+      drawToggle().should("have.attr", "aria-pressed", "false")
     })
   })
 })
