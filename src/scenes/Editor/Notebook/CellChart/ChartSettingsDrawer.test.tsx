@@ -4,6 +4,7 @@ import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { describe, expect, it, vi } from "vitest"
+import { Button } from "../../../../components"
 import { renderComponent } from "../../../../test/component"
 import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { ChartSettingsDrawer, ChartSettingsPanel } from "./ChartSettingsDrawer"
@@ -61,7 +62,7 @@ const setup = (
       <VirtuosoMockContext.Provider
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
-        <button onClick={() => setOpen(true)}>Open chart settings</button>
+        <Button onClick={() => setOpen(true)}>Open chart settings</Button>
         <ChartSettingsDrawer
           open={open}
           appearInPlace
@@ -482,5 +483,71 @@ describe("chart settings Pie waiting for its Value", () => {
     expect(onSave).not.toHaveBeenCalled()
     expect(screen.getByText("Value for Pie")).toBeVisible()
     expect(pieNote()).toBeVisible()
+  })
+})
+
+describe("chart settings Series picker in a drawer mounted open", () => {
+  // A drawer mounted open, as on a restored session, with a carried draft.
+  const mountOpen = (initialDraft: ChartConfig | null) => {
+    const columns = [{ name: "bucket", type: "SYMBOL" }, sales]
+    const { effectiveConfig: config, tabs } = resolveDraw(
+      [sql],
+      [{ type: "dql", query: sql, columns, dataset: [["a", 10]], count: 1 }],
+      { xColumn: "bucket", queries: [{ type: "bar", yColumns: ["sales"] }] },
+    )
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const onSave = vi.fn<[ChartConfig], void>()
+    const user = userEvent.setup()
+    renderComponent(
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <ChartSettingsDrawer
+          open
+          appearInPlace
+          config={config}
+          tabs={tabs}
+          onSave={onSave}
+          onClose={vi.fn()}
+          initialDraft={initialDraft}
+          onDraftChange={vi.fn()}
+        />
+      </VirtuosoMockContext.Provider>,
+    )
+    const drawer = within(
+      screen.getByRole("dialog", { name: "Chart settings" }),
+    )
+    return { user, drawer, onSave }
+  }
+
+  it("stays open when opened at once, while the drawer adopts its opener", async () => {
+    // Given: the drawer has just mounted open, with nothing focused outside.
+    const { user, drawer } = mountOpen(null)
+    drawer.getByRole("button", { name: "Series: All (1)" }).focus()
+    // When
+    await user.keyboard("{Enter}")
+    // Then: focus in the picker's portaled popover is not the opener.
+    expect(search()).toHaveFocus()
+    expect(screen.getByRole("listbox", { name: "Series" })).toBeVisible()
+  })
+
+  it("selects again a carried series the result no longer has", async () => {
+    // Given: the carried draft still names "gone".
+    const { user, drawer, onSave } = mountOpen({
+      xColumn: "bucket",
+      queries: [{ type: "bar", yColumns: ["gone", "sales"] }],
+    })
+    await user.click(drawer.getByRole("button", { name: "Series: All (2)" }))
+    // When: deselect it, then select it again at the same place.
+    await user.click(option("gone", true))
+    await user.click(option("gone", false))
+    // Then
+    expect(option("gone", true)).toBeVisible()
+    await user.keyboard("{Escape}")
+    await user.click(drawer.getByRole("button", { name: "Save" }))
+    expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
+      "sales",
+      "gone",
+    ])
   })
 })

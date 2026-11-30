@@ -129,11 +129,14 @@ const toggleSeries = (
 ): string[] => {
   if (value.includes(name)) return value.filter((v) => v !== name)
   // Keep present fallback series too, but preserve the existing behavior of
-  // dropping missing names on addition. Removal preserves survivor order.
+  // dropping missing names on addition, except the one the user adds: the
+  // picker keeps a deselected missing name listed while open, so it can be
+  // selected again. Removal preserves survivor order.
   const next = new Set([...value, name])
-  return columns.flatMap((column) =>
+  const present = columns.flatMap((column) =>
     next.delete(column.name) ? [column.name] : [],
   )
+  return next.has(name) ? [...present, name] : present
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({

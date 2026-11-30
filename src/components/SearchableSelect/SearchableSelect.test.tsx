@@ -357,11 +357,13 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
   const MultiPicker = ({
     onSelect,
     allowCreate,
+    initial,
   }: {
     onSelect: (name: string, option: unknown) => void
     allowCreate: boolean
+    initial: string[]
   }) => {
-    const [selected, setSelected] = React.useState(["disabled", "price"])
+    const [selected, setSelected] = React.useState(initial)
     return (
       <SearchableSelect
         ariaLabel="Series"
@@ -389,6 +391,7 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     multiple = true,
     allowCreate = true,
     value = "adjusted_price",
+    selected = ["disabled", "price"],
   } = {}) => {
     const onSelect = vi.fn<[string, unknown], void>()
     renderComponent(
@@ -396,7 +399,11 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
         {multiple ? (
-          <MultiPicker onSelect={onSelect} allowCreate={allowCreate} />
+          <MultiPicker
+            onSelect={onSelect}
+            allowCreate={allowCreate}
+            initial={selected}
+          />
         ) : (
           <SearchableSelect
             ariaLabel="Series"
@@ -420,33 +427,63 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     return { user, trigger, input, row, onSelect, picked }
   }
 
-  it.each([
-    ["{ArrowDown}", "{Enter}"],
-    ["{ArrowUp}", "{Enter}"],
-    ["{Enter}", "{Enter}"],
-    [" ", " "],
-  ])(
-    "opens with %s and toggles with %s from the first enabled pinned row",
-    async (openKey, pickKey) => {
+  it.each(["{ArrowDown}", "{ArrowUp}", "{Enter}", " "])(
+    "opens with %s on the first enabled selected row, where Enter closes unchanged",
+    async (openKey) => {
       // Given
-      const { user, input, row, picked } = picker()
-      // When / Then
+      const { user, trigger, input, row, picked } = picker()
+      // When
       await user.keyboard(openKey)
+      // Then
       expect(input()).toHaveFocus()
       expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
-      await user.keyboard(pickKey)
-      expect(picked()).toEqual(["price"])
-      // The toggled row stays the highlighted, active row.
-      expect(row("price")).toHaveAttribute("aria-selected", "false")
       expect(row("price")).toHaveAttribute("data-highlighted")
-      expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
-      await user.keyboard("{ArrowDown}")
-      expect(input()).toHaveAttribute(
-        "aria-activedescendant",
-        row("adjusted_price").id,
-      )
+      // When
+      await user.keyboard("{Enter}")
+      // Then
+      expect(picked()).toEqual([])
+      expect(screen.queryByRole("listbox")).toBeNull()
+      expect(trigger).toHaveFocus()
+      expect(trigger).toHaveAccessibleName("Series: disabled, price")
     },
   )
+
+  it("toggles with Space from a keyboard open and keeps the row active", async () => {
+    // Given
+    const { user, input, row, picked } = picker()
+    await user.keyboard("{Enter}")
+    // When
+    await user.keyboard(" ")
+    // Then
+    expect(picked()).toEqual(["price"])
+    expect(row("price")).toHaveAttribute("aria-selected", "false")
+    expect(row("price")).toHaveAttribute("data-highlighted")
+    expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
+    // When
+    await user.keyboard("{ArrowDown}")
+    // Then
+    expect(input()).toHaveAttribute(
+      "aria-activedescendant",
+      row("adjusted_price").id,
+    )
+  })
+
+  it("picks an arrowed row with Enter, and a second Enter closes", async () => {
+    // Given
+    const { user, trigger, row, picked } = picker()
+    await user.keyboard("{Enter}{ArrowDown}")
+    // When
+    await user.keyboard("{Enter}")
+    // Then
+    expect(picked()).toEqual(["adjusted_price"])
+    expect(row("adjusted_price")).toHaveAttribute("data-highlighted")
+    // When
+    await user.keyboard("{Enter}")
+    // Then
+    expect(picked()).toEqual(["adjusted_price"])
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
 
   it("toggles the active row on every Space and never types it", async () => {
     // Given
@@ -649,5 +686,156 @@ describe("SearchableSelect keyboard and pointer interaction", () => {
     await user.keyboard("{Enter}")
     expect(trigger).toHaveFocus()
     expect(picked()).toEqual(["cost_actual"])
+  })
+
+  it("keeps a deselected custom name listed while open, so Space restores it", async () => {
+    // Given: "typed" has no option behind it.
+    const { user, input, row, picked } = picker({
+      selected: ["typed", "price"],
+    })
+    await user.keyboard("{Enter}")
+    expect(input()).toHaveAttribute("aria-activedescendant", row("typed").id)
+    // When
+    await user.keyboard(" ")
+    // Then: the row stays, unchecked and active.
+    expect(row("typed")).toHaveAttribute("aria-selected", "false")
+    expect(input()).toHaveAttribute("aria-activedescendant", row("typed").id)
+    // When
+    await user.keyboard(" ")
+    // Then
+    expect(picked()).toEqual(["typed", "typed"])
+    expect(row("typed")).toHaveAttribute("aria-selected", "true")
+    expect(input()).toHaveValue("")
+  })
+
+  it("never moves rows under a still pointer when a custom name is clicked off", async () => {
+    // Given
+    const { user, row, picked } = picker({ selected: ["first", "second"] })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    const optionNames = () =>
+      screen.getAllByRole("option").map((option) => option.textContent)
+    const before = optionNames()
+    await user.pointer({ target: row("first") })
+    // When: two still clicks on the same spot.
+    await user.pointer({ keys: "[MouseLeft]", target: row("first") })
+    await user.pointer({ keys: "[MouseLeft]", target: row("first") })
+    // Then: both clicks hit "first", which is selected again.
+    expect(optionNames()).toEqual(before)
+    expect(picked()).toEqual(["first", "first"])
+    expect(row("first")).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("drops a deselected custom name once the picker reopens", async () => {
+    // Given
+    const { user, trigger, row } = picker({ selected: ["typed", "price"] })
+    await user.keyboard("{Enter} {Escape}")
+    expect(trigger).toHaveFocus()
+    // When
+    await user.keyboard("{Enter}")
+    // Then
+    expect(screen.queryByRole("option", { name: "typed" })).toBeNull()
+    expect(row("price")).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("starts arrows from a single-select's value after a pointer open", async () => {
+    // Given: the list opens centered on cost_actual, the second row.
+    const { user, input } = picker({ multiple: false, value: "cost_actual" })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    expect(input()).not.toHaveAttribute("aria-activedescendant")
+    const rowId = (index: number) =>
+      `${screen.getByRole("listbox").id}-${index}`
+    // When / Then: the first arrow lands on the value, the next moves on.
+    await user.keyboard("{ArrowDown}")
+    expect(input()).toHaveAttribute("aria-activedescendant", rowId(1))
+    await user.keyboard("{ArrowUp}")
+    expect(input()).toHaveAttribute("aria-activedescendant", rowId(0))
+  })
+
+  it("moves to the ends and by pages with Home, End, PageUp and PageDown", async () => {
+    // Given: twenty rows, after the selected price.
+    const many = Array.from({ length: 20 }, (_, index) => {
+      const name = `c${String(index).padStart(2, "0")}`
+      return { label: name, value: name }
+    })
+    renderComponent(
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 1000, itemHeight: 32 }}
+      >
+        <SearchableSelect
+          ariaLabel="Series"
+          options={many}
+          value=""
+          selectedValues={[]}
+          onSelect={vi.fn()}
+          onReset={vi.fn()}
+        />
+      </VirtuosoMockContext.Provider>,
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Series" }))
+    const input = screen.getByRole("combobox", { name: "Series" })
+    const active = () =>
+      document.getElementById(input.getAttribute("aria-activedescendant") ?? "")
+        ?.textContent
+    // When / Then
+    await user.keyboard("{End}")
+    expect(active()).toBe("c19")
+    await user.keyboard("{PageUp}")
+    expect(active()).toBe("c11")
+    await user.keyboard("{Home}")
+    expect(active()).toBe("c00")
+    await user.keyboard("{PageDown}")
+    expect(active()).toBe("c08")
+    // When: with a search, Home and End belong to the text.
+    await user.keyboard("c1{Home}")
+    // Then
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+  })
+
+  it("keeps keys working after a click on the popover's empty space", async () => {
+    // Given
+    const { user, input, row } = picker()
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    // When: a click on the popover padding, then on the list scroller.
+    await user.click(screen.getByRole("dialog"))
+    expect(input()).toHaveFocus()
+    await user.click(screen.getByTestId("virtuoso-scroller"))
+    // Then
+    expect(input()).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    expect(input()).toHaveAttribute("aria-activedescendant", row("price").id)
+  })
+
+  it("picks a name typed in another case, even when names can be added", async () => {
+    // Given
+    const { user, picked } = picker({ selected: [] })
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    // When: PRICE also matches adjusted_price, the first match.
+    await user.keyboard("PRICE{Enter}")
+    // Then
+    expect(picked()).toEqual(["price"])
+  })
+
+  it("lets Escape end an IME composition without clearing or closing", async () => {
+    // Given
+    const { user, input } = picker()
+    await user.keyboard("{Enter}")
+    await user.keyboard("pr")
+    // When
+    fireEvent.keyDown(input(), { key: "Escape", isComposing: true })
+    // Then
+    expect(input()).toHaveValue("pr")
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+  })
+
+  it("shows the full name of a row as its title", async () => {
+    // Given
+    const { user, row } = picker()
+    // When
+    await user.keyboard("{Enter}")
+    // Then
+    expect(
+      within(row("adjusted_price")).getByText("adjusted_price"),
+    ).toHaveAttribute("title", "adjusted_price")
   })
 })
