@@ -12,10 +12,17 @@ import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
 import type { Client } from "../../../src/utils/questdb/client"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import type { ToolCallMessage } from "../../../src/utils/mcp/types"
-import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
+import {
+  NOTEBOOK_TOOL_ERROR_CODES,
+  NotebookToolError,
+  type NotebookToolErrorCode,
+} from "../../../src/utils/notebooks/notebookToolError"
+import { notebookErrorHint } from "../../../src/utils/notebooks/notebookToolMessages"
 import { mcpToolCallEvent } from "../../../src/modules/ConsoleEventTracker/mcpToolEvents"
 import {
+  ALL_DEFINITIONS,
   RETIRED_MCP_TOOL_REPLACEMENTS,
+  aiTools,
   mcpTools,
 } from "../../../src/utils/tools/tools"
 import {
@@ -64,6 +71,29 @@ const BRIDGE_0_5_0_TOOL_NAMES = [
   "get_workspace_state",
   "get_recent_user_actions",
 ]
+
+// dispatchTool attaches notebookErrorHint(error_code) to every
+// NotebookToolError, for the console agent and for MCP calls alike, so a hint
+// may tell the agent to call a tool only if both of them offer it.
+const TOOLS_OF_EVERY_HINT_SURFACE = aiTools
+  .map((tool) => tool.name)
+  .filter((name) => BRIDGE_0_5_0_TOOL_NAMES.includes(name))
+
+const KNOWN_TOOL_NAMES = [
+  ...new Set([
+    ...ALL_DEFINITIONS.map((tool) => tool.name),
+    ...BRIDGE_0_5_0_TOOL_NAMES,
+  ]),
+]
+
+// The tools a hint names that one of its surfaces lacks, unless the hint names
+// the tool as one to call only "if you have it".
+const toolsNamedThatASurfaceLacks = (hint: string): string[] =>
+  KNOWN_TOOL_NAMES.filter(
+    (tool) =>
+      !TOOLS_OF_EVERY_HINT_SURFACE.includes(tool) &&
+      new RegExp(`\\b${tool}\\b(?! if you have it)`).test(hint),
+  )
 
 const NOTEBOOK_ID = 1
 const SQL_TAB_ID = 2
@@ -209,6 +239,92 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
     // tool the console registers
     expect(stale).toEqual([])
   })
+})
+
+// The hints that still name restore_tab, delete_tab or get_workspace_state as
+// if every agent had them.
+const HINTS_NAMING_A_MISSING_TOOL: NotebookToolErrorCode[] = [
+  "deleted",
+  "archived",
+  "tab_limit",
+]
+
+const expectHintToNameOnlySharedTools = (code: NotebookToolErrorCode) => {
+  // Given the hint the console agent and a bridge 0.5.0 client both receive
+  const hint = notebookErrorHint(code)
+
+  // When the tools it names are checked against both tool lists
+  const lacking = toolsNamedThatASurfaceLacks(hint)
+
+  // Then every tool it names is offered by both, or named as one to call only
+  // if the agent has it
+  expect(lacking).toEqual([])
+}
+
+describe("NotebookToolError hints for the console agent and bridge 0.5.0", () => {
+  it.each(
+    NOTEBOOK_TOOL_ERROR_CODES.filter(
+      (code) => !HINTS_NAMING_A_MISSING_TOOL.includes(code),
+    ),
+  )(
+    "the %s hint names a tool one surface lacks only as optional",
+    expectHintToNameOnlySharedTools,
+  )
+
+  it.fails.each(HINTS_NAMING_A_MISSING_TOOL)(
+    "the %s hint names a tool one surface lacks only as optional",
+    expectHintToNameOnlySharedTools,
+  )
+
+  it.fails(
+    "tells a bridge 0.5.0 client how to reopen a closed notebook without restore_tab",
+    async () => {
+      // Given notebook n1 is closed
+      await db.buffers.update(NOTEBOOK_ID, { archived: true })
+      const call = bridgeCall("add_cell", {
+        buffer_id: NOTEBOOK_ID,
+        sql: "SELECT 2",
+      })
+
+      // When a bridge 0.5.0 client adds a cell to it
+      const result = await dispatchMCPTool(call, ctx(ALL_GRANTED))
+
+      // Then the hint leads to reopening the tab, by restore_tab or by the user
+      expect(result.isError).toBe(true)
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        error_code: "archived",
+        message: 'Notebook "n1" is archived.',
+        hint: "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry.",
+      })
+    },
+  )
+
+  it.fails(
+    "tells a bridge 0.5.0 client how to free a tab without delete_tab",
+    async () => {
+      // Given a workspace at its tab limit
+      workspace.createNotebook.mockRejectedValueOnce(
+        new NotebookToolError(
+          "tab_limit",
+          "Could not create the notebook: the tab limit (100) is reached.",
+        ),
+      )
+      const call = bridgeCall("create_notebook", { label: "N" })
+
+      // When a bridge 0.5.0 client creates a notebook
+      const result = await dispatchMCPTool(call, ctx(ALL_GRANTED))
+
+      // Then the hint leads to deleting closed tabs the user picks, by
+      // delete_tab or by the user
+      expect(result.isError).toBe(true)
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        error_code: "tab_limit",
+        message:
+          "Could not create the notebook: the tab limit (100) is reached.",
+        hint: "The tab limit is reached. Tell the user and offer to delete closed tabs (archived: true in <workspace>). Delete only the tabs the user explicitly agrees to remove: call delete_tab if you have it, otherwise ask them to delete those tabs from the Tabs panel. Then retry.",
+      })
+    },
+  )
 })
 
 describe("delete_notebook from MCP bridge 0.5.0", () => {
