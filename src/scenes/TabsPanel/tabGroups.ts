@@ -22,6 +22,13 @@ const GROUP_ORDER: Array<{ type: BufferType; title: string }> = [
 export const matchesFilter = (label: string, filter: string) =>
   label.toLowerCase().includes(filter.trim().toLowerCase())
 
+// The tabs a section of the panel searched. Its empty message names them, so
+// it never says that no tab matches while a tab the view hides does.
+type TabScope = "tabs" | "open tabs" | "closed tabs"
+
+export const noTabsMessage = (scope: TabScope, filter: string) =>
+  filter.trim() === "" ? `No ${scope}` : `No ${scope} match`
+
 // Groups the user's tabs by kind. The AI diff tab is not a user tab and never
 // appears; a notebook opened from an example dashboard is represented by its
 // example row instead. Closed tabs are listed only when asked for, except the

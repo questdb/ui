@@ -12,7 +12,12 @@ import { TabSection, type SectionExpansion } from "./TabSection"
 import { TabGroupList } from "./TabGroupList"
 import { OpenTabList } from "./OpenTabList"
 import { ExampleList } from "./ExampleList"
-import { buildTabGroups, groupCountLabel, matchesFilter } from "./tabGroups"
+import {
+  buildTabGroups,
+  groupCountLabel,
+  matchesFilter,
+  noTabsMessage,
+} from "./tabGroups"
 
 export type ViewMode = "groups" | "list"
 export type SortOrder = "name" | "name-desc" | "newest" | "oldest" | "tabBar"
@@ -133,7 +138,7 @@ export const TabLists = ({
           {groups.length === 0 && !hasExamples && (
             <Empty data-hook="tabs-panel-empty">
               <Text color="contentSecondary">
-                {filter.trim() === "" ? "No tabs" : "No tabs match"}
+                {noTabsMessage(includeClosed ? "tabs" : "open tabs", filter)}
               </Text>
             </Empty>
           )}
@@ -150,7 +155,9 @@ export const TabLists = ({
           >
             {openTabs.length === 0 ? (
               <Empty>
-                <Text color="contentSecondary">No open tabs match</Text>
+                <Text color="contentSecondary">
+                  {noTabsMessage("open tabs", filter)}
+                </Text>
               </Empty>
             ) : (
               <OpenTabList
@@ -171,9 +178,7 @@ export const TabLists = ({
             {closedTabs.length === 0 ? (
               <Empty>
                 <Text color="contentSecondary">
-                  {filter.trim() === ""
-                    ? "No closed tabs"
-                    : "No closed tabs match"}
+                  {noTabsMessage("closed tabs", filter)}
                 </Text>
               </Empty>
             ) : (

@@ -629,44 +629,29 @@ describe("TabsPanel empty messages", () => {
     mocks.settings.consoleConfig = showcaseConfig
   })
 
-  const namesOnlyTheTabsItSearched = ({
-    view,
-    workspace,
-    filter,
-    expected,
-  }: (typeof cases)[number]) => {
-    // Given a console without example dashboards, where Groups shows its own
-    // empty message, and the panel in the view
-    mocks.settings.consoleConfig = { exampleDashboards: [] }
-    mocks.editor.buffers = workspaces[workspace]
-    renderComponent(<TabsPanel open />)
-    views[view].show()
-
-    // When the user filters the tabs
-    if (filter !== "") {
-      fireEvent.change(screen.getByRole("textbox", { name: "Filter tabs" }), {
-        target: { value: filter },
-      })
-    }
-
-    // Then each empty message names the tabs it searched, and no message
-    // claims that no tab matches while a tab the view hides does
-    expect(screen.queryAllByText(/^No /).map((el) => el.textContent)).toEqual(
-      expected,
-    )
-  }
-
-  // Groups said "No tabs match" while it hid the closed tabs (R7-N1), and
-  // List said "No open tabs match" without a filter.
-  const wrongBeforeFix = ({ view, filter, expected }: (typeof cases)[number]) =>
-    expected.length > 0 && (view === "Groups" || filter === "")
-  it.each(cases.filter((c) => !wrongBeforeFix(c)))(
+  it.each(cases)(
     "$view, $workspace, filter $filter: names only the tabs it searched",
-    namesOnlyTheTabsItSearched,
-  )
-  it.fails.each(cases.filter(wrongBeforeFix))(
-    "$view, $workspace, filter $filter: names only the tabs it searched",
-    namesOnlyTheTabsItSearched,
+    ({ view, workspace, filter, expected }) => {
+      // Given a console without example dashboards, where Groups shows its
+      // own empty message, and the panel in the view
+      mocks.settings.consoleConfig = { exampleDashboards: [] }
+      mocks.editor.buffers = workspaces[workspace]
+      renderComponent(<TabsPanel open />)
+      views[view].show()
+
+      // When the user filters the tabs
+      if (filter !== "") {
+        fireEvent.change(screen.getByRole("textbox", { name: "Filter tabs" }), {
+          target: { value: filter },
+        })
+      }
+
+      // Then each empty message names the tabs it searched, and no message
+      // claims that no tab matches while a tab the view hides does
+      expect(screen.queryAllByText(/^No /).map((el) => el.textContent)).toEqual(
+        expected,
+      )
+    },
   )
 })
 
