@@ -1,7 +1,7 @@
 import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
 import type { PastedCell } from "../../../../utils/notebooks/notebookController"
+import { getCellRunStatus } from "../../../../utils/ai/runStatus"
 import { getQueriesFromText } from "../../Monaco/utils"
-import { carriedRunStatus } from "../runHistory"
 import { snapshotResultsMatchQueries } from "../statementIdentity"
 import {
   sanitizeNotebookCell,
@@ -38,10 +38,13 @@ const toCopiedCell = (cell: NotebookCell): NotebookCell => {
 }
 
 // Only rows of a successful run of the SQL the cell holds are fetched again.
-// A stopped or failed run, SQL edited since its run, or rows not loaded to
-// compare with, leave the run to the user.
+// A stopped or failed run, a run still in flight, SQL edited since its run,
+// or rows not loaded to compare with, leave the run to the user. The status
+// is the one agents read as last_run_status: a run in flight reads as
+// running, though its cell keeps the previous run's stamp, maybe of other
+// SQL, until it ends.
 const ranItsSql = (cell: NotebookCell): boolean =>
-  carriedRunStatus(cell) === "success" &&
+  getCellRunStatus(cell).status === "success" &&
   cell.result != null &&
   snapshotResultsMatchQueries(
     cell.result.results,

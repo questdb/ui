@@ -428,10 +428,7 @@ const COPY_FLOWS: CopyFlow[] = [
     steps: ["copy"],
     pasteSends: [],
   },
-]
-
-// The copy is taken while the source's run is in flight.
-const COPY_IN_FLIGHT_FLOWS: CopyFlow[] = [
+  // Copied while its run is in flight, then stopped or ended.
   {
     source: "ran edited SQL the user then stopped",
     cell: SELECT_1_RAN,
@@ -509,11 +506,6 @@ const pasteSendsOnlySqlItsSourceRan = async ({
 
 describe("a cell copied in each run state, then pasted", () => {
   it.each(COPY_FLOWS)(
-    "pastes a cell copied when it $source, sending only SQL that had run",
-    pasteSendsOnlySqlItsSourceRan,
-  )
-
-  it.fails.each(COPY_IN_FLIGHT_FLOWS)(
     "pastes a cell copied when it $source, sending only SQL that had run",
     pasteSendsOnlySqlItsSourceRan,
   )
