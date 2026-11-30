@@ -35,6 +35,10 @@ import {
   type UserActionEvent,
 } from "../../utils/notebooks/notebookAIBridge"
 import { NotebookWorkspaceBridge } from "../../scenes/Editor/Notebook/NotebookWorkspaceBridge"
+import { createModelToolsClient } from "../../utils/ai/aiAssistant"
+import type { Client } from "../../utils/questdb/client"
+import { dispatchTool } from "../../utils/tools/dispatch"
+import type { Permissions } from "../../utils/tools/permissions"
 import {
   EditorProvider,
   MAX_TABS,
@@ -529,6 +533,237 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       // Then each call sees what the earlier ones did
       expect(results).toEqual(outcomes)
       expect(await openPositions()).toEqual(openTabs)
+    },
+  )
+
+  const allGranted: Permissions = {
+    grantSchemaAccess: true,
+    read: true,
+    write: true,
+  }
+  const dqlValidator = () =>
+    Promise.resolve({ query: "", columns: [], timestamp: 0 })
+  const callTool = (tool: string, args: Record<string, unknown>) =>
+    dispatchTool(
+      tool,
+      args,
+      createModelToolsClient({} as Client),
+      () => undefined,
+      allGranted,
+      dqlValidator,
+    )
+  type ToolResult = Awaited<ReturnType<typeof dispatchTool>>
+  const expectSucceeded = (result: ToolResult | undefined) =>
+    expect(result, result?.content).toEqual({ content: expect.any(String) })
+
+  const notebookView: NotebookViewState = {
+    cells: [{ id: "c1", position: 0, value: "select 1" }],
+  }
+  const notebook = (label: string, fields: Partial<Buffer> = {}) => ({
+    label,
+    notebookViewState: notebookView,
+    ...fields,
+  })
+
+  // The stored tabs by label, and the tab the editor shows.
+  const workspaceTabs = async () => {
+    const rows = await db.buffers.toArray()
+    const active = await activeId()
+    return {
+      open: rows
+        .filter((row) => !row.archived)
+        .sort((left, right) => left.position - right.position)
+        .map((row) => row.label),
+      closed: rows.filter((row) => row.archived).map((row) => row.label),
+      active: rows.find((row) => row.id === active)?.label,
+      shown: editor.activeBuffer.label,
+    }
+  }
+
+  // Each earlier call leaves notebook N open after the active tab A and
+  // resolves N's id.
+  const earlierCalls: Array<{
+    earlier: string
+    tabs: Array<Partial<Buffer> & { label: string }>
+    run: (ids: Record<string, number>) => Promise<number>
+  }> = [
+    {
+      earlier: "restore_tab N",
+      tabs: [open("A"), notebook("N", closed("N"))],
+      run: async (ids) => {
+        expectSucceeded(await callTool("restore_tab", { buffer_id: ids.N }))
+        return ids.N
+      },
+    },
+    {
+      earlier: "create_notebook N",
+      tabs: [open("A")],
+      run: async () => {
+        const created = await callTool("create_notebook", { label: "N" })
+        expectSucceeded(created)
+        return (JSON.parse(created.content) as { bufferId: number }).bufferId
+      },
+    },
+    {
+      earlier: "rename_tab Old to N",
+      tabs: [open("A"), notebook("Old")],
+      run: async (ids) => {
+        expectSucceeded(
+          await callTool("rename_tab", { buffer_id: ids.Old, label: "N" }),
+        )
+        return ids.Old
+      },
+    },
+  ]
+
+  // One agent tool per workspace operation, called on N, and the tabs it
+  // leaves.
+  const toolOnN: Record<
+    string,
+    {
+      tool: string
+      args: (target: number) => Record<string, unknown>
+      after: { open: string[]; closed: string[]; active: string }
+    }
+  > = {
+    createNotebook: {
+      tool: "create_notebook",
+      args: () => ({ label: "M" }),
+      after: { open: ["A", "N", "M"], closed: [], active: "A" },
+    },
+    duplicateNotebook: {
+      tool: "duplicate_notebook",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A", "N", "N (copy)"], closed: [], active: "A" },
+    },
+    archiveTab: {
+      tool: "archive_tab",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A"], closed: ["N"], active: "A" },
+    },
+    restoreTab: {
+      tool: "restore_tab",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A", "N"], closed: [], active: "A" },
+    },
+    activateTab: {
+      tool: "activate_tab",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A", "N"], closed: [], active: "N" },
+    },
+    renameTab: {
+      tool: "rename_tab",
+      args: (target) => ({ buffer_id: target, label: "M" }),
+      after: { open: ["A", "M"], closed: [], active: "A" },
+    },
+    deleteTab: {
+      tool: "delete_tab",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A"], closed: [], active: "A" },
+    },
+    activateNotebook: {
+      tool: "activate_notebook",
+      args: (target) => ({ buffer_id: target }),
+      after: { open: ["A", "N"], closed: [], active: "N" },
+    },
+  }
+
+  const toolCases = earlierCalls.flatMap((earlierCall) =>
+    Object.entries(toolOnN).map(([operation, toolCall]) => ({
+      ...earlierCall,
+      ...toolCall,
+      operation,
+    })),
+  )
+
+  it.fails("has a tool case for every workspace operation", async () => {
+    // Given the mounted workspace
+    await seed([open("A")])
+    renderProvider({}, true)
+    await waitForReady()
+
+    // When its operations are listed
+    const operations = Object.keys(requireWorkspace()).sort()
+
+    // Then each one has a tool case
+    expect(operations).toEqual(Object.keys(toolOnN).sort())
+  })
+
+  const runToolAfterEarlierCall = async ({
+    tabs,
+    run,
+    tool,
+    args,
+    after,
+  }: (typeof toolCases)[number]) => {
+    // Given tab A, active, and the tabs the earlier call changes
+    const seeded = await seed(tabs)
+    const ids = Object.fromEntries(
+      tabs.map((tab, index): [string, number] => [tab.label, seeded[index]]),
+    )
+    renderProvider({}, true)
+    await waitForReady()
+    let result: ToolResult | undefined
+
+    // When one tool batch changes N and calls the tool on N before the tab
+    // list re-renders
+    await act(async () => {
+      const target = await run(ids)
+      result = await callTool(tool, args(target))
+    })
+
+    // Then the tool acts on N as the earlier call left it
+    expectSucceeded(result)
+    expect(await workspaceTabs()).toEqual({ ...after, shown: after.active })
+  }
+
+  it.each(
+    toolCases.filter((toolCase) => toolCase.operation !== "duplicateNotebook"),
+  )("$tool after $earlier", runToolAfterEarlierCall)
+
+  it.fails.each(
+    toolCases.filter((toolCase) => toolCase.operation === "duplicateNotebook"),
+  )("$tool after $earlier", runToolAfterEarlierCall)
+
+  it.fails(
+    "activates a still-mounted notebook under the name an earlier call gave it",
+    async () => {
+      // Given notebook N, mounted and active, next to tab A
+      const [a, n] = await seed([open("A"), notebook("N")], 1)
+      renderProvider({}, true)
+      await waitForReady()
+      registerController({
+        bufferId: n,
+        kind: "live",
+        readView: () => Promise.resolve(notebookView),
+        mutate: vi.fn(),
+        mutateWithResultStatus: vi.fn(),
+        runCell: vi.fn(),
+      })
+      const results: ToolResult[] = []
+
+      // When one tool batch switches to A, renames N and activates N again
+      // while N's notebook still holds its live claim (released on unmount)
+      try {
+        await act(async () => {
+          results.push(
+            await callTool("activate_tab", { buffer_id: a }),
+            await callTool("rename_tab", { buffer_id: n, label: "M" }),
+            await callTool("activate_notebook", { buffer_id: n }),
+          )
+        })
+      } finally {
+        unregisterController(n)
+      }
+
+      // Then N is active and shown under its new name
+      results.forEach(expectSucceeded)
+      expect(await workspaceTabs()).toEqual({
+        open: ["A", "M"],
+        closed: [],
+        active: "M",
+        shown: "M",
+      })
     },
   )
 })
