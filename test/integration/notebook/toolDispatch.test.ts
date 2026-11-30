@@ -210,6 +210,11 @@ const ALL_GRANTED: Permissions = {
 const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
 
+// The recovery the agent gets for error_code archived: a closed tab of any
+// kind is reopened with restore_tab.
+const CLOSED_TAB_HINT =
+  "The tab is closed. Ask the user whether to reopen it; call restore_tab, then retry."
+
 // A default live controller for buffer 1 with an empty notebook, so reads
 // (readBasics / cellValueOf) in gate-rejection and no-op tests have a bound
 // notebook to consult. Tests needing specific cells or a runCell re-mount.
@@ -3751,7 +3756,7 @@ describe("dispatchTool — NotebookToolError envelope", () => {
     expect(res.is_error).toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("archived")
-    expect(parsed.hint).toMatch(/unarchive|create_notebook/)
+    expect(parsed.hint).toBe(CLOSED_TAB_HINT)
   })
 
   it("deleted → error_code 'deleted'", async () => {
@@ -4407,6 +4412,62 @@ describe("dispatchTool — tab management", () => {
       expect(toolContext.notebookMutated).toBe(true)
     },
   )
+
+  it("activate_tab on a closed tab points the agent to restore_tab", async () => {
+    // Given a workspace whose tab 7 is closed
+    const client = makeClient({
+      activateTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError(
+            "archived",
+            "Tab 7 is closed. Call restore_tab first.",
+          ),
+        ),
+      ),
+    })
+
+    // When the agent tries to switch to it
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the message and the hint both lead to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: "Tab 7 is closed. Call restore_tab first.",
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("a notebook tool on a closed notebook points the agent to restore_tab", async () => {
+    // Given notebook 1 is closed and no longer mounted
+    __resetNotebookControllerForTests()
+    await db.buffers.update(1, { archived: true })
+
+    // When the agent lists its cells
+    const res = await dispatchTool(
+      "list_cells",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the hint leads to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: 'Notebook "nb-1" is archived.',
+      hint: CLOSED_TAB_HINT,
+    })
+  })
 
   it("surfaces the last_tab guard as a tool error", async () => {
     // Given a workspace that refuses to close the only open tab

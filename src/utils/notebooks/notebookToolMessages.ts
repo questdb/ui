@@ -7,7 +7,7 @@ import type { ToolExecutionContext } from "../ai/shared"
 export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
   switch (code) {
     case "archived":
-      return "Notebook is archived. Offer create_notebook, or ask the user to unarchive."
+      return "The tab is closed. Ask the user whether to reopen it; call restore_tab, then retry."
     case "deleted":
       return "The tab no longer exists. Re-read <workspace> (or call get_workspace_state) to pick a valid buffer_id, or call create_notebook to start fresh."
     case "unknown_buffer":
