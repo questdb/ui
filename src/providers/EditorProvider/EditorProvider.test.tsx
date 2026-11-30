@@ -855,7 +855,7 @@ describe("EditorProvider: archive_tab and the user's X", () => {
   // what is stored of T.
   const closeTab = async (
     fields: Partial<Buffer>,
-    close: (t: number) => Promise<unknown>,
+    close: (t: number) => Promise<void>,
   ) => {
     const [, t] = await seed([
       { label: "A", value: "select 'A'" },
@@ -869,45 +869,31 @@ describe("EditorProvider: archive_tab and the user's X", () => {
     return db.buffers.get(t)
   }
 
-  const archiveTabDoesWhatItsDescriptionSays = async ({
-    fields,
-    content,
-  }: (typeof tabCases)[number]) => {
-    // Given tab T next to the active tab A
-    // When the user closes T with its X, and in a fresh workspace the agent
-    // closes the same T with archive_tab
-    const byX = await closeTab(fields, (t) => editor.closeBuffer(t))
-    const byAgent = await closeTab(fields, (t) =>
-      requireWorkspace().archiveTab(t),
-    )
-
-    // Then T is in the closed-tabs history with its content, as the
-    // description says
-    expect(archiveTabDescription).toMatch(historyPromise)
-    expect(byAgent).toMatchObject({ archived: true, ...content })
-    // and the description promises no other fate: it likens archive_tab to
-    // the X only where the X also leaves T in the history
-    const promised = new Set([
-      "closed-tabs history",
-      ...(comparisonWithTheX.test(archiveTabDescription) ? [fateOf(byX)] : []),
-    ])
-    expect([...promised]).toEqual([fateOf(byAgent)])
-  }
-
-  // The X deletes these tabs, while the description says archive_tab closes
-  // them the same as the X (R6-N1).
-  const deletedByTheX = [
-    "SQL tab, empty",
-    "Metrics tab, empty",
-    "example dashboard the user has not edited",
-  ]
-  it.each(tabCases.filter(({ tab }) => !deletedByTheX.includes(tab)))(
+  it.each(tabCases)(
     "archive_tab does what its description says with a $tab",
-    archiveTabDoesWhatItsDescriptionSays,
-  )
-  it.fails.each(tabCases.filter(({ tab }) => deletedByTheX.includes(tab)))(
-    "archive_tab does what its description says with a $tab",
-    archiveTabDoesWhatItsDescriptionSays,
+    async ({ fields, content }) => {
+      // Given tab T next to the active tab A
+      // When the user closes T with its X, and in a fresh workspace the agent
+      // closes the same T with archive_tab
+      const byX = await closeTab(fields, (t) => editor.closeBuffer(t))
+      const byAgent = await closeTab(fields, (t) =>
+        requireWorkspace().archiveTab(t),
+      )
+
+      // Then T is in the closed-tabs history with its content, as the
+      // description says
+      expect(archiveTabDescription).toMatch(historyPromise)
+      expect(byAgent).toMatchObject({ archived: true, ...content })
+      // and the description promises no other fate: it likens archive_tab to
+      // the X only where the X also leaves T in the history
+      const promised = new Set([
+        "closed-tabs history",
+        ...(comparisonWithTheX.test(archiveTabDescription)
+          ? [fateOf(byX)]
+          : []),
+      ])
+      expect([...promised]).toEqual([fateOf(byAgent)])
+    },
   )
 })
 

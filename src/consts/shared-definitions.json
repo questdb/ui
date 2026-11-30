@@ -204,7 +204,7 @@
     "mutatesNotebook": false,
     "createsNotebook": false,
     "mutatesWorkspace": true,
-    "description": "Close a tab — the same as the user closing it with the X. Works for every tab kind: SQL editor, metrics, and notebook. The tab moves to the closed-tabs history with its content intact; the user can reopen it from the Tabs panel or history. Nothing is destroyed and query data is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. If the tab is a notebook bound to the current chat, the binding goes stale (start a new one with create_notebook). Prefer this over delete_tab unless the user explicitly asks to delete.",
+    "description": "Close a tab. Works for every tab kind: SQL editor, metrics, and notebook. The tab moves to the closed-tabs history with its content intact, even when it is empty; the user can reopen it from the Tabs panel or history. Nothing is destroyed and query data is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. If the tab is a notebook bound to the current chat, the binding goes stale (start a new one with create_notebook). Prefer this over delete_tab unless the user explicitly asks to delete.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
