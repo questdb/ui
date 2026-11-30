@@ -6,6 +6,7 @@ import { Button } from "../../components/Button"
 import { Tooltip } from "../../components/Tooltip"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
+import { resetRowActionClickGuard } from "../../utils/buffers/rowActionClickGuard"
 
 const mocks = vi.hoisted(() => ({
   editor: {
@@ -805,6 +806,121 @@ describe("TabsPanel keyboard navigation", () => {
     fireEvent.click(close)
     await waitFor(() => expect(next).toHaveFocus())
     expect(mocks.editor.closeBuffer).toHaveBeenCalledWith(1, { focus: false })
+  })
+})
+
+describe("TabsPanel Delete of a tab", () => {
+  beforeEach(() => {
+    resetRowActionClickGuard()
+    mocks.editor.deleteBuffer.mockClear()
+    mocks.editor.buffers = [
+      { id: 1, label: "Work SQL", value: "select 'precious'", position: 0 },
+      { id: 2, label: "Other", value: "select 2", position: 1 },
+      {
+        id: 3,
+        label: "Closed SQL",
+        value: "select 3",
+        position: -1,
+        archived: true,
+        archivedAt: 1,
+      },
+    ]
+    mocks.editor.activeBuffer = { id: 2 }
+  })
+
+  // Every surface that runs a row action, in both views: Groups lists rows
+  // with TabGroupList, List's Open section with OpenTabList.
+  const chooseDelete = {
+    "row button": async (row: HTMLElement) => {
+      fireEvent.click(within(row).getByRole("button", { name: "Delete tab" }))
+    },
+    "row menu": async (row: HTMLElement) => {
+      row.focus()
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true })
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Delete tab" }),
+      )
+    },
+  }
+  const surfaces = (["Groups", "List"] as const).flatMap((view) =>
+    (["row button", "row menu"] as const).map(
+      (surface) => [surface, view] as const,
+    ),
+  )
+
+  it.fails.each(surfaces)(
+    "asks before deleting an open tab from the %s in %s, and Keep leaves it",
+    async (surface, view) => {
+      // Given an open tab with content, beside the active tab
+      renderComponent(<TabsPanel open />)
+      switchTo(view)
+      const row = screen.getByRole("treeitem", { name: "Work SQL" })
+
+      // When the user chooses Delete on its row
+      await chooseDelete[surface](row)
+
+      // Then nothing is deleted yet, and a confirmation names the tab
+      expect(mocks.editor.deleteBuffer).not.toHaveBeenCalled()
+      const dialog = await screen.findByRole("alertdialog", {
+        name: 'Delete "Work SQL"?',
+      })
+      expect(dialog).toHaveTextContent(
+        "This deletes the tab and its content instead of keeping it with the closed tabs. This operation is irreversible.",
+      )
+
+      // When the user keeps the tab
+      fireEvent.click(within(dialog).getByRole("button", { name: "Keep" }))
+
+      // Then the tab is not deleted, and focus is back on its row
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      expect(mocks.editor.deleteBuffer).not.toHaveBeenCalled()
+      await waitFor(() => expect(row).toHaveFocus())
+    },
+  )
+
+  it.fails.each(surfaces)(
+    "deletes an open tab from the %s in %s once confirmed, and keeps focus in the panel",
+    async (surface, view) => {
+      // Given an open tab with content, beside the active tab
+      renderComponent(<TabsPanel open />)
+      switchTo(view)
+      const row = screen.getByRole("treeitem", { name: "Work SQL" })
+      const neighbour = screen.getByRole("treeitem", { name: "Other" })
+
+      // When the user chooses Delete on its row and confirms
+      await chooseDelete[surface](row)
+      const dialog = await screen.findByRole("alertdialog")
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Delete tab" }),
+      )
+
+      // Then that tab is deleted without focusing the editor, and focus
+      // moves to the neighbouring row
+      expect(mocks.editor.deleteBuffer).toHaveBeenCalledTimes(1)
+      expect(mocks.editor.deleteBuffer).toHaveBeenCalledWith(1, {
+        focus: false,
+      })
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      await waitFor(() => expect(neighbour).toHaveFocus())
+    },
+  )
+
+  it("deletes a closed tab at once: it is already out of the tab bar", () => {
+    // Given a closed tab listed in List's Closed section
+    renderComponent(<TabsPanel open />)
+    switchTo("List")
+    const row = screen.getByRole("treeitem", { name: "Closed SQL" })
+
+    // When the user clicks Delete on its row
+    fireEvent.click(within(row).getByRole("button", { name: "Delete tab" }))
+
+    // Then it is deleted without a confirmation
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(mocks.editor.deleteBuffer).toHaveBeenCalledWith(3, { focus: false })
   })
 })
 
