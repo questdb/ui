@@ -3,12 +3,17 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
-import type { NotebookCell } from "../../../../store/notebook"
+import type {
+  NotebookCell,
+  SingleQueryResult,
+} from "../../../../store/notebook"
 import type { NotebookActions } from "../NotebookProvider"
 import type { CellClipboardPayload } from "./cellClipboardPayload"
+import { getCopiedCells } from "./copiedCellsStore"
 import { useCellEditActions } from "./useCellEditActions"
 
 const notebook = vi.hoisted(() => ({
+  cells: [] as NotebookCell[],
   runCell: vi.fn(),
   pasteCells: vi.fn(),
   variables: [] as { name: string; value: string }[],
@@ -22,7 +27,7 @@ const toast = vi.hoisted(() => ({
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: (): Partial<NotebookActions> => ({
-    getCellsSnapshot: () => [{ id: "a", position: 0, value: "SELECT 1" }],
+    getCellsSnapshot: () => notebook.cells,
     getSettings: () => ({ variables: notebook.variables }),
     pasteCells: notebook.pasteCells,
     runCell: notebook.runCell,
@@ -42,9 +47,32 @@ const Probe = () => {
   return null
 }
 
-const payloadOf = (cell: Partial<NotebookCell>): CellClipboardPayload => ({
-  cells: [{ cell: { id: "copied", position: 0, value: "", ...cell } }],
+// A copied cell; `runAfterPaste` says its source's last run succeeded with
+// the SQL it holds.
+const payloadOf = (
+  cell: Partial<NotebookCell>,
+  runAfterPaste = false,
+): CellClipboardPayload => ({
+  cells: [
+    { cell: { id: "copied", position: 0, value: "", ...cell }, runAfterPaste },
+  ],
 })
+
+// What a run of "SELECT 1" left in the cell, by its run status.
+const LAST_RUN_OF_SELECT_1: Record<
+  "success" | "cancelled" | "error",
+  SingleQueryResult
+> = {
+  success: {
+    type: "dql",
+    query: "SELECT 1",
+    columns: [],
+    dataset: [],
+    count: 0,
+  },
+  cancelled: { type: "cancelled", query: "SELECT 1", reason: "user" },
+  error: { type: "error", query: "SELECT 1", error: "boom" },
+}
 
 const paste = (payload: CellClipboardPayload) =>
   act(() => probe.actions?.pasteCells(payload, "a", "button"))
@@ -52,6 +80,7 @@ const paste = (payload: CellClipboardPayload) =>
 describe("useCellEditActions paste", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    notebook.cells = [{ id: "a", position: 0, value: "SELECT 1" }]
     notebook.variables = []
     notebook.pasteCells.mockReturnValue(["pasted"])
     notebook.runCell.mockResolvedValue({ ok: true, superseded: false })
@@ -60,10 +89,7 @@ describe("useCellEditActions paste", () => {
 
   it("fetches a pasted cell's rows through the auto-run gate", () => {
     // Given a copied cell that has run, whose SQL writes
-    const payload = payloadOf({
-      value: "INSERT INTO t VALUES (1)",
-      lastRunStatus: "success",
-    })
+    const payload = payloadOf({ value: "INSERT INTO t VALUES (1)" }, true)
 
     // When the user pastes it
     paste(payload)
@@ -89,7 +115,7 @@ describe("useCellEditActions paste", () => {
     })
 
     // When the user pastes a run cell
-    paste(payloadOf({ value: "DROP TABLE t", lastRunStatus: "success" }))
+    paste(payloadOf({ value: "DROP TABLE t" }, true))
 
     // Then a toast tells the user it was not run
     await waitFor(() =>
@@ -101,7 +127,7 @@ describe("useCellEditActions paste", () => {
   })
 
   it("pastes a cell with missing variables, names them, and does not run it", () => {
-    paste(payloadOf({ value: "SELECT @missing", lastRunStatus: "success" }))
+    paste(payloadOf({ value: "SELECT @missing" }, true))
     expect(notebook.pasteCells).toHaveBeenCalled()
     expect(notebook.runCell).not.toHaveBeenCalled()
     expect(toast.warning).toHaveBeenCalledWith(
@@ -133,11 +159,13 @@ describe("useCellEditActions paste", () => {
   it("matches destination variables ignoring case and keeps local declarations", () => {
     notebook.variables = [{ name: "Since", value: "1" }]
     paste(
-      payloadOf({
-        value:
-          "DECLARE @local := @SINCE SELECT @LOCAL, '@not_a_variable' -- @comment",
-        lastRunStatus: "success",
-      }),
+      payloadOf(
+        {
+          value:
+            "DECLARE @local := @SINCE SELECT @LOCAL, '@not_a_variable' -- @comment",
+        },
+        true,
+      ),
     )
     expect(notebook.runCell).toHaveBeenCalledTimes(1)
     expect(toast.warning).not.toHaveBeenCalled()
@@ -145,13 +173,8 @@ describe("useCellEditActions paste", () => {
 
   it("runs only the cells whose variables are available in a mixed paste", () => {
     notebook.pasteCells.mockReturnValue(["missing", "ready"])
-    const payload = payloadOf({
-      value: "SELECT @absent",
-      lastRunStatus: "success",
-    })
-    payload.cells.push(
-      ...payloadOf({ value: "SELECT 1", lastRunStatus: "success" }).cells,
-    )
+    const payload = payloadOf({ value: "SELECT @absent" }, true)
+    payload.cells.push(...payloadOf({ value: "SELECT 1" }, true).cells)
     paste(payload)
     expect(notebook.runCell).toHaveBeenCalledTimes(1)
     expect(notebook.runCell).toHaveBeenCalledWith(
@@ -164,20 +187,53 @@ describe("useCellEditActions paste", () => {
   })
 
   it.each([
-    ["a cell that never ran", { value: "SELECT 1" }],
-    [
-      "a markdown cell",
-      { type: "markdown" as const, value: "# a", lastRunStatus: "success" },
-    ],
-    [
-      "a chart cell",
-      { mode: "draw" as const, value: "SELECT 1", lastRunStatus: "success" },
-    ],
-  ])("does not run %s", (_, cell) => {
+    ["a cell whose source did not run its SQL", { value: "SELECT 1" }, false],
+    ["a markdown cell", { type: "markdown" as const, value: "# a" }, true],
+    ["a chart cell", { mode: "draw" as const, value: "SELECT 1" }, true],
+  ])("does not run %s", (_, cell, runAfterPaste) => {
     // When the user pastes it
-    paste(payloadOf(cell as Partial<NotebookCell>))
+    paste(payloadOf(cell as Partial<NotebookCell>, runAfterPaste))
 
     // Then nothing runs
     expect(notebook.runCell).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ["ran with its SQL", true, "SELECT 1", "success"],
+    ["was edited since its run", false, "SELECT 2 AS never_ran", "success"],
+    ["was stopped by the user", false, "SELECT 1", "cancelled"],
+    ["failed", false, "SELECT 1", "error"],
+  ] as const)(
+    "runs a pasted copy of a cell that %s: %s",
+    (_, runs, value, lastRunStatus) => {
+      // Given a cell whose last run of "SELECT 1" ended with that status,
+      // and that holds the given SQL now
+      notebook.cells = [
+        {
+          id: "source",
+          position: 0,
+          value,
+          lastRunStatus,
+          result: {
+            results: [LAST_RUN_OF_SELECT_1[lastRunStatus]],
+            activeResultIndex: 0,
+            timestamp: 1,
+          },
+        },
+      ]
+      Object.defineProperty(document, "execCommand", {
+        value: vi.fn(() => true),
+        configurable: true,
+      })
+
+      // When the user copies it and pastes the copy
+      act(() => probe.actions?.copyCell("source", "menu"))
+      const copied = getCopiedCells()
+      if (copied) paste(copied)
+
+      // Then the copy runs only when its source ran the SQL it holds
+      expect(notebook.pasteCells).toHaveBeenCalledTimes(1)
+      expect(notebook.runCell).toHaveBeenCalledTimes(runs ? 1 : 0)
+    },
+  )
 })

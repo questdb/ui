@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest"
-import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
+import type {
+  CellResult,
+  NotebookCell,
+  NotebookSettings,
+  SingleQueryResult,
+} from "../../../../store/notebook"
 import {
   buildCellClipboardPayload,
   parseCellClipboardPayload,
@@ -20,8 +25,103 @@ const roundTrip = (cells: NotebookCell[], settings: NotebookSettings = {}) =>
     serializeCellClipboardPayload(buildCellClipboardPayload(cells, settings)),
   )
 
+const resultOf = (...results: SingleQueryResult[]): CellResult => ({
+  results,
+  activeResultIndex: 0,
+  timestamp: 1,
+})
+
+const rowsOf = (query: string): SingleQueryResult => ({
+  type: "dql",
+  query,
+  columns: [],
+  dataset: [],
+  count: 0,
+})
+
+// A source cell in each state, and whether a paste of its copy runs it. The
+// cell's SQL is "SELECT * FROM trades" unless the row says otherwise.
+const RUN_AFTER_PASTE: [string, Partial<NotebookCell>, boolean][] = [
+  [
+    "a cell whose last run succeeded with its SQL",
+    {
+      lastRunStatus: "success",
+      result: resultOf(rowsOf("SELECT * FROM trades")),
+    },
+    true,
+  ],
+  [
+    "a script whose last run succeeded with its SQL",
+    {
+      value: "SELECT 1;\nSELECT 2;",
+      lastRunStatus: "success",
+      result: resultOf(rowsOf("SELECT 1"), rowsOf("SELECT 2")),
+    },
+    true,
+  ],
+  [
+    "a cell whose result predates run history and matches its SQL",
+    { result: resultOf(rowsOf("SELECT * FROM trades")) },
+    true,
+  ],
+  [
+    "a cell edited since its last run",
+    { lastRunStatus: "success", result: resultOf(rowsOf("SELECT 1")) },
+    false,
+  ],
+  [
+    "a cell whose run the user stopped",
+    {
+      lastRunStatus: "cancelled",
+      result: resultOf({
+        type: "cancelled",
+        query: "SELECT * FROM trades",
+        reason: "user",
+      }),
+    },
+    false,
+  ],
+  [
+    "a cell whose last run failed",
+    {
+      lastRunStatus: "error",
+      lastRunError: "table does not exist",
+      result: resultOf({
+        type: "error",
+        query: "SELECT * FROM trades",
+        error: "table does not exist",
+      }),
+    },
+    false,
+  ],
+  [
+    "a cell whose rows are not loaded to compare with its SQL",
+    { lastRunStatus: "success" },
+    false,
+  ],
+  ["a cell that never ran", {}, false],
+  [
+    "a chart, which fetches by itself",
+    {
+      mode: "draw",
+      lastRunStatus: "success",
+      result: resultOf(rowsOf("SELECT * FROM trades")),
+    },
+    false,
+  ],
+  [
+    "a markdown cell",
+    {
+      type: "markdown",
+      lastRunStatus: "success",
+      result: resultOf(rowsOf("SELECT * FROM trades")),
+    },
+    false,
+  ],
+]
+
 describe("cell clipboard payload", () => {
-  it("carries the cell configuration and run history, but not the rows", () => {
+  it("carries the cell configuration, but not its rows or run history", () => {
     // Given a drawn cell with a result and run history
     const cell = sqlCell({
       name: "Trades",
@@ -37,7 +137,8 @@ describe("cell clipboard payload", () => {
     // When the cell goes through the clipboard
     const payload = roundTrip([cell])
 
-    // Then everything but the result survives
+    // Then its configuration survives, but not its result or run history:
+    // the pasted cell has not run in its new notebook
     const pasted = payload?.cells[0].cell
     expect(pasted).toMatchObject({
       value: "SELECT * FROM trades",
@@ -46,50 +147,70 @@ describe("cell clipboard payload", () => {
       autoRefresh: "5s",
       paneView: "result",
       chartConfig: { xColumn: "ts" },
-      lastRunStatus: "error",
-      lastRunError: "boom",
     })
     expect(pasted).not.toHaveProperty("result")
+    expect(pasted).not.toHaveProperty("lastRunStatus")
+    expect(pasted).not.toHaveProperty("lastRunError")
   })
 
-  it("derives the run history of a cell that only holds a result", () => {
-    // Given a table cell whose result predates run history stamping
-    const cell = sqlCell({
-      result: {
-        results: [
-          {
-            type: "dql",
-            query: "SELECT 1",
-            columns: [],
-            dataset: [],
-            count: 0,
+  it.each(RUN_AFTER_PASTE)(
+    "runs a pasted copy of %s: %s",
+    (_, overrides, expected) => {
+      // Given a source cell in that state
+      const cell = sqlCell(overrides)
+
+      // When it is copied in this tab, and through the clipboard
+      const copied = buildCellClipboardPayload([cell], {}).cells[0]
+      const received = roundTrip([cell])?.cells[0]
+
+      // Then both pastes run it only after a successful run of its SQL
+      expect(shouldRunAfterPaste(copied)).toBe(expected)
+      expect(received && shouldRunAfterPaste(received)).toBe(expected)
+    },
+  )
+
+  it("takes no run history from a payload that carries one", () => {
+    // Given a payload whose cell holds run history, as an earlier build
+    // wrote it
+    const serialized = JSON.stringify({
+      format: "questdb.notebook.cells",
+      version: 1,
+      cells: [
+        {
+          cell: {
+            ...sqlCell(),
+            lastRunStatus: "success",
+            lastRunError: "stale",
           },
-        ],
-        activeResultIndex: 0,
-        timestamp: 1,
-      },
+        },
+      ],
     })
 
-    // When the cell goes through the clipboard
-    const pasted = roundTrip([cell])?.cells[0].cell
+    // When it is pasted
+    const received = parseCellClipboardPayload(serialized)?.cells[0]
 
-    // Then the paste knows the cell ran
-    expect(pasted?.lastRunStatus).toBe("success")
-    expect(pasted && shouldRunAfterPaste(pasted)).toBe(true)
+    // Then the cell lands without run history and is not run
+    expect(received?.cell).not.toHaveProperty("lastRunStatus")
+    expect(received?.cell).not.toHaveProperty("lastRunError")
+    expect(received && shouldRunAfterPaste(received)).toBe(false)
   })
 
   it.each([
-    ["a table cell that ran", { lastRunStatus: "success" }, true],
-    ["a table cell that failed", { lastRunStatus: "error" }, true],
-    ["a cell that never ran", {}, false],
-    [
-      "a chart, which fetches by itself",
-      { mode: "draw", lastRunStatus: "success" },
-      false,
-    ],
-    ["a markdown cell", { type: "markdown", lastRunStatus: "success" }, false],
-  ] as const)("runs %s after paste: %s", (_, overrides, expected) => {
-    expect(shouldRunAfterPaste(sqlCell(overrides))).toBe(expected)
+    ["a markdown cell", { type: "markdown" }],
+    ["a chart", { mode: "draw" }],
+  ] as const)("never runs %s a payload asks to run", (_, overrides) => {
+    // Given a payload that asks to run a cell the paste must not run
+    const serialized = JSON.stringify({
+      format: "questdb.notebook.cells",
+      version: 1,
+      cells: [{ cell: sqlCell(overrides), runAfterPaste: true }],
+    })
+
+    // When it is pasted
+    const received = parseCellClipboardPayload(serialized)?.cells[0]
+
+    // Then the cell is not run
+    expect(received && shouldRunAfterPaste(received)).toBe(false)
   })
 
   it("carries the grid width only from a grid notebook", () => {

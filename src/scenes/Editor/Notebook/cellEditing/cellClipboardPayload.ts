@@ -1,8 +1,8 @@
 import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
 import type { PastedCell } from "../../../../utils/notebooks/notebookController"
-import type { RunStatus } from "../../../../utils/ai/runStatus"
-import { hasRunMarker } from "../resultHydration/cellResultHydration"
-import { carriedRunError, carriedRunStatus } from "../runHistory"
+import { getQueriesFromText } from "../../Monaco/utils"
+import { carriedRunStatus } from "../runHistory"
+import { snapshotResultsMatchQueries } from "../statementIdentity"
 import {
   sanitizeNotebookCell,
   validateNotebookCell,
@@ -13,23 +13,47 @@ export const CELL_CLIPBOARD_MIME = "application/x-questdb-notebook-cells"
 const PAYLOAD_FORMAT = "questdb.notebook.cells"
 const PAYLOAD_VERSION = 1
 
+export type CopiedCell = PastedCell & {
+  // The source's last run succeeded with the SQL the cell holds, so the
+  // paste runs it to show the rows again.
+  runAfterPaste?: boolean
+}
+
 export type CellClipboardPayload = {
-  cells: PastedCell[]
+  cells: CopiedCell[]
 }
 
-// The run history stays, as in a page reload: it tells the paste to fetch
-// the rows again.
+// A copy holds the cell's content and presentation, not its rows or run
+// history: the pasted cell has not run in its notebook until the paste runs
+// it, and that run records its own history.
 const toCopiedCell = (cell: NotebookCell): NotebookCell => {
-  const { result: _result, editorViewState: _editorViewState, ...copied } = cell
-  return {
-    ...copied,
-    lastRunStatus: carriedRunStatus(cell),
-    lastRunError: carriedRunError(cell),
-  }
+  const {
+    result: _result,
+    editorViewState: _editorViewState,
+    lastRunStatus: _lastRunStatus,
+    lastRunError: _lastRunError,
+    ...copied
+  } = cell
+  return copied
 }
 
-export const shouldRunAfterPaste = (cell: NotebookCell): boolean =>
-  cell.type !== "markdown" && cell.mode !== "draw" && hasRunMarker(cell)
+// Only rows of a successful run of the SQL the cell holds are fetched again.
+// A stopped or failed run, SQL edited since its run, or rows not loaded to
+// compare with, leave the run to the user.
+const ranItsSql = (cell: NotebookCell): boolean =>
+  carriedRunStatus(cell) === "success" &&
+  cell.result != null &&
+  snapshotResultsMatchQueries(
+    cell.result.results,
+    getQueriesFromText(cell.value),
+  )
+
+// A chart fetches by itself, and markdown never runs.
+export const shouldRunAfterPaste = ({
+  cell,
+  runAfterPaste,
+}: CopiedCell): boolean =>
+  runAfterPaste === true && cell.type !== "markdown" && cell.mode !== "draw"
 
 export const buildCellClipboardPayload = (
   cells: NotebookCell[],
@@ -43,6 +67,7 @@ export const buildCellClipboardPayload = (
     cells: cells.map((cell) => ({
       cell: toCopiedCell(cell),
       gridWidth: gridWidthOf(cell.id),
+      runAfterPaste: ranItsSql(cell),
     })),
   }
 }
@@ -59,31 +84,19 @@ export const serializeCellClipboardPayload = (
 export const cellClipboardPlainText = (payload: CellClipboardPayload): string =>
   payload.cells.map(({ cell }) => cell.value).join("\n\n")
 
-const PASTED_RUN_STATUSES: RunStatus[] = ["success", "error", "cancelled"]
-
-const parseRunHistory = (
-  cell: Record<string, unknown>,
-): Pick<NotebookCell, "lastRunStatus" | "lastRunError"> => {
-  const status = PASTED_RUN_STATUSES.find((s) => s === cell.lastRunStatus)
-  if (!status) return {}
-  return typeof cell.lastRunError === "string"
-    ? { lastRunStatus: status, lastRunError: cell.lastRunError }
-    : { lastRunStatus: status }
-}
-
-const parsePastedCell = (item: unknown, index: number): PastedCell | null => {
+const parseCopiedCell = (item: unknown, index: number): CopiedCell | null => {
   if (typeof item !== "object" || item === null) return null
-  const { cell, gridWidth } = item as Record<string, unknown>
+  const { cell, gridWidth, runAfterPaste } = item as Record<string, unknown>
   if (validateNotebookCell(cell, index) !== true) return null
-  const raw = cell as Record<string, unknown>
   return {
-    cell: { ...sanitizeNotebookCell(raw, index), ...parseRunHistory(raw) },
+    cell: sanitizeNotebookCell(cell as Record<string, unknown>, index),
     gridWidth:
       typeof gridWidth === "number" &&
       Number.isInteger(gridWidth) &&
       gridWidth > 0
         ? gridWidth
         : undefined,
+    runAfterPaste: runAfterPaste === true,
   }
 }
 
@@ -103,9 +116,9 @@ export const parseCellClipboardPayload = (
   const { format, version, cells } = parsed as Record<string, unknown>
   if (format !== PAYLOAD_FORMAT || version !== PAYLOAD_VERSION) return null
   if (!Array.isArray(cells) || cells.length === 0) return null
-  const pastedCells = cells.map(parsePastedCell)
-  if (pastedCells.some((cell) => cell === null)) return null
+  const copiedCells = cells.map(parseCopiedCell)
+  if (copiedCells.some((cell) => cell === null)) return null
   return {
-    cells: pastedCells as PastedCell[],
+    cells: copiedCells as CopiedCell[],
   }
 }

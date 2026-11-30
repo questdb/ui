@@ -378,7 +378,7 @@ export const useCellEditActions = () => {
       })
       announceInserted(pastedIds)
       pastedIds.forEach((cellId, index) => {
-        if (!missingByCell[index] && shouldRunAfterPaste(cells[index].cell)) {
+        if (!missingByCell[index] && shouldRunAfterPaste(cells[index])) {
           fetchPastedCell(cellId)
         }
       })
