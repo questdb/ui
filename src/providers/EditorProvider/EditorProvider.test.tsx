@@ -32,6 +32,7 @@ import { StoreKey } from "../../utils/localStorage/types"
 import {
   on,
   requireWorkspace,
+  type NotebookWorkspaceController,
   type UserActionEvent,
 } from "../../utils/notebooks/notebookAIBridge"
 import { NotebookWorkspaceBridge } from "../../scenes/Editor/Notebook/NotebookWorkspaceBridge"
@@ -619,7 +620,7 @@ describe("EditorProvider: agent tab tools in one batch", () => {
   // One agent tool per workspace operation, called on N, and the tabs it
   // leaves.
   const toolOnN: Record<
-    string,
+    keyof NotebookWorkspaceController,
     {
       tool: string
       args: (target: number) => Record<string, unknown>
@@ -676,7 +677,7 @@ describe("EditorProvider: agent tab tools in one batch", () => {
     })),
   )
 
-  it.fails("has a tool case for every workspace operation", async () => {
+  it("has a tool case for every workspace operation", async () => {
     // Given the mounted workspace
     await seed([open("A")])
     renderProvider({}, true)
@@ -717,55 +718,46 @@ describe("EditorProvider: agent tab tools in one batch", () => {
     expect(await workspaceTabs()).toEqual({ ...after, shown: after.active })
   }
 
-  it.each(
-    toolCases.filter((toolCase) => toolCase.operation !== "duplicateNotebook"),
-  )("$tool after $earlier", runToolAfterEarlierCall)
+  it.each(toolCases)("$tool after $earlier", runToolAfterEarlierCall)
 
-  it.fails.each(
-    toolCases.filter((toolCase) => toolCase.operation === "duplicateNotebook"),
-  )("$tool after $earlier", runToolAfterEarlierCall)
+  it("activates a still-mounted notebook under the name an earlier call gave it", async () => {
+    // Given notebook N, mounted and active, next to tab A
+    const [a, n] = await seed([open("A"), notebook("N")], 1)
+    renderProvider({}, true)
+    await waitForReady()
+    registerController({
+      bufferId: n,
+      kind: "live",
+      readView: () => Promise.resolve(notebookView),
+      mutate: vi.fn(),
+      mutateWithResultStatus: vi.fn(),
+      runCell: vi.fn(),
+    })
+    const results: ToolResult[] = []
 
-  it.fails(
-    "activates a still-mounted notebook under the name an earlier call gave it",
-    async () => {
-      // Given notebook N, mounted and active, next to tab A
-      const [a, n] = await seed([open("A"), notebook("N")], 1)
-      renderProvider({}, true)
-      await waitForReady()
-      registerController({
-        bufferId: n,
-        kind: "live",
-        readView: () => Promise.resolve(notebookView),
-        mutate: vi.fn(),
-        mutateWithResultStatus: vi.fn(),
-        runCell: vi.fn(),
+    // When one tool batch switches to A, renames N and activates N again
+    // while N's notebook still holds its live claim (released on unmount)
+    try {
+      await act(async () => {
+        results.push(
+          await callTool("activate_tab", { buffer_id: a }),
+          await callTool("rename_tab", { buffer_id: n, label: "M" }),
+          await callTool("activate_notebook", { buffer_id: n }),
+        )
       })
-      const results: ToolResult[] = []
+    } finally {
+      unregisterController(n)
+    }
 
-      // When one tool batch switches to A, renames N and activates N again
-      // while N's notebook still holds its live claim (released on unmount)
-      try {
-        await act(async () => {
-          results.push(
-            await callTool("activate_tab", { buffer_id: a }),
-            await callTool("rename_tab", { buffer_id: n, label: "M" }),
-            await callTool("activate_notebook", { buffer_id: n }),
-          )
-        })
-      } finally {
-        unregisterController(n)
-      }
-
-      // Then N is active and shown under its new name
-      results.forEach(expectSucceeded)
-      expect(await workspaceTabs()).toEqual({
-        open: ["A", "M"],
-        closed: [],
-        active: "M",
-        shown: "M",
-      })
-    },
-  )
+    // Then N is active and shown under its new name
+    results.forEach(expectSucceeded)
+    expect(await workspaceTabs()).toEqual({
+      open: ["A", "M"],
+      closed: [],
+      active: "M",
+      shown: "M",
+    })
+  })
 })
 
 describe("EditorProvider: SQL editor position of a background tab", () => {

@@ -118,7 +118,6 @@ const makeWorkspace = () => ({
   renameTab: vi.fn(() => Promise.resolve()),
   deleteTab: vi.fn(() => Promise.resolve()),
   activateNotebook: vi.fn(() => Promise.resolve(true)),
-  listNotebookBuffers: () => [],
 })
 
 let workspace: ReturnType<typeof makeWorkspace>

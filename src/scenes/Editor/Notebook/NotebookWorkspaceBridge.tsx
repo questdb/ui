@@ -36,7 +36,6 @@ const FIRST_LINE_RANGE = {
 
 export const NotebookWorkspaceBridge: React.FC = () => {
   const {
-    buffers,
     activeBuffer,
     tabsDisabled,
     addBuffer,
@@ -48,8 +47,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   } = useEditor()
   const { quest } = useContext(QuestContext)
 
-  const buffersRef = useRef(buffers)
-  buffersRef.current = buffers
   const activeBufferRef = useRef(activeBuffer)
   activeBufferRef.current = activeBuffer
   const tabsDisabledRef = useRef(tabsDisabled)
@@ -68,8 +65,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     return () => unregisterNotebookAgentDeps()
   }, [])
 
-  // Tab tools read the stored tabs, not the render-time list: an earlier call
-  // of the same tool batch may have changed them before the next render.
+  // Every lookup reads the stored tabs, never the render-time list: an earlier
+  // call of the same tool batch may have changed them before the next render.
   // The AI suggestion tab is not in <workspace>: tab tools cannot target it.
   const findTab = async (bufferId: number) => {
     const target = await bufferStore.getById(bufferId)
@@ -119,7 +116,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         return { bufferId: buffer.id, label: buffer.label }
       },
       async duplicateNotebook({ bufferId, signal }) {
-        const src = buffersRef.current.find((b) => b.id === bufferId)
+        const src = await bufferStore.getById(bufferId)
         if (!src) {
           throw new NotebookToolError(
             "deleted",
@@ -229,10 +226,10 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         // provider and be clobbered by its next persist. Route the focus
         // through the reveal path the mounted notebook already drains.
         if (getBufferMode(bufferId) !== undefined) {
-          const target = buffersRef.current.find(
-            (b) => b.id === bufferId && !b.archived && !!b.notebookViewState,
-          )
-          if (!target) return false
+          const target = await bufferStore.getById(bufferId)
+          if (!target || target.archived || !target.notebookViewState) {
+            return false
+          }
           if (activeBufferRef.current.id !== bufferId) {
             await setActiveBuffer(target)
           }
@@ -284,15 +281,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         if (!target) return false
         await setActiveBuffer(target)
         return true
-      },
-      listNotebookBuffers() {
-        return buffersRef.current
-          .filter((b) => !!b.notebookViewState && typeof b.id === "number")
-          .map((b) => ({
-            bufferId: b.id as number,
-            label: b.label,
-            archived: !!b.archived,
-          }))
       },
     })
     return () => unregisterWorkspace()

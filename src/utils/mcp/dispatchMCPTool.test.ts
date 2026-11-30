@@ -54,7 +54,6 @@ const minimalWorkspace = () => ({
       settings: { layoutMode: "list" as const },
     },
   }),
-  listNotebookBuffers: () => [],
 })
 
 const makeCall = (

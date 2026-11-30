@@ -47,11 +47,6 @@ export type NotebookWorkspaceController = {
     bufferId: number,
     cellToFocus: string | null | undefined,
   ) => Promise<boolean>
-  listNotebookBuffers: () => Array<{
-    bufferId: number
-    label: string
-    archived: boolean
-  }>
 }
 
 let workspace: NotebookWorkspaceController | undefined

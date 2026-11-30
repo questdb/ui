@@ -1000,7 +1000,9 @@ export const EditorProvider: React.FC = ({ children }) => {
     id,
     { activate = true, signal } = {},
   ) => {
-    const source = buffers.find((b) => b.id === id)
+    // The stored row: the render-time list can miss what an earlier call of
+    // the same agent tool batch changed, such as the name the copy follows.
+    const source = await bufferStore.getById(id)
     const sourceView = source?.notebookViewState
     if (!sourceView) return undefined
 
