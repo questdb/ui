@@ -548,6 +548,128 @@ describe("TabsPanel filtering and sorting", () => {
   })
 })
 
+describe("TabsPanel empty messages", () => {
+  type Tab = {
+    id: number
+    label: string
+    value: string
+    position: number
+    archived?: boolean
+    archivedAt?: number
+  }
+
+  const showcaseConfig = mocks.settings.consoleConfig
+  const prices: Tab = { id: 1, label: "Prices", value: "", position: 0 }
+  const revenue: Tab = {
+    id: 2,
+    label: "Revenue",
+    value: "",
+    position: -1,
+    archived: true,
+    archivedAt: 100,
+  }
+  const workspaces: Record<string, Tab[]> = {
+    "an open and a closed tab": [prices, revenue],
+    "only a closed tab": [revenue],
+  }
+  const isOpen = (tab: Tab) => tab.archived !== true
+
+  // Every view of the panel and, for each empty message it can show, the tabs
+  // that message speaks for. Groups searches the closed tabs only with
+  // "Include closed tabs" ticked.
+  const views: Record<
+    string,
+    { show: () => void; searched: Record<string, (tab: Tab) => boolean> }
+  > = {
+    Groups: { show: () => undefined, searched: { "open tabs": isOpen } },
+    "Groups with closed tabs": {
+      show: () =>
+        fireEvent.click(
+          screen.getByRole("checkbox", { name: "Include closed tabs" }),
+        ),
+      searched: { tabs: () => true },
+    },
+    List: {
+      show: () => switchTo("List"),
+      searched: {
+        "open tabs": isOpen,
+        "closed tabs": (tab) => !isOpen(tab),
+      },
+    },
+  }
+  const filters = ["", "pri", "rev", "no such tab"]
+
+  // A message for each searched scope with no tab to list: "No open tabs",
+  // or "No open tabs match" under a filter.
+  const expectedMessages = (
+    tabs: Tab[],
+    searched: Record<string, (tab: Tab) => boolean>,
+    filter: string,
+  ) =>
+    Object.entries(searched).flatMap(([scope, inScope]) =>
+      tabs.some(
+        (tab) => inScope(tab) && tab.label.toLowerCase().includes(filter),
+      )
+        ? []
+        : [filter === "" ? `No ${scope}` : `No ${scope} match`],
+    )
+
+  const cases = Object.entries(views).flatMap(([view, { searched }]) =>
+    Object.entries(workspaces).flatMap(([workspace, tabs]) =>
+      filters.map((filter) => ({
+        view,
+        workspace,
+        filter,
+        expected: expectedMessages(tabs, searched, filter),
+      })),
+    ),
+  )
+
+  afterEach(() => {
+    mocks.settings.consoleConfig = showcaseConfig
+  })
+
+  const namesOnlyTheTabsItSearched = ({
+    view,
+    workspace,
+    filter,
+    expected,
+  }: (typeof cases)[number]) => {
+    // Given a console without example dashboards, where Groups shows its own
+    // empty message, and the panel in the view
+    mocks.settings.consoleConfig = { exampleDashboards: [] }
+    mocks.editor.buffers = workspaces[workspace]
+    renderComponent(<TabsPanel open />)
+    views[view].show()
+
+    // When the user filters the tabs
+    if (filter !== "") {
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter tabs" }), {
+        target: { value: filter },
+      })
+    }
+
+    // Then each empty message names the tabs it searched, and no message
+    // claims that no tab matches while a tab the view hides does
+    expect(screen.queryAllByText(/^No /).map((el) => el.textContent)).toEqual(
+      expected,
+    )
+  }
+
+  // Groups said "No tabs match" while it hid the closed tabs (R7-N1), and
+  // List said "No open tabs match" without a filter.
+  const wrongBeforeFix = ({ view, filter, expected }: (typeof cases)[number]) =>
+    expected.length > 0 && (view === "Groups" || filter === "")
+  it.each(cases.filter((c) => !wrongBeforeFix(c)))(
+    "$view, $workspace, filter $filter: names only the tabs it searched",
+    namesOnlyTheTabsItSearched,
+  )
+  it.fails.each(cases.filter(wrongBeforeFix))(
+    "$view, $workspace, filter $filter: names only the tabs it searched",
+    namesOnlyTheTabsItSearched,
+  )
+})
+
 describe("TabsPanel keyboard navigation", () => {
   it("moves through visible rows and section headers in Groups", () => {
     mocks.editor.buffers.push({
