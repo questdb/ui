@@ -53,7 +53,7 @@ describe("useCellExecution at session end", () => {
       runCell = useCellExecution({
         bufferId: 1,
         cellsRef,
-        executeSingle,
+        executorForRun: () => executeSingle,
         validateWithGlobals: vi.fn(),
         updateCellResult: vi.fn(),
         updateCell,

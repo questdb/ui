@@ -230,7 +230,7 @@ beforeEach(() => {
 })
 
 describe("NotebookProvider run variables", () => {
-  it.fails.each(multiStatementRuns)(
+  it.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
     async ({ statements, cell, sentBeforeChange, start, declared }) => {
       // Given a run of several statements in flight with @sym = 'A'

@@ -317,7 +317,7 @@ export const NotebookProvider: React.FC<{
   const liveActionsRef = useRef<LiveNotebookActions>(NOOP_LIVE_ACTIONS)
 
   const getVariables = useCallback(() => settingsRef.current.variables, [])
-  const { executeSingle } = useQueryExecution(getVariables)
+  const { executorForRun } = useQueryExecution(getVariables)
 
   const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
 
@@ -456,7 +456,7 @@ export const NotebookProvider: React.FC<{
   const execution = useCellExecution({
     bufferId,
     cellsRef,
-    executeSingle,
+    executorForRun,
     validateWithGlobals,
     updateCellResult: store.updateCellResult,
     updateCell: store.updateCell,
@@ -828,7 +828,7 @@ export const NotebookProvider: React.FC<{
     cells: store.cells,
     autoRefreshDefault: settings.autoRefreshDefault,
     deps: {
-      executeSingle,
+      executorForRun,
       validateWithGlobals,
       setCellResult,
       getCellResult: (cellId) =>

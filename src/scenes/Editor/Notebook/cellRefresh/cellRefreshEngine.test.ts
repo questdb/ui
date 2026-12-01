@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
+import type {
+  ExecuteSingle,
+  QueryExecResult,
+} from "../../../../hooks/useQueryExecution"
 import type {
   AutoRefresh,
   CellResult,
@@ -103,9 +106,18 @@ const makeDeps = () => {
   const loadStatuses = new Map<string, CellResultStatus>()
   const loadListeners = new Map<string, Set<() => void>>()
   const deps = {
-    executeSingle: vi.fn((sql: string, _signal?: AbortSignal) =>
-      Promise.resolve(dqlResult(sql)),
+    executeSingle: vi.fn(
+      (
+        sql: string,
+        _signal?: AbortSignal,
+        _limit?: number,
+        _options?: { background?: boolean },
+      ) => Promise.resolve(dqlResult(sql)),
     ),
+    // Each round takes its executor here; it sends through the executeSingle
+    // the test installed.
+    executorForRun: (): ExecuteSingle => (sql, signal, limit, options) =>
+      deps.executeSingle(sql, signal, limit, options),
     validateWithGlobals: vi.fn().mockResolvedValue(dqlValidation),
     setCellResult: vi.fn((cellId: string, result: CellResult | undefined) => {
       cellResults.set(cellId, result)
