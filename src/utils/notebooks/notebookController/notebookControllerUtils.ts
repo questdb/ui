@@ -23,6 +23,7 @@ import {
   releaseLive,
   releaseMounting,
   __resetBufferOwnershipForTests,
+  type NotebookOpener,
 } from "./bufferOwnership"
 
 export { getBufferMode, isBufferClaimed } from "./bufferOwnership"
@@ -64,6 +65,26 @@ export const noteAgentSwitchedAway = (bufferId: number): void => {
 // Why the open notebook's runs stop when it unmounts.
 export const openNotebookEndReason = (bufferId: number): RunCancelReason =>
   notebookEnds.get(bufferId) ?? "notebook_left"
+
+// The latest tab switch: the tab it brings on screen and who made it (the
+// agent's activate_tab or activate_notebook, or the user). Noted by every
+// switch before it renders; the mount it causes reads it once, so that a
+// background run of the notebook names the agent for its own activation.
+let latestOpening: { bufferId: number; opener: NotebookOpener } | null = null
+
+export const noteNotebookOpening = (
+  bufferId: number,
+  opener: NotebookOpener,
+): void => {
+  latestOpening = { bufferId, opener }
+}
+
+const takeOpener = (bufferId: number): NotebookOpener => {
+  if (latestOpening?.bufferId !== bufferId) return "user"
+  const { opener } = latestOpening
+  latestOpening = null
+  return opener
+}
 
 // The snapshot pin a mount holds from claim until it either hands off to the
 // mounted provider or is abandoned. Keyed by buffer so every exit path releases
@@ -111,7 +132,7 @@ export const beginNotebookMount = async (
   bufferId: number,
 ): Promise<NotebookViewState | NotebookToolError> => {
   notebookEnds.delete(bufferId)
-  const epoch = claimMounting(bufferId)
+  const epoch = claimMounting(bufferId, takeOpener(bufferId))
   releaseMountPin(bufferId)
   mountPinReleases.set(bufferId, pinNotebookSnapshots(bufferId))
   try {
@@ -237,5 +258,6 @@ export const __resetNotebookControllerForTests = (): void => {
   controllers.clear()
   waiters.clear()
   notebookEnds.clear()
+  latestOpening = null
   __resetBufferOwnershipForTests()
 }

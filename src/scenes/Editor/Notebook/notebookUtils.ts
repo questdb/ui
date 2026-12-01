@@ -393,6 +393,12 @@ export const MOUNTED_MID_RUN_NOTE =
   "the result was not recorded. Call get_notebook_state to see the current " +
   "cell state, and verify before re-running anything with side effects."
 
+export const AGENT_OPENED_MID_RUN_NOTE =
+  "Run completed, but the agent opened this notebook (activate_tab or " +
+  "activate_notebook) while it was running, so the result was not recorded. " +
+  "Call get_notebook_state to see the current cell state, and verify before " +
+  "re-running anything with side effects."
+
 export const USER_CHANGED_MID_RUN_NOTE =
   "Run completed, but the user changed this notebook while it was running, so " +
   "the result was not recorded. Call get_notebook_state to see the current " +

@@ -8,37 +8,65 @@
 
 export type NotebookBufferMode = "mounting" | "live"
 
-type OwnershipRecord = { epoch: number; mode?: NotebookBufferMode }
+// Who brought the notebook on screen: the agent's own activation
+// (activate_tab, activate_notebook), or the user.
+export type NotebookOpener = "user" | "agent"
+
+// `userEpoch`: the latest epoch the agent's own activation did not start (a
+// user's opening, or another change of ownership such as an archive).
+type OwnershipRecord = {
+  epoch: number
+  mode?: NotebookBufferMode
+  userEpoch: number
+}
 
 const records = new Map<number, OwnershipRecord>()
 
 const epochOf = (bufferId: number): number => records.get(bufferId)?.epoch ?? 0
 
-export const claimMounting = (bufferId: number): number => {
+const userEpochOf = (bufferId: number): number =>
+  records.get(bufferId)?.userEpoch ?? 0
+
+// A new ownership session; `opener` "agent" only for the agent's activation.
+const bump = (
+  bufferId: number,
+  opener: NotebookOpener,
+  mode?: NotebookBufferMode,
+): number => {
   const epoch = epochOf(bufferId) + 1
-  records.set(bufferId, { epoch, mode: "mounting" })
+  const userEpoch = opener === "agent" ? userEpochOf(bufferId) : epoch
+  records.set(bufferId, { epoch, userEpoch, ...(mode ? { mode } : {}) })
   return epoch
 }
 
+export const claimMounting = (
+  bufferId: number,
+  opener: NotebookOpener,
+): number => bump(bufferId, opener, "mounting")
+
+// A provider registering without a mount of its own starts a session of the
+// user's.
 export const claimLive = (bufferId: number): void => {
   const rec = records.get(bufferId)
-  const epoch = rec?.mode === undefined ? epochOf(bufferId) + 1 : rec.epoch
-  records.set(bufferId, { epoch, mode: "live" })
+  if (rec?.mode === undefined) {
+    bump(bufferId, "user", "live")
+    return
+  }
+  records.set(bufferId, { ...rec, mode: "live" })
 }
 
-export const releaseMounting = (bufferId: number): boolean => {
+const release = (bufferId: number, mode: NotebookBufferMode): boolean => {
   const rec = records.get(bufferId)
-  if (rec?.mode !== "mounting") return false
-  records.set(bufferId, { epoch: rec.epoch })
+  if (rec?.mode !== mode) return false
+  records.set(bufferId, { epoch: rec.epoch, userEpoch: rec.userEpoch })
   return true
 }
 
-export const releaseLive = (bufferId: number): boolean => {
-  const rec = records.get(bufferId)
-  if (rec?.mode !== "live") return false
-  records.set(bufferId, { epoch: rec.epoch })
-  return true
-}
+export const releaseMounting = (bufferId: number): boolean =>
+  release(bufferId, "mounting")
+
+export const releaseLive = (bufferId: number): boolean =>
+  release(bufferId, "live")
 
 export const forgetBufferOwnership = (bufferId: number): void => {
   records.delete(bufferId)
@@ -48,7 +76,7 @@ export const forgetBufferOwnership = (bufferId: number): void => {
 // later claim (e.g. a history restore of an archived buffer) climbs strictly
 // above this epoch.
 export const releaseBufferEpoch = (bufferId: number): void => {
-  records.set(bufferId, { epoch: epochOf(bufferId) + 1 })
+  bump(bufferId, "user")
 }
 
 export const getBufferMode = (
@@ -59,6 +87,22 @@ export const isBufferClaimed = (bufferId: number): boolean =>
   records.get(bufferId)?.mode !== undefined
 
 export const getMountEpoch = (bufferId: number): number => epochOf(bufferId)
+
+// Who opened the notebook since `epoch` was read (a background run reads it
+// before it starts): "agent" only when the agent's own activations started
+// every ownership session since then, and the one held now if it was held
+// already. Nothing opened since then reads "user".
+export const mountOpenerSince = (
+  bufferId: number,
+  epoch: number,
+): NotebookOpener => {
+  const rec = records.get(bufferId)
+  if (!rec) return "user"
+  const claimed = rec.mode !== undefined
+  if (!claimed && rec.epoch === epoch) return "user"
+  const firstSession = claimed && rec.epoch === epoch ? epoch : epoch + 1
+  return rec.userEpoch < firstSession ? "agent" : "user"
+}
 
 export const __resetBufferOwnershipForTests = (): void => {
   records.clear()

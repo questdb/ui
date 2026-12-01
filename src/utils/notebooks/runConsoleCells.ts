@@ -7,9 +7,10 @@ import { runCellsAfterApply, type CellRunOutcome } from "./runCellsAfterApply"
 // How the console's automatic run left a cell. "settled": the cell holds the
 // run's result, or something else took the cell over (a newer run of it, its
 // chart, its deletion or the notebook's). "retry": the result was dropped
-// only because the notebook was opened, left or changed, or an agent
-// switched tabs, while the run was in flight, so one more run fills the cell. "notRun": the cell is left without
-// a result, and the user is told.
+// only because the notebook was opened (by the user or the agent's
+// activation), left or changed, or an agent switched tabs, while the run was
+// in flight, so one more run fills the cell. "notRun": the cell is left
+// without a result, and the user is told.
 export type ConsoleRunVerdict = "settled" | "retry" | "notRun"
 
 // A cancelled run's verdict follows its cause alone, the same whether the run
@@ -37,9 +38,11 @@ const interruptionVerdict = (
   interruption: NonNullable<RunCellSummary["interruption"]>,
 ): ConsoleRunVerdict => {
   switch (interruption) {
-    // A background result is not recorded under a notebook the user opened
-    // or changed, and the open notebook does not run grid cells by itself.
+    // A background result is not recorded under a notebook the user or the
+    // agent's activation opened, or the user changed, and the open notebook
+    // does not run grid cells by itself.
     case "mounted":
+    case "agent_opened":
     case "user_changed":
       return "retry"
     case "cell_changed":

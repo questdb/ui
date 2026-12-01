@@ -27,6 +27,7 @@ import {
 } from "../tools/permissions"
 import { statementRequestLimiter } from "../questdb/requestLimiter"
 import {
+  AGENT_OPENED_MID_RUN_NOTE,
   buildInitialScriptResults,
   CELL_CHANGED_BEFORE_RUN_NOTE,
   CELL_CHANGED_MID_RUN_NOTE,
@@ -63,6 +64,7 @@ import {
 } from "./notebookDexieView"
 import {
   getMountEpoch,
+  mountOpenerSince,
   __resetBufferOwnershipForTests,
 } from "./notebookController/bufferOwnership"
 
@@ -87,6 +89,7 @@ type RunCommitOutcome =
       committed: false
       reason:
         | "mounted"
+        | "agent_opened"
         | "notebook_archived"
         | "notebook_gone"
         | "cell_gone"
@@ -564,12 +567,19 @@ export const runHeadlessCell = async (
             supersedeSignal: claim.signal,
           })
 
+    // The notebook was opened while this run was in flight: by the agent's
+    // own activation (activate_tab, activate_notebook), or by the user.
+    const opened = (): RunCommitOutcome => ({
+      committed: false,
+      reason:
+        mountOpenerSince(bufferId, prep.mountEpochAtPrep) === "agent"
+          ? "agent_opened"
+          : "mounted",
+    })
     const outcome = await enqueueBufferTask(
       bufferId,
       async (): Promise<RunCommitOutcome> => {
-        if (deps.isBufferClaimed()) {
-          return { committed: false, reason: "mounted" }
-        }
+        if (deps.isBufferClaimed()) return opened()
         let view: NotebookViewState
         try {
           view = await readNotebookView(bufferId)
@@ -583,11 +593,9 @@ export const runHeadlessCell = async (
         if (!currentCell) {
           return { committed: false, reason: "cell_gone" }
         }
-        // The user opened (and possibly already closed) the notebook while this
+        // The notebook was opened (and possibly already closed) while this
         // run was executing — whatever the live session recorded wins.
-        if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) {
-          return { committed: false, reason: "mounted" }
-        }
+        if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) return opened()
         if (!claim.isCurrent()) {
           return { committed: false, reason: runCancellationOf(claim.signal) }
         }
@@ -644,6 +652,7 @@ export const runHeadlessCell = async (
     }
     switch (outcome.reason) {
       case "mounted":
+      case "agent_opened":
       case "user_changed":
       case "cell_changed":
         return {
@@ -652,6 +661,7 @@ export const runHeadlessCell = async (
           interruption: outcome.reason,
           note: {
             mounted: MOUNTED_MID_RUN_NOTE,
+            agent_opened: AGENT_OPENED_MID_RUN_NOTE,
             user_changed: USER_CHANGED_MID_RUN_NOTE,
             cell_changed: CELL_CHANGED_MID_RUN_NOTE,
           }[outcome.reason],

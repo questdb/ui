@@ -6,9 +6,11 @@ import { NotebookToolError } from "../notebookToolError"
 import {
   __resetNotebookControllerForTests,
   beginNotebookMount,
+  cancelNotebookMount,
   forgetBuffer,
   getController,
   noteAgentSwitchedAway,
+  noteNotebookOpening,
   noteNotebookRemoval,
   openNotebookEndReason,
   registerController,
@@ -18,6 +20,7 @@ import {
   type NotebookController,
 } from "./"
 import { __resetNotebookBufferQueuesForTests } from "../notebookBufferQueue"
+import { getMountEpoch, mountOpenerSince } from "./bufferOwnership"
 import { __resetNotebookDexieControllerForTests } from "./"
 import { db } from "../../../store/db"
 import { type NotebookViewState } from "../../../store/notebook"
@@ -255,5 +258,87 @@ describe("openNotebookEndReason", () => {
 
     // Then its runs stop because the user left it
     expect(reason).toBe("notebook_left")
+  })
+})
+
+describe("the opener of a notebook's mount", () => {
+  const BUFFER = 42
+  const OTHER = 43
+  const seedStoredNotebooks = async () => {
+    await db.buffers.bulkPut(
+      [BUFFER, OTHER].map((id, position) => ({
+        id,
+        label: `Notebook ${id}`,
+        value: "",
+        position,
+        notebookViewState: emptyState,
+      })),
+    )
+  }
+  // Who a background run started before the mount is told opened it.
+  const openerOfMount = async (bufferId: number) => {
+    const epoch = getMountEpoch(bufferId)
+    await beginNotebookMount(bufferId)
+    return mountOpenerSince(bufferId, epoch)
+  }
+
+  beforeEach(seedStoredNotebooks)
+
+  it.each(["user", "agent"] as const)(
+    "is the %s whose tab switch brought the notebook on screen",
+    async (initiator) => {
+      // Given a switch to the notebook
+      noteNotebookOpening(BUFFER, initiator)
+
+      // When the notebook mounts
+      const opener = await openerOfMount(BUFFER)
+
+      // Then the switch's initiator opened it
+      expect(opener).toBe(initiator)
+    },
+  )
+
+  it("is the user when no switch was noted", async () => {
+    // Given no switch noted
+    // When the notebook mounts
+    // Then the user opened it
+    expect(await openerOfMount(BUFFER)).toBe("user")
+  })
+
+  it("is the latest switch's initiator", async () => {
+    // Given the agent's switch to the notebook, then the user's switch to
+    // another tab before the notebook mounted
+    noteNotebookOpening(BUFFER, "agent")
+    noteNotebookOpening(OTHER, "user")
+
+    // When the user brings the notebook back, so that it mounts
+    // Then the user opened it
+    expect(await openerOfMount(BUFFER)).toBe("user")
+  })
+
+  it("names the agent's switch for one mount only", async () => {
+    // Given a notebook the agent's switch mounted, whose mount was abandoned
+    noteNotebookOpening(BUFFER, "agent")
+    expect(await openerOfMount(BUFFER)).toBe("agent")
+    cancelNotebookMount(BUFFER)
+
+    // When it mounts again without a switch (the user retries its load)
+    const opener = await openerOfMount(BUFFER)
+
+    // Then the user opened it
+    expect(opener).toBe("user")
+  })
+
+  it("keeps the agent's switch to a notebook while another notebook mounts", async () => {
+    // Given the agent's switch to the notebook
+    noteNotebookOpening(BUFFER, "agent")
+
+    // When another notebook mounts first, then the notebook
+    const otherOpener = await openerOfMount(OTHER)
+    const opener = await openerOfMount(BUFFER)
+
+    // Then only the notebook is the agent's opening
+    expect(otherOpener).toBe("user")
+    expect(opener).toBe("agent")
   })
 })

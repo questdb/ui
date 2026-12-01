@@ -1911,7 +1911,7 @@ describe("createDexieNotebookController — runCell", () => {
     // Archive must NOT reset the epoch to zero — a restore would then climb back
     // to the run's captured value and let the stale result overwrite the notebook.
     releaseArchivedBuffer(BUFFER_ID)
-    claimMounting(BUFFER_ID)
+    claimMounting(BUFFER_ID, "user")
     releaseMounting(BUFFER_ID)
     respondNext(dqlResult)
     const summary = await run

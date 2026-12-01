@@ -99,6 +99,7 @@ import {
   getController,
   forgetBuffer,
   noteAgentSwitchedAway,
+  noteNotebookOpening,
   noteNotebookRemoval,
   releaseArchivedBuffer,
   withBoundNotebookReadOnly,
@@ -585,6 +586,9 @@ export const EditorProvider: React.FC = ({ children }) => {
           ) {
             noteAgentSwitchedAway(previousBuffer.id as number)
           }
+          // Before the switch mounts the notebook it opens: its background
+          // runs report the agent's own opening, not the user's.
+          noteNotebookOpening(buffer.id as number, options?.initiator ?? "user")
           activeBufferRef.current = buffer
           focusEditorOnMountRef.current = options?.focus !== false
           setActiveBufferState(buffer)

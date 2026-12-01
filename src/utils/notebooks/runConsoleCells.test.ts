@@ -15,7 +15,8 @@ import {
 } from "./runConsoleCells"
 
 // The verdicts below come from the user's decisions (settled.md,
-// "Reconciliation decisions"): retry an interruption by a mount or a user
+// "Reconciliation decisions"): retry an interruption by a mount (the user's
+// opening, or the agent's own activation, "like mounted") or a user
 // change, and a cancellation by leaving the notebook or an agent's tab
 // switch; leave as not run a cell-changed interruption, a denial, a skip and
 // a plain cancel (Stop, session end); settle a result, a supersession, and a
@@ -82,6 +83,7 @@ const CANCELLED_VERDICTS = {
 
 const INTERRUPTION_VERDICTS = {
   mounted: "retry",
+  agent_opened: "retry",
   user_changed: "retry",
   cell_changed: "notRun",
 } satisfies Record<

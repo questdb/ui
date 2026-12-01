@@ -39,6 +39,7 @@ import {
   __resetNotebookControllerForTests,
   __resetNotebookDexieControllerForTests,
   getController,
+  type RunCellSummary,
 } from "../../../src/utils/notebooks/notebookController"
 import type { Client } from "../../../src/utils/questdb/client"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
@@ -112,8 +113,14 @@ const callTool = (tool: string, args: Record<string, unknown>) =>
     () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
     new AbortController().signal,
   )
-// The same tool from an MCP client, through the bridge's dispatch.
-const callMcpTool = (tool: string, args: Record<string, unknown>) =>
+// The same tool from an MCP client, through the bridge's dispatch. A tool
+// that changes a notebook is refused until the client has read it: `freshness`
+// is the client's record of its reads.
+const callMcpTool = (
+  tool: string,
+  args: Record<string, unknown>,
+  freshness = createNotebookFreshness(),
+) =>
   dispatchMCPTool(
     {
       v: EXPECTED_MCP_VERSION,
@@ -125,7 +132,7 @@ const callMcpTool = (tool: string, args: Record<string, unknown>) =>
     },
     {
       modelToolsClient: createModelToolsClient({} as Client),
-      freshness: createNotebookFreshness(),
+      freshness,
       metaToolContext: {
         getActiveBufferId: () => null,
         getWorkspace: () => null,
@@ -707,4 +714,286 @@ describe("a closed notebook the user reopens", () => {
     expect(causesNamedBy(result.note as string)).toEqual(["notebook_left"])
     unmount()
   })
+})
+
+// What the agent is told when the notebook of its background run is opened
+// while the run is in flight, worded independently of the console: the
+// user's opening and the agent's own activation each have their words, and a
+// result names exactly one.
+type Opening = Extract<
+  NonNullable<RunCellSummary["interruption"]>,
+  "mounted" | "agent_opened"
+>
+const OPENING_WORDS: Record<Opening, RegExp> = {
+  mounted: /the user opened this notebook/,
+  agent_opened: /the agent opened this notebook/,
+}
+const openingsNamedBy = (note: string) =>
+  Object.entries(OPENING_WORDS)
+    .filter(([, words]) => words.test(note))
+    .map(([opening]) => opening)
+
+const succeeded = async (
+  call: Promise<{ content: string; is_error?: boolean }>,
+) => {
+  const { content, is_error } = await call
+  expect(is_error, content).toBeUndefined()
+}
+const mcpSucceeded = async (call: ReturnType<typeof callMcpTool>) => {
+  const { content, isError } = await call
+  expect(isError, content[0]?.text).toBe(false)
+}
+
+// Every way the background notebook (Other) comes on screen while a run of
+// its cell is in flight, and the interruption its run reports: the agent's
+// own activate_tab or activate_notebook, from the AI chat or an MCP client,
+// is the agent's opening; any other is the user's (settled.md).
+const OPENINGS: Array<{
+  opening: string
+  open: (tabs: Tabs) => Promise<void>
+  interruption: Opening
+}> = [
+  {
+    opening: "the user activates the notebook",
+    open: async (tabs) =>
+      editor.setActiveBuffer((await bufferStore.getById(tabs.other)) as Buffer),
+    interruption: "mounted",
+  },
+  {
+    opening: "the user views the agent's change to the notebook",
+    open: async (tabs) => {
+      emitAgentEdit({ bufferId: tabs.other, cellId: "o1" })
+      await vi.waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
+      await agentChanges.view()
+    },
+    interruption: "mounted",
+  },
+  {
+    opening: "the agent activates the notebook with activate_tab",
+    open: (tabs) =>
+      succeeded(callTool("activate_tab", { buffer_id: tabs.other })),
+    interruption: "agent_opened",
+  },
+  {
+    opening: "the agent opens the notebook with activate_notebook",
+    open: (tabs) =>
+      succeeded(
+        callTool("activate_notebook", {
+          buffer_id: tabs.other,
+          cell_to_focus: "o1",
+        }),
+      ),
+    interruption: "agent_opened",
+  },
+  {
+    opening: "an MCP client activates the notebook",
+    open: (tabs) =>
+      mcpSucceeded(callMcpTool("activate_tab", { buffer_id: tabs.other })),
+    interruption: "agent_opened",
+  },
+  {
+    opening: "an MCP client opens the notebook",
+    open: (tabs) =>
+      mcpSucceeded(
+        callMcpTool("activate_notebook", {
+          buffer_id: tabs.other,
+          cell_to_focus: "o1",
+        }),
+      ),
+    interruption: "agent_opened",
+  },
+]
+
+describe("the openings of a notebook", () => {
+  // Each workspace operation, by the openings above it performs on a
+  // background notebook. A new operation fails to compile here until it is
+  // classified. The tab removals open the next tab only when they remove the
+  // active one: that opening is the console's, not an activation of the
+  // agent's, and stays the user's (outside the decision).
+  const OPENINGS_BY_OPERATION: Record<
+    keyof NotebookWorkspaceController,
+    string[]
+  > = {
+    createNotebook: [],
+    duplicateNotebook: [],
+    restoreTab: [],
+    renameTab: [],
+    archiveTab: [],
+    deleteTab: [],
+    activateTab: [
+      "the agent activates the notebook with activate_tab",
+      "an MCP client activates the notebook",
+    ],
+    activateNotebook: [
+      "the agent opens the notebook with activate_notebook",
+      "an MCP client opens the notebook",
+      "the user views the agent's change to the notebook",
+    ],
+  }
+
+  it("cover every workspace operation", async () => {
+    // Given the mounted workspace
+    const tabs = await seedTabs()
+    const { unmount } = await openConsole(holdServer(), tabs)
+
+    // When its operations are listed
+    const operations = Object.keys(requireWorkspace()).sort()
+
+    // Then each one is classified, and each opening it performs is listed
+    expect(operations).toEqual(Object.keys(OPENINGS_BY_OPERATION).sort())
+    const openings = new Set(OPENINGS.map(({ opening }) => opening))
+    for (const opening of Object.values(OPENINGS_BY_OPERATION).flat()) {
+      expect(openings, opening).toContain(opening)
+    }
+    unmount()
+  })
+})
+
+describe("an agent's run of a background notebook's cell, when the notebook is opened", () => {
+  // Every agent tool that runs a cell, and where it puts the run's outcome.
+  // `typed`: the outcome carries the typed interruption besides the note.
+  const BACKGROUND_RUNS: Array<{
+    tool: string
+    call: (tabs: Tabs) => Promise<Record<string, unknown>>
+    outcome: (result: Record<string, unknown>) => Record<string, unknown>
+    typed: boolean
+  }> = [
+    {
+      tool: "run_cell",
+      call: (tabs) =>
+        resultOf(
+          callTool("run_cell", { buffer_id: tabs.other, cell_id: "o1" }),
+        ),
+      outcome: (result) => result,
+      typed: true,
+    },
+    {
+      tool: "run_cell from an MCP client",
+      call: async (tabs) => {
+        const freshness = createNotebookFreshness()
+        await mcpSucceeded(
+          callMcpTool(
+            "get_notebook_state",
+            { buffer_id: tabs.other },
+            freshness,
+          ),
+        )
+        const { content, isError } = await callMcpTool(
+          "run_cell",
+          { buffer_id: tabs.other, cell_id: "o1" },
+          freshness,
+        )
+        expect(isError, content[0]?.text).toBe(false)
+        return JSON.parse(content[0]?.text ?? "") as Record<string, unknown>
+      },
+      outcome: (result) => result,
+      typed: true,
+    },
+    {
+      tool: "add_cell with run",
+      call: (tabs) =>
+        resultOf(
+          callTool("add_cell", { buffer_id: tabs.other, sql: SQL, run: true }),
+        ),
+      outcome: (result) => result,
+      typed: false,
+    },
+    {
+      tool: "apply_notebook_state",
+      call: (tabs) =>
+        resultOf(
+          callTool("apply_notebook_state", {
+            buffer_id: tabs.other,
+            cells: [{ id: "o1", value: SQL, mode: "run" }],
+          }),
+        ),
+      outcome: (result) => (result.runs as Array<Record<string, unknown>>)[0],
+      typed: false,
+    },
+  ]
+
+  // Every tool with every opening while the cell's SQL runs, and run_cell
+  // with every opening in both phases: the background run reports the opening
+  // the same way in either phase, and each tool passes it on the same way.
+  const [beforeSent, whileRunning] = PHASES
+  const cases = [
+    ...BACKGROUND_RUNS.flatMap((run) =>
+      OPENINGS.map((opening) => ({ ...whileRunning, ...run, ...opening })),
+    ),
+    ...OPENINGS.map((opening) => ({
+      ...beforeSent,
+      ...BACKGROUND_RUNS[0],
+      ...opening,
+    })),
+  ]
+
+  it.each(cases)(
+    "$tool names who opened it when $opening $phase",
+    async ({ call, outcome, reach, open, interruption, typed }) => {
+      // Given the agent's tool runs a cell of the background notebook
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      const result = call(tabs)
+      await reach(server)
+
+      // When the notebook is opened this way, and the server answers
+      // everything the cell sends
+      await act(async () => {
+        await open(tabs)
+      })
+      await waitFor(() => expect(getController(tabs.other)).toBeDefined())
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toHaveLength(1))
+      act(() => server.completeQuery(0))
+
+      // Then the run's result is not recorded, and says who opened the
+      // notebook, and only that
+      const ran = outcome(await result)
+      expect(ran).toMatchObject({
+        unverified: true,
+        ...(typed ? { interruption } : {}),
+      })
+      expect(openingsNamedBy(ran.note as string)).toEqual([interruption])
+      expect(causesNamedBy(ran.note as string)).toEqual([])
+      unmount()
+    },
+  )
+})
+
+describe("the console's automatic run of a background notebook's cell, when the notebook is opened", () => {
+  it.each(OPENINGS)(
+    "runs the cell once more in the open notebook when $opening",
+    async ({ open }) => {
+      // Given the console runs a background notebook's cell by itself (an
+      // example opened behind the tab running a script)
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      let autoRun = Promise.resolve()
+      act(() => {
+        autoRun = runCellsAutomatically(tabs.other, ["o1"])
+      })
+      await waitFor(() => expect(server.validations).toHaveLength(1))
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toHaveLength(1))
+
+      // When the notebook is opened this way while its SQL runs, and the
+      // server answers everything the cell sends from then on
+      await act(async () => {
+        await open(tabs)
+      })
+      await waitFor(() => expect(getController(tabs.other)).toBeDefined())
+      act(() => server.completeQuery(0))
+      await waitFor(() => expect(server.queries).toHaveLength(2))
+      act(() => server.completeQuery(1))
+      await act(() => autoRun)
+
+      // Then the cell was sent once more, by the open notebook, and the user
+      // is not told it could not be run
+      expect(server.queries).toEqual([SQL, SQL])
+      expect(toastError).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
 })

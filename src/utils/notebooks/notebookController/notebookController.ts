@@ -75,8 +75,10 @@ export type RunCellSummary = {
   deniedCode?: RunDenialCode
   skipped?: string
   // A run whose result was not recorded because the notebook changed under
-  // it: the user opened it ("mounted"), or edited it or the cell.
-  interruption?: "mounted" | "user_changed" | "cell_changed"
+  // it: the user opened it ("mounted"), the agent's own activate_tab or
+  // activate_notebook opened it ("agent_opened"), or the user edited it or
+  // the cell.
+  interruption?: "mounted" | "agent_opened" | "user_changed" | "cell_changed"
   // A background run whose result could not be recorded: the browser's
   // storage is full.
   storageFull?: true
