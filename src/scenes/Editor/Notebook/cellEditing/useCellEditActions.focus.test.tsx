@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { Button, DropdownMenu } from "../../../../components"
-import type { NotebookCell } from "../../../../store/notebook"
+import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
 import type { NotebookActions } from "../NotebookProvider"
 import type { HistoryStep } from "../undo/stepUndoHistory"
 import {
@@ -29,6 +29,8 @@ const notebook = vi.hoisted(() => ({
   actions: null as Partial<NotebookActions> | null,
   edits: null as ReturnType<typeof useCellEditActions> | null,
   selectedCellId: null as string | null,
+  // How the notebook shows its cells: a list, or a grid and its layout.
+  settings: {} as NotebookSettings,
   // What the next undo or redo does.
   historyStep: { kind: "empty" } as HistoryStep,
   // Ends the copy of a duplicated cell's stored rows, which takes as long as
@@ -96,10 +98,21 @@ const FakeNotebook: React.FC = () => {
   cellIdsRef.current = cellIds
   notebook.selectedCellId = selectedCellId
 
+  // An undo or redo that removes cells takes them out, as the notebook does.
+  const stepHistory = (): HistoryStep => {
+    const step = notebook.historyStep
+    if (step.kind === "removed") {
+      setCellIds((previous) =>
+        previous.filter((id) => !step.cellIds.includes(id)),
+      )
+    }
+    return step
+  }
+
   notebook.actions = useMemo<Partial<NotebookActions>>(
     () => ({
       getCellsSnapshot: () => cellIdsRef.current.map(cell),
-      getSettings: () => ({}),
+      getSettings: () => notebook.settings,
       deleteCell: (cellId) => {
         setCellIds((previous) => previous.filter((id) => id !== cellId))
         recordUndoEntry(BUFFER_ID, { change: "remove", placements: [] })
@@ -123,8 +136,8 @@ const FakeNotebook: React.FC = () => {
         )
         return ["pasted"]
       },
-      undo: () => notebook.historyStep,
-      redo: () => notebook.historyStep,
+      undo: stepHistory,
+      redo: stepHistory,
       setFocusedCell: setSelectedCellId,
       getMaximizedCellId: () => null,
     }),
@@ -202,6 +215,9 @@ type SelectingAction = {
   run: (edits: EditActions) => unknown
   // The cell the action selects when it is done.
   selects: string
+  // The action removes cell b, so the cell it selects is the one the user
+  // sees take b's place.
+  removesB?: true
 }
 
 // Every action useCellEditActions returns, with each way it selects a cell.
@@ -221,6 +237,7 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
       name: "a delete of b",
       run: (edits) => edits.deleteCell("b", "shortcut"),
       selects: "c",
+      removesB: true,
     },
   ],
   cutCell: [
@@ -228,6 +245,7 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
       name: "a cut of b",
       run: (edits) => edits.cutCell("b", "shortcut"),
       selects: "c",
+      removesB: true,
     },
   ],
   pasteCells: [
@@ -245,15 +263,16 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
       selects: "b",
     },
     {
-      name: "an undo that removes a cell before c",
+      name: "an undo that removes b",
       prepare: () =>
         recordChange("undo", {
           kind: "removed",
-          cellIds: ["added"],
+          cellIds: ["b"],
           neighbourId: "c",
         }),
       run: (edits) => edits.undo("button"),
       selects: "c",
+      removesB: true,
     },
   ],
   redo: [
@@ -267,6 +286,18 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
         }),
       run: (edits) => edits.redo("button"),
       selects: "b",
+    },
+    {
+      name: "a redo that removes b",
+      prepare: () =>
+        recordChange("redo", {
+          kind: "removed",
+          cellIds: ["b"],
+          neighbourId: "c",
+        }),
+      run: (edits) => edits.redo("button"),
+      selects: "c",
+      removesB: true,
     },
   ],
 }
@@ -297,6 +328,7 @@ const startFromCellB = (action: SelectingAction) => {
 beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
   notebook.historyStep = { kind: "empty" }
+  notebook.settings = {}
   notebook.finishDuplicate = undefined
   Element.prototype.scrollIntoView = () => undefined
   Object.defineProperty(document, "execCommand", {
@@ -347,6 +379,82 @@ describe("useCellEditActions focus", () => {
       expect(document.activeElement).toBe(editor)
       expect(notebook.selectedCellId).toBe("a")
     },
+  )
+
+  // How the notebook shows cells a, b and c, and the cell the user then sees
+  // take b's place: the one after it, else the one before. A grid shows the
+  // cells where its layout puts them, here c dragged above a and b.
+  const REMOVAL_VIEWS: [string, NotebookSettings, string][] = [
+    ["a list", { layoutMode: "list" }, "c"],
+    [
+      "a grid laid out as c, a, b",
+      {
+        layoutMode: "grid",
+        layout: [
+          { i: "c", x: 0, y: 0, w: 12, h: 10 },
+          { i: "a", x: 0, y: 10, w: 12, h: 10 },
+          { i: "b", x: 0, y: 20, w: 12, h: 10 },
+        ],
+      },
+      "a",
+    ],
+  ]
+
+  const REMOVAL_CASES = CASES.filter(([, action]) => action.removesB).flatMap(
+    ([name, action]) =>
+      REMOVAL_VIEWS.map(
+        ([view, settings, selects]): [
+          string,
+          string,
+          SelectingAction,
+          NotebookSettings,
+          string,
+          boolean,
+        ] => [
+          name,
+          view,
+          action,
+          settings,
+          selects,
+          // Before the fix: the cell after b in the notebook's order, and only
+          // an undo or redo scrolled it into view.
+          settings.layoutMode === "grid" || !/^an? (undo|redo)/.test(name),
+        ],
+      ),
+  )
+
+  const selectsCellSeenInPlaceOfB = async (
+    _: string,
+    __: string,
+    action: SelectingAction,
+    settings: NotebookSettings,
+    selects: string,
+  ) => {
+    // Given cells a, b and c shown in the view, and cell b focused
+    notebook.settings = settings
+    const scrolledIntoView: (string | null)[] = []
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledIntoView.push(this.getAttribute("data-cell-id"))
+    }
+    const finish = startFromCellB(action)
+
+    // When the action is done
+    await finish()
+
+    // Then the cell the user sees in b's place is selected, has focus and is
+    // scrolled into view, so the next shortcut acts on a cell in sight
+    expect(notebook.selectedCellId).toBe(selects)
+    expect(document.activeElement).toBe(wrapperOf(selects))
+    expect(scrolledIntoView).toEqual([selects])
+  }
+
+  it.each(REMOVAL_CASES.filter((row) => !row[5]))(
+    "%s in %s selects the cell the user sees in its place, scrolled into view",
+    selectsCellSeenInPlaceOfB,
+  )
+  it.fails.each(REMOVAL_CASES.filter((row) => row[5]))(
+    "%s in %s selects the cell the user sees in its place, scrolled into view",
+    selectsCellSeenInPlaceOfB,
   )
 
   it("keeps the selection of a paste made while a duplicate copied its rows", async () => {
