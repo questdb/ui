@@ -270,8 +270,14 @@ describe("importing tabs", () => {
   )
 
   it("notes the cells as not checked when the server never answers", async () => {
-    // Given a server that accepts the checks and never answers them
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    // Given a server that accepts the checks and never answers them. Testing
+    // Library ends each wait on a setTimeout(0) it only advances under Jest,
+    // so the faked clock also follows real time; the checks' deadline is
+    // still reached only by the advance below.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
+    })
     const server = heldServer()
     renderTabs(server)
 
