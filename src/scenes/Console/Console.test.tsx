@@ -224,21 +224,25 @@ describe("Console left panel", () => {
     },
   )
 
-  // What a browser can hold under the key, and the panel each one shows.
-  // A stored choice wins on a showcase too; anything unusable is no choice.
+  // What a browser can hold under the key, the panel each one shows on a
+  // wide window, and the panel width it gives. A stored choice wins on a
+  // showcase too; anything unusable is no choice.
   const storedValues: Array<{
     value: string | null
     shown: Record<ConsoleKind, Panel>
+    width: number
   }> = [
-    { value: null, shown: defaultPanel },
+    { value: null, shown: defaultPanel, width: 350 },
     ...[...panels, null].map((type) => ({
       // Earlier builds wrote Data sources, Search and hidden like this
       value: JSON.stringify({ type, width: 420 }),
       shown: { regular: type, showcase: type },
+      width: 420,
     })),
     {
       value: '{"type":"tabs"}',
       shown: { regular: LeftPanelType.TABS, showcase: LeftPanelType.TABS },
+      width: 350,
     },
     ...[
       "not json",
@@ -247,7 +251,7 @@ describe("Console left panel", () => {
       "42",
       '{"type":"history","width":420}',
       '{"width":420}',
-    ].map((value) => ({ value, shown: defaultPanel })),
+    ].map((value) => ({ value, shown: defaultPanel, width: 350 })),
   ]
 
   it.each(
@@ -294,43 +298,54 @@ describe("Console left panel", () => {
     },
   )
 
+  // A narrow window (1024px or less) hides the panel, at load or when the
+  // window narrows, and stores that as the user's choice "no panel", like a
+  // manual close. So a stored choice gives way to "no panel", and a showcase
+  // never shows its Tabs default afterwards.
   it.each(
     consoleKinds.flatMap((consoleKind) =>
-      [...panels, null, undefined].map((type) => ({ consoleKind, type })),
+      storedValues.map(({ value, width }) => ({ consoleKind, value, width })),
     ),
   )(
-    "$consoleKind console on a narrow window hides the panel and keeps the stored $type",
-    ({ consoleKind, type }) => {
-      // Given a stored choice (undefined: none) and a narrow window
-      if (type !== undefined) store(type)
-      const before = stored()
+    "$consoleKind console loaded on a narrow window with $value stored hides the panel and stores no panel",
+    ({ consoleKind, value, width }) => {
+      // Given what an earlier visit or build left, and a narrow window
+      if (value !== null) localStorage.setItem(STORE_KEY, value)
       setWindowWidth(NARROW)
 
       // When the console loads
       const first = renderConsole(consoleKind)
 
-      // Then no panel is shown and the stored choice is untouched
+      // Then no panel is shown, and that is stored as the user's choice
       expect(shownPanel()).toBeNull()
-      expect(stored()).toBe(before)
+      expect(JSON.parse(stored()!)).toEqual({ type: null, width })
 
       // When the page reloads on a wide window
       setWindowWidth(WIDE)
       reload(first, consoleKind)
 
-      // Then the stored choice, or the default, is back
-      expect(shownPanel()).toBe(
-        type === undefined ? defaultPanel[consoleKind] : type,
-      )
+      // Then the stored "no panel" wins over the earlier choice and every
+      // default
+      expect(shownPanel()).toBeNull()
     },
   )
 
-  it.each(consoleKinds)(
-    "%s console hides the panel when the window narrows and keeps the stored choice",
-    (consoleKind) => {
-      // Given the user chose Tabs on a wide window
-      store(LeftPanelType.TABS)
-      renderConsole(consoleKind)
-      expect(shownPanel()).toBe(LeftPanelType.TABS)
+  it.each(
+    consoleKinds.flatMap((consoleKind) =>
+      storedValues.map(({ value, shown, width }) => ({
+        consoleKind,
+        value,
+        shown: shown[consoleKind],
+        width,
+      })),
+    ),
+  )(
+    "$consoleKind console with $value stored hides $shown when the window narrows and stores no panel",
+    ({ consoleKind, value, shown, width }) => {
+      // Given what an earlier visit or build left, shown on a wide window
+      if (value !== null) localStorage.setItem(STORE_KEY, value)
+      const first = renderConsole(consoleKind)
+      expect(shownPanel()).toBe(shown)
 
       // When the window narrows
       setWindowWidth(NARROW)
@@ -338,12 +353,32 @@ describe("Console left panel", () => {
         window.dispatchEvent(new Event("resize"))
       })
 
-      // Then the panel hides without touching the stored choice
+      // Then the panel hides, and that is stored as the user's choice
       expect(shownPanel()).toBeNull()
-      expect(JSON.parse(stored()!)).toEqual({
-        type: LeftPanelType.TABS,
-        width: 420,
+      expect(JSON.parse(stored()!)).toEqual({ type: null, width })
+
+      // When the page reloads on a wide window
+      setWindowWidth(WIDE)
+      reload(first, consoleKind)
+
+      // Then the stored "no panel" wins over the earlier choice and every
+      // default
+      expect(shownPanel()).toBeNull()
+    },
+  )
+
+  it.each(consoleKinds)(
+    "%s console: the user's choice on a narrow window replaces the stored no panel",
+    (consoleKind) => {
+      // Given the user chose Tabs on a wide window, and the window narrowed
+      store(LeftPanelType.TABS)
+      renderConsole(consoleKind)
+      setWindowWidth(NARROW)
+      act(() => {
+        window.dispatchEvent(new Event("resize"))
       })
+      expect(shownPanel()).toBeNull()
+      expect(JSON.parse(stored()!)).toEqual({ type: null, width: 420 })
 
       // When the user shows Data sources on the narrow window
       click("Show data sources")()
@@ -360,7 +395,7 @@ describe("Console left panel", () => {
 
 describe("left panel state API", () => {
   // Each way code changes the left panel, by whether it is the user's choice
-  // (stored) or automatic (this page only).
+  // (stored) or the showcase default (this page only).
   const changes: Array<{
     change: string
     from: Panel
@@ -376,9 +411,9 @@ describe("left panel state API", () => {
       stores: true,
     })),
     ...[...panels, null].map((type) => ({
-      change: `applyAutomaticLeftPanelState(${type})`,
+      change: `applyDefaultLeftPanelState(${type})`,
       from: LeftPanelType.DATASOURCES,
-      run: () => api.applyAutomaticLeftPanelState({ type, width: 420 }),
+      run: () => api.applyDefaultLeftPanelState({ type, width: 420 }),
       to: type,
       stores: false,
     })),
@@ -432,11 +467,12 @@ describe("left panel state API", () => {
   )
 
   it("toggles Search from the panel on screen, not from storage", () => {
-    // Given the user chose Search and a narrow window hid it
-    store(LeftPanelType.SEARCH)
-    setWindowWidth(NARROW)
+    // Given Data sources on screen, and Search stored by another console
+    // window sharing the browser's storage
+    store(LeftPanelType.DATASOURCES)
     renderConsole("regular")
-    expect(shownPanel()).toBeNull()
+    store(LeftPanelType.SEARCH)
+    expect(shownPanel()).toBe(LeftPanelType.DATASOURCES)
 
     // When Search is toggled
     act(() => api.toggleSearchPanel())
@@ -447,16 +483,18 @@ describe("left panel state API", () => {
 
   // Every call site that changes the left panel, by file and API. The API
   // decides whether the change is stored:
-  // - updateLeftPanelState, setSearchPanelOpen: the user's choice, stored;
-  // - applyAutomaticLeftPanelState: automatic, this page only.
+  // - updateLeftPanelState, setSearchPanelOpen: the user's choice, stored,
+  //   and the narrow-window hide, stored like a manual close;
+  // - applyDefaultLeftPanelState: the showcase default, this page only.
   // A new call site fails here until it is listed under the API that matches
   // its kind, and covered above.
   const LEFT_PANEL_CALLS: Record<string, Record<string, number>> = {
     "src/scenes/Console/index.tsx": {
-      // Data sources show and hide, Tabs toggle, splitter drag (width)
-      updateLeftPanelState: 4,
-      // Showcase default (1), narrow-window hide
-      applyAutomaticLeftPanelState: 2,
+      // Data sources show and hide, Tabs toggle, splitter drag (width),
+      // narrow-window hide
+      updateLeftPanelState: 5,
+      // Showcase default (1)
+      applyDefaultLeftPanelState: 1,
       // Search button
       setSearchPanelOpen: 1,
     },
@@ -472,7 +510,7 @@ describe("left panel state API", () => {
     },
   }
   const LEFT_PANEL_API =
-    /\b(updateLeftPanelState|applyAutomaticLeftPanelState|setSearchPanelOpen)\(/g
+    /\b(updateLeftPanelState|applyDefaultLeftPanelState|setSearchPanelOpen)\(/g
 
   it("lists every call site that changes the left panel", () => {
     // Given every source module of the console

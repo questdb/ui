@@ -121,7 +121,7 @@ const Console = () => {
     updateSettings,
     leftPanelState,
     updateLeftPanelState,
-    applyAutomaticLeftPanelState,
+    applyDefaultLeftPanelState,
     aiChatPanelWidth,
     updateAiChatPanelWidth,
   } = useLocalStorage()
@@ -137,12 +137,13 @@ const Console = () => {
 
   // Showcase deployments (console-configuration.json ships example dashboards)
   // open the Tabs panel, so the examples are the first thing a visitor sees,
-  // until the user stores a left-panel choice; a stored choice always wins.
-  // The default is not stored: it is not the user's choice.
+  // until a left-panel choice is stored (a narrow window's hide is one); a
+  // stored choice always wins. The default is not stored: it is not the
+  // user's choice.
   const showcase = hasExampleDashboards(consoleConfig)
   useLayoutEffect(() => {
     if (!showcase || readStoredLeftPanelState() !== null) return
-    applyAutomaticLeftPanelState({
+    applyDefaultLeftPanelState({
       type: LeftPanelType.TABS,
       width: leftPanelState.width,
     })
@@ -194,9 +195,10 @@ const Console = () => {
     if (shrankInto(ScreenSize.LG) || shrankInto(ScreenSize.SM)) {
       dispatch(actions.console.closeSidebar())
     }
-    // Only for this page: the user's stored choice returns on a wider window.
+    // Stored like the user's own close: a wider window or a later visit
+    // shows no panel, and the showcase default no longer applies.
     if (shrankInto(ScreenSize.MD) || shrankInto(ScreenSize.SM)) {
-      applyAutomaticLeftPanelState({ type: null, width: leftPanelState.width })
+      updateLeftPanelState({ type: null, width: leftPanelState.width })
     }
   }, [screenSize])
 

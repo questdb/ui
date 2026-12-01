@@ -155,11 +155,12 @@ type ContextProps = {
   capitalizeKeywordsOnFormat: boolean
   maxColumnWidth: MaxColumnWidth
   leftPanelState: LeftPanelState
-  // The user's choice of left panel: shown and stored.
+  // The user's choice of left panel, and a narrow window's hide, which counts
+  // as one: shown and stored.
   updateLeftPanelState: (state: LeftPanelState) => void
-  // A change the console makes on its own (a showcase default, a narrow
-  // window): shown for this page only, leaving the user's stored choice.
-  applyAutomaticLeftPanelState: (state: LeftPanelState) => void
+  // The showcase default while no choice is stored: shown for this page
+  // only, so it applies until the user stores a choice.
+  applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
@@ -202,7 +203,7 @@ const defaultValues: ContextProps = {
   maxColumnWidth: "auto",
   leftPanelState: defaultConfig.leftPanelState,
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
-  applyAutomaticLeftPanelState: (_state: LeftPanelState) => undefined,
+  applyDefaultLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
@@ -339,7 +340,7 @@ export const LocalStorageProvider = ({
     setLeftPanelState(state)
   }, [])
 
-  const applyAutomaticLeftPanelState = useCallback(
+  const applyDefaultLeftPanelState = useCallback(
     (state: LeftPanelState) => setLeftPanelState(state),
     [],
   )
@@ -436,7 +437,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
-      applyAutomaticLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
@@ -458,7 +459,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
-      applyAutomaticLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,

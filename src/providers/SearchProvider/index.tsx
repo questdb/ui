@@ -47,7 +47,8 @@ export const SearchProvider: React.FC = ({ children }) => {
     [leftPanelState.width, updateLeftPanelState],
   )
 
-  // From the panel on screen: a narrow window can hide the stored choice.
+  // From the panel on screen: the showcase default or another console window
+  // can leave a different panel stored.
   const toggleSearchPanel = useCallback(
     () => setSearchPanelOpen(!isSearchPanelOpen),
     [isSearchPanelOpen, setSearchPanelOpen],
