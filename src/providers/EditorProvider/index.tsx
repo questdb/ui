@@ -220,9 +220,17 @@ export type EditorContext = {
   // being added), and activates it; while a script locks the tabs, only in
   // the background.
   showPreviewBuffer: (content: PreviewBufferContent) => Promise<void>
-  // Closes the AI preview tabs.
+  // Closes the AI preview tabs. While a script locks the tabs, keyboard focus
+  // stays where it is.
   closePreviewBuffer: () => Promise<void>
+  // Puts an AI suggestion into the tab on screen. Refused while a script
+  // locks the tabs: the tab on screen is the one running it.
   applyAISQLChange: (options: ApplyAISQLChangeOptions) => ApplyAISQLChangeResult
+  // The AI chat's way to bring a tab on screen. Resolves whether the tab is
+  // on screen once the switch has settled, with the tabs still free, so that
+  // the caller may change the editor: a running script locks the tabs, and
+  // then no tab is switched and the editor is left as it is.
+  showBufferForAI: (bufferId: number, settleMs?: number) => Promise<boolean>
   executionRefs: MutableRefObject<ExecutionRefs>
   cleanupExecutionRefs: (bufferId: number) => void
   // Resolves whether the query is still where its key says, so that the
@@ -263,6 +271,7 @@ const defaultValues = {
   showPreviewBuffer: () => Promise.resolve(),
   closePreviewBuffer: () => Promise.resolve(),
   applyAISQLChange: () => ({ success: false }),
+  showBufferForAI: () => Promise.resolve(false),
   executionRefs: { current: {} },
   cleanupExecutionRefs: () => undefined,
   highlightQuery: () => Promise.resolve(false),
@@ -620,6 +629,20 @@ export const EditorProvider: React.FC = ({ children }) => {
     [],
   )
 
+  const showBufferForAI: EditorContext["showBufferForAI"] = useCallback(
+    async (bufferId, settleMs = 100) => {
+      if (tabsDisabledRef.current) return false
+      if (activeBufferRef.current.id !== bufferId) {
+        const buffer = await bufferStore.getById(bufferId)
+        if (!buffer || buffer.archived || tabsDisabledRef.current) return false
+        await setActiveBuffer(buffer)
+      }
+      await new Promise((resolve) => setTimeout(resolve, settleMs))
+      return !tabsDisabledRef.current && activeBufferRef.current.id === bufferId
+    },
+    [setActiveBuffer],
+  )
+
   const highlightQuery = useCallback(
     async (queryKey: QueryKey, bufferId: number): Promise<boolean> => {
       const buffer = await bufferStore.getById(bufferId)
@@ -635,13 +658,7 @@ export const EditorProvider: React.FC = ({ children }) => {
 
       // A running script locks the tabs: the editor running it is neither
       // switched nor moved, here or once the tab switch has settled.
-      if (tabsDisabledRef.current) return true
-      const targetBuffer = buffers?.find((b) => b.id === bufferId)
-      if (targetBuffer && activeBuffer.id !== bufferId) {
-        await setActiveBuffer(targetBuffer)
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        if (tabsDisabledRef.current) return true
-      }
+      if (!(await showBufferForAI(bufferId))) return true
 
       if (!editorRef.current) {
         return false
@@ -685,7 +702,7 @@ export const EditorProvider: React.FC = ({ children }) => {
 
       return true
     },
-    [buffers, activeBuffer.id, setActiveBuffer],
+    [showBufferForAI],
   )
 
   const addOrReuseBuffer: AddOrReuseBuffer = useCallback(
@@ -1413,15 +1430,21 @@ export const EditorProvider: React.FC = ({ children }) => {
     const previews = (await loadStoredBuffers()).filter(isOpenPreviewBuffer)
     for (const preview of previews) {
       // The diff buffer belongs to the AI suggestion flow, not to the user's
-      // tabs — never report its removal as a user deletion.
-      await deleteBuffer(preview.id as number, { initiator: "agent" })
+      // tabs — never report its removal as a user deletion. While a script
+      // runs, the preview is in the background, and focusing the editor would
+      // pull the keyboard into the running script's tab.
+      await deleteBuffer(preview.id as number, {
+        initiator: "agent",
+        focus: !tabsDisabledRef.current,
+      })
     }
   }
 
   const applyAISQLChange: EditorContext["applyAISQLChange"] = (options) => {
     const { newSQL, queryKey } = options
 
-    if (!editorRef.current) {
+    // The tab on screen runs the script that locks the tabs.
+    if (tabsDisabledRef.current || !editorRef.current) {
       return { success: false }
     }
 
@@ -1612,6 +1635,7 @@ export const EditorProvider: React.FC = ({ children }) => {
         showPreviewBuffer,
         closePreviewBuffer,
         applyAISQLChange,
+        showBufferForAI,
         executionRefs,
         cleanupExecutionRefs,
         highlightQuery,

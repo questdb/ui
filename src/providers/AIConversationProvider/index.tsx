@@ -36,13 +36,15 @@ import {
   shiftQueryKey,
 } from "../../scenes/Editor/Monaco/utils"
 import { useEditor } from "../EditorProvider"
-import { bufferStore } from "../../store/buffers"
 import { normalizeSql } from "../../utils/formatSql"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { projectConversationTurns } from "../../utils/ai/turnView"
 import { toast } from "../../components/Toast"
+import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
+
+const SCRIPT_RUNNING_TOAST_ID = "ai-suggestion-script-running"
 
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
@@ -131,7 +133,9 @@ type AIConversationContextType = {
     isGeneratedByAI?: boolean,
   ) => Promise<void>
 
-  acceptSuggestion: (params: AcceptSuggestionParams) => Promise<void>
+  // Resolves whether the suggestion was applied. While a script runs, one for
+  // an open tab is not: it waits until the script ends.
+  acceptSuggestion: (params: AcceptSuggestionParams) => Promise<boolean>
   rejectSuggestion: (
     conversationId: ConversationId,
     messageId: string,
@@ -908,27 +912,32 @@ export const AIConversationProvider: React.FC<{
     editorRef,
     buffers,
     activeBuffer,
-    setActiveBuffer,
+    tabsDisabled,
+    showBufferForAI,
     addBuffer,
     closePreviewBuffer,
     applyAISQLChange,
   } = useEditor()
+  // Read after an await: a script can start while an accept waits.
+  const tabsDisabledRef = useRef(tabsDisabled)
+  tabsDisabledRef.current = tabsDisabled
 
+  // Resolves whether the suggestion is now in the tab on screen.
   const applyChangesToActiveTab = useCallback(
     async (
       conversationId: ConversationId,
       normalizedSQL: string,
       messageId: string,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const result = applyAISQLChange({
         newSQL: normalizedSQL,
         queryKey: meta.queryKey ?? undefined,
       })
 
-      if (!result.success || !result.finalQueryKey) return
+      if (!result.success || !result.finalQueryKey) return false
 
       await acceptSuggestionChanges(conversationId, messageId, {
         queryKey: result.finalQueryKey,
@@ -951,39 +960,38 @@ export const AIConversationProvider: React.FC<{
           updatedAt: Date.now(),
         })
       }
+      return true
     },
     [conversationMetas, acceptSuggestionChanges],
   )
 
+  // Resolves whether the suggestion is now in a new tab.
   const applyChangesToNewTab = useCallback(
     async (
       conversationId: ConversationId,
       normalizedSQL: string,
       messageId: string,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const sqlWithSemicolon = normalizeSql(normalizedSQL)
       const newBuffer = await addBuffer({
         value: sqlWithSemicolon,
       })
-      if (!newBuffer) return
+      if (!newBuffer) return false
 
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
 
       // While a script runs, addBuffer opens the tab in the background and
-      // the editor keeps showing the script, which must not be highlighted.
-      const isNewTabShown =
-        (await bufferStore.getActiveId())?.value === newBuffer.id
-      if (isNewTabShown) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
-
-        if (!editorRef.current) return
+      // the editor keeps showing the script, which must not be highlighted,
+      // also when the script starts while the new tab settles.
+      if (await showBufferForAI(newBuffer.id as number, 200)) {
+        if (!editorRef.current) return true
 
         const model = editorRef.current.getModel()
-        if (!model) return
+        if (!model) return true
 
         const queryEndOffset = normalizedQuery.length
 
@@ -1042,63 +1050,76 @@ export const AIConversationProvider: React.FC<{
           updatedAt: Date.now(),
         })
       }
+      return true
     },
-    [conversationMetas, addBuffer, acceptSuggestionChanges],
+    [conversationMetas, addBuffer, showBufferForAI, acceptSuggestionChanges],
   )
 
   const acceptSuggestion = useCallback(
-    async (params: AcceptSuggestionParams): Promise<void> => {
+    async (params: AcceptSuggestionParams): Promise<boolean> => {
       const { conversationId, messageId, skipDefaultMessage } = params
 
-      if (activeConversationId !== conversationId) return
+      if (activeConversationId !== conversationId) return false
 
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const message = activeConversationMessagesRef.current.find(
         (m) => m.id === messageId,
       )
-      if (!message || !message.sql) return
+      if (!message || !message.sql) return false
 
       const normalizedSQL = normalizeSql(message.sql, false)
 
-      await closePreviewBuffer()
+      // The suggestion stays as it is, its preview tab included, for the user
+      // to apply once the script that locks the tabs ends.
+      const waitForScript = () => {
+        toast.info(
+          "A script is running in the editor. Apply the suggestion once it finishes.",
+          { toastId: SCRIPT_RUNNING_TOAST_ID },
+        )
+        return false
+      }
 
       const conversationBufferId = meta.bufferId
-      const buffer = buffers.find((b) => b.id === conversationBufferId)
+      const plan = planSuggestionApply(
+        suggestionTabOf(conversationBufferId, buffers, activeBuffer.id),
+        tabsDisabledRef.current,
+      )
+      if (plan === "wait_for_script") return waitForScript()
 
-      const bufferStatus =
-        conversationBufferId == null
-          ? ("none" as const)
-          : !buffer
-            ? ("deleted" as const)
-            : buffer.archived
-              ? ("archived" as const)
-              : buffer.id === activeBuffer.id
-                ? ("active" as const)
-                : ("inactive" as const)
+      await closePreviewBuffer()
 
       try {
-        if (bufferStatus === "active") {
-          await applyChangesToActiveTab(
+        let applied = false
+        if (plan === "edit_active_tab") {
+          applied = await applyChangesToActiveTab(
+            conversationId,
+            normalizedSQL,
+            messageId,
+          )
+        } else if (plan === "new_tab") {
+          applied = await applyChangesToNewTab(
             conversationId,
             normalizedSQL,
             messageId,
           )
         } else if (
-          bufferStatus === "deleted" ||
-          bufferStatus === "archived" ||
-          bufferStatus === "none"
+          conversationBufferId != null &&
+          (await showBufferForAI(conversationBufferId))
         ) {
-          await applyChangesToNewTab(conversationId, normalizedSQL, messageId)
-        } else if (bufferStatus === "inactive" && buffer) {
-          await setActiveBuffer(buffer)
-          await new Promise((resolve) => setTimeout(resolve, 100))
-          await applyChangesToActiveTab(
+          applied = await applyChangesToActiveTab(
             conversationId,
             normalizedSQL,
             messageId,
           )
+        }
+        if (!applied) {
+          // A script started before the chat's tab could be edited.
+          const editsOpenTab = plan !== "new_tab"
+          return editsOpenTab && tabsDisabledRef.current
+            ? waitForScript()
+            : false
         }
 
         if (!skipDefaultMessage) {
@@ -1112,8 +1133,10 @@ export const AIConversationProvider: React.FC<{
         }
 
         await persistMessages(conversationId)
+        return true
       } catch (error) {
         console.error("Error applying changes:", error)
+        return false
       }
     },
     [
@@ -1121,7 +1144,7 @@ export const AIConversationProvider: React.FC<{
       conversationMetas,
       buffers,
       activeBuffer.id,
-      setActiveBuffer,
+      showBufferForAI,
       closePreviewBuffer,
       applyChangesToActiveTab,
       applyChangesToNewTab,
@@ -1148,7 +1171,7 @@ export const AIConversationProvider: React.FC<{
           (b) => b.id === meta.bufferId && !b.archived,
         )
         if (originalBuffer) {
-          await setActiveBuffer(originalBuffer)
+          await showBufferForAI(originalBuffer.id as number)
         }
       }
 
@@ -1161,7 +1184,7 @@ export const AIConversationProvider: React.FC<{
       closePreviewBuffer,
       activeBuffer,
       buffers,
-      setActiveBuffer,
+      showBufferForAI,
       persistMessages,
     ],
   )

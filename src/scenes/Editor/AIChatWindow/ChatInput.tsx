@@ -145,7 +145,7 @@ export type NotebookContext = {
   onClick: () => void | Promise<void>
 }
 
-type ChatInputProps = {
+export type ChatInputProps = {
   onSend: (message: string) => void
   disabled?: boolean
   placeholder?: string
