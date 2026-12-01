@@ -135,6 +135,10 @@ const NewTabAnchor = styled(DropdownMenu.Trigger)`
   pointer-events: none;
 `
 
+// How the import tells the user what it wrote: the summary dialog when tabs
+// were skipped (it is the only list of them), otherwise a toast.
+export type ImportConfirmation = "summary" | "imported" | "nothing"
+
 const mapTabIconToType = (buffer: Buffer) => {
   if (buffer.notebookViewState) {
     return "chrome-tab-favicon--notebook"
@@ -378,36 +382,56 @@ export const Tabs = () => {
           await db.buffers.bulkDelete(idsToDelete)
         }
 
+        // The import is confirmed as soon as its tabs are written, with no
+        // request to the server before it.
+        const confirmation: ImportConfirmation =
+          skipped.length > 0
+            ? "summary"
+            : importedCount > 0
+              ? "imported"
+              : "nothing"
+        const confirm: Record<ImportConfirmation, () => void> = {
+          summary: () => {
+            setImportedCount(importedCount)
+            setSkippedTabs(skipped)
+            setImportSummaryOpen(true)
+          },
+          imported: () => {
+            toast.success(
+              `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.`,
+            )
+          },
+          nothing: () => {
+            toast.info("All tabs already exist. Nothing imported.")
+          },
+        }
+        confirm[confirmation]()
+
         // Give imported notebooks back the results they were showing: each
         // read-only cell runs again once the user opens its notebook; cells
-        // with DDL/DML, or that could not be checked, are held and noted.
+        // with DDL/DML, or that could not be checked, are held. Telling them
+        // apart takes the server's check of each cell, so the note on them
+        // follows the confirmation as a toast of its own.
         const addedTabs = allBuffersAfterImport.filter(
           (b) =>
             b.id !== undefined &&
             !existingIds.has(b.id) &&
             !idsToDelete.includes(b.id),
         )
-        const runNote = await requestImportedNotebookRuns(addedTabs, {
+        void requestImportedNotebookRuns(addedTabs, {
           candidatesOf: (tab) =>
             resultCellsByKey.get(createBufferContentKey(tab)),
           validateFor: (variables) =>
             createValidateWithGlobals(quest, () => variables),
           run: runImportedNotebookCells,
-        })
-
-        // Show dialog only if there are skipped tabs, otherwise show toast
-        if (skipped.length > 0) {
-          setImportedCount(importedCount)
-          setSkippedTabs(skipped)
-          setImportSummaryOpen(true)
-          if (runNote) toast.info(runNote)
-        } else if (importedCount > 0) {
-          toast.success(
-            `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.${runNote ? ` ${runNote}` : ""}`,
-          )
-        } else {
-          toast.info("All tabs already exist. Nothing imported.")
-        }
+        }).then(
+          (runNote) => {
+            if (runNote) toast.info(runNote)
+          },
+          (error) => {
+            console.error("Could not plan the imported notebooks' runs:", error)
+          },
+        )
       } catch (err) {
         console.error("Import error:", err)
         if (err instanceof Error) {

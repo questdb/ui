@@ -3,8 +3,9 @@
 // An exported notebook carries which cells were showing a result, but not
 // the rows. On import, read-only cells that were showing a result run again
 // when the user first opens the notebook; cells with DDL/DML are held and the
-// toast says so. Nothing runs before the notebook is opened, so an import
-// never takes the saved-results room of the user's other notebooks.
+// note after the import's toast says so. Nothing runs before the notebook is
+// opened, so an import never takes the saved-results room of the user's
+// other notebooks.
 
 // The stored notebook cell and the number of saved results of the tab.
 const readStoredCell = (label, cellId) =>
@@ -63,6 +64,11 @@ describe("import runs read-only cells", () => {
     cy.get(".toast-success-container")
       .should("be.visible")
       .should("contain", "Imported 1 tab successfully.")
+
+    // The note on the cells that were showing a result follows once the
+    // server has checked them, as a toast of its own.
+    cy.get(".toast-info-container")
+      .should("be.visible")
       .should(
         "contain",
         "1 cell that was showing a result will run when you open its notebook.",

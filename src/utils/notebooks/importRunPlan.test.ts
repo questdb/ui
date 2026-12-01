@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   cellsShowingResults,
   heldCellsNote,
+  IMPORT_CHECK_MAX_IN_FLIGHT,
+  IMPORT_CHECK_TIMEOUT_MS,
   importHoldNote,
   importRunNote,
   planImportedNotebookRuns,
   planImportRuns,
+  type ImportRunPlan,
 } from "./importRunPlan"
 import { clearStatementClassCache } from "../tools/permissions"
 import type {
@@ -21,12 +24,56 @@ const cell = (id: string, value: string): NotebookCell =>
   ({ id, value, position: 0 }) as NotebookCell
 
 // A stand-in for /sql/validate: SELECTs are DQL, everything else is a write.
+const validation = (sql: string): ValidateQueryResult =>
+  /^\s*select/i.test(sql)
+    ? ({ queryType: "SELECT", columns: [] } as unknown as ValidateQueryResult)
+    : ({ queryType: "INSERT" } as unknown as ValidateQueryResult)
 const validate = (sql: string): Promise<ValidateQueryResult> =>
-  Promise.resolve(
-    /^\s*select/i.test(sql)
-      ? ({ queryType: "SELECT", columns: [] } as unknown as ValidateQueryResult)
-      : ({ queryType: "INSERT" } as unknown as ValidateQueryResult),
-  )
+  Promise.resolve(validation(sql))
+
+type HeldRequest = {
+  sql: string
+  signal?: AbortSignal
+  settled: boolean
+  answer: () => void
+  fail: () => void
+}
+
+// /sql/validate held until the test answers or fails each request. An
+// aborted request fails, as a fetch does.
+const heldServer = () => {
+  const requests: HeldRequest[] = []
+  const validate = (sql: string, signal?: AbortSignal) =>
+    new Promise<ValidateQueryResult>((resolve, reject) => {
+      const request: HeldRequest = {
+        sql,
+        signal,
+        settled: false,
+        answer: () => {
+          request.settled = true
+          resolve(validation(sql))
+        },
+        fail: () => {
+          request.settled = true
+          reject(new Error("offline"))
+        },
+      }
+      requests.push(request)
+      signal?.addEventListener("abort", () => {
+        request.settled = true
+        reject(signal.reason)
+      })
+    })
+  const inFlight = () => requests.filter((request) => !request.settled)
+  return { validate, requests, inFlight }
+}
+
+// An imported notebook whose cells were all showing a result.
+const importedNotebook = (bufferId: number, cells: NotebookCell[]) => ({
+  bufferId,
+  view: { cells },
+  candidateIds: cells.map(({ id }) => id),
+})
 
 beforeEach(() => clearStatementClassCache())
 
@@ -211,6 +258,181 @@ describe("planImportedNotebookRuns", () => {
     })
     expect(checkedWith).toEqual([[{ name: "x", value: "1" }], undefined])
   })
+})
+
+describe("the import's check of the cells", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("checks the cells of every imported notebook at once, a bounded number of requests at a time", async () => {
+    // Given two imported notebooks, each with more cells that were showing a
+    // result than requests are sent at once
+    const server = heldServer()
+    const notebooks = [1, 2].map((bufferId) =>
+      importedNotebook(
+        bufferId,
+        Array.from({ length: IMPORT_CHECK_MAX_IN_FLIGHT + 1 }, (_, index) =>
+          cell(`${bufferId}-${index}`, `select ${bufferId * 100 + index};`),
+        ),
+      ),
+    )
+    const total = 2 * (IMPORT_CHECK_MAX_IN_FLIGHT + 1)
+
+    // When the import plans them, and the server answers the latest request
+    // first, one at a time
+    const planning = planImportedNotebookRuns(notebooks, () => server.validate)
+
+    // Then more than one request is sent at once, and never more than the
+    // bound: each answer lets the next cell's request go
+    expect(IMPORT_CHECK_MAX_IN_FLIGHT).toBeGreaterThan(1)
+    for (let answered = 0; answered < total; answered++) {
+      await vi.waitFor(() =>
+        expect(server.inFlight()).toHaveLength(
+          Math.min(IMPORT_CHECK_MAX_IN_FLIGHT, total - answered),
+        ),
+      )
+      server.inFlight()[server.inFlight().length - 1].answer()
+    }
+
+    // And every cell was checked once, and the plan keeps the cells' order
+    expect(server.requests).toHaveLength(total)
+    expect(await planning).toEqual({
+      requests: notebooks.map(({ bufferId, candidateIds }) => ({
+        bufferId,
+        cellIds: candidateIds,
+      })),
+      held: 0,
+      unchecked: 0,
+    })
+  })
+
+  it("gives each request its deadline from when it is sent, then aborts it and counts its cell as not checked", async () => {
+    // Given a server that never answers, and one cell more than requests
+    // are sent at once
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const server = heldServer()
+    const cells = Array.from(
+      { length: IMPORT_CHECK_MAX_IN_FLIGHT + 1 },
+      (_, index) => cell(`c${index}`, `select ${index};`),
+    )
+
+    // When the import plans the notebook
+    let plan: unknown
+    void planImportedNotebookRuns(
+      [importedNotebook(1, cells)],
+      () => server.validate,
+    ).then((planned) => {
+      plan = planned
+    })
+
+    // Then the first requests are sent; just before their deadline none is
+    // aborted and the last cell still waits
+    await vi.advanceTimersByTimeAsync(0)
+    expect(server.requests).toHaveLength(IMPORT_CHECK_MAX_IN_FLIGHT)
+    await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS - 1)
+    expect(server.requests.map(({ signal }) => signal?.aborted)).toEqual(
+      Array<boolean>(IMPORT_CHECK_MAX_IN_FLIGHT).fill(false),
+    )
+
+    // And at their deadline they are aborted, which lets the last cell's
+    // request go with a deadline of its own
+    await vi.advanceTimersByTimeAsync(1)
+    expect(server.requests.map(({ signal }) => signal?.aborted)).toEqual([
+      ...Array<boolean>(IMPORT_CHECK_MAX_IN_FLIGHT).fill(true),
+      false,
+    ])
+    expect(plan).toBeUndefined()
+
+    // And once that one passes too, no cell could be checked
+    await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS - 1)
+    expect(server.requests[IMPORT_CHECK_MAX_IN_FLIGHT].signal?.aborted).toBe(
+      false,
+    )
+    await vi.advanceTimersByTimeAsync(1)
+    expect(server.requests[IMPORT_CHECK_MAX_IN_FLIGHT].signal?.aborted).toBe(
+      true,
+    )
+    expect(plan).toEqual({
+      requests: [],
+      held: 0,
+      unchecked: IMPORT_CHECK_MAX_IN_FLIGHT + 1,
+    })
+  })
+
+  // Every way the check can leave a cell, and what the user is told about
+  // it. A new kind of plan fails to compile until it has its rows here.
+  const CHECK_OUTCOMES = {
+    run: [
+      {
+        cause: "the server says it only reads",
+        sql: "select 1;",
+        respond: (request: HeldRequest) => request.answer(),
+        note: "1 cell that was showing a result will run when you open its notebook.",
+      },
+    ],
+    held: [
+      {
+        cause: "the server says it writes",
+        sql: "insert into t values (1);",
+        respond: (request: HeldRequest) => request.answer(),
+        note: "1 cell containing DDL/DML was not run automatically.",
+      },
+    ],
+    unchecked: [
+      {
+        cause: "the request fails",
+        sql: "select 1;",
+        respond: (request: HeldRequest) => request.fail(),
+        note: "1 cell could not be checked for DDL/DML and was not run automatically.",
+      },
+      {
+        cause: "the server does not answer before the deadline",
+        sql: "select 1;",
+        respond: () => undefined,
+        note: "1 cell could not be checked for DDL/DML and was not run automatically.",
+      },
+    ],
+  } satisfies Record<
+    keyof ImportRunPlan,
+    Array<{
+      cause: string
+      sql: string
+      respond: (request: HeldRequest) => void
+      note: string
+    }>
+  >
+
+  const checkOutcomeCases = Object.entries(CHECK_OUTCOMES).flatMap(
+    ([outcome, rows]) => rows.map((row) => ({ outcome, ...row })),
+  )
+
+  it.each(checkOutcomeCases)(
+    "plans a cell as $outcome when $cause, and the note says so",
+    async ({ outcome, sql, respond, note }) => {
+      // Given an imported notebook with one cell that was showing a result
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      const server = heldServer()
+      const planning = planImportedNotebookRuns(
+        [importedNotebook(1, [cell("c", sql)])],
+        () => server.validate,
+      )
+
+      // When the server responds so to its check, and the deadline passes
+      await vi.advanceTimersByTimeAsync(0)
+      respond(server.requests[0])
+      await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS)
+      const plan = await planning
+
+      // Then the cell is planned so, and the note on it says so
+      expect(plan).toEqual({
+        requests: outcome === "run" ? [{ bufferId: 1, cellIds: ["c"] }] : [],
+        held: outcome === "held" ? 1 : 0,
+        unchecked: outcome === "unchecked" ? 1 : 0,
+      })
+      expect(importRunNote({ ...plan, requestsSaved: true })).toBe(note)
+    },
+  )
 })
 
 describe("importRunNote", () => {

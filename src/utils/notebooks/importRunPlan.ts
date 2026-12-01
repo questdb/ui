@@ -19,15 +19,81 @@ import {
 // which the run reports without executing), the first time the user opens
 // its notebook (importRunRequests); a cell with DDL/DML is left as imported,
 // and the user is told. A cell that could not be checked at all (the
-// validate request failed) is held too, as the agent auto-run gate holds it,
-// and the user is told why.
+// validate request failed or was not answered in time) is held too, as the
+// agent auto-run gate holds it, and the user is told why.
 
 export type ImportRunPlan = {
   run: string[]
   // Classified as containing DDL/DML.
   held: string[]
-  // Not classified: the validate request failed.
+  // Not classified: the validate request failed or was not answered in time.
   unchecked: string[]
+}
+
+// The import checks all its cells at once, but sends at most this many
+// validate requests at a time, so a large import neither floods the server
+// nor holds every connection the browser keeps to it. Each request is
+// aborted when the server has not answered it this long after it was sent:
+// its cell counts as not checked, so the import's note always comes.
+export const IMPORT_CHECK_MAX_IN_FLIGHT = 4
+export const IMPORT_CHECK_TIMEOUT_MS = 10_000
+
+type Validate = (sql: string) => Promise<ValidateQueryResult>
+
+// The validate function the import checks a notebook's cells with, given the
+// notebook's variables. The signal aborts the request at its deadline.
+export type ImportValidateFor = (
+  variables: NotebookVariable[] | undefined,
+) => (sql: string, signal?: AbortSignal) => Promise<ValidateQueryResult>
+
+// One import's validate requests: at most IMPORT_CHECK_MAX_IN_FLIGHT in
+// flight across all its notebooks, each with its own deadline from when it
+// is sent. Returns the bounded form of a notebook's validate function.
+const createImportCheckQueue = () => {
+  let inFlight = 0
+  const waiting: Array<() => void> = []
+  const acquire = () =>
+    new Promise<void>((resolve) => {
+      if (inFlight < IMPORT_CHECK_MAX_IN_FLIGHT) {
+        inFlight++
+        resolve()
+      } else {
+        waiting.push(resolve)
+      }
+    })
+  // A finished request hands its slot to the next waiting one.
+  const release = () => {
+    const next = waiting.shift()
+    if (next) next()
+    else inFlight--
+  }
+  return (
+      validate: (
+        sql: string,
+        signal: AbortSignal,
+      ) => Promise<ValidateQueryResult>,
+    ): Validate =>
+    async (sql) => {
+      await acquire()
+      const controller = new AbortController()
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+      // Rejects even when the request ignores the abort.
+      const deadline = new Promise<never>((_, reject) => {
+        deadlineTimer = setTimeout(() => {
+          const reason = new Error(
+            `The server did not answer within ${IMPORT_CHECK_TIMEOUT_MS / 1000} s`,
+          )
+          controller.abort(reason)
+          reject(reason)
+        }, IMPORT_CHECK_TIMEOUT_MS)
+      })
+      try {
+        return await Promise.race([validate(sql, controller.signal), deadline])
+      } finally {
+        clearTimeout(deadlineTimer)
+        release()
+      }
+    }
 }
 
 // Read before sanitising: the sanitiser drops the run marker on purpose.
@@ -45,28 +111,37 @@ export const cellsShowingResults = (rawCells: unknown): string[] => {
   })
 }
 
+const checkCell = async (
+  sql: string,
+  validate: Validate,
+): Promise<keyof ImportRunPlan> => {
+  let statements: ClassifiedStatement[]
+  try {
+    statements = await classifyStatements(sql, validate)
+  } catch {
+    return "unchecked"
+  }
+  return checkStatementsForAutoRun(statements).action === "run" ? "run" : "held"
+}
+
+// Checks the candidate cells all at once; `validate` bounds the requests.
+// The plan lists the cells in the notebook's order.
 export const planImportRuns = async (
   cells: NotebookCell[],
   candidateIds: string[],
-  validate: (sql: string) => Promise<ValidateQueryResult>,
+  validate: Validate,
 ): Promise<ImportRunPlan> => {
   const wanted = new Set(candidateIds)
+  const checked = await Promise.all(
+    cells
+      .filter((cell) => wanted.has(cell.id) && cell.value.trim() !== "")
+      .map(async (cell) => ({
+        cellId: cell.id,
+        outcome: await checkCell(cell.value, validate),
+      })),
+  )
   const plan: ImportRunPlan = { run: [], held: [], unchecked: [] }
-  for (const cell of cells) {
-    if (!wanted.has(cell.id) || cell.value.trim() === "") continue
-    let statements: ClassifiedStatement[]
-    try {
-      statements = await classifyStatements(cell.value, validate)
-    } catch {
-      plan.unchecked.push(cell.id)
-      continue
-    }
-    if (checkStatementsForAutoRun(statements).action === "run") {
-      plan.run.push(cell.id)
-    } else {
-      plan.held.push(cell.id)
-    }
-  }
+  for (const { cellId, outcome } of checked) plan[outcome].push(cellId)
   return plan
 }
 
@@ -90,25 +165,30 @@ export type ImportedNotebooksPlan = {
   unchecked: number
 }
 
-// Plans every imported notebook with its own variables; a notebook with no
-// cell to run gets no request.
+// The import's check: plans every imported notebook at once, each with its
+// own variables, through one bounded queue of validate requests. A notebook
+// with no cell to run gets no request.
 export const planImportedNotebookRuns = async (
   notebooks: ImportedNotebook[],
-  validateFor: (
-    variables: NotebookVariable[] | undefined,
-  ) => (sql: string) => Promise<ValidateQueryResult>,
+  validateFor: ImportValidateFor,
 ): Promise<ImportedNotebooksPlan> => {
+  const bounded = createImportCheckQueue()
+  const plans = await Promise.all(
+    notebooks.map(({ view, candidateIds }) =>
+      planImportRuns(
+        view.cells,
+        candidateIds,
+        bounded(validateFor(view.settings?.variables)),
+      ),
+    ),
+  )
   const plan: ImportedNotebooksPlan = { requests: [], held: 0, unchecked: 0 }
-  for (const { bufferId, view, candidateIds } of notebooks) {
-    const { run, held, unchecked } = await planImportRuns(
-      view.cells,
-      candidateIds,
-      validateFor(view.settings?.variables),
-    )
+  notebooks.forEach(({ bufferId }, index) => {
+    const { run, held, unchecked } = plans[index]
     plan.held += held.length
     plan.unchecked += unchecked.length
     if (run.length > 0) plan.requests.push({ bufferId, cellIds: run })
-  }
+  })
   return plan
 }
 

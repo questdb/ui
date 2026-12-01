@@ -1,7 +1,6 @@
 import { db } from "../../store/db"
 import type { Buffer } from "../../store/buffers"
-import type { NotebookCell, NotebookVariable } from "../../store/notebook"
-import type { ValidateQueryResult } from "../questdb/types"
+import type { NotebookCell } from "../../store/notebook"
 import { hasRunMarker } from "../../scenes/Editor/Notebook/resultHydration/cellResultHydration"
 import { getController, withBoundNotebookReadOnly } from "./notebookController"
 import {
@@ -9,6 +8,7 @@ import {
   planImportedNotebookRuns,
   type ImportedNotebook,
   type ImportRunRequest,
+  type ImportValidateFor,
 } from "./importRunPlan"
 
 // An imported notebook's read-only cells that were showing a result run again
@@ -163,10 +163,12 @@ const importedNotebooks = (
       : []
   })
 
-// The tab import's step for the tabs it added: plans each open notebook's
-// cells that were showing a result (`candidatesOf`, read from the export),
-// requests the read-only ones to run on first open, and resolves the toast's
-// note on them ("" when there are none).
+// The tab import's step for the tabs it added, after it has confirmed the
+// import: checks each open notebook's cells that were showing a result
+// (`candidatesOf`, read from the export) with the server, requests the
+// read-only ones to run on first open, and resolves the note on them for a
+// toast of its own ("" when there are none). The check's requests are
+// bounded and time out (planImportedNotebookRuns), so it always resolves.
 export const requestImportedNotebookRuns = async (
   addedTabs: readonly Buffer[],
   {
@@ -175,9 +177,7 @@ export const requestImportedNotebookRuns = async (
     run,
   }: {
     candidatesOf: (tab: Buffer) => string[] | undefined
-    validateFor: (
-      variables: NotebookVariable[] | undefined,
-    ) => (sql: string) => Promise<ValidateQueryResult>
+    validateFor: ImportValidateFor
     run: RunImportedCells
   },
 ): Promise<string> => {

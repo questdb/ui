@@ -11,6 +11,7 @@ import {
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../src/store/notebookResults"
+import { IMPORT_CHECK_TIMEOUT_MS } from "../../../src/utils/notebooks/importRunPlan"
 import {
   requestImportedNotebookRuns,
   runImportRunRequest,
@@ -227,6 +228,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   for (const notebook of openNotebooks.splice(0)) notebook.leave()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -620,6 +622,40 @@ describe("an imported notebook's first open", () => {
       "2 cells could not be checked for DDL/DML and were not run automatically.",
     )
     expect(storedRequests()).toEqual({})
+    expect(server.sent).toEqual([])
+  })
+
+  it("asks for the runs of the cells it could check when the server never answers the others", async () => {
+    // Given a server that never answers the checks of one imported
+    // notebook's SQL
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const answered = importedId(0)
+    const unanswered = importedId(1)
+    const unansweredChecks: string[] = []
+    const server = answerQueries((sql) => {
+      if (!sql.includes(String(unanswered))) return validateSql(sql)
+      unansweredChecks.push(sql)
+      return new Promise(() => undefined)
+    })
+
+    // When both notebooks are imported, and the checks' deadline passes
+    const importing = importTabs(
+      await addImportedTabs([importedTab(answered), importedTab(unanswered)]),
+      server,
+    )
+    await vi.waitFor(() => expect(unansweredChecks).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS)
+    await importing.settled()
+
+    // Then the answered notebook's read-only cell runs on its first open,
+    // the other notebook asks for nothing, nothing ran, and the note says
+    // which cells could not be checked
+    expect(await importing.note).toBe(
+      "1 cell that was showing a result will run when you open its notebook. " +
+        "1 cell containing DDL/DML was not run automatically. " +
+        "2 cells could not be checked for DDL/DML and were not run automatically.",
+    )
+    expect(storedRequests()).toEqual({ [answered]: [`read${answered}`] })
     expect(server.sent).toEqual([])
   })
 
