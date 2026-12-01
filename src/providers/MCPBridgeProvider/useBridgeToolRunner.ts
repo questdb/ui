@@ -29,13 +29,9 @@ export const useBridgeToolRunner = (
     [buffers, activeBuffer],
   )
 
-  const activeNotebookBufferId = useMemo<number | null>(
-    () =>
-      activeBuffer.notebookViewState && typeof activeBuffer.id === "number"
-        ? activeBuffer.id
-        : null,
-    [activeBuffer],
-  )
+  // The notebook on screen, as <workspace> describes it.
+  const activeNotebookBufferId =
+    workspace?.active?.kind === "notebook" ? workspace.active.buffer_id : null
 
   const metaToolContext: MetaToolContext = useMemo(
     () => ({
