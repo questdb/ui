@@ -293,7 +293,6 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   editorContextRef.current = editorContext
   const { executionRefs, cleanupExecutionRefs } = editorContext
   const {
-    tabsDisabled,
     setTabsDisabled,
     getTabsDisabled,
     editorRef,
@@ -318,7 +317,6 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [scriptConfirmationOpen, setScriptConfirmationOpen] = useState(false)
   const scriptConfirmationOpenRef = useRef(false)
-  const tabsDisabledRef = useRef(false)
   const [shareLinkConfirmation, setShareLinkConfirmation] = useState<{
     sql: string
     statementCount: number
@@ -1100,7 +1098,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         },
         deleteBuffer: (id: number) => editorContextRef.current.deleteBuffer(id),
         addBuffer: () => {
-          if (tabsDisabledRef.current) return
+          if (editorContextRef.current.getTabsDisabled()) return
           void editorContextRef.current.addBuffer()
         },
       }),
@@ -1978,10 +1976,6 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   useEffect(() => {
     activeNotificationRef.current = activeNotification
   }, [activeNotification])
-
-  useEffect(() => {
-    tabsDisabledRef.current = tabsDisabled
-  }, [tabsDisabled])
 
   useEffect(() => {
     const gridNotificationKeySuffix = `@${LINE_NUMBER_HARD_LIMIT + 1}-${LINE_NUMBER_HARD_LIMIT + 1}`
