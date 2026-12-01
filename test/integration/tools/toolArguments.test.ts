@@ -23,6 +23,8 @@ import {
   ALL_DEFINITIONS,
   RETIRED_MCP_TOOL_REPLACEMENTS,
   declaresBufferId,
+  mutatesNotebook,
+  mutatesWorkspace,
   requiresFreshNotebookRead,
 } from "../../../src/utils/tools/tools"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
@@ -38,6 +40,7 @@ import {
   getBufferActionSeq,
   registerWorkspace,
   unregisterWorkspace,
+  type NotebookWorkspaceController,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 
 // Every tool the console agent or an MCP client can call, run on each surface
@@ -812,4 +815,57 @@ describe("agent and MCP tool arguments", () => {
       expect(unactionable).toEqual([])
     },
   )
+})
+
+describe("agent and MCP tools that change the workspace", () => {
+  // The catalog flag a tool needs when its call reaches each workspace
+  // operation: adding a notebook changes a notebook; switching, closing,
+  // reopening, renaming or deleting a tab changes the user's workspace. Either
+  // flag makes an AI chat turn unsafe to replay after the call. A new
+  // operation fails to compile here until it is classified.
+  const FLAG_OF_OPERATION: Record<
+    keyof NotebookWorkspaceController,
+    "mutatesNotebook" | "mutatesWorkspace"
+  > = {
+    createNotebook: "mutatesNotebook",
+    duplicateNotebook: "mutatesNotebook",
+    archiveTab: "mutatesWorkspace",
+    restoreTab: "mutatesWorkspace",
+    activateTab: "mutatesWorkspace",
+    renameTab: "mutatesWorkspace",
+    deleteTab: "mutatesWorkspace",
+    activateNotebook: "mutatesWorkspace",
+  }
+  const FLAGS = { mutatesNotebook, mutatesWorkspace }
+
+  it("carry the flag of every workspace operation they reach, on every surface", async () => {
+    // Given a workspace with notebook n1 and a SQL tab
+    const reached = new Set<string>()
+    const unflagged: string[] = []
+
+    // When every tool is called with well-formed arguments on each surface it
+    // is offered on, from a fresh workspace each time
+    for (const { name, surfaces, schema } of CALLABLE_TOOLS) {
+      for (const surface of surfaces) {
+        Object.values(workspace).forEach((operation) => operation.mockClear())
+        await db.buffers.clear()
+        await db.buffers.bulkPut(STORED_TABS)
+        await DISPATCHERS[surface](name, validObject(schema))
+        for (const [operation, calls] of Object.entries(workspace)) {
+          if (calls.mock.calls.length === 0) continue
+          reached.add(operation)
+          const flag =
+            FLAG_OF_OPERATION[operation as keyof NotebookWorkspaceController]
+          if (!FLAGS[flag](name)) {
+            unflagged.push(`${surface} ${name} reaches ${operation}: ${flag}`)
+          }
+        }
+      }
+    }
+
+    // Then each tool that reaches an operation carries its flag, and every
+    // operation is reached by some tool
+    expect(unflagged).toEqual([])
+    expect([...reached].sort()).toEqual(Object.keys(FLAG_OF_OPERATION).sort())
+  })
 })
