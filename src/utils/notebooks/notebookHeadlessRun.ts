@@ -568,7 +568,8 @@ export const runHeadlessCell = async (
           })
 
     // The notebook was opened while this run was in flight: by the agent's
-    // own activation (activate_tab, activate_notebook), or by the user.
+    // own tab tool (activate_tab, activate_notebook, or archive_tab or
+    // delete_tab of the active tab), or by the user.
     const opened = (): RunCommitOutcome => ({
       committed: false,
       reason:

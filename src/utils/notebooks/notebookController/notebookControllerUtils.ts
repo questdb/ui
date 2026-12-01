@@ -67,9 +67,10 @@ export const openNotebookEndReason = (bufferId: number): RunCancelReason =>
   notebookEnds.get(bufferId) ?? "notebook_left"
 
 // The latest tab switch: the tab it brings on screen and who made it (the
-// agent's activate_tab or activate_notebook, or the user). Noted by every
-// switch before it renders; the mount it causes reads it once, so that a
-// background run of the notebook names the agent for its own activation.
+// agent's activate_tab or activate_notebook, or its archive_tab or delete_tab
+// of the active tab; or the user). Noted by every switch before it renders;
+// the mount it causes reads it once, so that a background run of the notebook
+// names the agent for its own opening.
 let latestOpening: { bufferId: number; opener: NotebookOpener } | null = null
 
 export const noteNotebookOpening = (

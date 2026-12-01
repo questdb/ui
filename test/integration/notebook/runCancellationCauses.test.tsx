@@ -746,10 +746,14 @@ const mcpSucceeded = async (call: ReturnType<typeof callMcpTool>) => {
 
 // Every way the background notebook (Other) comes on screen while a run of
 // its cell is in flight, and the interruption its run reports: the agent's
-// own activate_tab or activate_notebook, from the AI chat or an MCP client,
-// is the agent's opening; any other is the user's (settled.md).
+// own activate_tab or activate_notebook, and the next tab the console opens
+// after the agent's archive_tab or delete_tab of the tab on screen, from the
+// AI chat or an MCP client, are the agent's openings; any other is the
+// user's (settled.md). `notebook` places the open notebook right after
+// Other, so that removing it brings Other on screen.
 const OPENINGS: Array<{
   opening: string
+  notebook?: Partial<Buffer>
   open: (tabs: Tabs) => Promise<void>
   interruption: Opening
 }> = [
@@ -802,14 +806,33 @@ const OPENINGS: Array<{
       ),
     interruption: "agent_opened",
   },
+  {
+    opening: "the user closes the tab on screen",
+    notebook: { position: 3 },
+    open: (tabs) => editor.closeBuffer(tabs.notebook),
+    interruption: "mounted",
+  },
+  {
+    opening: "the agent closes the tab on screen with archive_tab",
+    notebook: { position: 3 },
+    open: (tabs) =>
+      succeeded(callTool("archive_tab", { buffer_id: tabs.notebook })),
+    interruption: "agent_opened",
+  },
+  {
+    opening: "an MCP client deletes the tab on screen with delete_tab",
+    notebook: { position: 3 },
+    open: (tabs) =>
+      mcpSucceeded(callMcpTool("delete_tab", { buffer_id: tabs.notebook })),
+    interruption: "agent_opened",
+  },
 ]
 
 describe("the openings of a notebook", () => {
   // Each workspace operation, by the openings above it performs on a
   // background notebook. A new operation fails to compile here until it is
   // classified. The tab removals open the next tab only when they remove the
-  // active one: that opening is the console's, not an activation of the
-  // agent's, and stays the user's (outside the decision).
+  // tab on screen.
   const OPENINGS_BY_OPERATION: Record<
     keyof NotebookWorkspaceController,
     string[]
@@ -818,8 +841,8 @@ describe("the openings of a notebook", () => {
     duplicateNotebook: [],
     restoreTab: [],
     renameTab: [],
-    archiveTab: [],
-    deleteTab: [],
+    archiveTab: ["the agent closes the tab on screen with archive_tab"],
+    deleteTab: ["an MCP client deletes the tab on screen with delete_tab"],
     activateTab: [
       "the agent activates the notebook with activate_tab",
       "an MCP client activates the notebook",
@@ -929,9 +952,9 @@ describe("an agent's run of a background notebook's cell, when the notebook is o
 
   it.each(cases)(
     "$tool names who opened it when $opening $phase",
-    async ({ call, outcome, reach, open, interruption, typed }) => {
+    async ({ call, outcome, reach, notebook, open, interruption, typed }) => {
       // Given the agent's tool runs a cell of the background notebook
-      const tabs = await seedTabs()
+      const tabs = await seedTabs(notebook)
       const server = holdServer()
       const { unmount } = await openConsole(server, tabs)
       const result = call(tabs)
@@ -961,13 +984,48 @@ describe("an agent's run of a background notebook's cell, when the notebook is o
   )
 })
 
+describe("the AI preview tab, closed by the user", () => {
+  it("names the user as the opener of the notebook it returns to", async () => {
+    // Given the AI preview tab shown over the open notebook, and the agent's
+    // run of the notebook's cell in flight in the background
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    await act(() =>
+      editor.showPreviewBuffer({
+        type: "diff",
+        original: SQL,
+        modified: "SELECT 1",
+      }),
+    )
+    await waitFor(() => expect(getController(tabs.notebook)).toBeUndefined())
+    const result = resultOf(
+      callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+    )
+    await PHASES[1].reach(server)
+
+    // When the user closes the preview (its Accept, Reject or X), which brings
+    // the notebook back, and the server answers the cell's SQL
+    await act(() => editor.closePreviewBuffer())
+    await waitFor(() => expect(getController(tabs.notebook)).toBeDefined())
+    act(() => server.completeQuery(0))
+
+    // Then the run's result is not recorded, and says the user opened the
+    // notebook: the preview's close is the user's, not an agent's tab tool
+    const ran = await result
+    expect(ran).toMatchObject({ unverified: true, interruption: "mounted" })
+    expect(openingsNamedBy(ran.note as string)).toEqual(["mounted"])
+    unmount()
+  })
+})
+
 describe("the console's automatic run of a background notebook's cell, when the notebook is opened", () => {
   it.each(OPENINGS)(
     "runs the cell once more in the open notebook when $opening",
-    async ({ open }) => {
+    async ({ notebook, open }) => {
       // Given the console runs a background notebook's cell by itself (an
       // example opened behind the tab running a script)
-      const tabs = await seedTabs()
+      const tabs = await seedTabs(notebook)
       const server = holdServer()
       const { unmount } = await openConsole(server, tabs)
       let autoRun = Promise.resolve()

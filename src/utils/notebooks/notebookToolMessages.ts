@@ -36,7 +36,7 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
     case "last_cell":
       return "A notebook must keep at least one cell. Use update_cell to clear or replace it instead of deleting the last cell."
     case "mounted_mid_edit":
-      return "The user opened the notebook while this edit was in flight. Call get_notebook_state to re-sync, then retry."
+      return "The notebook was opened while this edit was in flight. Call get_notebook_state to re-sync, then retry."
     case "cell_limit":
       return "The notebook is at its cell limit. Delete a cell first, or restructure with apply_notebook_state."
     case "cell_too_large":

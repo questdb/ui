@@ -8,11 +8,12 @@
 
 export type NotebookBufferMode = "mounting" | "live"
 
-// Who brought the notebook on screen: the agent's own activation
-// (activate_tab, activate_notebook), or the user.
+// Who brought the notebook on screen: the agent's own tab tool (activate_tab,
+// activate_notebook, or archive_tab or delete_tab of the active tab, after
+// which the console opens the next tab), or the user.
 export type NotebookOpener = "user" | "agent"
 
-// `userEpoch`: the latest epoch the agent's own activation did not start (a
+// `userEpoch`: the latest epoch the agent's own opening did not start (a
 // user's opening, or another change of ownership such as an archive).
 type OwnershipRecord = {
   epoch: number
@@ -27,7 +28,7 @@ const epochOf = (bufferId: number): number => records.get(bufferId)?.epoch ?? 0
 const userEpochOf = (bufferId: number): number =>
   records.get(bufferId)?.userEpoch ?? 0
 
-// A new ownership session; `opener` "agent" only for the agent's activation.
+// A new ownership session; `opener` "agent" only for the agent's opening.
 const bump = (
   bufferId: number,
   opener: NotebookOpener,
@@ -89,7 +90,7 @@ export const isBufferClaimed = (bufferId: number): boolean =>
 export const getMountEpoch = (bufferId: number): number => epochOf(bufferId)
 
 // Who opened the notebook since `epoch` was read (a background run reads it
-// before it starts): "agent" only when the agent's own activations started
+// before it starts): "agent" only when the agent's own openings started
 // every ownership session since then, and the one held now if it was held
 // already. Nothing opened since then reads "user".
 export const mountOpenerSince = (

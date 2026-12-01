@@ -9,12 +9,14 @@ import {
   cancelNotebookMount,
   createNotebookController,
   getBufferMode,
+  noteNotebookOpening,
   registerController,
   unregisterController,
   withBoundNotebook,
   type NotebookController,
   type NotebookControllerActions,
 } from "../../../src/utils/notebooks/notebookController"
+import { notebookToolErrorResult } from "../../../src/utils/notebooks/notebookToolMessages"
 import {
   cancelledBeforeRunNote,
   CELL_DELETED_MID_RUN_NOTE,
@@ -675,27 +677,51 @@ describe("mount handoff", () => {
     expect(seed.cells.map((c) => c.value)).toEqual(["SELECT 1"])
   })
 
-  it("a mutation racing the mount claim is rejected instead of committing behind the seed", async () => {
-    // Given a background notebook and an agent op that has completed its read
-    await seedNotebookBuffer(1, { cells: [] })
-    let seed: Promise<NotebookViewState | NotebookToolError | undefined> =
-      Promise.resolve(undefined)
-    const op = withBoundNotebook(1, async (ctrl) => {
-      await ctrl.readView()
-      // When the user opens the tab between the op's read and its write
-      seed = beginNotebookMount(1)
-      return ctrl.mutate((p) =>
-        addCellTransition(p, 1, { id: generateId(), value: "SELECT 1" }),
+  // Who opened the notebook, in the words the agent is told: the user, or
+  // the agent's own tab tool (settled.md).
+  const OPENER_WORDS: Record<"user" | "agent", RegExp> = {
+    user: /the user opened/i,
+    agent: /the agent opened/i,
+  }
+
+  it.each(["user", "agent"] as const)(
+    "a mutation racing the %s's mount claim is rejected instead of committing behind the seed",
+    async (opener) => {
+      // Given a background notebook and an agent op that has completed its read
+      await seedNotebookBuffer(1, { cells: [] })
+      let seed: Promise<NotebookViewState | NotebookToolError | undefined> =
+        Promise.resolve(undefined)
+      const op = withBoundNotebook(1, async (ctrl) => {
+        await ctrl.readView()
+        // When the user's or the agent's switch opens the tab between the
+        // op's read and its write
+        noteNotebookOpening(1, opener)
+        seed = beginNotebookMount(1)
+        return ctrl.mutate((p) =>
+          addCellTransition(p, 1, { id: generateId(), value: "SELECT 1" }),
+        )
+      })
+      // Then the write is refused with a retryable error that names who
+      // opened the notebook, and only them
+      const error = await op.then(
+        () => undefined,
+        (rejection: unknown) => rejection,
       )
-    })
-    // Then the write is refused with a retryable error, and neither the seed
-    // nor Dexie ever held a cell the mounted provider would have erased
-    await expect(op).rejects.toMatchObject({ code: "mounted_mid_edit" })
-    const seededView = await seed
-    if (seededView instanceof NotebookToolError) throw seededView
-    expect(seededView?.cells).toEqual([])
-    expect((await db.buffers.get(1))?.notebookViewState?.cells).toEqual([])
-  })
+      expect(error).toMatchObject({ code: "mounted_mid_edit" })
+      const told = notebookToolErrorResult(error as NotebookToolError).content
+      expect(
+        Object.entries(OPENER_WORDS)
+          .filter(([, words]) => words.test(told))
+          .map(([who]) => who),
+      ).toEqual([opener])
+      // And neither the seed nor Dexie ever held a cell the mounted provider
+      // would have erased
+      const seededView = await seed
+      if (seededView instanceof NotebookToolError) throw seededView
+      expect(seededView?.cells).toEqual([])
+      expect((await db.buffers.get(1))?.notebookViewState?.cells).toEqual([])
+    },
+  )
 
   it("an op arriving after the mount claim waits for the live controller", async () => {
     // Given a mount in progress

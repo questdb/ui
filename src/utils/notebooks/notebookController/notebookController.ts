@@ -16,6 +16,7 @@ import type {
 } from "../../../scenes/Editor/Notebook/cellSizing"
 import {
   type CellRunOutcome,
+  AGENT_OPENING_WAYS,
   CELL_CHANGED_BEFORE_RUN_NOTE,
   CELL_CHANGED_MID_RUN_NOTE,
   summarizeCellResults,
@@ -54,6 +55,7 @@ import {
 } from "../notebookHeadlessRun"
 import type { RunCellGate, RunDenialCode } from "../../tools/permissions"
 import type { NotebookTransitionResult } from "./notebookTransitions"
+import { getMountEpoch, mountOpenerSince } from "./bufferOwnership"
 
 // The two NotebookController implementations, side by side. Both expose the same
 // tiny interface — `mutate` runs a transition, `readView` reads the document,
@@ -75,9 +77,9 @@ export type RunCellSummary = {
   deniedCode?: RunDenialCode
   skipped?: string
   // A run whose result was not recorded because the notebook changed under
-  // it: the user opened it ("mounted"), the agent's own activate_tab or
-  // activate_notebook opened it ("agent_opened"), or the user edited it or
-  // the cell.
+  // it: the user opened it ("mounted"), the agent's own tab tool opened it
+  // ("agent_opened": activate_tab or activate_notebook, or archive_tab or
+  // delete_tab of the active tab), or the user edited it or the cell.
   interruption?: "mounted" | "agent_opened" | "user_changed" | "cell_changed"
   // A background run whose result could not be recorded: the browser's
   // storage is full.
@@ -415,13 +417,18 @@ export const createDexieNotebookController = (
   // means the seed is queued ahead of this write and won't see it — the mounted
   // provider would then persist over it. If the claim lands after this write is
   // enqueued, the seed is ordered behind it and the write survives, so we allow
-  // it. Checked before enqueue to keep that ordering decisive.
+  // it. Checked before enqueue to keep that ordering decisive. The error
+  // names who opened the notebook: the one whose session holds it now.
   const requireUnclaimed = (): void => {
     if (deps.isBufferClaimed()) {
+      const opened =
+        mountOpenerSince(bufferId, getMountEpoch(bufferId)) === "agent"
+          ? `The agent opened notebook ${bufferId} (${AGENT_OPENING_WAYS})`
+          : `The user opened notebook ${bufferId}`
       throw new NotebookToolError(
         "mounted_mid_edit",
-        `The user opened notebook ${bufferId} while this edit was in flight; ` +
-          "nothing was changed. Call get_notebook_state to re-sync, then retry.",
+        `${opened} while this edit was in flight; nothing was changed. ` +
+          "Call get_notebook_state to re-sync, then retry.",
       )
     }
   }

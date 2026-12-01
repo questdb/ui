@@ -144,8 +144,9 @@ export type ApplyAISQLChangeResult = {
 }
 
 export type RemoveBufferOptions = {
-  // An agent's removal is not reported back to it as a user action, and a tab
-  // that no longer exists is an error for it.
+  // An agent's removal is not reported back to it as a user action, a tab
+  // that no longer exists is an error for it, and the tab it brings on screen
+  // is the agent's opening.
   initiator?: "user" | "agent"
   // Whether the editor takes focus once the tab is gone. Off for callers that
   // keep keyboard focus themselves (the Tabs panel).
@@ -171,8 +172,9 @@ export type EditorContext = {
     options?: {
       focus?: boolean
       fromSearch?: boolean
-      // An agent's switch (activate_tab, activate_notebook) is named to the
-      // runs of the notebook it leaves; a user's switch is not.
+      // An agent's switch (activate_tab, activate_notebook, or the next tab
+      // after its archive_tab or delete_tab of the tab on screen) is named to
+      // the runs of the notebooks it leaves and opens; a user's switch is not.
       initiator?: "user" | "agent"
     },
   ) => Promise<void>
@@ -1021,6 +1023,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     id: number,
     focus = true,
     snapshot: Buffer[] = buffers,
+    initiator: "user" | "agent" = "user",
   ) => {
     const activeBufferId = (await bufferStore.getActiveId())?.value
     recentBufferIdsRef.current = recentBufferIdsRef.current.filter(
@@ -1034,7 +1037,7 @@ export const EditorProvider: React.FC = ({ children }) => {
         recentIds: recentBufferIdsRef.current,
         previewId: temporaryBufferId,
       })
-      await setActiveBuffer(nextActive ?? fallbackBuffer, { focus })
+      await setActiveBuffer(nextActive ?? fallbackBuffer, { focus, initiator })
     } else if (focus) {
       editorRef.current?.focus()
     }
@@ -1094,7 +1097,7 @@ export const EditorProvider: React.FC = ({ children }) => {
       // Before the switch unmounts the open notebook: its runs report the
       // archive, not the user leaving.
       if (target.notebookViewState) noteNotebookRemoval(id, "notebook_archived")
-      await setActiveBufferOnRemoved(id, focus, snapshot)
+      await setActiveBufferOnRemoved(id, focus, snapshot, initiator)
       await compactPositionsAfterRemoval(target, snapshot)
       eventBus.publish(EventType.BUFFERS_UPDATED, {
         type: "archive",
@@ -1201,8 +1204,15 @@ export const EditorProvider: React.FC = ({ children }) => {
     if (id === temporaryBufferId) {
       setTemporaryBufferId(null)
     }
+    // The AI preview tab closes on the user's Accept, Reject, Send or X:
+    // the tab it leaves for is the user's opening, not the agent's.
     if (activateNext) {
-      await setActiveBufferOnRemoved(id, focus, snapshot)
+      await setActiveBufferOnRemoved(
+        id,
+        focus,
+        snapshot,
+        target.isPreviewBuffer ? "user" : initiator,
+      )
     }
     eventBus.publish(EventType.BUFFERS_UPDATED, {
       type: "delete",
