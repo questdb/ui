@@ -193,7 +193,11 @@ const pressInOpenMenu = (init: KeyboardEventInit) => {
   const target = document.activeElement ?? document.body
   act(() => {
     target.dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
     )
   })
 }
