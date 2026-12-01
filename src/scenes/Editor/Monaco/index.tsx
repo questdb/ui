@@ -295,6 +295,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const {
     tabsDisabled,
     setTabsDisabled,
+    getTabsDisabled,
     editorRef,
     monacoRef,
     activeBuffer,
@@ -384,11 +385,14 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const cleanupActionsRef = useRef<(() => void)[]>([])
 
   // A running script keeps the editor locked: its per-query glyphs and
-  // markers are keyed by line, so edits mid-run would shift them.
+  // markers are keyed by line, so edits mid-run would shift them. So does a
+  // shared link's run while its queries are checked: it locks the tabs too.
+  // The lock is read live: a tab switch can render after it was set.
   const syncReadOnly = (editor: editor.IStandaloneCodeEditor) => {
     editor.updateOptions({
       readOnly:
         isRunningScriptRef.current ||
+        getTabsDisabled() ||
         activeBufferRef.current.isTemporary === true,
     })
   }
