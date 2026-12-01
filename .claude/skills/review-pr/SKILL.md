@@ -1273,7 +1273,10 @@ exit "$CYPRESS_STATUS"
 ```
 
 Record each `BROWSER_DIR` for cleanup. Each start uses a new database and
-free ports, never a user server. The QuestDB process holds 2 slots until
+free ports, never a user server. CI runs the console specs with HTTP auth
+on, and specs that log in need it: to match, put
+`QDB_HTTP_USER=admin QDB_HTTP_PASSWORD=quest` in the start command's environment
+(the script's readiness checks send them). The QuestDB process holds 2 slots until
 `stop`; preview is weight 0. Falsifiers get URLs and any named artifacts
 read-only, not cache publication access. Remove the temporary build worktrees using the
 same cleanup rules as the other review worktrees.
