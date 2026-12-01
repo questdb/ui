@@ -52,6 +52,25 @@ const STORED_REQUESTS_KEY = "notebook.importRuns"
 const validateSql = (sql: string) =>
   /^\s*select/i.test(sql) ? dqlValidation : { queryType: "INSERT" }
 
+// /sql/validate with the `variables` parameter: a statement that reads a
+// variable the parameter does not declare fails at that variable, as the
+// server reports it; any other is checked as by validateSql.
+const validateWithVariables = (sql: string, variables?: string) => {
+  const declared = new Set(
+    Array.from(variables?.matchAll(/@(\w+)\s*:=/g) ?? [], ([, name]) => name),
+  )
+  const undeclared = Array.from(sql.matchAll(/@(\w+)/g)).find(
+    ([, name]) => !declared.has(name),
+  )
+  return undeclared
+    ? {
+        query: sql,
+        position: undeclared.index,
+        error: `Invalid column: ${undeclared[0]}`,
+      }
+    : validateSql(sql)
+}
+
 const dqlRows = (query: string) => ({
   type: "dql" as const,
   query,
@@ -679,6 +698,56 @@ describe("an imported notebook's first open", () => {
 
     // Then only the existing notebook's request is kept
     expect(storedRequests()).toEqual({ [kept]: [`read${kept}`] })
+  })
+})
+
+describe("an imported notebook with variables", () => {
+  it("checks its cells with the notebook's variables, so it runs the SELECT reading them and holds the INSERT … SELECT", async () => {
+    // Given a notebook with the variable @x whose SELECT and INSERT … SELECT
+    // of @x were showing results in the export
+    const server = answerQueries(validateWithVariables)
+    const id = importedId(0)
+    const tab = importedTab(id, {
+      notebookViewState: {
+        cells: [
+          { id: `read${id}`, position: 0, value: "SELECT @x AS imported" },
+          { id: `write${id}`, position: 1, value: "INSERT INTO t SELECT @x" },
+        ],
+        settings: { variables: [{ name: "x", value: "1" }] },
+      },
+    })
+
+    // When it is imported
+    const importing = importTabs(await addImportedTabs([tab]), server)
+    await importing.settled()
+
+    // Then each check sent the notebook's variables, the SELECT waits for
+    // the first open, the INSERT … SELECT is held, nothing ran, and the note
+    // says so
+    expect(server.validateQuery).toHaveBeenCalledTimes(2)
+    for (const sql of ["SELECT @x AS imported", "INSERT INTO t SELECT @x"]) {
+      expect(server.validateQuery).toHaveBeenCalledWith(
+        sql,
+        expect.any(AbortSignal),
+        "@x := 1",
+      )
+    }
+    expect(storedRequests()).toEqual({ [id]: [`read${id}`] })
+    expect(server.sent).toEqual([])
+    expect(await importing.note).toBe(
+      "1 cell that was showing a result will run when you open its notebook. " +
+        "1 cell containing DDL/DML was not run automatically.",
+    )
+
+    // And when the user opens it, only the SELECT runs
+    const notebook = await openNotebook(id)
+    await finishRuns(notebook)
+    expect(notebook.controllerRuns).toEqual([
+      { cellId: `read${id}`, gate: USER_AUTO_RUN },
+    ])
+    expect(notebook.executeSingle.mock.calls.map(([sql]) => sql)).toEqual([
+      "SELECT @x AS imported",
+    ])
   })
 })
 

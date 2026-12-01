@@ -98,11 +98,17 @@ export const holdQueries = (
 }
 
 // Answers every background query at once with one row, standing in for a
-// quick server. Returns the server and the SQL it was sent, in order.
+// quick server. Its check of the SQL gets the `variables` parameter, as
+// /api/v1/sql/validate does. Returns the server, the SQL it was sent, in
+// order, and its checks.
 export const answerQueries = (
-  validate: (sql: string) => unknown = () => dqlValidation,
+  validate: (sql: string, variables?: string) => unknown = () => dqlValidation,
 ) => {
   const sent: string[] = []
+  const validateQuery = vi.fn(
+    (sql: string, _signal?: AbortSignal, variables?: string) =>
+      Promise.resolve(validate(sql, variables)),
+  )
   const quest = {
     queryRaw: (sql: string) => {
       sent.push(sql)
@@ -111,11 +117,11 @@ export const answerQueries = (
         queryId: `q-${sent.length}`,
       }
     },
-    validateQuery: (sql: string) => Promise.resolve(validate(sql)),
+    validateQuery,
     abort: vi.fn(),
   } as unknown as Client
   registerNotebookAgentDeps({ getQuest: () => quest })
-  return { quest, sent }
+  return { quest, sent, validateQuery }
 }
 
 // The notebook open in the console: the real cell execution behind the live
