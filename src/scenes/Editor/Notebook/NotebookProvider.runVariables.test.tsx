@@ -53,9 +53,10 @@ const Probe = () => {
   return null
 }
 
-// A server that holds every query until the test answers it.
+// A server that holds every query until the test answers it. It keeps the
+// `variables` parameter each query was sent with.
 const server = {
-  sent: [] as string[],
+  sent: [] as Array<string | undefined>,
   held: [] as Array<() => void>,
 }
 
@@ -68,8 +69,11 @@ const holdQueries = () => {
         ? { queryType: "INSERT" }
         : { query: sql, columns: [], timestamp: 0 },
     )) as unknown as typeof questClient.validateQuery)
-  vi.spyOn(questClient, "queryRaw").mockImplementation(((sql: string) => {
-    server.sent.push(sql)
+  vi.spyOn(questClient, "queryRaw").mockImplementation(((
+    sql: string,
+    options?: { variables?: string },
+  ) => {
+    server.sent.push(options?.variables)
     const promise = new Promise((resolve) =>
       server.held.push(() =>
         resolve({
@@ -98,8 +102,9 @@ const answerHeldQueries = async () => {
   })
 }
 
-// The value of @sym in the DECLARE block a sent query carries.
-const declaredSym = (sql: string) => /@sym := ('[A-Z]')/.exec(sql)?.[1] ?? null
+// The value of @sym in the variables a query was sent with.
+const sentSym = (variables: string | undefined) =>
+  /@sym := ('[A-Z]')/.exec(variables ?? "")?.[1] ?? null
 
 const selects = (count: number) =>
   Array.from({ length: count }, (_, i) => `SELECT @sym AS s${i + 1}`)
@@ -125,8 +130,6 @@ type MultiStatementRun = {
   // Statements sent when the variables change; the rest are sent after it.
   sentBeforeChange: number
   start: () => Promise<unknown> | undefined
-  // Only a SELECT carries the notebook DECLARE block.
-  declared: Array<string | null>
 }
 
 const writeScript = [
@@ -156,7 +159,6 @@ const multiStatementRuns: MultiStatementRun[] = [
     cell: {},
     sentBeforeChange: 1,
     start: () => probe.actions?.runCell("c"),
-    declared: ["'A'", null, "'A'"],
   },
   {
     name: "an agent run with a write statement",
@@ -164,7 +166,6 @@ const multiStatementRuns: MultiStatementRun[] = [
     cell: {},
     sentBeforeChange: 1,
     start: agentRunsCell,
-    declared: ["'A'", null, "'A'"],
   },
   {
     name: "a read-only cell run past the limiter",
@@ -172,7 +173,6 @@ const multiStatementRuns: MultiStatementRun[] = [
     cell: {},
     sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
     start: () => probe.actions?.runCell("c"),
-    declared: pastLimiter.map(() => "'A'"),
   },
   {
     name: "a grid refresh past the limiter",
@@ -180,7 +180,6 @@ const multiStatementRuns: MultiStatementRun[] = [
     cell: { result: lastResultOf(pastLimiter) },
     sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
     start: () => probe.engine?.refresh("c"),
-    declared: pastLimiter.map(() => "'A'"),
   },
   {
     name: "a chart refresh past the limiter",
@@ -188,7 +187,6 @@ const multiStatementRuns: MultiStatementRun[] = [
     cell: { mode: "draw" },
     sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
     start: () => probe.engine?.refresh("c"),
-    declared: pastLimiter.map(() => "'A'"),
   },
 ]
 
@@ -232,7 +230,7 @@ beforeEach(() => {
 describe("NotebookProvider run variables", () => {
   it.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
-    async ({ statements, cell, sentBeforeChange, start, declared }) => {
+    async ({ statements, cell, sentBeforeChange, start }) => {
       // Given a run of several statements in flight with @sym = 'A'
       mountCell(statements, cell)
       let ended = false
@@ -246,8 +244,9 @@ describe("NotebookProvider run variables", () => {
       act(() => applySym("'B'"))
       await finishRun(() => ended)
 
-      // Then every statement of the run declared the value read at its start
-      expect(server.sent.map(declaredSym)).toEqual(declared)
+      // Then every statement of the run, the write too, was sent with the
+      // value read at its start
+      expect(server.sent.map(sentSym)).toEqual(statements.map(() => "'A'"))
     },
   )
 
@@ -264,7 +263,7 @@ describe("NotebookProvider run variables", () => {
     })
     await finishRun(() => ended)
 
-    // Then the statement declares the value just applied
-    expect(server.sent.map(declaredSym)).toEqual(["'B'"])
+    // Then the statement is sent with the value just applied
+    expect(server.sent.map(sentSym)).toEqual(["'B'"])
   })
 })
