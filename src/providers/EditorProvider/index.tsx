@@ -24,16 +24,46 @@ import {
 import { useSchemaCompletionProvider } from "../../scenes/Editor/Monaco/questdb-sql/useSchemaCompletionProvider"
 import {
   cloneNotebookViewStateWithCellIdMap,
-  generateId,
   nextCopyLabel,
 } from "../../scenes/Editor/Notebook/notebookUtils"
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
-import { createCell } from "../../store/notebook"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
-import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
 import type { ConversationId } from "../AIConversationProvider/types"
 import { normalizeSql } from "../../utils/formatSql"
 import type { Buffer, PreviewContent } from "../../store/buffers"
+import {
+  type BufferPosition,
+  closedBuffersToDelete,
+  nextOpenPosition,
+  positionsAfterMove,
+  positionsWithout,
+  sortPinnedBuffers,
+} from "../../utils/buffers/tabOrder"
+import {
+  resolveNextActiveBuffer,
+  pushRecentBuffer,
+} from "../../utils/buffers/nextActiveBuffer"
+import { promoteActivePreview } from "../../utils/buffers/previewPromotion"
+import { appendQueryTarget } from "../../utils/buffers/appendQueryTarget"
+import { tabLimitReachedMessage } from "../../utils/buffers/tabLimit"
+import {
+  fetchExampleDashboard,
+  type ExampleDashboardContent,
+} from "../../utils/examples/exampleDashboards"
+import type { ExampleDashboard } from "../SettingsProvider/types"
+import { useSettings } from "../SettingsProvider/context"
+import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
+import {
+  readExampleLink,
+  clearExampleLinkParams,
+  planExampleStartup,
+} from "../../utils/examples/exampleLink"
+import { examplePersonalizationReason } from "../../utils/examples/examplePersonalization"
+import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
+import { stripCellResults } from "../../scenes/Editor/Notebook/notebookUtils"
+import { getValue, setValue } from "../../utils/localStorage"
+import { StoreKey } from "../../utils/localStorage/types"
+import { tabKindOf } from "../../utils/ai/workspaceInfo"
 import type { ExecutionRefs } from "../../scenes/Editor/index"
 import {
   bufferStore,
@@ -44,6 +74,14 @@ import {
   makeFallbackBuffer,
 } from "../../store/buffers"
 import { toast } from "../../components/Toast"
+import { ExampleDashboardLoading } from "./ExampleDashboardLoading"
+import {
+  createNotebookOpeners,
+  exampleErrorMessage,
+  runCellsAutomatically,
+  runNotebookAutomatically,
+  type ExampleRequest,
+} from "./notebookOpeners"
 import { db } from "../../store/db"
 import {
   copyNotebookSnapshots,
@@ -53,12 +91,17 @@ import {
 import { removeNotebookBufferLayouts } from "../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
-import { emitUserAction } from "../../utils/notebooks/notebookAIBridge"
 import {
-  addCellTransition,
+  emitUserAction,
+  getBufferActionSeq,
+} from "../../utils/notebooks/notebookAIBridge"
+import {
+  getController,
   forgetBuffer,
+  noteAgentSwitchedAway,
+  noteNotebookOpening,
+  noteNotebookRemoval,
   releaseArchivedBuffer,
-  withBoundNotebook,
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { enqueueBufferTask } from "../../utils/notebooks/notebookBufferQueue"
@@ -70,13 +113,6 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 export const MAX_TABS = 100
 
 const SNAPSHOT_COPY_ERROR_TOAST_ID = "notebook-snapshot-copy-error"
-
-const CELL_START_RANGE = {
-  startLineNumber: 1,
-  startColumn: 1,
-  endLineNumber: 1,
-  endColumn: 1,
-}
 
 type IStandaloneCodeEditor = editor.IStandaloneCodeEditor
 
@@ -107,6 +143,21 @@ export type ApplyAISQLChangeResult = {
   queryStartOffset?: number
 }
 
+export type RemoveBufferOptions = {
+  // An agent's removal is not reported back to it as a user action, a tab
+  // that no longer exists is an error for it, and the tab it brings on screen
+  // is the agent's opening.
+  initiator?: "user" | "agent"
+  // Whether the editor takes focus once the tab is gone. Off for callers that
+  // keep keyboard focus themselves (the Tabs panel).
+  focus?: boolean
+}
+
+export type DeleteBufferOptions = RemoveBufferOptions & {
+  // Whether another tab is activated when the deleted tab was the active one.
+  activateNext?: boolean
+}
+
 export type EditorContext = {
   editorRef: MutableRefObject<IStandaloneCodeEditor | null>
   monacoRef: MutableRefObject<Monaco | null>
@@ -116,9 +167,23 @@ export type EditorContext = {
   setTabsDisabled: (disabled: boolean) => void
   buffers: Buffer[]
   activeBuffer: Buffer
+  // The tab on screen and the script lock as the latest switch and lock left
+  // them, before React renders them into activeBuffer and tabsDisabled. Code
+  // that decides after an await reads these: a switch or a script that
+  // started meanwhile may not have rendered yet.
+  getActiveBuffer: () => Buffer
+  getActiveBufferId: () => Buffer["id"]
+  getTabsDisabled: () => boolean
   setActiveBuffer: (
     buffer: Buffer,
-    options?: { focus?: boolean; fromSearch?: boolean },
+    options?: {
+      focus?: boolean
+      fromSearch?: boolean
+      // An agent's switch (activate_tab, activate_notebook, or the next tab
+      // after its archive_tab or delete_tab of the tab on screen) is named to
+      // the runs of the notebooks it leaves and opens; a user's switch is not.
+      initiator?: "user" | "agent"
+    },
   ) => Promise<void>
   addBuffer: (
     buffer?: Partial<Buffer>,
@@ -129,8 +194,8 @@ export type EditorContext = {
       signal?: AbortSignal
     },
   ) => Promise<Buffer | undefined>
-  deleteBuffer: (id: number, setActiveBuffer?: boolean) => Promise<void>
-  archiveBuffer: (id: number, initiator?: "user" | "agent") => Promise<void>
+  deleteBuffer: (id: number, options?: DeleteBufferOptions) => Promise<void>
+  archiveBuffer: (id: number, options?: RemoveBufferOptions) => Promise<void>
   duplicateNotebook: (
     id: number,
     options?: { activate?: boolean; signal?: AbortSignal },
@@ -140,19 +205,47 @@ export type EditorContext = {
     buffer?: Partial<Buffer>,
     setNewActiveBuffer?: boolean,
   ) => Promise<void>
-  updateBuffersPositions: (
-    positions: { id: number; position: number }[],
+  closeBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
+  restoreBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
+  keepBufferOpen: (id: number, options?: { focus?: boolean }) => Promise<void>
+  reorderBuffer: (id: number, toIndex: number) => Promise<void>
+  clearArchivedBuffers: () => Promise<void>
+  openExampleDashboard: (example: ExampleDashboard) => Promise<void>
+  // Ids of the example dashboards whose file is being fetched.
+  openingExampleIds: string[]
+  runImportedNotebookCells: (
+    bufferId: number,
+    cellIds: string[],
   ) => Promise<void>
+  openTableNotebook: (table: {
+    name: string
+    designatedTimestamp?: string
+  }) => Promise<void>
   editorReadyTrigger: (editor: IStandaloneCodeEditor) => void
-  setTemporaryBuffer: (buffer: Buffer) => Promise<void>
-  temporaryBufferId: number | null
+  previewBuffer: (id: number) => Promise<void>
+  discardPreview: () => Promise<void>
   queryParamProcessedRef: MutableRefObject<boolean>
   isNavigatingFromSearchRef: MutableRefObject<boolean>
+  // Opens the AI preview tab, or updates the existing one (also one still
+  // being added), and activates it; while a script locks the tabs, only in
+  // the background.
   showPreviewBuffer: (content: PreviewBufferContent) => Promise<void>
+  // Closes the AI preview tabs. While a script locks the tabs, keyboard focus
+  // stays where it is.
   closePreviewBuffer: () => Promise<void>
+  // Puts an AI suggestion into the tab on screen. Refused while a script
+  // locks the tabs: the tab on screen is the one running it.
   applyAISQLChange: (options: ApplyAISQLChangeOptions) => ApplyAISQLChangeResult
+  // The AI chat's way to bring a tab on screen. Resolves whether the tab is
+  // on screen once the switch has settled, with the tabs still free, so that
+  // the caller may change the editor: a running script locks the tabs, and
+  // then no tab is switched and the editor is left as it is.
+  showBufferForAI: (bufferId: number, settleMs?: number) => Promise<boolean>
   executionRefs: MutableRefObject<ExecutionRefs>
   cleanupExecutionRefs: (bufferId: number) => void
+  // Resolves whether the query is still where its key says, so that the
+  // caller need not open a copy. It is then shown and highlighted in its tab,
+  // unless a script locks the tabs: the running editor is left as it is.
   highlightQuery: (queryKey: QueryKey, bufferId: number) => Promise<boolean>
 }
 
@@ -165,24 +258,176 @@ const defaultValues = {
   setTabsDisabled: () => undefined,
   buffers: [],
   activeBuffer: fallbackBuffer,
+  getActiveBuffer: () => fallbackBuffer,
+  getActiveBufferId: () => fallbackBuffer.id,
+  getTabsDisabled: () => false,
   setActiveBuffer: () => Promise.resolve(),
   addBuffer: () => Promise.resolve(fallbackBuffer),
   deleteBuffer: () => Promise.resolve(),
   archiveBuffer: () => Promise.resolve(),
   duplicateNotebook: () => Promise.resolve(undefined),
   updateBuffer: () => Promise.resolve(),
-  updateBuffersPositions: () => Promise.resolve(),
+  closeBuffer: () => Promise.resolve(),
+  restoreBuffer: () => Promise.resolve(),
+  keepBufferOpen: () => Promise.resolve(),
+  reorderBuffer: () => Promise.resolve(),
+  clearArchivedBuffers: () => Promise.resolve(),
+  openExampleDashboard: () => Promise.resolve(),
+  openingExampleIds: [],
+  runImportedNotebookCells: () => Promise.resolve(),
+  openTableNotebook: () => Promise.resolve(),
   editorReadyTrigger: () => undefined,
-  setTemporaryBuffer: () => Promise.resolve(),
-  temporaryBufferId: null,
+  previewBuffer: () => Promise.resolve(),
+  discardPreview: () => Promise.resolve(),
   queryParamProcessedRef: { current: false },
   isNavigatingFromSearchRef: { current: false },
   showPreviewBuffer: () => Promise.resolve(),
   closePreviewBuffer: () => Promise.resolve(),
   applyAISQLChange: () => ({ success: false }),
+  showBufferForAI: () => Promise.resolve(false),
   executionRefs: { current: {} },
   cleanupExecutionRefs: () => undefined,
   highlightQuery: () => Promise.resolve(false),
+}
+
+type ExampleFetchResult =
+  | { ok: true; content: ExampleDashboardContent }
+  | { ok: false; error: unknown }
+
+const isPendingImportDeletion = (buffer: Buffer) =>
+  (buffer as Record<string, unknown>)._markedForDeletion === true
+
+// The stored tabs without the rows a running import is about to delete.
+const loadStoredBuffers = async () =>
+  (await bufferStore.getAll()).filter(
+    (buffer) => !isPendingImportDeletion(buffer),
+  )
+
+type AddBufferOptions = NonNullable<Parameters<EditorContext["addBuffer"]>[1]>
+
+export type AddedBuffer = {
+  buffer: Buffer
+  // The number of stored tabs afterwards.
+  count: number
+  // An open tab was returned and no tab was added: the example's open copy,
+  // or the AI preview tab, updated with the new preview.
+  reused: boolean
+}
+
+// addBuffer, also telling whether the example's open copy was used instead of
+// adding a tab.
+export type AddOrReuseBuffer = (
+  ...args: Parameters<EditorContext["addBuffer"]>
+) => Promise<AddedBuffer | undefined>
+
+const isOpenPreviewBuffer = (buffer: Buffer) =>
+  buffer.isPreviewBuffer === true && !buffer.archived
+
+// Adds a tab in one store transaction, named and placed from the stored tabs:
+// a render's tab list can miss a tab another request or console tab has just
+// added. A tab for an example (`templateId`) is not added while a copy of that
+// example is open, and the open copy is returned instead: console tabs or
+// requests that load the same example together leave one copy. Likewise there
+// is one AI preview tab: a preview added while one is open, or is being
+// added, replaces its content. Resolves undefined at the tab limit.
+const addStoredBuffer = (
+  newBuffer: Partial<Buffer> | undefined,
+  {
+    afterBufferId,
+    signal,
+  }: Pick<AddBufferOptions, "afterBufferId" | "signal"> = {},
+): Promise<AddedBuffer | undefined> => {
+  const fallback = makeFallbackBuffer(bufferTypeOf(newBuffer ?? {}))
+  return db.transaction("rw", db.buffers, async () => {
+    const storedBuffers = await loadStoredBuffers()
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    const openExample =
+      newBuffer?.templateId === undefined
+        ? undefined
+        : findOpenExampleCopy(storedBuffers, newBuffer.templateId)
+    if (openExample) {
+      return { buffer: openExample, count: storedBuffers.length, reused: true }
+    }
+    const openPreview = newBuffer?.isPreviewBuffer
+      ? storedBuffers.find(isOpenPreviewBuffer)
+      : undefined
+    if (openPreview) {
+      const preview = {
+        label: newBuffer?.label ?? openPreview.label,
+        previewContent: newBuffer?.previewContent,
+      }
+      await db.buffers.update(openPreview.id as number, preview)
+      return {
+        buffer: { ...openPreview, ...preview },
+        count: storedBuffers.length,
+        reused: true,
+      }
+    }
+    if (storedBuffers.length >= MAX_TABS) return undefined
+
+    const currentDefaultTabNumbers = storedBuffers
+      .filter((buffer) => {
+        if (!buffer.label.startsWith(fallback.label)) return false
+        if (newBuffer?.notebookViewState)
+          return buffer.notebookViewState !== undefined
+        if (newBuffer?.metricsViewState)
+          return buffer.metricsViewState !== undefined
+        return true
+      })
+      .map((buffer) => buffer.label.slice(fallback.label.length + 1))
+      .filter(Boolean)
+      .map((n) => parseInt(n, 10))
+      .sort()
+
+    const nextNumber = () => {
+      for (let i = 0; i <= currentDefaultTabNumbers.length; i++) {
+        const next = i + 1
+        if (!currentDefaultTabNumbers.includes(next)) {
+          return next
+        }
+      }
+    }
+
+    const activeBuffers = sortPinnedBuffers(storedBuffers)
+    const insertAfter =
+      afterBufferId !== undefined
+        ? activeBuffers.find((b) => b.id === afterBufferId)
+        : undefined
+    const position = insertAfter
+      ? insertAfter.position + 1
+      : nextOpenPosition(storedBuffers)
+
+    const buffer = makeBuffer({
+      ...newBuffer,
+      label: newBuffer?.label ?? `${fallback.label} ${nextNumber()}`,
+      position,
+    })
+
+    if (insertAfter) {
+      const toShift = activeBuffers.filter(
+        (b) => typeof b.id === "number" && b.position >= position,
+      )
+      for (const b of toShift) {
+        if (signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError")
+        }
+        await db.buffers.update(b.id as number, {
+          position: b.position + 1,
+        })
+      }
+    }
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError")
+    }
+    const id = await db.buffers.add(buffer)
+    return {
+      buffer: { ...buffer, id },
+      count: storedBuffers.length + 1,
+      reused: false,
+    }
+  })
 }
 
 const EditorContext = createContext<EditorContext>(defaultValues)
@@ -197,14 +442,22 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   const [temporaryBufferId, setTemporaryBufferId] = useState<number | null>(
     null,
   )
-  const [tabsDisabled, setTabsDisabled] = useState(false)
+  const [tabsDisabled, setTabsDisabledState] = useState(false)
+  const tabsDisabledRef = useRef(false)
+  const setTabsDisabled = useCallback((disabled: boolean) => {
+    tabsDisabledRef.current = disabled
+    setTabsDisabledState(disabled)
+  }, [])
+  const getTabsDisabled = useCallback(() => tabsDisabledRef.current, [])
   const rawBuffers = useLiveQuery(bufferStore.getAll, [])
   const buffers = useMemo(() => {
     if (!rawBuffers) return undefined
-    return rawBuffers.map((buffer) => ({
-      ...buffer,
-      isTemporary: buffer.id === temporaryBufferId,
-    }))
+    return rawBuffers
+      .filter((buffer) => !isPendingImportDeletion(buffer))
+      .map((buffer) => ({
+        ...buffer,
+        isTemporary: buffer.id === temporaryBufferId,
+      }))
   }, [rawBuffers, temporaryBufferId])
 
   const activeBufferId = useLiveQuery(
@@ -214,78 +467,201 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [activeBuffer, setActiveBufferState] = useState<Buffer>(fallbackBuffer)
   const activeBufferRef = useRef(activeBuffer)
+  const getActiveBuffer = useCallback(() => activeBufferRef.current, [])
+  const getActiveBufferId = useCallback(() => activeBufferRef.current.id, [])
+  const focusEditorOnMountRef = useRef(true)
+  const recentBufferIdsRef = useRef<number[]>([])
+  const bufferSwitchQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const bufferRemovalQueueRef = useRef<Promise<void>>(Promise.resolve())
   const searchUpdateTimeoutRef = useRef<number | null>(null)
   const queryParamProcessedRef = useRef(false)
   const isNavigatingFromSearchRef = useRef(false)
 
   const ranOnce = useRef(false)
 
-  useSchemaCompletionProvider(loadedMonaco)
+  // Showcase deployments open the first example dashboard for a first-time
+  // visitor, so the first paint is live charts rather than an empty editor.
+  // The file is fetched the moment the provider mounts, in parallel with the
+  // IndexedDB read, and the tab is created before the first render below.
+  // Decided once per browser, on the first load: after that the visitor's own
+  // tabs decide.
+  const { consoleConfig } = useSettings()
+  const [exampleLink] = useState(() =>
+    readExampleLink({
+      search: window.location.search,
+      consoleConfig,
+      autoOpened: getValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED) !== "",
+    }),
+  )
+  const startupExample = exampleLink.fetchExample
+  const autoOpenRef = useRef<Promise<ExampleFetchResult> | null>(null)
+  if (autoOpenRef.current === null && startupExample) {
+    autoOpenRef.current = fetchExampleDashboard(startupExample.path).then(
+      (content): ExampleFetchResult => ({ ok: true, content }),
+      (error: unknown): ExampleFetchResult => ({ ok: false, error }),
+    )
+  }
+  const [autoOpenedId, setAutoOpenedId] = useState<number | null>(null)
+  // The first example is being fetched for a first-time visitor: a spinner
+  // stands in for the console until the tab exists or the fetch fails.
+  const [loadingFirstExample, setLoadingFirstExample] = useState(false)
 
-  const getNextPosition = useCallback(() => {
-    if (!buffers) return 0
-    const activeBuffers = buffers.filter((b) => !b.archived || b.isTemporary)
-    return Math.max(...activeBuffers.map((b) => b.position), -1) + 1
-  }, [buffers])
+  // One request per example or table at a time: a double-click must not create
+  // two tabs while the first is still being fetched or written.
+  const exampleRequestsRef = useRef(new Map<string, Promise<void>>())
+  // The example the user asked for last: only its tab is activated when it
+  // loads, whichever example's file arrives first, and only while the tab
+  // active at that request still is.
+  const lastExampleRequestRef = useRef<ExampleRequest | null>(null)
+  const [openingExampleIds, setOpeningExampleIds] = useState<string[]>([])
+  const tableNotebookRequestsRef = useRef(new Map<string, Promise<void>>())
+
+  // A notebook whose example is no longer configured (the operator removed or
+  // renamed it) becomes a regular notebook: listed with the user's tabs and
+  // kept in history when closed.
+  const exampleIds = useMemo(
+    () =>
+      new Set(
+        hasExampleDashboards(consoleConfig)
+          ? consoleConfig.exampleDashboards.map((example) => example.id)
+          : [],
+      ),
+    [consoleConfig],
+  )
+  useEffect(() => {
+    if (!rawBuffers) return
+    const stale = rawBuffers.filter(
+      (buffer) =>
+        typeof buffer.id === "number" &&
+        buffer.templateId !== undefined &&
+        !exampleIds.has(buffer.templateId),
+    )
+    if (stale.length === 0) return
+    void db
+      .transaction("rw", db.buffers, async () => {
+        for (const buffer of stale) {
+          await db.buffers.update(buffer.id as number, {
+            templateId: undefined,
+          })
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("Could not detach removed example dashboards:", error)
+      })
+  }, [rawBuffers, exampleIds])
+
+  useSchemaCompletionProvider(loadedMonaco)
 
   const cleanupExecutionRefs = useCallback((bufferId: number) => {
     delete executionRefs.current[bufferId.toString()]
   }, [])
 
   const setActiveBuffer = useCallback(
-    async (
+    (
       buffer: Buffer,
-      options?: { focus?: boolean; fromSearch?: boolean },
+      options?: Parameters<EditorContext["setActiveBuffer"]>[1],
     ) => {
-      try {
-        const currentActiveBufferId = (await bufferStore.getActiveId())?.value
+      const switchBuffer = async () => {
+        try {
+          const currentActiveBufferId = (await bufferStore.getActiveId())?.value
 
-        if (currentActiveBufferId) {
-          if (buffer.id === currentActiveBufferId) {
-            activeBufferRef.current = buffer
-            setActiveBufferState(buffer)
-            return
-          }
-        }
-
-        await bufferStore.setActiveId(buffer.id as number)
-        activeBufferRef.current = buffer
-        setActiveBufferState(buffer)
-
-        if (options?.fromSearch) {
-          isNavigatingFromSearchRef.current = true
-        }
-
-        if (
-          editorRef.current &&
-          monacoRef.current &&
-          !buffer.notebookViewState
-        ) {
-          const currentModel = editorRef.current.getModel()
-          if (currentModel) {
-            currentModel.dispose()
+          // Already active only if it is also the tab on screen: the stored id
+          // alone can lag behind (see activateStored).
+          if (currentActiveBufferId) {
+            if (
+              buffer.id === currentActiveBufferId &&
+              activeBufferRef.current.id === buffer.id
+            ) {
+              activeBufferRef.current = buffer
+              setActiveBufferState(buffer)
+              return
+            }
           }
 
-          const model = monacoRef.current.editor.createModel(
-            buffer.value,
-            QuestDBLanguageName,
+          const previousBufferId = activeBufferRef.current.id
+          const previousBuffer =
+            typeof previousBufferId === "number"
+              ? await bufferStore.getById(previousBufferId)
+              : undefined
+
+          await bufferStore.setActiveId(buffer.id as number)
+          const recentIds = recentBufferIdsRef.current.filter(
+            (id) => id !== buffer.id,
           )
-          editorRef.current.setModel(model)
-          clearModelMarkers(monacoRef.current, editorRef.current)
+          recentBufferIdsRef.current =
+            previousBuffer &&
+            !previousBuffer.archived &&
+            !previousBuffer.isTemporary
+              ? pushRecentBuffer(recentIds, previousBuffer.id as number)
+              : recentIds
+          // Before the switch unmounts the open notebook: its runs report the
+          // agent's switch, not the user leaving.
+          if (
+            options?.initiator === "agent" &&
+            previousBuffer?.notebookViewState &&
+            previousBuffer.id !== buffer.id
+          ) {
+            noteAgentSwitchedAway(previousBuffer.id as number)
+          }
+          // Before the switch mounts the notebook it opens: its background
+          // runs report the agent's own opening, not the user's.
+          noteNotebookOpening(buffer.id as number, options?.initiator ?? "user")
+          activeBufferRef.current = buffer
+          focusEditorOnMountRef.current = options?.focus !== false
+          setActiveBufferState(buffer)
 
-          if (buffer.editorViewState) {
-            editorRef.current.restoreViewState(buffer.editorViewState)
+          if (options?.fromSearch) {
+            isNavigatingFromSearchRef.current = true
           }
 
-          if (options?.focus !== false) {
-            editorRef.current.focus()
+          if (
+            editorRef.current &&
+            monacoRef.current &&
+            !buffer.notebookViewState
+          ) {
+            const currentModel = editorRef.current.getModel()
+            if (currentModel) {
+              currentModel.dispose()
+            }
+
+            const model = monacoRef.current.editor.createModel(
+              buffer.value,
+              QuestDBLanguageName,
+            )
+            editorRef.current.setModel(model)
+            clearModelMarkers(monacoRef.current, editorRef.current)
+
+            if (buffer.editorViewState) {
+              editorRef.current.restoreViewState(buffer.editorViewState)
+            }
+
+            if (options?.focus !== false) {
+              editorRef.current.focus()
+            }
           }
+        } catch (e) {
+          console.warn("Error setting active buffer:", e)
         }
-      } catch (e) {
-        console.warn("Error setting active buffer:", e)
       }
+      const request = bufferSwitchQueueRef.current.then(switchBuffer)
+      bufferSwitchQueueRef.current = request
+      return request
     },
     [],
+  )
+
+  const showBufferForAI: EditorContext["showBufferForAI"] = useCallback(
+    async (bufferId, settleMs = 100) => {
+      if (tabsDisabledRef.current) return false
+      if (activeBufferRef.current.id !== bufferId) {
+        const buffer = await bufferStore.getById(bufferId)
+        if (!buffer || buffer.archived || tabsDisabledRef.current) return false
+        await setActiveBuffer(buffer)
+      }
+      await new Promise((resolve) => setTimeout(resolve, settleMs))
+      return !tabsDisabledRef.current && activeBufferRef.current.id === bufferId
+    },
+    [setActiveBuffer],
   )
 
   const highlightQuery = useCallback(
@@ -301,11 +677,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         return false
       }
 
-      const targetBuffer = buffers?.find((b) => b.id === bufferId)
-      if (targetBuffer && activeBuffer.id !== bufferId) {
-        await setActiveBuffer(targetBuffer)
-        await new Promise((resolve) => setTimeout(resolve, 100))
-      }
+      // A running script locks the tabs: the editor running it is neither
+      // switched nor moved, here or once the tab switch has settled.
+      if (!(await showBufferForAI(bufferId))) return true
 
       if (!editorRef.current) {
         return false
@@ -349,10 +723,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
       return true
     },
-    [buffers, activeBuffer.id, setActiveBuffer],
+    [showBufferForAI],
   )
 
-  const addBuffer: EditorContext["addBuffer"] = useCallback(
+  const addOrReuseBuffer: AddOrReuseBuffer = useCallback(
     async (
       newBuffer,
       { shouldSelectAll = false, afterBufferId, activate = true, signal } = {},
@@ -360,97 +734,27 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       if (signal?.aborted) {
         throw new DOMException("Aborted", "AbortError")
       }
-      if (buffers && buffers.length >= MAX_TABS) {
-        toast.error(
-          `Tab limit reached (${MAX_TABS}). Please clear history to free up space.`,
-        )
+      const added = await addStoredBuffer(newBuffer, { afterBufferId, signal })
+      if (!added) {
+        toast.error(tabLimitReachedMessage(MAX_TABS))
         return undefined
       }
 
-      const bufferType = bufferTypeOf(newBuffer ?? {})
-
-      void trackEvent(ConsoleEvent.TAB_ADD, {
-        type: bufferType,
-        count: (buffers?.length ?? 0) + 1,
-      })
-
-      const fallback = makeFallbackBuffer(bufferType)
-
-      const currentDefaultTabNumbers = (
-        await db.buffers
-          .filter((buffer) => {
-            if (!buffer.label.startsWith(fallback.label)) return false
-            if (newBuffer?.notebookViewState)
-              return buffer.notebookViewState !== undefined
-            if (newBuffer?.metricsViewState)
-              return buffer.metricsViewState !== undefined
-            return true
-          })
-          .toArray()
-      )
-        .map((buffer) => buffer.label.slice(fallback.label.length + 1))
-        .filter(Boolean)
-        .map((n) => parseInt(n, 10))
-        .sort()
-
-      const nextNumber = () => {
-        for (let i = 0; i <= currentDefaultTabNumbers.length; i++) {
-          const next = i + 1
-          if (!currentDefaultTabNumbers.includes(next)) {
-            return next
-          }
-        }
-      }
-
-      const activeBuffers = buffers
-        ? buffers.filter((b) => !b.archived && !b.isTemporary)
-        : []
-      const insertAfter =
-        afterBufferId !== undefined
-          ? activeBuffers.find((b) => b.id === afterBufferId)
-          : undefined
-      const position = insertAfter
-        ? insertAfter.position + 1
-        : activeBuffers.length
-
-      const buffer = makeBuffer({
-        ...newBuffer,
-        label: newBuffer?.label ?? `${fallback.label} ${nextNumber()}`,
-        position,
-      })
-
-      let id: number
-      if (insertAfter) {
-        const toShift = activeBuffers.filter(
-          (b) => typeof b.id === "number" && b.position >= position,
-        )
-        id = await db.transaction("rw", db.buffers, async () => {
-          for (const b of toShift) {
-            if (signal?.aborted) {
-              throw new DOMException("Aborted", "AbortError")
-            }
-            await db.buffers.update(b.id as number, {
-              position: b.position + 1,
-            })
-          }
-          if (signal?.aborted) {
-            throw new DOMException("Aborted", "AbortError")
-          }
-          return db.buffers.add(buffer)
+      const { buffer, count, reused } = added
+      if (!reused) {
+        void trackEvent(ConsoleEvent.TAB_ADD, {
+          type: bufferTypeOf(newBuffer ?? {}),
+          count,
         })
-      } else {
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError")
-        }
-        id = await db.buffers.add(buffer)
       }
 
-      if (activate) {
+      const shouldActivate = activate && !tabsDisabledRef.current
+      if (shouldActivate) {
         await setActiveBuffer(buffer, { focus: true })
       }
 
       if (
-        activate &&
+        shouldActivate &&
         shouldSelectAll &&
         editorRef.current &&
         !newBuffer?.notebookViewState
@@ -461,17 +765,19 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      return { id, ...buffer }
+      return added
     },
-    [buffers, setActiveBuffer],
+    [setActiveBuffer],
+  )
+
+  const addBuffer: EditorContext["addBuffer"] = useCallback(
+    async (newBuffer, options) =>
+      (await addOrReuseBuffer(newBuffer, options))?.buffer,
+    [addOrReuseBuffer],
   )
 
   const showPreviewBuffer: EditorContext["showPreviewBuffer"] = useCallback(
     async (content) => {
-      const existingPreviewBuffer = buffers?.find(
-        (b) => b.isPreviewBuffer && !b.archived,
-      )
-
       const previewContent: PreviewContent =
         content.type === "diff"
           ? {
@@ -487,31 +793,16 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const label = content.type === "diff" ? "AI Suggestion" : "Preview"
 
-      if (existingPreviewBuffer && existingPreviewBuffer.id) {
-        await bufferStore.update(existingPreviewBuffer.id, {
-          previewContent,
-          label,
-        })
-        const updatedBuffer = {
-          ...existingPreviewBuffer,
-          previewContent,
-          label,
-        }
-        await setActiveBuffer(updatedBuffer)
-      } else {
-        const position = buffers
-          ? buffers.filter((b) => !b.archived && !b.isTemporary).length
-          : 0
-        await addBuffer({
-          label,
-          value: "",
-          isPreviewBuffer: true,
-          position,
-          previewContent,
-        })
-      }
+      // The stored tabs decide whether the preview tab exists: a second click
+      // before the tab list re-renders updates the tab the first one adds.
+      await addOrReuseBuffer({
+        label,
+        value: "",
+        isPreviewBuffer: true,
+        previewContent,
+      })
     },
-    [buffers, setActiveBuffer, addBuffer],
+    [addOrReuseBuffer],
   )
 
   useEffect(() => {
@@ -525,18 +816,135 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [])
 
   useEffect(() => {
-    if (!ranOnce.current && buffers && activeBufferId) {
+    if (ranOnce.current || !buffers || !activeBufferId) return
+    ranOnce.current = true
+
+    const activateStored = () => {
       const buffer =
-        buffers?.find((buffer) => buffer.id === activeBufferId) ?? buffers[0]
+        buffers.find((buffer) => buffer.id === activeBufferId) ?? buffers[0]
       const activeBuffers = buffers.filter((b) => !b.archived)
       const nextBuffer = buffer.archived
         ? (activeBuffers[0] ?? fallbackBuffer)
         : buffer
       activeBufferRef.current = nextBuffer
       setActiveBufferState(nextBuffer)
-      ranOnce.current = true
+      // The stored id can point at a closed tab (the page was reloaded during
+      // its preview). Store the tab actually shown, or the next switch to the
+      // closed tab is taken for a no-op and keeps this tab's editor model.
+      if (
+        typeof nextBuffer.id === "number" &&
+        nextBuffer.id !== activeBufferId
+      ) {
+        void bufferStore.setActiveId(nextBuffer.id)
+      }
     }
+
+    clearExampleLinkParams()
+    const startup = planExampleStartup(exampleLink, buffers, MAX_TABS)
+    if (startup.kind === "stored") {
+      if (startup.error) toast.error(startup.error)
+      if (startup.markAutoOpened)
+        setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      activateStored()
+      return
+    }
+    if (startup.kind === "reuse") {
+      const open = startup.buffer
+      activeBufferRef.current = open
+      setActiveBufferState(open)
+      void bufferStore.setActiveId(open.id as number)
+      void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
+        id: startup.example.id,
+        source: "link",
+        reused: true,
+      })
+      return
+    }
+    const pending = autoOpenRef.current
+    if (!pending) {
+      activateStored()
+      return
+    }
+    // First visit on a showcase deployment, or a template link: create the
+    // example tab and make it the active one. A spinner shows while the file is
+    // fetched; a file that cannot be loaded is reported once and the visitor
+    // gets the stored tab. A copy another console tab opened meanwhile is
+    // activated instead of adding a second one.
+    const { example, source, markAutoOpened } = startup
+    setLoadingFirstExample(true)
+    void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
+      id: example.id,
+      source,
+      reused: false,
+    })
+    void pending.then(async (result) => {
+      if (!result.ok) {
+        void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
+          templateId: example.id,
+          source,
+          outcome: "error",
+        })
+        console.error("Could not load the example dashboard:", result.error)
+        toast.error(exampleErrorMessage(example.title, result.error))
+        if (markAutoOpened)
+          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+        activateStored()
+        setLoadingFirstExample(false)
+        return
+      }
+      try {
+        const added = await addStoredBuffer({
+          label: example.title,
+          notebookViewState: result.content.notebookViewState,
+          templateId: example.id,
+        })
+        if (!added) throw new Error(tabLimitReachedMessage(MAX_TABS))
+        const { buffer, reused } = added
+        const id = buffer.id as number
+        await bufferStore.setActiveId(id)
+        if (markAutoOpened)
+          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+        activeBufferRef.current = buffer
+        setActiveBufferState(buffer)
+        // The console tab that added the copy runs its cells.
+        if (!reused) setAutoOpenedId(id)
+        void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
+          templateId: example.id,
+          source,
+          outcome: "success",
+        })
+      } catch (error) {
+        void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
+          templateId: example.id,
+          source,
+          outcome: "error",
+        })
+        console.error("Could not open the example dashboard:", error)
+        toast.error(exampleErrorMessage(example.title, error))
+        activateStored()
+      }
+      setLoadingFirstExample(false)
+    })
   }, [buffers, activeBufferId])
+
+  // The notebook has to be mounted (the provider renders children only once an
+  // active buffer exists and the loading spinner is gone) before its cells can
+  // be run.
+  useEffect(() => {
+    if (
+      loadingFirstExample ||
+      autoOpenedId === null ||
+      activeBuffer.id !== autoOpenedId
+    ) {
+      return
+    }
+    void runNotebookAutomatically(autoOpenedId)
+    setAutoOpenedId(null)
+  }, [autoOpenedId, activeBuffer.id, loadingFirstExample])
+
+  if (loadingFirstExample && startupExample) {
+    return <ExampleDashboardLoading title={startupExample.title} />
+  }
 
   if (!buffers || !activeBufferId || activeBuffer === fallbackBuffer) {
     return null
@@ -547,7 +955,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     payload,
     setNewActiveBuffer = false,
   ) => {
-    const editorViewState = editorRef.current?.saveViewState()
+    // The SQL editor holds the active tab's cursor and scroll; for any other
+    // tab it would save the active tab's position as that tab's.
+    const editorViewState =
+      id === activeBufferRef.current.id
+        ? editorRef.current?.saveViewState()
+        : undefined
     const bufferType = await bufferStore.getBufferTypeById(id)
     let newPosition = null
 
@@ -555,18 +968,26 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       if (payload.isTemporary) {
         setTemporaryBufferId(id)
       } else if (id === temporaryBufferId) {
-        if (payload?.archived === false) {
-          newPosition = getNextPosition()
-        } else {
+        if (payload.archived !== false) {
           newPosition = -1
+        } else if (payload.position === undefined) {
+          newPosition = nextOpenPosition(buffers)
         }
         setTemporaryBufferId(null)
       }
     }
 
     const { isTemporary: _, ...dbPayload } = payload || {}
+    const isPreviewContentWrite =
+      id === temporaryBufferId && !(payload && "isTemporary" in payload)
+    const {
+      value: _value,
+      metricsViewState: _metrics,
+      notebookViewState: _notebook,
+      ...previewSafePayload
+    } = dbPayload
     const effectivePayload = {
-      ...dbPayload,
+      ...(isPreviewContentWrite ? previewSafePayload : dbPayload),
       ...(newPosition !== null ? { position: newPosition } : {}),
     }
 
@@ -577,6 +998,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
           ? { editorViewState }
           : {}),
       })
+    }
+    const promotedActive = promoteActivePreview(activeBufferRef.current, id, {
+      ...payload,
+      ...effectivePayload,
+    })
+    if (promotedActive) {
+      activeBufferRef.current = promotedActive
+      setActiveBufferState(promotedActive)
     }
     if (setNewActiveBuffer) {
       await setActiveBufferOnRemoved(id)
@@ -605,53 +1034,110 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }
 
-  const setActiveBufferOnRemoved = async (id: number) => {
+  const setActiveBufferOnRemoved = async (
+    id: number,
+    focus = true,
+    snapshot: Buffer[] = buffers,
+    initiator: "user" | "agent" = "user",
+  ) => {
     const activeBufferId = (await bufferStore.getActiveId())?.value
+    recentBufferIdsRef.current = recentBufferIdsRef.current.filter(
+      (recentId) => recentId !== id,
+    )
     if (typeof activeBufferId !== "undefined" && activeBufferId === id) {
-      const nextActive = await db.buffers
-        .toCollection()
-        .filter((buffer) => {
-          return (
-            !buffer.archived &&
-            !(buffer.id === temporaryBufferId || buffer.id === id)
-          )
-        })
-        .last()
-      await setActiveBuffer(nextActive ?? fallbackBuffer)
-    } else {
+      const nextActive = await resolveNextActiveBuffer({
+        snapshot,
+        loadStored: loadStoredBuffers,
+        removedId: id,
+        recentIds: recentBufferIdsRef.current,
+        previewId: temporaryBufferId,
+      })
+      await setActiveBuffer(nextActive ?? fallbackBuffer, { focus, initiator })
+    } else if (focus) {
       editorRef.current?.focus()
     }
   }
 
-  const archiveBuffer: EditorContext["archiveBuffer"] = async (
-    id,
-    initiator = "user",
+  // `ifGone`: a removal whose tab no longer exists. An agent's tool is told
+  // so; the user's own removal, and the AI preview tab's, which two paths may
+  // close at once, have nothing left to do.
+  const enqueueBufferRemoval = (
+    id: number,
+    initiator: "user" | "agent",
+    remove: (target: Buffer, snapshot: Buffer[]) => Promise<void>,
+    ifGone: "error" | "ignore" = initiator === "agent" ? "error" : "ignore",
   ) => {
-    // Snapshot before write — live query refresh makes post-update read unreliable.
-    const wasNotebook = !!buffers.find((b) => b.id === id)?.notebookViewState
-    await updateBuffer(id, {
-      archived: true,
-      archivedAt: new Date().getTime(),
-      position: -1,
-    })
-    await setActiveBufferOnRemoved(id)
-    eventBus.publish(EventType.BUFFERS_UPDATED, {
-      type: "archive",
-      bufferId: id,
-    })
-    if (wasNotebook) {
-      if (initiator === "user") {
-        emitUserAction({ kind: "user_archived_notebook", bufferId: id })
+    const result = bufferRemovalQueueRef.current.then(async () => {
+      const stored = await loadStoredBuffers()
+      const target = stored.find((buffer) => buffer.id === id)
+      if (!target) {
+        if (ifGone === "error") {
+          throw new NotebookToolError("deleted", `Tab ${id} no longer exists.`)
+        }
+        return
       }
-      releaseArchivedBuffer(id)
-    }
+      if (
+        !target.archived &&
+        !target.isPreviewBuffer &&
+        sortPinnedBuffers(stored).length <= 1
+      ) {
+        const error = new NotebookToolError(
+          "last_tab",
+          "Cannot close or delete the only open tab. Create another tab first.",
+        )
+        if (initiator === "agent") throw error
+        toast.error(error.message)
+        return
+      }
+      await remove(target, stored)
+    })
+    bufferRemovalQueueRef.current = result.catch(() => undefined)
+    return result
   }
+
+  const archiveBuffer: EditorContext["archiveBuffer"] = (
+    id,
+    { initiator = "user", focus } = {},
+  ) =>
+    enqueueBufferRemoval(id, initiator, async (target, snapshot) => {
+      if (target.archived) return
+      await updateBuffer(id, {
+        archived: true,
+        archivedAt: new Date().getTime(),
+        position: -1,
+        // An explicitly archived example becomes a recoverable personal copy.
+        // The example menu can then open a fresh copy of the template.
+        ...(target.templateId !== undefined ? { templateId: undefined } : {}),
+      })
+      // Before the switch unmounts the open notebook: its runs report the
+      // archive, not the user leaving.
+      if (target.notebookViewState) noteNotebookRemoval(id, "notebook_archived")
+      await setActiveBufferOnRemoved(id, focus, snapshot, initiator)
+      await compactPositionsAfterRemoval(target, snapshot)
+      eventBus.publish(EventType.BUFFERS_UPDATED, {
+        type: "archive",
+        bufferId: id,
+      })
+      if (initiator === "user") {
+        emitUserAction({
+          kind: "user_archived_tab",
+          bufferId: id,
+          tabKind: tabKindOf(target),
+          label: target.label,
+        })
+      }
+      if (target.notebookViewState) {
+        releaseArchivedBuffer(id)
+      }
+    })
 
   const duplicateNotebook: EditorContext["duplicateNotebook"] = async (
     id,
     { activate = true, signal } = {},
   ) => {
-    const source = buffers.find((b) => b.id === id)
+    // The stored row: the render-time list can miss what an earlier call of
+    // the same agent tool batch changed, such as the name the copy follows.
+    const source = await bufferStore.getById(id)
     const sourceView = source?.notebookViewState
     if (!sourceView) return undefined
 
@@ -684,6 +1170,11 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     )
     if (!duplicate?.id) return undefined
     const duplicateId = duplicate.id
+    if (source.templateId !== undefined) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_COPY, {
+        templateId: source.templateId,
+      })
+    }
 
     const resultsCopied = enqueueBufferTask(duplicateId, async () => {
       try {
@@ -708,64 +1199,296 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     return duplicate
   }
 
-  const deleteBuffer: EditorContext["deleteBuffer"] = async (
-    id,
-    setActiveBuffer = true,
+  const deleteBufferNow = async (
+    target: Buffer,
+    snapshot: Buffer[],
+    {
+      activateNext = true,
+      initiator = "user",
+      focus,
+    }: DeleteBufferOptions = {},
   ) => {
-    const wasNotebook = !!buffers.find((b) => b.id === id)?.notebookViewState
+    const id = target.id as number
     await bufferStore.delete(id)
+    // Before the switch unmounts the open notebook: its runs report the
+    // deletion, not the user leaving.
+    if (target.notebookViewState) noteNotebookRemoval(id, "notebook_deleted")
     cleanupExecutionRefs(id)
-    if (setActiveBuffer) {
-      await setActiveBufferOnRemoved(id)
+    // Deleting the previewed tab ends the preview; don't keep pointing at a
+    // row that no longer exists.
+    if (id === temporaryBufferId) {
+      setTemporaryBufferId(null)
+    }
+    // The AI preview tab closes on the user's Accept, Reject, Send or X:
+    // the tab it leaves for is the user's opening, not the agent's.
+    if (activateNext) {
+      await setActiveBufferOnRemoved(
+        id,
+        focus,
+        snapshot,
+        target.isPreviewBuffer ? "user" : initiator,
+      )
     }
     eventBus.publish(EventType.BUFFERS_UPDATED, {
       type: "delete",
       bufferId: id,
     })
-    if (wasNotebook) {
+    // The AI diff tab is not a user tab and agents never see it in
+    // <workspace>: its removal is not a user deletion, whatever path closed it.
+    if (initiator === "user" && !target.isPreviewBuffer) {
+      emitUserAction({
+        kind: "user_deleted_tab",
+        bufferId: id,
+        tabKind: tabKindOf(target),
+        label: target.label,
+      })
+    }
+    if (target.notebookViewState) {
       void deleteNotebookSnapshots(id)
       removeNotebookBufferLayouts(id)
-      emitUserAction({ kind: "user_deleted_notebook", bufferId: id })
     }
     forgetBuffer(id)
+    await compactPositionsAfterRemoval(target, snapshot)
   }
 
-  const setTemporaryBuffer: EditorContext["setTemporaryBuffer"] = async (
-    buffer,
-  ) => {
-    if (temporaryBufferId !== null && temporaryBufferId !== buffer.id) {
-      await updateBuffer(temporaryBufferId, { isTemporary: false })
-    }
-    await updateBuffer(buffer.id as number, {
-      isTemporary: true,
-    })
+  const deleteBuffer: EditorContext["deleteBuffer"] = (id, options = {}) =>
+    enqueueBufferRemoval(id, options.initiator ?? "user", (target, snapshot) =>
+      deleteBufferNow(target, snapshot, options),
+    )
 
+  // The one way an AI preview tab closes: the chat's Accept, Reject and Send,
+  // and the tab's X. The preview belongs to the AI suggestion flow, not to the
+  // user's tabs, so its removal is never reported as a user deletion; and a
+  // preview another path has just closed (Accept and Send together) is left
+  // closed.
+  const deletePreviewBuffer = (id: number, options: RemoveBufferOptions) =>
+    enqueueBufferRemoval(
+      id,
+      "agent",
+      (target, snapshot) =>
+        deleteBufferNow(target, snapshot, { ...options, initiator: "agent" }),
+      "ignore",
+    )
+
+  const previewBuffer: EditorContext["previewBuffer"] = async (id) => {
+    const buffer = buffers.find((b) => b.id === id)
+    if (!buffer) return
+    if (temporaryBufferId !== id) {
+      if (temporaryBufferId !== null) {
+        await updateBuffer(temporaryBufferId, { isTemporary: false })
+      }
+      await updateBuffer(id, { isTemporary: true })
+    }
     await setActiveBuffer(
       { ...buffer, isTemporary: true },
       { focus: false, fromSearch: true },
     )
   }
 
-  const updateBuffersPositions: EditorContext["updateBuffersPositions"] =
-    async (positions) => {
-      await db.transaction("rw", db.buffers, async () => {
-        for (const { id, position } of positions) {
-          await db.buffers.update(id, { position })
-        }
-      })
+  const discardPreview: EditorContext["discardPreview"] = async () => {
+    if (temporaryBufferId === null) return
+    await updateBuffer(temporaryBufferId, { isTemporary: false }, true)
+  }
+
+  const updateBuffersPositions = async (positions: BufferPosition[]) => {
+    await db.transaction("rw", db.buffers, async () => {
+      for (const { id, position } of positions) {
+        await db.buffers.update(id, { position })
+      }
+    })
+  }
+
+  // Removing an open tab leaves a gap in the positions; a new tab would land
+  // in the middle of the bar because addBuffer positions by count.
+  const compactPositionsAfterRemoval = async (
+    removed: Buffer,
+    snapshot: Buffer[],
+  ) => {
+    if (removed.archived || removed.isTemporary) return
+    await updateBuffersPositions(
+      positionsWithout(snapshot, removed.id as number),
+    )
+  }
+
+  const hasContent = (buffer: Buffer) =>
+    buffer.value !== "" ||
+    (buffer.metricsViewState?.metrics?.length ?? 0) > 0 ||
+    buffer.notebookViewState != null
+
+  const closeBuffer: EditorContext["closeBuffer"] = async (
+    id,
+    options = {},
+  ) => {
+    const buffer = buffers.find((b) => b.id === id)
+    if (!buffer) return
+
+    if (buffer.isTemporary) {
+      await discardPreview()
+      return
     }
 
+    // The AI diff tab is not a user tab: it closes even next to a single tab,
+    // and its removal is never reported to an agent as a user deletion.
+    if (buffer.isPreviewBuffer) {
+      await deletePreviewBuffer(id, options)
+      return
+    }
+
+    if (sortPinnedBuffers(buffers).length === 1) return
+
+    if (buffer.templateId !== undefined && exampleIds.has(buffer.templateId)) {
+      // Keep the live handle if a tab switch unmounts it while close waits for
+      // another removal. Its refs still contain any not-yet-persisted edit.
+      const liveAtClose = getController(id)
+      const actionSeq = getBufferActionSeq(id)
+      let archive = false
+      await enqueueBufferRemoval(id, "user", async (_target, snapshot) => {
+        await enqueueBufferTask(id, async () => {
+          // Pending document writes must settle before deciding: the render's
+          // buffer snapshot may still carry a link that an edit just removed.
+          const current = await bufferStore.getById(id)
+          if (!current || current.archived) return
+          if (
+            current.templateId === undefined ||
+            !exampleIds.has(current.templateId)
+          ) {
+            archive = true
+            return
+          }
+          try {
+            const live = getController(id) ?? liveAtClose
+            const view = await live?.readView()
+            if (
+              view &&
+              examplePersonalizationReason(current, { notebookViewState: view })
+            ) {
+              // Save the authoritative live document, without its result data,
+              // so closing before the debounce fires cannot discard an edit.
+              await bufferStore.update(id, {
+                notebookViewState: {
+                  ...view,
+                  cells: stripCellResults(view.cells),
+                },
+              })
+              archive = true
+              return
+            }
+            if (getBufferActionSeq(id) !== actionSeq) {
+              archive = true
+              return
+            }
+          } catch {
+            // If the live document cannot be checked, keep the tab recoverable.
+            archive = true
+            return
+          }
+          await deleteBufferNow(current, snapshot, options)
+        })
+      })
+      if (!archive) return
+    }
+
+    if (hasContent(buffer)) {
+      void trackEvent(ConsoleEvent.TAB_ARCHIVE, { type: bufferTypeOf(buffer) })
+      await archiveBuffer(id, options)
+    } else {
+      await deleteBuffer(id, options)
+    }
+  }
+
+  const keepBufferOpen: EditorContext["keepBufferOpen"] = async (
+    id,
+    { focus = true } = {},
+  ) => {
+    const buffer = buffers.find((b) => b.id === id)
+    if (!buffer) return
+    const keptFields = {
+      archived: false,
+      archivedAt: undefined,
+      isTemporary: false,
+      position: nextOpenPosition(buffers),
+    }
+    await updateBuffer(id, keptFields)
+    await setActiveBuffer({ ...buffer, ...keptFields }, { focus })
+    // The kept tab is usually already active, so setActiveBuffer returned early
+    // without focusing. Focus explicitly: the "Keep open" button that held focus
+    // has just unmounted, and the first keystrokes would otherwise be lost.
+    if (focus && !buffer.notebookViewState && !buffer.metricsViewState) {
+      editorRef.current?.focus()
+    }
+  }
+
+  const restoreBuffer: EditorContext["restoreBuffer"] = async (
+    id,
+    { focus = true } = {},
+  ) => {
+    if (id === temporaryBufferId) {
+      await keepBufferOpen(id, { focus })
+      return
+    }
+    const buffer = buffers.find((b) => b.id === id)
+    if (!buffer) return
+    const restoredFields = {
+      archived: false,
+      archivedAt: undefined,
+      // Fresh read: the render-time list can miss a just-finished restore.
+      position: nextOpenPosition(await bufferStore.getAll()),
+    }
+    await updateBuffer(id, restoredFields)
+    await setActiveBuffer({ ...buffer, ...restoredFields }, { focus })
+  }
+
+  const reorderBuffer: EditorContext["reorderBuffer"] = async (id, toIndex) => {
+    const positions = positionsAfterMove(buffers, id, toIndex)
+    if (positions.length > 0) {
+      await updateBuffersPositions(positions)
+    }
+  }
+
+  const clearArchivedBuffers: EditorContext["clearArchivedBuffers"] =
+    async () => {
+      for (const buffer of closedBuffersToDelete(buffers)) {
+        await deleteBuffer(buffer.id as number)
+      }
+    }
+
+  const {
+    appendNotebookCell,
+    openNotebookWithCell,
+    openExampleDashboard,
+    openTableNotebook,
+  } = createNotebookOpeners({
+    buffers,
+    temporaryBufferId,
+    getTabsDisabled,
+    activeBufferRef,
+    addBuffer,
+    addOrReuseBuffer,
+    setActiveBuffer,
+    exampleRequests: exampleRequestsRef.current,
+    lastExampleRequestRef,
+    tableNotebookRequests: tableNotebookRequestsRef.current,
+    setOpeningExampleIds,
+  })
+
   const closePreviewBuffer: EditorContext["closePreviewBuffer"] = async () => {
-    const previewBuffer = buffers.find((b) => b.isPreviewBuffer && !b.archived)
-    if (previewBuffer && previewBuffer.id) {
-      await deleteBuffer(previewBuffer.id, true)
+    // The stored tabs, not this render's: a preview tab added since must
+    // close too, and so must every one an older build may have left.
+    const previews = (await loadStoredBuffers()).filter(isOpenPreviewBuffer)
+    for (const preview of previews) {
+      // While a script runs, the preview is in the background, and focusing
+      // the editor would pull the keyboard into the running script's tab.
+      await deletePreviewBuffer(preview.id as number, {
+        focus: !tabsDisabledRef.current,
+      })
     }
   }
 
   const applyAISQLChange: EditorContext["applyAISQLChange"] = (options) => {
     const { newSQL, queryKey } = options
 
-    if (!editorRef.current) {
+    // The tab on screen runs the script that locks the tabs.
+    if (tabsDisabledRef.current || !editorRef.current) {
       return { success: false }
     }
 
@@ -900,56 +1623,6 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }
 
-  // Parks an edit reveal for the cell; the notebook and its editor drain it
-  // once mounted, so the cursor lands in the cell even on a cold mount.
-  const revealCellForEditing = (bufferId: number, cellId: string) => {
-    requestCellReveal({
-      bufferId,
-      cellId,
-      range: CELL_START_RANGE,
-      notebookField: "cell",
-      cellType: "sql",
-      mode: "edit",
-    })
-    eventBus.publish(EventType.NOTEBOOK_REVEAL_CELL)
-  }
-
-  const openNotebookWithCell = async (value: string) => {
-    const cell = createCell(0, value)
-    const notebook = await addBuffer({
-      notebookViewState: { cells: [cell] },
-    })
-    if (notebook?.id === undefined) return
-    revealCellForEditing(notebook.id, cell.id)
-  }
-
-  // Mirrors the notebook's "Add cell" button: the new cell lands at the end,
-  // full width in grid mode, then takes focus with the cursor in its editor.
-  // A notebook at its cell limit gets a fresh notebook whose first cell holds
-  // the query.
-  const appendNotebookCell = async (bufferId: number, value: string) => {
-    try {
-      const cellId = await withBoundNotebook(bufferId, (controller) =>
-        controller.mutate((parts) =>
-          addCellTransition(parts, bufferId, { id: generateId(), value }),
-        ),
-      )
-      emitUserAction({ kind: "user_added_cell", bufferId, cellId })
-      revealCellForEditing(bufferId, cellId)
-    } catch (error) {
-      if (error instanceof NotebookToolError && error.code === "cell_limit") {
-        await openNotebookWithCell(value)
-        return
-      }
-      console.error(error)
-      toast.error(
-        error instanceof Error
-          ? `Failed to add cell: ${error.message}`
-          : "Failed to add cell",
-      )
-    }
-  }
-
   return (
     <EditorContext.Provider
       value={{
@@ -962,44 +1635,63 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         },
         appendQuery: (text) => {
           const targetBuffer = activeBufferRef.current
-          const bufferType = bufferTypeOf(targetBuffer)
-          if (bufferType === BufferType.NOTEBOOK) {
-            if (targetBuffer.id !== undefined) {
-              void appendNotebookCell(targetBuffer.id, text)
-            }
-            return
-          }
-          if (bufferType === BufferType.METRICS) {
-            void openNotebookWithCell(text)
-            return
-          }
-          if (editorRef?.current) {
-            appendQuery(editorRef.current, text)
+          switch (appendQueryTarget(targetBuffer)) {
+            case "notebook-cell":
+              if (targetBuffer.id !== undefined) {
+                void appendNotebookCell(targetBuffer.id, text)
+              }
+              return
+            case "new-notebook":
+              void openNotebookWithCell(text)
+              return
+            case "new-sql-tab":
+              void addBuffer({ value: text }, { shouldSelectAll: true })
+              return
+            case "editor":
+              if (editorRef?.current) {
+                appendQuery(editorRef.current, text)
+              }
           }
         },
         tabsDisabled,
         setTabsDisabled,
         buffers,
         activeBuffer,
+        getActiveBuffer,
+        getActiveBufferId,
+        getTabsDisabled,
         setActiveBuffer,
         addBuffer,
         deleteBuffer,
         archiveBuffer,
         duplicateNotebook,
         updateBuffer,
-        updateBuffersPositions,
-        setTemporaryBuffer,
-        temporaryBufferId,
+        closeBuffer,
+        restoreBuffer,
+        keepBufferOpen,
+        reorderBuffer,
+        clearArchivedBuffers,
+        openExampleDashboard,
+        openingExampleIds,
+        openTableNotebook,
+        runImportedNotebookCells: runCellsAutomatically,
+        previewBuffer,
+        discardPreview,
         queryParamProcessedRef,
         isNavigatingFromSearchRef,
         showPreviewBuffer,
         closePreviewBuffer,
         applyAISQLChange,
+        showBufferForAI,
         executionRefs,
         cleanupExecutionRefs,
         highlightQuery,
         editorReadyTrigger: (editor) => {
-          if (!activeBuffer.isTemporary && !isNavigatingFromSearchRef.current) {
+          if (
+            focusEditorOnMountRef.current &&
+            !activeBuffer.isTemporary &&
+            !isNavigatingFromSearchRef.current
+          ) {
             editor.focus()
           }
 

@@ -93,7 +93,10 @@ tests.
      QuestDB is running, use the jar from `test/e2e/questdb`; build the
      submodule only if its jar is missing. The isolated fallback is to build
      this checkout and run `node scripts/review-browser-env.mjs start --app . --dir <fresh-state-dir>`.
-     It starts QuestDB and preview on free ports. When done, run
+     It starts QuestDB and preview on free ports. CI runs the console specs with HTTP auth
+     on, and specs that log in need it: to match, put
+     `QDB_HTTP_USER=admin QDB_HTTP_PASSWORD=quest` in the start command's environment
+     (the script's readiness checks send them). When done, run
      `node scripts/review-browser-env.mjs stop --dir <same-state-dir>`.
      Never stop a server you reused.
   3. Set `CONSOLE_URL` to the checkout's dev URL or the script's `PREVIEW_URL`,

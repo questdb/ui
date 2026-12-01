@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react"
-import { act, render } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { act, render, type RenderResult } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
 import { SESSION_ENDED_MESSAGE } from "../../../modules/OAuth2/session"
@@ -10,6 +10,11 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
   statementRequestLimiter,
 } from "../../../utils/questdb/requestLimiter"
+import {
+  __resetNotebookControllerForTests,
+  noteAgentSwitchedAway,
+  noteNotebookRemoval,
+} from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import {
   abortCellRunsOnUnmount,
@@ -94,6 +99,102 @@ describe("useCellExecution at session end", () => {
     expect(persistCellSnapshot).not.toHaveBeenCalled()
     unmount()
   })
+})
+
+describe("useCellExecution when its notebook goes away", () => {
+  // How a notebook's runs end for good, and how the runs report it.
+  const ENDINGS = [
+    {
+      ending: "the user leaves the notebook",
+      end: (view: RenderResult) => view.unmount(),
+      cancelled: "notebook_left",
+    },
+    {
+      ending: "its tab is deleted",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_deleted")
+        view.unmount()
+      },
+      cancelled: "notebook_deleted",
+    },
+    {
+      ending: "its tab is closed into the history",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_archived")
+        view.unmount()
+      },
+      cancelled: "notebook_archived",
+    },
+    {
+      ending: "an agent switches to another tab",
+      end: (view: RenderResult) => {
+        noteAgentSwitchedAway(1)
+        view.unmount()
+      },
+      cancelled: "agent_switched",
+    },
+    {
+      ending: "the session ends",
+      end: () => authSessionState.endSession(),
+      cancelled: "cancelled",
+    },
+  ] as const
+
+  beforeEach(() => __resetNotebookControllerForTests())
+
+  it.each(ENDINGS)(
+    "reports a run still checking its SQL as not started when $ending",
+    async ({ end, cancelled }) => {
+      // Given an automatic run of a cell whose SQL the server is still checking
+      const sql = "select 1"
+      const cellsRef = {
+        current: [{ id: "c1", position: 0, value: sql }] as NotebookCell[],
+      }
+      const validateWithGlobals = vi.fn(
+        (_sql: string, signal?: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            )
+          }),
+      )
+      const executeSingle = vi.fn()
+      let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+      const Harness = () => {
+        runCell = useCellExecution({
+          bufferId: 1,
+          cellsRef,
+          executeSingle,
+          validateWithGlobals,
+          updateCellResult: vi.fn(),
+          updateCell: vi.fn(),
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        }).runCell
+        return null
+      }
+      const view = render(createElement(Harness))
+      const run = runCell("c1", undefined, undefined, true, {
+        kind: "autoRun",
+        initiator: "user",
+      })
+      await vi.waitFor(() => expect(validateWithGlobals).toHaveBeenCalledOnce())
+
+      // When the notebook's runs end this way
+      act(() => end(view))
+
+      // Then the run sent nothing and names why it stopped
+      await expect(run).resolves.toEqual({
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled,
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+      view.unmount()
+    },
+  )
 })
 
 describe("abortCellRunsOnUnmount", () => {

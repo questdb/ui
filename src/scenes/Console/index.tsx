@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useLayoutEffect, useState } from "react"
 import { useDispatch } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -9,13 +9,19 @@ import Result from "../Result"
 import Schema from "../Schema"
 import { ScreenSize, useScreenSize } from "../../hooks"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
+import { readStoredLeftPanelState } from "../../providers/LocalStorageProvider/utils"
 import { StoreKey } from "../../utils/localStorage/types"
+import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { useSelector } from "react-redux"
 import { actions, selectors } from "../../store"
 import { Sidebar } from "../../components/Sidebar"
 import { Navigation } from "../../components/Sidebar/navigation"
 import { Database2, FileSearch } from "../../components/icons"
-import { ChartLineIcon, GridNineIcon } from "@phosphor-icons/react"
+import {
+  CardsThreeIcon,
+  ChartLineIcon,
+  GridNineIcon,
+} from "@phosphor-icons/react"
 import { ResultViewMode } from "./types"
 import { SIDEBAR_ICON_SIZE } from "../../consts"
 import { PrimaryToggleButton } from "../../components"
@@ -25,6 +31,7 @@ import { Allotment, AllotmentHandle, LayoutPriority } from "allotment"
 import { Import as ImportIcon } from "../../components/icons/import"
 import { useSettings, useSearch } from "../../providers"
 import { SearchPanel } from "../Search"
+import { TabsPanel } from "../TabsPanel"
 import { LeftPanelType } from "../../providers/LocalStorageProvider/types"
 import { AIStatusIndicator } from "../../components/AIStatusIndicator"
 
@@ -114,6 +121,7 @@ const Console = () => {
     updateSettings,
     leftPanelState,
     updateLeftPanelState,
+    applyDefaultLeftPanelState,
     aiChatPanelWidth,
     updateAiChatPanelWidth,
   } = useLocalStorage()
@@ -125,6 +133,31 @@ const Console = () => {
 
   const isDataSourcesPanelOpen =
     leftPanelState.type === LeftPanelType.DATASOURCES
+  const isTabsPanelOpen = leftPanelState.type === LeftPanelType.TABS
+
+  // Showcase deployments (console-configuration.json ships example dashboards)
+  // open the Tabs panel, so the examples are the first thing a visitor sees,
+  // until a left-panel choice is stored (a narrow window's hide is one); a
+  // stored choice always wins. The default is not stored: it is not the
+  // user's choice.
+  const showcase = hasExampleDashboards(consoleConfig)
+  useLayoutEffect(() => {
+    if (!showcase || readStoredLeftPanelState() !== null) return
+    applyDefaultLeftPanelState({
+      type: LeftPanelType.TABS,
+      width: leftPanelState.width,
+    })
+  }, [showcase])
+
+  const toggleTabsPanel = () => {
+    if (!isTabsPanelOpen) {
+      void trackEvent(ConsoleEvent.TAB_PANEL_OPEN)
+    }
+    updateLeftPanelState({
+      type: isTabsPanelOpen ? null : LeftPanelType.TABS,
+      width: leftPanelState.width,
+    })
+  }
 
   const [resultViewMode, setResultViewMode] = useState<ResultViewMode>("grid")
   const resultRef = React.useRef<HTMLDivElement>(null)
@@ -162,9 +195,10 @@ const Console = () => {
     if (shrankInto(ScreenSize.LG) || shrankInto(ScreenSize.SM)) {
       dispatch(actions.console.closeSidebar())
     }
+    // Stored like the user's own close: a wider window or a later visit
+    // shows no panel, and the showcase default no longer applies.
     if (shrankInto(ScreenSize.MD) || shrankInto(ScreenSize.SM)) {
       updateLeftPanelState({ type: null, width: leftPanelState.width })
-      setSearchPanelOpen(false)
     }
   }, [screenSize])
 
@@ -213,6 +247,20 @@ const Console = () => {
                     selected={isDataSourcesPanelOpen}
                   >
                     <Database2 size={SIDEBAR_ICON_SIZE} />
+                  </Navigation>
+                </Tooltip>
+                <Tooltip
+                  placement="right"
+                  content={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
+                >
+                  <Navigation
+                    aria-label={isTabsPanelOpen ? "Hide tabs" : "Show tabs"}
+                    data-hook="tabs-panel-button"
+                    direction="left"
+                    onClick={toggleTabsPanel}
+                    selected={isTabsPanelOpen}
+                  >
+                    <CardsThreeIcon size={SIDEBAR_ICON_SIZE} />
                   </Navigation>
                 </Tooltip>
                 <Tooltip
@@ -335,12 +383,17 @@ const Console = () => {
                     >
                       <Allotment.Pane
                         preferredSize={leftPanelState.width}
-                        visible={isDataSourcesPanelOpen || isSearchPanelOpen}
+                        visible={
+                          isDataSourcesPanelOpen ||
+                          isTabsPanelOpen ||
+                          isSearchPanelOpen
+                        }
                         minSize={320}
                         priority={LayoutPriority.Low}
                       >
                         <Wrapper>
                           <Schema open={isDataSourcesPanelOpen} />
+                          <TabsPanel open={isTabsPanelOpen} />
                           <SearchPanel
                             ref={searchPanelRef}
                             open={isSearchPanelOpen}

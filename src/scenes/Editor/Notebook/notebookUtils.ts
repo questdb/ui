@@ -1,3 +1,4 @@
+import type { RunDenialCode } from "../../../utils/tools/permissions"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import {
   isSessionEnded,
@@ -392,6 +393,18 @@ export const MOUNTED_MID_RUN_NOTE =
   "the result was not recorded. Call get_notebook_state to see the current " +
   "cell state, and verify before re-running anything with side effects."
 
+// How the agent's own tab tools open a notebook: an activation, or the removal
+// of the active tab, after which the console opens the next one.
+export const AGENT_OPENING_WAYS =
+  "by switching to it, or by closing or deleting the active tab, which " +
+  "opened it next"
+
+export const AGENT_OPENED_MID_RUN_NOTE =
+  "Run completed, but the agent opened this notebook while it was running " +
+  `(${AGENT_OPENING_WAYS}), so the result was not recorded. Call ` +
+  "get_notebook_state to see the current cell state, and verify before " +
+  "re-running anything with side effects."
+
 export const USER_CHANGED_MID_RUN_NOTE =
   "Run completed, but the user changed this notebook while it was running, so " +
   "the result was not recorded. Call get_notebook_state to see the current " +
@@ -438,6 +451,7 @@ export type CellRunOutcome = {
   // Barrier decisions for gated (agent) runs: a permission denial or an
   // auto-run write skip. Nothing executed when either is set.
   denied?: string
+  deniedCode?: RunDenialCode
   skipped?: string
   // The result THIS run produced, set only when it committed. Consumers that
   // report the run's output must read this instead of cell.result — a draw

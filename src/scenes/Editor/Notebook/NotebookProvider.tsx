@@ -55,6 +55,7 @@ import {
   releaseCellResultPatch,
 } from "./cellSizing"
 import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
   statementKeysFor,
@@ -81,6 +82,7 @@ import {
 } from "../../../store/notebookResults"
 import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
+import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
 import { createValidateWithGlobals } from "./declareUtils"
 import {
@@ -253,7 +255,7 @@ export const NotebookProvider: React.FC<{
   preview?: boolean
   children: React.ReactNode
 }> = ({ initialState, bufferId, preview = false, children }) => {
-  const { updateBuffer } = useEditor()
+  const { updateBuffer, runImportedNotebookCells } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
 
   const [focusedCellId, setFocusedCellState] = useState<string | null>(
@@ -753,35 +755,29 @@ export const NotebookProvider: React.FC<{
       const scopeKey = createNotebookScopeKey(bufferId, cellId)
 
       return new Promise<CellRunOutcome>((resolve) => {
-        const execute = () => {
-          void runCellNow(
-            cellId,
-            queryKey,
-            scopeKey,
-            sql,
-            signal,
-            expectFullValue,
-            gate,
-          ).then(resolve)
-        }
-        const request = () =>
-          questExecution.requestExecution({
+        requestCellRun(
+          questExecution,
+          {
             abort: (reason) => cancelCell(cellId, runCancelReasonOf(reason)),
             bufferId,
-            execute,
+            execute: () => {
+              void runCellNow(
+                cellId,
+                queryKey,
+                scopeKey,
+                sql,
+                signal,
+                expectFullValue,
+                gate,
+              ).then(resolve)
+            },
             onDismiss: () => resolve({ ok: false, superseded: false }),
             queryKey,
             scopeKey,
-          })
-
-        if (signal) {
-          questExecution.dismissPending(scopeKey)
-          questExecution.abortActiveByScope(scopeKey, "superseded")
-          request()
-          return
-        }
-
-        request()
+          },
+          signal,
+          gate,
+        )
       })
     },
     [bufferId, cancelCell, questExecution, runCellNow],
@@ -984,6 +980,8 @@ export const NotebookProvider: React.FC<{
     registerController(controller)
     return () => unregisterController(bufferId)
   }, [bufferId, preview])
+
+  useImportRunsOnOpen(bufferId, preview, runImportedNotebookCells)
 
   return (
     <NotebookBufferIdContext.Provider value={bufferId}>
