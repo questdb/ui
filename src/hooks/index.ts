@@ -25,6 +25,7 @@
 export * from "./useEffectIgnoreFirst"
 export * from "./useElementVisibility"
 export * from "./useIsVisible"
+export * from "./usePopper"
 export * from "./usePopperStyles"
 export * from "./useScreenSize"
 export * from "./useTransition"

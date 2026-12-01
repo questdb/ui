@@ -8,7 +8,7 @@ import { RunningType } from "../store/Query/types"
 
 const editor = vi.hoisted(() => ({ tabsDisabled: false }))
 vi.mock("../providers/EditorProvider", () => ({
-  useEditor: () => ({ isTabsDisabled: () => editor.tabsDisabled }),
+  useEditor: () => ({ getTabsDisabled: () => editor.tabsDisabled }),
 }))
 
 describe("useEditorBusy", () => {

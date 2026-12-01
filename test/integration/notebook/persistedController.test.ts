@@ -1,6 +1,10 @@
 import "../../../src/test/stubBrowserGlobals"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
+import {
+  clearStatementClassCache,
+  type RunCellGate,
+} from "../../../src/utils/tools/permissions"
+import { appendCellToNotebook } from "../../../src/utils/notebooks/appendCellToNotebook"
 
 import {
   __resetNotebookDexieControllerForTests,
@@ -81,12 +85,6 @@ const cell = (
   overrides: Partial<NotebookCell> = {},
 ): NotebookCell => ({ id, position: 0, value, ...overrides })
 
-// Snapshot rows of notebooks that exist; pruning drops those of deleted ones.
-const seedOtherNotebooks = (ids: number[]) =>
-  db.buffers.bulkPut(
-    ids.map((id) => ({ id, label: `nb ${id}`, value: "", position: id })),
-  )
-
 const seedNotebook = (
   view: NotebookViewState,
   opts: { archived?: boolean } = {},
@@ -99,6 +97,18 @@ const seedNotebook = (
     ...(opts.archived ? { archived: true } : {}),
     notebookViewState: view,
   })
+
+// Other stored notebooks: the recency prune keeps results of stored tabs only.
+const seedOtherNotebooks = (ids: number[]) =>
+  db.buffers.bulkPut(
+    ids.map((id) => ({
+      id,
+      label: `nb ${id}`,
+      value: "",
+      position: id,
+      notebookViewState: { cells: [cell("a", "SELECT 1")] },
+    })),
+  )
 
 const persistedView = async (): Promise<NotebookViewState> => {
   const buffer = await db.buffers.get(BUFFER_ID)
@@ -942,36 +952,6 @@ describe("createDexieNotebookController — runCell", () => {
     expect(summary.skipped).toMatch(/AUTO_RUN_SKIPPED/)
     expect(pending).toHaveLength(0)
   })
-
-  it.each([
-    [
-      "an agent",
-      { kind: "autoRun" } as const,
-      [{ bufferId: BUFFER_ID, cellId: "a" }],
-    ],
-    ["the user", { kind: "autoRun", initiator: "user" } as const, []],
-  ])(
-    "announces a committed auto-run started by %s only when an agent started it",
-    async (_who, gate, expected) => {
-      // Given a background notebook with one read-only cell
-      await seedNotebook({ cells: [cell("a", "SELECT 1")] })
-      const { quest, respondNext } = makeQuest({
-        validate: () => dqlValidation,
-      })
-      const seen: AgentEdit[] = []
-      onAgentEdit((e) => seen.push(e))
-      const controller = makeController({}, quest)
-
-      // When the cell is auto-run and its result is committed
-      const pending = controller.runCell("a", undefined, undefined, gate)
-      await vi.waitFor(() => respondNext(dqlResult))
-      const summary = await pending
-
-      // Then only an agent's run is announced as an agent change
-      expect(summary).toMatchObject({ success: true })
-      expect(seen).toEqual(expected)
-    },
-  )
 
   it("a skipped newer claim does not supersede an in-flight run", async () => {
     // Given an explicit write that has passed its barrier and reached the server
@@ -1830,6 +1810,7 @@ describe("createDexieNotebookController — runCell", () => {
 
     // Then the run is unverified, names the deletion and leaves no snapshot
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("cell_deleted")
     expect(summary.note).toMatch(/cell was deleted/)
     expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
   })
@@ -1892,6 +1873,7 @@ describe("createDexieNotebookController — runCell", () => {
     const summary = await run
     // Then the stale result is not attributed to SQL that never produced it
     expect(summary.unverified).toBe(true)
+    expect(summary.interruption).toBe("cell_changed")
     expect(summary.note).toMatch(/SQL was changed/)
     const view = await persistedView()
     expect(view.cells[0].value).toBe("SELECT 1")
@@ -1910,6 +1892,7 @@ describe("createDexieNotebookController — runCell", () => {
     // is refused as safe to retry with the fresh value
     expect(inFlight).toHaveLength(0)
     expect(summary.unverified).toBe(true)
+    expect(summary.interruption).toBe("cell_changed")
     expect(summary.results).toEqual([])
     expect(summary.note).toMatch(/Run NOT started/)
     expect((await persistedView()).cells[0].lastRunStatus).toBeUndefined()
@@ -1955,7 +1938,7 @@ describe("createDexieNotebookController — runCell", () => {
     // Archive must NOT reset the epoch to zero — a restore would then climb back
     // to the run's captured value and let the stale result overwrite the notebook.
     releaseArchivedBuffer(BUFFER_ID)
-    claimMounting(BUFFER_ID)
+    claimMounting(BUFFER_ID, "user")
     releaseMounting(BUFFER_ID)
     respondNext(dqlResult)
     const summary = await run
@@ -2026,6 +2009,7 @@ describe("createDexieNotebookController — runCell", () => {
     const summary = await run
     // Then the note names the real reason
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("notebook_deleted")
     expect(summary.note).toMatch(/notebook was deleted/)
   })
 
@@ -2047,6 +2031,7 @@ describe("createDexieNotebookController — runCell", () => {
     // Then the message tells the agent how to recover the archived notebook and
     // retains the warning that the write may already have committed server-side
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("notebook_archived")
     expect(summary.note).toMatch(/notebook was archived/)
     expect(summary.note).toMatch(/Restore it/)
     expect(summary.note).not.toMatch(/notebook was deleted/)
@@ -2067,6 +2052,7 @@ describe("createDexieNotebookController — runCell", () => {
       const summary = await run
       // Then no phantom success is reported and no orphan snapshot is written
       expect(summary.unverified).toBe(true)
+      expect(summary.cancelled).toBe("notebook_deleted")
       expect(summary.note).toMatch(/notebook was deleted/)
       expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
     } finally {
@@ -2088,6 +2074,7 @@ describe("createDexieNotebookController — runCell", () => {
       const summary = await run
       // Then the run is reported unverified with the storage-full note
       expect(summary.unverified).toBe(true)
+      expect(summary.storageFull).toBe(true)
       expect(summary.note).toMatch(/local storage limit/)
       expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
     } finally {
@@ -2123,6 +2110,87 @@ describe("createDexieNotebookController — runCell", () => {
       putSpy.mockRestore()
     }
   })
+})
+
+// A background notebook takes the same writes from the agent and from the
+// console acting for the user. Only the agent's are announced as agent
+// changes: the console's are the user's own.
+describe("createDexieNotebookController — agent-change announcements", () => {
+  const dqlValidation = {
+    query: "q",
+    columns: [{ name: "x", type: "INT" }],
+    timestamp: 0,
+  }
+
+  type BackgroundWrite = {
+    write: string
+    by: "the agent" | "the console"
+    // Makes the write on the notebook, whose cell "a" reads "SELECT 1", and
+    // resolves the id of the cell it changed.
+    make: (
+      controller: ReturnType<typeof makeController>,
+      answerQuery: () => void,
+    ) => Promise<string>
+  }
+
+  const autoRun =
+    (gate: RunCellGate): BackgroundWrite["make"] =>
+    async (controller, answerQuery) => {
+      const run = controller.runCell("a", undefined, undefined, gate)
+      await vi.waitFor(answerQuery)
+      expect(await run).toMatchObject({ success: true })
+      return "a"
+    }
+
+  const BACKGROUND_WRITES: BackgroundWrite[] = [
+    {
+      write: "an added cell",
+      by: "the agent",
+      make: (controller) => controller.addCell("SELECT 2"),
+    },
+    {
+      // The Schema "Query" and a query sent to a notebook tab
+      write: "an added cell",
+      by: "the console",
+      make: () => appendCellToNotebook(BUFFER_ID, "SELECT 2"),
+    },
+    {
+      write: "an automatic run",
+      by: "the agent",
+      make: autoRun({ kind: "autoRun" }),
+    },
+    {
+      // Example dashboards, table notebooks and imported tabs
+      write: "an automatic run",
+      by: "the console",
+      make: autoRun({ kind: "autoRun", initiator: "user" }),
+    },
+  ]
+
+  const announcesOnlyTheAgent = async ({ by, make }: BackgroundWrite) => {
+    // Given a background notebook with one read-only cell
+    await seedNotebook({ cells: [cell("a", "SELECT 1")] })
+    const { quest, respondNext } = makeQuest({
+      validate: () => dqlValidation,
+    })
+    const controller = makeController({}, quest)
+    const seen: AgentEdit[] = []
+    onAgentEdit((edit) => seen.push(edit))
+
+    // When the write is made and committed
+    const cellId = await make(controller, () => respondNext(dqlResult))
+
+    // Then it is announced as an agent change only when the agent made it
+    expect((await persistedView()).cells.map((c) => c.id)).toContain(cellId)
+    expect(seen).toEqual(
+      by === "the agent" ? [{ bufferId: BUFFER_ID, cellId }] : [],
+    )
+  }
+
+  it.each(BACKGROUND_WRITES)(
+    "announces $write by $by only when the agent made it",
+    announcesOnlyTheAgent,
+  )
 })
 
 describe("commitView — archived / deleted guard", () => {
@@ -2261,8 +2329,9 @@ describe("createDexieNotebookController — field preservation", () => {
 describe("createDexieNotebookController — persisted snapshot cap", () => {
   it("a headless run commit evicts results beyond the 10 most recent notebooks", async () => {
     // Given 11 other notebooks already holding persisted results
-    await seedOtherNotebooks(Array.from({ length: 11 }, (_, i) => 101 + i))
-    for (let bufferId = 101; bufferId <= 111; bufferId++) {
+    const others = Array.from({ length: 11 }, (_, index) => 101 + index)
+    await seedOtherNotebooks(others)
+    for (const bufferId of others) {
       await saveCellSnapshot({
         bufferId,
         cellId: "c",

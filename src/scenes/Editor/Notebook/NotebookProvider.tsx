@@ -10,7 +10,6 @@ import React, {
 } from "react"
 import { toast } from "../../../components/Toast"
 import type { MutableRefObject } from "react"
-import { unstable_batchedUpdates } from "react-dom"
 import {
   discardTransferSnapshot,
   hasTransferSnapshot,
@@ -66,6 +65,7 @@ import {
   releaseCellResultPatch,
 } from "./cellSizing"
 import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
   statementKeysFor,
@@ -97,6 +97,7 @@ import {
 } from "../../../store/notebookResults"
 import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
+import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
 import { createValidateWithGlobals } from "./declareUtils"
 import {
@@ -286,8 +287,14 @@ export const NotebookProvider: React.FC<{
   initialState: NotebookViewState
   bufferId: number
   preview?: boolean
+  children: React.ReactNode
 }> = ({ initialState, bufferId, preview = false, children }) => {
-  const { updateBuffer, takeNotebookBatch, setTabsDisabled } = useEditor()
+  const {
+    updateBuffer,
+    takeNotebookBatch,
+    setTabsDisabled,
+    runImportedNotebookCells,
+  } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
   const batchExecutionRef = useRef<{
     controller: AbortController
@@ -574,12 +581,10 @@ export const NotebookProvider: React.FC<{
           clearSettingsDrawerSessions(cell.id)
         }
       }
-      unstable_batchedUpdates(() => {
-        store.hydrateCells(() => parts.cells)
-        setSettingsState(parts.settings)
-        setMaximizedCellIdState(parts.maximizedCellId)
-        setFocusedCellState(parts.focusedCellId)
-      })
+      store.hydrateCells(() => parts.cells)
+      setSettingsState(parts.settings)
+      setMaximizedCellIdState(parts.maximizedCellId)
+      setFocusedCellState(parts.focusedCellId)
       const persisted = persistImmediately(parts.cells, true)
       // A deleted cell's in-flight run is discarded, not cancelled: superseding
       // it makes a late completion report the deletion instead of a cleared
@@ -862,38 +867,32 @@ export const NotebookProvider: React.FC<{
           track(dismissed ? "cancelled" : notebookRunOutcome(outcome))
           resolve(outcome)
         }
-        const execute = () => {
-          void runCellNow(
-            cellId,
-            queryKey,
-            scopeKey,
-            sql,
-            signal,
-            expectFullValue,
-            gate,
-          ).then(finish, (error: unknown) => {
-            track("error")
-            reject(error)
-          })
-        }
-        const request = () =>
-          questExecution.requestExecution({
+        requestCellRun(
+          questExecution,
+          {
             abort: (reason) => cancelCell(cellId, runCancelReasonOf(reason)),
             bufferId,
-            execute,
+            execute: () => {
+              void runCellNow(
+                cellId,
+                queryKey,
+                scopeKey,
+                sql,
+                signal,
+                expectFullValue,
+                gate,
+              ).then(finish, (error: unknown) => {
+                track("error")
+                reject(error)
+              })
+            },
             onDismiss: () => finish({ ok: false, superseded: false }, true),
             queryKey,
             scopeKey,
-          })
-
-        if (signal) {
-          questExecution.dismissPending(scopeKey)
-          questExecution.abortActiveByScope(scopeKey, "superseded")
-          request()
-          return
-        }
-
-        request()
+          },
+          signal,
+          gate,
+        )
       })
     },
     [bufferId, cancelCell, questExecution, runCellNow],
@@ -1332,6 +1331,8 @@ export const NotebookProvider: React.FC<{
     registerController(controller)
     return () => unregisterController(bufferId)
   }, [bufferId, preview])
+
+  useImportRunsOnOpen(bufferId, preview, runImportedNotebookCells)
 
   return (
     <NotebookBufferIdContext.Provider value={bufferId}>

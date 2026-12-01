@@ -161,6 +161,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
+    "mutatesWorkspace": true,
     "description": "Switch the user's editor to the given notebook tab so it becomes visible and focused. ONLY call this after the user has explicitly agreed to be taken to the notebook (e.g. they accepted your offer to open it). Never call it to auto-switch while the user is working elsewhere.",
     "inputSchema": {
       "type": "object",
@@ -204,7 +205,7 @@
     "mutatesNotebook": false,
     "createsNotebook": false,
     "mutatesWorkspace": true,
-    "description": "Close a tab — the same as the user closing it with the X. Works for every tab kind: SQL editor, metrics, and notebook. The tab moves to the closed-tabs history with its content intact; the user can reopen it from the Tabs panel or history. Nothing is destroyed and query data is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. If the tab is a notebook bound to the current chat, the binding goes stale (start a new one with create_notebook). Prefer this over delete_tab unless the user explicitly asks to delete.",
+    "description": "Close a tab. Works for every tab kind: SQL editor, metrics, and notebook. The tab moves to the closed-tabs history with its content intact, even when it is empty; the user can reopen it from the Tabs panel or history. Nothing is destroyed and query data is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. If the tab is a notebook bound to the current chat, the binding goes stale (start a new one with create_notebook). Prefer this over delete_tab unless the user explicitly asks to delete.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1135,7 +1136,7 @@
             },
             "required": ["name", "value"]
           },
-          "description": "Ordered notebook-scoped global variables to be referenced as @var in the query (the DECLARE block surfaced in the Variables popover). Each item is {\"name\": \"from\", \"value\": \"dateadd('d', -7, now())\"}; names have no leading '@'. Order matters: if one variable references another, place the dependency first and the dependent variable later. Values are sent as a notebook-scoped `DECLARE` block prepended to each cell statement (or merged into the cell's own `DECLARE` block when present). Globals are server-resolved at parse time, so operator precedence and lexical shadowing follow QuestDB's `DECLARE` semantics. For non-`SELECT` statement forms (`INSERT`/`CREATE`/`UPDATE`/`ALTER`/…) globals are not injected; declare locally inside the inner `SELECT` if needed. Pass null to preserve current; pass [] to clear all."
+          "description": "Ordered notebook-scoped global variables to be referenced as @var in the query (the DECLARE block surfaced in the Variables popover). Each item is {\"name\": \"from\", \"value\": \"dateadd('d', -7, now())\"}; names have no leading '@'. Order matters: if one variable references another, place the dependency first and the dependent variable later. SELECT, WITH … SELECT, EXPLAIN and INSERT … SELECT read these variables; INSERT … VALUES, UPDATE, CREATE TABLE AS SELECT and view definitions do not. In those, declare inside the statement's own SELECT, e.g. `CREATE TABLE t AS (DECLARE @x := … SELECT …)` or `WITH c AS (DECLARE @x := … SELECT …) UPDATE t SET a = c.v FROM c`. Pass null to preserve current; pass [] to clear all."
         },
         "cells": {
           "type": "array",

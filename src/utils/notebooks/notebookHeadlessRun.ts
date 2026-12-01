@@ -27,6 +27,7 @@ import {
 } from "../tools/permissions"
 import { statementRequestLimiter } from "../questdb/requestLimiter"
 import {
+  AGENT_OPENED_MID_RUN_NOTE,
   buildInitialScriptResults,
   CELL_CHANGED_BEFORE_RUN_NOTE,
   CELL_CHANGED_MID_RUN_NOTE,
@@ -44,6 +45,7 @@ import {
   cancelledBeforeLaunchSummary,
   midRunCancellationNote,
   runCancellationOf,
+  type NotebookRemovalReason,
   type RunCancellation,
   type RunCancelReason,
   cancelledResult,
@@ -62,6 +64,7 @@ import {
 } from "./notebookDexieView"
 import {
   getMountEpoch,
+  mountOpenerSince,
   __resetBufferOwnershipForTests,
 } from "./notebookController/bufferOwnership"
 
@@ -86,6 +89,7 @@ type RunCommitOutcome =
       committed: false
       reason:
         | "mounted"
+        | "agent_opened"
         | "notebook_archived"
         | "notebook_gone"
         | "cell_gone"
@@ -202,7 +206,7 @@ const claimHeadlessRun = (
 
 export const cancelHeadlessBufferRuns = (
   bufferId: number,
-  reason: Extract<RunCancelReason, "notebook_archived" | "notebook_deleted">,
+  reason: NotebookRemovalReason,
 ): void => {
   const perBuffer = headlessClaims.get(bufferId)
   if (!perBuffer) return
@@ -484,6 +488,7 @@ export const runHeadlessCell = async (
     return {
       ...summarizeCellResults(undefined),
       unverified: true,
+      interruption: "cell_changed",
       note: CELL_CHANGED_BEFORE_RUN_NOTE,
     }
   }
@@ -562,12 +567,20 @@ export const runHeadlessCell = async (
             supersedeSignal: claim.signal,
           })
 
+    // The notebook was opened while this run was in flight: by the agent's
+    // own tab tool (activate_tab, activate_notebook, or archive_tab or
+    // delete_tab of the active tab), or by the user.
+    const opened = (): RunCommitOutcome => ({
+      committed: false,
+      reason:
+        mountOpenerSince(bufferId, prep.mountEpochAtPrep) === "agent"
+          ? "agent_opened"
+          : "mounted",
+    })
     const outcome = await enqueueBufferTask(
       bufferId,
       async (): Promise<RunCommitOutcome> => {
-        if (deps.isBufferClaimed()) {
-          return { committed: false, reason: "mounted" }
-        }
+        if (deps.isBufferClaimed()) return opened()
         let view: NotebookViewState
         try {
           view = await readNotebookView(bufferId)
@@ -581,11 +594,9 @@ export const runHeadlessCell = async (
         if (!currentCell) {
           return { committed: false, reason: "cell_gone" }
         }
-        // The user opened (and possibly already closed) the notebook while this
+        // The notebook was opened (and possibly already closed) while this
         // run was executing — whatever the live session recorded wins.
-        if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) {
-          return { committed: false, reason: "mounted" }
-        }
+        if (getMountEpoch(bufferId) !== prep.mountEpochAtPrep) return opened()
         if (!claim.isCurrent()) {
           return { committed: false, reason: runCancellationOf(claim.signal) }
         }
@@ -642,6 +653,7 @@ export const runHeadlessCell = async (
     }
     switch (outcome.reason) {
       case "mounted":
+      case "agent_opened":
       case "user_changed":
       case "cell_changed":
         return {
@@ -650,24 +662,40 @@ export const runHeadlessCell = async (
           interruption: outcome.reason,
           note: {
             mounted: MOUNTED_MID_RUN_NOTE,
+            agent_opened: AGENT_OPENED_MID_RUN_NOTE,
             user_changed: USER_CHANGED_MID_RUN_NOTE,
             cell_changed: CELL_CHANGED_MID_RUN_NOTE,
           }[outcome.reason],
         }
       case "storage_full":
-        return { ...summary, unverified: true, note: STORAGE_FULL_RUN_NOTE }
+        return {
+          ...summary,
+          unverified: true,
+          storageFull: true,
+          note: STORAGE_FULL_RUN_NOTE,
+        }
+      // A cell or notebook removed while the run was in flight ends it as the
+      // removal's cancellation does, whether or not the cancellation reached
+      // the run before its commit.
       case "cell_gone":
-        return { ...summary, unverified: true, note: CELL_DELETED_MID_RUN_NOTE }
+        return {
+          ...summary,
+          unverified: true,
+          cancelled: "cell_deleted",
+          note: CELL_DELETED_MID_RUN_NOTE,
+        }
       case "notebook_gone":
         return {
           ...summary,
           unverified: true,
+          cancelled: "notebook_deleted",
           note: NOTEBOOK_DELETED_MID_RUN_NOTE,
         }
       case "notebook_archived":
         return {
           ...summary,
           unverified: true,
+          cancelled: "notebook_archived",
           note: NOTEBOOK_ARCHIVED_MID_RUN_NOTE,
         }
       default:

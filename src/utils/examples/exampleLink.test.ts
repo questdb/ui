@@ -266,7 +266,7 @@ const cases: Case[] = [
     fetched: "linked",
     plan: {
       kind: "stored",
-      error: `Tab limit reached (${MAX_TABS}). Delete closed tabs from the Tabs panel to free up space.`,
+      error: `Tab limit reached (${MAX_TABS}). Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.`,
       markAutoOpened: false,
     },
   },

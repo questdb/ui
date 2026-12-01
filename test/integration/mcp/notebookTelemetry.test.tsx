@@ -2,7 +2,7 @@
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { connect, mountBridge, win } from "./bridgeHarness"
+import { connect, mountBridge, win } from "./support/bridgeHarness"
 import {
   useMCPBridge,
   type MCPBridgeContextValue,

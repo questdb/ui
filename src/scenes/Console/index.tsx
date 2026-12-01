@@ -1,4 +1,4 @@
-import React, { useEffect } from "react"
+import React, { useEffect, useLayoutEffect } from "react"
 import { useDispatch } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -9,8 +9,8 @@ import Result from "../Result"
 import Schema from "../Schema"
 import { ScreenSize, useScreenSize } from "../../hooks"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
+import { readStoredLeftPanelState } from "../../providers/LocalStorageProvider/utils"
 import { StoreKey } from "../../utils/localStorage/types"
-import { getValue } from "../../utils/localStorage"
 import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { useSelector } from "react-redux"
 import { actions, selectors } from "../../store"
@@ -109,6 +109,7 @@ const Console = () => {
     updateSettings,
     leftPanelState,
     updateLeftPanelState,
+    applyDefaultLeftPanelState,
     aiChatPanelWidth,
     updateAiChatPanelWidth,
   } = useLocalStorage()
@@ -153,17 +154,17 @@ const Console = () => {
   const isTabsPanelOpen = leftPanelState.type === LeftPanelType.TABS
 
   // Showcase deployments (console-configuration.json ships example dashboards)
-  // open the Tabs panel on the first visit, so the examples are the first thing
-  // a visitor sees. Once the user has toggled any panel, their choice wins.
+  // open the Tabs panel, so the examples are the first thing a visitor sees,
+  // until a left-panel choice is stored (a narrow window's hide is one); a
+  // stored choice always wins. The default is not stored: it is not the
+  // user's choice.
   const showcase = hasExampleDashboards(consoleConfig)
-  useEffect(() => {
-    if (!showcase || getValue(StoreKey.LEFT_PANEL_STATE) !== "") return
-    if (leftPanelState.type !== LeftPanelType.TABS) {
-      updateLeftPanelState({
-        type: LeftPanelType.TABS,
-        width: leftPanelState.width,
-      })
-    }
+  useLayoutEffect(() => {
+    if (!showcase || readStoredLeftPanelState() !== null) return
+    applyDefaultLeftPanelState({
+      type: LeftPanelType.TABS,
+      width: leftPanelState.width,
+    })
   }, [showcase])
 
   const toggleTabsPanel = () => {
@@ -235,9 +236,10 @@ const Console = () => {
     if (shrankInto(ScreenSize.LG) || shrankInto(ScreenSize.SM)) {
       dispatch(actions.console.closeSidebar())
     }
+    // Stored like the user's own close: a wider window or a later visit
+    // shows no panel, and the showcase default no longer applies.
     if (shrankInto(ScreenSize.MD) || shrankInto(ScreenSize.SM)) {
       updateLeftPanelState({ type: null, width: leftPanelState.width })
-      setSearchPanelOpen(false)
     }
   }, [screenSize])
 

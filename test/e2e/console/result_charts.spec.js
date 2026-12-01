@@ -75,10 +75,12 @@ describe("questdb charts", () => {
     cy.getByDataHook("chart-settings-drawer")
       .find('button[aria-label^="Series"]')
       .click()
-    cy.contains('[role="menuitemcheckbox"]', "value")
-      .should("have.attr", "data-state", "checked")
-      .and("have.attr", "aria-checked", "true")
-    cy.get("body").type("{esc}")
+    cy.contains('[role="option"]', "value").should(
+      "have.attr",
+      "aria-selected",
+      "true",
+    )
+    cy.getByDataHook("chart-series-input").type("{esc}")
 
     cy.getByDataHook("chart-settings-drawer")
       .find('button[aria-label^="Chart type"]')

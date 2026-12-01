@@ -18,17 +18,19 @@ type Props = {
 export const ExampleList = ({ examples, activeTemplateId }: Props) => {
   const { openExampleDashboard, openingExampleIds, tabsDisabled } = useEditor()
 
+  // Every activation reaches the provider, a repeat one on a loading example
+  // too: the provider joins the load and opens the example the user asked for
+  // last.
   const open = (example: ExampleDashboard) => {
-    if (openingExampleIds.includes(example.id)) return
     void openExampleDashboard(example)
   }
 
   return (
-    <div role="list" data-hook="tabs-panel-example-list">
+    <div data-hook="tabs-panel-example-list">
       {examples.map((example) => {
         const opening = openingExampleIds.includes(example.id)
         return (
-          <div key={example.id} role="listitem">
+          <div key={example.id}>
             <TabRow
               label={example.title}
               icon={<NotebookTabIcon />}

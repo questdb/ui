@@ -30,7 +30,6 @@ const makeWorkspace = (
   renameTab: () => Promise.resolve(),
   deleteTab: () => Promise.resolve(),
   activateNotebook: () => Promise.resolve(true),
-  listNotebookBuffers: () => [],
   ...overrides,
 })
 

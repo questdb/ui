@@ -196,7 +196,7 @@ const AIChatWindow: React.FC = () => {
     highlightQuery,
     buffers,
     activeBuffer,
-    setActiveBuffer,
+    showBufferForAI,
   } = useEditor()
   const activeConversationMessages = useActiveConversationMessages()
   const {
@@ -650,11 +650,12 @@ const AIChatWindow: React.FC = () => {
       const normalizedSQL = normalizeSql(sql, false)
 
       try {
-        await acceptSuggestion({
+        const applied = await acceptSuggestion({
           conversationId: chatWindowState.activeConversationId,
           messageId,
           skipDefaultMessage: true,
         })
+        if (!applied) return
 
         addMessage({
           role: "user" as const,
@@ -922,7 +923,8 @@ const AIChatWindow: React.FC = () => {
         : null
     const onClick = async () => {
       if (warn) return
-      if (buf) await setActiveBuffer(buf)
+      // No switch while a running script locks the tabs.
+      if (buf) await showBufferForAI(buf.id as number)
     }
     return { label, warn, onClick }
   })()

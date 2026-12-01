@@ -7,7 +7,7 @@ type Props = {
   count: number
   // The dialog opens from a menu item that is gone once it closes: focus goes
   // back here instead of the page body.
-  returnFocusRef: React.RefObject<HTMLElement>
+  returnFocusRef: React.RefObject<HTMLElement | null>
   onDismiss: () => void
   onConfirm: () => void
 }

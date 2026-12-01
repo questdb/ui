@@ -33,8 +33,14 @@ export type MonitoringOpenResult = {
   runs?: CellRunOutcome[]
 }
 
+// RECONCILE: "agent_opened" (an agent's own tab tool opened the dashboard) is
+// retried like "mounted". The dashboard's first runs keep their own retry with
+// the session abort signal instead of runConsoleCells' wider retry set
+// (user_changed, notebook_left, agent_switched).
 const wasOpenedMidRun = (run: CellRunOutcome): boolean =>
-  "summary" in run && run.summary.interruption === "mounted"
+  "summary" in run &&
+  (run.summary.interruption === "mounted" ||
+    run.summary.interruption === "agent_opened")
 
 const requests = new Map<string, Promise<MonitoringOpenResult | undefined>>()
 

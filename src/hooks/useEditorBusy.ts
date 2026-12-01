@@ -12,12 +12,12 @@ import type { StoreShape } from "../store/types"
 // async flows can check it right before they switch tabs, seconds after the
 // user's click, even if the component that started them has unmounted.
 export const useEditorBusy = (): (() => boolean) => {
-  const { isTabsDisabled } = useEditor()
+  const { getTabsDisabled } = useEditor()
   const store = useStore<StoreShape>()
   return useCallback(
     () =>
-      isTabsDisabled() ||
+      getTabsDisabled() ||
       selectors.query.getRunning(store.getState()) !== RunningType.NONE,
-    [isTabsDisabled, store],
+    [getTabsDisabled, store],
   )
 }

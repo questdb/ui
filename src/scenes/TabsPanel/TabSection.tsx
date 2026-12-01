@@ -1,26 +1,37 @@
-import React, { useLayoutEffect, useRef, useState } from "react"
+import React, { useLayoutEffect, useRef } from "react"
 import styled from "styled-components"
 import { CaretRightIcon } from "@phosphor-icons/react"
 import { Text } from "../../components"
-import { isOwnActivationKey } from "./keyboard"
+import { statusInfoFocus } from "../../theme"
+import { getTreeBranchAction } from "../../utils/treeKeyboard"
+import { canNavigate, isOwnActivationKey } from "./keyboard"
+import type { FolderChangeCause, TabsPanelFolder } from "./folders"
+
+// Folder expansion. TabsPanel owns it, with its defaults and storage, because
+// TabLists unmounts while the panel is hidden and remounts its sections on a
+// view switch or when a filter hides a whole group.
+export type SectionExpansion = {
+  isExpanded: (folder: TabsPanelFolder) => boolean
+  setExpanded: (
+    folder: TabsPanelFolder,
+    expanded: boolean,
+    cause: FolderChangeCause,
+  ) => void
+}
 
 type Props = {
+  // Also the section's data-hook
+  folder: TabsPanelFolder
   title: string
   // Rendered as-is next to the title, e.g. "3" or "2 open · 1 closed".
   count: string
-  defaultExpanded?: boolean
+  expansion: SectionExpansion
+  hasRows?: boolean
   // Set only on the section containing the visible active row. The tab id,
   // rather than a boolean, also catches switches within a collapsed folder.
   activeTabId?: number
   children: React.ReactNode
-  "data-hook": string
 }
-
-const Root = styled.section`
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-`
 
 const HeaderRow = styled.div`
   position: relative;
@@ -34,6 +45,22 @@ const HeaderRow = styled.div`
 
   &:hover {
     background: ${({ theme }) => theme.color.interactionHover};
+  }
+`
+
+const Root = styled.section`
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+
+  &:focus-visible {
+    outline: none;
+
+    > ${HeaderRow} {
+      outline: 1px solid
+        ${({ theme }) => statusInfoFocus(theme.color.statusInfo)};
+      outline-offset: -1px;
+    }
   }
 `
 
@@ -63,22 +90,24 @@ const Count = styled.span`
 `
 
 export const TabSection = ({
+  folder,
   title,
   count,
-  defaultExpanded = true,
+  expansion,
+  hasRows = true,
   activeTabId,
   children,
-  "data-hook": dataHook,
 }: Props) => {
   const rootRef = useRef<HTMLElement>(null)
-  const [expanded, setExpanded] = useState(
-    defaultExpanded || activeTabId !== undefined,
-  )
+  const expanded = expansion.isExpanded(folder)
 
-  // A manual collapse survives ordinary renders. Only a new active tab (or
-  // its arrival in this section) opens the folder again.
+  // A manual collapse survives ordinary renders and remounts. Only a new
+  // active tab, its arrival in this section, or showing the section with it
+  // opens the folder again.
   useLayoutEffect(() => {
-    if (activeTabId !== undefined) setExpanded(true)
+    if (activeTabId !== undefined) {
+      expansion.setExpanded(folder, true, "activeTab")
+    }
   }, [activeTabId])
 
   // A collapsed section mounts its rows after expanding. Scroll after that
@@ -99,20 +128,37 @@ export const TabSection = ({
       })
   }, [activeTabId, expanded])
 
-  const toggle = () => setExpanded((value) => !value)
+  const toggle = () => expansion.setExpanded(folder, !expanded, "user")
 
   return (
-    <Root ref={rootRef} data-hook={dataHook}>
+    <Root
+      ref={rootRef}
+      role="treeitem"
+      tabIndex={-1}
+      aria-label={title}
+      aria-expanded={expanded}
+      data-hook={folder}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || !canNavigate(event)) return
+        const action = getTreeBranchAction(
+          event.key,
+          hasRows ? expanded : undefined,
+        )
+        if (
+          isOwnActivationKey(event) ||
+          action === "expand" ||
+          action === "collapse"
+        ) {
+          event.preventDefault()
+          toggle()
+        }
+      }}
+    >
       <HeaderRow
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={toggle}
-        onKeyDown={(event) => {
-          if (isOwnActivationKey(event)) {
-            event.preventDefault()
-            toggle()
-          }
+        data-hook="tabs-panel-section-toggle"
+        onClick={() => {
+          rootRef.current?.focus({ preventScroll: true })
+          toggle()
         }}
       >
         <Caret $expanded={expanded} aria-hidden="true">
@@ -121,7 +167,7 @@ export const TabSection = ({
         <Title>{title}</Title>
         <Count data-hook="tabs-panel-section-count">{count}</Count>
       </HeaderRow>
-      {expanded && children}
+      {expanded && <div role="group">{children}</div>}
     </Root>
   )
 }

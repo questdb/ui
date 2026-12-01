@@ -25,7 +25,7 @@ vi.mock("../../../providers/EditorProvider", () => ({
   useEditor: () => ({
     activeBuffer: { id: 1, label: "Analysis", value: mocks.value, position: 0 },
     editorRef: { current: null },
-    isTabsDisabled: () => false,
+    getTabsDisabled: () => false,
   }),
 }))
 vi.mock("../../../hooks/useNotebookTransfer", () => ({

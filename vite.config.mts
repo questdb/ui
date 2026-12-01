@@ -82,6 +82,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: './',
+    cacheDir: process.env.QDB_VITE_CACHE_DIR || undefined,
     plugins: [
       react({
         babel: {
@@ -98,10 +99,12 @@ export default defineConfig(({ mode }) => {
           ],
         },
       }),
-      checker({
-        typescript: true,
-        overlay: false,
-      }),
+      // Vitest reads this config; a type checker per test run costs ~2.6 GB.
+      !process.env.VITEST &&
+        checker({
+          typescript: true,
+          overlay: false,
+        }),
       wasm(),
       topLevelAwait(),
       viteStaticCopy({
@@ -269,6 +272,7 @@ export default defineConfig(({ mode }) => {
             vendor: [
               'react',
               'react-dom',
+              'react-dom/client',
               'redux',
               'react-redux',
               'redux-observable',
@@ -287,6 +291,7 @@ export default defineConfig(({ mode }) => {
       include: [
         'react',
         'react-dom',
+        'react-dom/client',
         'styled-components',
         'redux',
         'react-redux',

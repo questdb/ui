@@ -8,12 +8,12 @@ const LIQUID_GLASS_RADIUS = 10
 const TRAVEL_DURATION_MS = 360
 
 type Refs = {
-  rootRef: React.RefObject<HTMLElement>
-  containerRef: React.RefObject<HTMLElement>
-  layerRef: React.RefObject<HTMLElement>
-  glassRef: React.RefObject<HTMLElement>
-  lensMapRef: React.RefObject<SVGFEImageElement>
-  filterRef: React.RefObject<SVGFilterElement>
+  rootRef: React.RefObject<HTMLElement | null>
+  containerRef: React.RefObject<HTMLElement | null>
+  layerRef: React.RefObject<HTMLElement | null>
+  glassRef: React.RefObject<HTMLElement | null>
+  lensMapRef: React.RefObject<SVGFEImageElement | null>
+  filterRef: React.RefObject<SVGFilterElement | null>
 }
 
 type SyncOptions = {

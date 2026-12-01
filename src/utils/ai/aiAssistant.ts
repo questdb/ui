@@ -276,7 +276,7 @@ export function createModelToolsClient(
           "Notebook workspace is not mounted.",
         )
       }
-      return ws.activateNotebook(bufferId, cellToFocus)
+      return ws.activateNotebook(bufferId, cellToFocus, "agent")
     },
 
     async archiveTab(bufferId) {

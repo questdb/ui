@@ -1,9 +1,6 @@
 /// <reference types="cypress" />
 
-const row = (label) =>
-  cy
-    .get('[data-hook="tabs-panel-row"]')
-    .contains('[data-hook="tabs-panel-row-button"]', label)
+const row = (label) => cy.contains('[data-hook="tabs-panel-row"]', label)
 
 const openPanel = () => {
   cy.getByDataHook("tabs-panel-button").then(($button) => {
@@ -127,9 +124,11 @@ describe("Tabs panel lifecycle", () => {
     cy.getByDataHook("tabs-panel-include-closed").check({ force: true })
     // The SQL folder holds the active tab, so it opens even though the other
     // folders start collapsed on a showcase deployment
-    cy.getByDataHook("tabs-panel-group-sql")
-      .find("[aria-expanded]")
-      .should("have.attr", "aria-expanded", "true")
+    cy.getByDataHook("tabs-panel-group-sql").should(
+      "have.attr",
+      "aria-expanded",
+      "true",
+    )
     cy.intercept("GET", "**/exec*", (request) => {
       const query = new URL(request.url).searchParams.get("query")
       if (query?.toLowerCase() !== "select 1 as first") return
@@ -232,17 +231,16 @@ describe("Tabs panel lifecycle", () => {
       }
 
       // When the keyboard user reopens the SQL tab from the panel
-      row("Closed SQL")
-        .closest('[data-hook="tabs-panel-row"]')
-        .find('[data-hook="tabs-panel-reopen"]')
-        .focus()
+      row("Closed SQL").focus()
+      cy.realPress(["Shift", "F10"])
+      cy.contains('[role="menuitem"]', "Reopen tab").focus()
       cy.realPress("Enter")
 
       // Then the restored tab is editable and focus stays in the panel
       cy.getEditorTabByTitle("Closed SQL").should("have.attr", "active")
       cy.getByDataHook("tab-preview-bar").should("not.exist")
       cy.focused()
-        .should("have.attr", "data-hook", "tabs-panel-row-button")
+        .should("have.attr", "data-hook", "tabs-panel-row")
         .closest('[data-hook="tabs-panel"]')
         .should("exist")
       cy.waitForActiveBufferValue("select 3;")

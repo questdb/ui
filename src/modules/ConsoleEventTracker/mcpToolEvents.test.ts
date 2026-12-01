@@ -17,7 +17,10 @@ import {
   denyReasonForSchemaTool,
   denyReasonForWriteSql,
 } from "../../utils/tools/permissions"
-import { mcpTools } from "../../utils/tools/tools"
+import {
+  RETIRED_MCP_TOOL_REPLACEMENTS,
+  mcpTools,
+} from "../../utils/tools/tools"
 
 const textResult = (text: string, isError = true) => ({
   content: [{ type: "text", text }],
@@ -45,6 +48,27 @@ describe("mcpToolCallEvent", () => {
         .filter((name) => mcpToolCallEvent(name) === null),
     ).toEqual([])
   })
+
+  it("counts a bridge 0.5.0 delete_notebook call as a tab close", () => {
+    // Given the retired tool bridge 0.5.0 still sends to close a notebook
+    // When its call is mapped to a console event
+    const event = mcpToolCallEvent("delete_notebook")
+
+    // Then it is logged with the tool that replaced it, not as unknown
+    expect(event).toBe(ConsoleEvent.MCP_ARCHIVE_TAB)
+  })
+
+  it.each([...RETIRED_MCP_TOOL_REPLACEMENTS])(
+    "logs the retired %s as its replacement %s",
+    (retired, replacement) => {
+      // Given a tool the bridge still forwards after the console retired it
+      // When its call is mapped to a console event
+      const event = mcpToolCallEvent(retired)
+
+      // Then the call is counted with its replacement's outcome and duration
+      expect(event).toBe(`mcp.${replacement}`)
+    },
+  )
 
   it("does not treat MCP lifecycle events as tool calls", () => {
     expect(mcpToolCallEvent("connected")).toBeNull()

@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import { createElement } from "react"
 import Dexie from "dexie"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { render, type RenderResult } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { bufferStore, type Buffer } from "../../../store/buffers"
 import type { Client } from "../../../utils/questdb/client"
@@ -30,7 +31,7 @@ vi.mock("../../../providers/QuestProvider", async () => {
   return { QuestContext: createContext({ quest: undefined }) }
 })
 
-let renderer: ReactTestRenderer | undefined
+let view: RenderResult | undefined
 
 const mountBridge = (initial: Buffer[], activeId: number) => {
   let buffers = initial
@@ -39,12 +40,13 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
   vi.spyOn(bufferStore, "getById").mockImplementation((id) =>
     Dexie.Promise.resolve(buffers.find((buffer) => buffer.id === id)),
   )
+  vi.spyOn(bufferStore, "getAll").mockImplementation(() =>
+    Dexie.Promise.resolve(buffers),
+  )
 
   const rerender = () => {
     holder.editor = snapshot()
-    act(() => {
-      renderer?.update(createElement(NotebookWorkspaceBridge))
-    })
+    view?.rerender(createElement(NotebookWorkspaceBridge))
   }
   const patch = (id: number, fields: Partial<Buffer>) => {
     buffers = buffers.map((b) => (b.id === id ? { ...b, ...fields } : b))
@@ -83,19 +85,24 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
     }),
   }
 
+  // Like EditorProvider's getters: stable, and reading the latest switch and
+  // lock before any re-render.
+  const getActiveBufferId = () => activeBufferId
+  const getTabsDisabled = () => tabsDisabled
+
   function snapshot() {
     return {
       ...fns,
       buffers,
       tabsDisabled,
       activeBuffer: buffers.find((b) => b.id === activeBufferId) as Buffer,
+      getActiveBufferId,
+      getTabsDisabled,
     }
   }
 
   holder.editor = snapshot()
-  act(() => {
-    renderer = create(createElement(NotebookWorkspaceBridge))
-  })
+  view = render(createElement(NotebookWorkspaceBridge))
 
   return {
     ...fns,
@@ -131,8 +138,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  act(() => renderer?.unmount())
-  renderer = undefined
+  view?.unmount()
+  view = undefined
   holder.editor = undefined
   vi.restoreAllMocks()
 })
@@ -145,11 +152,11 @@ describe("NotebookWorkspaceBridge — archiveTab", () => {
     // When the agent closes the middle one
     await requireWorkspace().archiveTab(2)
 
-    // Then it is archived on the agent's behalf
+    // Then it is archived on the agent's behalf, leaving keyboard focus alone
     expect(editor.archiveBuffer).toHaveBeenCalledTimes(1)
     expect(editor.archiveBuffer.mock.calls[0]).toEqual([
       2,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.find((b) => b.id === 2)?.archived).toBe(true)
     expect(editor.openOrder()).toEqual([1, 3])
@@ -373,11 +380,11 @@ describe("NotebookWorkspaceBridge — deleteTab", () => {
     await requireWorkspace().deleteTab(1)
 
     // Then it is deleted on the agent's behalf (not reported as a user
-    // deletion)
+    // deletion), leaving keyboard focus alone
     expect(editor.deleteBuffer).toHaveBeenCalledTimes(1)
     expect(editor.deleteBuffer.mock.calls[0]).toEqual([
       1,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.map((b) => b.id)).toEqual([2, 3])
   })
@@ -389,10 +396,11 @@ describe("NotebookWorkspaceBridge — deleteTab", () => {
     // When the agent deletes the closed tab
     await requireWorkspace().deleteTab(2)
 
-    // Then only the closed tab is removed, on the agent's behalf
+    // Then only the closed tab is removed, on the agent's behalf, leaving
+    // keyboard focus alone
     expect(editor.deleteBuffer.mock.calls[0]).toEqual([
       2,
-      { initiator: "agent" },
+      { initiator: "agent", focus: false },
     ])
     expect(editor.buffers.map((b) => b.id)).toEqual([1])
   })
@@ -427,6 +435,29 @@ describe("NotebookWorkspaceBridge — while a script runs", () => {
       expect(editor.deleteBuffer).not.toHaveBeenCalled()
       expect(editor.activeBufferId).toBe(1)
       expect(editor.openOrder()).toEqual([1, 2])
+    },
+  )
+
+  it.each(["agent", "user"] as const)(
+    "activateNotebook refuses the %s's switch to another notebook and leaves the running tab active",
+    async (initiator) => {
+      // Given a script running in the active tab, next to a notebook
+      const editor = mountBridge(
+        [tab(1, 0), tab(2, 1, { notebookViewState: { cells: [] } })],
+        1,
+      )
+      editor.setTabsDisabled(true)
+
+      // When the agent's activate_notebook, or the user's View on an agent's
+      // change, opens the notebook
+      const code = await toolCode(
+        requireWorkspace().activateNotebook(2, null, initiator),
+      )
+
+      // Then either is refused for the lock, and the running tab stays active
+      expect(code).toBe("tabs_locked")
+      expect(editor.setActiveBuffer).not.toHaveBeenCalled()
+      expect(editor.activeBufferId).toBe(1)
     },
   )
 

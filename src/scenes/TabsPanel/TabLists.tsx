@@ -9,18 +9,32 @@ import {
   sortClosedBuffers,
   sortPinnedBuffers,
 } from "../../utils/buffers/tabOrder"
-import { TabSection } from "./TabSection"
+import { TabSection, type SectionExpansion } from "./TabSection"
+import {
+  CLOSED_FOLDER,
+  EXAMPLES_FOLDER,
+  OPEN_FOLDER,
+  groupFolder,
+} from "./folders"
 import { TabGroupList } from "./TabGroupList"
 import { OpenTabList } from "./OpenTabList"
 import { ExampleList } from "./ExampleList"
-import { buildTabGroups, groupCountLabel, matchesFilter } from "./tabGroups"
+import {
+  buildTabGroups,
+  groupCountLabel,
+  matchesFilter,
+  noTabsMessage,
+} from "./tabGroups"
 
 export type ViewMode = "groups" | "list"
+export type SortOrder = "name" | "name-desc" | "newest" | "oldest" | "tabBar"
 
 type Props = {
   filter: string
   includeClosed: boolean
   viewMode: ViewMode
+  sortOrder: SortOrder
+  expansion: SectionExpansion
 }
 
 const Lists = styled.div`
@@ -31,7 +45,26 @@ const Empty = styled.div`
   padding: 0.6rem 1rem 0.6rem 2.5rem;
 `
 
-export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
+const tabNames = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+})
+
+// Dexie assigns tab IDs in creation order, independent of tab-bar moves.
+const compareOpenTabs = {
+  name: (a: Buffer, b: Buffer) => tabNames.compare(a.label, b.label),
+  "name-desc": (a: Buffer, b: Buffer) => tabNames.compare(b.label, a.label),
+  newest: (a: Buffer, b: Buffer) => (b.id ?? 0) - (a.id ?? 0),
+  oldest: (a: Buffer, b: Buffer) => (a.id ?? 0) - (b.id ?? 0),
+}
+
+export const TabLists = ({
+  filter,
+  includeClosed,
+  viewMode,
+  sortOrder,
+  expansion,
+}: Props) => {
   const { buffers, activeBuffer } = useEditor()
   // Read the link from the live rows: a rename detaches the notebook from its
   // example at once, and the cached activeBuffer would lag behind.
@@ -48,13 +81,15 @@ export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
     : []
   const groups = buildTabGroups(buffers, { includeClosed, filter })
 
-  // List mode mirrors the tab bar: every open tab in bar order (examples
-  // included, once open), then closed tabs. Examples that are not open have
-  // no tab, so they are not listed.
+  // List mode includes examples once they have an open tab. Closed tabs
+  // always keep their history order.
   const userTabs = buffers.filter(
     (buffer) => !buffer.isPreviewBuffer && matchesFilter(buffer.label, filter),
   )
   const openTabs = sortPinnedBuffers(userTabs)
+  if (sortOrder !== "tabBar") {
+    openTabs.sort(compareOpenTabs[sortOrder])
+  }
   const closedTabs = sortClosedBuffers(userTabs)
 
   // A section gets the active tab's id only when it lists that tab.
@@ -69,14 +104,16 @@ export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
         <React.Fragment key="groups">
           {hasExamples && (
             <TabSection
+              folder={EXAMPLES_FOLDER}
+              expansion={expansion}
               title="Example dashboards"
               count={String(examples.length)}
+              hasRows={examples.length > 0}
               activeTabId={
                 examples.some((example) => example.id === activeTemplateId)
                   ? activeBuffer.id
                   : undefined
               }
-              data-hook="tabs-panel-examples"
             >
               {examples.length === 0 ? (
                 <Empty>
@@ -93,13 +130,11 @@ export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
           {groups.map((group) => (
             <TabSection
               key={group.type}
+              folder={groupFolder(group.type)}
+              expansion={expansion}
               title={group.title}
               count={groupCountLabel(group, includeClosed)}
               activeTabId={activeIdIn(group.rows)}
-              // With examples configured the panel is a showcase: keep
-              // the visitor's eye on the examples and fold the rest.
-              defaultExpanded={!hasExamples}
-              data-hook={`tabs-panel-group-${group.type.toLowerCase()}`}
             >
               <TabGroupList rows={group.rows} />
             </TabSection>
@@ -107,7 +142,7 @@ export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
           {groups.length === 0 && !hasExamples && (
             <Empty data-hook="tabs-panel-empty">
               <Text color="contentSecondary">
-                {filter.trim() === "" ? "No tabs" : "No tabs match"}
+                {noTabsMessage(includeClosed ? "tabs" : "open tabs", filter)}
               </Text>
             </Empty>
           )}
@@ -115,34 +150,39 @@ export const TabLists = ({ filter, includeClosed, viewMode }: Props) => {
       ) : (
         <React.Fragment key="list">
           <TabSection
+            folder={OPEN_FOLDER}
+            expansion={expansion}
             title="Open"
             count={String(openTabs.length)}
+            hasRows={openTabs.length > 0}
             activeTabId={activeIdIn(openTabs)}
-            data-hook="tabs-panel-open"
           >
             {openTabs.length === 0 ? (
               <Empty>
-                <Text color="contentSecondary">No open tabs match</Text>
+                <Text color="contentSecondary">
+                  {noTabsMessage("open tabs", filter)}
+                </Text>
               </Empty>
             ) : (
               <OpenTabList
+                key={sortOrder}
                 buffers={openTabs}
-                reorderable={filter.trim() === ""}
+                reorderable={sortOrder === "tabBar" && filter.trim() === ""}
               />
             )}
           </TabSection>
           <TabSection
+            folder={CLOSED_FOLDER}
+            expansion={expansion}
             title="Closed"
             count={String(closedTabs.length)}
+            hasRows={closedTabs.length > 0}
             activeTabId={activeIdIn(closedTabs)}
-            data-hook="tabs-panel-closed"
           >
             {closedTabs.length === 0 ? (
               <Empty>
                 <Text color="contentSecondary">
-                  {filter.trim() === ""
-                    ? "No closed tabs"
-                    : "No closed tabs match"}
+                  {noTabsMessage("closed tabs", filter)}
                 </Text>
               </Empty>
             ) : (

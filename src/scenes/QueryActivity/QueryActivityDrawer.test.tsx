@@ -19,7 +19,7 @@ import {
   WAL_ROW,
   WARNING_ROW,
 } from "./test/fixtures"
-import { act, fireEvent, within } from "@testing-library/react"
+import { act, fireEvent, screen, within } from "@testing-library/react"
 import { describe, it, expect, vi } from "vitest"
 
 const pickOrder = async (key: string) => {
@@ -131,6 +131,7 @@ describe("Query Activity drawer", () => {
     expect(server.listings).toHaveLength(3)
     expect(getRow(62179)).toHaveAttribute("data-state", "finished")
     // When the transport still delivers its obsolete body
+    await advance(250)
     await act(async () => {
       release(oldResponse)
       await Promise.resolve()
@@ -139,6 +140,53 @@ describe("Query Activity drawer", () => {
     expect(readOldBody).toHaveBeenCalledOnce()
     expect(server.listings).toHaveLength(3)
     expect(getRow(62179)).toHaveAttribute("data-state", "finished")
+    // The next poll is timed from the refresh, not the obsolete response.
+    await advance(749)
+    expect(server.listings).toHaveLength(3)
+    await advance(1)
+    expect(server.listings).toHaveLength(4)
+  })
+
+  it("fetches immediately on re-enable after a pending cancel refreshes while polling is off", async () => {
+    // Given
+    const server = activityServer([SELF_ROW, CRITICAL_ROW])
+    const cancel = Promise.withResolvers<Response>()
+    server.respondToCancel = () => cancel.promise
+    await renderActivity()
+    await openDrawer()
+    expect(server.listings).toHaveLength(1)
+    expect(screen.getByText("1 running")).toBeInTheDocument()
+
+    // When auto refresh is disabled before the cancel response arrives.
+    await click(screen.getByRole("button", { name: "Cancel query" }))
+    const dialog = screen.getByRole("alertdialog", {
+      name: "Cancel query 62179?",
+    })
+    await click(within(dialog).getByRole("button", { name: "Cancel query" }))
+    expect(server.cancellations).toEqual(["CANCEL QUERY 62179;"])
+    expect(server.listings).toHaveLength(1)
+    await click(screen.getByRole("button", { name: "Disable auto refresh" }))
+    server.dataset = [SELF_ROW]
+    await act(async () => {
+      cancel.resolve(Response.json({ ddl: "OK" }))
+      await cancel.promise
+    })
+
+    // Then the cancel still refreshes once, but polling stays off.
+    expect(server.listings).toHaveLength(2)
+    expect(screen.getByText("0 running")).toBeInTheDocument()
+    server.dataset = [SELF_ROW, WARNING_ROW]
+    await advance(1000)
+    expect(server.listings).toHaveLength(2)
+    expect(screen.getByText("0 running")).toBeInTheDocument()
+
+    // When / Then re-enabling starts a new poll without waiting for its timer.
+    await click(screen.getByRole("button", { name: "Enable auto refresh" }))
+    expect(server.listings).toHaveLength(3)
+    expect(screen.getByText("1 running")).toBeInTheDocument()
+    expect(getRow(57777)).toHaveTextContent(
+      "INSERT INTO trades SELECT * FROM staging",
+    )
   })
 
   it("filters rows by query text, user, or id", async () => {

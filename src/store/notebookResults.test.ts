@@ -30,6 +30,7 @@ vi.hoisted(() => {
 })
 
 import { db } from "./db"
+import { makeBuffer } from "./buffers"
 import {
   copyNotebookSnapshots,
   saveCellSnapshot,
@@ -64,7 +65,17 @@ const snap = (
   savedAt,
 })
 
+// The stored tabs whose results the table may keep.
+const seedTabs = (...ids: number[]) =>
+  db.buffers.bulkPut(
+    ids.map((id) => ({
+      ...makeBuffer({ label: `Tab ${id}`, position: id }),
+      id,
+    })),
+  )
+
 beforeEach(async () => {
+  await db.buffers.clear()
   await db.notebook_results.clear()
   // Snapshots belong to existing notebooks; prune drops the others.
   await db.buffers.clear()
@@ -236,6 +247,7 @@ describe("notebookResults", () => {
   it("keeps a duplicated notebook out of stale eviction by refreshing savedAt", async () => {
     // Given a source whose only snapshot was saved long ago, plus newer
     // notebooks that would fill the recency budget
+    await seedTabs(1, 2, 3, 4)
     await saveCellSnapshot(snap(1, "cell", 10))
     await saveCellSnapshot(snap(2, "cell", 1000))
     await saveCellSnapshot(snap(3, "cell", 2000))
@@ -268,6 +280,7 @@ describe("notebookResults", () => {
   })
 
   it("prunes to the N most-recently-saved notebooks (recency = latest cell)", async () => {
+    await seedTabs(1, 2, 3)
     await saveCellSnapshot(snap(1, "c1", 10))
     await saveCellSnapshot(snap(2, "c1", 30))
     await saveCellSnapshot(snap(2, "c2", 20))
@@ -280,6 +293,7 @@ describe("notebookResults", () => {
   })
 
   it("prune is a no-op under the budget", async () => {
+    await seedTabs(1, 2)
     await saveCellSnapshot(snap(1, "c1", 10))
     await saveCellSnapshot(snap(2, "c1", 20))
     await pruneToRecentNotebooks(10)
@@ -289,6 +303,7 @@ describe("notebookResults", () => {
 
   it("keeps a pinned notebook on top of the passive budget, not in it", async () => {
     // Given the newest notebook is open (pinned) and two passive ones exist
+    await seedTabs(1, 2, 3)
     await saveCellSnapshot(snap(1, "c1", 10))
     await saveCellSnapshot(snap(2, "c1", 20))
     await saveCellSnapshot(snap(3, "c1", 30))
@@ -306,6 +321,7 @@ describe("notebookResults", () => {
 
   it("never prunes a pinned (open) notebook's snapshots", async () => {
     // Given the oldest notebook is open (pinned) while newer ones save
+    await seedTabs(1, 2, 3)
     await saveCellSnapshot(snap(1, "c1", 10))
     await saveCellSnapshot(snap(2, "c1", 20))
     await saveCellSnapshot(snap(3, "c1", 30))
@@ -323,5 +339,53 @@ describe("notebookResults", () => {
 
     // Then the next prune evicts it normally
     expect(await loadSnapshotCellIds(1)).toEqual([])
+  })
+
+  it("drops a deleted tab's results before ranking, so they take no stored notebook's place", async () => {
+    // Given two stored notebooks and the newest results of a deleted tab, as
+    // a mounted notebook's unmount save leaves them after its tab is deleted
+    await seedTabs(1, 2)
+    await saveCellSnapshot(snap(1, "c1", 10))
+    await saveCellSnapshot(snap(2, "c1", 20))
+    await saveCellSnapshot(snap(3, "c1", 30))
+
+    // When the prune runs with a budget of two
+    await pruneToRecentNotebooks(2)
+
+    // Then the deleted tab's results are gone and both notebooks keep theirs
+    expect(await loadSnapshotCellIds(3)).toEqual([])
+    expect(await loadSnapshotCellIds(1)).toEqual(["c1"])
+    expect(await loadSnapshotCellIds(2)).toEqual(["c1"])
+  })
+
+  it("drops a deleted tab's results when the table is under the budget", async () => {
+    // Given one stored notebook and the results of a deleted tab
+    await seedTabs(1)
+    await saveCellSnapshot(snap(1, "c1", 10))
+    await saveCellSnapshot(snap(2, "c1", 20))
+    await saveCellSnapshot(snap(2, "c2", 20))
+
+    // When the prune runs with room for ten notebooks
+    await pruneToRecentNotebooks(10)
+
+    // Then only the deleted tab's results are removed
+    expect(await loadSnapshotCellIds(2)).toEqual([])
+    expect(await loadSnapshotCellIds(1)).toEqual(["c1"])
+  })
+
+  it("drops a deleted tab's results while its notebook is still mounted", async () => {
+    // Given a deleted tab whose notebook has not unmounted yet (still pinned)
+    await seedTabs(1)
+    await saveCellSnapshot(snap(1, "c1", 10))
+    await saveCellSnapshot(snap(2, "c1", 20))
+    const unpin = pinNotebookSnapshots(2)
+
+    // When the prune runs
+    await pruneToRecentNotebooks(10)
+
+    // Then the pin does not keep results no tab can show again
+    expect(await loadSnapshotCellIds(2)).toEqual([])
+    expect(await loadSnapshotCellIds(1)).toEqual(["c1"])
+    unpin()
   })
 })
