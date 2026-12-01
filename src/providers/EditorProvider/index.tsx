@@ -216,9 +216,11 @@ export type EditorContext = {
   discardPreview: () => Promise<void>
   queryParamProcessedRef: MutableRefObject<boolean>
   isNavigatingFromSearchRef: MutableRefObject<boolean>
-  // Opens the AI preview tab, or updates the existing one, and activates it;
-  // while a script locks the tabs, only in the background.
+  // Opens the AI preview tab, or updates the existing one (also one still
+  // being added), and activates it; while a script locks the tabs, only in
+  // the background.
   showPreviewBuffer: (content: PreviewBufferContent) => Promise<void>
+  // Closes the AI preview tabs.
   closePreviewBuffer: () => Promise<void>
   applyAISQLChange: (options: ApplyAISQLChangeOptions) => ApplyAISQLChangeResult
   executionRefs: MutableRefObject<ExecutionRefs>
@@ -285,7 +287,8 @@ export type AddedBuffer = {
   buffer: Buffer
   // The number of stored tabs afterwards.
   count: number
-  // The example's open copy was returned: no tab was added.
+  // An open tab was returned and no tab was added: the example's open copy,
+  // or the AI preview tab, updated with the new preview.
   reused: boolean
 }
 
@@ -295,12 +298,16 @@ export type AddOrReuseBuffer = (
   ...args: Parameters<EditorContext["addBuffer"]>
 ) => Promise<AddedBuffer | undefined>
 
+const isOpenPreviewBuffer = (buffer: Buffer) =>
+  buffer.isPreviewBuffer === true && !buffer.archived
+
 // Adds a tab in one store transaction, named and placed from the stored tabs:
 // a render's tab list can miss a tab another request or console tab has just
 // added. A tab for an example (`templateId`) is not added while a copy of that
 // example is open, and the open copy is returned instead: console tabs or
-// requests that load the same example together leave one copy. Resolves
-// undefined at the tab limit.
+// requests that load the same example together leave one copy. Likewise there
+// is one AI preview tab: a preview added while one is open, or is being
+// added, replaces its content. Resolves undefined at the tab limit.
 const addStoredBuffer = (
   newBuffer: Partial<Buffer> | undefined,
   {
@@ -320,6 +327,21 @@ const addStoredBuffer = (
         : findOpenExampleCopy(storedBuffers, newBuffer.templateId)
     if (openExample) {
       return { buffer: openExample, count: storedBuffers.length, reused: true }
+    }
+    const openPreview = newBuffer?.isPreviewBuffer
+      ? storedBuffers.find(isOpenPreviewBuffer)
+      : undefined
+    if (openPreview) {
+      const preview = {
+        label: newBuffer?.label ?? openPreview.label,
+        previewContent: newBuffer?.previewContent,
+      }
+      await db.buffers.update(openPreview.id as number, preview)
+      return {
+        buffer: { ...openPreview, ...preview },
+        count: storedBuffers.length,
+        reused: true,
+      }
     }
     if (storedBuffers.length >= MAX_TABS) return undefined
 
@@ -718,10 +740,6 @@ export const EditorProvider: React.FC = ({ children }) => {
 
   const showPreviewBuffer: EditorContext["showPreviewBuffer"] = useCallback(
     async (content) => {
-      const existingPreviewBuffer = buffers?.find(
-        (b) => b.isPreviewBuffer && !b.archived,
-      )
-
       const previewContent: PreviewContent =
         content.type === "diff"
           ? {
@@ -737,33 +755,16 @@ export const EditorProvider: React.FC = ({ children }) => {
 
       const label = content.type === "diff" ? "AI Suggestion" : "Preview"
 
-      if (existingPreviewBuffer && existingPreviewBuffer.id) {
-        await bufferStore.update(existingPreviewBuffer.id, {
-          previewContent,
-          label,
-        })
-        const updatedBuffer = {
-          ...existingPreviewBuffer,
-          previewContent,
-          label,
-        }
-        // While a script locks the tabs, the preview is updated in the
-        // background, as a new one is created (addOrReuseBuffer).
-        if (!tabsDisabledRef.current) await setActiveBuffer(updatedBuffer)
-      } else {
-        const position = buffers
-          ? buffers.filter((b) => !b.archived && !b.isTemporary).length
-          : 0
-        await addBuffer({
-          label,
-          value: "",
-          isPreviewBuffer: true,
-          position,
-          previewContent,
-        })
-      }
+      // The stored tabs decide whether the preview tab exists: a second click
+      // before the tab list re-renders updates the tab the first one adds.
+      await addOrReuseBuffer({
+        label,
+        value: "",
+        isPreviewBuffer: true,
+        previewContent,
+      })
     },
-    [buffers, setActiveBuffer, addBuffer],
+    [addOrReuseBuffer],
   )
 
   useEffect(() => {
@@ -1407,11 +1408,13 @@ export const EditorProvider: React.FC = ({ children }) => {
   })
 
   const closePreviewBuffer: EditorContext["closePreviewBuffer"] = async () => {
-    const previewBuffer = buffers.find((b) => b.isPreviewBuffer && !b.archived)
-    if (previewBuffer && previewBuffer.id) {
+    // The stored tabs, not this render's: a preview tab added since must
+    // close too, and so must every one an older build may have left.
+    const previews = (await loadStoredBuffers()).filter(isOpenPreviewBuffer)
+    for (const preview of previews) {
       // The diff buffer belongs to the AI suggestion flow, not to the user's
       // tabs — never report its removal as a user deletion.
-      await deleteBuffer(previewBuffer.id, { initiator: "agent" })
+      await deleteBuffer(preview.id as number, { initiator: "agent" })
     }
   }
 

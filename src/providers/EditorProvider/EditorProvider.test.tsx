@@ -1592,6 +1592,16 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
       shows: { preview: "AI Suggestion" },
     },
     {
+      entry: "Diff preview clicked twice before the tab list updates",
+      previewOpen: false,
+      show: () =>
+        Promise.all([
+          editor.showPreviewBuffer(diff("select 2")),
+          editor.showPreviewBuffer(diff("select 3")),
+        ]),
+      shows: { preview: "AI Suggestion" },
+    },
+    {
       entry: "code preview, first",
       previewOpen: false,
       show: () => editor.showPreviewBuffer(code("select 3")),
@@ -1641,8 +1651,9 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
     await waitForReady()
     return { script, other }
   }
-  const previewTab = async () =>
-    (await db.buffers.toArray()).find((buffer) => buffer.isPreviewBuffer)
+  const previewTabs = async () =>
+    (await db.buffers.toArray()).filter((buffer) => buffer.isPreviewBuffer)
+  const previewTab = async () => (await previewTabs())[0]
 
   it.each(ENTRIES)(
     "$entry leaves the running script's editor as it is",
@@ -1664,12 +1675,14 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
       expect(await activeId()).toBe(tabs.script)
       expect(changes).toEqual([])
       if ("preview" in shows) {
-        expect(await previewTab()).toMatchObject({
-          label: shows.preview,
-          previewContent: expect.objectContaining({
-            [shows.preview === "Preview" ? "value" : "modified"]: "select 3",
-          }) as unknown,
-        })
+        expect(await previewTabs()).toEqual([
+          expect.objectContaining({
+            label: shows.preview,
+            previewContent: expect.objectContaining({
+              [shows.preview === "Preview" ? "value" : "modified"]: "select 3",
+            }) as unknown,
+          }),
+        ])
       } else {
         expect(found).toBe(true)
       }
@@ -1684,6 +1697,7 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
       // query's tab is shown with the query highlighted
       if ("preview" in shows) {
         const preview = await previewTab()
+        expect(await previewTabs()).toHaveLength(1)
         expect(editor.activeBuffer.id).toBe(preview?.id)
         expect(await activeId()).toBe(preview?.id)
       } else {
@@ -1717,6 +1731,78 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
     // decorations are left as they are
     expect(found).toBe(true)
     expect(changes).toEqual(["show other", "focus other"])
+  })
+
+  it("opens one AI preview tab for two Diff preview clicks before the tab list updates, with the tabs free", async () => {
+    // Given no script running and no AI preview tab
+    await openScriptTab(false)
+    const changes = showScriptInEditor()
+
+    // When the user clicks Diff preview twice before the console lists the
+    // first preview
+    await act(async () => {
+      await Promise.all([
+        editor.showPreviewBuffer(diff("select 2")),
+        editor.showPreviewBuffer(diff("select 3")),
+      ])
+    })
+
+    // Then one AI preview tab holds the second suggestion and is on screen
+    const previews = await previewTabs()
+    expect(previews).toEqual([
+      expect.objectContaining({
+        label: "AI Suggestion",
+        previewContent: expect.objectContaining({
+          modified: "select 3",
+        }) as unknown,
+      }),
+    ])
+    expect(editor.activeBuffer.id).toBe(previews[0].id)
+    expect(await activeId()).toBe(previews[0].id)
+    expect(changes).toEqual(["show preview", "focus preview"])
+  })
+
+  it("reuses one of the AI preview tabs an older build left, and closes them all", async () => {
+    // Given two AI preview tabs, which an older build created for two quick
+    // Diff preview clicks
+    const stale = {
+      label: "AI Suggestion",
+      isPreviewBuffer: true,
+      previewContent: {
+        type: "diff" as const,
+        original: "select 1",
+        modified: "select 0",
+      },
+    }
+    const [, first, second] = await seed([
+      { label: "Script", value: SCRIPT },
+      stale,
+      stale,
+    ])
+    renderProvider()
+    await waitForReady()
+
+    // When the user clicks Diff preview
+    await act(() => editor.showPreviewBuffer(diff("select 3")))
+
+    // Then no third preview tab opens: one of them shows the suggestion
+    const previews = await previewTabs()
+    expect(previews.map((preview) => preview.id).sort()).toEqual(
+      [first, second].sort(),
+    )
+    expect(
+      previews.map(
+        (preview) =>
+          preview.previewContent?.type === "diff" &&
+          preview.previewContent.modified,
+      ),
+    ).toContain("select 3")
+
+    // When the suggestion is accepted or rejected, which closes the preview
+    await act(() => editor.closePreviewBuffer())
+
+    // Then no AI preview tab is left
+    expect(await previewTabs()).toEqual([])
   })
 })
 
