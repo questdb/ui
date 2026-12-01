@@ -9,6 +9,12 @@ import {
   sortPinnedBuffers,
 } from "../../utils/buffers/tabOrder"
 import { TabSection, type SectionExpansion } from "./TabSection"
+import {
+  CLOSED_FOLDER,
+  EXAMPLES_FOLDER,
+  OPEN_FOLDER,
+  groupFolder,
+} from "./folders"
 import { TabGroupList } from "./TabGroupList"
 import { OpenTabList } from "./OpenTabList"
 import { ExampleList } from "./ExampleList"
@@ -97,6 +103,7 @@ export const TabLists = ({
         <React.Fragment key="groups">
           {hasExamples && (
             <TabSection
+              folder={EXAMPLES_FOLDER}
               expansion={expansion}
               title="Example dashboards"
               count={String(examples.length)}
@@ -106,7 +113,6 @@ export const TabLists = ({
                   ? activeBuffer.id
                   : undefined
               }
-              data-hook="tabs-panel-examples"
             >
               {examples.length === 0 ? (
                 <Empty>
@@ -123,14 +129,11 @@ export const TabLists = ({
           {groups.map((group) => (
             <TabSection
               key={group.type}
+              folder={groupFolder(group.type)}
               expansion={expansion}
               title={group.title}
               count={groupCountLabel(group, includeClosed)}
               activeTabId={activeIdIn(group.rows)}
-              // With examples configured the panel is a showcase: keep
-              // the visitor's eye on the examples and fold the rest.
-              defaultExpanded={!hasExamples}
-              data-hook={`tabs-panel-group-${group.type.toLowerCase()}`}
             >
               <TabGroupList rows={group.rows} />
             </TabSection>
@@ -146,12 +149,12 @@ export const TabLists = ({
       ) : (
         <React.Fragment key="list">
           <TabSection
+            folder={OPEN_FOLDER}
             expansion={expansion}
             title="Open"
             count={String(openTabs.length)}
             hasRows={openTabs.length > 0}
             activeTabId={activeIdIn(openTabs)}
-            data-hook="tabs-panel-open"
           >
             {openTabs.length === 0 ? (
               <Empty>
@@ -168,12 +171,12 @@ export const TabLists = ({
             )}
           </TabSection>
           <TabSection
+            folder={CLOSED_FOLDER}
             expansion={expansion}
             title="Closed"
             count={String(closedTabs.length)}
             hasRows={closedTabs.length > 0}
             activeTabId={activeIdIn(closedTabs)}
-            data-hook="tabs-panel-closed"
           >
             {closedTabs.length === 0 ? (
               <Empty>

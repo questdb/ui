@@ -38,6 +38,7 @@ vi.mock("../../providers", async (actual) => ({
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 
 import { TabsPanel } from "./index"
+import { TABS_PANEL_FOLDERS } from "./folders"
 
 const sectionHeader = (hook: string) =>
   document.querySelector<HTMLElement>(`[data-hook="${hook}"][role="treeitem"]`)
@@ -256,6 +257,18 @@ describe("TabsPanel folder expansion", () => {
     mocks.settings.consoleConfig = showcaseConfig
   })
 
+  it("covers every folder of the panel's catalog", () => {
+    // Given the folders this test expects on every console and view
+    const cataloged = new Set(
+      [...views("regular"), ...views("showcase")].flatMap(
+        ([consoleKind, view]) => Object.keys(folders[consoleKind][view]),
+      ),
+    )
+
+    // Then they are exactly the panel's folders
+    expect([...cataloged].sort()).toEqual([...TABS_PANEL_FOLDERS].sort())
+  })
+
   it.each([...views("regular"), ...views("showcase")])(
     "lists every folder a %s console shows in %s view",
     (consoleKind, view) => {
@@ -338,6 +351,274 @@ describe("TabsPanel folder expansion", () => {
     expect(scrollIntoView.mock.instances.at(-1)).toBe(
       document.querySelector('[data-buffer-id="1"]'),
     )
+  })
+
+  describe("across page loads", () => {
+    const FOLDERS_KEY = "tabs.panel.expandedFolders"
+    const storedFolders = () =>
+      JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? "null") as Record<
+        string,
+        boolean
+      > | null
+    const reload = (
+      result: ReturnType<typeof renderPanel>,
+      consoleKind: ConsoleKind,
+      view: View,
+    ) => {
+      result.unmount()
+      return renderPanel(consoleKind, view)
+    }
+
+    it.each(
+      [...views("regular"), ...views("showcase")].flatMap(
+        ([consoleKind, view]) =>
+          Object.keys(folders[consoleKind][view]).map(
+            (folder) => [consoleKind, view, folder] as const,
+          ),
+      ),
+    )(
+      "restores a folder toggled on a %s console in %s view after a reload: %s",
+      (consoleKind, view, folder) => {
+        // Given the user toggled one folder away from its default
+        const first = renderPanel(consoleKind, view)
+        toggleSection(folder)
+        const expected = {
+          ...folders[consoleKind][view],
+          [folder]: !folders[consoleKind][view][folder],
+        }
+
+        // When the page reloads
+        reload(first, consoleKind, view)
+
+        // Then every folder is as the user left it
+        expect(shownFolders()).toEqual(expected)
+      },
+    )
+
+    it("folds a showcase's tab groups only until the user changes a folder", () => {
+      // Given a showcase console whose active tab is an example notebook, as
+      // after the first-visit auto-open, next to a notebook and an SQL tab
+      mocks.settings.consoleConfig = consoleConfigs.showcase
+      mocks.editor.buffers = [
+        { id: 1, label: "E1", value: "", position: 0 },
+        {
+          id: 2,
+          label: "N1",
+          value: "",
+          position: 1,
+          notebookViewState: { cells: [] },
+        },
+        {
+          id: 3,
+          label: "Example One",
+          value: "",
+          position: 2,
+          notebookViewState: { cells: [] },
+          templateId: "ex1",
+        },
+      ]
+      mocks.editor.activeBuffer = { id: 3 }
+      const first = renderComponent(<TabsPanel open />)
+
+      // Then the examples are expanded and the user's folders folded, and
+      // nothing is stored for the folders yet
+      expect(shownFolders()).toEqual({
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": false,
+        "tabs-panel-group-sql": false,
+      })
+      expect(storedFolders()).toBeNull()
+
+      // When the user expands Notebooks and the page reloads
+      toggleSection("tabs-panel-group-notebook")
+      first.unmount()
+      renderComponent(<TabsPanel open />)
+
+      // Then Notebooks is still expanded and the other folders are as the
+      // user saw them
+      expect(shownFolders()).toEqual({
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": true,
+        "tabs-panel-group-sql": false,
+      })
+    })
+
+    it.each([...views("regular"), ...views("showcase")])(
+      "shows the folders an earlier visit stored on a %s console in %s view",
+      (consoleKind, view) => {
+        // Given an earlier visit stored a state that differs from the
+        // defaults in every view of both consoles
+        const stored: Record<string, boolean> = {
+          "tabs-panel-examples": false,
+          "tabs-panel-group-notebook": true,
+          "tabs-panel-group-sql": false,
+          "tabs-panel-group-metrics": true,
+          "tabs-panel-open": false,
+          "tabs-panel-closed": true,
+        }
+        localStorage.setItem(FOLDERS_KEY, JSON.stringify(stored))
+
+        // When the panel opens
+        renderPanel(consoleKind, view)
+
+        // Then every folder is as stored, the showcase folding included
+        expect(shownFolders()).toEqual(
+          Object.fromEntries(
+            Object.keys(folders[consoleKind][view]).map((folder) => [
+              folder,
+              stored[folder],
+            ]),
+          ),
+        )
+      },
+    )
+
+    it("neither counts nor overwrites the other stored Tabs panel options as folder state", async () => {
+      // Given an earlier visit stored the view, the sort and Include closed
+      // tabs, and no folder state
+      const options = {
+        "tabs.panel.viewMode": "groups",
+        "tabs.panel.sortOrder": "newest",
+        "tabs.panel.includeClosed": "true",
+      }
+      Object.entries(options).forEach(([key, value]) =>
+        localStorage.setItem(key, value),
+      )
+
+      // When a showcase panel opens
+      const first = renderPanel("showcase", "Groups")
+
+      // Then the showcase folding applies
+      expect(shownFolders()).toEqual(folders.showcase.Groups)
+
+      // When the user changes only those options and reloads
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Include closed tabs" }),
+      )
+      switchTo("List")
+      await selectSort("Position")
+      switchTo("Groups")
+      reload(first, "showcase", "Groups")
+
+      // Then no folder state is stored and the showcase folding still applies
+      expect(storedFolders()).toBeNull()
+      expect(shownFolders()).toEqual(folders.showcase.Groups)
+
+      // When the user expands Editors
+      toggleSection("tabs-panel-group-sql")
+
+      // Then the folders are stored and the other options are untouched
+      expect(storedFolders()).toMatchObject({ "tabs-panel-group-sql": true })
+      expect(localStorage.getItem("tabs.panel.viewMode")).toBe("groups")
+      expect(localStorage.getItem("tabs.panel.sortOrder")).toBe("tabBar")
+      expect(localStorage.getItem("tabs.panel.includeClosed")).toBe("false")
+    })
+
+    it("stores a folder opened for the active tab only once the user has a folder state", () => {
+      // Given a showcase panel whose active tab is in Editors
+      const first = renderPanel("showcase", "Groups")
+      mocks.editor.activeBuffer = { id: 1 }
+      first.rerender(<TabsPanel open />)
+      expect(shownFolders()["tabs-panel-group-sql"]).toBe(true)
+
+      // When the page reloads with a tab outside every folder active
+      const second = reload(first, "showcase", "Groups")
+
+      // Then the opening was not stored: the showcase folding applies
+      expect(storedFolders()).toBeNull()
+      expect(shownFolders()).toEqual(folders.showcase.Groups)
+
+      // When the user expands Notebooks, then Editors opens for the active tab
+      toggleSection("tabs-panel-group-notebook")
+      mocks.editor.activeBuffer = { id: 1 }
+      second.rerender(<TabsPanel open />)
+
+      // Then both are stored, with every other folder as shown
+      expect(storedFolders()).toEqual({
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": true,
+        "tabs-panel-group-sql": true,
+        "tabs-panel-group-metrics": false,
+        "tabs-panel-open": true,
+        "tabs-panel-closed": true,
+      })
+    })
+
+    it.each([
+      "not json",
+      "null",
+      "[]",
+      "42",
+      '"tabs-panel-group-sql"',
+      "{}",
+      '{"tabs-panel-group-sql":"false"}',
+      '{"no-such-folder":false}',
+    ])("treats a malformed folder state %s as none", (value) => {
+      // Given a stored folder state the panel cannot use
+      localStorage.setItem(FOLDERS_KEY, value)
+
+      // When a showcase panel opens
+      renderPanel("showcase", "Groups")
+
+      // Then the showcase folding applies, and the value is left alone
+      expect(shownFolders()).toEqual(folders.showcase.Groups)
+      expect(localStorage.getItem(FOLDERS_KEY)).toBe(value)
+
+      // When the user expands Editors
+      toggleSection("tabs-panel-group-sql")
+
+      // Then a complete folder state replaces it
+      expect(storedFolders()).toEqual({
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": false,
+        "tabs-panel-group-sql": true,
+        "tabs-panel-group-metrics": false,
+        "tabs-panel-open": true,
+        "tabs-panel-closed": true,
+      })
+    })
+
+    it("keeps the usable folders of a partial stored state and expands the rest", () => {
+      // Given a stored state with one usable folder among unusable entries
+      localStorage.setItem(
+        FOLDERS_KEY,
+        JSON.stringify({
+          "tabs-panel-group-sql": false,
+          "tabs-panel-open": "no",
+          "no-such-folder": true,
+        }),
+      )
+
+      // When a showcase panel opens in each view
+      const first = renderPanel("showcase", "Groups")
+
+      // Then Editors is as stored and the other folders take the regular
+      // default: a stored state turns the showcase folding off
+      expect(shownFolders()).toEqual({
+        "tabs-panel-examples": true,
+        "tabs-panel-group-notebook": true,
+        "tabs-panel-group-sql": false,
+        "tabs-panel-group-metrics": true,
+      })
+      reload(first, "showcase", "List")
+      expect(shownFolders()).toEqual(folders.showcase.List)
+    })
+
+    it("stores the last of two quick toggles", () => {
+      // Given a regular panel
+      const first = renderPanel("regular", "Groups")
+
+      // When the user collapses and expands Notebooks again before a reload
+      toggleSection("tabs-panel-group-notebook")
+      toggleSection("tabs-panel-group-notebook")
+      reload(first, "regular", "Groups")
+
+      // Then Notebooks is expanded and stored so
+      expect(shownFolders()).toEqual(folders.regular.Groups)
+      expect(storedFolders()).toMatchObject({
+        "tabs-panel-group-notebook": true,
+      })
+    })
   })
 })
 

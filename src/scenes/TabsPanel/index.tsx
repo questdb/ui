@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import styled, { css } from "styled-components"
 import { ListIcon, SquaresFourIcon, XIcon } from "@phosphor-icons/react"
 import {
@@ -18,8 +18,16 @@ import { getValue, setValue } from "../../utils/localStorage"
 import { StoreKey } from "../../utils/localStorage/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { useSettings } from "../../providers"
+import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { TabLists, type SortOrder, type ViewMode } from "./TabLists"
 import type { SectionExpansion } from "./TabSection"
+import {
+  changeFolder,
+  isFolderExpanded,
+  readFolderState,
+  storeFolderState,
+} from "./folders"
 import {
   enterTabListFromFilter,
   focusAndReveal,
@@ -165,16 +173,19 @@ export const TabsPanel = ({ open }: Props) => {
   const [includeClosed, setIncludeClosed] = useState(readIncludeClosed)
   const [viewMode, setViewMode] = useState<ViewMode>(readViewMode)
   const [sortOrder, setSortOrder] = useState(readSortOrder)
-  const [expandedSections, setExpandedSections] = useState<
-    SectionExpansion["expanded"]
-  >({})
+  const showcase = hasExampleDashboards(useSettings().consoleConfig)
+  const [folders, setFolders] = useState(readFolderState)
+  const loadedFolders = useRef(folders)
+  useEffect(() => {
+    if (folders.stored && folders !== loadedFolders.current) {
+      storeFolderState(folders)
+    }
+  }, [folders])
   const sectionExpansion: SectionExpansion = {
-    expanded: expandedSections,
-    setExpanded: (section, expanded) =>
-      setExpandedSections((current) =>
-        current[section] === expanded
-          ? current
-          : { ...current, [section]: expanded },
+    isExpanded: (folder) => isFolderExpanded(folders, folder, showcase),
+    setExpanded: (folder, expanded, cause) =>
+      setFolders((current) =>
+        changeFolder(current, folder, expanded, cause, showcase),
       ),
   }
   const sortLabel = sortLabels[sortOrder]
