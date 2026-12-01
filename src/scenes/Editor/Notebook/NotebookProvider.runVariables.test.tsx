@@ -3,9 +3,10 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
-import type { CellResult } from "../../../store/notebook"
+import type { CellResult, NotebookCell } from "../../../store/notebook"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { MAX_ACTIVE_STATEMENT_REQUESTS } from "../../../utils/questdb/requestLimiter"
+import { dispatchTool } from "../../../utils/tools/dispatch"
 import { clearStatementClassCache } from "../../../utils/tools/permissions"
 import type { CellRefreshEngine } from "./cellRefresh/cellRefreshEngine"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
@@ -119,8 +120,8 @@ const lastResultOf = (statements: string[]): CellResult => ({
 type MultiStatementRun = {
   name: string
   statements: string[]
-  // The cell already shows a result: a refresh re-runs it.
-  shown: boolean
+  // What the cell holds besides its SQL: a refresh re-runs a shown result.
+  cell: Partial<NotebookCell>
   // Statements sent when the variables change; the rest are sent after it.
   sentBeforeChange: number
   start: () => Promise<unknown> | undefined
@@ -128,40 +129,71 @@ type MultiStatementRun = {
   declared: Array<string | null>
 }
 
-// Every way the notebook runs several statements as one run.
+const writeScript = [
+  "SELECT @sym AS s1",
+  "INSERT INTO t VALUES (1)",
+  "SELECT @sym AS s2",
+]
+const pastLimiter = selects(MAX_ACTIVE_STATEMENT_REQUESTS + 1)
+
+const agentRunsCell = () =>
+  dispatchTool(
+    "run_cell",
+    { buffer_id: BUFFER_ID, cell_id: "c" },
+    {} as Parameters<typeof dispatchTool>[2],
+    () => undefined,
+    { grantSchemaAccess: true, read: true, write: true },
+    () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+  )
+
+// Every way the notebook runs several statements as one run. A cell with a
+// write sends its statements one at a time; a read-only cell and a refresh
+// send at most MAX_ACTIVE_STATEMENT_REQUESTS at once.
 const multiStatementRuns: MultiStatementRun[] = [
   {
     name: "a cell run with a write statement",
-    statements: [
-      "SELECT @sym AS s1",
-      "INSERT INTO t VALUES (1)",
-      "SELECT @sym AS s2",
-    ],
-    shown: false,
+    statements: writeScript,
+    cell: {},
     sentBeforeChange: 1,
     start: () => probe.actions?.runCell("c"),
     declared: ["'A'", null, "'A'"],
   },
   {
-    name: "a read-only cell run past the limiter",
-    statements: selects(MAX_ACTIVE_STATEMENT_REQUESTS + 1),
-    shown: false,
-    sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
-    start: () => probe.actions?.runCell("c"),
-    declared: selects(MAX_ACTIVE_STATEMENT_REQUESTS + 1).map(() => "'A'"),
+    name: "an agent run with a write statement",
+    statements: writeScript,
+    cell: {},
+    sentBeforeChange: 1,
+    start: agentRunsCell,
+    declared: ["'A'", null, "'A'"],
   },
   {
-    name: "a refresh past the statement limiter",
-    statements: selects(MAX_ACTIVE_STATEMENT_REQUESTS + 1),
-    shown: true,
+    name: "a read-only cell run past the limiter",
+    statements: pastLimiter,
+    cell: {},
+    sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
+    start: () => probe.actions?.runCell("c"),
+    declared: pastLimiter.map(() => "'A'"),
+  },
+  {
+    name: "a grid refresh past the limiter",
+    statements: pastLimiter,
+    cell: { result: lastResultOf(pastLimiter) },
     sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
     start: () => probe.engine?.refresh("c"),
-    declared: selects(MAX_ACTIVE_STATEMENT_REQUESTS + 1).map(() => "'A'"),
+    declared: pastLimiter.map(() => "'A'"),
+  },
+  {
+    name: "a chart refresh past the limiter",
+    statements: pastLimiter,
+    cell: { mode: "draw" },
+    sentBeforeChange: MAX_ACTIVE_STATEMENT_REQUESTS,
+    start: () => probe.engine?.refresh("c"),
+    declared: pastLimiter.map(() => "'A'"),
   },
 ]
 
 // A notebook with @sym = 'A' and one SQL cell of the given statements.
-const mountCell = (statements: string[], shown: boolean) =>
+const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
   renderComponent(
     <NotebookProvider
       bufferId={BUFFER_ID}
@@ -171,7 +203,7 @@ const mountCell = (statements: string[], shown: boolean) =>
             id: "c",
             position: 0,
             value: statements.map((sql) => `${sql};`).join("\n"),
-            ...(shown ? { result: lastResultOf(statements) } : {}),
+            ...cell,
           },
         ],
         settings: { variables: [{ name: "sym", value: "'A'" }] },
@@ -200,9 +232,9 @@ beforeEach(() => {
 describe("NotebookProvider run variables", () => {
   it.fails.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
-    async ({ statements, shown, sentBeforeChange, start, declared }) => {
+    async ({ statements, cell, sentBeforeChange, start, declared }) => {
       // Given a run of several statements in flight with @sym = 'A'
-      mountCell(statements, shown)
+      mountCell(statements, cell)
       let ended = false
       await act(async () => {
         void start()?.then(() => (ended = true))
@@ -221,7 +253,7 @@ describe("NotebookProvider run variables", () => {
 
   it("sends a run started in the event that applied the variables with them", async () => {
     // Given a cell that reads @sym, with @sym = 'A'
-    mountCell(["SELECT @sym AS s1"], false)
+    mountCell(["SELECT @sym AS s1"])
 
     // When one event applies @sym = 'B' and runs the cell, before a render
     let ended = false
