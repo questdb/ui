@@ -46,6 +46,11 @@ import {
 import type { CellResultStatusReader } from "../../../src/scenes/Editor/Notebook/cellSizing"
 import type { CellRunOutcome } from "../../../src/scenes/Editor/Notebook/notebookUtils"
 import type { RunCellSummary } from "../../../src/utils/notebooks/notebookController"
+import { mcpNotebookTelemetry } from "../../../src/modules/ConsoleEventTracker/mcpNotebookTelemetry"
+import {
+  notebookRunOutcome,
+  type NotebookExecutionOutcome,
+} from "../../../src/modules/ConsoleEventTracker/notebookExecutionEvents"
 import {
   consoleRunVerdict,
   type ConsoleRunVerdict,
@@ -535,13 +540,16 @@ describe("createNotebookController — live runCell supersession", () => {
   // the agent and the console read from the summary, and the console's
   // verdict on it (settled.md). A run the runner did not record always
   // carries its reason; one without a reason holds its own result or had
-  // nothing to run.
+  // nothing to run. `executionOutcome`: what both NOTEBOOK_CELL_EXECUTION
+  // and the MCP tool event report for it; unset when the MCP tool event never
+  // reports it (a denied run is a tool error; the rest never reach the agent).
   const LIVE_ENDINGS: Array<{
     ending: string
     outcome: CellRunOutcome
     sql?: string
     reason: Partial<RunCellSummary>
     verdict: ConsoleRunVerdict
+    executionOutcome?: NotebookExecutionOutcome
   }> = [
     {
       ending: "the gate denies it",
@@ -559,6 +567,7 @@ describe("createNotebookController — live runCell supersession", () => {
       outcome: { ok: false, superseded: false, skipped: "AUTO_RUN_SKIPPED" },
       reason: { skipped: "AUTO_RUN_SKIPPED" },
       verdict: "notRun",
+      executionOutcome: "skipped",
     },
     {
       ending: "the user stops it before its SQL is sent",
@@ -570,6 +579,7 @@ describe("createNotebookController — live runCell supersession", () => {
       },
       reason: { cancelled: "cancelled" },
       verdict: "notRun",
+      executionOutcome: "cancelled",
     },
     {
       ending: "a script the user started owns the cell",
@@ -581,30 +591,56 @@ describe("createNotebookController — live runCell supersession", () => {
       },
       reason: { cancelled: "script_running" },
       verdict: "settled",
+      executionOutcome: "cancelled",
     },
     {
       ending: "the user leaves the notebook while it runs",
       outcome: { ok: true, superseded: true, cancelled: "notebook_left" },
       reason: { cancelled: "notebook_left" },
       verdict: "retry",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the agent switches to another tab while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "agent_switched" },
+      reason: { cancelled: "agent_switched" },
+      verdict: "retry",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the notebook is closed while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_archived" },
+      reason: { cancelled: "notebook_archived" },
+      verdict: "settled",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the notebook is deleted while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_deleted" },
+      reason: { cancelled: "notebook_deleted" },
+      verdict: "settled",
+      executionOutcome: "superseded",
     },
     {
       ending: "a newer run replaces it without naming a cause",
       outcome: { ok: true, superseded: true },
       reason: { cancelled: "superseded" },
       verdict: "settled",
+      executionOutcome: "superseded",
     },
     {
       ending: "its result is cleared while it runs",
       outcome: { ok: true, superseded: false, resultCleared: true },
       reason: { cancelled: "result_cleared" },
       verdict: "notRun",
+      executionOutcome: "unverified",
     },
     {
       ending: "its SQL changes while it runs",
       outcome: { ok: true, superseded: false, cellChanged: true },
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
+      executionOutcome: "unverified",
     },
     {
       ending: "its SQL changes before it starts",
@@ -616,6 +652,7 @@ describe("createNotebookController — live runCell supersession", () => {
       },
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
+      executionOutcome: "unverified",
     },
     {
       ending: "the SQL the agent read is no longer the cell's",
@@ -629,6 +666,7 @@ describe("createNotebookController — live runCell supersession", () => {
       outcome: { ok: true, superseded: false, result: dmlResult(2) },
       reason: {},
       verdict: "settled",
+      executionOutcome: "success",
     },
     {
       ending: "it is left to the cell's run in flight",
@@ -667,6 +705,34 @@ describe("createNotebookController — live runCell supersession", () => {
       )
       expect(reasons).toEqual(reason)
       expect(consoleRunVerdict({ cellId, summary })).toBe(verdict)
+    },
+  )
+
+  it.each(
+    LIVE_ENDINGS.filter(
+      ({ executionOutcome }) => executionOutcome !== undefined,
+    ),
+  )(
+    "reports the same run outcome to both telemetry events when $ending",
+    async ({ outcome, executionOutcome }) => {
+      // Given the open notebook's runner ending the run this way
+      const snapshot = () => [cellWith(dmlResult(1))]
+      const controller = createNotebookController(1, {
+        current: liveActions(snapshot, () => Promise.resolve(outcome)),
+      })
+
+      // When the agent's run_cell reports it to an MCP client
+      const summary = await controller.runCell(cellId)
+      const mcp = mcpNotebookTelemetry(
+        "run_cell",
+        { buffer_id: 1, cell_id: cellId },
+        { content: [{ type: "text", text: JSON.stringify(summary) }] },
+      )
+
+      // Then the MCP tool event and NOTEBOOK_CELL_EXECUTION name the same
+      // outcome
+      expect(mcp.executionOutcome).toBe(executionOutcome)
+      expect(notebookRunOutcome(outcome)).toBe(executionOutcome)
     },
   )
 })

@@ -1,4 +1,8 @@
 import {
+  runCancelReasonOf,
+  type RunCancelReason,
+} from "../../scenes/Editor/Notebook/runCancellation"
+import {
   declaresBufferId,
   createsNotebook,
   mcpTools,
@@ -20,13 +24,39 @@ const notebookIdOf = (id: unknown): number | undefined =>
 const cellIdOf = (id: unknown): string | undefined =>
   typeof id === "string" && id.length > 0 && id.length <= 512 ? id : undefined
 
+// A run whose result was dropped after its SQL was sent, by its cause, as
+// NOTEBOOK_CELL_EXECUTION reports the same live run: something else took the
+// cell over (a newer run, a chart, a script, the cell's or the notebook's
+// removal, its unmount), or its result was cleared.
+const droppedRunOutcome = (cause: RunCancelReason): string => {
+  switch (cause) {
+    case "superseded":
+    case "mode_changed":
+    case "cell_deleted":
+    case "notebook_archived":
+    case "notebook_deleted":
+    case "notebook_left":
+    case "agent_switched":
+    case "script_running":
+      return "superseded"
+    case "result_cleared":
+      return "unverified"
+  }
+}
+
 const executionOutcome = (output: Record<string, unknown>): string => {
   if (output.skipped) {
     return "skipped"
   }
 
-  if (output.cancelled) {
-    return "cancelled"
+  // A run stopped before its SQL was sent executed nothing, whatever stopped
+  // it; one stopped after is reported by its cause, and only a plain cancel
+  // (the tool call's abort, the session's end) is "cancelled".
+  if (typeof output.cancelled === "string") {
+    const cause = runCancelReasonOf(output.cancelled)
+    return output.unverified && cause !== undefined
+      ? droppedRunOutcome(cause)
+      : "cancelled"
   }
 
   if (output.unverified) {
