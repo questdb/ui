@@ -759,22 +759,47 @@ export const insertPlacedCells = (
   return reindexCells(next)
 }
 
-// The cell that takes the place of the removed ones: the first one after
-// them, else the last one before them.
+// The cells in the order the user sees them. A list shows the notebook's
+// order. A grid places the cells by its layout, so a drag changes the order
+// on screen and not the notebook's: row by row, left to right, as the grid's
+// vertical compaction reads it. A cell the layout does not hold yet sits
+// below the others, in the notebook's order (see mergeCellLayout).
+export const cellIdsInViewOrder = (
+  cells: NotebookCell[],
+  settings: Pick<NotebookSettings, "layoutMode" | "layout">,
+): string[] => {
+  const cellIds = cells.map((cell) => cell.id)
+  if (settings.layoutMode !== "grid") return cellIds
+  const itemOf = new Map((settings.layout ?? []).map((item) => [item.i, item]))
+  const placed = cellIds.flatMap((id) => {
+    const item = itemOf.get(id)
+    return item ? [item] : []
+  })
+  placed.sort((a, b) => a.y - b.y || a.x - b.x)
+  return [
+    ...placed.map((item) => item.i),
+    ...cellIds.filter((id) => !itemOf.has(id)),
+  ]
+}
+
+// The cell the user sees take the place of the removed ones: the first one
+// after them on screen, else the last one before them. Read before they go.
 export const neighbourOfRemovedCells = (
   cells: NotebookCell[],
-  cellIds: string[],
+  settings: Pick<NotebookSettings, "layoutMode" | "layout">,
+  removedIds: string[],
 ): string | undefined => {
-  const lastIndex = cells.reduce(
-    (last, cell, index) => (cellIds.includes(cell.id) ? index : last),
+  const order = cellIdsInViewOrder(cells, settings)
+  const lastIndex = order.reduce(
+    (last, id, index) => (removedIds.includes(id) ? index : last),
     -1,
   )
   if (lastIndex < 0) return undefined
-  const remaining = (cell: NotebookCell) => !cellIds.includes(cell.id)
+  const remaining = (id: string) => !removedIds.includes(id)
   return (
-    cells.slice(lastIndex + 1).find(remaining) ??
-    cells.slice(0, lastIndex).reverse().find(remaining)
-  )?.id
+    order.slice(lastIndex + 1).find(remaining) ??
+    order.slice(0, lastIndex).reverse().find(remaining)
+  )
 }
 
 export const removeCell = (

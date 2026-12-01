@@ -268,7 +268,6 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
         recordChange("undo", {
           kind: "removed",
           cellIds: ["b"],
-          neighbourId: "c",
         }),
       run: (edits) => edits.undo("button"),
       selects: "c",
@@ -293,7 +292,6 @@ const SELECTING_ACTIONS: Record<keyof EditActions, SelectingAction[]> = {
         recordChange("redo", {
           kind: "removed",
           cellIds: ["b"],
-          neighbourId: "c",
         }),
       run: (edits) => edits.redo("button"),
       selects: "c",
@@ -409,52 +407,30 @@ describe("useCellEditActions focus", () => {
           SelectingAction,
           NotebookSettings,
           string,
-          boolean,
-        ] => [
-          name,
-          view,
-          action,
-          settings,
-          selects,
-          // Before the fix: the cell after b in the notebook's order, and only
-          // an undo or redo scrolled it into view.
-          settings.layoutMode === "grid" || !/^an? (undo|redo)/.test(name),
-        ],
+        ] => [name, view, action, settings, selects],
       ),
   )
 
-  const selectsCellSeenInPlaceOfB = async (
-    _: string,
-    __: string,
-    action: SelectingAction,
-    settings: NotebookSettings,
-    selects: string,
-  ) => {
-    // Given cells a, b and c shown in the view, and cell b focused
-    notebook.settings = settings
-    const scrolledIntoView: (string | null)[] = []
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolledIntoView.push(this.getAttribute("data-cell-id"))
-    }
-    const finish = startFromCellB(action)
-
-    // When the action is done
-    await finish()
-
-    // Then the cell the user sees in b's place is selected, has focus and is
-    // scrolled into view, so the next shortcut acts on a cell in sight
-    expect(notebook.selectedCellId).toBe(selects)
-    expect(document.activeElement).toBe(wrapperOf(selects))
-    expect(scrolledIntoView).toEqual([selects])
-  }
-
-  it.each(REMOVAL_CASES.filter((row) => !row[5]))(
+  it.each(REMOVAL_CASES)(
     "%s in %s selects the cell the user sees in its place, scrolled into view",
-    selectsCellSeenInPlaceOfB,
-  )
-  it.fails.each(REMOVAL_CASES.filter((row) => row[5]))(
-    "%s in %s selects the cell the user sees in its place, scrolled into view",
-    selectsCellSeenInPlaceOfB,
+    async (_, __, action, settings, selects) => {
+      // Given cells a, b and c shown in the view, and cell b focused
+      notebook.settings = settings
+      const scrolledIntoView: (string | null)[] = []
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolledIntoView.push(this.getAttribute("data-cell-id"))
+      }
+      const finish = startFromCellB(action)
+
+      // When the action is done
+      await finish()
+
+      // Then the cell the user sees in b's place is selected, has focus and
+      // is scrolled into view, so the next shortcut acts on a cell in sight
+      expect(notebook.selectedCellId).toBe(selects)
+      expect(document.activeElement).toBe(wrapperOf(selects))
+      expect(scrolledIntoView).toEqual([selects])
+    },
   )
 
   it("keeps the selection of a paste made while a duplicate copied its rows", async () => {

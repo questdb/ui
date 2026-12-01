@@ -25,6 +25,7 @@ import { setCopiedCells } from "./copiedCellsStore"
 import { showUndoToast } from "./undoToast"
 import { peekRedoEntry, peekUndoEntry } from "../undo/notebookUndoHistory"
 import { neighbourOfRemovedCells, resolveCellView } from "../notebookUtils"
+import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
 import type { Arrangement } from "../undo/cellArrangement"
 import { writeClipboardData } from "./systemClipboard"
 import { findMissingVariables } from "./missingVariables"
@@ -80,6 +81,9 @@ const warnBlockedStep = (
     autoClose: BRIEF_TOAST_MS,
   })
 
+// The notebook as the user sees it: its cells, and how it shows them.
+type NotebookView = { cells: NotebookCell[]; settings: NotebookSettings }
+
 const cellWrapperOf = (cellId: string) =>
   document.querySelector<HTMLElement>(
     `[data-notebook-cell][data-cell-id="${CSS.escape(cellId)}"]`,
@@ -102,14 +106,14 @@ export const useCellEditActions = () => {
   const trackEvent = useNotebookTelemetry()
 
   // DOM focus keeps the shortcuts in the notebook: a menu action leaves it on
-  // the page body, and a removed cell takes it with it. A cell that moved is
-  // also scrolled into view. A cell that is not on screen, e.g. behind a
-  // maximized one, is not selected: the shortcuts would act on it unseen.
-  // Nor is any cell once the user has moved on since the action started, e.g.
-  // clicked into an editor while a duplicate copies its rows: selection and
-  // focus stay where the user put them. An action that awaits passes the
-  // start it marked before awaiting; the others select within their own
-  // call, where the default marks it.
+  // the page body, and a removed cell takes it with it. A cell that moved, or
+  // took a removed cell's place, is also scrolled into view. A cell that is
+  // not rendered, e.g. behind a maximized one, is not selected: the shortcuts
+  // would act on it unseen. Nor is any cell once the user has moved on since
+  // the action started, e.g. clicked into an editor while a duplicate copies
+  // its rows: selection and focus stay where the user put them. An action
+  // that awaits passes the start it marked before awaiting; the others
+  // select within their own call, where the default marks it.
   const selectCell = useCallback(
     (
       cellId: string,
@@ -129,18 +133,29 @@ export const useCellEditActions = () => {
     [setFocusedCell],
   )
 
-  // A delete acts on the selected cell, which is on screen. An undo or redo
-  // may remove a cell out of view, so it reveals the cell in its place.
+  const viewOfNotebook = useCallback(
+    (): NotebookView => ({
+      cells: getCellsSnapshot(),
+      settings: getSettings(),
+    }),
+    [getCellsSnapshot, getSettings],
+  )
+
+  // Every removal (delete, cut, an undo or redo) selects the cell the user
+  // saw next to the removed ones, read from the view before they went: in a
+  // grid, the layout places it, not the notebook's order. The next shortcut
+  // acts on that cell, so it is scrolled into view.
   const announceRemoved = useCallback(
-    (
-      cellIds: string[],
-      neighbourId: string | undefined,
-      reveal: boolean = false,
-    ) => {
+    (cellIds: string[], viewBefore: NotebookView) => {
       cellIds.forEach((cellId) =>
         emitUserAction({ kind: "user_deleted_cell", bufferId, cellId }),
       )
-      if (neighbourId) selectCell(neighbourId, { reveal })
+      const neighbourId = neighbourOfRemovedCells(
+        viewBefore.cells,
+        viewBefore.settings,
+        cellIds,
+      )
+      if (neighbourId) selectCell(neighbourId, { reveal: true })
     },
     [bufferId, selectCell],
   )
@@ -184,6 +199,7 @@ export const useCellEditActions = () => {
         warnBlockedStep(direction, block)
         return
       }
+      const viewBefore = viewOfNotebook()
       const step = direction === "undo" ? undoInNotebook() : redoInNotebook()
       if (step.kind === "empty") return
       if (step.kind === "stale") {
@@ -198,12 +214,13 @@ export const useCellEditActions = () => {
       )
       if (step.kind === "inserted") announceInserted(step.cellIds)
       else if (step.kind === "removed") {
-        announceRemoved(step.cellIds, step.neighbourId, true)
+        announceRemoved(step.cellIds, viewBefore)
       } else announceArranged(step.cellIds, step.arrangement)
     },
     [
       bufferId,
       getMaximizedCellId,
+      viewOfNotebook,
       trackEvent,
       undoInNotebook,
       redoInNotebook,
@@ -234,14 +251,13 @@ export const useCellEditActions = () => {
   // A notebook keeps its only cell, so that removal returns false.
   const removeCell = useCallback(
     (cellId: string): boolean => {
-      const cells = getCellsSnapshot()
-      if (cells.length <= 1) return false
-      const neighbourId = neighbourOfRemovedCells(cells, [cellId])
+      const viewBefore = viewOfNotebook()
+      if (viewBefore.cells.length <= 1) return false
       removeFromNotebook(cellId)
-      announceRemoved([cellId], neighbourId)
+      announceRemoved([cellId], viewBefore)
       return true
     },
-    [getCellsSnapshot, removeFromNotebook, announceRemoved],
+    [viewOfNotebook, removeFromNotebook, announceRemoved],
   )
 
   const putOnClipboard = useCallback(

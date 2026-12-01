@@ -3,6 +3,7 @@ import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import type {
   CellResult,
   NotebookCell,
+  NotebookSettings,
   NotebookViewState,
   SingleQueryResult,
 } from "../../../store/notebook"
@@ -29,6 +30,7 @@ import {
   buildInitialScriptResults,
   buildPersistPayload,
   capResultBytes,
+  cellIdsInViewOrder,
   cellToolbarMenuFlags,
   cellToolbarTier,
   clearCellAutoRefresh,
@@ -43,6 +45,7 @@ import {
   isAutoRefresh,
   isUnverifiableExecError,
   mergeCellLayout,
+  neighbourOfRemovedCells,
   nextCopyLabel,
   nextGridSeedPosition,
   parseAutoRefreshInterval,
@@ -597,6 +600,85 @@ describe("removeCell", () => {
   it("returns the original when the id is unknown", () => {
     const start: NotebookCell[] = [cell("a"), cell("b")]
     expect(removeCell(start, "missing")).toBe(start)
+  })
+})
+
+// A full-width grid item at row y.
+const gridRow = (i: string, y: number) => ({ i, x: 0, y, w: 12, h: 10 })
+
+describe("cellIdsInViewOrder", () => {
+  const cells = [cell("a"), cell("b"), cell("c"), cell("d")]
+
+  it.each<[string, Pick<NotebookSettings, "layoutMode" | "layout">, string[]]>([
+    [
+      "a list in the notebook's order, whatever its saved grid layout",
+      { layoutMode: "list", layout: [gridRow("d", 0), gridRow("a", 10)] },
+      ["a", "b", "c", "d"],
+    ],
+    [
+      "a grid with no saved layout in the notebook's order",
+      { layoutMode: "grid" },
+      ["a", "b", "c", "d"],
+    ],
+    [
+      "a grid row by row, then left to right",
+      {
+        layoutMode: "grid",
+        layout: [
+          { i: "a", x: 6, y: 0, w: 6, h: 10 },
+          { i: "b", x: 0, y: 0, w: 6, h: 10 },
+          { i: "c", x: 6, y: 10, w: 6, h: 10 },
+          { i: "d", x: 0, y: 10, w: 6, h: 10 },
+        ],
+      },
+      ["b", "a", "d", "c"],
+    ],
+    [
+      "a grid with the cells its layout misses below, in the notebook's order",
+      { layoutMode: "grid", layout: [gridRow("c", 0), gridRow("a", 10)] },
+      ["c", "a", "b", "d"],
+    ],
+  ])("shows %s", (_, settings, order) => {
+    // Given cells a, b, c and d, shown as the settings say
+    // When their order on screen is read
+    // Then it is the order the user sees
+    expect(cellIdsInViewOrder(cells, settings)).toEqual(order)
+  })
+})
+
+describe("neighbourOfRemovedCells", () => {
+  const cells = [cell("a"), cell("b"), cell("c"), cell("d")]
+  // A drag that put d on top, then c, b and a.
+  const reversedGrid: Pick<NotebookSettings, "layoutMode" | "layout"> = {
+    layoutMode: "grid",
+    layout: [
+      gridRow("d", 0),
+      gridRow("c", 10),
+      gridRow("b", 20),
+      gridRow("a", 30),
+    ],
+  }
+
+  it.each<
+    [
+      string,
+      Pick<NotebookSettings, "layoutMode" | "layout">,
+      string[],
+      string | undefined,
+    ]
+  >([
+    ["the next cell in a list", { layoutMode: "list" }, ["b"], "c"],
+    ["the cell before the last one of a list", {}, ["d"], "c"],
+    ["the next cell on screen in a grid", reversedGrid, ["b"], "a"],
+    ["the cell before the last one on screen", reversedGrid, ["a"], "b"],
+    ["the cell after cells removed together", reversedGrid, ["c", "b"], "a"],
+    ["the cell before the last cells on screen", reversedGrid, ["b", "a"], "c"],
+    ["no cell for cells not in the notebook", reversedGrid, ["x"], undefined],
+  ])("is %s", (_, settings, removedIds, neighbour) => {
+    // Given cells a, b, c and d, shown as the settings say
+    // When the removed cells' neighbour is read before they go
+    // Then it is the cell the user sees take their place
+    expect(neighbourOfRemovedCells(cells, settings, removedIds)).toBe(neighbour)
   })
 })
 

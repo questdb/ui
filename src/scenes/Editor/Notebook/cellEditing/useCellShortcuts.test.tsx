@@ -89,6 +89,7 @@ const recordUndoableChange = () =>
   recordUndoEntry(1, { change: "insert", placements: [] })
 
 type Props = {
+  cellIds?: string[]
   selectedCellId?: string
   drawerOnCellId?: string
   maximizedCellId?: string
@@ -97,13 +98,14 @@ type Props = {
 }
 
 const FakeNotebook: React.FC<Props> = ({
+  cellIds = ["a", "b"],
   selectedCellId,
   drawerOnCellId,
   maximizedCellId,
   onPaste,
   onUndo = nothingToStep,
 }) => {
-  const [cells, setCells] = useState([cell("a"), cell("b")])
+  const [cells, setCells] = useState(() => cellIds.map(cell))
   const [focusedCellId, setFocusedCellId] = useState<string | null>(
     selectedCellId ?? null,
   )
@@ -196,6 +198,8 @@ beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
   notebook.preview = false
   notebook.pasted = []
+  // jsdom has no layout, so no scrolling.
+  Element.prototype.scrollIntoView = () => undefined
   Object.defineProperty(document, "execCommand", {
     value: vi.fn(() => true),
     configurable: true,
@@ -338,19 +342,21 @@ describe("useCellShortcuts", () => {
   })
 
   it("brings the cell that takes a removed cell's place into view after an undo", async () => {
-    // Given cell "a" selected, and a notebook whose last change added a cell,
-    // e.g. one far below the visible cells
+    // Given cell "a" selected, and a notebook whose last change added a cell
+    // before "b", e.g. one far below the visible cells
     const scrollIntoView = vi.fn()
     Element.prototype.scrollIntoView = scrollIntoView
     const onUndo = vi.fn(
-      (): HistoryStep => ({
-        kind: "removed",
-        cellIds: ["added"],
-        neighbourId: "b",
-      }),
+      (): HistoryStep => ({ kind: "removed", cellIds: ["added"] }),
     )
     recordUndoableChange()
-    renderComponent(<FakeNotebook selectedCellId="a" onUndo={onUndo} />)
+    renderComponent(
+      <FakeNotebook
+        cellIds={["a", "added", "b"]}
+        selectedCellId="a"
+        onUndo={onUndo}
+      />,
+    )
 
     // When the user presses Cmd+Z and the undo removes the added cell
     fireEvent.keyDown(document.body, { key: "z", metaKey: true })

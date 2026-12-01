@@ -1,6 +1,6 @@
 import isEqual from "lodash.isequal"
 import type { NotebookCell } from "../../../../store/notebook"
-import { neighbourOfRemovedCells, type CellPlacement } from "../notebookUtils"
+import type { CellPlacement } from "../notebookUtils"
 import type { Arrangement } from "./cellArrangement"
 import {
   peekRedoEntry,
@@ -52,12 +52,14 @@ const changedSinceAdded = (entry: CellListEntry, cells: NotebookCell[]) =>
     )
   })
 
-// What an undo or redo did, so the UI can select and announce it.
+// What an undo or redo did, so the UI can select and announce it. The UI
+// reads the cell that takes the place of removed ones from the notebook as
+// the user saw it before the step (neighbourOfRemovedCells).
 export type HistoryStep =
   | { kind: "empty" }
   | { kind: "stale" }
   | { kind: "inserted"; cellIds: string[] }
-  | { kind: "removed"; cellIds: string[]; neighbourId: string | undefined }
+  | { kind: "removed"; cellIds: string[] }
   | { kind: "arranged"; cellIds: string[]; arrangement: Arrangement }
 
 export type HistoryStepDeps = {
@@ -101,12 +103,9 @@ export const stepUndoHistory = (
       settle(undefined)
       return { kind: "stale" }
     }
-    const neighbourId = neighbourOfRemovedCells(cells, cellIds)
     const placements = detach(cellIds)
     settle(placements && { ...entry, placements })
-    return placements
-      ? { kind: "removed", cellIds, neighbourId }
-      : { kind: "stale" }
+    return placements ? { kind: "removed", cellIds } : { kind: "stale" }
   }
   const attached = attach(entry.placements)
   settle(attached && entry)

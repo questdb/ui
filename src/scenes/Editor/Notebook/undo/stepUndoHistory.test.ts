@@ -404,12 +404,8 @@ describe("stepUndoHistory", () => {
     // When it is redone
     const redone = notebook.redo()
 
-    // Then it is gone again, and the next cell takes its place
-    expect(redone).toEqual({
-      kind: "removed",
-      cellIds: ["b"],
-      neighbourId: "c",
-    })
+    // Then it is gone again
+    expect(redone).toEqual({ kind: "removed", cellIds: ["b"] })
     expect(idsOf(notebook.parts())).toEqual(["a", "c"])
   })
 
@@ -482,11 +478,7 @@ describe("stepUndoHistory", () => {
       expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
       expect(peekRedoEntry(BUFFER_ID)).toBeUndefined()
     } else {
-      expect(step).toEqual({
-        kind: "removed",
-        cellIds: ["added"],
-        neighbourId: "a",
-      })
+      expect(step).toEqual({ kind: "removed", cellIds: ["added"] })
       expect(idsOf(notebook.parts())).toEqual(["a"])
     }
   })
