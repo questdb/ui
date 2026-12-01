@@ -27,7 +27,7 @@ type Callbacks = {
 
 type Options = Layout &
   Callbacks & {
-    containerRef: React.RefObject<HTMLElement>
+    containerRef: React.RefObject<HTMLElement | null>
     // Changes when the reorderable tabs change. A drag in progress is
     // cancelled then: its indices no longer match the tabs.
     tabsKey: string
@@ -47,7 +47,7 @@ class TabDragSession {
   private scrollFrame: number | null = null
 
   constructor(
-    private readonly containerRef: React.RefObject<HTMLElement>,
+    private readonly containerRef: React.RefObject<HTMLElement | null>,
     private readonly getLayout: () => Layout,
     private readonly getCallbacks: () => Callbacks,
     private readonly publish: (drag: TabDragState | null) => void,

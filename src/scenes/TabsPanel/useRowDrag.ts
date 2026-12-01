@@ -14,7 +14,7 @@ export type RowDragState = {
 }
 
 type Options = {
-  listRef: React.RefObject<HTMLElement>
+  listRef: React.RefObject<HTMLElement | null>
   // Changes when the rows change. A drag in progress is cancelled then: its
   // indices no longer match the rows.
   rowsKey: string
