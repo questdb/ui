@@ -152,12 +152,14 @@ export const ChartRenderer = ({
   const roamResets = useSyncExternalStore(subscribeRoam, () =>
     scope ? chartRoamResets(scope) : 0,
   )
-  const suppressEntryAnimation =
-    !animateEntryRef.current && !firstInstanceDoneRef.current
   // The option drawn: the chart's option with the zoom windows and legend
   // selection the store holds. Read when the option changes or a new instance
   // mounts; changes in between reach the instance through its zoom binding.
   const drawn = useMemo(() => {
+    // Read first-draw readiness only when building a new chart option.
+    // A toolbar render after a zoom must not replay the initial window.
+    const suppressEntryAnimation =
+      !animateEntryRef.current && !firstInstanceDoneRef.current
     const view = scope
       ? withViewState(
           optionToDraw,
@@ -176,15 +178,7 @@ export const ChartRenderer = ({
       },
     }
     // `key`: a new instance draws from the store as it is now.
-  }, [
-    optionToDraw,
-    zoomAxes,
-    scope,
-    suppressEntryAnimation,
-    animate,
-    key,
-    roamResets,
-  ])
+  }, [optionToDraw, zoomAxes, scope, animate, key, roamResets])
   const drawnRef = useRef(drawn)
   const instanceRef = useRef<EChartsType | null>(null)
   const bindingRef = useRef<ChartZoomBinding | null>(null)
