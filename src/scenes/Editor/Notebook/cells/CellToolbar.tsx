@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react"
+import { flushSync } from "react-dom"
 import styled, { css } from "styled-components"
 import {
   ChevronUp,
@@ -181,7 +182,9 @@ export const CellToolbar: React.FC<Props> = ({
     cellId,
     showAutoRefreshItem && !autoRefreshBlocked && !isMaximized,
     () => {
-      setMenuOpen(true)
+      // The Auto-refresh submenu opens inside the rendered overflow menu: one
+      // batched render of both leaves the submenu closed.
+      flushSync(() => setMenuOpen(true))
       setRefreshMenuOpen(true)
       moreActionsTooltip.onMenuOpenChange(true)
     },
