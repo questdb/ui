@@ -17,7 +17,7 @@ import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/Cel
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { expandGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import { renderVariablesParameter } from "../../../src/scenes/Editor/Notebook/declareUtils"
 
 const updateBuffer = vi.fn(
   (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
@@ -113,7 +113,8 @@ it.each([true, false])(
           {
             type: "dql",
             query: sql,
-            effectiveQuery: expandGlobals(sql, variables),
+            // A snapshot from the client that merged DECLARE into the SQL.
+            effectiveQuery: `DECLARE\n  @station := 'east',\n  @unused := 'north'\n${sql}`,
             columns,
             dataset: [["east"]],
             count: 1,
@@ -126,15 +127,19 @@ it.each([true, false])(
     const held = new Promise<void>((resolve) => {
       finish = resolve
     })
-    const queryRaw = vi.fn((query: string, _options: unknown) => ({
-      queryId: "probe",
-      promise: held.then(() => ({
-        type: Type.DQL,
-        columns,
-        dataset: [[query.includes("@station := 'west'") ? "west" : "east"]],
-        count: 1,
-      })),
-    }))
+    const queryRaw = vi.fn(
+      (_query: string, { variables = "" }: { variables?: string }) => ({
+        queryId: "probe",
+        promise: held.then(() => ({
+          type: Type.DQL,
+          columns,
+          dataset: [
+            [variables.includes("@station := 'west'") ? "west" : "east"],
+          ],
+          count: 1,
+        })),
+      }),
+    )
     const validateQuery = vi.fn((query: string) =>
       Promise.resolve({
         query,
@@ -184,8 +189,11 @@ it.each([true, false])(
         expect(observe()).toEqual({ rows: ["west"], refreshes: 1 }),
       )
       expect(queryRaw).toHaveBeenCalledWith(
-        expandGlobals(sql, saved.settings!.variables),
-        expect.objectContaining({ background: true }),
+        sql,
+        expect.objectContaining({
+          background: true,
+          variables: renderVariablesParameter(saved.settings!.variables)?.text,
+        }),
       )
     } else {
       expect(observe()).toEqual({ rows: ["east"], refreshes: 0 })

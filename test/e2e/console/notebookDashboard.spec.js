@@ -7,10 +7,10 @@ describe("notebook dashboard", () => {
   it("shows the latest stat selection when a dependent query is already fetching", () => {
     let releaseParis
     cy.intercept("GET", "**/exec?*", (request) => {
-      const query = new URL(request.url).searchParams.get("query") ?? ""
+      const params = new URL(request.url).searchParams
       if (
-        query.includes("concat('Active desk: '") &&
-        query.includes("@Σx := 'Paris'")
+        params.get("query")?.includes("concat('Active desk: '") &&
+        params.get("variables")?.includes("@Σx := 'Paris'")
       ) {
         request.continue(
           () =>

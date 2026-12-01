@@ -19,7 +19,10 @@ import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/Cel
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { expandGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import {
+  effectiveQueryOf,
+  renderVariablesParameter,
+} from "../../../src/scenes/Editor/Notebook/declareUtils"
 import { echarts } from "../../../src/scenes/Editor/Notebook/CellChart/echartsSetup"
 
 // The values the chart's first series draws; each point also carries the
@@ -146,7 +149,10 @@ const setup = async (bufferId: number, revealDependent = true) => {
         {
           type: "dql",
           query: dependentSql,
-          effectiveQuery: expandGlobals(dependentSql, initialVars),
+          effectiveQuery: effectiveQueryOf(
+            dependentSql,
+            renderVariablesParameter(initialVars),
+          ),
           columns: [stationCol],
           dataset: [["east"]],
           count: 1,
@@ -158,18 +164,28 @@ const setup = async (bufferId: number, revealDependent = true) => {
   const abort = () => undefined
   const echoStation = (query: string) =>
     /@station := '(\w+)'(?![\s\S]*@station :=)/.exec(query)?.[1] ?? "?"
-  const queryRaw = vi.fn((query: string, _options: unknown) => {
-    const source = query.includes("as reading")
-    return {
-      queryId: `q-${++n}`,
-      promise: Promise.resolve({
-        type: Type.DQL,
-        columns: source ? sourceColumns : [stationCol],
-        dataset: source ? sourceData : [[echoStation(query)]],
-        count: source ? sourceData.length : 1,
-      }),
-    }
-  })
+  const queryRaw = vi.fn(
+    (query: string, { variables = "" }: { variables?: string }) => {
+      const source = query.includes("as reading")
+      return {
+        queryId: `q-${++n}`,
+        promise: Promise.resolve({
+          type: Type.DQL,
+          columns: source ? sourceColumns : [stationCol],
+          dataset: source
+            ? sourceData
+            : [
+                [
+                  echoStation(
+                    query.includes("@station :=") ? query : variables,
+                  ),
+                ],
+              ],
+          count: source ? sourceData.length : 1,
+        }),
+      }
+    },
+  )
   const validateQuery = vi.fn((query: string) =>
     Promise.resolve({
       query,

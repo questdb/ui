@@ -4,7 +4,6 @@ import react from "@vitejs/plugin-react"
 import { checker } from "vite-plugin-checker"
 import { viteStaticCopy } from "vite-plugin-static-copy"
 import wasm from "vite-plugin-wasm"
-import topLevelAwait from "vite-plugin-top-level-await"
 import license from "rollup-plugin-license"
 import path from "path"
 import { readFileSync, existsSync, appendFileSync, readdirSync } from "fs"
@@ -86,6 +85,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: "./",
+    cacheDir: process.env.QDB_VITE_CACHE_DIR || undefined,
     plugins: [
       react({
         babel: {
@@ -102,12 +102,14 @@ export default defineConfig(({ mode }) => {
           ],
         },
       }),
-      checker({
-        typescript: true,
-        overlay: false,
-      }),
+      // Vitest reads this config; a type checker per test run costs ~2.6 GB.
+      !process.env.VITEST &&
+        checker({
+          typescript: true,
+          overlay: false,
+        }),
+      // Native top-level await preserves hoisted functions across chart chunks.
       wasm(),
-      topLevelAwait(),
       viteStaticCopy({
         // All statically copied packages should be listed in manualPackages in append-licenses plugin below
         targets: [

@@ -251,7 +251,7 @@ export const ComponentSettings: React.FC<Props> = ({
               selectedValues={levels}
               allowCreate={false}
               onSelect={(name) => {
-                const path = togglePicked(levels, name, pathOptions)
+                const path = togglePicked(levels, name, columns)
                 setColumns({ path: path.length > 0 ? path : undefined })
               }}
               onReset={() => setColumns({ path: undefined })}

@@ -6,22 +6,27 @@ type Option = { label: string; value: string }
 /** The trigger's text: empty when nothing is picked, so the placeholder shows. */
 export const summarizePicked = (value: string[], options: Option[]): string => {
   if (value.length === 0) return ""
-  if (value.length === options.length && options.length > 0)
-    return `All (${options.length})`
+  // The picker also shows checked columns absent from the options.
+  const count = new Set([...value, ...options.map((option) => option.value)])
+    .size
+  if (value.length === count) return `All (${count})`
   if (value.length <= 2) return value.join(", ")
-  return `${value.length} of ${options.length}`
+  return `${value.length} of ${count}`
 }
 
 /**
- * Toggles a column and keeps the options' (the query's column) order, so a
- * persisted pick stays stable across toggles.
+ * Removal preserves survivor order. An addition puts present columns in
+ * query order, followed by checked columns absent from the latest result.
  */
 export const togglePicked = (
   value: string[],
   name: string,
-  options: Option[],
+  columns: { name: string }[],
 ): string[] => {
   if (value.includes(name)) return value.filter((v) => v !== name)
   const next = new Set([...value, name])
-  return options.filter((o) => next.has(o.value)).map((o) => o.value)
+  const present = columns.flatMap(({ name }) =>
+    next.delete(name) ? [name] : [],
+  )
+  return [...present, ...next]
 }

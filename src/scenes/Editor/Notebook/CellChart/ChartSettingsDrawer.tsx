@@ -42,17 +42,28 @@ const parseBound = (v: string): number | undefined => {
   return v === "" || !Number.isFinite(n) ? undefined : n
 }
 
-export const candlestickMissingOhlc = (q: QueryChart | null): boolean => {
+const candlestickMissingOhlc = (q: QueryChart | null): boolean => {
   if (!q || q.type !== "candlestick" || q.enabled === false) return false
   const o = q.ohlc
   if (!o || !o.open || !o.high || !o.low || !o.close) return true
   return new Set([o.open, o.high, o.low, o.close]).size !== 4
 }
 
+export const chartSaveProblem = (
+  draft: ChartConfig,
+  pendingPieIndex?: number,
+) => {
+  const index = draft.queries.findIndex(candlestickMissingOhlc)
+  if (index >= 0) return { index, reason: "ohlc_incomplete" } as const
+  if (pendingPieIndex != null)
+    return { index: pendingPieIndex, reason: "pie_value_missing" } as const
+}
+
 type PresetFieldsProps = {
   tabs: QueryTab[]
   draft: ChartConfig
-  onChange: (next: ChartConfig) => void
+  onChange: (next: ChartConfig, pendingPieIndex?: number) => void
+  pendingPieIndex?: number
   activeIndex: number
   onActiveIndexChange: (index: number) => void
   saveAttempted: boolean
@@ -71,7 +82,8 @@ const THRESHOLD_LABELS: Record<ThresholdMarks, string> = {
 export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   tabs,
   draft,
-  onChange: updateDraft,
+  onChange,
+  pendingPieIndex,
   activeIndex,
   onActiveIndexChange: setActiveIndex,
   saveAttempted,
@@ -100,6 +112,17 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
 
   const hasRight = draft.queries.some((q) => q?.axis === "right")
 
+  // An edit to the query that was waiting for a Pie value cancels the
+  // conversion. Changes to other queries and chart-wide options keep it.
+  const updateDraft = (next: ChartConfig) =>
+    onChange(
+      next,
+      pendingPieIndex != null &&
+        next.queries[pendingPieIndex] === draft.queries[pendingPieIndex]
+        ? pendingPieIndex
+        : undefined,
+    )
+
   const updateQuery = (index: number, patch: Partial<QueryChart>) =>
     updateDraft({
       ...draft,
@@ -125,7 +148,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   const setQuery = (index: number, next: QueryChart) =>
     updateDraft({
       ...draft,
-      queries: draft.queries.map((q, i) => (i === index ? next : q)),
+      queries: draft.queries.map((q, i) => (i === index ? { ...next } : q)),
     })
 
   return (
@@ -276,6 +299,9 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           anchorLabel={anchorTab?.label ?? "Q1"}
           isAnchorTab={isAnchorTab}
           ohlcError={saveAttempted && candlestickMissingOhlc(query)}
+          choosingPieValue={pendingPieIndex === activeTab.index}
+          onRequestPieValue={() => onChange(draft, activeTab.index)}
+          pieValueError={saveAttempted}
           onUpdateQuery={(patch) => updateQuery(activeTab.index, patch)}
           onSetQuery={(next) => setQuery(activeTab.index, next)}
           telemetry={telemetry}
@@ -305,17 +331,20 @@ export const ChartSettingsPanel: React.FC<PanelProps> = ({
   telemetry,
 }) => {
   const [draft, setDraft] = useState<ChartConfig>(config)
+  const [pendingPieIndex, setPendingPieIndex] = useState<number>()
   const [activeIndex, setActiveIndex] = useState<number>(tabs[0]?.index ?? 0)
   const [saveAttempted, setSaveAttempted] = useState(false)
 
   const resetDraft = useCallback(() => {
     setDraft(config)
+    setPendingPieIndex(undefined)
     setActiveIndex(tabs[0]?.index ?? 0)
     setSaveAttempted(false)
   }, [config, tabs])
 
   useEffect(() => {
     setDraft(config)
+    setPendingPieIndex(undefined)
     setActiveIndex((current) =>
       tabs.some((tab) => tab.index === current)
         ? current
@@ -325,11 +354,11 @@ export const ChartSettingsPanel: React.FC<PanelProps> = ({
   }, [config, tabs])
 
   const commit = () => {
-    const badIdx = draft.queries.findIndex(candlestickMissingOhlc)
-    if (badIdx >= 0) {
-      telemetry?.onSaveBlocked?.("ohlc_incomplete")
+    const problem = chartSaveProblem(draft, pendingPieIndex)
+    if (problem) {
+      telemetry?.onSaveBlocked?.(problem.reason)
       setSaveAttempted(true)
-      setActiveIndex(badIdx)
+      setActiveIndex(problem.index)
       return
     }
     telemetry?.onSave?.(savePayloadOf(draft, tabs))
@@ -349,7 +378,11 @@ export const ChartSettingsPanel: React.FC<PanelProps> = ({
       <PresetChartFields
         tabs={tabs}
         draft={draft}
-        onChange={setDraft}
+        pendingPieIndex={pendingPieIndex}
+        onChange={(chart, waiting) => {
+          setDraft(chart)
+          setPendingPieIndex(waiting)
+        }}
         activeIndex={activeIndex}
         onActiveIndexChange={setActiveIndex}
         saveAttempted={saveAttempted}

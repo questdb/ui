@@ -22,6 +22,7 @@ import {
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   availableChartTypes,
+  classifyColumn,
   findOhlc,
   groupColumns,
   guessRoleColumns,
@@ -209,6 +210,11 @@ export type QueryControlsProps = {
   anchorLabel: string
   isAnchorTab: boolean
   ohlcError: boolean
+  // Pie was picked but no selected series can be its Value. The choice is
+  // not in the draft until a Value is picked, so the settings own it.
+  choosingPieValue: boolean
+  onRequestPieValue: () => void
+  pieValueError: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
   onSetQuery: (next: QueryChart) => void
   telemetry?: ChartSettingsTelemetry
@@ -224,6 +230,9 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   anchorLabel,
   isAnchorTab,
   ohlcError,
+  choosingPieValue,
+  onRequestPieValue,
+  pieValueError,
   onUpdateQuery,
   onSetQuery,
   telemetry,
@@ -244,10 +253,55 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     label: c.name,
     value: c.name,
   }))
+  const seriesOptions = activeTab.columns
+    .filter(
+      (c) =>
+        classifyColumn(c) === "numeric" ||
+        (c.type?.toUpperCase() === "BOOLEAN" &&
+          activeTab.inferredChart.yColumns.includes(c.name)),
+    )
+    .map((c) => ({ label: c.name, value: c.name }))
+  const selectedSeries = [...new Set(query.yColumns)]
   const partitionCandidates = groups.categorical.filter(
     (c) => c.name !== xColumn,
   )
   const idx = activeTab.index
+
+  const changeType = (type: ChartType) => {
+    const patch: Partial<QueryChart> = { type }
+    if (type === "pie" && query.type !== "pie") {
+      const value = query.yColumns.find((name) =>
+        numericOptions.some((option) => option.value === name),
+      )
+      if (value === undefined) {
+        onRequestPieValue()
+        return
+      }
+      if (value !== query.yColumns[0]) {
+        patch.yColumns = [
+          value,
+          ...query.yColumns.filter((name) => name !== value),
+        ]
+      }
+    }
+    if (type === "candlestick" && !query.ohlc) {
+      const oh = findOhlc(groups.numeric)
+      if (oh) patch.ohlc = oh
+    }
+    if (isRoleChartType(type)) {
+      const roles =
+        (query[ROLE_FIELD[type]] as Record<string, string> | undefined) ??
+        guessRoleColumns(type, activeTab.columns, xColumn)
+      if (roles) Object.assign(patch, { [ROLE_FIELD[type]]: roles })
+      // These read their own columns; a partition would split them.
+      patch.partitionByColumn = undefined
+      // The band's edges are not also lines inside it.
+      if (type === "band" && roles)
+        patch.yColumns = withoutColumns(query.yColumns, Object.values(roles))
+    }
+    telemetry?.onTypeChange?.(query.type, type)
+    onUpdateQuery(patch)
+  }
 
   return (
     <QueryCard>
@@ -288,32 +342,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           name={`type-${idx}`}
           ariaLabel="Chart type"
           value={query.type}
-          onValueChange={(value) => {
-            const type = value as ChartType
-            telemetry?.onTypeChange?.(query.type, type)
-            const patch: Partial<QueryChart> = { type }
-            if (type === "candlestick" && !query.ohlc) {
-              const oh = findOhlc(groups.numeric)
-              if (oh) patch.ohlc = oh
-            }
-            if (isRoleChartType(type)) {
-              const roles =
-                (query[ROLE_FIELD[type]] as
-                  | Record<string, string>
-                  | undefined) ??
-                guessRoleColumns(type, activeTab.columns, xColumn)
-              if (roles) Object.assign(patch, { [ROLE_FIELD[type]]: roles })
-              // These read their own columns; a partition would split them.
-              patch.partitionByColumn = undefined
-              // The band's edges are not also lines inside it.
-              if (type === "band" && roles)
-                patch.yColumns = withoutColumns(
-                  query.yColumns,
-                  Object.values(roles),
-                )
-            }
-            onUpdateQuery(patch)
-          }}
+          onValueChange={(value) => changeType(value as ChartType)}
           options={types.map((t) => ({ label: TYPE_LABELS[t], value: t }))}
         />
       </Field>
@@ -438,21 +467,40 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         />
       )}
 
-      {query.type === "pie" && (
-        <Field>
-          <FieldLabel>Value</FieldLabel>
-          <SettingsSelect
-            name={`value-${idx}`}
-            ariaLabel="Value column"
-            value={query.yColumns[0] ?? ""}
-            onValueChange={(value) =>
-              onUpdateQuery({
-                yColumns: value ? [value] : [],
-              })
-            }
-            options={[{ label: "Select column", value: "" }, ...numericOptions]}
-          />
-        </Field>
+      {(query.type === "pie" || choosingPieValue) && (
+        <FieldGroup>
+          <Field>
+            <FieldLabel>
+              {choosingPieValue ? "Value for Pie" : "Value"}
+            </FieldLabel>
+            <SettingsSelect
+              name={`value-${idx}`}
+              ariaLabel="Value column"
+              value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
+              onValueChange={(value) => {
+                if (choosingPieValue) {
+                  if (!value) return
+                  telemetry?.onTypeChange?.(query.type, "pie")
+                  onUpdateQuery({ type: "pie", yColumns: [value] })
+                } else {
+                  onUpdateQuery({ yColumns: value ? [value] : [] })
+                }
+              }}
+              options={[
+                { label: "Select column", value: "" },
+                ...numericOptions,
+              ]}
+            />
+          </Field>
+          {choosingPieValue && pieValueError && (
+            <IncompatibleNote>
+              <IncompatibleIcon size={14} weight="fill" />
+              <Text color="statusWarning" size="xs" lineHeight="1.2">
+                Pick a Value to switch to Pie, or choose another type
+              </Text>
+            </IncompatibleNote>
+          )}
+        </FieldGroup>
       )}
 
       {query.type === "pie" && (
@@ -487,13 +535,15 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           </FieldLabel>
           <SettingsSearchableSelect
             ariaLabel="Series"
-            options={numericOptions}
-            value={summarizePicked(query.yColumns, numericOptions)}
-            selectedValues={query.yColumns}
+            options={seriesOptions}
+            value={
+              summarizePicked(selectedSeries, seriesOptions) || "None selected"
+            }
+            selectedValues={selectedSeries}
             allowCreate={false}
             onSelect={(name) =>
               onUpdateQuery({
-                yColumns: togglePicked(query.yColumns, name, numericOptions),
+                yColumns: togglePicked(query.yColumns, name, activeTab.columns),
               })
             }
             onReset={() => onUpdateQuery({ yColumns: [] })}

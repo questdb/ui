@@ -19,7 +19,10 @@ import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/Cel
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { expandGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import {
+  effectiveQueryOf,
+  renderVariablesParameter,
+} from "../../../src/scenes/Editor/Notebook/declareUtils"
 import { echarts } from "../../../src/scenes/Editor/Notebook/CellChart/echartsSetup"
 
 // The values the chart's first series draws; each point also carries the
@@ -116,7 +119,10 @@ const MountedCells = () => {
   )
 }
 
-const setup = async (bufferId: number, hold?: (q: string) => boolean) => {
+const setup = async (
+  bufferId: number,
+  hold?: (query: string, variables: string) => boolean,
+) => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 700, 400),
   )
@@ -145,7 +151,10 @@ const setup = async (bufferId: number, hold?: (q: string) => boolean) => {
       results: [sqlA, sqlB].map((q) => ({
         type: "dql" as const,
         query: q,
-        effectiveQuery: expandGlobals(q, initialVars),
+        effectiveQuery: effectiveQueryOf(
+          q,
+          renderVariablesParameter(initialVars),
+        ),
         columns: [stationCol],
         dataset: [["east"]],
         count: 1,
@@ -160,43 +169,45 @@ const setup = async (bufferId: number, hold?: (q: string) => boolean) => {
   }
   const echoStation = (query: string) =>
     /@station := '(\w+)'/.exec(query)?.[1] ?? "?"
-  const queryRaw = vi.fn((query: string, _options: unknown) => {
-    const source = query.includes("as reading")
-    if (!source && hold?.(query)) {
-      const queryId = `q-${++n}`
+  const queryRaw = vi.fn(
+    (query: string, { variables = "" }: { variables?: string }) => {
+      const source = query.includes("as reading")
+      if (!source && hold?.(query, variables)) {
+        const queryId = `q-${++n}`
+        return {
+          queryId,
+          promise: new Promise((resolve, reject) => {
+            release.set(query, () =>
+              resolve({
+                type: Type.DQL,
+                columns: [stationCol],
+                dataset: [[echoStation(variables)]],
+                count: 1,
+              }),
+            )
+            // Real client: an aborted fetch rejects with CANCELLED_BY_USER.
+            held.set(queryId, () =>
+              reject({
+                position: -1,
+                query,
+                type: Type.ERROR,
+                error: "Cancelled by user",
+              }),
+            )
+          }),
+        }
+      }
       return {
-        queryId,
-        promise: new Promise((resolve, reject) => {
-          release.set(query, () =>
-            resolve({
-              type: Type.DQL,
-              columns: [stationCol],
-              dataset: [[echoStation(query)]],
-              count: 1,
-            }),
-          )
-          // Real client: an aborted fetch rejects with CANCELLED_BY_USER.
-          held.set(queryId, () =>
-            reject({
-              position: -1,
-              query,
-              type: Type.ERROR,
-              error: "Cancelled by user",
-            }),
-          )
+        queryId: `q-${++n}`,
+        promise: Promise.resolve({
+          type: Type.DQL,
+          columns: source ? sourceColumns : [stationCol],
+          dataset: source ? sourceData : [[echoStation(variables)]],
+          count: source ? sourceData.length : 1,
         }),
       }
-    }
-    return {
-      queryId: `q-${++n}`,
-      promise: Promise.resolve({
-        type: Type.DQL,
-        columns: source ? sourceColumns : [stationCol],
-        dataset: source ? sourceData : [[echoStation(query)]],
-        count: source ? sourceData.length : 1,
-      }),
-    }
-  })
+    },
+  )
   const validateQuery = vi.fn((query: string) =>
     Promise.resolve({
       query,
@@ -268,8 +279,8 @@ it("re-runs a stopped statement after the round when its value is clicked again"
   let heldA = 0
   const { observation, settle, clickMark, release } = await setup(
     9933,
-    (q) =>
-      q.includes("@station := 'west'") &&
+    (q, variables) =>
+      variables === "@station := 'west'" &&
       ((q.includes(sqlA) && heldA++ === 0) || q.includes(sqlB)),
   )
   await clickMark("west", 9)

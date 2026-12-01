@@ -19,7 +19,10 @@ import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/Cel
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { expandGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import {
+  effectiveQueryOf,
+  renderVariablesParameter,
+} from "../../../src/scenes/Editor/Notebook/declareUtils"
 import { echarts } from "../../../src/scenes/Editor/Notebook/CellChart/echartsSetup"
 
 // The values the chart's first series draws; each point also carries the
@@ -144,7 +147,10 @@ const setup = async (bufferId: number) => {
         {
           type: "dql",
           query: dependentSql,
-          effectiveQuery: expandGlobals(dependentSql, initialVars),
+          effectiveQuery: effectiveQueryOf(
+            dependentSql,
+            renderVariablesParameter(initialVars),
+          ),
           columns: [stationCol],
           dataset: [["east"]],
           count: 1,
@@ -159,33 +165,35 @@ const setup = async (bufferId: number) => {
   const aborts = new Map<string, () => void>()
   const echoStation = (query: string) =>
     /@station := '(\w+)'/.exec(query)?.[1] ?? "?"
-  const queryRaw = vi.fn((query: string, _options: unknown) => {
-    const source = query.includes("as reading")
-    const queryId = `q-${++n}`
-    const answer = {
-      type: Type.DQL,
-      columns: source ? sourceColumns : [stationCol],
-      dataset: source ? sourceData : [[echoStation(query)]],
-      count: source ? sourceData.length : 1,
-    }
-    if (!source && query.includes("@station := 'west'")) {
-      return {
-        queryId,
-        promise: new Promise((resolve, reject) => {
-          held.push(() => resolve(answer))
-          aborts.set(queryId, () =>
-            reject({
-              position: -1,
-              query,
-              type: Type.ERROR,
-              error: "Cancelled by user",
-            }),
-          )
-        }),
+  const queryRaw = vi.fn(
+    (query: string, { variables = "" }: { variables?: string }) => {
+      const source = query.includes("as reading")
+      const queryId = `q-${++n}`
+      const answer = {
+        type: Type.DQL,
+        columns: source ? sourceColumns : [stationCol],
+        dataset: source ? sourceData : [[echoStation(variables)]],
+        count: source ? sourceData.length : 1,
       }
-    }
-    return { queryId, promise: Promise.resolve(answer) }
-  })
+      if (!source && variables === "@station := 'west'") {
+        return {
+          queryId,
+          promise: new Promise((resolve, reject) => {
+            held.push(() => resolve(answer))
+            aborts.set(queryId, () =>
+              reject({
+                position: -1,
+                query,
+                type: Type.ERROR,
+                error: "Cancelled by user",
+              }),
+            )
+          }),
+        }
+      }
+      return { queryId, promise: Promise.resolve(answer) }
+    },
+  )
   const validateQuery = vi.fn((query: string) =>
     Promise.resolve({
       query,

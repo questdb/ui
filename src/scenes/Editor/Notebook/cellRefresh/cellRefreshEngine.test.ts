@@ -3172,6 +3172,31 @@ describe("CellRefreshEngine", () => {
       ).toBeGreaterThan(verifiedAfterSwap ?? 0)
     })
 
+    it("keeps the frame when a poll's variables change only outside the statement's binding", async () => {
+      const sql = "select @used"
+      const cell = gridCell("g1", sql, [sql], "1s")
+      deps.resultBinding.mockImplementation((result) =>
+        result.type === "dql" && result.effectiveQuery ? "used=1" : undefined,
+      )
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        effectiveQuery: "DECLARE @used := 1, @other := 1\n" + sql,
+      })
+      syncOnScreen([cell])
+      await flushAsync()
+      const first = cellResults.get("g1")
+      const verified = engine.getState("g1")!.slotVerifiedAt.get(keyOf(sql))!
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        effectiveQuery: "DECLARE @used := 1, @other := 2\n" + sql,
+      })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(cellResults.get("g1")).toBe(first)
+      expect(
+        engine.getState("g1")!.slotVerifiedAt.get(keyOf(sql)),
+      ).toBeGreaterThan(verified)
+    })
+
     it("commits the new binding even when a variable refresh returns equal rows", async () => {
       const sql = "select abs(@marker)"
       const cell = gridCell("g1", sql, [sql], false)

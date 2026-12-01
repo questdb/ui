@@ -1529,12 +1529,7 @@ export class CellRefreshEngine {
       if (
         current != null &&
         resultsEquivalent(current.results.map(toExecResult), out) &&
-        !current.results.some(
-          (r, i) =>
-            r.type === "dql" &&
-            out[i]?.effectiveQuery !== undefined &&
-            r.effectiveQuery !== out[i].effectiveQuery,
-        )
+        !current.results.some((r, i) => this.bindingChanged(r, out[i]))
       ) {
         this.setState(entry, {
           settledKey: queriesKey,
@@ -1689,11 +1684,7 @@ export class CellRefreshEngine {
               const unchanged =
                 previous !== undefined &&
                 resultsEquivalent([toExecResult(previous)], [exec])
-              const bindingChanged =
-                previous?.type === "dql" &&
-                exec.effectiveQuery !== undefined &&
-                previous.effectiveQuery !== exec.effectiveQuery
-              if (!unchanged || bindingChanged)
+              if (!unchanged || this.bindingChanged(previous, exec))
                 this.commitSlotResult(entry, key, exec)
               this.settleSlotSuccess(entry, key)
             }
@@ -1746,6 +1737,23 @@ export class CellRefreshEngine {
     const result = this.currentSlotResult(entry.cellId, key)
     if (this.observedBinding(result, slot, target) !== target)
       slot.failedAt = target
+  }
+
+  // An unchanged poll advances the verification time without replacing the
+  // frame. Its saved binding changes only when this statement read new inputs.
+  private bindingChanged(
+    previous: SingleQueryResult | undefined,
+    next: QueryExecResult,
+  ): boolean {
+    if (
+      previous?.type !== "dql" ||
+      next.type !== "dql" ||
+      next.effectiveQuery === undefined ||
+      previous.effectiveQuery === next.effectiveQuery
+    )
+      return false
+    const binding = this.getDeps().resultBinding
+    return !binding || binding(previous) !== binding({ ...next, type: "dql" })
   }
 
   private currentSlotResult(

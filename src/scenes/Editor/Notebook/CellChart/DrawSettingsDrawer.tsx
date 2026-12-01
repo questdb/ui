@@ -25,7 +25,7 @@ import {
 } from "../settingsDrawer/SettingsDrawerShell"
 import {
   PresetChartFields,
-  candlestickMissingOhlc,
+  chartSaveProblem,
   savePayloadOf,
 } from "./ChartSettingsDrawer"
 import { ComponentSettings } from "./ComponentSettings"
@@ -276,11 +276,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       ? original
       : { ...original, interactions: undefined }
     if (draft.kind === "chart") {
-      const badIdx = draft.chart.queries.findIndex(candlestickMissingOhlc)
-      if (badIdx >= 0) {
-        telemetry?.onSaveBlocked?.("ohlc_incomplete")
+      const problem = chartSaveProblem(draft.chart, draft.pendingPieIndex)
+      if (problem) {
+        telemetry?.onSaveBlocked?.(problem.reason)
         setSaveAttempted(true)
-        setActiveIndex(badIdx)
+        setActiveIndex(problem.index)
         setSection("chart")
         return
       }
@@ -418,8 +418,14 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
             <PresetChartFields
               tabs={tabs}
               draft={draft.chart}
-              onChange={(chart) =>
-                updateDraft({ ...draft, chart, chartEdited: true })
+              pendingPieIndex={draft.pendingPieIndex}
+              onChange={(chart, pendingPieIndex) =>
+                updateDraft({
+                  ...draft,
+                  chart,
+                  chartEdited: draft.chartEdited || chart !== draft.chart,
+                  pendingPieIndex,
+                })
               }
               activeIndex={activeIndex}
               onActiveIndexChange={setActiveIndex}

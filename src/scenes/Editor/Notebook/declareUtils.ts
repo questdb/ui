@@ -30,13 +30,6 @@ export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
   return []
 }
 
-export const expandGlobals = (sql: string, globals: unknown): string => {
-  const normalized = normalizeVariables(globals)
-  return normalized.length > 0
-    ? prependGlobalsDeclare(sql, normalized).sql
-    : sql
-}
-
 export const stripLeadingAt = (raw: string): string =>
   raw.startsWith("@") ? raw.slice(1) : raw
 
@@ -126,13 +119,12 @@ const subtreeRange = (node: CstNode): { start: number; end: number } | null => {
 type UserDeclareAssignment = {
   name: string
   originalText: string
+  nameOffset: number
 }
 
 type LeadingDeclareInfo = {
   assignments: UserDeclareAssignment[]
   hasInvalidAssignment: boolean
-  blockStart: number
-  bodyStart: number
 }
 
 const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
@@ -142,8 +134,7 @@ const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
   const decl = findFirstNode(cst, "declareClause")
   if (!decl) return null
 
-  const range = subtreeRange(decl)
-  if (!range) return null
+  if (!subtreeRange(decl)) return null
 
   const assignments: UserDeclareAssignment[] = []
   let hasInvalidAssignment = false
@@ -169,15 +160,11 @@ const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
     }
     assignments.push({
       name,
+      nameOffset: nameTok.startOffset,
       originalText: text.slice(aRange.start, aRange.end + 1),
     })
   }
-  return {
-    assignments,
-    hasInvalidAssignment,
-    blockStart: range.start,
-    bodyStart: range.end + 1,
-  }
+  return { assignments, hasInvalidAssignment }
 }
 
 export const parseDeclareBlock = (text: string): NotebookVariable[] => {
@@ -193,28 +180,102 @@ export const parseDeclareBlock = (text: string): NotebookVariable[] => {
   return out
 }
 
-/**
- * The variable values a statement reads when it runs as `effectiveSql` (the
- * statement with the notebook's DECLARE block): every variable it uses,
- * directly or through the values of others, with its declared value. Equal
- * keys mean equal inputs; statement-local declarations and unrelated
- * variables are accounted for.
- */
+// A top-level declaration replaces the global of that name from its assignment
+// onward. A global used in an earlier declaration still contributes to the key.
+const statementVariableNames = (sql: string): string[] => {
+  const { tokens } = tokenize(maskParserBlockComments(sql))
+  let start = 0
+  if (tokens[0]?.tokenType.name === "Explain") {
+    // EXPLAIN optionally puts (FORMAT TEXT|JSON) before the statement.
+    start =
+      tokens[1]?.tokenType.name === "LParen"
+        ? tokens.findIndex((token) => token.tokenType.name === "RParen") + 1
+        : 1
+  }
+  const localOffsets = new Map<string, number>()
+  if (tokens[start]?.tokenType.name === "Declare") {
+    for (const { name, nameOffset } of extractLeadingDeclare(sql)
+      ?.assignments ?? []) {
+      const key = name.toLowerCase()
+      if (!localOffsets.has(key)) localOffsets.set(key, nameOffset)
+    }
+  }
+  return tokens.flatMap((token) => {
+    if (token.tokenType.name !== "VariableReference") return []
+    const name = stripLeadingAt(token.image).toLowerCase()
+    return token.startOffset < (localOffsets.get(name) ?? Infinity)
+      ? [name]
+      : []
+  })
+}
+
+const bindingFromVariables = (
+  sql: string,
+  variables: readonly NotebookVariable[],
+): string => {
+  const needed = new Set(statementVariableNames(sql))
+  const reads: Array<[string, string | null]> = []
+  // Each assignment reads earlier globals, even when a later declaration
+  // replaces one of its dependencies.
+  for (let i = variables.length - 1; needed.size && i >= 0; i--) {
+    const { name, value } = variables[i]
+    const key = name.toLowerCase()
+    if (!needed.delete(key)) continue
+    reads.push([key, value.trim()])
+    for (const dependency of sqlVariableNames(value)) needed.add(dependency)
+  }
+  for (const missing of needed) reads.push([missing, null])
+  return JSON.stringify(reads.sort(([a], [b]) => a.localeCompare(b)))
+}
+
+// The saved parameter is emitted by renderVariablesParameter. Read its
+// assignment boundaries without parsing their expressions: the server accepts
+// expressions outside the editor grammar. Token offsets preserve quoted text
+// and comments, including text that looks like another assignment.
+const variablesFromParameter = (parameter: string): NotebookVariable[] => {
+  const { tokens } = tokenize(maskParserBlockComments(parameter))
+  const starts: Array<{ name: string; start: number; valueStart: number }> = []
+  let depth = 0
+  for (const [index, token] of tokens.entries()) {
+    if (token.image === "(" || token.image === "[") depth++
+    if (token.image === ")" || token.image === "]") depth--
+    const assign = tokens[index + 1]
+    if (
+      depth === 0 &&
+      token.tokenType.name === "VariableReference" &&
+      assign?.tokenType.name === "ColonEquals"
+    ) {
+      starts.push({
+        name: stripLeadingAt(token.image),
+        start: token.startOffset,
+        valueStart: assign.endOffset! + 1,
+      })
+    }
+  }
+  return starts.map(({ name, valueStart }, index) => {
+    const next = starts[index + 1]
+    return {
+      name,
+      value: parameter.slice(
+        valueStart,
+        next ? next.start - ASSIGNMENT_SEPARATOR.length : undefined,
+      ),
+    }
+  })
+}
+
 export const bindingKey = (sql: string, effectiveSql: string): string => {
-  const declared = new Map(
-    parseDeclareBlock(effectiveSql).map(({ name, value }) => [
-      name.toLowerCase(),
-      value,
-    ]),
-  )
-  const used = new Set(sqlVariableNames(sql))
-  // Set iteration visits names added along the way and terminates on cycles.
-  for (const name of used)
-    for (const dependency of sqlVariableNames(declared.get(name) ?? ""))
-      used.add(dependency)
-  return JSON.stringify(
-    [...used].sort().map((name) => [name, declared.get(name) ?? null]),
-  )
+  if (effectiveSql === sql) return bindingFromVariables(sql, [])
+  const suffix = "\n" + sql
+  // The server-parameter representation preserves the entire original SQL.
+  // Older snapshots instead have one merged DECLARE inside the statement.
+  const variables =
+    effectiveSql.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
+      ? variablesFromParameter(
+          effectiveSql.slice("DECLARE ".length, -suffix.length),
+        )
+      : parseDeclareBlock(effectiveSql)
+  return bindingFromVariables(sql, variables)
 }
 
 const BINDING_CACHE_MAX = 2000
@@ -227,6 +288,7 @@ export const createBindingKeys = () => {
   const read = new Map<string, string>()
   const current = new Map<string, string>()
   let currentFor: readonly NotebookVariable[] | undefined
+  let validVariables: NotebookVariable[] = []
   const of = (sql: string, effectiveSql: string): string => {
     const cacheKey = `${sql}\u0000${effectiveSql}`
     let key = read.get(cacheKey)
@@ -246,10 +308,13 @@ export const createBindingKeys = () => {
       if (variables !== currentFor) {
         current.clear()
         currentFor = variables
+        validVariables = normalizeVariables(variables).filter(({ name }) =>
+          isValidVariableName(name),
+        )
       }
       let key = current.get(sql)
       if (key === undefined) {
-        key = of(sql, expandGlobals(sql, variables))
+        key = bindingFromVariables(sql, validVariables)
         current.set(sql, key)
       }
       return key
@@ -288,30 +353,64 @@ export const validateVariableShape = (
   return null
 }
 
-export type InsertedRange = { start: number; end: number; delta: number }
-
-export type PreparedSql = {
-  sql: string
-  // Information about the rewrite, or null if no rewrite happened.
-  insertedRange: InsertedRange | null
+// The `variables` parameter of /exec, /exp and /api/v1/sql/validate: the
+// assignments of a DECLARE block, which the server reads as a DECLARE block
+// that opens the statement. The range of each assignment lets an error the
+// server reports in the parameter name its variable.
+export type VariablesParameter = {
+  text: string
+  assignments: Array<{ name: string; start: number; end: number }>
 }
 
-export type WireErrorPosition =
-  | { kind: "passthrough"; position: number }
-  | { kind: "inDeclareBlock"; position: number }
-  | { kind: "shifted"; position: number }
+// A line comment that ends a value ends at the newline, before the comma.
+const ASSIGNMENT_SEPARATOR = "\n, "
 
-export const mapWireErrorPosition = (
-  range: InsertedRange,
-  wirePosition: number,
-): WireErrorPosition => {
-  if (wirePosition < range.start) {
-    return { kind: "passthrough", position: wirePosition }
+export const renderVariablesParameter = (
+  globals: unknown,
+): VariablesParameter | undefined => {
+  let text = ""
+  const assignments: VariablesParameter["assignments"] = []
+  for (const { name, value } of normalizeVariables(globals)) {
+    if (!isValidVariableName(name)) continue
+    if (assignments.length > 0) text += ASSIGNMENT_SEPARATOR
+    const start = text.length
+    text += `@${name} := ${value}`
+    assignments.push({ name, start, end: text.length })
   }
-  if (wirePosition < range.end) {
-    return { kind: "inDeclareBlock", position: range.start }
-  }
-  return { kind: "shifted", position: wirePosition - range.delta }
+  return assignments.length > 0 ? { text, assignments } : undefined
+}
+
+// The text a statement runs as, which tells apart the results of one
+// statement run with other variable values.
+export const effectiveQueryOf = (
+  sql: string,
+  variables: VariablesParameter | undefined,
+): string => (variables ? `DECLARE ${variables.text}\n${sql}` : sql)
+
+type ServerError = {
+  error: string
+  position: number
+  errorSource?: "variables"
+}
+
+// An error the server reports in the variables has a position in the
+// parameter. Point it at the start of the statement and name the variable.
+export const mapVariablesError = <T extends ServerError>(
+  variables: VariablesParameter | undefined,
+  result: T,
+): T => {
+  if (result.errorSource !== "variables") return result
+  const { errorSource: _, ...rest } = result
+  const assignment = variables?.assignments
+    .filter(({ start }) => start <= result.position)
+    .pop()
+  return {
+    ...rest,
+    position: 0,
+    error: assignment
+      ? `${result.error} (in variable @${assignment.name})`
+      : `${result.error} (in variables)`,
+  } as T
 }
 
 export const createValidateWithGlobals =
@@ -320,152 +419,7 @@ export const createValidateWithGlobals =
     getVariables: () => NotebookVariable[] | undefined,
   ) =>
   async (sql: string, signal?: AbortSignal) => {
-    const variables = normalizeVariables(getVariables())
-    const prepared =
-      variables.length > 0
-        ? prependGlobalsDeclare(sql, variables)
-        : { sql, insertedRange: null }
-    const result = await quest.validateQuery(prepared.sql, signal)
-    if (!("error" in result) || !prepared.insertedRange) return result
-    const mapped = mapWireErrorPosition(prepared.insertedRange, result.position)
-    if (mapped.kind === "passthrough") return result
-    if (mapped.kind === "inDeclareBlock") {
-      return {
-        ...result,
-        position: mapped.position,
-        error: `${result.error} (in DECLARE block)`,
-      }
-    }
-    return { ...result, position: mapped.position }
+    const variables = renderVariablesParameter(getVariables())
+    const result = await quest.validateQuery(sql, signal, variables?.text)
+    return "error" in result ? mapVariablesError(variables, result) : result
   }
-
-const NO_OP = (sql: string): PreparedSql => ({ sql, insertedRange: null })
-
-const renderMergedDeclare = (
-  globals: NotebookVariable[],
-  userAssignments: UserDeclareAssignment[],
-): string => {
-  const validGlobalLines = globals
-    .filter(({ name }) => isValidVariableName(name))
-    .map(({ name, value }) => `  @${name} := ${value}`)
-  const userLines = userAssignments.map((a) => `  ${a.originalText}`)
-  const lines = [...validGlobalLines, ...userLines]
-  if (lines.length === 0) return ""
-  return `DECLARE\n${lines.join(",\n")}`
-}
-
-type StatementShape =
-  | { kind: "select" }
-  | { kind: "leadingDeclare"; info: LeadingDeclareInfo }
-  | { kind: "skip" }
-
-const analyzeStatement = (text: string): StatementShape => {
-  const r = parse(maskParserBlockComments(text))
-  // Any parse error or recovery-induced multi-statement shape: refuse to
-  // rewrite. The user's broken SQL surfaces server errors directly.
-  if (r.parseErrors.length > 0) return { kind: "skip" }
-  if (!r.cst) return { kind: "skip" }
-  const stmtChildren = (r.cst.children.statement ?? []).filter(
-    (s): s is CstNode => !isToken(s),
-  )
-  if (stmtChildren.length !== 1) return { kind: "skip" }
-  const stmt = stmtChildren[0]
-
-  if (stmt.children.selectStatement) {
-    const sel = stmt.children.selectStatement[0]
-    if (isToken(sel) || !sel.children.selectBody) return { kind: "skip" }
-    if (sel.children.declareClause) {
-      const info = extractLeadingDeclare(text)
-      if (!info || info.hasInvalidAssignment) return { kind: "skip" }
-      return { kind: "leadingDeclare", info }
-    }
-    return { kind: "select" }
-  }
-
-  if (stmt.children.withStatement) {
-    const w = stmt.children.withStatement[0]
-    if (isToken(w)) return { kind: "skip" }
-    // WITH … <body>. Only a SELECT body is safe to prepend DECLARE before
-    // (DECLARE grammar is `DECLARE … [WITH …] SELECT …`). WITH … INSERT,
-    // WITH … UPDATE, etc. are valid user SQL but not valid DECLARE targets.
-    if (w.children.selectBody) return { kind: "select" }
-    return { kind: "skip" }
-  }
-
-  // INSERT / CREATE / UPDATE / DELETE / ALTER / DROP / SHOW / TRUNCATE / etc.
-  return { kind: "skip" }
-}
-
-export const prependGlobalsDeclare = (
-  sql: string,
-  globals: NotebookVariable[],
-): PreparedSql => {
-  if (globals.length === 0) return NO_OP(sql)
-
-  const { tokens } = tokenize(maskParserBlockComments(sql))
-  if (tokens.length === 0) return NO_OP(sql)
-
-  const first = tokens[0]
-
-  // EXPLAIN is the one form we handle by stripping and recursing — the inner
-  // statement's grammar is what matters (`EXPLAIN DECLARE … SELECT …` is the
-  // only valid shape; `EXPLAIN WITH … INSERT …` is valid user SQL but not a
-  // DECLARE target). The recursive call's analyzer makes that call.
-  if (first.tokenType.name === "Explain") {
-    // QuestDBLexer is configured with `positionTracking: "full"`, so every
-    // token has both startOffset and endOffset as numbers. Asserting `!`
-    // here documents that invariant; the recursion is bounded by sql.length
-    // because suffixStart is always >= 1 (endOffset >= startOffset >= 0).
-    const suffixStart = first.endOffset! + 1
-    const recursed = prependGlobalsDeclare(sql.slice(suffixStart), globals)
-    if (!recursed.insertedRange) return NO_OP(sql)
-    return {
-      sql: sql.slice(0, suffixStart) + recursed.sql,
-      insertedRange: {
-        start: suffixStart + recursed.insertedRange.start,
-        end: suffixStart + recursed.insertedRange.end,
-        delta: recursed.insertedRange.delta,
-      },
-    }
-  }
-
-  const shape = analyzeStatement(sql)
-  if (shape.kind === "skip") return NO_OP(sql)
-
-  if (shape.kind === "select") {
-    const valid = globals.filter(({ name }) => isValidVariableName(name))
-    if (valid.length === 0) return NO_OP(sql)
-    const block = renderDeclareBlock(valid) + "\n"
-    return {
-      sql:
-        sql.slice(0, first.startOffset) + block + sql.slice(first.startOffset),
-      insertedRange: {
-        start: first.startOffset,
-        end: first.startOffset + block.length,
-        delta: block.length,
-      },
-    }
-  }
-
-  // shape.kind === "leadingDeclare"
-  const { info } = shape
-  const userNames = new Set(info.assignments.map((a) => a.name))
-  const filtered = globals.filter(
-    ({ name }) => isValidVariableName(name) && !userNames.has(name),
-  )
-  if (filtered.length === 0) return NO_OP(sql)
-  const newBlock = renderMergedDeclare(filtered, info.assignments)
-  const originalBlock = sql.slice(info.blockStart, info.bodyStart)
-  return {
-    sql: sql.slice(0, info.blockStart) + newBlock + sql.slice(info.bodyStart),
-    insertedRange: {
-      start: info.blockStart,
-      // `end` covers the full wire DECLARE block (globals + user locals).
-      // We can't back-map inside this range uniformly because we may have
-      // rewritten the inter-assignment separators; treat any error inside
-      // as "in DECLARE block" and only shift positions AFTER it.
-      end: info.blockStart + newBlock.length,
-      delta: newBlock.length - originalBlock.length,
-    },
-  }
-}

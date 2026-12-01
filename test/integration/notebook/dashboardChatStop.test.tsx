@@ -26,7 +26,10 @@ import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/
 import { CellRefreshEngine } from "../../../src/scenes/Editor/Notebook/cellRefresh/cellRefreshEngine"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { expandGlobals } from "../../../src/scenes/Editor/Notebook/declareUtils"
+import {
+  effectiveQueryOf,
+  renderVariablesParameter,
+} from "../../../src/scenes/Editor/Notebook/declareUtils"
 import { QueryExecutionManager } from "../../../src/utils/questdb/queryExecutionManager"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
@@ -137,7 +140,10 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
         {
           type: "dql",
           query: dependentSql,
-          effectiveQuery: expandGlobals(dependentSql, initialVars),
+          effectiveQuery: effectiveQueryOf(
+            dependentSql,
+            renderVariablesParameter(initialVars),
+          ),
           columns: cols,
           dataset: [["east"]],
           count: 1,
@@ -149,30 +155,33 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
     CellRefreshEngine.prototype,
     "variablesChanged",
   )
-  const targetQuery = expandGlobals(dependentSql, [
-    { name: "station", value: "'west'" },
-  ])
-  const initialQuery = expandGlobals(dependentSql, initialVars)
+  const westVariables = "@station := 'west'"
+  const initialVariables = renderVariablesParameter(initialVars)?.text
   let validationSignal: AbortSignal | undefined
-  const validateQuery = vi.fn((query: string, signal?: AbortSignal) => {
-    const result = {
-      query,
-      columns: query.includes("as reading") ? sourceCols : cols,
-      timestamp: -1,
-    }
-    if (query === initialQuery) {
-      validationSignal = signal
-      return new Promise<typeof result>((_, reject) => {
-        signal!.addEventListener("abort", () => reject(signal!.reason), {
-          once: true,
+  const validateQuery = vi.fn(
+    (query: string, signal?: AbortSignal, variables?: string) => {
+      const result = {
+        query,
+        columns: query.includes("as reading") ? sourceCols : cols,
+        timestamp: -1,
+      }
+      if (query === dependentSql && variables === initialVariables) {
+        validationSignal = signal
+        return new Promise<typeof result>((_, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason), {
+            once: true,
+          })
         })
-      })
-    }
-    return Promise.resolve(result)
-  })
+      }
+      return Promise.resolve(result)
+    },
+  )
   let n = 0
   const queryRaw = vi.fn(
-    (query: string, _options: { background?: boolean }) => {
+    (
+      query: string,
+      { variables }: { background?: boolean; variables?: string },
+    ) => {
       const source = query.includes("as reading")
       return {
         queryId: `q-${++n}`,
@@ -184,7 +193,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
                 ["east", 4],
                 ["west", 9],
               ]
-            : [[query === targetQuery ? "west" : "east"]],
+            : [[variables === westVariables ? "west" : "east"]],
           count: source ? 2 : 1,
         }),
       }

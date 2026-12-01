@@ -49,6 +49,8 @@ export type DrawDraft = {
   // whose preset was not touched keeps its saved preset (often none), so
   // inferred defaults are not frozen into it.
   chartEdited: boolean
+  // A Pie conversion waiting for an explicit numeric value in this query.
+  pendingPieIndex?: number
   savedChart: ChartConfig
   visual: VisualConfig | null
   // The custom option as the user types it, so it can be invalid JSON while

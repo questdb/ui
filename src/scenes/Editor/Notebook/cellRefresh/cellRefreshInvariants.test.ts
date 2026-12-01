@@ -51,7 +51,8 @@ import { CellResultHydrationEngine } from "../resultHydration/cellResultHydratio
 import { useCellExecution } from "../useCellExecution"
 import {
   affectedVariables,
-  expandGlobals,
+  effectiveQueryOf,
+  renderVariablesParameter,
   createBindingKeys,
   usesVariables,
 } from "../declareUtils"
@@ -375,7 +376,7 @@ class World {
   rowsResult(stmt: Stmt, vars: NotebookVariable[]): SingleQueryResult {
     const sql = stmtText(stmt)
     const target = targetOf(stmt.expr, vars)
-    const effectiveQuery = expandGlobals(sql, vars)
+    const effectiveQuery = effectiveQueryOf(sql, renderVariablesParameter(vars))
     this.effectiveTargets.set(effectiveQuery, target)
     return {
       type: "dql",
@@ -498,7 +499,10 @@ class World {
       return Promise.resolve(aborted())
     }
     const target = targetOf(found.stmt.expr, globals)
-    const effectiveQuery = expandGlobals(sql, globals)
+    const effectiveQuery = effectiveQueryOf(
+      sql,
+      renderVariablesParameter(globals),
+    )
     this.effectiveTargets.set(effectiveQuery, target)
     return new Promise((resolve) => {
       const request: Request = {
