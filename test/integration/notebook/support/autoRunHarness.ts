@@ -95,15 +95,40 @@ export const holdQueries = (
   return pending
 }
 
+// Answers every background query at once with one row, standing in for a
+// quick server. Returns the server and the SQL it was sent, in order.
+export const answerQueries = (
+  validate: (sql: string) => unknown = () => dqlValidation,
+) => {
+  const sent: string[] = []
+  const quest = {
+    queryRaw: (sql: string) => {
+      sent.push(sql)
+      return {
+        promise: Promise.resolve(dqlResult),
+        queryId: `q-${sent.length}`,
+      }
+    },
+    validateQuery: (sql: string) => Promise.resolve(validate(sql)),
+    abort: vi.fn(),
+  } as unknown as Client
+  registerNotebookAgentDeps({ getQuest: () => quest })
+  return { quest, sent }
+}
+
 // The notebook open in the console: the real cell execution behind the live
 // controller, with its queries held until the test answers them. Its cells are
 // the stored ones, as the mount reads them, unless given. With
-// `validation: "unanswered"`, its checks of the SQL are held too.
+// `validation: "unanswered"`, its checks of the SQL are held too. The
+// notebook is BUFFER_ID unless `bufferId` is given.
 export const mountNotebook = async (
   cells?: NotebookCell[],
-  { validation = "answered" }: { validation?: "answered" | "unanswered" } = {},
+  {
+    validation = "answered",
+    bufferId = BUFFER_ID,
+  }: { validation?: "answered" | "unanswered"; bufferId?: number } = {},
 ) => {
-  const view = await beginNotebookMount(BUFFER_ID)
+  const view = await beginNotebookMount(bufferId)
   if (view instanceof Error) throw view
   const cellsRef = { current: cells ?? view.cells }
   const validations: string[] = []
@@ -148,7 +173,7 @@ export const mountNotebook = async (
   }
   const Notebook = () => {
     const { runCell, cancelCell } = useCellExecution({
-      bufferId: BUFFER_ID,
+      bufferId,
       cellsRef,
       executeSingle,
       validateWithGlobals: (sql: string, signal?: AbortSignal) => {
@@ -178,7 +203,7 @@ export const mountNotebook = async (
   })
   // The runs handed to the open notebook's controller, with their gates.
   const controllerRuns: Array<{ cellId: string; gate?: RunCellGate }> = []
-  const controller = createNotebookController(BUFFER_ID, actionsRef)
+  const controller = createNotebookController(bufferId, actionsRef)
   registerController({
     ...controller,
     runCell: (...args: Parameters<NotebookController["runCell"]>) => {
@@ -200,6 +225,16 @@ export const mountNotebook = async (
         dataset: [],
         count: 1,
       }),
+    // The server's error for the query.
+    fail: (index: number, sql: string, error: string) =>
+      answers[index]({
+        type: "error",
+        query: sql,
+        columns: [],
+        dataset: [],
+        count: 0,
+        error,
+      }),
     // A run the user starts from the cell, outside the auto-run gate.
     runByUser: (cellId: string) => actionsRef.current.runCell(cellId),
     // The cell's Stop button.
@@ -209,7 +244,7 @@ export const mountNotebook = async (
       if (left) return
       left = true
       act(() => renderer.unmount())
-      unregisterController(BUFFER_ID)
+      unregisterController(bufferId)
     },
   }
 }

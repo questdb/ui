@@ -1,50 +1,46 @@
 /// <reference types="cypress" />
 
 // An exported notebook carries which cells were showing a result, but not
-// the rows. On import, read-only cells that were showing a result run again;
-// cells with DDL/DML are held and the toast says so.
+// the rows. On import, read-only cells that were showing a result run again
+// when the user first opens the notebook; cells with DDL/DML are held and the
+// toast says so. Nothing runs before the notebook is opened, so an import
+// never takes the saved-results room of the user's other notebooks.
 
-// The stored lastRunStatus of a notebook cell, polled until it matches: the
-// imported cells run in the background, before the tab is opened.
-const waitForStoredRunStatus = (label, cellId, expected) =>
-  cy.window().then((win) => {
-    const deadline = Date.now() + 10000
-    const read = () =>
+// The stored notebook cell and the number of saved results of the tab.
+const readStoredCell = (label, cellId) =>
+  cy.window().then(
+    (win) =>
       new Cypress.Promise((resolve, reject) => {
         const request = win.indexedDB.open("web-console")
         request.onerror = () => reject(request.error)
         request.onsuccess = () => {
           const database = request.result
-          const transaction = database.transaction("buffers", "readonly")
-          const rows = transaction.objectStore("buffers").getAll()
+          const transaction = database.transaction(
+            ["buffers", "notebook_results"],
+            "readonly",
+          )
+          const buffers = transaction.objectStore("buffers").getAll()
+          const results = transaction.objectStore("notebook_results").getAll()
           transaction.onerror = () => {
             database.close()
             reject(transaction.error)
           }
           transaction.oncomplete = () => {
             database.close()
-            const buffer = rows.result.find((row) => row.label === label)
-            const cell = buffer?.notebookViewState?.cells.find(
-              (candidate) => candidate.id === cellId,
-            )
-            resolve(cell?.lastRunStatus)
+            const buffer = buffers.result.find((row) => row.label === label)
+            resolve({
+              bufferId: buffer?.id,
+              cell: buffer?.notebookViewState?.cells.find(
+                (candidate) => candidate.id === cellId,
+              ),
+              savedResults: results.result.filter(
+                (row) => row.bufferId === buffer?.id,
+              ).length,
+            })
           }
         }
-      })
-    const poll = () =>
-      read().then((actual) => {
-        if (actual === expected) return
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `Cell ${cellId} lastRunStatus ${actual}, expected ${expected}`,
-          )
-        }
-        return new Cypress.Promise((resolve) =>
-          win.setTimeout(resolve, 50),
-        ).then(poll)
-      })
-    return poll()
-  })
+      }),
+  )
 
 describe("import runs read-only cells", () => {
   beforeEach(() => {
@@ -56,7 +52,7 @@ describe("import runs read-only cells", () => {
     cy.getEditorTabs().should("be.visible")
   })
 
-  it("re-runs DQL cells that were showing results and holds DDL/DML ones", () => {
+  it("re-runs DQL cells that were showing results when the notebook is opened and holds DDL/DML ones", () => {
     cy.getByDataHook("editor-tabs-menu-button").click()
     cy.getByDataHook("editor-tabs-menu-import").click()
     cy.getByDataHook("editor-tabs-import-input").selectFile(
@@ -67,16 +63,25 @@ describe("import runs read-only cells", () => {
     cy.get(".toast-success-container")
       .should("be.visible")
       .should("contain", "Imported 1 tab successfully.")
+      .should(
+        "contain",
+        "1 cell that was showing a result will run when you open its notebook.",
+      )
       .should("contain", "1 cell containing DDL/DML was not run automatically.")
 
-    // The console ran the cell for the user, not an agent: once the run has
-    // committed, no agent change is announced.
-    waitForStoredRunStatus("Imported notebook runs", "dql", "success")
-    // An announcement follows the commit; give it time to render before
-    // checking that there is none.
-    cy.wait(1000)
-    cy.getByDataHook("agent-changes-popper").should("not.exist")
-    cy.getByDataHook("mcp-status-pill").should("not.contain", "new changes")
+    // Nothing ran in the background: the read-only cell waits for the
+    // notebook's first open, with no result saved and no run marker.
+    readStoredCell("Imported notebook runs", "dql").then(
+      ({ bufferId, cell, savedResults }) => {
+        expect(cell.lastRunStatus).to.equal(undefined)
+        expect(savedResults).to.equal(0)
+        cy.window().then((win) => {
+          expect(
+            JSON.parse(win.localStorage.getItem("notebook.importRuns")),
+          ).to.deep.equal({ [bufferId]: ["dql"] })
+        })
+      },
+    )
 
     cy.getEditorTabByTitle("Imported notebook runs")
       .find(".chrome-tab-drag-handle")
@@ -92,5 +97,17 @@ describe("import runs read-only cells", () => {
     cy.execQuery(
       "SELECT count() FROM tables() WHERE table_name = 'import_run_plan_t'",
     ).then((res) => expect(res.body.dataset[0][0]).to.equal(0))
+
+    // The console ran the cell for the user, not an agent: no agent change
+    // is announced, and the request was taken. An announcement follows the
+    // commit; give it time to render before checking that there is none.
+    cy.wait(1000)
+    cy.getByDataHook("agent-changes-popper").should("not.exist")
+    cy.getByDataHook("mcp-status-pill").should("not.contain", "new changes")
+    cy.window().then((win) => {
+      expect(
+        JSON.parse(win.localStorage.getItem("notebook.importRuns")),
+      ).to.deep.equal({})
+    })
   })
 })

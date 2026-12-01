@@ -1,4 +1,8 @@
-import type { NotebookCell } from "../../store/notebook"
+import type {
+  NotebookCell,
+  NotebookVariable,
+  NotebookViewState,
+} from "../../store/notebook"
 import type { ValidateQueryResult } from "../questdb/types"
 import {
   checkStatementsForAutoRun,
@@ -12,10 +16,11 @@ import {
 // run an imported grid cell shows its editor only, while the charts beside
 // it already poll. The rule: a cell that was showing a result is run again
 // when it is read-only (DQL, or a statement validate rejects as invalid,
-// which the run reports without executing); a cell with DDL/DML is left as
-// imported, and the user is told. A cell that could not be checked at all
-// (the validate request failed) is held too, as the agent auto-run gate holds
-// it, and the user is told why.
+// which the run reports without executing), the first time the user opens
+// its notebook (importRunRequests); a cell with DDL/DML is left as imported,
+// and the user is told. A cell that could not be checked at all (the
+// validate request failed) is held too, as the agent auto-run gate holds it,
+// and the user is told why.
 
 export type ImportRunPlan = {
   run: string[]
@@ -65,6 +70,48 @@ export const planImportRuns = async (
   return plan
 }
 
+// A notebook tab the import added, open (not closed), with the cells that
+// were showing a result in the export.
+export type ImportedNotebook = {
+  bufferId: number
+  view: NotebookViewState
+  candidateIds: string[]
+}
+
+// The cells of one imported notebook to run once the user opens it.
+export type ImportRunRequest = {
+  bufferId: number
+  cellIds: string[]
+}
+
+export type ImportedNotebooksPlan = {
+  requests: ImportRunRequest[]
+  held: number
+  unchecked: number
+}
+
+// Plans every imported notebook with its own variables; a notebook with no
+// cell to run gets no request.
+export const planImportedNotebookRuns = async (
+  notebooks: ImportedNotebook[],
+  validateFor: (
+    variables: NotebookVariable[] | undefined,
+  ) => (sql: string) => Promise<ValidateQueryResult>,
+): Promise<ImportedNotebooksPlan> => {
+  const plan: ImportedNotebooksPlan = { requests: [], held: 0, unchecked: 0 }
+  for (const { bufferId, view, candidateIds } of notebooks) {
+    const { run, held, unchecked } = await planImportRuns(
+      view.cells,
+      candidateIds,
+      validateFor(view.settings?.variables),
+    )
+    plan.held += held.length
+    plan.unchecked += unchecked.length
+    if (run.length > 0) plan.requests.push({ bufferId, cellIds: run })
+  }
+  return plan
+}
+
 const cellCount = (count: number) => `${count} cell${count === 1 ? "" : "s"}`
 
 const wasOrWere = (count: number) => (count === 1 ? "was" : "were")
@@ -91,3 +138,34 @@ export const importHoldNote = ({
   ]
     .filter(Boolean)
     .join(" ")
+
+// The import toast's note on the cells that were showing a result: the ones
+// that run when their notebook is opened, or, when the requests could not be
+// stored, that they were not run; then the held ones. "" when there are none.
+export const importRunNote = ({
+  requests,
+  requestsSaved,
+  held,
+  unchecked,
+}: {
+  requests: ImportRunRequest[]
+  requestsSaved: boolean
+  held: number
+  unchecked: number
+}): string => {
+  const cells = requests.reduce((sum, { cellIds }) => sum + cellIds.length, 0)
+  const notebooks = requests.length
+  const runNote =
+    cells === 0
+      ? ""
+      : requestsSaved
+        ? `${cellCount(cells)} that ${wasOrWere(cells)} showing a result will run when you open ${
+            cells === 1 ? "its" : "their"
+          } ${notebooks === 1 ? "notebook" : "notebooks"}.`
+        : `${cellCount(cells)} that ${wasOrWere(cells)} showing a result ${wasOrWere(
+            cells,
+          )} not run automatically.`
+  return [runNote, importHoldNote({ held, unchecked })]
+    .filter(Boolean)
+    .join(" ")
+}

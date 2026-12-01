@@ -83,6 +83,7 @@ import {
 } from "../../../store/notebookResults"
 import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
+import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
 import { createValidateWithGlobals } from "./declareUtils"
 import {
@@ -254,7 +255,7 @@ export const NotebookProvider: React.FC<{
   bufferId: number
   preview?: boolean
 }> = ({ initialState, bufferId, preview = false, children }) => {
-  const { updateBuffer } = useEditor()
+  const { updateBuffer, runImportedNotebookCells } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
 
   const [focusedCellId, setFocusedCellState] = useState<string | null>(
@@ -981,6 +982,8 @@ export const NotebookProvider: React.FC<{
     registerController(controller)
     return () => unregisterController(bufferId)
   }, [bufferId, preview])
+
+  useImportRunsOnOpen(bufferId, preview, runImportedNotebookCells)
 
   return (
     <NotebookBufferIdContext.Provider value={bufferId}>
