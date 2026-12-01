@@ -9,7 +9,10 @@ import {
   savedReferenceLines,
   type ReferenceLinesEditorHandle,
 } from "./ReferenceLinesEditor"
-import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
+import type {
+  ChartSaveBlockedReason,
+  ChartSettingsTelemetry,
+} from "./chartSettingsTelemetry"
 import { groupColumns } from "./inferChartConfig"
 import { resolveQueryAxes, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
@@ -102,7 +105,14 @@ const ChartSettings: React.FC<SettingsProps> = ({
 }) => {
   const [draft, setDraft] = useState<ChartConfig>(initialDraft ?? config)
   const [activeIndex, setActiveIndex] = useState<number>(tabs[0]?.index ?? 0)
-  const [saveAttempted, setSaveAttempted] = useState(false)
+  const [blockedReason, setBlockedReason] =
+    useState<ChartSaveBlockedReason | null>(null)
+  // A Pie still waiting for its Value. It holds the query it was picked on,
+  // so any edit to that query, which replaces it, drops the choice.
+  const [pendingPie, setPendingPie] = useState<{
+    index: number
+    query: QueryChart
+  } | null>(null)
   const linesEditorRef = useRef<ReferenceLinesEditorHandle>(null)
   // Mounting already open means a remount mid-session: keep the draft.
   const drawerWasOpenRef = useRef(open)
@@ -120,7 +130,8 @@ const ChartSettings: React.FC<SettingsProps> = ({
   const resetDraft = useCallback(() => {
     updateDraft(config)
     setActiveIndex(tabs[0]?.index ?? 0)
-    setSaveAttempted(false)
+    setBlockedReason(null)
+    setPendingPie(null)
   }, [config, tabs, updateDraft])
 
   useEffect(() => {
@@ -140,7 +151,8 @@ const ChartSettings: React.FC<SettingsProps> = ({
           ? current
           : (tabs[0]?.index ?? 0),
       )
-      setSaveAttempted(false)
+      setBlockedReason(null)
+      setPendingPie(null)
     }
   }, [config, open, presentation, resetDraft, tabs, updateDraft])
 
@@ -171,6 +183,11 @@ const ChartSettings: React.FC<SettingsProps> = ({
   const hasValueAxis = primary != null && primary.type !== "pie"
   const rightAxisDrawn = hasEnabledRightAxisQuery(draft.queries)
 
+  const pendingPieIndex =
+    pendingPie != null && draft.queries[pendingPie.index] === pendingPie.query
+      ? pendingPie.index
+      : null
+
   const updateQuery = (index: number, patch: Partial<QueryChart>) =>
     updateDraft({
       ...draft,
@@ -200,8 +217,14 @@ const ChartSettings: React.FC<SettingsProps> = ({
     const badIdx = draft.queries.findIndex(candlestickMissingOhlc)
     if (badIdx >= 0) {
       telemetry?.onSaveBlocked?.("ohlc_incomplete")
-      setSaveAttempted(true)
+      setBlockedReason("ohlc_incomplete")
       setActiveIndex(badIdx)
+      return
+    }
+    if (pendingPieIndex != null) {
+      telemetry?.onSaveBlocked?.("pie_value_missing")
+      setBlockedReason("pie_value_missing")
+      setActiveIndex(pendingPieIndex)
       return
     }
     // The agent tools' rule, for every chart type: a right line needs an
@@ -215,7 +238,7 @@ const ChartSettings: React.FC<SettingsProps> = ({
       telemetry?.onSaveBlocked?.("reference_line_without_value")
       // The error is shown before focus lands, so it is announced with the
       // field.
-      flushSync(() => setSaveAttempted(true))
+      flushSync(() => setBlockedReason("reference_line_without_value"))
       linesEditorRef.current?.focusValueError()
       return
     }
@@ -313,7 +336,7 @@ const ChartSettings: React.FC<SettingsProps> = ({
           ref={linesEditorRef}
           lines={draft.referenceLines ?? []}
           hasRightAxis={rightAxisDrawn}
-          showErrors={saveAttempted}
+          showErrors={blockedReason === "reference_line_without_value"}
           onChange={(referenceLines) =>
             updateDraft({ ...draft, referenceLines })
           }
@@ -355,7 +378,14 @@ const ChartSettings: React.FC<SettingsProps> = ({
           compatible={active.compatible}
           anchorLabel={anchor?.label ?? "Q1"}
           isAnchorTab={isAnchorTab}
-          ohlcError={saveAttempted && candlestickMissingOhlc(query)}
+          ohlcError={
+            blockedReason === "ohlc_incomplete" && candlestickMissingOhlc(query)
+          }
+          choosingPieValue={pendingPieIndex === active.item.index}
+          onChoosingPieValueChange={(choosing) =>
+            setPendingPie(choosing ? { index: active.item.index, query } : null)
+          }
+          pieValueError={blockedReason === "pie_value_missing"}
           onUpdateQuery={(patch) => updateQuery(active.item.index, patch)}
           onSetQuery={(next) => setQuery(active.item.index, next)}
           telemetry={telemetry}

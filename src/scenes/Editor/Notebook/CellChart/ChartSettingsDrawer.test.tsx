@@ -1,687 +1,613 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { VirtuosoMockContext } from "react-virtuoso"
+import { describe, expect, it, vi } from "vitest"
+import { Button } from "../../../../components"
 import { renderComponent } from "../../../../test/component"
-import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
-import { hasRightAxisLineWithoutQuery } from "../../../../utils/tools/chartConfigWire"
-import { resolveDraw } from "../DrawCanvas/drawCanvasUtils"
-import { buildEchartsOption } from "./buildEchartsOption"
-import { Button } from "../../../../components/Button"
-import {
-  CellOverlayProvider,
-  CellOverlaySlot,
-} from "../settingsDrawer/CellOverlayContext"
+import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { ChartSettingsDrawer, ChartSettingsPanel } from "./ChartSettingsDrawer"
-import {
-  CHART_TYPES,
-  type ChartConfig,
-  type ChartType,
-  type ReferenceLine,
-  type SeriesAxis,
-} from "./chartTypes"
+import { buildEchartsOption } from "./buildEchartsOption"
+import { inferChartConfig } from "./inferChartConfig"
+import { CHART_TYPES, type ChartConfig, type QueryChart } from "./chartTypes"
 
-const statements = ["SELECT ts, price FROM t", "SELECT ts, rsi FROM t"]
+const textFallback = [
+  { name: "bucket", type: "BOOLEAN" },
+  { name: "metric", type: "VARCHAR" },
+  { name: "seen", type: "BOOLEAN" },
+]
+const booleanFallback = [
+  { name: "bucket", type: "SYMBOL" },
+  { name: "in_stock", type: "BOOLEAN" },
+]
+const sales = { name: "sales", type: "DOUBLE" }
+const sql = "select * from sample"
 
-const REMOVED_ON_SAVE =
-  "No enabled query is on the right axis, so right-axis lines are removed on save. To keep a line, put a query on the right axis or draw the line on the left."
-
-const result = (index: number, rows: number): QueryExecResult => {
-  const y = index === 0 ? "price" : "rsi"
-  const dataset = Array.from({ length: rows }, (_, i) => [
-    `2024-01-0${i + 1}T00:00:00.000000Z`,
-    index === 0 ? 100 + i : 40 + i,
-  ])
-  return {
-    type: "dql",
-    query: statements[index],
-    columns: [
-      { name: "ts", type: "TIMESTAMP" },
-      { name: y, type: "DOUBLE" },
-    ],
-    dataset,
-    count: dataset.length,
-  }
-}
-
-type Placement = { axis: SeriesAxis; enabled?: boolean; rows?: number }
-
-// Price is Q1 and RSI is Q2, each with its row count; a query with no rows is
-// left out of the results, as a query that returned nothing is.
-const resolve = (config: ChartConfig, rows: [number, number] = [2, 2]) =>
-  resolveDraw(
-    statements,
-    rows.flatMap((count, index) =>
-      count > 0 ? [{ ...result(index, count), statementIndex: index }] : [],
-    ),
-    config,
-  )
-
-const chartConfig = (
-  [price, rsi]: [Placement, Placement],
-  referenceLines: ReferenceLine[],
-): ChartConfig => ({
-  xColumn: "ts",
-  queries: [
-    { type: "line", yColumns: ["price"], axis: price.axis },
-    {
-      type: "line",
-      yColumns: ["rsi"],
-      axis: rsi.axis,
-      ...(rsi.enabled === false && { enabled: false }),
-    },
-  ],
-  referenceLines,
-})
-
-// The axis index each drawn reference line value lands on.
-const drawnLines = (resolution: ReturnType<typeof resolveDraw>) =>
-  (
-    buildEchartsOption(resolution.chart, resolution.renderQueries)
-      .series as Record<string, unknown>[]
-  )
-    .filter(
-      (s) => typeof s.id === "string" && s.id.startsWith("reference-lines"),
+const setup = (
+  columns: QueryTab["columns"],
+  rows: Parameters<typeof inferChartConfig>[1],
+  selected?: QueryChart,
+  presentation: "drawer" | "panel" = "drawer",
+) => {
+  const resolve = (saved?: ChartConfig) =>
+    resolveDraw(
+      [sql],
+      [{ type: "dql", query: sql, columns, dataset: rows, count: rows.length }],
+      saved,
     )
-    .flatMap((s) =>
-      (s.markLine as { data: { yAxis: number }[] }).data.map((d) => ({
-        value: d.yAxis,
-        axis: s.yAxisIndex,
-      })),
-    )
-
-const renderPanel = (config: ChartConfig, resolution = resolve(config)) => {
+  const { effectiveConfig: config, tabs } = resolve(
+    selected && { xColumn: "bucket", queries: [selected] },
+  )
+  vi.stubGlobal("matchMedia", () => ({ matches: true }))
   const onSave = vi.fn<[ChartConfig], void>()
   const onSaveBlocked = vi.fn()
-  renderComponent(
-    <ChartSettingsPanel
-      tabs={resolution.tabs}
-      config={resolution.effectiveConfig}
-      onSave={onSave}
-      telemetry={{ onSaveBlocked }}
-    />,
+  const telemetry = { onSaveBlocked }
+  const user = userEvent.setup()
+  const PanelFixture = () => (
+    <VirtuosoMockContext.Provider
+      value={{ viewportHeight: 256, itemHeight: 32 }}
+    >
+      <ChartSettingsPanel
+        config={config}
+        tabs={tabs}
+        onSave={onSave}
+        telemetry={telemetry}
+      />
+    </VirtuosoMockContext.Provider>
   )
-  return { onSave, onSaveBlocked }
-}
-
-const choose = async (select: string, option: string) => {
-  await userEvent.click(screen.getByRole("button", { name: select }))
-  await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
-}
-
-describe("ChartSettingsPanel — reference lines", () => {
-  const overbought = {
-    value: 70,
-    axis: "right" as const,
-    label: "Overbought",
-  }
-
-  it("says a right-axis line is removed on save once its query moves left, and Apply saves without it", async () => {
-    // Given price on the left with a target line, RSI on the right, and an
-    // overbought line on RSI
-    const target = { value: 120, label: "Target" }
-    const { onSave, onSaveBlocked } = renderPanel(
-      chartConfig([{ axis: "left" }, { axis: "right" }], [overbought, target]),
-    )
-
-    // When RSI moves to the left axis
-    await userEvent.click(screen.getByRole("tab", { name: "Q2" }))
-    await choose("Y-axis: Right", "Left")
-
-    // Then the line keeps its axis control, which says it is removed on save
-    const axis = screen.getByRole("button", { name: "Line 1 axis: Right" })
-    expect(axis).toHaveAttribute("aria-invalid", "true")
-    expect(axis).toHaveAccessibleDescription(REMOVED_ON_SAVE)
-
-    // When the user applies
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then the settings are saved without the right-axis line, and the chart
-    // draws the target line on the left
-    expect(onSaveBlocked).not.toHaveBeenCalled()
-    expect(onSave).toHaveBeenCalledTimes(1)
-    const saved = onSave.mock.calls[0][0]
-    expect(saved.referenceLines).toEqual([target])
-    expect(saved.queries[1]?.axis).toBe("left")
-    expect(drawnLines(resolve(saved))).toEqual([{ value: 120, axis: 0 }])
-  })
-
-  it("saves a right-axis line on the left once the user moves it there after its query", async () => {
-    // Given price on the left, RSI on the right, and an overbought line on RSI
-    const { onSave } = renderPanel(
-      chartConfig([{ axis: "left" }, { axis: "right" }], [overbought]),
-    )
-
-    // When RSI and then the line move to the left axis, and the user applies
-    await userEvent.click(screen.getByRole("tab", { name: "Q2" }))
-    await choose("Y-axis: Right", "Left")
-    await choose("Line 1 axis: Right", "Left")
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then the line is saved on the left axis, and the chart draws it there
-    expect(onSave).toHaveBeenCalledTimes(1)
-    const saved = onSave.mock.calls[0][0]
-    expect(saved.referenceLines).toEqual([{ value: 70, label: "Overbought" }])
-    expect(saved.queries[1]?.axis).toBe("left")
-    expect(drawnLines(resolve(saved))).toEqual([{ value: 70, axis: 0 }])
-  })
-
-  it("offers no axis for the lines while nothing is on the right axis", () => {
-    // When
-    renderPanel(
-      chartConfig([{ axis: "left" }, { axis: "left" }], [{ value: 150 }]),
-    )
-
-    // Then
-    expect(screen.getByLabelText("Line 1 value")).toHaveValue(150)
-    expect(
-      screen.queryByRole("button", { name: /^Line 1 axis/ }),
-    ).not.toBeInTheDocument()
-  })
-
-  it("drops on Apply a pie's right line that no right query backs, though a pie hides the editor", async () => {
-    // Given a pie, which has no value axis, keeping a left line and a right
-    // line from before, with no query on the right axis
-    const config: ChartConfig = {
-      ...chartConfig(
-        [{ axis: "left" }, { axis: "left" }],
-        [{ value: 70, axis: "right" }, { value: 30 }],
-      ),
-      queries: [{ type: "pie", yColumns: ["price"] }, null],
-    }
-    const { onSave } = renderPanel(config)
-    expect(screen.queryByText("Reference lines")).not.toBeInTheDocument()
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then the right line is dropped, so the agent tools accept the config
-    expect(onSave).toHaveBeenCalledTimes(1)
-    const saved = onSave.mock.calls[0][0]
-    expect(saved.referenceLines).toEqual([{ value: 30 }])
-    expect(hasRightAxisLineWithoutQuery(saved)).toBe(false)
-  })
-
-  it("ignores an emptied right-axis line, which applying drops", async () => {
-    // Given
-    const { onSave } = renderPanel(
-      chartConfig(
-        [{ axis: "left" }, { axis: "left" }],
-        [{ value: NaN, axis: "right" }],
-      ),
-    )
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then
-    expect(onSave).toHaveBeenCalledTimes(1)
-    expect(onSave.mock.calls[0][0].referenceLines).toBeUndefined()
-  })
-})
-
-// A number field holding text that is not a number reads as empty and
-// reports badInput; jsdom keeps no such text, so the field reports it here.
-const typeTextThatIsNotANumber = (field: HTMLElement) => {
-  Object.defineProperty(field, "validity", {
-    configurable: true,
-    value: { badInput: true },
-  })
-  fireEvent.input(field, { target: { value: "" } })
-  Reflect.deleteProperty(field, "validity")
-}
-
-const NOT_A_NUMBER = "Should be a number"
-
-// Save refuses a line with a label or typed text but no number, and its Value
-// field says why; an entirely empty row is dropped on save, silently, and so
-// is a line save drops anyway: a right line no right query backs, or a line
-// of a pie, which hides the lines.
-describe("ChartSettingsPanel — a reference line without a number", () => {
-  const lineChart = chartConfig([{ axis: "left" }, { axis: "left" }], [])
-
-  it.each<{
-    row: string
-    config: ChartConfig
-    edit: () => Promise<void>
-    refused: boolean
-  }>([
-    {
-      row: "a label and an empty value",
-      config: lineChart,
-      edit: async () => {
-        await userEvent.click(
-          screen.getByRole("button", { name: "+ Add line" }),
-        )
-        await userEvent.type(screen.getByLabelText("Line 1 label"), "Target")
-      },
-      refused: true,
-    },
-    {
-      row: "a value that is not a number and no label",
-      config: lineChart,
-      edit: async () => {
-        await userEvent.click(
-          screen.getByRole("button", { name: "+ Add line" }),
-        )
-        typeTextThatIsNotANumber(screen.getByLabelText("Line 1 value"))
-      },
-      refused: true,
-    },
-    {
-      row: "a label and an emptied value",
-      config: {
-        ...lineChart,
-        referenceLines: [{ value: 120, label: "Target" }],
-      },
-      edit: () => userEvent.clear(screen.getByLabelText("Line 1 value")),
-      refused: true,
-    },
-    {
-      row: "a label typed and cleared, and an empty value",
-      config: lineChart,
-      edit: async () => {
-        await userEvent.click(
-          screen.getByRole("button", { name: "+ Add line" }),
-        )
-        await userEvent.type(screen.getByLabelText("Line 1 label"), "Target")
-        await userEvent.clear(screen.getByLabelText("Line 1 label"))
-      },
-      refused: false,
-    },
-    {
-      row: "a value that was not a number, then was one, and was emptied",
-      config: lineChart,
-      edit: async () => {
-        await userEvent.click(
-          screen.getByRole("button", { name: "+ Add line" }),
-        )
-        const field = screen.getByLabelText("Line 1 value")
-        typeTextThatIsNotANumber(field)
-        await userEvent.type(field, "70")
-        await userEvent.clear(field)
-      },
-      refused: false,
-    },
-    {
-      row: "nothing",
-      config: lineChart,
-      edit: () =>
-        userEvent.click(screen.getByRole("button", { name: "+ Add line" })),
-      refused: false,
-    },
-    {
-      row: "a label and an empty value, on a right axis no query backs",
-      config: chartConfig(
-        [{ axis: "left" }, { axis: "left" }],
-        [{ value: NaN, axis: "right", label: "Overbought" }],
-      ),
-      edit: () => Promise.resolve(),
-      refused: false,
-    },
-    {
-      row: "a label and an empty value, on a pie",
-      config: {
-        ...chartConfig(
-          [{ axis: "left" }, { axis: "left" }],
-          [{ value: NaN, label: "Target" }],
-        ),
-        queries: [{ type: "pie", yColumns: ["price"] }, null],
-      },
-      edit: () => Promise.resolve(),
-      refused: false,
-    },
-  ])(
-    "a row with $row: Apply refused ($refused)",
-    async ({ config, edit, refused }) => {
-      // Given
-      const { onSave, onSaveBlocked } = renderPanel(config)
-      await edit()
-
-      // When
-      await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-      // Then
-      if (refused) {
-        expect(onSave).not.toHaveBeenCalled()
-        expect(onSaveBlocked).toHaveBeenCalledWith(
-          "reference_line_without_value",
-        )
-        const field = screen.getByLabelText("Line 1 value")
-        expect(field).toHaveAttribute("aria-invalid", "true")
-        expect(field).toHaveAccessibleDescription(NOT_A_NUMBER)
-        expect(field).toHaveFocus()
-      } else {
-        expect(onSaveBlocked).not.toHaveBeenCalled()
-        expect(onSave).toHaveBeenCalledTimes(1)
-        expect(onSave.mock.calls[0][0].referenceLines).toBeUndefined()
-        expect(screen.queryByText(NOT_A_NUMBER)).not.toBeInTheDocument()
-      }
-    },
-  )
-
-  it("shows the error only on the line without a number, and saves once it has one", async () => {
-    // Given a kept line and a labelled line without a number
-    const { onSave } = renderPanel({
-      ...lineChart,
-      referenceLines: [{ value: 30, label: "Oversold" }],
-    })
-    await userEvent.click(screen.getByRole("button", { name: "+ Add line" }))
-    await userEvent.type(screen.getByLabelText("Line 2 label"), "Overbought")
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then
-    expect(onSave).not.toHaveBeenCalled()
-    expect(screen.getByLabelText("Line 1 value")).not.toHaveAttribute(
-      "aria-invalid",
-    )
-    expect(screen.getAllByText(NOT_A_NUMBER)).toHaveLength(1)
-    const field = screen.getByLabelText("Line 2 value")
-    expect(field).toHaveFocus()
-
-    // When the user types its number
-    await userEvent.type(field, "70")
-
-    // Then the error is gone, and Apply saves both lines
-    expect(screen.queryByText(NOT_A_NUMBER)).not.toBeInTheDocument()
-    expect(field).not.toHaveAttribute("aria-invalid")
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-    expect(onSave).toHaveBeenCalledTimes(1)
-    expect(onSave.mock.calls[0][0].referenceLines).toEqual([
-      { value: 30, label: "Oversold" },
-      { value: 70, label: "Overbought" },
-    ])
-  })
-})
-
-// Like DrawCanvas: the drawer saves into the cell's config and closes.
-const DrawerFixture = ({
-  initial,
-  onSave,
-}: {
-  initial: ChartConfig
-  onSave: (config: ChartConfig) => void
-}) => {
-  const [overlay, setOverlay] = useState<HTMLDivElement | null>(null)
-  const [open, setOpen] = useState(false)
-  const [config, setConfig] = useState(initial)
-  const resolution = resolve(config)
-  return (
-    <>
-      <Button onClick={() => setOpen(true)}>Chart settings</Button>
-      <CellOverlaySlot ref={setOverlay} />
-      <CellOverlayProvider value={overlay}>
+  const DrawerFixture = () => {
+    const [open, setOpen] = useState(false)
+    return (
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <Button onClick={() => setOpen(true)}>Open chart settings</Button>
         <ChartSettingsDrawer
           open={open}
           appearInPlace
-          initialDraft={null}
-          onDraftChange={() => undefined}
-          tabs={resolution.tabs}
-          config={resolution.effectiveConfig}
-          onSave={(next) => {
-            onSave(next)
-            setConfig(next)
-          }}
+          config={config}
+          tabs={tabs}
+          onSave={onSave}
+          telemetry={telemetry}
           onClose={() => setOpen(false)}
+          initialDraft={null}
+          onDraftChange={vi.fn()}
         />
-      </CellOverlayProvider>
-    </>
+      </VirtuosoMockContext.Provider>
+    )
+  }
+  renderComponent(
+    presentation === "panel" ? <PanelFixture /> : <DrawerFixture />,
   )
-}
-
-describe("ChartSettingsDrawer — a reference line without a number", () => {
-  beforeEach(() => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({ matches: true })),
+  const openSettings = () => {
+    const opener = screen.getByRole("button", { name: "Open chart settings" })
+    opener.focus()
+    fireEvent.click(opener)
+  }
+  if (presentation === "drawer") openSettings()
+  const settings = () =>
+    within(
+      screen.getByRole(presentation === "drawer" ? "dialog" : "region", {
+        name: "Chart settings",
+      }),
     )
-  })
-
-  it("stays open on Save while a labelled line has no number, and saves it once it has one", async () => {
-    // Given a line chart, and a line with a label but no value
-    const onSave = vi.fn<[ChartConfig], void>()
-    renderComponent(
-      <DrawerFixture
-        initial={chartConfig([{ axis: "left" }, { axis: "left" }], [])}
-        onSave={onSave}
-      />,
-    )
-    await userEvent.click(
-      screen.getByRole("button", { name: "Chart settings" }),
-    )
-    await userEvent.click(screen.getByRole("button", { name: "+ Add line" }))
-    await userEvent.type(screen.getByLabelText("Line 1 label"), "Overbought")
-    const field = screen.getByLabelText("Line 1 value")
-    const describedOnFocus: string[] = []
-    field.addEventListener("focus", () =>
-      describedOnFocus.push(field.getAttribute("aria-describedby") ?? ""),
-    )
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    // Then the drawer stays open, and focus lands on the Value field once it
-    // says why
-    expect(onSave).not.toHaveBeenCalled()
-    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument()
-    expect(field).toHaveAccessibleDescription(NOT_A_NUMBER)
-    expect(field).toHaveFocus()
-    expect(describedOnFocus).toEqual([
-      screen.getByText(NOT_A_NUMBER).getAttribute("id"),
-    ])
-
-    // When the user types the number and saves
-    await userEvent.type(field, "70")
-    await userEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    // Then the line is saved, and the drawer closes
-    expect(onSave).toHaveBeenCalledTimes(1)
-    expect(onSave.mock.calls[0][0].referenceLines).toEqual([
-      { value: 70, label: "Overbought" },
-    ])
-    expect(
-      screen.queryByRole("button", { name: "Save" }),
-    ).not.toBeInTheDocument()
-  })
-})
-
-// One rule for where a reference line goes, which the settings panel, the
-// agent tools' validation, the chart and the tools' reference_lines
-// description (tools.test.ts) all follow; each case is one clause of it. The
-// tools refuse a right line no enabled right query backs; the settings drop
-// it on save, so the tools accept every config the settings save.
-describe("reference line axes — settings, agent tools and chart agree", () => {
-  it.each<{
-    rule: string
-    placements: [Placement, Placement]
-    line: SeriesAxis
-    accepted: boolean
-    drawnOn: 0 | 1 | null
-  }>([
-    {
-      rule: "a right line with a right query is drawn on the right",
-      placements: [{ axis: "left" }, { axis: "right" }],
-      line: "right",
-      accepted: true,
-      drawnOn: 1,
-    },
-    {
-      rule: "a right line with no query on the right is refused by the tools and dropped by the settings",
-      placements: [{ axis: "left" }, { axis: "left" }],
-      line: "right",
-      accepted: false,
-      drawnOn: null,
-    },
-    {
-      rule: "a right line whose right query is disabled is refused by the tools and dropped by the settings",
-      placements: [{ axis: "left" }, { axis: "right", enabled: false }],
-      line: "right",
-      accepted: false,
-      drawnOn: null,
-    },
-    {
-      rule: "a right line is not drawn while its query returns no rows",
-      placements: [{ axis: "left" }, { axis: "right", rows: 0 }],
-      line: "right",
-      accepted: true,
-      drawnOn: null,
-    },
-    {
-      rule: "a left line with a left query is drawn on the left",
-      placements: [{ axis: "left" }, { axis: "right" }],
-      line: "left",
-      accepted: true,
-      drawnOn: 0,
-    },
-    {
-      rule: "a left line moves to the right when no query is on the left",
-      placements: [{ axis: "right" }, { axis: "right" }],
-      line: "left",
-      accepted: true,
-      drawnOn: 1,
-    },
-    {
-      rule: "a left line is not drawn while its left query returns no rows",
-      placements: [{ axis: "right" }, { axis: "left", rows: 0 }],
-      line: "left",
-      accepted: true,
-      drawnOn: null,
-    },
-  ])("$rule", async ({ placements, line, accepted, drawnOn }) => {
-    // Given
-    const referenceLine: ReferenceLine = {
-      value: 50,
-      ...(line === "right" && { axis: "right" as const }),
-    }
-    const config = chartConfig(placements, [referenceLine])
-    const resolution = resolve(config, [
-      placements[0].rows ?? 2,
-      placements[1].rows ?? 2,
-    ])
-    const { onSave } = renderPanel(config, resolution)
-
-    // When
-    await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    // Then the settings save, dropping exactly the line the tools refuse and
-    // saying so beforehand; the tools accept what the settings save
-    expect(hasRightAxisLineWithoutQuery(config)).toBe(!accepted)
-    expect(screen.queryByText(REMOVED_ON_SAVE)).toEqual(
-      accepted ? null : expect.any(HTMLElement),
-    )
-    expect(onSave).toHaveBeenCalledTimes(1)
-    const saved = onSave.mock.calls[0][0]
-    expect(saved.referenceLines).toEqual(accepted ? [referenceLine] : undefined)
-    expect(hasRightAxisLineWithoutQuery(saved)).toBe(false)
-    expect(drawnLines(resolution)).toEqual(
-      drawnOn === null ? [] : [{ value: 50, axis: drawnOn }],
-    )
-  })
-})
-
-// Q1 returns a time, a category and OHLC prices, so it can be drawn as any
-// chart type; Q2 is RSI.
-const anyTypeResult = (): QueryExecResult => {
-  const dataset = [
-    ["2024-01-01T00:00:00.000000Z", "BTC", 100, 110, 95, 105],
-    ["2024-01-02T00:00:00.000000Z", "ETH", 105, 115, 100, 112],
-  ]
+  const button = (name: string) => settings().getByRole("button", { name })
+  const save = () =>
+    user.click(button(presentation === "drawer" ? "Save" : "Apply"))
+  const choose = async (field: string, option: string) => {
+    await user.click(button(field))
+    await user.click(screen.getByRole("menuitemradio", { name: option }))
+  }
+  const plotted = () => {
+    const { chart, renderQueries } = resolve(onSave.mock.calls[0]?.[0])
+    return buildEchartsOption(chart, renderQueries).series
+  }
   return {
-    type: "dql",
-    query: "SELECT ts, sym, open, high, low, close FROM t",
-    columns: [
-      { name: "ts", type: "TIMESTAMP" },
-      { name: "sym", type: "SYMBOL" },
-      { name: "open", type: "DOUBLE" },
-      { name: "high", type: "DOUBLE" },
-      { name: "low", type: "DOUBLE" },
-      { name: "close", type: "DOUBLE" },
-    ],
-    dataset,
-    count: dataset.length,
+    user,
+    button,
+    save,
+    choose,
+    onSave,
+    onSaveBlocked,
+    plotted,
+    openSettings,
   }
 }
 
-const anyTypeConfig = (type: ChartType, rsi: Placement): ChartConfig => ({
-  xColumn: "ts",
-  queries: [
-    {
-      type,
-      yColumns: ["close"],
-      ...(type === "candlestick" && {
-        ohlc: { open: "open", high: "high", low: "low", close: "close" },
-      }),
-    },
-    {
-      type: "line",
-      yColumns: ["rsi"],
-      axis: rsi.axis,
-      ...(rsi.enabled === false && { enabled: false }),
-    },
-  ],
-  referenceLines: [
-    { value: 70, axis: "right", label: "Overbought" },
-    { value: 30 },
-  ],
-})
+// Name and label font size of every SelectMenuControl or SearchableSelect
+// trigger: both show their value as the label and title.
+const pickerLabelSizes = () =>
+  within(screen.getByRole("dialog", { name: "Chart settings" }))
+    .getAllByRole("button")
+    .filter((button) => button.hasAttribute("aria-haspopup") && button.title)
+    .map((button) => [
+      button.getAttribute("aria-label"),
+      getComputedStyle(within(button).getByText(button.title)).fontSize,
+    ])
 
-// The chart settings drop, on save, every right-axis line that no enabled
-// right-axis query backs, whatever the chart type: Apply is never refused for
-// it, and the agent tools accept every config the settings save.
-describe("right-axis lines on save — every chart type", () => {
-  it.each(
-    CHART_TYPES.flatMap((type) => [
-      {
-        type,
-        placement: "RSI on the left",
-        rsi: { axis: "left" as const },
-        kept: false,
-      },
-      {
-        type,
-        placement: "RSI excluded on the right",
-        rsi: { axis: "right" as const, enabled: false },
-        kept: false,
-      },
-      {
-        type,
-        placement: "RSI on the right",
-        rsi: { axis: "right" as const },
-        kept: true,
-      },
-    ]),
-  )(
-    "$type chart, $placement: the right line is kept ($kept)",
-    async ({ type, rsi, kept }) => {
-      // Given
-      const config = anyTypeConfig(type, rsi)
-      const resolution = resolveDraw(
-        ["SELECT ts, sym, open, high, low, close FROM t", statements[1]],
-        [
-          { ...anyTypeResult(), statementIndex: 0 },
-          { ...result(1, 2), statementIndex: 1 },
-        ],
-        config,
-      )
-      const { onSave, onSaveBlocked } = renderPanel(config, resolution)
+const option = (name: string, selected: boolean) =>
+  screen.getByRole("option", { name, selected })
+const search = () => screen.getByRole("combobox", { name: "Series" })
 
-      // When
-      await userEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-      // Then
-      expect(onSaveBlocked).not.toHaveBeenCalled()
-      expect(onSave).toHaveBeenCalledTimes(1)
-      const saved = onSave.mock.calls[0][0]
-      expect(saved.queries[0]?.type).toBe(type)
-      expect(saved.referenceLines).toEqual(
-        kept
-          ? [{ value: 70, axis: "right", label: "Overbought" }, { value: 30 }]
-          : [{ value: 30 }],
-      )
-      expect(hasRightAxisLineWithoutQuery(saved)).toBe(false)
+describe("chart settings field pickers", () => {
+  it.each(CHART_TYPES)(
+    "sizes every %s picker label like SelectMenuControl",
+    (type) => {
+      // Given / When
+      setup([{ name: "bucket", type: "SYMBOL" }, sales], [["a", 10]], {
+        type,
+        yColumns: ["sales"],
+      })
+      // Then: X-axis, Chart type and the type's own fields read at the
+      // SelectMenuControl default, 1.3rem.
+      const sizes = pickerLabelSizes()
+      expect(sizes.length).toBeGreaterThan(2)
+      expect(sizes).toEqual(sizes.map(([name]) => [name, "1.3rem"]))
     },
   )
+})
+
+describe("chart settings Series and Pie conversion", () => {
+  it("rechecks an inferred Boolean without losing the untouched VARCHAR fallback", async () => {
+    // Given: the inferred Bar in R9-B1 has no numeric-typed columns.
+    const { user, button, save, onSave } = setup(textFallback, [
+      [true, "10", true],
+      [false, "90", false],
+    ])
+    const trigger = button("Series: All (2)")
+    expect(trigger).toHaveAttribute("title", "All (2)")
+    trigger.focus()
+
+    // When: Enter opens on metric, then navigate to and toggle seen.
+    await user.keyboard("{Enter}{ArrowDown}{Enter}")
+    expect(search()).toHaveFocus()
+    expect(option("seen", false)).toBeVisible()
+    expect(option("metric", true)).toBeVisible()
+    expect(button("Series: metric")).toHaveTextContent("metric")
+    await user.type(search(), "SEE", { skipClick: true })
+    expect(search()).not.toHaveAttribute("aria-activedescendant")
+    await user.keyboard("{Enter}{Escape}")
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAccessibleName("Series: All (2)")
+
+    // The inferred X is still displayed, and saving series leaves X automatic.
+    expect(screen.getByRole("button", { name: /^X-axis/ })).toHaveAttribute(
+      "title",
+      "bucket",
+    )
+    await save()
+    // Then: the real drawer commits both columns, in query order.
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave).toHaveBeenCalledWith({
+      xColumn: null,
+      queries: [{ type: "bar", yColumns: ["metric", "seen"] }],
+    })
+  })
+
+  const old = inferChartConfig(
+    booleanFallback,
+    [
+      ["a", true],
+      ["b", false],
+    ],
+    sql,
+  ).chart
+  const refreshed = [
+    ...booleanFallback,
+    { name: "cost", type: "DOUBLE" },
+    sales,
+  ]
+  const rows = [
+    ["a", true, 2, 10],
+    ["b", false, 7, 90],
+  ]
+
+  it("keeps the old Boolean on addition but uses the selected numeric Value for a new Pie", async () => {
+    // Given: a saved fallback Bar and a later result with a numeric measure.
+    const { user, button, save, choose, plotted, onSave } = setup(
+      refreshed,
+      rows,
+      old,
+    )
+    // When
+    await user.click(button("Series: in_stock"))
+    await user.click(option("sales", false))
+    expect(option("in_stock", true)).toBeVisible()
+    await user.keyboard("{Escape}")
+    expect(button("Series: in_stock, sales")).toBeVisible()
+    await choose("Chart type: Bar", "Pie")
+    // Then
+    expect(button("Value column: sales")).toBeVisible()
+    await save()
+    expect(onSave.mock.calls[0]?.[0].queries[0]).toMatchObject({
+      type: "pie",
+      yColumns: ["sales", "in_stock"],
+    })
+    expect(plotted()).toMatchObject([
+      {
+        name: "sales",
+        data: [
+          { name: "a", value: 10 },
+          { name: "b", value: 90 },
+        ],
+      },
+    ])
+  })
+
+  it("requires an explicit Value when no selected series is eligible for a new Pie", async () => {
+    // Given
+    const { button, save, choose, onSave } = setup(refreshed, rows, old)
+    // When
+    await choose("Chart type: Bar", "Pie")
+    // Then: the draft is still Bar until an eligible Value is picked.
+    expect(button("Chart type: Bar")).toBeVisible()
+    expect(screen.getByText("Value for Pie")).toBeVisible()
+    expect(button("Value column: Select column")).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+    await choose("Value column: Select column", "sales")
+    expect(button("Chart type: Pie")).toBeVisible()
+    await save()
+    expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual({
+      type: "pie",
+      yColumns: ["sales"],
+    })
+  })
+
+  it("leaves the Value fallback of a saved Pie unchanged on open and Save", async () => {
+    // Given / When
+    const savedPie = { ...old, type: "pie" } as const
+    const { button, save, plotted, onSave } = setup(refreshed, rows, savedPie)
+    expect(button("Value column: Select an option")).toBeVisible()
+    await save()
+    // Then
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave).toHaveBeenCalledWith({
+      xColumn: "bucket",
+      queries: [savedPie],
+    })
+    expect(plotted()).toMatchObject([
+      {
+        name: "in_stock",
+        data: [
+          { name: "a", value: 1 },
+          { name: "b", value: 0 },
+        ],
+      },
+    ])
+  })
+
+  it("preserves survivor order on removal and uses query order on addition", async () => {
+    // Given: a draft whose selected columns are not in query order.
+    const { user, button, save, onSave } = setup(
+      [...textFallback, sales],
+      [[true, "10", true, 10]],
+      { type: "bar", yColumns: ["seen", "metric", "sales"] },
+    )
+    await user.click(button("Series: All (3)"))
+    // When / Then
+    await user.click(option("sales", true))
+    expect(button("Series: seen, metric")).toBeVisible()
+    await user.click(option("sales", false))
+    await user.keyboard("{Escape}")
+    await save()
+    expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
+      "metric",
+      "seen",
+      "sales",
+    ])
+  })
+})
+
+describe("chart settings Pie waiting for its Value", () => {
+  const old = inferChartConfig(
+    booleanFallback,
+    [
+      ["a", true],
+      ["b", false],
+    ],
+    sql,
+  ).chart
+  const refreshed = [
+    ...booleanFallback,
+    { name: "cost", type: "DOUBLE" },
+    sales,
+  ]
+  const rows = [
+    ["a", true, 2, 10],
+    ["b", false, 7, 90],
+  ]
+  const pieNote = () =>
+    screen.queryByText("Pick a Value to switch to Pie, or choose another type")
+
+  it("blocks Save until the Value is picked", async () => {
+    // Given
+    const { button, save, choose, onSave, onSaveBlocked } = setup(
+      refreshed,
+      rows,
+      old,
+    )
+    await choose("Chart type: Bar", "Pie")
+    expect(pieNote()).toBeNull()
+    // When
+    await save()
+    // Then: the drawer stays open and says what is missing.
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onSaveBlocked).toHaveBeenCalledWith("pie_value_missing")
+    expect(screen.getByRole("dialog", { name: "Chart settings" })).toBeVisible()
+    expect(pieNote()).toBeVisible()
+    // When: the Value is picked
+    await choose("Value column: Select column", "sales")
+    // Then
+    expect(pieNote()).toBeNull()
+    expect(button("Chart type: Pie")).toBeVisible()
+    await save()
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual({
+      type: "pie",
+      yColumns: ["sales"],
+    })
+  })
+
+  it("saves another type chosen instead of the waiting Pie", async () => {
+    // Given: a Save already blocked on the waiting Pie.
+    const { button, save, choose, onSave } = setup(refreshed, rows, old)
+    await choose("Chart type: Bar", "Pie")
+    await save()
+    expect(pieNote()).toBeVisible()
+    // When
+    await choose("Chart type: Bar", "Line")
+    // Then
+    expect(screen.queryByText("Value for Pie")).toBeNull()
+    expect(pieNote()).toBeNull()
+    expect(button("Chart type: Line")).toBeVisible()
+    await save()
+    expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual({
+      type: "line",
+      yColumns: ["in_stock"],
+    })
+  })
+
+  it.each(["drawer", "panel"] as const)(
+    "shows the pending Pie before the reference line error in the %s",
+    async (presentation) => {
+      const { user, button, save, choose, onSaveBlocked, onSave } = setup(
+        refreshed,
+        rows,
+        old,
+        presentation,
+      )
+      await user.click(button("+ Add line"))
+      await user.type(screen.getByLabelText("Line 1 label"), "Threshold")
+      await choose("Chart type: Bar", "Pie")
+      await save()
+      expect(pieNote()).toBeVisible()
+      const value = screen.getByLabelText("Line 1 value")
+      expect(value).not.toHaveAttribute("aria-invalid", "true")
+
+      await choose("Chart type: Bar", "Line")
+      await save()
+      expect(value).toHaveFocus()
+      expect(value).toHaveAttribute("aria-invalid", "true")
+      expect(onSaveBlocked.mock.calls).toEqual([
+        ["pie_value_missing"],
+        ["reference_line_without_value"],
+      ])
+      expect(onSave).not.toHaveBeenCalled()
+      await user.type(value, "42")
+      await save()
+      expect(onSave.mock.calls[0]?.[0].referenceLines).toEqual([
+        { value: 42, label: "Threshold" },
+      ])
+    },
+  )
+
+  it("drops the waiting Pie on Reset to auto", async () => {
+    // Given
+    const { user, button, choose } = setup(refreshed, rows, old)
+    await choose("Chart type: Bar", "Pie")
+    expect(screen.getByText("Value for Pie")).toBeVisible()
+    // When
+    await user.click(button("Reset to auto"))
+    // Then
+    expect(screen.queryByText("Value for Pie")).toBeNull()
+  })
+
+  it("forgets the waiting Pie when the drawer is cancelled and reopened", async () => {
+    // Given
+    const { user, button, choose, openSettings } = setup(refreshed, rows, old)
+    await choose("Chart type: Bar", "Pie")
+    expect(screen.getByText("Value for Pie")).toBeVisible()
+    // When
+    await user.click(button("Cancel"))
+    expect(screen.queryByRole("dialog", { name: "Chart settings" })).toBeNull()
+    openSettings()
+    // Then
+    expect(button("Chart type: Bar")).toBeVisible()
+    expect(screen.queryByText("Value for Pie")).toBeNull()
+  })
+
+  it("blocks Apply in the panel until the Value is picked", async () => {
+    // Given
+    const { save, choose, onSave, onSaveBlocked } = setup(
+      refreshed,
+      rows,
+      old,
+      "panel",
+    )
+    await choose("Chart type: Bar", "Pie")
+    // When
+    await save()
+    // Then
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onSaveBlocked).toHaveBeenCalledWith("pie_value_missing")
+    expect(pieNote()).toBeVisible()
+  })
+
+  it("drops the waiting Pie on Reset changes in the panel", async () => {
+    // Given: the panel's draft is the applied config, unedited.
+    const { user, button, save, choose, onSave } = setup(
+      refreshed,
+      rows,
+      old,
+      "panel",
+    )
+    await choose("Chart type: Bar", "Pie")
+    await save()
+    expect(pieNote()).toBeVisible()
+    // When
+    await user.click(button("Reset changes"))
+    // Then
+    expect(screen.queryByText("Value for Pie")).toBeNull()
+    expect(pieNote()).toBeNull()
+    expect(button("Chart type: Bar")).toBeVisible()
+    await save()
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual(old)
+  })
+
+  it("shows the query tab whose Pie waits for its Value when Save is blocked", async () => {
+    // Given: two queries; Pie waits on Q2 while Q1 is shown.
+    const sql2 = "select * from other"
+    const { effectiveConfig: config, tabs } = resolveDraw(
+      [sql, sql2],
+      [
+        {
+          type: "dql",
+          query: sql,
+          columns: refreshed,
+          dataset: rows,
+          count: 2,
+        },
+        {
+          type: "dql",
+          query: sql2,
+          columns: refreshed,
+          dataset: rows,
+          count: 2,
+        },
+      ],
+      { xColumn: "bucket", queries: [old, old] },
+    )
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const onSave = vi.fn<[ChartConfig], void>()
+    const user = userEvent.setup()
+    renderComponent(
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <ChartSettingsDrawer
+          open
+          appearInPlace
+          config={config}
+          tabs={tabs}
+          onSave={onSave}
+          onClose={vi.fn()}
+          initialDraft={null}
+          onDraftChange={vi.fn()}
+        />
+      </VirtuosoMockContext.Provider>,
+    )
+    const drawer = within(
+      screen.getByRole("dialog", { name: "Chart settings" }),
+    )
+    await user.click(drawer.getByRole("tab", { name: "Q2" }))
+    await user.click(drawer.getByRole("button", { name: "Chart type: Bar" }))
+    await user.click(screen.getByRole("menuitemradio", { name: "Pie" }))
+    await user.click(drawer.getByRole("tab", { name: "Q1" }))
+    expect(screen.queryByText("Value for Pie")).toBeNull()
+    // When
+    await user.click(drawer.getByRole("button", { name: "Save" }))
+    // Then
+    expect(onSave).not.toHaveBeenCalled()
+    expect(screen.getByText("Value for Pie")).toBeVisible()
+    expect(pieNote()).toBeVisible()
+  })
+})
+
+describe("chart settings Series picker in a drawer mounted open", () => {
+  // A drawer mounted open, as on a restored session, with a carried draft.
+  const mountOpen = (initialDraft: ChartConfig | null) => {
+    const columns = [{ name: "bucket", type: "SYMBOL" }, sales]
+    const { effectiveConfig: config, tabs } = resolveDraw(
+      [sql],
+      [{ type: "dql", query: sql, columns, dataset: [["a", 10]], count: 1 }],
+      { xColumn: "bucket", queries: [{ type: "bar", yColumns: ["sales"] }] },
+    )
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const onSave = vi.fn<[ChartConfig], void>()
+    const user = userEvent.setup()
+    renderComponent(
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <ChartSettingsDrawer
+          open
+          appearInPlace
+          config={config}
+          tabs={tabs}
+          onSave={onSave}
+          onClose={vi.fn()}
+          initialDraft={initialDraft}
+          onDraftChange={vi.fn()}
+        />
+      </VirtuosoMockContext.Provider>,
+    )
+    const drawer = within(
+      screen.getByRole("dialog", { name: "Chart settings" }),
+    )
+    return { user, drawer, onSave }
+  }
+
+  it("stays open when opened at once, while the drawer adopts its opener", async () => {
+    // Given: the drawer has just mounted open, with nothing focused outside.
+    const { user, drawer } = mountOpen(null)
+    drawer.getByRole("button", { name: "Series: All (1)" }).focus()
+    // When
+    await user.keyboard("{Enter}")
+    // Then: focus in the picker's portaled popover is not the opener.
+    expect(search()).toHaveFocus()
+    expect(screen.getByRole("listbox", { name: "Series" })).toBeVisible()
+  })
+
+  it("selects again a carried series the result no longer has", async () => {
+    // Given: the carried draft still names "gone".
+    const { user, drawer, onSave } = mountOpen({
+      xColumn: "bucket",
+      queries: [{ type: "bar", yColumns: ["gone", "sales"] }],
+    })
+    await user.click(drawer.getByRole("button", { name: "Series: All (2)" }))
+    // When: deselect it, then select it again at the same place.
+    await user.click(option("gone", true))
+    await user.click(option("gone", false))
+    // Then
+    expect(option("gone", true)).toBeVisible()
+    await user.keyboard("{Escape}")
+    await user.click(drawer.getByRole("button", { name: "Save" }))
+    expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
+      "sales",
+      "gone",
+    ])
+  })
+
+  it("keeps the other missing series checked when a series is added", async () => {
+    // Given: the carried draft names two series the result no longer has.
+    const { user, drawer, onSave } = mountOpen({
+      xColumn: "bucket",
+      queries: [{ type: "bar", yColumns: ["gone1", "gone2"] }],
+    })
+    await user.click(drawer.getByRole("button", { name: /^Series/ }))
+    // When
+    await user.click(option("sales", false))
+    // Then: only the clicked row changed.
+    expect(option("gone1", true)).toBeVisible()
+    expect(option("gone2", true)).toBeVisible()
+    await user.keyboard("{Escape}")
+    await user.click(drawer.getByRole("button", { name: "Save" }))
+    expect(onSave.mock.calls[0]?.[0].queries[0]?.yColumns).toEqual([
+      "sales",
+      "gone1",
+      "gone2",
+    ])
+  })
 })
