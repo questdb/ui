@@ -195,8 +195,15 @@ export const inferChartConfig = (
     }
   }
 
+  // The last resort plots the numeric, text and Boolean columns after x, in
+  // query order; other types (UUID, BINARY, ...) cannot be plotted.
   const x = columns[0]?.name ?? null
-  const ys = capSeries(groups.numeric.filter((c) => c.name !== x))
+  const ys = capSeries(
+    columns.slice(1).filter((c) => {
+      const role = classifyColumn(c)
+      return role === "numeric" || role === "categorical"
+    }),
+  )
   return { xColumn: x, chart: { type: "bar", yColumns: ys } }
 }
 

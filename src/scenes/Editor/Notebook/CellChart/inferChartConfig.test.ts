@@ -285,6 +285,74 @@ describe("inferChartConfig", () => {
     expect(config.chart.yColumns).toEqual(["n"])
   })
 
+  // The last-resort Bar plots the numeric, text and Boolean columns after its
+  // x column, in query order; types a chart cannot plot (UUID, BINARY) are
+  // dropped.
+  it.each([
+    {
+      result: "text and Boolean columns only",
+      columns: [
+        col("name", "VARCHAR"),
+        col("in_stock", "BOOLEAN"),
+        col("note", "STRING"),
+      ],
+      x: "name",
+      series: ["in_stock", "note"],
+    },
+    {
+      result: "text, Boolean and unplottable columns after a timestamp",
+      columns: [
+        col("ts", "TIMESTAMP"),
+        col("sym", "SYMBOL"),
+        col("id", "UUID"),
+        col("flag", "BOOLEAN"),
+        col("payload", "BINARY"),
+        col("grade", "CHAR"),
+        col("label", "VARCHAR"),
+      ],
+      x: "ts",
+      series: ["sym", "flag", "grade", "label"],
+    },
+    {
+      result: "an unplottable first column",
+      columns: [
+        col("id", "UUID"),
+        col("ok", "BOOLEAN"),
+        col("payload", "BINARY"),
+        col("label", "VARCHAR"),
+      ],
+      x: "id",
+      series: ["ok", "label"],
+    },
+  ])(
+    "falls back to the plottable columns in query order: $result",
+    ({ columns, x, series }) => {
+      // Given a result no specific chart rule matches
+      // When its chart is inferred
+      const config = inferChartConfig(columns, [], "SELECT * FROM t")
+
+      // Then it is a Bar over the plottable columns after the first one
+      expect(config.chart.type).toBe("bar")
+      expect(config.xColumn).toBe(x)
+      expect(config.chart.yColumns).toEqual(series)
+    },
+  )
+
+  it("caps the fallback series at MAX_DEFAULT_SERIES", () => {
+    // Given more text columns than a default chart shows
+    const columns = Array.from({ length: MAX_DEFAULT_SERIES + 3 }, (_, i) =>
+      col(`s${i}`, "VARCHAR"),
+    )
+
+    // When its chart is inferred
+    const config = inferChartConfig(columns, [], "SELECT * FROM t")
+
+    // Then the first MAX_DEFAULT_SERIES columns after x are the series
+    expect(config.chart.yColumns).toEqual(
+      columns.slice(1, 1 + MAX_DEFAULT_SERIES).map((c) => c.name),
+    )
+  })
+
   it("caps default series at MAX_DEFAULT_SERIES", () => {
     const columns = [
       col("ts", "TIMESTAMP"),
