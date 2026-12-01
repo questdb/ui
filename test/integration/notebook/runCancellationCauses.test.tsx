@@ -162,6 +162,12 @@ const AgentChangesProbe = () => {
   agentChanges = useAgentChanges()
   return null
 }
+// The agent changes a notebook's cell, and the footer lists the change for
+// the user to View.
+const showAgentChange = async (bufferId: number, cellId: string) => {
+  act(() => emitAgentEdit({ bufferId, cellId }))
+  await waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
+}
 
 type Tabs = { sql: number; notebook: number; other: number; closed: number }
 
@@ -256,10 +262,12 @@ const fateOf = (row: Buffer | undefined): Fate =>
 
 // Every way the console stops a run of the open notebook's cell from outside
 // the run. `cancelled` is the cause the agent must be told; `fate` is where
-// the stop leaves the tab.
+// the stop leaves the tab. `prepare` is what must render before `end`: it
+// runs outside end's act, which holds React's renders.
 const STOPS: Array<{
   stop: string
   notebook?: Partial<Buffer>
+  prepare?: (tabs: Tabs) => Promise<void>
   end: (tabs: Tabs) => Promise<unknown> | void
   cancelled: RunCancellation | undefined
   fate: Fate
@@ -349,11 +357,8 @@ const STOPS: Array<{
   {
     // The same workspace operation as activate_notebook, started by the user.
     stop: "the user views the agent's change to another notebook",
-    end: async (tabs) => {
-      emitAgentEdit({ bufferId: tabs.other, cellId: "o1" })
-      await vi.waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
-      await agentChanges.view()
-    },
+    prepare: (tabs) => showAgentChange(tabs.other, "o1"),
+    end: () => agentChanges.view(),
     cancelled: "notebook_left",
     fate: "open",
   },
@@ -405,7 +410,7 @@ describe("an agent's run of the open notebook's cell, stopped from outside", () 
   describe.each(PHASES)("$phase", ({ reach, notStarted }) => {
     it.each(STOPS)(
       "names the cause when $stop",
-      async ({ notebook, end, cancelled, fate }) => {
+      async ({ notebook, prepare, end, cancelled, fate }) => {
         // Given the agent runs the open notebook's cell
         const tabs = await seedTabs(notebook)
         const server = holdServer()
@@ -416,6 +421,7 @@ describe("an agent's run of the open notebook's cell, stopped from outside", () 
         await reach(server)
 
         // When the run is stopped this way
+        await prepare?.(tabs)
         await act(async () => {
           await end(tabs)
         })
@@ -555,7 +561,7 @@ describe("every agent tool that runs a cell, when the open notebook is removed",
 
   it.each(cases)(
     "$tool names the removal when $stop",
-    async ({ call, outcome, notebook, end }) => {
+    async ({ call, outcome, notebook, prepare, end }) => {
       // Given the agent's tool runs a cell of the open notebook
       const tabs = await seedTabs(notebook)
       const server = holdServer()
@@ -564,6 +570,7 @@ describe("every agent tool that runs a cell, when the open notebook is removed",
       await waitFor(() => expect(server.validations).toHaveLength(1))
 
       // When the notebook's tab is removed
+      await prepare?.(tabs)
       await act(async () => {
         await end(tabs)
       })
@@ -583,7 +590,7 @@ describe("every agent tool that runs a cell, when the open notebook is removed",
 describe("the console's automatic run of the open notebook's cell", () => {
   it.each(REMOVALS)(
     "leaves the cell without a retry or a warning when $stop",
-    async ({ notebook, end }) => {
+    async ({ notebook, prepare, end }) => {
       // Given the console runs the open notebook's cell by itself (an example
       // or a table notebook just opened)
       const tabs = await seedTabs(notebook)
@@ -596,6 +603,7 @@ describe("the console's automatic run of the open notebook's cell", () => {
       await waitFor(() => expect(server.validations).toHaveLength(1))
 
       // When the notebook's tab is removed while its SQL is checked
+      await prepare?.(tabs)
       await act(async () => {
         await end(tabs)
       })
@@ -754,6 +762,8 @@ const mcpSucceeded = async (call: ReturnType<typeof callMcpTool>) => {
 const OPENINGS: Array<{
   opening: string
   notebook?: Partial<Buffer>
+  // What must render before `open`, as for STOPS.
+  prepare?: (tabs: Tabs) => Promise<void>
   open: (tabs: Tabs) => Promise<void>
   interruption: Opening
 }> = [
@@ -765,11 +775,8 @@ const OPENINGS: Array<{
   },
   {
     opening: "the user views the agent's change to the notebook",
-    open: async (tabs) => {
-      emitAgentEdit({ bufferId: tabs.other, cellId: "o1" })
-      await vi.waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
-      await agentChanges.view()
-    },
+    prepare: (tabs) => showAgentChange(tabs.other, "o1"),
+    open: () => agentChanges.view(),
     interruption: "mounted",
   },
   {
@@ -952,7 +959,16 @@ describe("an agent's run of a background notebook's cell, when the notebook is o
 
   it.each(cases)(
     "$tool names who opened it when $opening $phase",
-    async ({ call, outcome, reach, notebook, open, interruption, typed }) => {
+    async ({
+      call,
+      outcome,
+      reach,
+      notebook,
+      prepare,
+      open,
+      interruption,
+      typed,
+    }) => {
       // Given the agent's tool runs a cell of the background notebook
       const tabs = await seedTabs(notebook)
       const server = holdServer()
@@ -962,6 +978,7 @@ describe("an agent's run of a background notebook's cell, when the notebook is o
 
       // When the notebook is opened this way, and the server answers
       // everything the cell sends
+      await prepare?.(tabs)
       await act(async () => {
         await open(tabs)
       })
@@ -1022,7 +1039,7 @@ describe("the AI preview tab, closed by the user", () => {
 describe("the console's automatic run of a background notebook's cell, when the notebook is opened", () => {
   it.each(OPENINGS)(
     "runs the cell once more in the open notebook when $opening",
-    async ({ notebook, open }) => {
+    async ({ notebook, prepare, open }) => {
       // Given the console runs a background notebook's cell by itself (an
       // example opened behind the tab running a script)
       const tabs = await seedTabs(notebook)
@@ -1038,6 +1055,7 @@ describe("the console's automatic run of a background notebook's cell, when the 
 
       // When the notebook is opened this way while its SQL runs, and the
       // server answers everything the cell sends from then on
+      await prepare?.(tabs)
       await act(async () => {
         await open(tabs)
       })

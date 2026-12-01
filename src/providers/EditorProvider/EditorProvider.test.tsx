@@ -41,6 +41,7 @@ import { StoreKey } from "../../utils/localStorage/types"
 import type { ExampleStartup } from "../../utils/examples/exampleLink"
 import {
   getBufferActionSeq,
+  getWorkspace,
   on,
   requireWorkspace,
   type NotebookWorkspaceController,
@@ -144,12 +145,16 @@ const ExampleRows = ({ examples }: { examples: ExampleDashboard[] }) => {
   )
 }
 
+// Whether the latest renderProvider mounted the workspace bridge.
+let workspaceBridgeMounted = false
+
 const renderProvider = (
   consoleConfig: ConsoleConfig = {},
   withWorkspace = false,
   panel?: React.ReactNode,
-) =>
-  renderComponent(
+) => {
+  workspaceBridgeMounted = withWorkspace
+  return renderComponent(
     <SettingContext.Provider
       value={{
         settings: {},
@@ -167,6 +172,7 @@ const renderProvider = (
       </EditorProvider>
     </SettingContext.Provider>,
   )
+}
 
 const seed = async (rows: Array<Partial<Buffer>>, activeIndex = 0) => {
   await db.buffers.clear()
@@ -190,7 +196,15 @@ const fakeModel = (value: string) => ({
   dispose: () => undefined,
 })
 
-const waitForReady = () => findHook("editor-ready")
+// The provider has rendered its children, and a mounted workspace bridge has
+// registered the workspace: it does so in an effect, which React 19 may run
+// after the render has reached the DOM.
+const waitForReady = async () => {
+  await findHook("editor-ready")
+  if (workspaceBridgeMounted) {
+    await waitFor(() => expect(getWorkspace()).toBeDefined())
+  }
+}
 
 const openPositions = async () =>
   (await db.buffers.toArray())
@@ -1906,6 +1920,9 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
   const ENTRIES: Array<{
     entry: string
     previewOpen: boolean
+    // What the user does before the entry's last click, once the console has
+    // rendered it: outside the click's act, which holds React's renders.
+    prepare?: () => Promise<void>
     show: (tabs: Tabs) => Promise<unknown>
     // What the entry shows once the tabs are free: the AI preview tab with
     // this label, or the query's tab.
@@ -1926,14 +1943,14 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
     {
       entry: "Diff preview clicked twice",
       previewOpen: false,
-      show: async () => {
+      prepare: async () => {
         await act(() => editor.showPreviewBuffer(diff("select 2")))
         // The user clicks again once the console lists the first preview.
         await waitFor(() =>
           expect(editor.buffers.some((b) => b.isPreviewBuffer)).toBe(true),
         )
-        await act(() => editor.showPreviewBuffer(diff("select 3")))
       },
+      show: () => editor.showPreviewBuffer(diff("select 3")),
       shows: { preview: "AI Suggestion" },
     },
     {
@@ -2002,13 +2019,14 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
 
   it.each(ENTRIES)(
     "$entry leaves the running script's editor as it is",
-    async ({ previewOpen, show, shows }) => {
+    async ({ previewOpen, prepare, show, shows }) => {
       // Given a script running in the active SQL tab, which locks the tabs
       const tabs = await openScriptTab(previewOpen)
       const changes = showScriptInEditor()
       act(() => editor.setTabsDisabled(true))
 
       // When the user opens the AI chat's entry
+      await prepare?.()
       let found: unknown
       await act(async () => {
         found = await show(tabs)
@@ -2034,6 +2052,7 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
 
       // When the script finishes and the user opens the entry again
       act(() => editor.setTabsDisabled(false))
+      await prepare?.()
       await act(async () => {
         found = await show(tabs)
       })

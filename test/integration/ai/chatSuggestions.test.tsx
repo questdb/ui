@@ -195,8 +195,12 @@ it("sends decisions created by Accept and Reject in later requests and persists 
         role: "user",
         content: `User accepted your SQL change. Now the query is:\n\n\`\`\`sql\nSELECT ${turn}\n\`\`\``,
       })
-      expect(getByHook("chat-context-badge")).toHaveTextContent(
-        `SELECT ${turn}`,
+      // The badge shows the conversation's stored query, which reaches the
+      // chat through the store's live query, after the message is marked.
+      await waitFor(() =>
+        expect(getByHook("chat-context-badge")).toHaveTextContent(
+          `SELECT ${turn}`,
+        ),
       )
     }
     if (turn === 4) {
