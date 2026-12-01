@@ -18,6 +18,7 @@ import {
   type CellRunOutcome,
   CELL_CHANGED_BEFORE_RUN_NOTE,
   CELL_CHANGED_MID_RUN_NOTE,
+  cellPlacementsOf,
   summarizeCellResults,
 } from "../../../scenes/Editor/Notebook/notebookUtils"
 import {
@@ -54,6 +55,10 @@ import {
 } from "../notebookHeadlessRun"
 import type { RunCellGate } from "../../tools/permissions"
 import type { NotebookTransitionResult } from "./notebookTransitions"
+import {
+  clearNotebookUndoHistory,
+  recordUndoEntry,
+} from "../../../scenes/Editor/Notebook/undo/notebookUndoHistory"
 
 // The two NotebookController implementations, side by side. Both expose the same
 // tiny interface — `mutate` runs a transition, `readView` reads the document,
@@ -126,8 +131,9 @@ export type NotebookController = {
 
 // The subset of the live provider's actions the live controller composes over.
 // `applyTransition` runs a transition against React state (cancelling any run of
-// a deleted cell via its cleanup list) and settles once the document is
-// durable; the reads are synchronous ref snapshots.
+// a deleted cell via its cleanup list, and recording its undo entry with the
+// commit) and settles once the document is durable; the reads are synchronous
+// ref snapshots.
 export type NotebookControllerActions = {
   readRefreshState: () => ReadonlyMap<string, CellRefreshView>
   readResultStatus: (cellId: string) => CellResultStatus
@@ -224,6 +230,20 @@ const snapshotsOutdatedBy = async (
     }
   }
   return outdated
+}
+
+// The passive route's counterpart of the live commit's undo recording.
+const recordCommittedInsertion = (
+  bufferId: number,
+  { parts, undoInsertCellId }: NotebookTransitionResult<unknown>,
+) => {
+  if (undoInsertCellId === undefined) return
+  recordUndoEntry(bufferId, {
+    change: "insert",
+    placements: cellPlacementsOf(parts.cells, parts.settings.layout, [
+      undoInsertCellId,
+    ]),
+  })
 }
 
 export const createNotebookController = (
@@ -416,6 +436,8 @@ export const createDexieNotebookController = (
         if (commit === "archived") {
           throw notebookArchivedMidEdit(bufferId)
         }
+        if (out.clearUndoHistory) clearNotebookUndoHistory(bufferId)
+        recordCommittedInsertion(bufferId, out)
         // Invalidate only after the document commit succeeds. Because this is
         // still inside the per-buffer queue, a completed headless request
         // cannot interleave its result commit between this mutation and the

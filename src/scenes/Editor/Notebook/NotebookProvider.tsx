@@ -29,11 +29,14 @@ import type { DrawGateOutcome } from "./useCellExecution"
 import { useNotebookPersistence } from "./useNotebookPersistence"
 import {
   addCellTransition,
+  arrangeCellsTransition,
+  attachCellsTransition,
   createNotebookController,
-  deleteCellTransition,
+  detachCellsTransition,
   duplicateCellTransition,
   moveCellDownTransition,
   moveCellUpTransition,
+  pasteCellsTransition,
   registerController,
   setCellMaximizedTransition,
   setCellModeTransition,
@@ -41,14 +44,29 @@ import {
   unregisterController,
   type NotebookControllerActions,
   type NotebookTransitionResult,
+  type PastedCell,
   type ViewParts,
 } from "../../../utils/notebooks/notebookController"
 import {
+  type CellPlacement,
   type CellRunOutcome,
+  cellPlacementsOf,
   clearCellAutoRefresh,
   countAutoRefreshOverrides,
   generateId,
 } from "./notebookUtils"
+import {
+  clearNotebookUndoHistory,
+  isCellHeldByUndo,
+  recordUndoEntry,
+} from "./undo/notebookUndoHistory"
+import { stepUndoHistory, type HistoryStep } from "./undo/stepUndoHistory"
+import type { Arrangement } from "./undo/cellArrangement"
+import {
+  recordArrangement,
+  type ArrangeOptions,
+} from "./undo/recordArrangement"
+import { dismissUndoToast } from "./cellEditing/undoToast"
 import {
   computeResultBottomHeight,
   discardCellResult,
@@ -79,7 +97,10 @@ import {
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../store/notebookResults"
-import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
+import {
+  listNotebookCellLayoutIds,
+  removeNotebookCellLayouts,
+} from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import type { QueryKey } from "../../../store/Query/types"
 import { createValidateWithGlobals } from "./declareUtils"
@@ -121,13 +142,22 @@ export type NotebookState = {
 
 export type NotebookActions = {
   getVariables: () => NotebookVariable[] | undefined
+  getSettings: () => NotebookSettings
   updateSettings: (updates: Partial<NotebookSettings>) => void
   addCell: (afterCellId?: string, value?: string, type?: CellType) => string
   deleteCell: (cellId: string) => void
   updateCell: (cellId: string, updates: Partial<NotebookCell>) => void
   moveCellUp: (cellId: string) => void
   moveCellDown: (cellId: string) => void
+  arrange: (
+    cellIds: string[],
+    apply: () => void,
+    options?: ArrangeOptions,
+  ) => void
   duplicateCell: (cellId: string) => Promise<string>
+  pasteCells: (afterCellId: string | undefined, cells: PastedCell[]) => string[]
+  undo: () => HistoryStep
+  redo: () => HistoryStep
   runCell: (
     cellId: string,
     sql?: string,
@@ -153,6 +183,7 @@ export type NotebookActions = {
   setCellPaneView: (cellId: string, view: CellPaneView) => void
   setFocusedCell: (cellId: string | null) => void
   setMaximizedCellId: (cellId: string | null) => void
+  getMaximizedCellId: () => string | null
   getCellsSnapshot: () => NotebookCell[]
 }
 
@@ -162,13 +193,18 @@ type ActionMap = Record<string, (...args: never[]) => unknown>
 
 const NOOP_ACTIONS: NotebookActions = {
   getVariables: () => undefined,
+  getSettings: () => ({}),
   updateSettings: () => undefined,
   addCell: () => "",
   deleteCell: () => undefined,
   updateCell: () => undefined,
   moveCellUp: () => undefined,
   moveCellDown: () => undefined,
+  arrange: (_cellIds, apply) => apply(),
   duplicateCell: () => Promise.resolve(""),
+  pasteCells: () => [],
+  undo: () => ({ kind: "empty" }),
+  redo: () => ({ kind: "empty" }),
   runCell: () => Promise.resolve({ ok: false, superseded: false }),
   validateForDraw: () => Promise.resolve({ granted: false }),
   reRunResultAt: () => Promise.resolve(false),
@@ -185,13 +221,12 @@ const NOOP_ACTIONS: NotebookActions = {
   setCellPaneView: () => undefined,
   setFocusedCell: () => undefined,
   setMaximizedCellId: () => undefined,
+  getMaximizedCellId: () => null,
   getCellsSnapshot: () => [],
 }
 
 const NOOP_LIVE_ACTIONS: LiveNotebookActions = {
   ...NOOP_ACTIONS,
-  getSettings: () => ({}),
-  getMaximizedCellId: () => null,
   readRefreshState: () => new Map(),
   readResultStatus: () => "unrequested",
   noteResultMissing: () => undefined,
@@ -242,10 +277,14 @@ const createNotebookScopeKey = (bufferId: number, cellId: string): string =>
 const NotebookStateContext = createContext<NotebookState>(EMPTY_STATE)
 const NotebookActionsContext = createContext<NotebookActions>(NOOP_ACTIONS)
 const NotebookBufferIdContext = createContext<number>(0)
+const NotebookPreviewContext = createContext<boolean>(false)
 
 export const useNotebookState = () => useContext(NotebookStateContext)
 export const useNotebookActions = () => useContext(NotebookActionsContext)
 export const useNotebookBufferId = () => useContext(NotebookBufferIdContext)
+// An archived notebook shown as a preview is never saved, so the cell edit
+// actions (shortcuts, menu items, Paste Cell) stay off in it.
+export const useNotebookPreview = () => useContext(NotebookPreviewContext)
 
 export const NotebookProvider: React.FC<{
   initialState: NotebookViewState
@@ -277,7 +316,8 @@ export const NotebookProvider: React.FC<{
   const notebookRunIdRef = useRef(0)
   const liveActionsRef = useRef<LiveNotebookActions>(NOOP_LIVE_ACTIONS)
 
-  const { executeSingle } = useQueryExecution(settings.variables)
+  const getVariables = useCallback(() => settingsRef.current.variables, [])
+  const { executorForRun } = useQueryExecution(getVariables)
 
   const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
 
@@ -314,6 +354,9 @@ export const NotebookProvider: React.FC<{
   })
 
   const { hydrateCells, cellsRef } = store
+
+  // The undo toast acts on this provider, so it goes when the notebook does.
+  useEffect(() => () => dismissUndoToast(bufferId), [bufferId])
 
   useEffect(() => {
     const unpin = pinNotebookSnapshots(bufferId)
@@ -362,24 +405,33 @@ export const NotebookProvider: React.FC<{
     resultHydration.sync(store.cells)
   }, [store.cells])
 
-  // Reconcile live cells against the persisted snapshot index on mount:
-  //   - snapshots whose cell no longer exists (out-of-band divergence, e.g. an
-  //     applied external state) are deleted — index-only read, payloads
-  //     untouched; cell-delete transitions clean up their own snapshots.
+  // Reconcile live cells against the persisted snapshot index and the column
+  // layout store on mount:
+  //   - snapshots and column layouts whose cell no longer exists (out-of-band
+  //     divergence, e.g. an applied external state, or a user delete the undo
+  //     history let go of with a reload) are deleted — index-only read,
+  //     payloads untouched. The layouts are swept on their own, as a deleted
+  //     cell can have a layout but no snapshot (e.g. its results were closed).
+  //     A cell the undo history still holds keeps both.
   //   - a run-marked, resultless cell with no snapshot (e.g. a duplicate whose
   //     stale source snapshot was skipped) is marked missing now, so its
   //     reserved result pane collapses on mount instead of shimmering until it
   //     independently enters the hydration band.
   useEffect(() => {
+    const isOrphan = (cellId: string) =>
+      !cellsRef.current.some((c) => c.id === cellId) &&
+      !isCellHeldByUndo(bufferId, cellId)
+    listNotebookCellLayoutIds(bufferId)
+      .filter(isOrphan)
+      .forEach((cellId) => removeNotebookCellLayouts(bufferId, cellId))
     let cancelled = false
     loadSnapshotCellIds(bufferId)
       .then((snapshotCellIds) => {
         if (cancelled) return
         const snapshotIds = new Set(snapshotCellIds)
         const cells = cellsRef.current
-        const liveCellIds = new Set(cells.map((c) => c.id))
         snapshotCellIds
-          .filter((cellId) => !liveCellIds.has(cellId))
+          .filter(isOrphan)
           .forEach((cellId) => void deleteCellSnapshot(bufferId, cellId))
         cells
           .filter(
@@ -404,7 +456,7 @@ export const NotebookProvider: React.FC<{
   const execution = useCellExecution({
     bufferId,
     cellsRef,
-    executeSingle,
+    executorForRun,
     validateWithGlobals,
     updateCellResult: store.updateCellResult,
     updateCell: store.updateCell,
@@ -481,6 +533,41 @@ export const NotebookProvider: React.FC<{
     [resultTrendStore, resultHydration],
   )
 
+  // The undo history is kept per notebook for the life of the page, so it
+  // outlives this provider. Only a provider whose changes are saved writes it:
+  // not a preview, and not one that has unmounted (a tab switch), as its
+  // persistence stops with it. A change that reaches it late, e.g. a Duplicate
+  // that finished copying stored rows, would leave entries acting on the
+  // notebook as it is reopened.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const writesUndoHistory = useCallback(
+    () => !preview && mountedRef.current,
+    [preview],
+  )
+
+  // User changes to the cell list go on the notebook's undo history. Reads
+  // the document after the change, which commitTransition has already synced.
+  const recordInsertedCells = useCallback(
+    (cellIds: string[]) => {
+      if (!writesUndoHistory() || cellIds.length === 0) return
+      recordUndoEntry(bufferId, {
+        change: "insert",
+        placements: cellPlacementsOf(
+          store.cellsRef.current,
+          settingsRef.current.layout,
+          cellIds,
+        ),
+      })
+    },
+    [bufferId, writesUndoHistory, store.cellsRef],
+  )
+
   const commitTransition = useCallback(
     <T,>(
       run: (parts: ViewParts) => NotebookTransitionResult<T>,
@@ -511,6 +598,16 @@ export const NotebookProvider: React.FC<{
       setSettingsState(parts.settings)
       setMaximizedCellIdState(parts.maximizedCellId)
       setFocusedCellState(parts.focusedCellId)
+      // Clear only the history preceding an agent edit. Later gestures must
+      // survive while its storage write is pending.
+      if (out.clearUndoHistory && writesUndoHistory()) {
+        clearNotebookUndoHistory(bufferId)
+      }
+      // An insertion goes on the history with the commit that makes it, not
+      // once it is saved, so undo order is commit order.
+      if (out.undoInsertCellId !== undefined) {
+        recordInsertedCells([out.undoInsertCellId])
+      }
       const persisted = persistImmediately(parts.cells, true)
       // A deleted cell's in-flight run is discarded, not cancelled: superseding
       // it makes a late completion report the deletion instead of a cleared
@@ -545,7 +642,15 @@ export const NotebookProvider: React.FC<{
       )
       return { result: out.result, persisted }
     },
-    [store, persistImmediately, bufferId, abortCellRun, noteResultMissing],
+    [
+      store,
+      persistImmediately,
+      bufferId,
+      abortCellRun,
+      noteResultMissing,
+      recordInsertedCells,
+      writesUndoHistory,
+    ],
   )
 
   // A gesture sees its transition land at once; a failed document write only
@@ -559,7 +664,7 @@ export const NotebookProvider: React.FC<{
     [commitTransition, warnPersistFailure],
   )
 
-  // The agent route reports success only once the document is durable, and a
+  // The controller reports success only once the document is durable, and a
   // failed write as a typed error the agent can act on.
   const applyTransitionPersisted = useCallback(
     <T,>(
@@ -586,19 +691,97 @@ export const NotebookProvider: React.FC<{
     [applyTransition, bufferId],
   )
 
-  const addCell = useCallback(
-    (afterCellId?: string, value?: string, type?: CellType): string =>
+  const detachCells = useCallback(
+    (cellIds: string[]): CellPlacement[] | undefined => {
+      const placements = silently(() =>
+        applyTransition((parts) =>
+          detachCellsTransition(parts, bufferId, { cellIds }),
+        ),
+      )
+      if (!placements) return undefined
+      for (const cellId of cellIds) {
+        clearChartZoom(cellId)
+        clearSettingsDrawerSessions(cellId)
+      }
+      return placements
+    },
+    [applyTransition, bufferId],
+  )
+
+  const attachCells = useCallback(
+    (placements: CellPlacement[]): string[] | undefined =>
       silently(() =>
         applyTransition((parts) =>
-          addCellTransition(parts, bufferId, {
-            id: generateId(),
-            value: value ?? "",
-            afterCellId,
-            type,
-          }),
+          attachCellsTransition(parts, bufferId, { placements }),
         ),
-      ) ?? "",
+      ),
     [applyTransition, bufferId],
+  )
+
+  const arrange = useCallback(
+    (cellIds: string[], apply: () => void, options?: ArrangeOptions) =>
+      writesUndoHistory()
+        ? recordArrangement(
+            bufferId,
+            () => ({
+              cells: store.cellsRef.current,
+              layout: settingsRef.current.layout,
+            }),
+            cellIds,
+            apply,
+            options,
+          )
+        : apply(),
+    [bufferId, writesUndoHistory, store.cellsRef],
+  )
+
+  const applyArrangement = useCallback(
+    (arrangement: Arrangement): boolean =>
+      silently(() =>
+        applyTransition((parts) =>
+          arrangeCellsTransition(parts, bufferId, arrangement),
+        ),
+      ) ?? false,
+    [applyTransition, bufferId],
+  )
+
+  const stepHistory = useCallback(
+    (from: "undo" | "redo"): HistoryStep =>
+      writesUndoHistory()
+        ? stepUndoHistory(bufferId, from, {
+            cells: store.cellsRef.current,
+            detach: detachCells,
+            attach: attachCells,
+            arrange: applyArrangement,
+          })
+        : { kind: "empty" },
+    [
+      bufferId,
+      writesUndoHistory,
+      store.cellsRef,
+      detachCells,
+      attachCells,
+      applyArrangement,
+    ],
+  )
+
+  const addCell = useCallback(
+    (afterCellId?: string, value?: string, type?: CellType): string => {
+      const cellId =
+        silently(() =>
+          applyTransition((parts) =>
+            addCellTransition(parts, bufferId, {
+              id: generateId(),
+              value: value ?? "",
+              afterCellId,
+              type,
+            }),
+          ),
+        ) ?? ""
+      if (cellId) recordInsertedCells([cellId])
+      return cellId
+    },
+    [applyTransition, bufferId, recordInsertedCells],
   )
 
   const setCellMode = useCallback(
@@ -643,7 +826,7 @@ export const NotebookProvider: React.FC<{
     cells: store.cells,
     autoRefreshDefault: settings.autoRefreshDefault,
     deps: {
-      executeSingle,
+      executorForRun,
       validateWithGlobals,
       setCellResult,
       getCellResult: (cellId) =>
@@ -787,15 +970,19 @@ export const NotebookProvider: React.FC<{
     [bufferId, cancelCell, questExecution, runCellNow],
   )
 
+  // A user delete keeps the cell's stored results and column layout for undo;
+  // the history lets them go when it drops the entry.
   const deleteCell = useCallback(
-    // applyTransition cancels the deleted cell's in-flight run via its cleanup.
-    (cellId: string) =>
-      silently(() =>
-        applyTransition((parts) =>
-          deleteCellTransition(parts, bufferId, cellId),
-        ),
-      ),
-    [applyTransition, bufferId],
+    (cellId: string) => {
+      const placements = detachCells([cellId])
+      if (placements && writesUndoHistory()) {
+        recordUndoEntry(bufferId, {
+          change: "remove",
+          placements,
+        })
+      }
+    },
+    [detachCells, bufferId, writesUndoHistory],
   )
 
   const duplicateCell = useCallback(
@@ -830,12 +1017,15 @@ export const NotebookProvider: React.FC<{
         await deleteCellSnapshot(bufferId, newId).catch(() => undefined)
         snapshotsCopied = 0
       }
-      const applied =
-        silently(() =>
-          applyTransition((parts) =>
-            duplicateCellTransition(parts, bufferId, cellId, newId),
-          ),
-        ) ?? ""
+      // A notebook that unmounted while the rows were copied is never saved
+      // again, so the duplicate is not made and its copied rows go.
+      const applied = mountedRef.current
+        ? (silently(() =>
+            applyTransition((parts) =>
+              duplicateCellTransition(parts, bufferId, cellId, newId),
+            ),
+          ) ?? "")
+        : ""
       if (!applied) {
         if (snapshotsCopied > 0) {
           await deleteCellSnapshot(bufferId, newId).catch(() => undefined)
@@ -843,29 +1033,67 @@ export const NotebookProvider: React.FC<{
         return ""
       }
       if (snapshotsCopied === 0) resultHydration.noteMissing(newId)
+      recordInsertedCells([applied])
       return applied
     },
-    [applyTransition, bufferId, cellsRef, resultHydration, cellRefreshEngine],
+    [
+      applyTransition,
+      bufferId,
+      cellsRef,
+      resultHydration,
+      cellRefreshEngine,
+      recordInsertedCells,
+    ],
+  )
+
+  const pasteCells = useCallback(
+    (afterCellId: string | undefined, cells: PastedCell[]): string[] => {
+      const cellIds =
+        silently(() =>
+          applyTransition((parts) =>
+            pasteCellsTransition(parts, bufferId, {
+              afterCellId,
+              cells: cells.map(({ cell, gridWidth }) => ({
+                cell: { ...cell, id: generateId() },
+                gridWidth,
+              })),
+            }),
+          ),
+        ) ?? []
+      recordInsertedCells(cellIds)
+      return cellIds
+    },
+    [applyTransition, bufferId, recordInsertedCells],
   )
 
   const moveCellUp = useCallback(
     (cellId: string) =>
-      silently(() =>
-        applyTransition((parts) =>
-          moveCellUpTransition(parts, bufferId, cellId),
-        ),
+      arrange(
+        [cellId],
+        () =>
+          silently(() =>
+            applyTransition((parts) =>
+              moveCellUpTransition(parts, bufferId, cellId),
+            ),
+          ),
+        { mergeKey: `move:${cellId}` },
       ),
-    [applyTransition, bufferId],
+    [applyTransition, arrange, bufferId],
   )
 
   const moveCellDown = useCallback(
     (cellId: string) =>
-      silently(() =>
-        applyTransition((parts) =>
-          moveCellDownTransition(parts, bufferId, cellId),
-        ),
+      arrange(
+        [cellId],
+        () =>
+          silently(() =>
+            applyTransition((parts) =>
+              moveCellDownTransition(parts, bufferId, cellId),
+            ),
+          ),
+        { mergeKey: `move:${cellId}` },
       ),
-    [applyTransition, bufferId],
+    [applyTransition, arrange, bufferId],
   )
 
   const setCellPaneView = useCallback(
@@ -889,14 +1117,18 @@ export const NotebookProvider: React.FC<{
   }, [bufferId, store])
 
   liveActionsRef.current = {
-    getVariables: () => settingsRef.current.variables,
+    getVariables,
     updateSettings,
     addCell,
     deleteCell,
     updateCell: store.updateCell,
     moveCellUp,
     moveCellDown,
+    arrange,
     duplicateCell,
+    pasteCells,
+    undo: () => stepHistory("undo"),
+    redo: () => stepHistory("redo"),
     runCell,
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
@@ -987,19 +1219,21 @@ export const NotebookProvider: React.FC<{
 
   return (
     <NotebookBufferIdContext.Provider value={bufferId}>
-      <NotebookActionsContext.Provider value={actionsValue}>
-        <NotebookStateContext.Provider value={stateValue}>
-          <CellRefreshProvider value={cellRefreshEngine}>
-            <CellVirtualizationProvider value={cellVirtualizationEngine}>
-              <CellResultHydrationProvider value={resultHydration}>
-                <ResultTrendProvider value={resultTrendStore}>
-                  {children}
-                </ResultTrendProvider>
-              </CellResultHydrationProvider>
-            </CellVirtualizationProvider>
-          </CellRefreshProvider>
-        </NotebookStateContext.Provider>
-      </NotebookActionsContext.Provider>
+      <NotebookPreviewContext.Provider value={preview}>
+        <NotebookActionsContext.Provider value={actionsValue}>
+          <NotebookStateContext.Provider value={stateValue}>
+            <CellRefreshProvider value={cellRefreshEngine}>
+              <CellVirtualizationProvider value={cellVirtualizationEngine}>
+                <CellResultHydrationProvider value={resultHydration}>
+                  <ResultTrendProvider value={resultTrendStore}>
+                    {children}
+                  </ResultTrendProvider>
+                </CellResultHydrationProvider>
+              </CellVirtualizationProvider>
+            </CellRefreshProvider>
+          </NotebookStateContext.Provider>
+        </NotebookActionsContext.Provider>
+      </NotebookPreviewContext.Provider>
     </NotebookBufferIdContext.Provider>
   )
 }
