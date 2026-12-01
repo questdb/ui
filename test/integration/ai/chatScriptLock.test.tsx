@@ -761,3 +761,33 @@ describe("AI chat actions while a script runs in the active SQL tab", () => {
     })
   })
 })
+
+describe("Accept and Send together, with the suggestion in the AI preview tab", () => {
+  it("applies the suggestion and closes the preview once", async () => {
+    // Given a suggestion for the active tab, in the AI preview tab, and a
+    // message typed in the chat
+    const c: Case = {
+      ...accept("the running tab"),
+      replies: [fixtures.createFinalResponse("openai", "Noted.")],
+      until: () =>
+        expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
+          "Noted.",
+        ),
+    }
+    const run = await start(c)
+    await userEvent.type(getByHook("chat-input-textarea"), "Thanks")
+
+    // When the user accepts it and sends the message at once, before either
+    // has closed the preview
+    act(() => {
+      fireEvent.click(getByHook("message-action-accept"))
+      fireEvent.click(getByHook("chat-send-button"))
+    })
+
+    // Then the suggestion is applied and the agent told, as for Accept alone,
+    // the preview is closed once, and neither close fails
+    await expectSummary(run, c, { ...unchanged(c), ...c.free })
+    const closes = await Promise.allSettled(editorCalls)
+    expect(closes.filter(({ status }) => status === "rejected")).toEqual([])
+  })
+})

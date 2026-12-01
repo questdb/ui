@@ -2097,6 +2097,82 @@ describe("EditorProvider: AI preview and highlight while a script runs", () => {
   })
 })
 
+describe("EditorProvider: closing the AI preview tab twice at once", () => {
+  let seen: UserActionEvent[] = []
+  let off: () => void = () => undefined
+  beforeEach(() => {
+    seen = []
+    off = on("user-action", (event) => seen.push(event))
+  })
+  afterEach(() => off())
+
+  // Every way the console closes the AI preview tab: the AI chat's Accept,
+  // Reject and Send close it with closePreviewBuffer, the tab's X with
+  // closeBuffer.
+  const CLOSERS: Record<string, (preview: number) => Promise<void>> = {
+    "Accept, Reject or Send": () => editor.closePreviewBuffer(),
+    "the preview tab's X": (preview) => editor.closeBuffer(preview),
+  }
+  // Where the preview is: on screen, or behind a running script's tab.
+  const SETUPS = [
+    { setup: "on screen", locked: false },
+    { setup: "behind a running script", locked: true },
+  ]
+  const cases = SETUPS.flatMap((setup) =>
+    Object.keys(CLOSERS).flatMap((first) =>
+      Object.keys(CLOSERS).map((second) => ({ ...setup, first, second })),
+    ),
+  )
+
+  it.each(cases)(
+    "closes the preview $setup once when $first and $second land together",
+    async ({ locked, first, second }) => {
+      // Given SQL tab A and the AI preview tab, on screen unless a script
+      // runs in A
+      const [a, preview] = await seed(
+        [
+          { label: "A", value: "select 1;\nselect 2;" },
+          {
+            label: "AI Suggestion",
+            isPreviewBuffer: true,
+            previewContent: {
+              type: "diff",
+              original: "select 1",
+              modified: "select 2",
+            },
+          },
+        ],
+        locked ? 0 : 1,
+      )
+      renderProvider()
+      await waitForReady()
+      act(() => editor.setTabsDisabled(locked))
+
+      // When both close the preview before either has finished
+      let outcomes: Array<PromiseSettledResult<void>> = []
+      await act(async () => {
+        outcomes = await Promise.allSettled([
+          CLOSERS[first](preview),
+          CLOSERS[second](preview),
+        ])
+      })
+
+      // Then both succeed: the preview is gone, A is on screen, and no user
+      // deletion is reported
+      expect(outcomes).toEqual([
+        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: undefined },
+      ])
+      expect(
+        (await db.buffers.toArray()).map((buffer) => buffer.label),
+      ).toEqual(["A"])
+      expect(editor.activeBuffer.id).toBe(a)
+      expect(await activeId()).toBe(a)
+      expect(seen).toEqual([])
+    },
+  )
+})
+
 describe("EditorProvider: reload during a preview", () => {
   it("shows the closed tab's own content when it is previewed again", async () => {
     // Given a page reloaded while closed tab P was previewed, so the stored

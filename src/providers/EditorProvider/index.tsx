@@ -1040,16 +1040,20 @@ export const EditorProvider: React.FC = ({ children }) => {
     }
   }
 
+  // `ifGone`: a removal whose tab no longer exists. An agent's tool is told
+  // so; the user's own removal, and the AI preview tab's, which two paths may
+  // close at once, have nothing left to do.
   const enqueueBufferRemoval = (
     id: number,
     initiator: "user" | "agent",
     remove: (target: Buffer, snapshot: Buffer[]) => Promise<void>,
+    ifGone: "error" | "ignore" = initiator === "agent" ? "error" : "ignore",
   ) => {
     const result = bufferRemovalQueueRef.current.then(async () => {
       const stored = await loadStoredBuffers()
       const target = stored.find((buffer) => buffer.id === id)
       if (!target) {
-        if (initiator === "agent") {
+        if (ifGone === "error") {
           throw new NotebookToolError("deleted", `Tab ${id} no longer exists.`)
         }
         return
@@ -1227,6 +1231,20 @@ export const EditorProvider: React.FC = ({ children }) => {
       deleteBufferNow(target, snapshot, options),
     )
 
+  // The one way an AI preview tab closes: the chat's Accept, Reject and Send,
+  // and the tab's X. The preview belongs to the AI suggestion flow, not to the
+  // user's tabs, so its removal is never reported as a user deletion; and a
+  // preview another path has just closed (Accept and Send together) is left
+  // closed.
+  const deletePreviewBuffer = (id: number, options: RemoveBufferOptions) =>
+    enqueueBufferRemoval(
+      id,
+      "agent",
+      (target, snapshot) =>
+        deleteBufferNow(target, snapshot, { ...options, initiator: "agent" }),
+      "ignore",
+    )
+
   const previewBuffer: EditorContext["previewBuffer"] = async (id) => {
     const buffer = buffers.find((b) => b.id === id)
     if (!buffer) return
@@ -1287,7 +1305,7 @@ export const EditorProvider: React.FC = ({ children }) => {
     // The AI diff tab is not a user tab: it closes even next to a single tab,
     // and its removal is never reported to an agent as a user deletion.
     if (buffer.isPreviewBuffer) {
-      await deleteBuffer(id, { ...options, initiator: "agent" })
+      await deletePreviewBuffer(id, options)
       return
     }
 
@@ -1433,12 +1451,9 @@ export const EditorProvider: React.FC = ({ children }) => {
     // close too, and so must every one an older build may have left.
     const previews = (await loadStoredBuffers()).filter(isOpenPreviewBuffer)
     for (const preview of previews) {
-      // The diff buffer belongs to the AI suggestion flow, not to the user's
-      // tabs — never report its removal as a user deletion. While a script
-      // runs, the preview is in the background, and focusing the editor would
-      // pull the keyboard into the running script's tab.
-      await deleteBuffer(preview.id as number, {
-        initiator: "agent",
+      // While a script runs, the preview is in the background, and focusing
+      // the editor would pull the keyboard into the running script's tab.
+      await deletePreviewBuffer(preview.id as number, {
         focus: !tabsDisabledRef.current,
       })
     }
