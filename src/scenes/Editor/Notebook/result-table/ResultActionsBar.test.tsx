@@ -19,6 +19,8 @@ const variables = vi.hoisted(() => {
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => ({ getVariables: () => variables.current }),
+  // The bar reports its actions in this notebook's telemetry.
+  useNotebookBufferId: () => 1,
 }))
 
 const resultOf = (query: string): DqlQueryResult => ({
