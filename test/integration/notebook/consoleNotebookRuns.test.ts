@@ -456,10 +456,12 @@ describe("the console's own edits of notebooks", () => {
 
 // Modules outside the controller subsystem that reach a notebook through
 // withBoundNotebook. The agent's tools are announced as the agent's; console
-// code runs a cell only through runCellsAutomatically (the user auto-run gate,
-// its retry and its report) and edits a notebook only through
-// appendCellToNotebook (initiator "user"). A new console module that reaches a
-// controller fails here until it is listed and routed through those two.
+// code runs a cell only through runConsoleCells (the user auto-run gate and
+// its retry, behind runCellsAutomatically's report), which runs them through
+// runCellsAfterApply, and edits a notebook only through appendCellToNotebook
+// (initiator "user"). A new console module that reaches a controller, or
+// runs cells through runCellsAfterApply, fails here until it is listed and
+// routed through those doors.
 const AGENT_TOOL_MODULES = [
   "src/utils/tools/",
   "src/utils/mcp/",
@@ -470,23 +472,32 @@ const CONSOLE_CONTROLLER_CALLS: Record<
   string,
   { runCell: number; mutate: number }
 > = {
-  // runCellAutomatically, behind runCellsAutomatically
-  "src/providers/EditorProvider/notebookOpeners.ts": { runCell: 1, mutate: 0 },
+  // runNotebookAutomatically reads the notebook's cells; it runs nothing
+  // itself.
+  "src/providers/EditorProvider/notebookOpeners.ts": { runCell: 0, mutate: 0 },
+  // The shared run step, the agent's apply_notebook_state and runConsoleCells.
+  "src/utils/notebooks/runCellsAfterApply.ts": { runCell: 1, mutate: 0 },
   "src/utils/notebooks/appendCellToNotebook.ts": { runCell: 0, mutate: 1 },
 }
+const CONSOLE_RUN_STEP_CALLERS = ["src/utils/notebooks/runConsoleCells.ts"]
+
+// Every source module of the console, outside the agent's tools and the
+// controller subsystem.
+const consoleModules = () =>
+  readdirSync("src", { encoding: "utf8", recursive: true })
+    .map((path) => `src/${path}`)
+    .filter(
+      (path) =>
+        /\.tsx?$/.test(path) &&
+        !/\.test\.tsx?$/.test(path) &&
+        !path.startsWith(CONTROLLER_SUBSYSTEM) &&
+        !AGENT_TOOL_MODULES.some((agent) => path.startsWith(agent)),
+    )
 
 describe("console calls into notebook controllers", () => {
-  it("runs cells only through runCellsAutomatically and edits only through appendCellToNotebook", () => {
+  it("runs cells only through runCellsAfterApply and edits only through appendCellToNotebook", () => {
     // Given every source module of the console
-    const modules = readdirSync("src", { encoding: "utf8", recursive: true })
-      .map((path) => `src/${path}`)
-      .filter(
-        (path) =>
-          /\.tsx?$/.test(path) &&
-          !/\.test\.tsx?$/.test(path) &&
-          !path.startsWith(CONTROLLER_SUBSYSTEM) &&
-          !AGENT_TOOL_MODULES.some((agent) => path.startsWith(agent)),
-      )
+    const modules = consoleModules()
 
     // When the ones reaching a notebook controller are listed
     const controllerCalls = Object.fromEntries(
@@ -506,7 +517,20 @@ describe("console calls into notebook controllers", () => {
       }),
     )
 
-    // Then they are exactly the console's two doors, each called once
+    // Then they are exactly the console's doors, each called once
     expect(controllerCalls).toEqual(CONSOLE_CONTROLLER_CALLS)
+  })
+
+  it("runs cells through runCellsAfterApply only from runConsoleCells", () => {
+    // Given every source module of the console
+    const modules = consoleModules()
+
+    // When the ones calling the shared run step are listed
+    const callers = modules.filter((path) =>
+      /\brunCellsAfterApply\(/.test(readFileSync(path, "utf8")),
+    )
+
+    // Then only runConsoleCells runs cells, with the user's gate and retry
+    expect(callers).toEqual(CONSOLE_RUN_STEP_CALLERS)
   })
 })

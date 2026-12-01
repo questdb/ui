@@ -1783,6 +1783,7 @@ describe("createDexieNotebookController — runCell", () => {
 
     // Then the run is unverified, names the deletion and leaves no snapshot
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("cell_deleted")
     expect(summary.note).toMatch(/cell was deleted/)
     expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
   })
@@ -1845,6 +1846,7 @@ describe("createDexieNotebookController — runCell", () => {
     const summary = await run
     // Then the stale result is not attributed to SQL that never produced it
     expect(summary.unverified).toBe(true)
+    expect(summary.interruption).toBe("cell_changed")
     expect(summary.note).toMatch(/SQL was changed/)
     const view = await persistedView()
     expect(view.cells[0].value).toBe("SELECT 1")
@@ -1863,6 +1865,7 @@ describe("createDexieNotebookController — runCell", () => {
     // is refused as safe to retry with the fresh value
     expect(inFlight).toHaveLength(0)
     expect(summary.unverified).toBe(true)
+    expect(summary.interruption).toBe("cell_changed")
     expect(summary.results).toEqual([])
     expect(summary.note).toMatch(/Run NOT started/)
     expect((await persistedView()).cells[0].lastRunStatus).toBeUndefined()
@@ -1979,6 +1982,7 @@ describe("createDexieNotebookController — runCell", () => {
     const summary = await run
     // Then the note names the real reason
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("notebook_deleted")
     expect(summary.note).toMatch(/notebook was deleted/)
   })
 
@@ -2000,6 +2004,7 @@ describe("createDexieNotebookController — runCell", () => {
     // Then the message tells the agent how to recover the archived notebook and
     // retains the warning that the write may already have committed server-side
     expect(summary.unverified).toBe(true)
+    expect(summary.cancelled).toBe("notebook_archived")
     expect(summary.note).toMatch(/notebook was archived/)
     expect(summary.note).toMatch(/Restore it/)
     expect(summary.note).not.toMatch(/notebook was deleted/)
@@ -2020,6 +2025,7 @@ describe("createDexieNotebookController — runCell", () => {
       const summary = await run
       // Then no phantom success is reported and no orphan snapshot is written
       expect(summary.unverified).toBe(true)
+      expect(summary.cancelled).toBe("notebook_deleted")
       expect(summary.note).toMatch(/notebook was deleted/)
       expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
     } finally {
@@ -2041,6 +2047,7 @@ describe("createDexieNotebookController — runCell", () => {
       const summary = await run
       // Then the run is reported unverified with the storage-full note
       expect(summary.unverified).toBe(true)
+      expect(summary.storageFull).toBe(true)
       expect(summary.note).toMatch(/local storage limit/)
       expect(await loadCellSnapshot(BUFFER_ID, "a")).toBeUndefined()
     } finally {

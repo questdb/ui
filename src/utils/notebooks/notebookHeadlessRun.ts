@@ -485,6 +485,7 @@ export const runHeadlessCell = async (
     return {
       ...summarizeCellResults(undefined),
       unverified: true,
+      interruption: "cell_changed",
       note: CELL_CHANGED_BEFORE_RUN_NOTE,
     }
   }
@@ -656,19 +657,34 @@ export const runHeadlessCell = async (
           }[outcome.reason],
         }
       case "storage_full":
-        return { ...summary, unverified: true, note: STORAGE_FULL_RUN_NOTE }
+        return {
+          ...summary,
+          unverified: true,
+          storageFull: true,
+          note: STORAGE_FULL_RUN_NOTE,
+        }
+      // A cell or notebook removed while the run was in flight ends it as the
+      // removal's cancellation does, whether or not the cancellation reached
+      // the run before its commit.
       case "cell_gone":
-        return { ...summary, unverified: true, note: CELL_DELETED_MID_RUN_NOTE }
+        return {
+          ...summary,
+          unverified: true,
+          cancelled: "cell_deleted",
+          note: CELL_DELETED_MID_RUN_NOTE,
+        }
       case "notebook_gone":
         return {
           ...summary,
           unverified: true,
+          cancelled: "notebook_deleted",
           note: NOTEBOOK_DELETED_MID_RUN_NOTE,
         }
       case "notebook_archived":
         return {
           ...summary,
           unverified: true,
+          cancelled: "notebook_archived",
           note: NOTEBOOK_ARCHIVED_MID_RUN_NOTE,
         }
       default:

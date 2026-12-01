@@ -10,19 +10,7 @@ import { EventType } from "../../modules/EventBus/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
-import {
-  MOUNTED_MID_RUN_NOTE,
-  resolveAutoRefresh,
-  UNVERIFIED_RUN_NOTE,
-  USER_CHANGED_MID_RUN_NOTE,
-} from "../../scenes/Editor/Notebook/notebookUtils"
-import {
-  CELL_DELETED_MID_RUN_NOTE,
-  NOTEBOOK_ARCHIVED_MID_RUN_NOTE,
-  NOTEBOOK_DELETED_MID_RUN_NOTE,
-  SUPERSEDED_RUN_NOTE,
-  type RunCancellation,
-} from "../../scenes/Editor/Notebook/runCancellation"
+import { resolveAutoRefresh } from "../../scenes/Editor/Notebook/notebookUtils"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
 import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
@@ -31,9 +19,12 @@ import { emitUserAction } from "../../utils/notebooks/notebookAIBridge"
 import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
-  type RunCellSummary,
 } from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
+import {
+  consoleRunVerdict,
+  runConsoleCells,
+} from "../../utils/notebooks/runConsoleCells"
 import {
   buildTablePreviewCell,
   TABLE_PREVIEW_AUTO_REFRESH,
@@ -72,13 +63,6 @@ const cellsNotRunMessage = (count: number) =>
     ? "1 cell could not be run automatically. Run it from the notebook."
     : `${count} cells could not be run automatically. Run them from the notebook.`
 
-const isCellGone = (error: unknown) =>
-  error instanceof NotebookToolError && error.code === "unknown_cell"
-
-const isNotebookGone = (error: unknown) =>
-  error instanceof NotebookToolError &&
-  (error.code === "archived" || error.code === "deleted")
-
 // Parks an edit reveal for the cell; the notebook and its editor drain it
 // once mounted, so the cursor lands in the cell even on a cold mount.
 export const revealCellForEditing = (bufferId: number, cellId: string) => {
@@ -93,94 +77,24 @@ export const revealCellForEditing = (bufferId: number, cellId: string) => {
   eventBus.publish(EventType.NOTEBOOK_REVEAL_CELL)
 }
 
-const runCellAutomatically = (bufferId: number, cellId: string) =>
-  withBoundNotebook(bufferId, (controller) =>
-    controller.runCell(cellId, undefined, undefined, {
-      kind: "autoRun",
-      initiator: "user",
-    }),
-  )
-
-// How an automatic run left its cell. "settled": the cell holds the run's
-// result, or something else took the cell over (a newer run of it, its chart,
-// its deletion or the notebook's). "retry": the result was dropped only
-// because the user opened, left or changed the notebook while the run was in
-// flight, so one more run fills the cell. "notRun": the cell is left without a
-// result, and the user is told.
-type AutoRunOutcome = "settled" | "retry" | "notRun"
-
-// A cancelled run's outcome follows its reason alone, the same whether the
-// run was stopped before its SQL was sent or after.
-const cancelledAutoRunOutcome = (reason: RunCancellation): AutoRunOutcome => {
-  switch (reason) {
-    case "superseded":
-    case "mode_changed":
-    case "cell_deleted":
-    case "notebook_archived":
-    case "notebook_deleted":
-      return "settled"
-    case "notebook_left":
-      return "retry"
-    case "result_cleared":
-      return "notRun"
-    case "cancelled":
-      // The cell's Stop button, or the end of the session.
-      return "notRun"
-  }
-}
-
-// Runs that were not cancelled but whose result was not recorded, by the note
-// the controller gives; any other note leaves the cell without a result.
-const UNRECORDED_RUN_OUTCOMES: ReadonlyMap<string, AutoRunOutcome> = new Map([
-  // Recorded; only the request's confirmation is missing.
-  [UNVERIFIED_RUN_NOTE, "settled"],
-  [SUPERSEDED_RUN_NOTE, "settled"],
-  [CELL_DELETED_MID_RUN_NOTE, "settled"],
-  [NOTEBOOK_DELETED_MID_RUN_NOTE, "settled"],
-  [NOTEBOOK_ARCHIVED_MID_RUN_NOTE, "settled"],
-  // A background result is not recorded under a notebook the user opened or
-  // changed, and the open notebook does not run grid cells by itself.
-  [MOUNTED_MID_RUN_NOTE, "retry"],
-  [USER_CHANGED_MID_RUN_NOTE, "retry"],
-])
-
-const autoRunOutcome = (summary: RunCellSummary): AutoRunOutcome => {
-  if (summary.denied !== undefined || summary.skipped !== undefined) {
-    return "notRun"
-  }
-  if (summary.cancelled !== undefined) {
-    return cancelledAutoRunOutcome(summary.cancelled)
-  }
-  if (summary.unverified !== true) return "settled"
-  return UNRECORDED_RUN_OUTCOMES.get(summary.note ?? "") ?? "notRun"
-}
-
-// Runs cells through the auto-run gate, one at a time, so a write statement
-// never runs unattended. A cell that fails or is refused does not stop the
-// others, and the user is told how many did not run. A cell whose result the
-// user's moves dropped is run once more, in the notebook as it is by then
-// (open, or in the background). A cell already running is left to that run,
-// without asking the user. A cell deleted meanwhile is skipped; a notebook
-// closed meanwhile stops the run.
+// Runs cells through the console's automatic run (runConsoleCells: all at
+// once, writes skipped, a dropped result run once more), then tells the user
+// once how many cells were left without a run. A cell or notebook removed
+// meanwhile is not reported.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
 ) => {
-  let notRun = 0
-  for (const cellId of cellIds) {
-    try {
-      let outcome = autoRunOutcome(await runCellAutomatically(bufferId, cellId))
-      if (outcome === "retry") {
-        outcome = autoRunOutcome(await runCellAutomatically(bufferId, cellId))
-      }
-      if (outcome !== "settled") notRun += 1
-    } catch (error) {
-      if (isNotebookGone(error)) break
-      if (isCellGone(error)) continue
-      console.error("Could not run a cell automatically:", error)
-      notRun += 1
+  const outcomes = await runConsoleCells(bufferId, cellIds)
+  // A cell whose result was dropped again on its second run is left without
+  // one too.
+  const notRun = outcomes.filter((outcome) => {
+    if (consoleRunVerdict(outcome) === "settled") return false
+    if ("error" in outcome) {
+      console.error("Could not run a cell automatically:", outcome.error)
     }
-  }
+    return true
+  }).length
   if (notRun > 0) toast.error(cellsNotRunMessage(notRun))
 }
 

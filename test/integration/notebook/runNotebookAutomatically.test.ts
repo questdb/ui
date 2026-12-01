@@ -64,9 +64,9 @@ beforeEach(async () => {
 })
 
 describe("runNotebookAutomatically", () => {
-  it("runs a cell again in the notebook the user opened while its background run was in flight", async () => {
-    // Given an example notebook running its grid cells in the background, the
-    // first cell's query still on the server
+  it("runs the cells again in the notebook the user opened while their background runs were in flight", async () => {
+    // Given an example notebook running its grid cells in the background,
+    // all at once, their queries still on the server
     await seedNotebook([
       sqlCell("g1", "SELECT x FROM trades", 0),
       { id: "md", position: 1, type: "markdown", value: "# Trades" },
@@ -74,9 +74,9 @@ describe("runNotebookAutomatically", () => {
     ])
     const pending = holdQueries()
     const run = runNotebookAutomatically(BUFFER_ID)
-    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
 
-    // When the user opens the notebook, and then the query returns
+    // When the user opens the notebook, and then the queries return
     await beginNotebookMount(BUFFER_ID)
     const openNotebookRunCell = vi.fn<
       Parameters<NotebookController["runCell"]>,
@@ -84,10 +84,15 @@ describe("runNotebookAutomatically", () => {
     >(() => Promise.resolve(ran))
     registerController(openNotebook(openNotebookRunCell))
     pending[0].resolve(dqlResult)
+    pending[1].resolve(dqlResult)
     await run
 
-    // Then the open notebook runs that cell again before the next one, and no
-    // cell is reported as not run
+    // Then the open notebook runs each grid cell once more, and no cell is
+    // reported as not run
+    expect(pending.map((query) => query.sql)).toEqual([
+      "SELECT x FROM trades",
+      "SELECT 2",
+    ])
     expect(openNotebookRunCell.mock.calls).toEqual([
       ["g1", undefined, undefined, USER_AUTO_RUN],
       ["g2", undefined, undefined, USER_AUTO_RUN],

@@ -55,6 +55,7 @@ const droppedByMount = (): RunCellSummary => ({
   queryCount: 1,
   results: ["success"],
   unverified: true,
+  interruption: "mounted",
   note: MOUNTED_MID_RUN_NOTE,
 })
 const superseded = (): RunCellSummary => ({
@@ -73,12 +74,17 @@ const unconfirmed = (): RunCellSummary => ({
   unverified: true,
   note: UNVERIFIED_RUN_NOTE,
 })
-// A run that did not record its result, as both controllers report it.
-const unrecorded = (note: string): RunCellSummary => ({
+// A run that did not record its result, as both controllers report it: with
+// the typed reason and the note they give for it.
+const unrecorded = (
+  note: string,
+  reason: Pick<RunCellSummary, "interruption" | "cancelled" | "storageFull">,
+): RunCellSummary => ({
   success: false,
   queryCount: 0,
   results: [],
   unverified: true,
+  ...reason,
   note,
 })
 // The live controller's report of a run cancelled after its SQL was sent.
@@ -144,52 +150,66 @@ const RUN_OUTCOMES: Array<{
   { run: "a write the gate skips", summary: skipped(), expected: "notRun" },
   {
     run: "a background run the user opened the notebook during",
-    summary: unrecorded(MOUNTED_MID_RUN_NOTE),
+    summary: unrecorded(MOUNTED_MID_RUN_NOTE, { interruption: "mounted" }),
     expected: "retry",
   },
   {
     run: "a background run the user changed the notebook during",
-    summary: unrecorded(USER_CHANGED_MID_RUN_NOTE),
+    summary: unrecorded(USER_CHANGED_MID_RUN_NOTE, {
+      interruption: "user_changed",
+    }),
     expected: "retry",
   },
   {
     run: "a run whose SQL changed while it ran",
-    summary: unrecorded(CELL_CHANGED_MID_RUN_NOTE),
+    summary: unrecorded(CELL_CHANGED_MID_RUN_NOTE, {
+      interruption: "cell_changed",
+    }),
     expected: "notRun",
   },
   {
     run: "a run whose SQL changed before it started",
-    summary: unrecorded(CELL_CHANGED_BEFORE_RUN_NOTE),
+    summary: unrecorded(CELL_CHANGED_BEFORE_RUN_NOTE, {
+      interruption: "cell_changed",
+    }),
     expected: "notRun",
   },
   {
     run: "a run full storage could not record",
-    summary: unrecorded(STORAGE_FULL_RUN_NOTE),
+    summary: unrecorded(STORAGE_FULL_RUN_NOTE, { storageFull: true }),
     expected: "notRun",
   },
   {
     run: "a run whose result was cleared while it ran",
-    summary: unrecorded(RESULT_CLEARED_MID_RUN_NOTE),
+    summary: unrecorded(RESULT_CLEARED_MID_RUN_NOTE, {
+      cancelled: "result_cleared",
+    }),
     expected: "notRun",
   },
   {
     run: "a run a newer run of the cell replaced",
-    summary: unrecorded(SUPERSEDED_RUN_NOTE),
+    summary: unrecorded(SUPERSEDED_RUN_NOTE, { cancelled: "superseded" }),
     expected: "settled",
   },
   {
     run: "a run of a cell deleted while it ran",
-    summary: unrecorded(CELL_DELETED_MID_RUN_NOTE),
+    summary: unrecorded(CELL_DELETED_MID_RUN_NOTE, {
+      cancelled: "cell_deleted",
+    }),
     expected: "settled",
   },
   {
     run: "a run of a notebook deleted while it ran",
-    summary: unrecorded(NOTEBOOK_DELETED_MID_RUN_NOTE),
+    summary: unrecorded(NOTEBOOK_DELETED_MID_RUN_NOTE, {
+      cancelled: "notebook_deleted",
+    }),
     expected: "settled",
   },
   {
     run: "a run of a notebook closed while it ran",
-    summary: unrecorded(NOTEBOOK_ARCHIVED_MID_RUN_NOTE),
+    summary: unrecorded(NOTEBOOK_ARCHIVED_MID_RUN_NOTE, {
+      cancelled: "notebook_archived",
+    }),
     expected: "settled",
   },
   ...(
@@ -247,6 +267,26 @@ describe("runCellsAutomatically", () => {
       kind: "autoRun",
       initiator: "user",
     })
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("starts every cell's run before any of them ends", async () => {
+    // Given two cells whose runs the server holds
+    const finish: Array<(summary: RunCellSummary) => void> = []
+    const held = () =>
+      new Promise<RunCellSummary>((resolve) => {
+        finish.push(resolve)
+      })
+    const runCell = bindNotebook({ a: held, b: held })
+
+    // When they are run automatically
+    const running = runCellsAutomatically(1, ["a", "b"])
+
+    // Then both are running at once, and the run ends once both do, with
+    // nothing reported
+    await vi.waitFor(() => expect(runCell).toHaveBeenCalledTimes(2))
+    finish.forEach((resolve) => resolve(ran()))
+    await running
     expect(toastError).not.toHaveBeenCalled()
   })
 
@@ -389,7 +429,7 @@ describe("runCellsAutomatically", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
-  it("stops quietly when the notebook is closed meanwhile", async () => {
+  it("reports nothing when the notebook is closed meanwhile", async () => {
     // Given a notebook closed while its first cell runs
     const runCell = bindNotebook({
       a: () => Promise.reject(new NotebookToolError("archived", "closed")),
@@ -399,8 +439,10 @@ describe("runCellsAutomatically", () => {
     // When the cells are run automatically
     await runCellsAutomatically(1, ["a", "b"])
 
-    // Then no other cell runs and nothing is reported
-    expect(runCell).toHaveBeenCalledTimes(1)
+    // Then the closed cell is not run again, and nothing is reported. The
+    // cells run in parallel (the user's reconciliation decision), so the
+    // second one had started before the first one found its notebook closed.
+    expect(runCell.mock.calls.map(([cellId]) => cellId)).toEqual(["a", "b"])
     expect(toastError).not.toHaveBeenCalled()
   })
 })

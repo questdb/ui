@@ -42,6 +42,12 @@ import {
   type NotebookViewState,
 } from "../../../src/store/notebook"
 import type { CellResultStatusReader } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import type { CellRunOutcome } from "../../../src/scenes/Editor/Notebook/notebookUtils"
+import type { RunCellSummary } from "../../../src/utils/notebooks/notebookController"
+import {
+  consoleRunVerdict,
+  type ConsoleRunVerdict,
+} from "../../../src/utils/notebooks/runConsoleCells"
 
 const unrequested: CellResultStatusReader = () => "unrequested"
 
@@ -522,6 +528,134 @@ describe("createNotebookController — live runCell supersession", () => {
     expect(summary.success).toBe(false)
     expect(summary.queryCount).toBe(0)
   })
+
+  // Every way the open notebook's runner ends a run, with the typed reason
+  // the agent and the console read from the summary, and the console's
+  // verdict on it (settled.md). A run the runner did not record always
+  // carries its reason; one without a reason holds its own result or had
+  // nothing to run.
+  const LIVE_ENDINGS: Array<{
+    ending: string
+    outcome: CellRunOutcome
+    sql?: string
+    reason: Partial<RunCellSummary>
+    verdict: ConsoleRunVerdict
+  }> = [
+    {
+      ending: "the gate denies it",
+      outcome: {
+        ok: false,
+        superseded: false,
+        denied: "PERMISSION_DENIED",
+        deniedCode: "permission",
+      },
+      reason: { denied: "PERMISSION_DENIED", deniedCode: "permission" },
+      verdict: "notRun",
+    },
+    {
+      ending: "the gate skips its write",
+      outcome: { ok: false, superseded: false, skipped: "AUTO_RUN_SKIPPED" },
+      reason: { skipped: "AUTO_RUN_SKIPPED" },
+      verdict: "notRun",
+    },
+    {
+      ending: "the user stops it before its SQL is sent",
+      outcome: {
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled: "cancelled",
+      },
+      reason: { cancelled: "cancelled" },
+      verdict: "notRun",
+    },
+    {
+      ending: "the user leaves the notebook while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_left" },
+      reason: { cancelled: "notebook_left" },
+      verdict: "retry",
+    },
+    {
+      ending: "a newer run replaces it without naming a cause",
+      outcome: { ok: true, superseded: true },
+      reason: { cancelled: "superseded" },
+      verdict: "settled",
+    },
+    {
+      ending: "its result is cleared while it runs",
+      outcome: { ok: true, superseded: false, resultCleared: true },
+      reason: { cancelled: "result_cleared" },
+      verdict: "notRun",
+    },
+    {
+      ending: "its SQL changes while it runs",
+      outcome: { ok: true, superseded: false, cellChanged: true },
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+    },
+    {
+      ending: "its SQL changes before it starts",
+      outcome: {
+        ok: false,
+        superseded: false,
+        cellChanged: true,
+        notStarted: true,
+      },
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+    },
+    {
+      ending: "the SQL the agent read is no longer the cell's",
+      outcome: { ok: true, superseded: false },
+      sql: "SELECT stale",
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+    },
+    {
+      ending: "it records its result",
+      outcome: { ok: true, superseded: false, result: dmlResult(2) },
+      reason: {},
+      verdict: "settled",
+    },
+    {
+      ending: "it is left to the cell's run in flight",
+      outcome: { ok: false, superseded: false },
+      reason: {},
+      verdict: "settled",
+    },
+  ]
+  const REASON_FIELDS = [
+    "cancelled",
+    "interruption",
+    "storageFull",
+    "denied",
+    "deniedCode",
+    "skipped",
+  ] as const
+
+  it.each(LIVE_ENDINGS)(
+    "names why a run was not recorded when $ending",
+    async ({ outcome, sql, reason, verdict }) => {
+      // Given the open notebook's runner ending the run this way
+      const snapshot = () => [cellWith(dmlResult(1))]
+      const controller = createNotebookController(1, {
+        current: liveActions(snapshot, () => Promise.resolve(outcome)),
+      })
+
+      // When the agent or the console runs the cell
+      const summary = await controller.runCell(cellId, undefined, sql)
+
+      // Then the summary carries exactly that reason, and the console's
+      // verdict follows from it
+      const reasons = Object.fromEntries(
+        REASON_FIELDS.flatMap((field) =>
+          summary[field] === undefined ? [] : [[field, summary[field]]],
+        ),
+      )
+      expect(reasons).toEqual(reason)
+      expect(consoleRunVerdict({ cellId, summary })).toBe(verdict)
+    },
+  )
 })
 
 describe("mount handoff", () => {

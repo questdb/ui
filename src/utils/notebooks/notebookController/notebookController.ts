@@ -77,6 +77,9 @@ export type RunCellSummary = {
   // A run whose result was not recorded because the notebook changed under
   // it: the user opened it ("mounted"), or edited it or the cell.
   interruption?: "mounted" | "user_changed" | "cell_changed"
+  // A background run whose result could not be recorded: the browser's
+  // storage is full.
+  storageFull?: true
 }
 
 // `initiator: "user"` marks an edit the console makes for the user (a query
@@ -303,6 +306,7 @@ export const createNotebookController = (
         return {
           ...summarizeCellResults(undefined),
           unverified: true,
+          interruption: "cell_changed",
           note: CELL_CHANGED_BEFORE_RUN_NOTE,
         }
       }
@@ -338,10 +342,20 @@ export const createNotebookController = (
         return cancelledBeforeLaunchSummary(cancelled)
       }
       if (superseded || cellChanged || resultCleared) {
+        // Every run the runner did not record names why: a newer run or a
+        // cleared result when nothing aborted it, or its changed SQL.
+        const cause =
+          cancelled ??
+          (superseded
+            ? "superseded"
+            : resultCleared
+              ? "result_cleared"
+              : undefined)
         return {
           ...summarizeCellResults(undefined),
           unverified: true,
-          ...(cancelled !== undefined ? { cancelled } : {}),
+          ...(cause !== undefined ? { cancelled: cause } : {}),
+          ...(cellChanged ? { interruption: "cell_changed" as const } : {}),
           note: notStarted
             ? CELL_CHANGED_BEFORE_RUN_NOTE
             : resultCleared
