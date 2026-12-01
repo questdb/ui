@@ -75,6 +75,7 @@ const CANCELLED_VERDICTS = {
   notebook_archived: "settled",
   notebook_deleted: "settled",
   notebook_left: "retry",
+  agent_switched: "retry",
   result_cleared: "notRun",
   cancelled: "notRun",
 } satisfies Record<RunCancellation, ConsoleRunVerdict>
@@ -106,7 +107,11 @@ const STATES: Array<{
   expected: ConsoleRunVerdict
   reason?: keyof typeof SUMMARY_FIELDS
 }> = [
-  { state: "a recorded run", outcome: ran("a", recorded()), expected: "settled" },
+  {
+    state: "a recorded run",
+    outcome: ran("a", recorded()),
+    expected: "settled",
+  },
   {
     state: "a recorded run whose request was not confirmed",
     outcome: ran(
@@ -225,9 +230,7 @@ describe("consoleRunVerdict", () => {
     const covered = new Set(STATES.map(({ reason }) => reason))
 
     // Then every reason has a state
-    expect(reasons.filter((field) => !covered.has(field as never))).toEqual(
-      [],
-    )
+    expect(reasons.filter((field) => !covered.has(field as never))).toEqual([])
   })
 
   it.each(STATES.filter(({ reason }) => reason !== undefined))(

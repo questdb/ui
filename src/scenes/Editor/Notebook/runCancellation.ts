@@ -43,7 +43,8 @@ export const NOTEBOOK_ARCHIVED_MID_RUN_NOTE =
 // carry it on the abort signal so both exits can report it.
 // "notebook_left": the open notebook unmounted because the user left it; a
 // notebook unmounted by its tab's removal is "notebook_archived" or
-// "notebook_deleted" instead.
+// "notebook_deleted" instead, and one an agent's activate_tab or
+// activate_notebook switched away from is "agent_switched".
 export type RunCancelReason =
   | "result_cleared"
   | "mode_changed"
@@ -51,6 +52,7 @@ export type RunCancelReason =
   | "notebook_archived"
   | "notebook_deleted"
   | "notebook_left"
+  | "agent_switched"
   | "superseded"
 
 // The removal of a notebook's tab, which stops the notebook's runs.
@@ -58,6 +60,10 @@ export type NotebookRemovalReason = Extract<
   RunCancelReason,
   "notebook_archived" | "notebook_deleted"
 >
+
+// Why the open notebook unmounted, when something other than the user leaving
+// it did: its tab's removal, or an agent's switch to another tab.
+export type NotebookEndReason = NotebookRemovalReason | "agent_switched"
 
 // A signal aborted without a known reason (the tool call itself was aborted).
 export type RunCancellation = RunCancelReason | "cancelled"
@@ -69,6 +75,7 @@ const RUN_CANCEL_REASONS: ReadonlySet<string> = new Set<RunCancelReason>([
   "notebook_archived",
   "notebook_deleted",
   "notebook_left",
+  "agent_switched",
   "superseded",
 ])
 
@@ -96,6 +103,8 @@ const describeRunCancellation = (reason: RunCancellation): string => {
       return "the notebook was deleted"
     case "notebook_left":
       return "the user left the notebook"
+    case "agent_switched":
+      return "the agent switched to another tab (activate_tab or activate_notebook)"
     case "superseded":
       return "a newer run of this cell started"
     case "cancelled":
@@ -138,6 +147,12 @@ const NOTEBOOK_LEFT_MID_RUN_NOTE =
   "the result was not recorded. Call get_notebook_state to see the current " +
   "cell state, and verify before re-running anything with side effects."
 
+const AGENT_SWITCHED_MID_RUN_NOTE =
+  "Run completed, but the agent switched to another tab (activate_tab or " +
+  "activate_notebook) while it was running, so the result was not recorded. " +
+  "Call get_notebook_state to see the current cell state, and verify before " +
+  "re-running anything with side effects."
+
 const CANCELLED_MID_RUN_NOTE =
   "Run completed, but it was cancelled while it was running, so the result " +
   "was not recorded. Call get_notebook_state to see the current cell state, " +
@@ -157,6 +172,8 @@ export const midRunCancellationNote = (reason: RunCancellation): string => {
       return NOTEBOOK_DELETED_MID_RUN_NOTE
     case "notebook_left":
       return NOTEBOOK_LEFT_MID_RUN_NOTE
+    case "agent_switched":
+      return AGENT_SWITCHED_MID_RUN_NOTE
     case "superseded":
       return SUPERSEDED_RUN_NOTE
     case "cancelled":

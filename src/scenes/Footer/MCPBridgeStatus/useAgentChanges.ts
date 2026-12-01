@@ -87,6 +87,7 @@ export const useAgentChanges = (): AgentChanges => {
     const activated = await workspace.activateNotebook(
       latest.bufferId,
       latest.cellId,
+      "user",
     )
     if (!activated) {
       toast.error("Could not open the notebook. It may have been deleted.")

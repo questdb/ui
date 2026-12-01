@@ -7,8 +7,8 @@ import { runCellsAfterApply, type CellRunOutcome } from "./runCellsAfterApply"
 // How the console's automatic run left a cell. "settled": the cell holds the
 // run's result, or something else took the cell over (a newer run of it, its
 // chart, its deletion or the notebook's). "retry": the result was dropped
-// only because the notebook was opened, left or changed while the run was in
-// flight, so one more run fills the cell. "notRun": the cell is left without
+// only because the notebook was opened, left or changed, or an agent
+// switched tabs, while the run was in flight, so one more run fills the cell. "notRun": the cell is left without
 // a result, and the user is told.
 export type ConsoleRunVerdict = "settled" | "retry" | "notRun"
 
@@ -23,6 +23,7 @@ const cancelledVerdict = (cause: RunCancellation): ConsoleRunVerdict => {
     case "notebook_deleted":
       return "settled"
     case "notebook_left":
+    case "agent_switched":
       return "retry"
     case "result_cleared":
       return "notRun"
@@ -89,10 +90,9 @@ const runOnce = (bufferId: number, cellIds: string[]) =>
 
 // The console's own automatic run of a notebook's cells (example dashboards,
 // the Schema "Query" notebook, imported notebooks): every cell runs at once,
-// in the open notebook or in the background, and a cell whose result was
-// dropped only because the notebook was opened, left or changed meanwhile
-// runs once more, in the notebook as it is by then. Resolves each cell's
-// final outcome, in the order asked.
+// in the open notebook or in the background, and a cell whose verdict is
+// "retry" runs once more, in the notebook as it is by then. Resolves each
+// cell's final outcome, in the order asked.
 export const runConsoleCells = async (
   bufferId: number,
   cellIds: string[],

@@ -8,6 +8,7 @@ import {
   beginNotebookMount,
   forgetBuffer,
   getController,
+  noteAgentSwitchedAway,
   noteNotebookRemoval,
   openNotebookEndReason,
   registerController,
@@ -214,5 +215,45 @@ describe("openNotebookEndReason", () => {
 
     // Then its runs stop with the deletion
     expect(openNotebookEndReason(BUFFER)).toBe("notebook_deleted")
+  })
+
+  it("names an agent's switch to another tab noted before the unmount", () => {
+    // Given an agent's activate_tab or activate_notebook switching away from
+    // the open notebook
+    noteAgentSwitchedAway(BUFFER)
+
+    // When its open notebook unmounts
+    const reason = openNotebookEndReason(BUFFER)
+
+    // Then its runs stop because the agent switched tabs, not because the
+    // user left; another notebook is unaffected
+    expect(reason).toBe("agent_switched")
+    expect(openNotebookEndReason(BUFFER + 1)).toBe("notebook_left")
+  })
+
+  it.each(["notebook_deleted", "notebook_archived"] as const)(
+    "keeps the %s removal when an agent's switch is noted after it",
+    (removal) => {
+      // Given a removed tab, then an agent's switch away from it
+      noteNotebookRemoval(BUFFER, removal)
+      noteAgentSwitchedAway(BUFFER)
+
+      // When its open notebook unmounts
+      // Then its runs stop with the removal
+      expect(openNotebookEndReason(BUFFER)).toBe(removal)
+    },
+  )
+
+  it("forgets an agent's switch once the notebook is mounted again", async () => {
+    // Given a notebook an agent switched away from, then opened again
+    await seedStoredNotebook()
+    noteAgentSwitchedAway(BUFFER)
+    await beginNotebookMount(BUFFER)
+
+    // When the user leaves it
+    const reason = openNotebookEndReason(BUFFER)
+
+    // Then its runs stop because the user left it
+    expect(reason).toBe("notebook_left")
   })
 })

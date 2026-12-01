@@ -115,8 +115,10 @@ const CANCELLED_RUN_OUTCOMES = {
   cell_deleted: "settled",
   notebook_archived: "settled",
   notebook_deleted: "settled",
-  // The user left the notebook: the cell runs once more, in the background.
+  // The user left the notebook, or an agent switched to another tab: the
+  // cell runs once more, in the background.
   notebook_left: "retry",
+  agent_switched: "retry",
   // The cell's result was discarded while it ran.
   result_cleared: "notRun",
   // The cell's Stop button, which must not be overridden, or the end of the

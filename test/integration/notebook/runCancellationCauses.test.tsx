@@ -23,6 +23,12 @@ import {
 import { db } from "../../../src/store/db"
 import { StoreKey } from "../../../src/utils/localStorage/types"
 import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
+import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
+import {
+  useAgentChanges,
+  type AgentChanges,
+} from "../../../src/scenes/Footer/MCPBridgeStatus/useAgentChanges"
+import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import {
   __resetNotebookAIBridgeForTests,
   requireWorkspace,
@@ -36,6 +42,9 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import type { Client } from "../../../src/utils/questdb/client"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
+import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
+import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import {
   clearStatementClassCache,
   type Permissions,
@@ -79,6 +88,7 @@ const CAUSE_WORDS: Record<RunCancellation, RegExp> = {
   notebook_archived: /the notebook was archived/,
   notebook_deleted: /the notebook was deleted/,
   notebook_left: /the user left the notebook/,
+  agent_switched: /the agent switched to another tab/,
   superseded: /a newer run of this cell started/,
   cancelled: /was cancelled/,
 }
@@ -102,6 +112,31 @@ const callTool = (tool: string, args: Record<string, unknown>) =>
     () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
     new AbortController().signal,
   )
+// The same tool from an MCP client, through the bridge's dispatch.
+const callMcpTool = (tool: string, args: Record<string, unknown>) =>
+  dispatchMCPTool(
+    {
+      v: EXPECTED_MCP_VERSION,
+      type: "tool_call",
+      requestId: `r-${tool}`,
+      name: tool,
+      arguments: args,
+      deadlineMs: 15_000,
+    },
+    {
+      modelToolsClient: createModelToolsClient({} as Client),
+      freshness: createNotebookFreshness(),
+      metaToolContext: {
+        getActiveBufferId: () => null,
+        getWorkspace: () => null,
+        getDigest: () => null,
+      },
+      permissions: { get: () => allGranted, consumeDirty: () => false },
+      validateSql: () =>
+        Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+      signal: new AbortController().signal,
+    },
+  )
 const resultOf = async (call: ReturnType<typeof callTool>) => {
   const { content, is_error } = await call
   expect(is_error, content).toBeUndefined()
@@ -112,6 +147,13 @@ let editor: EditorContext
 const Probe = () => {
   editor = useEditor()
   return <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+}
+
+// The footer's notice of the agent's changes, whose View the user clicks.
+let agentChanges: AgentChanges
+const AgentChangesProbe = () => {
+  agentChanges = useAgentChanges()
+  return null
 }
 
 type Tabs = { sql: number; notebook: number; other: number; closed: number }
@@ -170,6 +212,7 @@ const openConsole = async (server: HeldServer, tabs: Tabs) => {
           <NotebookWorkspaceBridge />
           <OpenNotebook />
           <Probe />
+          <AgentChangesProbe />
         </EditorProvider>
       </ServerConnection>
     </SettingContext.Provider>,
@@ -267,7 +310,7 @@ const STOPS: Array<{
   {
     stop: "the agent activates another tab at the user's request",
     end: (tabs) => callTool("activate_tab", { buffer_id: tabs.sql }),
-    cancelled: "notebook_left",
+    cancelled: "agent_switched",
     fate: "open",
   },
   {
@@ -277,6 +320,33 @@ const STOPS: Array<{
         buffer_id: tabs.other,
         cell_to_focus: "o1",
       }),
+    cancelled: "agent_switched",
+    fate: "open",
+  },
+  {
+    stop: "an MCP client activates another tab",
+    end: (tabs) => callMcpTool("activate_tab", { buffer_id: tabs.sql }),
+    cancelled: "agent_switched",
+    fate: "open",
+  },
+  {
+    stop: "an MCP client opens another notebook",
+    end: (tabs) =>
+      callMcpTool("activate_notebook", {
+        buffer_id: tabs.other,
+        cell_to_focus: "o1",
+      }),
+    cancelled: "agent_switched",
+    fate: "open",
+  },
+  {
+    // The same workspace operation as activate_notebook, started by the user.
+    stop: "the user views the agent's change to another notebook",
+    end: async (tabs) => {
+      emitAgentEdit({ bufferId: tabs.other, cellId: "o1" })
+      await vi.waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
+      await agentChanges.view()
+    },
     cancelled: "notebook_left",
     fate: "open",
   },
@@ -402,9 +472,14 @@ describe("the agent's workspace operations", () => {
       "the agent closes the notebook with the retired delete_notebook",
     ],
     deleteTab: ["the agent deletes the notebook with delete_tab"],
-    activateTab: ["the agent activates another tab at the user's request"],
+    activateTab: [
+      "the agent activates another tab at the user's request",
+      "an MCP client activates another tab",
+    ],
     activateNotebook: [
       "the agent opens another notebook at the user's request",
+      "an MCP client opens another notebook",
+      "the user views the agent's change to another notebook",
     ],
   }
 
@@ -527,6 +602,80 @@ describe("the console's automatic run of the open notebook's cell", () => {
       unmount()
     },
   )
+})
+
+describe("the console's automatic run of the open notebook's cell, when the agent switches tabs", () => {
+  it.each(PHASES)(
+    "runs the cell once more in the background when the switch lands $phase",
+    async ({ reach }) => {
+      // Given the console runs the open notebook's cell by itself
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      let autoRun = Promise.resolve()
+      act(() => {
+        autoRun = runCellsAutomatically(tabs.notebook, ["c1"])
+      })
+      await reach(server)
+      const sentBefore = server.queries.length
+
+      // When the agent switches to another tab, and the server answers
+      // everything the cell sends from then on
+      await act(async () => {
+        await callTool("activate_tab", { buffer_id: tabs.sql })
+      })
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toHaveLength(sentBefore + 1))
+      act(() => server.completeQuery(sentBefore))
+      await act(() => autoRun)
+
+      // Then the cell was sent once more, its result saved in the
+      // background, and the user is not told it could not be run
+      expect(server.queries).toEqual(Array(sentBefore + 1).fill(SQL))
+      expect(await loadCellSnapshot(tabs.notebook, "c1")).toMatchObject({
+        results: [{ type: "dql", query: SQL }],
+      })
+      expect(toastError).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
+})
+
+describe("a notebook an agent switched away from", () => {
+  it("reports its runs as left, not switched, when the user returns and leaves it", async () => {
+    // Given a notebook the agent switched away from, then the user opened
+    // again
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    await act(async () => {
+      await callTool("activate_tab", { buffer_id: tabs.sql })
+    })
+    await waitFor(() => expect(getController(tabs.notebook)).toBeUndefined())
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+      )
+    })
+    await waitFor(() => expect(getController(tabs.notebook)).toBeDefined())
+    const run = resultOf(
+      callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+    )
+    await waitFor(() => expect(server.validations).toHaveLength(1))
+
+    // When the user activates another tab
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.sql)) as Buffer,
+      )
+    })
+
+    // Then the run says the user left the notebook
+    const result = await run
+    expect(result.cancelled).toBe("notebook_left")
+    expect(causesNamedBy(result.note as string)).toEqual(["notebook_left"])
+    unmount()
+  })
 })
 
 describe("a closed notebook the user reopens", () => {

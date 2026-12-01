@@ -92,6 +92,10 @@ describe("the notes of a cancelled run", () => {
       words: /the user left the notebook/,
       notStartedNextStep: /get_notebook_state.*safe to re-run/,
     },
+    agent_switched: {
+      words: /the agent switched to another tab/,
+      notStartedNextStep: /get_notebook_state.*safe to re-run/,
+    },
     superseded: {
       words: /a newer run of this cell started/,
       notStartedNextStep: /get_notebook_state.*safe to re-run/,

@@ -98,6 +98,7 @@ import {
 import {
   getController,
   forgetBuffer,
+  noteAgentSwitchedAway,
   noteNotebookRemoval,
   releaseArchivedBuffer,
   withBoundNotebookReadOnly,
@@ -166,7 +167,13 @@ export type EditorContext = {
   activeBuffer: Buffer
   setActiveBuffer: (
     buffer: Buffer,
-    options?: { focus?: boolean; fromSearch?: boolean },
+    options?: {
+      focus?: boolean
+      fromSearch?: boolean
+      // An agent's switch (activate_tab, activate_notebook) is named to the
+      // runs of the notebook it leaves; a user's switch is not.
+      initiator?: "user" | "agent"
+    },
   ) => Promise<void>
   addBuffer: (
     buffer?: Partial<Buffer>,
@@ -501,7 +508,10 @@ export const EditorProvider: React.FC = ({ children }) => {
   }, [])
 
   const setActiveBuffer = useCallback(
-    (buffer: Buffer, options?: { focus?: boolean; fromSearch?: boolean }) => {
+    (
+      buffer: Buffer,
+      options?: Parameters<EditorContext["setActiveBuffer"]>[1],
+    ) => {
       const switchBuffer = async () => {
         try {
           const currentActiveBufferId = (await bufferStore.getActiveId())?.value
@@ -535,6 +545,15 @@ export const EditorProvider: React.FC = ({ children }) => {
             !previousBuffer.isTemporary
               ? pushRecentBuffer(recentIds, previousBuffer.id as number)
               : recentIds
+          // Before the switch unmounts the open notebook: its runs report the
+          // agent's switch, not the user leaving.
+          if (
+            options?.initiator === "agent" &&
+            previousBuffer?.notebookViewState &&
+            previousBuffer.id !== buffer.id
+          ) {
+            noteAgentSwitchedAway(previousBuffer.id as number)
+          }
           activeBufferRef.current = buffer
           focusEditorOnMountRef.current = options?.focus !== false
           setActiveBufferState(buffer)

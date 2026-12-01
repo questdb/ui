@@ -102,6 +102,7 @@ export {
   beginNotebookMount,
   cancelNotebookMount,
   forgetBuffer,
+  noteAgentSwitchedAway,
   noteNotebookRemoval,
   openNotebookEndReason,
   releaseArchivedBuffer,

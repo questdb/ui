@@ -43,9 +43,13 @@ export type NotebookWorkspaceController = {
   activateTab: (bufferId: number) => Promise<void>
   renameTab: (bufferId: number, label: string) => Promise<void>
   deleteTab: (bufferId: number) => Promise<void>
+  // `initiator`: the agent's activate_notebook, or the user's View on an
+  // agent's change. The runs of the notebook it leaves name the agent's
+  // switch only.
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
+    initiator: "user" | "agent",
   ) => Promise<boolean>
 }
 

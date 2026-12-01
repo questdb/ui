@@ -202,7 +202,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
               "Cannot switch tabs while a script is running. Wait for it to finish, then retry.",
             )
           }
-          await setActiveBuffer(target)
+          await setActiveBuffer(target, { initiator: "agent" })
         }
       },
       async renameTab(bufferId, label) {
@@ -228,7 +228,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         assertNotRunningScript(bufferId, "delete")
         await deleteBuffer(bufferId, AGENT_REMOVAL)
       },
-      async activateNotebook(bufferId, cellToFocus) {
+      async activateNotebook(bufferId, cellToFocus, initiator) {
         // The buffer is claimed by the live side (it is, or is becoming, the
         // active tab): a Dexie write here would land beneath the mounted
         // provider and be clobbered by its next persist. Route the focus
@@ -239,7 +239,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             return false
           }
           if (activeBufferRef.current.id !== bufferId) {
-            await setActiveBuffer(target)
+            await setActiveBuffer(target, { initiator })
           }
           const cells =
             (await getController(bufferId)?.readView())?.cells ??
@@ -287,7 +287,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           return buffer
         })
         if (!target) return false
-        await setActiveBuffer(target)
+        await setActiveBuffer(target, { initiator })
         return true
       },
     })

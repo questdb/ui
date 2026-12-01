@@ -11,6 +11,7 @@ import {
 } from "../../../utils/questdb/requestLimiter"
 import {
   __resetNotebookControllerForTests,
+  noteAgentSwitchedAway,
   noteNotebookRemoval,
 } from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
@@ -116,6 +117,14 @@ describe("useCellExecution when its notebook goes away", () => {
         renderer.unmount()
       },
       cancelled: "notebook_archived",
+    },
+    {
+      ending: "an agent switches to another tab",
+      end: (renderer: ReactTestRenderer) => {
+        noteAgentSwitchedAway(1)
+        renderer.unmount()
+      },
+      cancelled: "agent_switched",
     },
     {
       ending: "the session ends",
