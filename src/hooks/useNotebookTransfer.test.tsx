@@ -15,7 +15,9 @@ import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapsh
 import {
   createTransferCells,
   createTransferView,
+  type NotebookTransferSource,
 } from "../utils/notebooks/notebookTransfer"
+import type { NotebookTransferRequest } from "./useNotebookTransfer"
 
 const mocks = vi.hoisted(() => ({
   buffers: [],
@@ -25,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
   editorBusy: false,
+  // The live active tab id, as EditorProvider's getActiveBufferId reads it.
+  activeBufferId: 1,
+  getActiveBufferId: () => mocks.activeBufferId,
 }))
 vi.mock("../providers/EditorProvider", () => ({ useEditor: () => mocks }))
 vi.mock("./useEditorBusy", () => ({
@@ -77,6 +82,7 @@ const mount = () => {
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.activeBufferId = 1
   const buffer = {
     id: 42,
     label: "Notebook",
@@ -443,4 +449,125 @@ describe("notebook transfer re-entry", () => {
     expect(second().busy).toBe(false)
     authSessionState.endSession()
   })
+})
+
+// Every transfer entry point, by its source. A new source fails to compile
+// until it is listed here.
+const TRANSFER_ENTRY_POINTS = {
+  result_grid: {},
+  result_chart: { queries: [{ sql: "select 1", mode: "draw" }] },
+  result_monitor: { monitor: true },
+  editor_split: {},
+  editor_single: {},
+  editor_run: { compare: true, runBatch: { stopAfterFailure: true } },
+  shared_sql: {
+    compare: true,
+    runBatch: { sharedSql: "select 1; select 2", stopAfterFailure: false },
+  },
+} satisfies Record<
+  NotebookTransferSource,
+  Partial<Omit<NotebookTransferRequest, "source">>
+>
+const entryPoints = Object.entries(TRANSFER_ENTRY_POINTS).map(
+  ([source, extra]) => ({
+    source: source as NotebookTransferSource,
+    request: {
+      ...request,
+      ...extra,
+      source: source as NotebookTransferSource,
+      sourceBufferId: 1,
+    } as NotebookTransferRequest,
+    background: ("runBatch" in extra
+      ? "Notebook was created. Its queries haven’t run."
+      : "Notebook is ready. Open its tab once the editor finishes running.") as string,
+  }),
+)
+
+describe("notebook transfer activation", () => {
+  // The user's tab when the transfer started is 1; they may switch tabs while
+  // the notebook is created and its results are written.
+  it.each(
+    entryPoints.flatMap((entry) => [
+      { ...entry, when: "before the activation", activeAtLookup: 2 },
+      { ...entry, when: "while the activation waits", activeAtLookup: 1 },
+    ]),
+  )(
+    "keeps the notebook in the background after the user switched tabs $when: $source",
+    async ({ request, background, activeAtLookup }) => {
+      // Given a transfer started on tab 1, whose notebook lookup is pending
+      const lookup = deferred<unknown>()
+      mocks.getById.mockReturnValue(lookup.promise)
+      // The switch queue runs the activation after the user's own switch,
+      // which leaves tab 2 active.
+      mocks.setActiveBuffer.mockImplementation(
+        (_buffer, options?: { canActivate?: () => boolean }) => {
+          mocks.activeBufferId = 2
+          return Promise.resolve(options?.canActivate?.() ?? true)
+        },
+      )
+      const hook = mount()
+      let transfer!: Promise<void>
+      await act(async () => {
+        transfer = hook().transfer(request)
+        await Promise.resolve()
+      })
+      expect(mocks.getById).toHaveBeenCalledWith(42)
+
+      // When the user switches to tab 2 before the lookup ends, or only
+      // while the activation waits in the switch queue
+      mocks.activeBufferId = activeAtLookup
+      await act(async () => {
+        lookup.resolve({ id: 42, label: "Notebook" })
+        await transfer
+      })
+
+      // Then the notebook stays in the background with the info toast
+      expect(mocks.info).toHaveBeenCalledTimes(1)
+      expect(mocks.info).toHaveBeenCalledWith(background)
+      expect(mocks.activeBufferId).toBe(2)
+      expect(trackEvent).not.toHaveBeenCalledWith(
+        ConsoleEvent.NOTEBOOK_TRANSFER,
+        expect.anything(),
+      )
+      expect(mocks.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(entryPoints)(
+    "brings the notebook to the front while the user's tab is still active: $source",
+    async ({ request }) => {
+      // Given a transfer started on tab 1, whose notebook lookup is pending
+      const lookup = deferred<unknown>()
+      mocks.getById.mockReturnValue(lookup.promise)
+      mocks.setActiveBuffer.mockImplementation(
+        (_buffer, options?: { canActivate?: () => boolean }) =>
+          Promise.resolve(options?.canActivate?.() ?? true),
+      )
+      const hook = mount()
+      let transfer!: Promise<void>
+      await act(async () => {
+        transfer = hook().transfer(request)
+        await Promise.resolve()
+      })
+
+      // When the user visits tab 2 and returns to tab 1 before it ends
+      mocks.activeBufferId = 2
+      mocks.activeBufferId = 1
+      await act(async () => {
+        lookup.resolve({ id: 42, label: "Notebook" })
+        await transfer
+      })
+
+      // Then the notebook is activated, with no info toast
+      expect(mocks.setActiveBuffer).toHaveBeenCalledWith(
+        { id: 42, label: "Notebook" },
+        expect.objectContaining({ focus: true }),
+      )
+      expect(mocks.info).not.toHaveBeenCalled()
+      expect(trackEvent).toHaveBeenCalledWith(
+        ConsoleEvent.NOTEBOOK_TRANSFER,
+        expect.objectContaining({ source: request.source, notebookId: 42 }),
+      )
+    },
+  )
 })

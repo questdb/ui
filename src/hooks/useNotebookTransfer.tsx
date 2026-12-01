@@ -35,6 +35,9 @@ export type NotebookTransferRequest = {
   label?: string
   monitor?: boolean
   compare?: boolean
+  // An extra condition for bringing the notebook to the front, checked with
+  // the transfer's own: the tab active when the transfer started is still
+  // active, and no editor work would be aborted.
   canActivate?: () => boolean
   runBatch?: Omit<NotebookBatch, "cells">
 }
@@ -50,7 +53,7 @@ const setTransferBusy = (busy: boolean) => {
 }
 
 export const useNotebookTransfer = () => {
-  const { addBuffer, buffers, setActiveBuffer } = useEditor()
+  const { addBuffer, buffers, setActiveBuffer, getActiveBufferId } = useEditor()
   const isEditorBusy = useEditorBusy()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   const busy = transferBusy
@@ -66,6 +69,9 @@ export const useNotebookTransfer = () => {
   const transfer = async (request: NotebookTransferRequest): Promise<void> => {
     if (transferBusy) return
     setTransferBusy(true)
+    // The user's tab at the click. The notebook comes to the front only while
+    // that tab is still active; after a switch it stays in the background.
+    const startedOnBufferId = getActiveBufferId()
     const session = authSessionState.capture()
     const abort = new AbortController()
     const unsubscribe = authSessionState.onEnd(() => abort.abort())
@@ -169,11 +175,12 @@ export const useNotebookTransfer = () => {
           "The destination notebook is no longer open.",
         )
       // A script or query started while the results were saved would be
-      // aborted by switching away from the editor. The notebook stays in the
-      // tab bar instead.
+      // aborted by switching away from the editor, and a user who moved to
+      // another tab keeps it. The notebook stays in the tab bar instead.
       const canActivate = () =>
         session.isCurrent() &&
         !isEditorBusy() &&
+        getActiveBufferId() === startedOnBufferId &&
         (request.canActivate?.() ?? true)
       const notebookBatch = request.runBatch
         ? {
