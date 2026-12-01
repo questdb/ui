@@ -812,6 +812,29 @@ describe("useCellShortcuts", () => {
       "%s does nothing in a maximized cell and says to restore it",
       refusesInMaximizedCell,
     )
+
+    it("says to restore the cell for each edit pressed while a warning is up", async () => {
+      // Given cell a maximized and selected, and cell b copied
+      setCopiedCells({ cells: [{ cell: cell("b") }] })
+      renderComponent(
+        <>
+          <FakeNotebook selectedCellId="a" maximizedCellId="a" />
+          <ToastContainer />
+        </>,
+      )
+
+      // When the user presses Cmd+D, Cmd+X and Cmd+V in a row
+      for (const key of ["d", "x", "v"]) {
+        fireEvent.keyDown(document.body, { key, metaKey: true })
+      }
+
+      // Then each key's warning shows, not only the first one's
+      for (const edit of ["duplicate", "cut", "paste"]) {
+        expect(
+          await screen.findByText(`Restore the maximized cell to ${edit}.`),
+        ).toBeInTheDocument()
+      }
+    })
   })
 
   describe("in the preview of an archived notebook", () => {

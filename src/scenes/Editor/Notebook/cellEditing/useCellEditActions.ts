@@ -86,9 +86,11 @@ const warnBlockedStep = (
 // so, as an undo does. Delete and copy still run there.
 type CellListEdit = "duplicate" | "cut" | "paste"
 
+// One warning per edit at a time: a toast id that is up drops a new toast,
+// so the edits do not share one.
 const warnEditInMaximizedCell = (edit: CellListEdit) =>
   toast.warning(`${HISTORY_STEP_BLOCK_HINT.maximized} to ${edit}.`, {
-    toastId: "notebook-cell-edit-blocked",
+    toastId: `notebook-cell-${edit}-blocked`,
     autoClose: BRIEF_TOAST_MS,
   })
 
