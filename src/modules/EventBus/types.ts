@@ -3,6 +3,7 @@ export enum EventType {
   MSG_QUERY_EXEC = "query.in.exec",
   MSG_QUERY_FIND_N_EXEC = "query.build.execute",
   MSG_QUERY_SCHEMA = "query.out.schema",
+  MSG_TABLE_STATUS_UPDATE = "schema.table.status",
   MSG_CONNECTION_OK = "query.connection.ok",
   MSG_CONNECTION_ERROR = "query.connection.error",
   MSG_CONNECTION_UNAUTHORIZED = "query.connection.unauthorized",
