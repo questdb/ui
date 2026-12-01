@@ -936,15 +936,14 @@ export const AIConversationProvider: React.FC<{
     editorRef,
     buffers,
     activeBuffer,
-    tabsDisabled,
+    // Read after an await: a script can start while an accept waits, before
+    // React renders tabsDisabled.
+    getTabsDisabled,
     showBufferForAI,
     addBuffer,
     closePreviewBuffer,
     applyAISQLChange,
   } = useEditor()
-  // Read after an await: a script can start while an accept waits.
-  const tabsDisabledRef = useRef(tabsDisabled)
-  tabsDisabledRef.current = tabsDisabled
 
   // Resolves whether the suggestion is now in the tab on screen.
   const applyChangesToActiveTab = useCallback(
@@ -1105,7 +1104,7 @@ export const AIConversationProvider: React.FC<{
       const conversationBufferId = meta.bufferId
       const plan = planSuggestionApply(
         suggestionTabOf(conversationBufferId, buffers, activeBuffer.id),
-        tabsDisabledRef.current,
+        getTabsDisabled(),
       )
       if (plan === "wait_for_script") return waitForScript()
 
@@ -1138,9 +1137,7 @@ export const AIConversationProvider: React.FC<{
         if (!applied) {
           // A script started before the chat's tab could be edited.
           const editsOpenTab = plan !== "new_tab"
-          return editsOpenTab && tabsDisabledRef.current
-            ? waitForScript()
-            : false
+          return editsOpenTab && getTabsDisabled() ? waitForScript() : false
         }
 
         if (!skipDefaultMessage) {
@@ -1165,6 +1162,7 @@ export const AIConversationProvider: React.FC<{
       conversationMetas,
       buffers,
       activeBuffer.id,
+      getTabsDisabled,
       showBufferForAI,
       closePreviewBuffer,
       applyChangesToActiveTab,

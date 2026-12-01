@@ -167,6 +167,12 @@ export type EditorContext = {
   setTabsDisabled: (disabled: boolean) => void
   buffers: Buffer[]
   activeBuffer: Buffer
+  // The tab on screen and the script lock as the latest switch and lock left
+  // them, before React renders them into activeBuffer and tabsDisabled. Code
+  // that decides after an await reads these: a switch or a script that
+  // started meanwhile may not have rendered yet.
+  getActiveBufferId: () => Buffer["id"]
+  getTabsDisabled: () => boolean
   setActiveBuffer: (
     buffer: Buffer,
     options?: {
@@ -251,6 +257,8 @@ const defaultValues = {
   setTabsDisabled: () => undefined,
   buffers: [],
   activeBuffer: fallbackBuffer,
+  getActiveBufferId: () => fallbackBuffer.id,
+  getTabsDisabled: () => false,
   setActiveBuffer: () => Promise.resolve(),
   addBuffer: () => Promise.resolve(fallbackBuffer),
   deleteBuffer: () => Promise.resolve(),
@@ -438,6 +446,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     tabsDisabledRef.current = disabled
     setTabsDisabledState(disabled)
   }, [])
+  const getTabsDisabled = useCallback(() => tabsDisabledRef.current, [])
   const rawBuffers = useLiveQuery(bufferStore.getAll, [])
   const buffers = useMemo(() => {
     if (!rawBuffers) return undefined
@@ -456,6 +465,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [activeBuffer, setActiveBufferState] = useState<Buffer>(fallbackBuffer)
   const activeBufferRef = useRef(activeBuffer)
+  const getActiveBufferId = useCallback(() => activeBufferRef.current.id, [])
   const focusEditorOnMountRef = useRef(true)
   const recentBufferIdsRef = useRef<number[]>([])
   const bufferSwitchQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -1644,6 +1654,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         setTabsDisabled,
         buffers,
         activeBuffer,
+        getActiveBufferId,
+        getTabsDisabled,
         setActiveBuffer,
         addBuffer,
         deleteBuffer,

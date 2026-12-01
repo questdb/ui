@@ -829,6 +829,47 @@ describe("EditorProvider: agent tab tools in one batch", () => {
       shown: "M",
     })
   })
+
+  it.each(["activate_tab", "activate_notebook"])(
+    "%s brings back the notebook an earlier call of the batch switched away from",
+    async (tool) => {
+      // Given notebook N, mounted and active, next to tab A
+      const [a, n] = await seed([open("A"), notebook("N")], 1)
+      renderProvider({}, true)
+      await waitForReady()
+      registerController({
+        bufferId: n,
+        kind: "live",
+        readView: () => Promise.resolve(notebookView),
+        mutate: vi.fn(),
+        mutateWithResultStatus: vi.fn(),
+        runCell: vi.fn(),
+      })
+      const results: ToolResult[] = []
+
+      // When one tool batch switches to A and back to N before the tab list
+      // re-renders, while N's notebook still holds its live claim
+      try {
+        await act(async () => {
+          results.push(
+            await callTool("activate_tab", { buffer_id: a }),
+            await callTool(tool, { buffer_id: n }),
+          )
+        })
+      } finally {
+        unregisterController(n)
+      }
+
+      // Then N is active and shown again
+      results.forEach(expectSucceeded)
+      expect(await workspaceTabs()).toEqual({
+        open: ["A", "N"],
+        closed: [],
+        active: "N",
+        shown: "N",
+      })
+    },
+  )
 })
 
 describe("EditorProvider: agent tab tools and keyboard focus", () => {
@@ -1322,17 +1363,24 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
     expect(operations).toEqual(Object.keys(LOCKED_CALLS).sort())
   })
 
+  // When the agent's call comes: once the script's lock has rendered, or
+  // right after the script started, before React renders the lock.
+  const LOCK_TIMINGS = ["after the lock renders", "before the lock renders"]
   const cases = Object.values(LOCKED_CALLS)
     .flat()
     .flatMap((call) =>
-      surfacesOf(call.tool).map((surface) => ({ ...call, surface })),
+      surfacesOf(call.tool).flatMap((surface) =>
+        LOCK_TIMINGS.map((timing) => ({ ...call, surface, timing })),
+      ),
     )
 
   it.each(cases)(
-    "$call from the $surface surface leaves the running tab on screen",
-    async ({ tool, t, target, args, mounted, refused, surface }) => {
+    "$call from the $surface surface $timing leaves the running tab on screen",
+    async ({ tool, t, target, args, mounted, refused, surface, timing }) => {
       // Given SQL tab A running a script, which locks the tabs, and tab T
-      // behind it, read by the agent
+      // behind it, read by the agent; the script starts before the agent's
+      // call, or in the same task as it
+      const lockRendered = timing === "after the lock renders"
       const [a, tId] = await seed([
         { label: "A", value: "select 1;\nselect 2;" },
         { label: "T", ...t },
@@ -1350,15 +1398,17 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
           runCell: vi.fn(),
         })
       }
-      act(() => editor.setTabsDisabled(true))
+      if (lockRendered) act(() => editor.setTabsDisabled(true))
       const freshness = createNotebookFreshness()
       freshness.recordRead(tId, getBufferActionSeq(tId))
       const before = await db.buffers.toArray()
 
-      // When the agent calls the tool
+      // When the agent calls the tool (act holds React's renders until the
+      // call has finished)
       let result: { isError: boolean; text: string } | undefined
       try {
         await act(async () => {
+          if (!lockRendered) editor.setTabsDisabled(true)
           result = await surfaces[surface](
             tool,
             args(target === "A" ? a : tId),

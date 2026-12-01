@@ -47,9 +47,12 @@ const SWITCH_LOCKED_MESSAGE =
   "Cannot switch tabs while a script is running. Wait for it to finish, then retry."
 
 export const NotebookWorkspaceBridge: React.FC = () => {
+  // The tab on screen and the script lock come from the provider's getters,
+  // never from this render: an earlier call of the same tool batch may have
+  // switched tabs, and a script may have started, before the next render.
   const {
-    activeBuffer,
-    tabsDisabled,
+    getActiveBufferId,
+    getTabsDisabled,
     addBuffer,
     setActiveBuffer,
     archiveBuffer,
@@ -59,12 +62,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   } = useEditor()
   const { quest } = useContext(QuestContext)
 
-  const activeBufferRef = useRef(activeBuffer)
-  activeBufferRef.current = activeBuffer
-  const tabsDisabledRef = useRef(tabsDisabled)
-  useEffect(() => {
-    tabsDisabledRef.current = tabsDisabled
-  }, [tabsDisabled])
   // Ref so the deps registration stays stable ([] deps) while the quest client
   // is swapped on reconnect.
   const questRef = useRef(quest)
@@ -99,14 +96,14 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   // statements belong to it, so no agent tool, and no View on an agent's
   // change, takes it off screen.
   const refuseWhileScriptRuns = (message: string) => {
-    if (tabsDisabledRef.current) {
+    if (getTabsDisabled()) {
       throw new NotebookToolError("tabs_locked", message)
     }
   }
 
   // Removing the active tab switches to another one.
   const assertNotRunningScript = (bufferId: number, action: string) => {
-    if (activeBufferRef.current.id === bufferId) {
+    if (getActiveBufferId() === bufferId) {
       refuseWhileScriptRuns(
         `Cannot ${action} the tab while its script is running. Wait for it to finish, then retry.`,
       )
@@ -117,7 +114,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   // while a script runs: the agent's activate_tab and activate_notebook, and
   // the user's View on an agent's change.
   const assertCanSwitchTo = (bufferId: number) => {
-    if (activeBufferRef.current.id !== bufferId) {
+    if (getActiveBufferId() !== bufferId) {
       refuseWhileScriptRuns(SWITCH_LOCKED_MESSAGE)
     }
   }
@@ -221,7 +218,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             `Tab ${bufferId} is closed. Call restore_tab first.`,
           )
         }
-        if (activeBufferRef.current.id !== bufferId) {
+        if (getActiveBufferId() !== bufferId) {
           await switchTo(target, "agent")
         }
       },
@@ -258,7 +255,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           if (!target || target.archived || !target.notebookViewState) {
             return false
           }
-          if (activeBufferRef.current.id !== bufferId) {
+          if (getActiveBufferId() !== bufferId) {
             await switchTo(target, initiator)
           }
           const cells =
@@ -316,6 +313,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     })
     return () => unregisterWorkspace()
   }, [
+    getActiveBufferId,
+    getTabsDisabled,
     addBuffer,
     setActiveBuffer,
     archiveBuffer,

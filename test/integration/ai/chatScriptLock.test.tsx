@@ -760,6 +760,34 @@ describe("AI chat actions while a script runs in the active SQL tab", () => {
       toasts: [SCRIPT_RUNNING],
     })
   })
+
+  it("Accept tells the user to wait when a script starts there as Accept brings it on screen, before the lock renders", async () => {
+    // Given a suggestion of a chat about another tab, which Accept brings on
+    // screen, and a script the user starts in that tab as it appears
+    const c = accept("another tab")
+    const run = await start({ ...c, previewOpen: false }, (tab) => {
+      if (tab === "other") editor.setTabsDisabled(true)
+    })
+
+    // When the user accepts the suggestion, and React renders nothing until
+    // Accept has finished (act holds the renders)
+    await act(async () => {
+      fireEvent.click(getByHook("message-action-accept"))
+      for (let seen = -1; seen !== editorCalls.length; ) {
+        seen = editorCalls.length
+        await Promise.allSettled(editorCalls)
+      }
+    })
+
+    // Then, as when the lock renders first, the script's editor is not
+    // changed and the suggestion waits for the script to end
+    await expectSummary(run, c, {
+      ...unchanged({ ...c, previewOpen: false }),
+      shown: "other",
+      editor: ["show other", "focus other"],
+      toasts: [SCRIPT_RUNNING],
+    })
+  })
 })
 
 describe("Accept and Send together, with the suggestion in the AI preview tab", () => {
