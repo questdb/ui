@@ -45,7 +45,10 @@ import { EventType } from "../../../../modules/EventBus/types"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useCellViewActions } from "./useCellViewActions"
-import { CellEditMenuItems } from "../cellEditing/CellEditMenuItems"
+import {
+  CellEditMenuItems,
+  keepFocusInAnotherCell,
+} from "../cellEditing/CellEditMenuItems"
 import { CELL_SHORTCUT_LABELS } from "../cellEditing/cellShortcut"
 import { useCopiedCells } from "../cellEditing/copiedCellsStore"
 import { useCellEditActions } from "../cellEditing/useCellEditActions"
@@ -299,19 +302,7 @@ export const CellToolbar: React.FC<Props> = ({
             <DropdownMenu.Content
               align="end"
               sideOffset={4}
-              onCloseAutoFocus={(event) => {
-                // Paste, duplicate and undo can focus another cell before
-                // Radix's deferred trigger restore. Keep that selection.
-                const focusedCell = document.activeElement?.closest(
-                  "[data-notebook-cell]",
-                )
-                if (
-                  focusedCell &&
-                  focusedCell.getAttribute("data-cell-id") !== cellId
-                ) {
-                  event.preventDefault()
-                }
-              }}
+              onCloseAutoFocus={keepFocusInAnotherCell(cellId)}
             >
               {showViewTable &&
                 (isNoneView ? (

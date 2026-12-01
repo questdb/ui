@@ -28,6 +28,18 @@ type Props = {
   onClose: () => void
 }
 
+// The cell menu's onCloseAutoFocus. Paste, duplicate and undo can focus
+// another cell before Radix's deferred trigger restore, which then would take
+// focus back to this cell's ⋮ button. Keep that selection.
+export const keepFocusInAnotherCell =
+  (cellId: string) =>
+  (event: Event): void => {
+    const focusedCell = document.activeElement?.closest("[data-notebook-cell]")
+    if (focusedCell && focusedCell.getAttribute("data-cell-id") !== cellId) {
+      event.preventDefault()
+    }
+  }
+
 // Rendered only while the cell menu is open. Focus then sits in the menu,
 // outside the notebook, so the menu runs the shortcuts on its own cell.
 // The document listener runs before the notebook's window listener, and
