@@ -344,3 +344,71 @@ describe("accepting a suggestion from a chat bound to no tab", () => {
     },
   )
 })
+
+describe("the Diff preview of a suggestion while a script runs", () => {
+  let editor: EditorContext | undefined
+  const CaptureEditor = () => {
+    editor = useEditor()
+    return null
+  }
+  const previewTabs = async () =>
+    (await db.buffers.toArray()).filter((buffer) => buffer.isPreviewBuffer)
+
+  it("keeps the AI preview tab in the background until the script ends", async () => {
+    // Given a script running in the active SQL tab, which locks the tabs, and
+    // a suggestion in the chat
+    await db.buffers.clear()
+    if (!(await bufferStore.getActiveId())) {
+      await db.editor_settings.add({ key: "activeBufferId", value: 0 })
+    }
+    const script = await db.buffers.add(
+      makeBuffer({
+        label: "Script",
+        value: "insert into t values(1);\ninsert into t values(2);",
+        position: 0,
+      }),
+    )
+    await bufferStore.setActiveId(script)
+    chatServer("openai", suggestion("openai", "SELECT 42", "Here it is."))
+    renderChat("openai", <CaptureEditor />, undefined, { withEditor: true })
+    await waitFor(() => expect(editor?.activeBuffer.id).toBe(script))
+    act(() => (editor as EditorContext).setTabsDisabled(true))
+    await openChat()
+    await sendMessage("Give me a query")
+    await finishTurn("Here it is.")
+    const diffPreview = within(
+      getAllByHook("inline-diff-container")[0],
+    ).getByRole("button", { name: "Diff preview" })
+
+    // When the user clicks Diff preview, and clicks it again once nothing
+    // seems to happen
+    await userEvent.click(diffPreview)
+    await waitFor(async () => expect(await previewTabs()).toHaveLength(1))
+    await waitFor(() =>
+      expect(editor?.buffers.some((b) => b.isPreviewBuffer)).toBe(true),
+    )
+    await userEvent.click(diffPreview)
+
+    // Then the script's tab stays on screen, and the suggestion waits in one
+    // AI preview tab
+    const [preview] = await previewTabs()
+    expect(preview).toMatchObject({
+      label: "AI Suggestion",
+      previewContent: expect.objectContaining({
+        type: "diff",
+        modified: expect.stringMatching(/SELECT\s+42/) as unknown,
+      }) as unknown,
+    })
+    expect(await previewTabs()).toHaveLength(1)
+    expect(editor?.activeBuffer.id).toBe(script)
+    expect((await bufferStore.getActiveId())?.value).toBe(script)
+
+    // When the script ends and the user clicks Diff preview
+    act(() => (editor as EditorContext).setTabsDisabled(false))
+    await userEvent.click(diffPreview)
+
+    // Then the AI preview tab comes on screen
+    await waitFor(() => expect(editor?.activeBuffer.id).toBe(preview.id))
+    expect((await bufferStore.getActiveId())?.value).toBe(preview.id)
+  })
+})

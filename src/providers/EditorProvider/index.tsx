@@ -209,11 +209,16 @@ export type EditorContext = {
   discardPreview: () => Promise<void>
   queryParamProcessedRef: MutableRefObject<boolean>
   isNavigatingFromSearchRef: MutableRefObject<boolean>
+  // Opens the AI preview tab, or updates the existing one, and activates it;
+  // while a script locks the tabs, only in the background.
   showPreviewBuffer: (content: PreviewBufferContent) => Promise<void>
   closePreviewBuffer: () => Promise<void>
   applyAISQLChange: (options: ApplyAISQLChangeOptions) => ApplyAISQLChangeResult
   executionRefs: MutableRefObject<ExecutionRefs>
   cleanupExecutionRefs: (bufferId: number) => void
+  // Resolves whether the query is still where its key says, so that the
+  // caller need not open a copy. It is then shown and highlighted in its tab,
+  // unless a script locks the tabs: the running editor is left as it is.
   highlightQuery: (queryKey: QueryKey, bufferId: number) => Promise<boolean>
 }
 
@@ -587,10 +592,14 @@ export const EditorProvider: React.FC = ({ children }) => {
         return false
       }
 
+      // A running script locks the tabs: the editor running it is neither
+      // switched nor moved, here or once the tab switch has settled.
+      if (tabsDisabledRef.current) return true
       const targetBuffer = buffers?.find((b) => b.id === bufferId)
       if (targetBuffer && activeBuffer.id !== bufferId) {
         await setActiveBuffer(targetBuffer)
         await new Promise((resolve) => setTimeout(resolve, 100))
+        if (tabsDisabledRef.current) return true
       }
 
       if (!editorRef.current) {
@@ -719,7 +728,9 @@ export const EditorProvider: React.FC = ({ children }) => {
           previewContent,
           label,
         }
-        await setActiveBuffer(updatedBuffer)
+        // While a script locks the tabs, the preview is updated in the
+        // background, as a new one is created (addOrReuseBuffer).
+        if (!tabsDisabledRef.current) await setActiveBuffer(updatedBuffer)
       } else {
         const position = buffers
           ? buffers.filter((b) => !b.archived && !b.isTemporary).length

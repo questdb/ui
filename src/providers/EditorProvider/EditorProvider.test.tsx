@@ -68,6 +68,7 @@ import {
   saveCellSnapshot,
 } from "../../store/notebookResults"
 import { persistCellSnapshot } from "../../scenes/Editor/Notebook/persistCellSnapshot"
+import { createQueryKey } from "../../scenes/Editor/Monaco/utils"
 import {
   EditorProvider,
   MAX_TABS,
@@ -1494,6 +1495,228 @@ describe("EditorProvider: closed-tab preview", () => {
     expect((await db.buffers.get(closed))?.metricsViewState?.refreshRate).toBe(
       "1m",
     )
+  })
+})
+
+describe("EditorProvider: AI preview and highlight while a script runs", () => {
+  const SCRIPT = "select 1;\nselect 2;"
+  const OTHER = "select 'other'"
+  const diff = (modified: string) => ({
+    type: "diff" as const,
+    original: "select 1",
+    modified,
+  })
+  const code = (value: string) => ({ type: "code" as const, value })
+
+  // The one SQL editor every SQL tab shares, showing the script tab. It
+  // records each change to what is on screen: the tab shown, its cursor and
+  // scroll, the AI highlight and the keyboard focus.
+  const showScriptInEditor = () => {
+    const changes: string[] = []
+    const model = (tab: string) => ({
+      tab,
+      getValue: () => "",
+      getFullModelRange: () => ({}),
+      getPositionAt: (offset: number) => ({
+        lineNumber: 1,
+        column: offset + 1,
+      }),
+      deltaDecorations: (_old: string[], next: unknown[]) => {
+        if (next.length > 0) changes.push(`highlight ${tab}`)
+        return ["ai-highlight"]
+      },
+      isDisposed: () => false,
+      dispose: () => undefined,
+    })
+    let shown = model("script")
+    editor.editorRef.current = {
+      getModel: () => shown,
+      setModel: (next: typeof shown) => {
+        changes.push(`show ${next.tab}`)
+        shown = next
+      },
+      setPosition: () => changes.push(`cursor ${shown.tab}`),
+      revealPositionNearTop: () => changes.push(`scroll ${shown.tab}`),
+      saveViewState: () => null,
+      restoreViewState: () => undefined,
+      setSelection: () => undefined,
+      focus: () => changes.push(`focus ${shown.tab}`),
+    } as unknown as NonNullable<EditorContext["editorRef"]["current"]>
+    editor.monacoRef.current = {
+      editor: {
+        createModel: (value: string) =>
+          model(value === OTHER ? "other" : "preview"),
+        setModelMarkers: () => undefined,
+      },
+    } as unknown as NonNullable<EditorContext["monacoRef"]["current"]>
+    return changes
+  }
+
+  type Tabs = { script: number; other: number }
+  // Every AI chat entry that shows something in the editor, through the
+  // provider call it makes: "Diff preview" (a diff in the AI preview tab), a
+  // code preview, and "Open in editor" or the context badge on a query that
+  // is still in its tab (highlightQuery). `previewOpen` seeds an AI preview
+  // tab from an earlier click.
+  const ENTRIES: Array<{
+    entry: string
+    previewOpen: boolean
+    show: (tabs: Tabs) => Promise<unknown>
+    // What the entry shows once the tabs are free: the AI preview tab with
+    // this label, or the query's tab.
+    shows: { preview: string } | { tab: keyof Tabs }
+  }> = [
+    {
+      entry: "Diff preview, first click",
+      previewOpen: false,
+      show: () => editor.showPreviewBuffer(diff("select 3")),
+      shows: { preview: "AI Suggestion" },
+    },
+    {
+      entry: "Diff preview with an AI preview tab open",
+      previewOpen: true,
+      show: () => editor.showPreviewBuffer(diff("select 3")),
+      shows: { preview: "AI Suggestion" },
+    },
+    {
+      entry: "Diff preview clicked twice",
+      previewOpen: false,
+      show: async () => {
+        await act(() => editor.showPreviewBuffer(diff("select 2")))
+        // The user clicks again once the console lists the first preview.
+        await waitFor(() =>
+          expect(editor.buffers.some((b) => b.isPreviewBuffer)).toBe(true),
+        )
+        await act(() => editor.showPreviewBuffer(diff("select 3")))
+      },
+      shows: { preview: "AI Suggestion" },
+    },
+    {
+      entry: "code preview, first",
+      previewOpen: false,
+      show: () => editor.showPreviewBuffer(code("select 3")),
+      shows: { preview: "Preview" },
+    },
+    {
+      entry: "code preview with an AI preview tab open",
+      previewOpen: true,
+      show: () => editor.showPreviewBuffer(code("select 3")),
+      shows: { preview: "Preview" },
+    },
+    {
+      entry: "Open in editor on a query of the script tab",
+      previewOpen: false,
+      show: (tabs) =>
+        editor.highlightQuery(createQueryKey("select 1", 0), tabs.script),
+      shows: { tab: "script" },
+    },
+    {
+      entry: "Open in editor on a query of another tab",
+      previewOpen: false,
+      show: (tabs) =>
+        editor.highlightQuery(createQueryKey(OTHER, 0), tabs.other),
+      shows: { tab: "other" },
+    },
+  ]
+
+  const openScriptTab = async (previewOpen: boolean) => {
+    const [script, other] = await seed([
+      { label: "Script", value: SCRIPT },
+      { label: "Other", value: OTHER },
+      ...(previewOpen
+        ? [
+            {
+              label: "AI Suggestion",
+              isPreviewBuffer: true,
+              previewContent: {
+                type: "diff" as const,
+                original: "select 1",
+                modified: "select 0",
+              },
+            },
+          ]
+        : []),
+    ])
+    renderProvider()
+    await waitForReady()
+    return { script, other }
+  }
+  const previewTab = async () =>
+    (await db.buffers.toArray()).find((buffer) => buffer.isPreviewBuffer)
+
+  it.each(ENTRIES)(
+    "$entry leaves the running script's editor as it is",
+    async ({ previewOpen, show, shows }) => {
+      // Given a script running in the active SQL tab, which locks the tabs
+      const tabs = await openScriptTab(previewOpen)
+      const changes = showScriptInEditor()
+      act(() => editor.setTabsDisabled(true))
+
+      // When the user opens the AI chat's entry
+      let found: unknown
+      await act(async () => {
+        found = await show(tabs)
+      })
+
+      // Then the script tab stays on screen, untouched; a preview is kept in
+      // the background with the newest content, and a query is still found
+      expect(editor.activeBuffer.id).toBe(tabs.script)
+      expect(await activeId()).toBe(tabs.script)
+      expect(changes).toEqual([])
+      if ("preview" in shows) {
+        expect(await previewTab()).toMatchObject({
+          label: shows.preview,
+          previewContent: expect.objectContaining({
+            [shows.preview === "Preview" ? "value" : "modified"]: "select 3",
+          }) as unknown,
+        })
+      } else {
+        expect(found).toBe(true)
+      }
+
+      // When the script finishes and the user opens the entry again
+      act(() => editor.setTabsDisabled(false))
+      await act(async () => {
+        found = await show(tabs)
+      })
+
+      // Then it is shown as before: the preview tab is activated, or the
+      // query's tab is shown with the query highlighted
+      if ("preview" in shows) {
+        const preview = await previewTab()
+        expect(editor.activeBuffer.id).toBe(preview?.id)
+        expect(await activeId()).toBe(preview?.id)
+      } else {
+        expect(found).toBe(true)
+        expect(editor.activeBuffer.id).toBe(tabs[shows.tab])
+        expect(changes).toContain(`highlight ${shows.tab}`)
+        expect(changes).toContain(`cursor ${shows.tab}`)
+      }
+    },
+  )
+
+  it("leaves a script started while Open in editor switches tabs to run untouched", async () => {
+    // Given Open in editor on a query of another tab, which has just brought
+    // that tab on screen
+    const tabs = await openScriptTab(false)
+    const changes = showScriptInEditor()
+    let highlight: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      highlight = editor.highlightQuery(createQueryKey(OTHER, 0), tabs.other)
+    })
+    await waitFor(() => expect(editor.activeBuffer.id).toBe(tabs.other))
+
+    // When the user starts a script in that tab before the highlight lands
+    act(() => editor.setTabsDisabled(true))
+    let found: boolean | undefined
+    await act(async () => {
+      found = await highlight
+    })
+
+    // Then the query is found, but the running editor's cursor, scroll and
+    // decorations are left as they are
+    expect(found).toBe(true)
+    expect(changes).toEqual(["show other", "focus other"])
   })
 })
 
