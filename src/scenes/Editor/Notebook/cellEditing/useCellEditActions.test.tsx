@@ -32,6 +32,7 @@ vi.mock("../NotebookProvider", () => ({
     pasteCells: notebook.pasteCells,
     runCell: notebook.runCell,
     setFocusedCell: () => undefined,
+    getMaximizedCellId: () => null,
   }),
   useNotebookBufferId: () => 1,
 }))

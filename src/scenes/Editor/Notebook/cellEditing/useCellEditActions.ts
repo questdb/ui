@@ -81,6 +81,17 @@ const warnBlockedStep = (
     autoClose: BRIEF_TOAST_MS,
   })
 
+// Duplicate, cut and paste wait while a cell is maximized, from every entry,
+// so that no copy, cut or paste happens behind the maximized view. Each says
+// so, as an undo does. Delete and copy still run there.
+type CellListEdit = "duplicate" | "cut" | "paste"
+
+const warnEditInMaximizedCell = (edit: CellListEdit) =>
+  toast.warning(`${HISTORY_STEP_BLOCK_HINT.maximized} to ${edit}.`, {
+    toastId: "notebook-cell-edit-blocked",
+    autoClose: BRIEF_TOAST_MS,
+  })
+
 // The notebook as the user sees it: its cells, and how it shows them.
 type NotebookView = { cells: NotebookCell[]; settings: NotebookSettings }
 
@@ -131,6 +142,16 @@ export const useCellEditActions = () => {
       })
     },
     [setFocusedCell],
+  )
+
+  // Whether a maximized cell stops the edit; if so, the user is told why.
+  const refusedInMaximizedCell = useCallback(
+    (edit: CellListEdit): boolean => {
+      if (getMaximizedCellId() === null) return false
+      warnEditInMaximizedCell(edit)
+      return true
+    },
+    [getMaximizedCellId],
   )
 
   const viewOfNotebook = useCallback(
@@ -294,6 +315,7 @@ export const useCellEditActions = () => {
 
   const cutCell = useCallback(
     (cellId: string, method: CellEditMethod) => {
+      if (refusedInMaximizedCell("cut")) return
       const payload = putOnClipboard(cellId)
       if (!payload) return
       if (!removeCell(cellId)) {
@@ -310,7 +332,7 @@ export const useCellEditActions = () => {
       })
       offerUndo(`Cell cut. ${PASTE_HINT}`)
     },
-    [putOnClipboard, removeCell, offerUndo, trackEvent],
+    [refusedInMaximizedCell, putOnClipboard, removeCell, offerUndo, trackEvent],
   )
 
   const warnCellLimit = useCallback(() => {
@@ -324,6 +346,7 @@ export const useCellEditActions = () => {
   // unless the user moved on while its stored rows were copied.
   const duplicateCell = useCallback(
     async (cellId: string, method: CellEditMethod) => {
+      if (refusedInMaximizedCell("duplicate")) return
       const cells = getCellsSnapshot()
       const cell = cells.find((c) => c.id === cellId)
       if (!cell) return
@@ -351,6 +374,7 @@ export const useCellEditActions = () => {
       selectCell(newCellId, { start })
     },
     [
+      refusedInMaximizedCell,
       getCellsSnapshot,
       duplicateInNotebook,
       bufferId,
@@ -414,6 +438,7 @@ export const useCellEditActions = () => {
       afterCellId: string | undefined,
       method: CellEditMethod,
     ) => {
+      if (refusedInMaximizedCell("paste")) return
       if (
         getCellsSnapshot().length + payload.cells.length >
         MAX_NOTEBOOK_CELLS
@@ -468,6 +493,7 @@ export const useCellEditActions = () => {
       }
     },
     [
+      refusedInMaximizedCell,
       getCellsSnapshot,
       getSettings,
       pasteCellsAt,

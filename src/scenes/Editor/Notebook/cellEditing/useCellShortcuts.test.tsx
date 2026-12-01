@@ -808,7 +808,7 @@ describe("useCellShortcuts", () => {
     }
 
     it.each(ENTRIES)("%s runs in the whole notebook", editsInWholeNotebook)
-    it.fails.each(ENTRIES)(
+    it.each(ENTRIES)(
       "%s does nothing in a maximized cell and says to restore it",
       refusesInMaximizedCell,
     )
