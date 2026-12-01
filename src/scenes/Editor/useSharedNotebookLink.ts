@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "../../components/Toast"
 import { useNotebookTransfer } from "../../hooks/useNotebookTransfer"
 import { useEditor } from "../../providers/EditorProvider"
@@ -10,10 +10,8 @@ import {
 } from "./Monaco/utils"
 
 export const useSharedNotebookLink = (): boolean => {
-  const { activeBuffer } = useEditor()
+  const { getActiveBuffer } = useEditor()
   const { transfer } = useNotebookTransfer()
-  const activeBufferRef = useRef(activeBuffer)
-  activeBufferRef.current = activeBuffer
   // The notebook path owns multi-statement links for this workspace mount.
   // Monaco may mount later, after the URL has been consumed.
   const [link] = useState(() => {
@@ -37,7 +35,9 @@ export const useSharedNotebookLink = (): boolean => {
       return
     }
 
-    const sourceBuffer = activeBufferRef.current
+    // The live tab, not the last render's: the transfer opens the notebook
+    // only while this tab is still active.
+    const sourceBuffer = getActiveBuffer()
     const sourceStatements = sourceBuffer.editorViewState
       ? getQueriesFromText(sourceBuffer.value)
       : []
@@ -54,7 +54,6 @@ export const useSharedNotebookLink = (): boolean => {
       sourceBufferId: matchesSource ? sourceBuffer.id : undefined,
       label: matchesSource ? undefined : "Shared Query – notebook",
       compare: true,
-      canActivate: () => activeBufferRef.current.id === sourceBuffer.id,
       runBatch: link.execute
         ? { sharedSql: link.sql, stopAfterFailure: false }
         : undefined,
