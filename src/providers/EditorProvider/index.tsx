@@ -98,6 +98,7 @@ import {
 import {
   getController,
   forgetBuffer,
+  noteNotebookRemoval,
   releaseArchivedBuffer,
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
@@ -1034,6 +1035,9 @@ export const EditorProvider: React.FC = ({ children }) => {
         // The example menu can then open a fresh copy of the template.
         ...(target.templateId !== undefined ? { templateId: undefined } : {}),
       })
+      // Before the switch unmounts the open notebook: its runs report the
+      // archive, not the user leaving.
+      if (target.notebookViewState) noteNotebookRemoval(id, "notebook_archived")
       await setActiveBufferOnRemoved(id, focus, snapshot)
       await compactPositionsAfterRemoval(target, snapshot)
       eventBus.publish(EventType.BUFFERS_UPDATED, {
@@ -1132,6 +1136,9 @@ export const EditorProvider: React.FC = ({ children }) => {
   ) => {
     const id = target.id as number
     await bufferStore.delete(id)
+    // Before the switch unmounts the open notebook: its runs report the
+    // deletion, not the user leaving.
+    if (target.notebookViewState) noteNotebookRemoval(id, "notebook_deleted")
     cleanupExecutionRefs(id)
     // Deleting the previewed tab ends the preview; don't keep pointing at a
     // row that no longer exists.

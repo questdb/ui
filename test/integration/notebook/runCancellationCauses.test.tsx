@@ -1,0 +1,561 @@
+// @vitest-environment jsdom
+import React from "react"
+import { act, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { findHook, renderComponent } from "../../../src/test/component"
+import {
+  EditorProvider,
+  useEditor,
+  type EditorContext,
+} from "../../../src/providers/EditorProvider"
+import { SettingContext } from "../../../src/providers/SettingsProvider/context"
+import type { ConsoleConfig } from "../../../src/providers/SettingsProvider/types"
+import { runCellsAutomatically } from "../../../src/providers/EditorProvider/notebookOpeners"
+import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
+import type { RunCancellation } from "../../../src/scenes/Editor/Notebook/runCancellation"
+import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
+import {
+  bufferStore,
+  makeBuffer,
+  type Buffer,
+} from "../../../src/store/buffers"
+import { db } from "../../../src/store/db"
+import { StoreKey } from "../../../src/utils/localStorage/types"
+import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
+import {
+  __resetNotebookAIBridgeForTests,
+  requireWorkspace,
+  type NotebookWorkspaceController,
+} from "../../../src/utils/notebooks/notebookAIBridge"
+import { __resetNotebookBufferQueuesForTests } from "../../../src/utils/notebooks/notebookBufferQueue"
+import {
+  __resetNotebookControllerForTests,
+  __resetNotebookDexieControllerForTests,
+  getController,
+} from "../../../src/utils/notebooks/notebookController"
+import type { Client } from "../../../src/utils/questdb/client"
+import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import {
+  clearStatementClassCache,
+  type Permissions,
+} from "../../../src/utils/tools/permissions"
+import {
+  holdServer,
+  OpenNotebook,
+  openNotebookActions,
+  ServerConnection,
+  type HeldServer,
+} from "./support/openNotebook"
+
+vi.mock("@monaco-editor/react", () => ({
+  loader: { init: () => new Promise(() => undefined), config: () => undefined },
+}))
+vi.mock(
+  "../../../src/scenes/Editor/Monaco/questdb-sql/useSchemaCompletionProvider",
+  () => ({ useSchemaCompletionProvider: () => undefined }),
+)
+vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(() => Promise.resolve()),
+}))
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock("../../../src/components/Toast", () => ({
+  toast: { error: toastError, success: vi.fn(), info: vi.fn() },
+}))
+
+// How an agent's run of a cell of the open notebook ends when the run is
+// stopped from outside, for every way the console stops it, before and after
+// the cell's SQL is sent. The agent reads the cause from the run's result.
+
+const SQL = "SELECT x FROM trades"
+const example = { id: "trades", title: "Trades", path: "t.json" }
+
+// What the agent is told of each cause, worded independently of the console:
+// each cause has its own words, and a result names exactly one.
+const CAUSE_WORDS: Record<RunCancellation, RegExp> = {
+  result_cleared: /result (view )?was cleared/,
+  mode_changed: /switched to chart mode/,
+  cell_deleted: /the cell was deleted/,
+  notebook_archived: /the notebook was archived/,
+  notebook_deleted: /the notebook was deleted/,
+  notebook_left: /the user left the notebook/,
+  superseded: /a newer run of this cell started/,
+  cancelled: /was cancelled/,
+}
+const causesNamedBy = (note: string) =>
+  Object.entries(CAUSE_WORDS)
+    .filter(([, words]) => words.test(note))
+    .map(([cause]) => cause)
+
+const allGranted: Permissions = {
+  grantSchemaAccess: true,
+  read: true,
+  write: true,
+}
+const callTool = (tool: string, args: Record<string, unknown>) =>
+  dispatchTool(
+    tool,
+    args,
+    createModelToolsClient({} as Client),
+    () => undefined,
+    allGranted,
+    () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+    new AbortController().signal,
+  )
+const resultOf = async (call: ReturnType<typeof callTool>) => {
+  const { content, is_error } = await call
+  expect(is_error, content).toBeUndefined()
+  return JSON.parse(content) as Record<string, unknown>
+}
+
+let editor: EditorContext
+const Probe = () => {
+  editor = useEditor()
+  return <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+}
+
+type Tabs = { sql: number; notebook: number; other: number; closed: number }
+
+// An SQL tab, the open notebook (active) holding one cell, another notebook
+// and a closed tab.
+const seedTabs = async (notebook: Partial<Buffer> = {}): Promise<Tabs> => {
+  await db.buffers.clear()
+  const sql = await db.buffers.add(
+    makeBuffer({ label: "A", value: "select 1", position: 0 }),
+  )
+  const notebookId = await db.buffers.add(
+    makeBuffer({
+      label: "Trades",
+      position: 1,
+      notebookViewState: { cells: [{ id: "c1", position: 0, value: SQL }] },
+      ...notebook,
+    }),
+  )
+  const other = await db.buffers.add(
+    makeBuffer({
+      label: "Other",
+      position: 2,
+      notebookViewState: { cells: [{ id: "o1", position: 0, value: SQL }] },
+    }),
+  )
+  const closed = await db.buffers.add(
+    makeBuffer({
+      label: "Old",
+      value: "select 2",
+      position: -1,
+      archived: true,
+      archivedAt: 1,
+    }),
+  )
+  await bufferStore.setActiveId(notebookId)
+  return { sql, notebook: notebookId, other, closed }
+}
+
+const openConsole = async (server: HeldServer, tabs: Tabs) => {
+  const consoleConfig: ConsoleConfig = { exampleDashboards: [example] }
+  localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+  const view = renderComponent(
+    <SettingContext.Provider
+      value={{
+        settings: {},
+        preferences: {},
+        consoleConfig,
+        warnings: [],
+        refreshSettingsAndPreferences: () =>
+          Promise.resolve({ settings: {}, preferences: {} }),
+      }}
+    >
+      <ServerConnection quest={server.quest}>
+        <EditorProvider>
+          <NotebookWorkspaceBridge />
+          <OpenNotebook />
+          <Probe />
+        </EditorProvider>
+      </ServerConnection>
+    </SettingContext.Provider>,
+  )
+  await findHook("editor-ready")
+  await waitFor(() => expect(getController(tabs.notebook)).toBeDefined())
+  return view
+}
+
+// When the run is stopped: while the server checks the cell's SQL, or while
+// the server runs it.
+const PHASES = [
+  {
+    phase: "before its SQL is sent",
+    reach: (server: HeldServer) =>
+      waitFor(() => expect(server.validations).toHaveLength(1)),
+    notStarted: true,
+  },
+  {
+    phase: "while its SQL runs",
+    reach: async (server: HeldServer) => {
+      await waitFor(() => expect(server.validations).toHaveLength(1))
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toHaveLength(1))
+    },
+    notStarted: false,
+  },
+] as const
+
+// Where a stop leaves the notebook's tab.
+type Fate = "deleted" | "closed" | "open"
+const fateOf = (row: Buffer | undefined): Fate =>
+  row === undefined ? "deleted" : row.archived ? "closed" : "open"
+
+// Every way the console stops a run of the open notebook's cell from outside
+// the run. `cancelled` is the cause the agent must be told; `fate` is where
+// the stop leaves the tab.
+const STOPS: Array<{
+  stop: string
+  notebook?: Partial<Buffer>
+  end: (tabs: Tabs) => Promise<unknown> | void
+  cancelled: RunCancellation | undefined
+  fate: Fate
+}> = [
+  {
+    stop: "the user deletes the notebook in the Tabs panel",
+    end: (tabs) => editor.deleteBuffer(tabs.notebook, { focus: false }),
+    cancelled: "notebook_deleted",
+    fate: "deleted",
+  },
+  {
+    stop: "the user closes an unedited example with its X",
+    notebook: { templateId: example.id },
+    end: (tabs) => editor.closeBuffer(tabs.notebook),
+    cancelled: "notebook_deleted",
+    fate: "deleted",
+  },
+  {
+    stop: "the user closes the notebook with its X",
+    end: (tabs) => editor.closeBuffer(tabs.notebook),
+    cancelled: "notebook_archived",
+    fate: "closed",
+  },
+  {
+    stop: "the user closes the notebook in the Tabs panel",
+    end: (tabs) => editor.closeBuffer(tabs.notebook, { focus: false }),
+    cancelled: "notebook_archived",
+    fate: "closed",
+  },
+  {
+    stop: "the agent deletes the notebook with delete_tab",
+    end: (tabs) => callTool("delete_tab", { buffer_id: tabs.notebook }),
+    cancelled: "notebook_deleted",
+    fate: "deleted",
+  },
+  {
+    stop: "the agent closes the notebook with archive_tab",
+    end: (tabs) => callTool("archive_tab", { buffer_id: tabs.notebook }),
+    cancelled: "notebook_archived",
+    fate: "closed",
+  },
+  {
+    stop: "the agent closes the notebook with the retired delete_notebook",
+    end: (tabs) => callTool("delete_notebook", { buffer_id: tabs.notebook }),
+    cancelled: "notebook_archived",
+    fate: "closed",
+  },
+  {
+    stop: "the user activates another tab",
+    end: async (tabs) =>
+      editor.setActiveBuffer((await bufferStore.getById(tabs.sql)) as Buffer),
+    cancelled: "notebook_left",
+    fate: "open",
+  },
+  {
+    stop: "the agent activates another tab at the user's request",
+    end: (tabs) => callTool("activate_tab", { buffer_id: tabs.sql }),
+    cancelled: "notebook_left",
+    fate: "open",
+  },
+  {
+    stop: "the agent opens another notebook at the user's request",
+    end: (tabs) =>
+      callTool("activate_notebook", {
+        buffer_id: tabs.other,
+        cell_to_focus: "o1",
+      }),
+    cancelled: "notebook_left",
+    fate: "open",
+  },
+  {
+    stop: "the user previews a closed tab",
+    end: (tabs) => editor.previewBuffer(tabs.closed),
+    cancelled: "notebook_left",
+    fate: "open",
+  },
+  {
+    stop: "the session ends",
+    end: () => authSessionState.endSession(),
+    cancelled: "cancelled",
+    fate: "open",
+  },
+  {
+    stop: "the agent runs the cell again",
+    end: (tabs) => {
+      void callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" })
+    },
+    cancelled: "superseded",
+    fate: "open",
+  },
+]
+
+beforeEach(async () => {
+  __resetNotebookControllerForTests()
+  __resetNotebookAIBridgeForTests()
+  __resetNotebookBufferQueuesForTests()
+  __resetNotebookDexieControllerForTests()
+  clearStatementClassCache()
+  toastError.mockReset()
+  vi.stubGlobal(
+    "matchMedia",
+    () =>
+      ({
+        matches: false,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }) as unknown as MediaQueryList,
+  )
+  await db.open()
+  await db.notebook_results.clear()
+})
+
+describe("an agent's run of the open notebook's cell, stopped from outside", () => {
+  describe.each(PHASES)("$phase", ({ reach, notStarted }) => {
+    it.each(STOPS)(
+      "names the cause when $stop",
+      async ({ notebook, end, cancelled, fate }) => {
+        // Given the agent runs the open notebook's cell
+        const tabs = await seedTabs(notebook)
+        const server = holdServer()
+        const { unmount } = await openConsole(server, tabs)
+        const run = resultOf(
+          callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+        )
+        await reach(server)
+
+        // When the run is stopped this way
+        await act(async () => {
+          await end(tabs)
+        })
+
+        // Then the tab is where the stop leaves it, and the run's result names
+        // that cause, and only that one
+        expect(fateOf(await db.buffers.get(tabs.notebook))).toBe(fate)
+        const result = await run
+        expect(result).toMatchObject({
+          success: false,
+          cancelled,
+          ...(notStarted
+            ? { queryCount: 0, results: [] }
+            : { queryCount: 0, unverified: true }),
+        })
+        expect(result.note).toMatch(notStarted ? /^Run NOT started/ : /^Run/)
+        expect(causesNamedBy(result.note as string)).toEqual([cancelled])
+        unmount()
+      },
+    )
+
+    it("claims no cause the user did not give when the user stops the cell", async () => {
+      // Given the agent runs the open notebook's cell
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      const run = resultOf(
+        callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+      )
+      await reach(server)
+
+      // When the user presses the cell's Stop
+      act(() => openNotebookActions.current?.cancelCell("c1"))
+
+      // Then a run stopped before its SQL was sent is reported cancelled, and
+      // one stopped while its SQL ran records the stopped statement; neither
+      // says the notebook was left, deleted or closed
+      const result = await run
+      expect(result.cancelled).toBe(notStarted ? "cancelled" : undefined)
+      const note = typeof result.note === "string" ? result.note : ""
+      expect(causesNamedBy(note)).toEqual(notStarted ? ["cancelled"] : [])
+      unmount()
+    })
+  })
+})
+
+describe("the agent's workspace operations", () => {
+  // Each operation, by the stops above it performs on the open notebook; an
+  // operation that leaves the open notebook mounted performs none. A new
+  // operation fails to compile here until it is classified.
+  const STOPS_BY_OPERATION: Record<
+    keyof NotebookWorkspaceController,
+    string[]
+  > = {
+    createNotebook: [],
+    duplicateNotebook: [],
+    restoreTab: [],
+    renameTab: [],
+    archiveTab: [
+      "the agent closes the notebook with archive_tab",
+      "the agent closes the notebook with the retired delete_notebook",
+    ],
+    deleteTab: ["the agent deletes the notebook with delete_tab"],
+    activateTab: ["the agent activates another tab at the user's request"],
+    activateNotebook: [
+      "the agent opens another notebook at the user's request",
+    ],
+  }
+
+  it("are each covered by the stops of an open notebook's runs", async () => {
+    // Given the mounted workspace
+    const tabs = await seedTabs()
+    const { unmount } = await openConsole(holdServer(), tabs)
+
+    // When its operations are listed
+    const operations = Object.keys(requireWorkspace()).sort()
+
+    // Then each one is classified, and each stop it performs is in the table
+    expect(operations).toEqual(Object.keys(STOPS_BY_OPERATION).sort())
+    const stops = new Set(STOPS.map(({ stop }) => stop))
+    for (const stop of Object.values(STOPS_BY_OPERATION).flat()) {
+      expect(stops, stop).toContain(stop)
+    }
+    unmount()
+  })
+})
+
+// The tab removals, each with the cause its runs report.
+const REMOVALS = STOPS.filter(
+  ({ cancelled }) =>
+    cancelled === "notebook_deleted" || cancelled === "notebook_archived",
+)
+
+describe("every agent tool that runs a cell, when the open notebook is removed", () => {
+  // The agent tools that run a cell of the notebook, and where each puts the
+  // run's outcome in its result.
+  const RUNNING_TOOLS = [
+    {
+      tool: "run_cell",
+      call: (tabs: Tabs) =>
+        callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "add_cell with run",
+      call: (tabs: Tabs) =>
+        callTool("add_cell", { buffer_id: tabs.notebook, sql: SQL, run: true }),
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "apply_notebook_state",
+      call: (tabs: Tabs) =>
+        callTool("apply_notebook_state", {
+          buffer_id: tabs.notebook,
+          cells: [{ id: "c1", value: SQL, mode: "run" }],
+        }),
+      outcome: (result: Record<string, unknown>) =>
+        (result.runs as Array<Record<string, unknown>>)[0],
+    },
+  ]
+  const cases = RUNNING_TOOLS.flatMap((tool) =>
+    REMOVALS.map((removal) => ({ ...tool, ...removal })),
+  )
+
+  // The cause each removal reports, by where it left the tab. A tool that
+  // edits an example makes it the user's copy, which its X then closes into
+  // the history instead of deleting.
+  const causeOfRemoval: Record<Exclude<Fate, "open">, RunCancellation> = {
+    deleted: "notebook_deleted",
+    closed: "notebook_archived",
+  }
+
+  it.each(cases)(
+    "$tool names the removal when $stop",
+    async ({ call, outcome, notebook, end }) => {
+      // Given the agent's tool runs a cell of the open notebook
+      const tabs = await seedTabs(notebook)
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      const result = resultOf(call(tabs))
+      await waitFor(() => expect(server.validations).toHaveLength(1))
+
+      // When the notebook's tab is removed
+      await act(async () => {
+        await end(tabs)
+      })
+
+      // Then the tool's result names the removal, and only that cause
+      const fate = fateOf(await db.buffers.get(tabs.notebook))
+      expect(fate).not.toBe("open")
+      const cancelled = causeOfRemoval[fate as Exclude<Fate, "open">]
+      const run = outcome(await result)
+      expect(run.cancelled).toBe(cancelled)
+      expect(causesNamedBy(run.note as string)).toEqual([cancelled])
+      unmount()
+    },
+  )
+})
+
+describe("the console's automatic run of the open notebook's cell", () => {
+  it.each(REMOVALS)(
+    "leaves the cell without a retry or a warning when $stop",
+    async ({ notebook, end }) => {
+      // Given the console runs the open notebook's cell by itself (an example
+      // or a table notebook just opened)
+      const tabs = await seedTabs(notebook)
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      let autoRun = Promise.resolve()
+      act(() => {
+        autoRun = runCellsAutomatically(tabs.notebook, ["c1"])
+      })
+      await waitFor(() => expect(server.validations).toHaveLength(1))
+
+      // When the notebook's tab is removed while its SQL is checked
+      await act(async () => {
+        await end(tabs)
+      })
+      await act(() => autoRun)
+
+      // Then the cell is not run again anywhere, and the user is not told it
+      // could not be run
+      expect(server.validations).toHaveLength(1)
+      expect(server.queries).toEqual([])
+      expect(toastError).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
+})
+
+describe("a closed notebook the user reopens", () => {
+  it("reports its runs as left, not closed, when the user leaves it again", async () => {
+    // Given a notebook the user closed and reopened from the history, which
+    // makes it the open tab again
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    await act(() => editor.closeBuffer(tabs.notebook))
+    expect(getController(tabs.notebook)).toBeUndefined()
+    await act(() => editor.restoreBuffer(tabs.notebook))
+    await waitFor(() => expect(getController(tabs.notebook)).toBeDefined())
+    const run = resultOf(
+      callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+    )
+    await waitFor(() => expect(server.validations).toHaveLength(1))
+
+    // When the user activates another tab
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.sql)) as Buffer,
+      )
+    })
+
+    // Then the run says the user left the notebook, not that it was closed
+    const result = await run
+    expect(result.cancelled).toBe("notebook_left")
+    expect(causesNamedBy(result.note as string)).toEqual(["notebook_left"])
+    unmount()
+  })
+})

@@ -39,6 +39,7 @@ import { hasPendingResult, statementKeysFor } from "./statementIdentity"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { updateCellSnapshotActiveIndex } from "../../../store/notebookResults"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
+import { openNotebookEndReason } from "../../../utils/notebooks/notebookController"
 
 export type DrawGateOutcome =
   | { granted: true }
@@ -1048,11 +1049,13 @@ export const useCellExecution = ({
     // the aborted results would still count as current runs. Supersede them
     // as soon as the session ends instead.
     const stopOnSessionEnd = authSessionState.beforeEnd(() => abortRuns())
+    // The unmount names why the notebook went away: its tab's deletion or
+    // archive when one was noted, or else the user leaving it.
     return () => {
       stopOnSessionEnd()
-      abortRuns("notebook_left")
+      abortRuns(openNotebookEndReason(bufferId))
     }
-  }, [])
+  }, [bufferId])
 
   return {
     runningCellIds,

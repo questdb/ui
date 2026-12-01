@@ -44,6 +44,7 @@ import {
   cancelledBeforeLaunchSummary,
   midRunCancellationNote,
   runCancellationOf,
+  type NotebookRemovalReason,
   type RunCancellation,
   type RunCancelReason,
   cancelledResult,
@@ -202,7 +203,7 @@ const claimHeadlessRun = (
 
 export const cancelHeadlessBufferRuns = (
   bufferId: number,
-  reason: Extract<RunCancelReason, "notebook_archived" | "notebook_deleted">,
+  reason: NotebookRemovalReason,
 ): void => {
   const perBuffer = headlessClaims.get(bufferId)
   if (!perBuffer) return

@@ -5,8 +5,13 @@ import { __resetNotebookAIBridgeForTests } from "../notebookAIBridge"
 import { NotebookToolError } from "../notebookToolError"
 import {
   __resetNotebookControllerForTests,
+  beginNotebookMount,
+  forgetBuffer,
   getController,
+  noteNotebookRemoval,
+  openNotebookEndReason,
   registerController,
+  releaseArchivedBuffer,
   unregisterController,
   waitForController,
   type NotebookController,
@@ -134,5 +139,80 @@ describe("waitForController", () => {
     await new Promise((r) => setTimeout(r, 60))
     const second = waitForController(42, 50)
     await expect(second).resolves.toMatchObject({ bufferId: 42 })
+  })
+})
+
+describe("openNotebookEndReason", () => {
+  const BUFFER = 42
+  const seedStoredNotebook = () =>
+    db.buffers.put({
+      id: BUFFER,
+      label: "Notebook",
+      value: "",
+      position: 0,
+      notebookViewState: emptyState,
+    })
+
+  it("says the user left a notebook whose tab was not removed", () => {
+    // Given a notebook whose tab no removal noted
+    // When its open notebook unmounts
+    const reason = openNotebookEndReason(BUFFER)
+
+    // Then its runs stop because the user left it
+    expect(reason).toBe("notebook_left")
+  })
+
+  it.each(["notebook_deleted", "notebook_archived"] as const)(
+    "names the %s removal noted before the console switched away",
+    (removal) => {
+      // Given the tab's removal is noted before the switch unmounts it
+      noteNotebookRemoval(BUFFER, removal)
+
+      // When its open notebook unmounts
+      const reason = openNotebookEndReason(BUFFER)
+
+      // Then its runs stop with the removal, whatever ran in between
+      expect(reason).toBe(removal)
+      expect(openNotebookEndReason(BUFFER + 1)).toBe("notebook_left")
+    },
+  )
+
+  it("keeps a removal through the removal's own bookkeeping", () => {
+    // Given a deleted and an archived tab, each noted, whose bookkeeping runs
+    // before React's deferred teardown of the open notebook
+    noteNotebookRemoval(BUFFER, "notebook_deleted")
+    noteNotebookRemoval(BUFFER + 1, "notebook_archived")
+    forgetBuffer(BUFFER)
+    releaseArchivedBuffer(BUFFER + 1)
+
+    // When either open notebook unmounts afterwards
+    // Then its runs still stop with its removal
+    expect(openNotebookEndReason(BUFFER)).toBe("notebook_deleted")
+    expect(openNotebookEndReason(BUFFER + 1)).toBe("notebook_archived")
+  })
+
+  it("forgets an archive once the restored tab is mounted again", async () => {
+    // Given a closed notebook, restored and opened again
+    await seedStoredNotebook()
+    noteNotebookRemoval(BUFFER, "notebook_archived")
+    await beginNotebookMount(BUFFER)
+
+    // When the user leaves it
+    const reason = openNotebookEndReason(BUFFER)
+
+    // Then its runs stop because the user left it, not because it was closed
+    expect(reason).toBe("notebook_left")
+  })
+
+  it("names a removal that lands after the notebook began mounting", async () => {
+    // Given a notebook whose mount has begun
+    await seedStoredNotebook()
+    await beginNotebookMount(BUFFER)
+
+    // When its tab is deleted before the mounted notebook goes away
+    noteNotebookRemoval(BUFFER, "notebook_deleted")
+
+    // Then its runs stop with the deletion
+    expect(openNotebookEndReason(BUFFER)).toBe("notebook_deleted")
   })
 })

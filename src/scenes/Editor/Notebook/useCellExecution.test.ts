@@ -1,6 +1,6 @@
 import { createElement } from "react"
 import { act, create, type ReactTestRenderer } from "react-test-renderer"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
 import { SESSION_ENDED_MESSAGE } from "../../../modules/OAuth2/session"
@@ -9,6 +9,10 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
   statementRequestLimiter,
 } from "../../../utils/questdb/requestLimiter"
+import {
+  __resetNotebookControllerForTests,
+  noteNotebookRemoval,
+} from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import {
   abortCellRunsOnUnmount,
@@ -98,11 +102,29 @@ describe("useCellExecution when its notebook goes away", () => {
       cancelled: "notebook_left",
     },
     {
+      ending: "its tab is deleted",
+      end: (renderer: ReactTestRenderer) => {
+        noteNotebookRemoval(1, "notebook_deleted")
+        renderer.unmount()
+      },
+      cancelled: "notebook_deleted",
+    },
+    {
+      ending: "its tab is closed into the history",
+      end: (renderer: ReactTestRenderer) => {
+        noteNotebookRemoval(1, "notebook_archived")
+        renderer.unmount()
+      },
+      cancelled: "notebook_archived",
+    },
+    {
       ending: "the session ends",
       end: () => authSessionState.endSession(),
       cancelled: "cancelled",
     },
   ] as const
+
+  beforeEach(() => __resetNotebookControllerForTests())
 
   it.each(ENDINGS)(
     "reports a run still checking its SQL as not started when $ending",

@@ -8,6 +8,10 @@ import {
 import { cancelHeadlessBufferRuns } from "../notebookHeadlessRun"
 import { forgetBufferSeq } from "../notebookAIBridge"
 import { pinNotebookSnapshots } from "../../../store/notebookResults"
+import type {
+  NotebookRemovalReason,
+  RunCancelReason,
+} from "../../../scenes/Editor/Notebook/runCancellation"
 import type { NotebookController } from "./notebookController"
 import {
   claimLive,
@@ -33,6 +37,25 @@ type Waiter = {
 
 const controllers = new Map<number, NotebookController>()
 const waiters = new Map<number, Waiter[]>()
+
+// The removal that ended a buffer's notebook. A tab's removal notes it before
+// the console switches away from the tab; the switch unmounts the open
+// notebook, whose teardown stops the runs still in flight with this reason
+// instead of "the user left". Kept until the buffer is mounted again (a
+// restored tab): the teardown runs in React's passive cleanup, which can come
+// after the removal's own bookkeeping (forgetBuffer, releaseArchivedBuffer).
+const notebookRemovals = new Map<number, NotebookRemovalReason>()
+
+export const noteNotebookRemoval = (
+  bufferId: number,
+  reason: NotebookRemovalReason,
+): void => {
+  notebookRemovals.set(bufferId, reason)
+}
+
+// Why the open notebook's runs stop when it unmounts.
+export const openNotebookEndReason = (bufferId: number): RunCancelReason =>
+  notebookRemovals.get(bufferId) ?? "notebook_left"
 
 // The snapshot pin a mount holds from claim until it either hands off to the
 // mounted provider or is abandoned. Keyed by buffer so every exit path releases
@@ -79,6 +102,7 @@ const rejectWaiters = (bufferId: number, error: Error): void => {
 export const beginNotebookMount = async (
   bufferId: number,
 ): Promise<NotebookViewState | NotebookToolError> => {
+  notebookRemovals.delete(bufferId)
   const epoch = claimMounting(bufferId)
   releaseMountPin(bufferId)
   mountPinReleases.set(bufferId, pinNotebookSnapshots(bufferId))
@@ -204,5 +228,6 @@ export const __resetNotebookControllerForTests = (): void => {
   mountPinReleases.clear()
   controllers.clear()
   waiters.clear()
+  notebookRemovals.clear()
   __resetBufferOwnershipForTests()
 }

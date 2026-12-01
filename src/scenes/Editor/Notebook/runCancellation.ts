@@ -41,7 +41,9 @@ export const NOTEBOOK_ARCHIVED_MID_RUN_NOTE =
 
 // Why an in-flight run was cancelled. Transitions name the cause; the shells
 // carry it on the abort signal so both exits can report it.
-// "notebook_left": the open notebook unmounted (the user left it).
+// "notebook_left": the open notebook unmounted because the user left it; a
+// notebook unmounted by its tab's removal is "notebook_archived" or
+// "notebook_deleted" instead.
 export type RunCancelReason =
   | "result_cleared"
   | "mode_changed"
@@ -50,6 +52,12 @@ export type RunCancelReason =
   | "notebook_deleted"
   | "notebook_left"
   | "superseded"
+
+// The removal of a notebook's tab, which stops the notebook's runs.
+export type NotebookRemovalReason = Extract<
+  RunCancelReason,
+  "notebook_archived" | "notebook_deleted"
+>
 
 // A signal aborted without a known reason (the tool call itself was aborted).
 export type RunCancellation = RunCancelReason | "cancelled"
@@ -95,10 +103,29 @@ const describeRunCancellation = (reason: RunCancellation): string => {
   }
 }
 
+// What the agent can do about a run that never started: a deleted notebook is
+// gone and an archived one must be restored first; any other cell is there to
+// re-run.
+const notStartedNextStep = (reason: RunCancellation): string => {
+  switch (reason) {
+    case "notebook_deleted":
+      return "Call get_workspace_state to see the current workspace."
+    case "notebook_archived":
+      return (
+        "Restore it and call get_notebook_state to see the current cell " +
+        "state; it is then safe to re-run."
+      )
+    default:
+      return (
+        "Call get_notebook_state to see the current cell state; it is safe " +
+        "to re-run."
+      )
+  }
+}
+
 export const cancelledBeforeRunNote = (reason: RunCancellation): string =>
   `Run NOT started: ${describeRunCancellation(reason)} before validation ` +
-  "finished, so nothing was executed. Call get_notebook_state to see the " +
-  "current cell state; it is safe to re-run."
+  `finished, so nothing was executed. ${notStartedNextStep(reason)}`
 
 const MODE_CHANGED_MID_RUN_NOTE =
   "Run completed, but the cell was switched to chart mode while it was " +

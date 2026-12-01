@@ -102,6 +102,8 @@ export {
   beginNotebookMount,
   cancelNotebookMount,
   forgetBuffer,
+  noteNotebookRemoval,
+  openNotebookEndReason,
   releaseArchivedBuffer,
   getBufferMode,
   registerController,
