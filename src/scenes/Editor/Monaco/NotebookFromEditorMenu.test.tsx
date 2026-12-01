@@ -20,10 +20,17 @@ const mocks = vi.hoisted(() => ({
   transfer: vi.fn<[NotebookTransferRequest], Promise<void>>(),
   value: "",
   screenSize: 0,
+  isTemporary: false,
 }))
 vi.mock("../../../providers/EditorProvider", () => ({
   useEditor: () => ({
-    activeBuffer: { id: 1, label: "Analysis", value: mocks.value, position: 0 },
+    activeBuffer: {
+      id: 1,
+      label: "Analysis",
+      value: mocks.value,
+      position: 0,
+      ...(mocks.isTemporary ? { isTemporary: true } : {}),
+    },
     editorRef: { current: null },
     getTabsDisabled: () => false,
   }),
@@ -46,7 +53,7 @@ const renderAction = (
     </Provider>,
   )
 
-const openMenu = (value: string) => {
+const renderMenu = (value: string) => {
   mocks.value = value
   mocks.screenSize = ScreenSize.SM
   mocks.transfer.mockClear()
@@ -60,6 +67,10 @@ const openMenu = (value: string) => {
       </DropdownMenu.Content>
     </DropdownMenu.Root>,
   )
+}
+
+const openMenu = (value: string) => {
+  renderMenu(value)
   return screen.getByRole("menuitem", { name: /Convert to notebook/ })
 }
 
@@ -116,4 +127,40 @@ describe("Convert to notebook", () => {
     await userEvent.click(button)
     expect(mocks.transfer).not.toHaveBeenCalled()
   })
+
+  // A closed-tab preview is read-only and shows no editor run or convert
+  // controls: neither the toolbar button nor the narrow-screen menu item
+  // offers to convert the previewed script.
+  it.each([
+    {
+      control: "tabs menu item",
+      render: () => renderMenu("select 1;\nselect 2;"),
+      find: () =>
+        screen.queryByRole("menuitem", { name: /Convert to notebook/ }),
+    },
+    {
+      control: "toolbar button",
+      render: () => {
+        mocks.value = "select 1;\nselect 2;"
+        mocks.screenSize = ScreenSize.XL
+        renderAction(<NotebookFromEditorButton />)
+      },
+      find: () => screen.queryByRole("button", { name: "Convert to notebook" }),
+    },
+  ])(
+    "offers no conversion from a closed-tab preview: $control",
+    ({ render, find }) => {
+      // Given a closed SQL tab previewed with a script of two queries
+      mocks.isTemporary = true
+      try {
+        // When its conversion control would render
+        render()
+
+        // Then it is not offered
+        expect(find()).toBeNull()
+      } finally {
+        mocks.isTemporary = false
+      }
+    },
+  )
 })

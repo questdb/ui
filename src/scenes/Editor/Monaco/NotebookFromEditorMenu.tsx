@@ -25,10 +25,12 @@ const useNotebookConversion = (enabled: boolean, minimumStatements = 1) => {
   const { transfer, busy } = useNotebookTransfer()
   const running = useSelector(selectors.query.getRunning)
   const isEditorBusy = useEditorBusy()
+  // A closed-tab preview (isTemporary) is read-only: no convert control.
   const canConvert =
     enabled &&
     bufferTypeOf(activeBuffer) === BufferType.SQL &&
-    !activeBuffer.isPreviewBuffer
+    !activeBuffer.isPreviewBuffer &&
+    !activeBuffer.isTemporary
   const script = canConvert
     ? (editorRef.current?.getValue() ?? activeBuffer.value)
     : ""
