@@ -196,6 +196,9 @@ const copiedElsewhere = (id: string) =>
 
 beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
+  // react-toastify queues a toast made while no container is mounted and
+  // shows it in the next one, so an earlier test's toasts would show here.
+  toast.dismiss()
   notebook.preview = false
   notebook.pasted = []
   // jsdom has no layout, so no scrolling.
