@@ -434,6 +434,29 @@ describe("NotebookWorkspaceBridge — while a script runs", () => {
     },
   )
 
+  it.each(["agent", "user"] as const)(
+    "activateNotebook refuses the %s's switch to another notebook and leaves the running tab active",
+    async (initiator) => {
+      // Given a script running in the active tab, next to a notebook
+      const editor = mountBridge(
+        [tab(1, 0), tab(2, 1, { notebookViewState: { cells: [] } })],
+        1,
+      )
+      editor.setTabsDisabled(true)
+
+      // When the agent's activate_notebook, or the user's View on an agent's
+      // change, opens the notebook
+      const code = await toolCode(
+        requireWorkspace().activateNotebook(2, null, initiator),
+      )
+
+      // Then either is refused for the lock, and the running tab stays active
+      expect(code).toBe("tabs_locked")
+      expect(editor.setActiveBuffer).not.toHaveBeenCalled()
+      expect(editor.activeBufferId).toBe(1)
+    },
+  )
+
   it.each(["archiveTab", "deleteTab"] as const)(
     "%s still removes a background tab",
     async (tool) => {

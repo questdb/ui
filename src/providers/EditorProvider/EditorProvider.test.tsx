@@ -47,9 +47,14 @@ import {
   type UserActionEvent,
 } from "../../utils/notebooks/notebookAIBridge"
 import {
+  emitAgentEdit,
   onAgentEdit,
   type AgentEdit,
 } from "../../utils/notebooks/agentActivity"
+import {
+  useAgentChanges,
+  type AgentChanges,
+} from "../../scenes/Footer/MCPBridgeStatus/useAgentChanges"
 import { NotebookWorkspaceBridge } from "../../scenes/Editor/Notebook/NotebookWorkspaceBridge"
 import { createModelToolsClient } from "../../utils/ai/aiAssistant"
 import type { Client } from "../../utils/questdb/client"
@@ -89,8 +94,11 @@ vi.mock("../../modules/ConsoleEventTracker", () => ({
 }))
 
 const toastError = vi.hoisted(() => vi.fn())
+const toastInfo = vi.hoisted(() =>
+  vi.fn<[content: unknown, options?: unknown], void>(),
+)
 vi.mock("../../components/Toast", () => ({
-  toast: { error: toastError, success: vi.fn(), info: vi.fn() },
+  toast: { error: toastError, success: vi.fn(), info: toastInfo },
 }))
 
 // The latest context value, read after every provider render.
@@ -221,6 +229,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   toastError.mockReset()
+  toastInfo.mockReset()
   vi.mocked(trackEvent).mockClear()
   vi.stubGlobal(
     "matchMedia",
@@ -1391,6 +1400,51 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
       expect(editor.activeBuffer.id).toBe(notebook)
     },
   )
+
+  // The footer's notice of the agent's changes, whose View the user clicks.
+  let agentChanges: AgentChanges
+  const AgentChangesProbe = () => {
+    agentChanges = useAgentChanges()
+    return null
+  }
+
+  it("refuses the user's View on an agent's change like activate_notebook, then opens the notebook once the script ends", async () => {
+    // Given SQL tab A running a script, and the footer's notice of the
+    // agent's change to notebook T behind it
+    const [a, notebook] = await seed([
+      { label: "A", value: "select 1;\nselect 2;" },
+      { label: "T", ...notebookTab },
+    ])
+    renderProvider({}, true, <AgentChangesProbe />)
+    await waitForReady()
+    act(() => editor.setTabsDisabled(true))
+    act(() => emitAgentEdit({ bufferId: notebook, cellId: "c2" }))
+    await waitFor(() => expect(agentChanges.hasUnseen).toBe(true))
+    const before = await db.buffers.toArray()
+
+    // When the user clicks View
+    await act(() => agentChanges.view())
+
+    // Then no tab changes and the running tab stays on screen, the user gets
+    // the script lock's notice, and the agent's change is still to be seen
+    expect(await db.buffers.toArray()).toEqual(before)
+    expect(await activeId()).toBe(a)
+    expect(editor.activeBuffer.id).toBe(a)
+    expect(toastInfo.mock.calls.map(([content]) => content)).toEqual([
+      "A script is running in the editor. View the agent's changes once it finishes.",
+    ])
+    expect(toastError).not.toHaveBeenCalled()
+    expect(agentChanges.hasUnseen).toBe(true)
+
+    // When the script ends and the user clicks View again
+    act(() => editor.setTabsDisabled(false))
+    await act(() => agentChanges.view())
+
+    // Then the notebook is on screen and the notice is gone
+    expect(await activeId()).toBe(notebook)
+    expect(editor.activeBuffer.id).toBe(notebook)
+    expect(agentChanges.hasUnseen).toBe(false)
+  })
 })
 
 describe("EditorProvider: archive_tab and the user's X", () => {

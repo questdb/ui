@@ -94,9 +94,10 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   const remainingOpenTabs = async (bufferId: number) =>
     pinnedBuffersWithout(await bufferStore.getAll(), bufferId)
 
-  // The one lock check of the agent's tab tools. While a script runs, the
-  // tab on screen is the one running it: its markers and remaining statements
-  // belong to it, so no agent tool takes it off screen.
+  // The one lock check of the workspace's tab operations. While a script runs,
+  // the tab on screen is the one running it: its markers and remaining
+  // statements belong to it, so no agent tool, and no View on an agent's
+  // change, takes it off screen.
   const refuseWhileScriptRuns = (message: string) => {
     if (tabsDisabledRef.current) {
       throw new NotebookToolError("tabs_locked", message)
@@ -112,17 +113,17 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
   }
 
-  // The agent's activate_tab and activate_notebook: a switch to another tab is
-  // refused while a script runs, the same way for both. A switch the user asks
-  // for (View on an agent's change) is the user's own.
-  const assertCanSwitchTo = (bufferId: number, initiator: "user" | "agent") => {
-    if (initiator === "agent" && activeBufferRef.current.id !== bufferId) {
+  // Every switch to another tab through the workspace is refused the same way
+  // while a script runs: the agent's activate_tab and activate_notebook, and
+  // the user's View on an agent's change.
+  const assertCanSwitchTo = (bufferId: number) => {
+    if (activeBufferRef.current.id !== bufferId) {
       refuseWhileScriptRuns(SWITCH_LOCKED_MESSAGE)
     }
   }
 
   const switchTo = async (target: Buffer, initiator: "user" | "agent") => {
-    assertCanSwitchTo(target.id as number, initiator)
+    assertCanSwitchTo(target.id as number)
     await setActiveBuffer(target, { initiator })
   }
 
@@ -287,7 +288,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           }
           // Before the cell's focus is written: a refused switch changes
           // nothing.
-          assertCanSwitchTo(bufferId, initiator)
+          assertCanSwitchTo(bufferId)
           if (
             cellToFocus &&
             buffer.notebookViewState.cells.some((c) => c.id === cellToFocus)

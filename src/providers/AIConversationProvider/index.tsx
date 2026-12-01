@@ -42,9 +42,8 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { projectConversationTurns } from "../../utils/ai/turnView"
 import { toast } from "../../components/Toast"
+import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
 import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
-
-const SCRIPT_RUNNING_TOAST_ID = "ai-suggestion-script-running"
 
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
@@ -1074,10 +1073,7 @@ export const AIConversationProvider: React.FC<{
       // The suggestion stays as it is, its preview tab included, for the user
       // to apply once the script that locks the tabs ends.
       const waitForScript = () => {
-        toast.info(
-          "A script is running in the editor. Apply the suggestion once it finishes.",
-          { toastId: SCRIPT_RUNNING_TOAST_ID },
-        )
+        toastScriptRunning("Apply the suggestion once it finishes.")
         return false
       }
 
