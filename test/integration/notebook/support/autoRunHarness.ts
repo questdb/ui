@@ -1,5 +1,5 @@
 import { createElement } from "react"
-import { act, create } from "react-test-renderer"
+import { render } from "@testing-library/react"
 import { vi } from "vitest"
 
 import { useCellExecution } from "../../../../src/scenes/Editor/Notebook/useCellExecution"
@@ -21,7 +21,9 @@ import type { Client } from "../../../../src/utils/questdb/client"
 
 // Runs the console's automatic runs of notebook cells against the real
 // controllers: the background runner over fake-indexeddb, and an open
-// notebook's real cell execution. Only the server is stubbed.
+// notebook's real cell execution. Only the server is stubbed. The open
+// notebook renders with Testing Library, so suites that mount one run in
+// jsdom.
 
 export const BUFFER_ID = 7
 export const USER_AUTO_RUN = { kind: "autoRun", initiator: "user" }
@@ -197,10 +199,12 @@ export const mountNotebook = async (
     } as unknown as NotebookControllerActions
     return null
   }
-  let renderer!: ReturnType<typeof create>
-  act(() => {
-    renderer = create(createElement(Notebook))
-  })
+  // Its runs update it from the controller, outside act, as they do in the
+  // console, so React is told not to expect act around them.
+  ;(
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = false
+  const rendered = render(createElement(Notebook))
   // The runs handed to the open notebook's controller, with their gates.
   const controllerRuns: Array<{ cellId: string; gate?: RunCellGate }> = []
   const controller = createNotebookController(bufferId, actionsRef)
@@ -243,7 +247,7 @@ export const mountNotebook = async (
     leave: () => {
       if (left) return
       left = true
-      act(() => renderer.unmount())
+      rendered.unmount()
       unregisterController(bufferId)
     },
   }

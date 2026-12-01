@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import "../../../test/stubBrowserGlobals"
 import { createElement } from "react"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { act, render } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { db } from "../../../store/db"
@@ -24,14 +25,11 @@ const NotebookOpen = ({
   return null
 }
 
-const render = (preview: boolean, run = vi.fn(() => Promise.resolve())) => {
-  let renderer!: ReactTestRenderer
-  act(() => {
-    renderer = create(
-      createElement(NotebookOpen, { bufferId: BUFFER_ID, preview, run }),
-    )
-  })
-  return { renderer, run }
+const open = (preview: boolean, run = vi.fn(() => Promise.resolve())) => {
+  const view = render(
+    createElement(NotebookOpen, { bufferId: BUFFER_ID, preview, run }),
+  )
+  return { view, run }
 }
 
 beforeEach(async () => {
@@ -54,10 +52,10 @@ describe("useImportRunsOnOpen", () => {
   it("runs the import's cells when the notebook opens live, and only once", async () => {
     // Given an imported notebook whose import asked for a run
     // When it opens live, is left, and opens again
-    const first = render(false)
+    const first = open(false)
     await vi.waitFor(() => expect(first.run).toHaveBeenCalledTimes(1))
-    act(() => first.renderer.unmount())
-    const second = render(false)
+    first.view.unmount()
+    const second = open(false)
     await act(() => Promise.resolve())
 
     // Then the first open ran the cell; the second ran nothing
@@ -68,7 +66,7 @@ describe("useImportRunsOnOpen", () => {
   it("runs nothing in a closed tab's preview and leaves the request for the live open", async () => {
     // Given an imported notebook whose import asked for a run
     // When the user previews it as a closed tab
-    const preview = render(true)
+    const preview = open(true)
     await act(() => Promise.resolve())
 
     // Then nothing runs and the request is kept
@@ -76,8 +74,8 @@ describe("useImportRunsOnOpen", () => {
     expect(localStorage.getItem("notebook.importRuns")).toBe(STORED_REQUEST)
 
     // And opening it live runs the cell
-    act(() => preview.renderer.unmount())
-    const live = render(false)
+    preview.view.unmount()
+    const live = open(false)
     await vi.waitFor(() =>
       expect(live.run).toHaveBeenCalledWith(BUFFER_ID, ["read"]),
     )

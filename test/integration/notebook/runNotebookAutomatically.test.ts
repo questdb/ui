@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import "../../../src/test/stubBrowserGlobals"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 

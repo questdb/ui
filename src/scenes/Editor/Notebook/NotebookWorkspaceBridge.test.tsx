@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import { createElement } from "react"
 import Dexie from "dexie"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { render, type RenderResult } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { bufferStore, type Buffer } from "../../../store/buffers"
 import type { Client } from "../../../utils/questdb/client"
@@ -30,7 +31,7 @@ vi.mock("../../../providers/QuestProvider", async () => {
   return { QuestContext: createContext({ quest: undefined }) }
 })
 
-let renderer: ReactTestRenderer | undefined
+let view: RenderResult | undefined
 
 const mountBridge = (initial: Buffer[], activeId: number) => {
   let buffers = initial
@@ -45,9 +46,7 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
 
   const rerender = () => {
     holder.editor = snapshot()
-    act(() => {
-      renderer?.update(createElement(NotebookWorkspaceBridge))
-    })
+    view?.rerender(createElement(NotebookWorkspaceBridge))
   }
   const patch = (id: number, fields: Partial<Buffer>) => {
     buffers = buffers.map((b) => (b.id === id ? { ...b, ...fields } : b))
@@ -96,9 +95,7 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
   }
 
   holder.editor = snapshot()
-  act(() => {
-    renderer = create(createElement(NotebookWorkspaceBridge))
-  })
+  view = render(createElement(NotebookWorkspaceBridge))
 
   return {
     ...fns,
@@ -134,8 +131,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  act(() => renderer?.unmount())
-  renderer = undefined
+  view?.unmount()
+  view = undefined
   holder.editor = undefined
   vi.restoreAllMocks()
 })

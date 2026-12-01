@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
-import { ThemeProvider } from "styled-components"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { darkTheme } from "../../theme"
+import { fireEvent, screen, within } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { renderComponent } from "../../test/component"
 import type { Buffer } from "../../store/buffers"
 import { resetRowActionClickGuard } from "../../utils/buffers/rowActionClickGuard"
 
@@ -20,40 +19,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("../../providers", () => ({ useEditor: () => mocks.editor }))
-vi.mock("../../components", () => ({
-  IconButton: ({
-    label,
-    size: _size,
-    variant: _variant,
-    ...rest
-  }: React.ComponentPropsWithoutRef<"span"> & {
-    label: string
-    size?: string
-    variant?: string
-    disabled?: boolean
-  }) => <span role="button" aria-label={label} {...rest} />,
-  Text: ({ children }: React.PropsWithChildren<unknown>) => (
-    <span>{children}</span>
-  ),
-  Tooltip: ({ children }: React.PropsWithChildren<unknown>) => <>{children}</>,
-}))
-vi.mock("../../components/icons", () => ({ LineChart: () => null }))
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
-// The dialog portals into react-dom, which react-test-renderer cannot host;
-// these tests read the props the list passes to it.
-vi.mock("./DeleteTabDialog", () => ({ DeleteTabDialog: () => null }))
-vi.mock("../../utils", () => ({
-  fetchUserLocale: () => "en-US",
-  getLocaleFromLanguage: () => undefined,
-}))
 
 import { TabGroupList } from "./TabGroupList"
-import { DeleteTabDialog } from "./DeleteTabDialog"
 
 const buffer = (id: number, label: string, extra: Partial<Buffer> = {}) =>
   ({ id, label, value: "", position: id - 1, ...extra }) as Buffer
-
-let renderer: ReactTestRenderer | undefined
 
 beforeEach(() => {
   resetRowActionClickGuard()
@@ -62,29 +33,16 @@ beforeEach(() => {
   mocks.editor.restoreBuffer.mockReset()
 })
 
-afterEach(() => {
-  act(() => renderer?.unmount())
-  renderer = undefined
-})
-
 const renderList = (allBuffers: Buffer[], rows: Buffer[]) => {
   mocks.editor.buffers = allBuffers
-  act(() => {
-    renderer = create(
-      <ThemeProvider theme={darkTheme}>
-        <TabGroupList rows={rows} />
-      </ThemeProvider>,
-    )
-  })
+  renderComponent(<TabGroupList rows={rows} />)
 }
 
-const buttons = (hook: string) =>
-  renderer!.root.findAll(
-    (node) => node.type === "span" && node.props["data-hook"] === hook,
-  )
-
-const buttonDisabled = (hook: string) =>
-  Boolean(buttons(hook)[0].props.disabled)
+// The row's inline action button, e.g. "Close tab" on the row "alpha".
+const rowButton = (row: string, name: string) =>
+  within(screen.getByRole("treeitem", { name: row })).getByRole("button", {
+    name,
+  })
 
 describe("TabGroupList remove gating", () => {
   it("enables Close/Delete when a filter shows one row but other tabs are open", () => {
@@ -92,16 +50,16 @@ describe("TabGroupList remove gating", () => {
     const b = buffer(2, "beta")
     renderList([a, b], [a])
 
-    expect(buttonDisabled("tabs-panel-close")).toBe(false)
-    expect(buttonDisabled("tabs-panel-delete")).toBe(false)
+    expect(rowButton("alpha", "Close tab")).toBeEnabled()
+    expect(rowButton("alpha", "Delete tab")).toBeEnabled()
   })
 
   it("disables Close/Delete on the last open tab", () => {
     const a = buffer(1, "alpha")
     renderList([a], [a])
 
-    expect(buttonDisabled("tabs-panel-close")).toBe(true)
-    expect(buttonDisabled("tabs-panel-delete")).toBe(true)
+    expect(rowButton("alpha", "Close tab")).toBeDisabled()
+    expect(rowButton("alpha", "Delete tab")).toBeDisabled()
   })
 
   it("does not count closed tabs or the previewed closed tab as open", () => {
@@ -114,8 +72,8 @@ describe("TabGroupList remove gating", () => {
     })
     renderList([a, closed, previewed], [a])
 
-    expect(buttonDisabled("tabs-panel-close")).toBe(true)
-    expect(buttonDisabled("tabs-panel-delete")).toBe(true)
+    expect(rowButton("alpha", "Close tab")).toBeDisabled()
+    expect(rowButton("alpha", "Delete tab")).toBeDisabled()
   })
 
   it("offers Reopen/Delete on closed rows, and Delete stays enabled for them", () => {
@@ -123,9 +81,13 @@ describe("TabGroupList remove gating", () => {
     const closed = buffer(2, "closed", { archived: true, position: -1 })
     renderList([a, closed], [a, closed])
 
-    expect(buttons("tabs-panel-reopen")).toHaveLength(1)
-    expect(buttons("tabs-panel-close")).toHaveLength(1)
-    expect(buttons("tabs-panel-delete")[1].props.disabled).toBeFalsy()
+    expect(screen.getAllByRole("button", { name: "Reopen tab" })).toEqual([
+      rowButton("closed", "Reopen tab"),
+    ])
+    expect(screen.getAllByRole("button", { name: "Close tab" })).toEqual([
+      rowButton("alpha", "Close tab"),
+    ])
+    expect(rowButton("closed", "Delete tab")).toBeEnabled()
   })
 })
 
@@ -135,31 +97,25 @@ describe("TabGroupList row action double-click guard", () => {
     buffer(4, "closed 1", { archived: true, position: -1 }),
     buffer(5, "closed 2", { archived: true, position: -1 }),
   ]
-  const click = (hook: string, index: number) =>
-    act(() => {
-      ;(
-        buttons(hook)[index].props as {
-          onClick: (event: unknown) => void
-        }
-      ).onClick({ currentTarget: { closest: () => null } })
-    })
 
-  // Buttons are counted across all rows; open rows come first. Delete runs
-  // at once only on closed rows, so its case starts at the first closed row.
+  // Close is on open rows, Reopen on closed ones. Delete runs at once only
+  // on closed rows, so its case clicks the closed rows.
   it.each([
-    ["tabs-panel-close", "closeBuffer", 0],
-    ["tabs-panel-reopen", "restoreBuffer", 0],
-    ["tabs-panel-delete", "deleteBuffer", open.length],
+    ["Close tab", "closeBuffer", "alpha", "beta"],
+    ["Reopen tab", "restoreBuffer", "closed 1", "closed 2"],
+    ["Delete tab", "deleteBuffer", "closed 1", "closed 2"],
   ] as const)(
     "ignores a second %s click inside the guard window",
-    (hook, action, first) => {
+    (name, action, firstRow, nextRow) => {
       // Given open and closed rows
       renderList([...open, ...closed], [...open, ...closed])
+      const first = rowButton(firstRow, name)
+      const next = rowButton(nextRow, name)
 
       // When the button is clicked on a row, then on the row that slid up
       // under the pointer, as the second click of a double-click
-      click(hook, first)
-      click(hook, first + 1)
+      fireEvent.click(first)
+      fireEvent.click(next)
 
       // Then only the first row's tab is affected
       expect(mocks.editor[action]).toHaveBeenCalledTimes(1)
@@ -171,26 +127,27 @@ describe("TabGroupList row action double-click guard", () => {
     renderList([...open, ...closed], [...open, ...closed])
 
     // When Delete is clicked on the first closed row
-    click("tabs-panel-delete", open.length)
+    fireEvent.click(rowButton("closed 1", "Delete tab"))
 
     // Then that tab is deleted at once, without focusing the editor
     expect(mocks.editor.deleteBuffer).toHaveBeenCalledWith(4, { focus: false })
   })
 
-  it("passes the clicked open tab to Delete once the user confirms", () => {
+  it("passes the clicked open tab to Delete once the user confirms", async () => {
     // Given open rows
     renderList(open, open)
 
     // When Delete is clicked on the first one
-    click("tabs-panel-delete", 0)
+    fireEvent.click(rowButton("alpha", "Delete tab"))
 
     // Then the confirmation names that tab, and nothing is deleted yet
-    const dialog = () => renderer!.root.findByType(DeleteTabDialog)
-    expect(dialog().props).toMatchObject({ open: true, label: "alpha" })
+    const dialog = await screen.findByRole("alertdialog", {
+      name: 'Delete "alpha"?',
+    })
     expect(mocks.editor.deleteBuffer).not.toHaveBeenCalled()
 
     // When the user confirms
-    act(() => (dialog().props as { onConfirm: () => void }).onConfirm())
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete tab" }))
 
     // Then that tab is deleted, without focusing the editor
     expect(mocks.editor.deleteBuffer).toHaveBeenCalledWith(1, { focus: false })
