@@ -624,10 +624,12 @@ const MonacoEditor = ({
     return queriesToRun
   }
 
+  // A run plan binds the editor's model to the live active tab: a switch
+  // swaps the model before React renders it and before activeBufferRef follows.
   const createScriptRunPlan = (
     runAll: boolean,
     queries?: readonly Request[],
-    bufferId = activeBufferRef.current.id,
+    bufferId = editorContextRef.current.getActiveBufferId(),
   ): ScriptRunPlan | undefined => {
     const model = editorRef.current?.getModel()
     if (!model || bufferId === undefined) return
@@ -642,7 +644,7 @@ const MonacoEditor = ({
   }
 
   const isCurrentScriptRunPlan = (plan: ScriptRunPlan) =>
-    activeBufferRef.current.id === plan.bufferId &&
+    editorContextRef.current.getActiveBufferId() === plan.bufferId &&
     editorRef.current?.getModel() === plan.model &&
     plan.model.getVersionId() === plan.modelVersionId
 
@@ -1825,12 +1827,7 @@ const MonacoEditor = ({
     if (!editor || !monaco) return
     const runPlan = scriptRunPlanRef.current
     scriptRunPlanRef.current = undefined
-    if (
-      !runPlan ||
-      activeBufferRef.current.id !== runPlan.bufferId ||
-      editor.getModel() !== runPlan.model ||
-      runPlan.model.getVersionId() !== runPlan.modelVersionId
-    ) {
+    if (!runPlan || !isCurrentScriptRunPlan(runPlan)) {
       toast.error(
         "The editor changed before the queries could run. Run them again.",
       )

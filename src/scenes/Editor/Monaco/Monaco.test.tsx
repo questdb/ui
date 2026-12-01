@@ -4,7 +4,7 @@ import { act } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { editor } from "monaco-editor"
+import type { editor, IPosition, IRange } from "monaco-editor"
 import type { Monaco } from "@monaco-editor/react"
 import { findHook, renderComponent } from "../../../test/component"
 import rootReducer from "../../../store/reducers"
@@ -56,37 +56,102 @@ vi.mock("../../../modules/ConsoleEventTracker", () => ({
 const disposable = { dispose: () => undefined }
 let editorActions: editor.IActionDescriptor[] = []
 
-const fakeModel = (value: string) => ({
-  uri: { toString: () => "inmemory://model" },
-  getValue: () => value,
-  getValueLength: () => value.length,
-  getLineCount: () => value.split("\n").length,
-  getVersionId: () => 1,
-  getFullModelRange: () => ({}),
-  isDisposed: () => false,
-  dispose: () => undefined,
-})
+const fakeModel = (value: string) => {
+  const lines = value.split("\n")
+  const getOffsetAt = (position: IPosition) =>
+    lines
+      .slice(0, position.lineNumber - 1)
+      .reduce((offset, line) => offset + line.length + 1, 0) +
+    position.column -
+    1
+  const getPositionAt = (offset: number) => {
+    let remaining = offset
+    for (let index = 0; index < lines.length; index++) {
+      if (remaining <= lines[index].length)
+        return { lineNumber: index + 1, column: remaining + 1 }
+      remaining -= lines[index].length + 1
+    }
+    return { lineNumber: lines.length, column: lines.at(-1)!.length + 1 }
+  }
+  return {
+    uri: { toString: () => "inmemory://model" },
+    getValue: () => value,
+    getValueLength: () => value.length,
+    getLineCount: () => lines.length,
+    getLineContent: (lineNumber: number) => lines[lineNumber - 1],
+    getLineMaxColumn: (lineNumber: number) => lines[lineNumber - 1].length + 1,
+    getOffsetAt,
+    getPositionAt,
+    getValueInRange: (range: IRange) =>
+      value.substring(
+        getOffsetAt({
+          lineNumber: range.startLineNumber,
+          column: range.startColumn,
+        }),
+        getOffsetAt({
+          lineNumber: range.endLineNumber,
+          column: range.endColumn,
+        }),
+      ),
+    getVersionId: () => 1,
+    getFullModelRange: () => ({}),
+    isDisposed: () => false,
+    dispose: () => undefined,
+  }
+}
+
+// The whole text of the editor's model, as a Monaco selection.
+const selectAll = (model: ReturnType<typeof fakeModel>) => {
+  const end = model.getPositionAt(model.getValueLength())
+  const range = {
+    startLineNumber: 1,
+    startColumn: 1,
+    endLineNumber: end.lineNumber,
+    endColumn: end.column,
+  }
+  return {
+    ...range,
+    getStartPosition: () => ({ lineNumber: 1, column: 1 }),
+    getEndPosition: () => end,
+    isEmpty: () => model.getValueLength() === 0,
+  }
+}
 
 const fakeMonaco = {
   KeyMod: { CtrlCmd: 1, Shift: 2, Alt: 4 },
   KeyCode: { Enter: 1, F9: 2, KeyE: 3, KeyF: 4, KeyK: 5, KeyL: 6, KeyT: 7 },
   editor: { createModel: fakeModel, setModelMarkers: () => undefined },
+  Range: class {
+    constructor(
+      public startLineNumber: number,
+      public startColumn: number,
+      public endLineNumber: number,
+      public endColumn: number,
+    ) {}
+  },
 } as unknown as Monaco
 
 const fakeEditor = () => {
   let model = fakeModel("")
+  let selection: ReturnType<typeof selectAll> | null = null
   return {
     getModel: () => model,
     setModel: (next: typeof model) => {
       model = next
+      selection = null
     },
     getValue: () => model.getValue(),
     getPosition: () => ({ lineNumber: 1, column: 1 }),
-    getSelection: () => null,
+    getSelection: () => selection,
+    // Test-only: the user selects the model's whole text.
+    selectAll: () => {
+      selection = selectAll(model)
+    },
     getVisibleRanges: () => [],
     getContainerDomNode: () => document.createElement("div"),
     updateOptions: () => undefined,
     deltaDecorations: () => [],
+    addGlyphMarginWidget: () => undefined,
     removeGlyphMarginWidget: () => undefined,
     saveViewState: () => null,
     restoreViewState: () => undefined,
@@ -102,14 +167,14 @@ const fakeEditor = () => {
       editorActions.push(action)
       return disposable
     },
-  } as unknown as editor.IStandaloneCodeEditor
+  }
 }
 
 // Runs the editor action with this label, as its key binding does.
 const runEditorAction = (label: string) => {
   const action = editorActions.find((action) => action.label === label)
   if (!action) throw new Error(`No editor action "${label}"`)
-  void action.run(fakeEditor())
+  void action.run(fakeEditor() as unknown as editor.IStandaloneCodeEditor)
 }
 
 // The latest context value, read after every provider render.
@@ -142,9 +207,18 @@ const openTabLabels = async () =>
     .sort((left, right) => left.position - right.position)
     .map((buffer) => buffer.label)
 
+// The editor the console mounted.
+let mountedEditor: ReturnType<typeof fakeEditor>
+
 beforeEach(async () => {
   editorActions = []
-  monacoStandIn.mount = (onMount) => onMount(fakeEditor(), fakeMonaco)
+  monacoStandIn.mount = (onMount) => {
+    mountedEditor = fakeEditor()
+    onMount(
+      mountedEditor as unknown as editor.IStandaloneCodeEditor,
+      fakeMonaco,
+    )
+  }
   vi.stubGlobal(
     "matchMedia",
     () =>
@@ -194,4 +268,47 @@ describe("MonacoEditor: Add new tab (Alt+T)", () => {
       expect(await openTabLabels()).toEqual(expected)
     },
   )
+})
+
+describe("MonacoEditor: run selected queries after a tab switch", () => {
+  it("runs them as the notebook of the tab on screen before React renders the switch", async () => {
+    // Given the SQL editor on the Script tab, and a second SQL tab with two
+    // queries
+    const secondId = await db.buffers.add(
+      makeBuffer({
+        label: "Second",
+        value: "select 1;\nselect 2;",
+        position: 1,
+      }),
+    )
+    renderEditor()
+    await findHook("editor-ready")
+    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+    const second = (await bufferStore.getById(secondId))!
+
+    // When the user switches to it and runs both queries before React renders
+    // the switch (act holds React's renders until the action has run)
+    await act(async () => {
+      expect(await editorContext.setActiveBuffer(second)).toBe(true)
+      mountedEditor.selectAll()
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the queries open as a notebook of the Second tab, which comes to
+    // the front
+    await vi.waitFor(async () =>
+      expect(await openTabLabels()).toEqual([
+        "Script",
+        "Second",
+        "Second – notebook",
+      ]),
+    )
+    const notebook = (await db.buffers.toArray()).find(
+      (buffer) => buffer.label === "Second – notebook",
+    )!
+    await vi.waitFor(() =>
+      expect(editorContext.getActiveBufferId()).toBe(notebook.id),
+    )
+  })
 })
