@@ -188,12 +188,14 @@ const clickInto = (element: Element) =>
 
 // The browser delivers a key to the open menu's document listener outside
 // React's event system, so React renders the menu's close only after that
-// listener has started the action the key runs.
+// listener has started the action the key runs. act renders it there too.
 const pressInOpenMenu = (init: KeyboardEventInit) => {
   const target = document.activeElement ?? document.body
-  target.dispatchEvent(
-    new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
-  )
+  act(() => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+    )
+  })
 }
 
 const copiedCell = { cells: [{ cell: cell("copied") }] }

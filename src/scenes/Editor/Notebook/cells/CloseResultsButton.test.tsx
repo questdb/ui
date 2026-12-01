@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
-import { screen } from "@testing-library/react"
+import { act, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -204,7 +204,7 @@ describe("CloseResultsButton", () => {
   it("keeps keyboard focus in the cell after closing with Enter", async () => {
     // Given keyboard focus on Close results over a table
     renderComponent(<ResultArea initialCell={tableCell} />)
-    closeButton().focus()
+    act(() => closeButton().focus())
 
     // When the user presses Enter
     await userEvent.keyboard("{Enter}")
@@ -220,7 +220,7 @@ describe("CloseResultsButton", () => {
   it("does nothing while the cell is busy", async () => {
     // Given a busy cell with focus on Close results
     renderComponent(<ResultArea initialCell={tableCell} busy />)
-    closeButton().focus()
+    act(() => closeButton().focus())
 
     // When the user presses Enter
     await userEvent.keyboard("{Enter}")
