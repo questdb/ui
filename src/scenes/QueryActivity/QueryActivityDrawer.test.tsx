@@ -21,6 +21,10 @@ import {
 } from "./test/fixtures"
 import { act, fireEvent, screen, within } from "@testing-library/react"
 import { describe, it, expect, vi } from "vitest"
+import {
+  movePointerFromTriggerOnto,
+  stubPointerEvent,
+} from "../../test/tooltipPointer"
 
 const pickOrder = async (key: string) => {
   await act(async () => {
@@ -319,6 +323,35 @@ describe("Query Activity drawer", () => {
     await openDrawer()
     // Then
     expect(get("row-started")).toHaveTextContent("Started 1m 12s ago")
+  })
+
+  it("keeps the start time tooltip open while the pointer moves onto its copy button", async () => {
+    // Given a query that started 72 s before the server's now, its start
+    // time shown on hover
+    stubPointerEvent()
+    vi.stubGlobal("isSecureContext", true)
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    activityServer([SELF_ROW, CRITICAL_ROW])
+    await renderActivity()
+    await openDrawer()
+    fireEvent.pointerMove(get("row-started"))
+    await advance(1000)
+    const tooltip = () =>
+      document.querySelector<HTMLElement>('[data-hook="tooltip"]')
+    const copyButton = () =>
+      within(tooltip() as HTMLElement).getByTitle("Copy to clipboard")
+    // When the pointer leaves the start time, moves onto the tooltip's copy
+    // button and clicks it
+    movePointerFromTriggerOnto(get("row-started"), copyButton())
+    await click(copyButton())
+    await advance(0)
+    // Then the tooltip stays open and the start time is copied
+    expect(tooltip()).toHaveTextContent("2026-09-14T10:41:03.000Z")
+    expect(writeText).toHaveBeenCalledWith("2026-09-14T10:41:03.000Z")
   })
 
   it("reports how stale the listing is while auto refresh is off", async () => {

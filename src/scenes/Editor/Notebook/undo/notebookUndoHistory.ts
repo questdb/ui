@@ -38,7 +38,7 @@ type History = {
 }
 
 // One history per notebook, for the life of the page: a reload clears it, and
-// the snapshot cleanup on mount then drops the results it held.
+// deleteOrphanCellResults, run when the page loads, drops the results it held.
 const histories = new Map<number, History>()
 const changeListeners = new Map<number, Set<() => void>>()
 

@@ -36,6 +36,9 @@ const notebook = vi.hoisted(() => ({
   // Ends the copy of a duplicated cell's stored rows, which takes as long as
   // the test says.
   finishDuplicate: undefined as (() => Promise<string>) | undefined,
+  // Ends that copy as the notebook does when React renders the copy's cell
+  // list later: the duplicate is done first, and commit renders the copy.
+  finishDuplicateBeforeRender: undefined as (() => () => void) | undefined,
 }))
 
 vi.mock("../NotebookProvider", () => ({
@@ -125,10 +128,16 @@ const FakeNotebook: React.FC = () => {
         const copied = new Promise<string>((resolve) => {
           resolveCopy = resolve
         })
-        notebook.finishDuplicate = () => {
+        const commit = () =>
           setCellIds((previous) => insertAfter(previous, cellId, copyId))
+        notebook.finishDuplicate = () => {
+          commit()
           resolveCopy(copyId)
           return copied
+        }
+        notebook.finishDuplicateBeforeRender = () => {
+          resolveCopy(copyId)
+          return commit
         }
         return copied
       },
@@ -346,6 +355,7 @@ beforeEach(() => {
   notebook.historyStep = { kind: "empty" }
   notebook.settings = {}
   notebook.finishDuplicate = undefined
+  notebook.finishDuplicateBeforeRender = undefined
   Element.prototype.scrollIntoView = () => undefined
   Object.defineProperty(document, "execCommand", {
     value: vi.fn(() => true),
@@ -467,6 +477,31 @@ describe("useCellEditActions focus", () => {
     // Then the pasted cell, the newer one, keeps selection and focus
     expect(notebook.selectedCellId).toBe("pasted")
     expect(document.activeElement).toBe(wrapperOf("pasted"))
+  })
+
+  it("selects the copy of a duplicate that React renders after the next frame", async () => {
+    // Given a duplicate of cell b started from it
+    renderComponent(<FakeNotebook />)
+    act(() => wrapperOf("b")?.focus())
+    let done: Promise<void> | undefined
+    act(() => {
+      done = notebook.edits?.duplicateCell("b", "shortcut")
+    })
+
+    // When the duplicate is done, and the next frame comes before React
+    // renders the copy
+    const renderCopy = notebook.finishDuplicateBeforeRender?.()
+    await act(async () => {
+      await done
+    })
+    nextFrame()
+    act(() => renderCopy?.())
+    nextFrame()
+
+    // Then the copy is selected and has focus, so the next shortcut acts on
+    // it and not on cell b
+    expect(notebook.selectedCellId).toBe("b-copy")
+    expect(document.activeElement).toBe(wrapperOf("b-copy"))
   })
 
   it("selects the cell of the newer of two actions done in one frame", () => {

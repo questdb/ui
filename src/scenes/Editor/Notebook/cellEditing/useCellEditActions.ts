@@ -124,17 +124,12 @@ export const useCellEditActions = () => {
   // not rendered, e.g. behind a maximized one, is not selected: the shortcuts
   // would act on it unseen. Nor is any cell once the user has moved on since
   // the action started, e.g. clicked into an editor while a duplicate copies
-  // its rows: selection and focus stay where the user put them. An action
-  // that awaits passes the start it marked before awaiting; the others
-  // select within their own call, where the default marks it.
+  // its rows: selection and focus stay where the user put them. These
+  // actions select within their own call, which marks their start; an action
+  // that awaits uses selectCellSetAfterAwait below.
   const selectCell = useCallback(
-    (
-      cellId: string,
-      {
-        reveal = false,
-        start = markCellActionStart(),
-      }: { reveal?: boolean; start?: CellActionStart } = {},
-    ) => {
+    (cellId: string, { reveal = false }: { reveal?: boolean } = {}) => {
+      const start = markCellActionStart()
       requestAnimationFrame(() => {
         const wrapper = cellWrapperOf(cellId)
         if (!wrapper || userMovedOnSince(start)) return
@@ -144,6 +139,29 @@ export const useCellEditActions = () => {
       })
     },
     [setFocusedCell],
+  )
+
+  // A cell list set after an await, outside any event handler, is rendered
+  // by React in a task of its own, which can come after the next frame and
+  // comes before the one after it. The cell is selected at once, since the
+  // next shortcut acts on the selected cell, and gets DOM focus in the first
+  // of those two frames that shows it.
+  const selectCellSetAfterAwait = useCallback(
+    (cellId: string, start: CellActionStart) => {
+      if (userMovedOnSince(start) || getMaximizedCellId() !== null) return
+      setFocusedCell(cellId)
+      const focusOnceRendered = (framesLeft: number) =>
+        requestAnimationFrame(() => {
+          if (userMovedOnSince(start)) return
+          const wrapper = cellWrapperOf(cellId)
+          if (wrapper) {
+            setFocusedCell(cellId)
+            wrapper.focus({ preventScroll: true })
+          } else if (framesLeft > 0) focusOnceRendered(framesLeft - 1)
+        })
+      focusOnceRendered(1)
+    },
+    [getMaximizedCellId, setFocusedCell],
   )
 
   // Whether a maximized cell stops the edit; if so, the user is told why.
@@ -373,14 +391,14 @@ export const useCellEditActions = () => {
         cellId,
         newCellId,
       })
-      selectCell(newCellId, { start })
+      selectCellSetAfterAwait(newCellId, start)
     },
     [
       refusedInMaximizedCell,
       getCellsSnapshot,
       duplicateInNotebook,
       bufferId,
-      selectCell,
+      selectCellSetAfterAwait,
       warnCellLimit,
       trackEvent,
     ],
