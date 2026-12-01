@@ -182,6 +182,8 @@ const SELECTS: Record<Direction, string> = { undo: "b", redo: "c" }
 type Entry = {
   name: string
   direction: Direction
+  // Acts through Testing Library, which wraps each event and render in act.
+  // Inside an outer act, React would render the toast only once that ends.
   step: () => void
 }
 
@@ -313,7 +315,7 @@ describe("undo and redo entries", () => {
     toast.warning.mockClear()
 
     // When the user steps the history from the entry
-    act(() => entry.step())
+    entry.step()
     await nextFrame()
 
     // Then the step acts, selects the cell it changed and leaves no undo
@@ -329,7 +331,7 @@ describe("undo and redo entries", () => {
       )
       act(() => view.blocked?.leave())
       toast.warning.mockClear()
-      act(() => entry.step())
+      entry.step()
       await nextFrame()
     }
     expect(notebook.cellIds).toEqual(
