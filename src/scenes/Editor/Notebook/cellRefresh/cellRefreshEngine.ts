@@ -105,7 +105,7 @@ export type CellFetchState = {
 const REFRESH_READ = { background: true }
 
 export type CellRefreshDeps = {
-  // Called once per round: every statement of the round declares the
+  // Called once per round: every statement of the round is sent with the
   // variables read when it starts.
   executorForRun: () => ExecuteSingle
   validateWithGlobals: (

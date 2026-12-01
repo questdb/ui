@@ -672,7 +672,7 @@ export const useCellExecution = ({
       // is the gesture-time value, and the claim keeps the running window open
       // while the run is still validating.
       const valueAtRunStart = cell.value
-      // Every statement of the run declares the variables read here.
+      // Every statement of the run is sent with the variables read here.
       const executeSingle = executorForRun()
       const claim = claimBarrier(cellId, externalSignal)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {

@@ -21,10 +21,10 @@ export type ExecuteSingle = (
 ) => Promise<QueryExecResult>
 
 // `executorForRun` reads the variables once, when a run starts, and every
-// statement sent through the executor it returns declares those values, so a
+// statement sent through the executor it returns carries those values, so a
 // change applied mid-run reaches the next run only. It reads them live, not
 // from the last render, so a run started in the same event that changed them
-// still declares them.
+// still carries them.
 export const useQueryExecution = (
   getGlobals: () => NotebookVariable[] | undefined,
 ) => {

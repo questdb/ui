@@ -29,7 +29,7 @@ beforeEach(() => {
 })
 
 describe("useQueryExecution", () => {
-  it("declares variables added after the last render", async () => {
+  it("sends variables added after the last render", async () => {
     // Given a hook rendered while the notebook had no variables
     variables = []
     renderComponent(<Probe />)
@@ -53,7 +53,7 @@ describe("useQueryExecution", () => {
     variables = [{ name: "x", value: "2" }]
     await executeSingle?.("SELECT @x AS b")
 
-    // Then both statements declare x = 1, and the next run declares x = 2
+    // Then both statements are sent with x = 1, and the next run with x = 2
     await probe.executorForRun?.()("SELECT @x AS c")
     expect(sentVariables()).toEqual([
       [{ name: "x", value: "1" }],
