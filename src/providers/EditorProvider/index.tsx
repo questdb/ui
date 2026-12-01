@@ -1457,7 +1457,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   } = createNotebookOpeners({
     buffers,
     temporaryBufferId,
-    tabsDisabled,
+    getTabsDisabled,
     activeBufferRef,
     addBuffer,
     addOrReuseBuffer,

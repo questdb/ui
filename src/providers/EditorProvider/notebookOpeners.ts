@@ -145,7 +145,7 @@ export type ExampleRequest = {
 type NotebookOpenerDependencies = {
   buffers: Buffer[]
   temporaryBufferId: number | null
-  tabsDisabled: boolean
+  getTabsDisabled: EditorContext["getTabsDisabled"]
   activeBufferRef: MutableRefObject<Buffer>
   addBuffer: EditorContext["addBuffer"]
   addOrReuseBuffer: AddOrReuseBuffer
@@ -161,7 +161,7 @@ type NotebookOpenerDependencies = {
 export const createNotebookOpeners = ({
   buffers,
   temporaryBufferId,
-  tabsDisabled,
+  getTabsDisabled,
   activeBufferRef,
   addBuffer,
   addOrReuseBuffer,
@@ -294,6 +294,11 @@ export const createNotebookOpeners = ({
       await createTableNotebook()
       return
     }
+    // A script that started since the click locks the tabs: the notebook
+    // then stays behind the running tab.
+    const showTableNotebook = async (target: Buffer) => {
+      if (!getTabsDisabled()) await setActiveBuffer(target)
+    }
     const sql = cell.value.trim()
     const isQueryCell = (c: NotebookCell) =>
       c.type !== "markdown" && c.value.trim() === sql
@@ -310,7 +315,7 @@ export const createNotebookOpeners = ({
     if (withCellIndex !== -1) {
       const target = candidates[withCellIndex]
       const existing = views[withCellIndex].cells.find(isQueryCell)
-      await setActiveBuffer(target)
+      await showTableNotebook(target)
       if (existing) revealCellForEditing(target.id as number, existing.id)
       return
     }
@@ -336,7 +341,7 @@ export const createNotebookOpeners = ({
     )
     if (cellId === undefined) return
     emitUserAction({ kind: "user_added_cell", bufferId, cellId })
-    await setActiveBuffer(target)
+    await showTableNotebook(target)
     revealCellForEditing(bufferId, cellId)
     await runCellsAutomatically(bufferId, [cellId])
   }
@@ -347,7 +352,8 @@ export const createNotebookOpeners = ({
   // focused, or, without one, the cell is appended and run. A user notebook
   // that happens to share the name keeps its cells.
   const openTableNotebook: EditorContext["openTableNotebook"] = (table) => {
-    if (tabsDisabled) return Promise.resolve()
+    // Read live: a script may have started since this render.
+    if (getTabsDisabled()) return Promise.resolve()
     return singleFlight(tableNotebookRequests, table.name, () =>
       openTableNotebookNow(table),
     )

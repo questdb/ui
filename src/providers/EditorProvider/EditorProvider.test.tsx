@@ -3426,10 +3426,23 @@ describe("EditorProvider: example dashboards", () => {
 })
 
 describe("EditorProvider: schema Query", () => {
-  it.each([false, true])(
-    "preserves the running tab when Query targets a notebook (existing: %s)",
-    async (existing) => {
+  // The query Query reads "trades" with, designated timestamp "ts".
+  const TABLE_QUERY = "SELECT * FROM trades ORDER BY ts DESC"
+
+  // When the script starts: before Query is clicked, once its lock has
+  // rendered, or before React renders the lock.
+  const QUERY_LOCK_CASES = [false, true].flatMap((existing) =>
+    ["after the lock renders", "before the lock renders"].map((timing) => ({
+      existing,
+      timing,
+    })),
+  )
+
+  it.each(QUERY_LOCK_CASES)(
+    "preserves the running tab when Query targets a notebook (existing: $existing) $timing",
+    async ({ existing, timing }) => {
       // Given a script locks tab changes, with or without a matching notebook
+      const lockRendered = timing === "after the lock renders"
       const [scriptId] = await seed([
         { label: "Script", value: "select 1; select 2;" },
         ...(existing
@@ -3445,18 +3458,59 @@ describe("EditorProvider: schema Query", () => {
       ])
       renderProvider()
       await waitForReady()
-      act(() => editor.setTabsDisabled(true))
+      if (lockRendered) act(() => editor.setTabsDisabled(true))
       const stored = await bufferStore.getAll()
 
-      // When the schema requests a table notebook
-      await act(() =>
-        editor.openTableNotebook({ name: "trades", designatedTimestamp: "ts" }),
-      )
+      // When the schema requests a table notebook (act holds React's renders
+      // until the request has finished)
+      await act(async () => {
+        if (!lockRendered) editor.setTabsDisabled(true)
+        await editor.openTableNotebook({
+          name: "trades",
+          designatedTimestamp: "ts",
+        })
+      })
 
       // Then neither the active tab nor the stored tabs change
       expect(editor.activeBuffer.id).toBe(scriptId)
       expect(await activeId()).toBe(scriptId)
       expect(await bufferStore.getAll()).toEqual(stored)
+    },
+  )
+
+  it.each([
+    { notebook: "holds the table's query", value: TABLE_QUERY },
+    { notebook: "holds another query", value: "select 99" },
+  ])(
+    "keeps the running tab on screen when a script starts as Query opens a notebook that $notebook",
+    async ({ value }) => {
+      // Given the script tab in front of the notebook named after the table
+      const [scriptId] = await seed([
+        { label: "Script", value: "select 1; select 2;" },
+        {
+          label: "trades",
+          notebookViewState: {
+            cells: [{ id: "existing", position: 0, value }],
+          },
+        },
+      ])
+      renderProvider()
+      await waitForReady()
+
+      // When the user clicks Query and the script starts while Query reads
+      // the stored tabs
+      await act(async () => {
+        const opening = editor.openTableNotebook({
+          name: "trades",
+          designatedTimestamp: "ts",
+        })
+        editor.setTabsDisabled(true)
+        await opening
+      })
+
+      // Then the script's tab stays on screen and stays the stored active tab
+      expect(editor.activeBuffer.id).toBe(scriptId)
+      expect(await activeId()).toBe(scriptId)
     },
   )
 

@@ -83,7 +83,7 @@ const consoleOpeners = ({
   createNotebookOpeners({
     buffers: [],
     temporaryBufferId: null,
-    tabsDisabled: false,
+    getTabsDisabled: () => false,
     activeBufferRef: {
       current: { id: 1, label: "SQL", value: "select 1", position: 0 },
     },
