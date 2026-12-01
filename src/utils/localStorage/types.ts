@@ -47,8 +47,6 @@ export enum StoreKey {
   AI_ASSISTANT_SETTINGS = "ai.assistant.settings",
   AI_CHAT_PANEL_WIDTH = "ai.chat.panel.width",
   CLIENT_ID = "client.id",
-  USE_NEW_GRID = "feature.new.grid",
-  USE_QUICK_VIS = "feature.quickVis",
   // "false" sends the console's SQL over HTTP only, never over QWP.
   USE_QWP = "feature.qwp",
   NOTEBOOK_ONBOARDING = "notebook.onboarding",

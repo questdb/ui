@@ -30,10 +30,10 @@ type Props<O extends SearchableSelectOption> = {
   value: string
   // Controlled multi-selection; value remains the closed trigger label.
   selectedValues?: string[]
-  // Enter on a typed name picks the exact or first match; with none it
-  // creates the typed name, kept at the top while it remains selected.
-  // Custom names are reported with option null. Enter on an empty search
-  // keeps the current selection and closes.
+  // Custom names are reported with option null. Without an active row to
+  // pick, Enter uses the typed search, or closes if the search is empty: a
+  // name typed in full, in any case, picks its row; any other text is added
+  // as typed, the "Add" row listed first.
   onSelect: (value: string, option: O | null) => void
   // Clearing controlled state is required for the built-in Reset action.
   onReset: () => void
@@ -45,23 +45,82 @@ type Props<O extends SearchableSelectOption> = {
   dataHookBase?: string
   ariaLabel?: string
   ariaInvalid?: boolean
+  // Defaults to SelectMenuControl's size, so the two match side by side.
+  labelFontSize?: string
+  // When false, typing filters but never offers to add the typed name.
+  // Enter without an active row then picks a name typed in full or the only
+  // match, and otherwise highlights the first match for a second Enter.
+  allowCreate?: boolean
 }
 
 const ITEM_HEIGHT_REM = 3.2
 const MAX_LIST_HEIGHT_REM = 25.6
 let nextId = 0
 
+const itemKey = (item: ListItem<SearchableSelectOption>) =>
+  `${item.option === null ? "custom" : "option"}:${item.value}`
+
+const itemText = (item: ListItem<SearchableSelectOption>) =>
+  item.create ? `Add “${item.label}”` : item.label
+
+// The active row is the highlighted row and the input's active descendant.
+// Keys act on it, so no key ever acts on a row the user cannot see:
+//   - Arrows, Home, End, PageUp and PageDown move it, starting from it, or
+//     from a single-select's value.
+//   - Space toggles it in a multi-select, as often as pressed, and it stays
+//     active, as in a checkbox list.
+//   - Enter picks it, every time: in a multi-select it toggles the row and
+//     the row stays active, like Space; a single-select closes. Enter closes
+//     only when no row is active and nothing is typed, and Escape or Tab
+//     close at any time.
+//   - A picked row stays active, also when picked from a search, which then
+//     clears and shows the row in the full list.
+//   - A keyboard open starts on the selection (the first selected row, or a
+//     single-select's value), else on the first row, as the Radix menu the
+//     Series picker used was. Enter on a single-select's own value closes
+//     without a change.
+// "via" is how it became active. A pointer row is hover feedback: it clears
+// when the pointer leaves it or the list scrolls under it. Only keyboard
+// rows scroll into view.
+type ActiveItem = {
+  key: string
+  via: "keyboard" | "pointer"
+}
+
+const PAGE_ROWS = 8
+
+const isComposing = (event: KeyboardEvent) =>
+  event.isComposing || event.keyCode === 229
+
+const isImeEvent = (event: React.KeyboardEvent) =>
+  isComposing(event.nativeEvent)
+
+// Modified Enter and Space belong to shortcuts around the picker, such as
+// Ctrl+Shift+Enter running a notebook, never to the picker itself.
+const hasCommandModifier = (event: React.KeyboardEvent) =>
+  event.ctrlKey || event.metaKey || event.altKey
+
+// The row Enter picks for the typed search when no row is active, or none
+// when only the user can choose among several matches.
 const defaultItem = <O extends SearchableSelectOption>(
   filtered: ListItem<O>[],
   query: string,
+  allowCreate: boolean,
 ): ListItem<O> | undefined => {
   const selectable = filtered.filter((entry) => !entry.disabled)
   const existing = selectable.filter((entry) => !entry.create)
-  return (
-    existing.find((entry) => entry.label === query) ??
-    existing[0] ??
-    selectable[0]
+  // Column names are case-insensitive, so a name typed in another case
+  // still means its column.
+  const exact = existing.filter(
+    (entry) => entry.label.toLowerCase() === query.toLowerCase(),
   )
+  const match =
+    existing.find((entry) => entry.label === query) ??
+    (exact.length === 1 ? exact[0] : undefined)
+  if (match) return match
+  // As the placeholder says, Enter adds what was typed: the "Add" row.
+  if (allowCreate) return selectable.find((entry) => entry.create)
+  return existing.length === 1 ? existing[0] : undefined
 }
 
 const Trigger = styled(SelectMenuTriggerButton)`
@@ -146,10 +205,6 @@ const Item = styled.div`
   font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;
-
-  &:hover:not([data-disabled]) {
-    background: ${({ theme }) => theme.color.interactionHover};
-  }
 `
 
 const ItemLabel = styled.span`
@@ -188,32 +243,49 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
   dataHookBase = "searchable-select",
   ariaLabel,
   ariaInvalid,
+  labelFontSize = "1.3rem",
+  allowCreate = true,
 }: Props<O>) => {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const [focusedIndex, setFocusedIndex] = useState<number | null>(null)
+  const [active, setActive] = useState<ActiveItem | null>(null)
+  // Selection captured when the menu opens. It is listed first and keeps its
+  // place while the menu is open, so toggling never moves rows under the
+  // pointer.
+  const [pinned, setPinned] = useState<string[]>([])
   const [listId] = useState(() => `searchable-select-${++nextId}`)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<VirtuosoHandle>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const multiple = selectedValues !== undefined
   const hasSelection = multiple ? selectedValues.length > 0 : value !== ""
-  const inputPlaceholder = `${searchPlaceholder} (Enter to add)`
+  // Whitespace filters nothing, so it does not count as a search.
+  const search = query.trim()
+  const searching = search !== ""
+  const inputPlaceholder = allowCreate
+    ? `${searchPlaceholder} (Enter to add)`
+    : searchPlaceholder
   const isSelected = (item: ListItem<O>) =>
     !item.create &&
     (selectedValues
       ? selectedValues.includes(item.value)
       : item.label === value)
 
-  const filtered = useMemo(() => {
+  const items = useMemo(() => {
     const sorted: ListItem<O>[] = [...options]
       .sort((a, b) =>
         a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
       )
       .map((option) => ({ ...option, option }))
-    // Derive custom options from the controlled selection so deselecting one
-    // removes it immediately, including when the selection changes externally.
-    const names = selectedValues ?? (value ? [value] : [])
+    // Derive custom options from the controlled selection, so they follow
+    // external changes. One listed when the menu opened stays listed until it
+    // closes: deselecting it neither moves the rows below under the pointer
+    // nor leaves it impossible to select again.
+    const names = selectedValues
+      ? [...new Set([...pinned, ...selectedValues])]
+      : value
+        ? [value]
+        : []
     const custom: ListItem<O>[] = names
       .filter(
         (name) =>
@@ -222,26 +294,76 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
           ),
       )
       .map((name) => ({ label: name, value: name, option: null }))
-    const all = [...custom, ...sorted]
-    const trimmed = query.trim()
-    if (!trimmed) return all
-    const q = trimmed.toLowerCase()
-    const matches = all.filter((item) => item.label.toLowerCase().includes(q))
-    if (!all.some((item) => item.label === trimmed)) {
+    return [...custom, ...sorted]
+  }, [options, selectedValues, multiple, value, pinned])
+
+  const filtered = useMemo(() => {
+    if (!search) {
+      if (!multiple || pinned.length === 0) return items
+      const pinnedSet = new Set(pinned)
+      const top = pinned.flatMap((name) => {
+        const item = items.find((entry) => entry.value === name)
+        return item ? [item] : []
+      })
+      const rest = items.filter((entry) => !pinnedSet.has(entry.value))
+      return [...top, ...rest]
+    }
+    const q = search.toLowerCase()
+    const matches = items.filter((item) => item.label.toLowerCase().includes(q))
+    // A name listed in another case is that column, never a new name.
+    if (allowCreate && !items.some((item) => item.label.toLowerCase() === q)) {
       matches.unshift({
-        label: trimmed,
-        value: trimmed,
+        label: search,
+        value: search,
         option: null,
         create: true,
       })
     }
     return matches
-  }, [options, selectedValues, multiple, value, query])
+  }, [items, multiple, search, allowCreate, pinned])
 
-  const changeOpen = (nextOpen: boolean) => {
+  const activeIndex = active
+    ? filtered.findIndex(
+        (item) => !item.disabled && itemKey(item) === active.key,
+      )
+    : -1
+  const activeVia = activeIndex >= 0 ? active?.via : undefined
+
+  const activate = (item: ListItem<O>, via: ActiveItem["via"]) =>
+    setActive({ key: itemKey(item), via })
+
+  // Arrow navigation without an active row starts from a single-select's
+  // value, which a pointer open centers the list on.
+  const valueIndex =
+    !multiple && !searching
+      ? filtered.findIndex((item) => !item.disabled && item.label === value)
+      : -1
+
+  const changeQuery = (nextQuery: string) => {
+    setQuery(nextQuery)
+    setActive(null)
+  }
+
+  const clearPointer = () => {
+    setActive((current) => (current?.via === "pointer" ? null : current))
+  }
+
+  const changeOpen = (nextOpen: boolean, activateSelection = false) => {
+    setPinned(nextOpen ? (selectedValues ?? []) : [])
     setOpen(nextOpen)
-    setQuery("")
-    setFocusedIndex(null)
+    changeQuery("")
+    if (activateSelection) {
+      // Start where the selection is, so opening and pressing Enter never
+      // replaces a single value with another row.
+      const enabled = items.filter((item) => !item.disabled)
+      const selected = selectedValues
+        ? selectedValues
+            .map((name) => enabled.find((item) => item.value === name))
+            .find(Boolean)
+        : enabled.find((item) => item.label === value)
+      const first = selected ?? enabled[0]
+      if (first) activate(first, "keyboard")
+    }
   }
 
   const closeAndFocusTrigger = () => {
@@ -249,63 +371,132 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     changeOpen(false)
   }
 
-  const selectItem = (item: ListItem<O>) => {
+  // A picked row stays active. A search clears, so the row shows in the
+  // full list, scrolled into view as a keyboard row: the pointer that
+  // clicked it is no longer over it.
+  const selectItem = (item: ListItem<O>, via?: ActiveItem["via"]) => {
     if (item.disabled) return
+    // As a native select, picking the current single value changes nothing.
+    if (!multiple && isSelected(item)) {
+      changeOpen(false)
+      return
+    }
     onSelect(item.value, item.option)
     if (multiple) {
+      // A custom name stays listed until the menu closes, as one selected
+      // when it opened, wherever it was added or deselected.
+      if (item.option === null) {
+        setPinned((current) =>
+          current.includes(item.value) ? current : [...current, item.value],
+        )
+      }
       setQuery("")
-      setFocusedIndex(null)
+      activate(item, via && !searching ? via : "keyboard")
       inputRef.current?.focus()
-      if (item.create) listRef.current?.scrollToIndex({ index: 0 })
     } else {
       changeOpen(false)
     }
   }
 
+  // A single selection can be anywhere in the list, so the list opens
+  // centered on it, which is also the active row of a keyboard open. A
+  // multi-select lists its selection first.
+  const initialIndex = valueIndex
+
+  // A new search starts at the top, unless a row picked from the last one
+  // is active: it is scrolled into view instead.
+  const activeRef = useRef(active)
+  activeRef.current = active
   useEffect(() => {
-    if (open) {
-      setFocusedIndex(null)
+    if (open && !activeRef.current) {
       listRef.current?.scrollToIndex({ index: 0 })
     }
-  }, [query, open])
+  }, [search, open])
 
   useEffect(() => {
-    if (open && focusedIndex !== null) {
-      listRef.current?.scrollIntoView({ index: focusedIndex })
+    if (open && activeIndex >= 0 && activeVia === "keyboard") {
+      listRef.current?.scrollIntoView({ index: activeIndex })
     }
-  }, [focusedIndex, open])
+  }, [activeIndex, activeVia, open])
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return
+    if (isImeEvent(event)) return
+    if (
+      (event.key === "Enter" || event.key === " ") &&
+      hasCommandModifier(event)
+    )
+      return
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
       const direction = event.key === "ArrowDown" ? 1 : -1
-      let index = focusedIndex ?? (direction === 1 ? -1 : 0)
+      if (activeIndex < 0 && valueIndex >= 0) {
+        activate(filtered[valueIndex], "keyboard")
+        return
+      }
+      let index = activeIndex >= 0 ? activeIndex : direction === 1 ? -1 : 0
       for (let step = 0; step < filtered.length; step++) {
         index = (index + direction + filtered.length) % filtered.length
         if (!filtered[index].disabled) {
-          setFocusedIndex(index)
+          activate(filtered[index], "keyboard")
           break
         }
       }
+    } else if (
+      event.key === "PageDown" ||
+      event.key === "PageUp" ||
+      // Home and End move the caret while there is text to move it in.
+      (!searching && (event.key === "Home" || event.key === "End"))
+    ) {
+      event.preventDefault()
+      const enabled = filtered.flatMap((item, index) =>
+        item.disabled ? [] : [index],
+      )
+      if (enabled.length === 0) return
+      const from = activeIndex >= 0 ? activeIndex : valueIndex
+      const target =
+        event.key === "Home"
+          ? enabled[0]
+          : event.key === "End"
+            ? enabled[enabled.length - 1]
+            : event.key === "PageDown"
+              ? (enabled.find((index) => index >= from + PAGE_ROWS) ??
+                enabled[enabled.length - 1])
+              : ([...enabled]
+                  .reverse()
+                  .find((index) => index <= from - PAGE_ROWS) ?? enabled[0])
+      activate(filtered[target], "keyboard")
+    } else if (
+      multiple &&
+      event.key === " " &&
+      !searching &&
+      activeIndex >= 0
+    ) {
+      event.preventDefault()
+      selectItem(filtered[activeIndex], activeVia)
     } else if (event.key === "Enter") {
       event.preventDefault()
-      if (focusedIndex !== null) {
-        selectItem(filtered[focusedIndex])
+      if (activeIndex >= 0) {
+        selectItem(filtered[activeIndex], activeVia)
         return
       }
-      const typed = query.trim()
-      if (typed === "") {
+      if (!searching) {
         closeAndFocusTrigger()
         return
       }
-      const item = defaultItem(filtered, typed)
-      if (item) selectItem(item)
+      const item = defaultItem(filtered, search, allowCreate)
+      if (item) {
+        selectItem(item)
+        return
+      }
+      // Several rows match and none can be chosen for the user: show the
+      // first, so Enter has a visible result and a second Enter picks it.
+      const first = filtered.find((entry) => !entry.disabled)
+      if (first) activate(first, "keyboard")
     } else if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
       if (query) {
-        setQuery("")
+        changeQuery("")
       } else {
         changeOpen(false)
       }
@@ -315,16 +506,37 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
     }
   }
 
+  const triggerLabel = value || placeholder
   return (
     <RadixPopover.Root open={open} onOpenChange={changeOpen}>
-      <RadixPopover.Trigger asChild>
+      <RadixPopover.Trigger
+        asChild
+        onKeyDown={(event) => {
+          if (
+            open ||
+            isImeEvent(event) ||
+            !["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key) ||
+            ((event.key === "Enter" || event.key === " ") &&
+              hasCommandModifier(event))
+          )
+            return
+          // Intercept before the native Enter/Space click opens for search.
+          event.preventDefault()
+          changeOpen(true, true)
+        }}
+      >
         <Trigger
           ref={triggerRef}
           className={className}
-          label={value || placeholder}
-          labelFontSize="1.2rem"
+          label={triggerLabel}
+          labelFontSize={labelFontSize}
           fullWidth
-          aria-label={ariaLabel}
+          aria-label={
+            ariaLabel && value && ariaLabel !== value
+              ? `${ariaLabel}: ${value}`
+              : ariaLabel
+          }
+          title={triggerLabel}
           aria-invalid={ariaInvalid}
           dataHook={`${dataHookBase}-trigger`}
         />
@@ -335,14 +547,27 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
             align="start"
             sideOffset={4}
             data-hook={`${dataHookBase}-dropdown`}
+            // Keys work from the search input. A click on the popover's
+            // padding or the list's scroller would focus those instead and
+            // leave every key without effect.
+            onFocusCapture={(event) => {
+              if (
+                event.target !== inputRef.current &&
+                !(event.target instanceof HTMLButtonElement)
+              ) {
+                inputRef.current?.focus()
+              }
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault()
               inputRef.current?.focus()
             }}
             onEscapeKeyDown={(event) => {
               event.preventDefault()
+              // Escape while an IME composes cancels the composition only.
+              if (isComposing(event)) return
               event.stopPropagation()
-              if (query) setQuery("")
+              if (query) changeQuery("")
               else changeOpen(false)
             }}
             onCloseAutoFocus={(event) => {
@@ -363,18 +588,13 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                   aria-expanded={open}
                   aria-controls={open ? listId : undefined}
                   aria-activedescendant={
-                    focusedIndex !== null
-                      ? `${listId}-${focusedIndex}`
-                      : undefined
+                    activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
                   }
                   aria-autocomplete="list"
                   autoComplete="off"
                   value={query}
                   placeholder={inputPlaceholder}
-                  onChange={(event) => {
-                    setQuery(event.target.value)
-                    setFocusedIndex(null)
-                  }}
+                  onChange={(event) => changeQuery(event.target.value)}
                   onKeyDown={handleInputKeyDown}
                   data-hook={`${dataHookBase}-input`}
                 />
@@ -383,7 +603,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                     label="Clear search"
                     size="sm"
                     onClick={() => {
-                      setQuery("")
+                      changeQuery("")
                       inputRef.current?.focus()
                     }}
                     data-hook={`${dataHookBase}-clear`}
@@ -398,8 +618,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                 onClick={(event) => {
                   event.stopPropagation()
                   onReset()
-                  setQuery("")
-                  setFocusedIndex(null)
+                  changeQuery("")
                   listRef.current?.scrollToIndex({ index: 0 })
                   inputRef.current?.focus()
                 }}
@@ -417,6 +636,7 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
               role="listbox"
               aria-multiselectable={multiple || undefined}
               aria-label={ariaLabel ?? placeholder}
+              onScrollCapture={clearPointer}
               style={{
                 minHeight: 0,
                 height: `${Math.min(Math.max(1, filtered.length) * ITEM_HEIGHT_REM, MAX_LIST_HEIGHT_REM)}rem`,
@@ -429,16 +649,19 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
               ) : (
                 <Virtuoso
                   ref={listRef}
+                  initialTopMostItemIndex={
+                    initialIndex > 0
+                      ? { index: initialIndex, align: "center" }
+                      : 0
+                  }
                   fixedItemHeight={
                     ITEM_HEIGHT_REM *
-                    parseFloat(
+                    (parseFloat(
                       getComputedStyle(document.documentElement).fontSize,
-                    )
+                    ) || 16)
                   }
                   data={filtered}
-                  computeItemKey={(_index, item) =>
-                    `${item.option === null ? "custom" : "option"}:${item.value}`
-                  }
+                  computeItemKey={(_index, item) => itemKey(item)}
                   style={{ height: "100%" }}
                   itemContent={(index, item) => (
                     <Item
@@ -448,14 +671,29 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
                       aria-disabled={item.disabled || undefined}
                       aria-posinset={index + 1}
                       aria-setsize={filtered.length}
-                      data-highlighted={focusedIndex === index ? "" : undefined}
+                      data-highlighted={activeIndex === index ? "" : undefined}
                       data-disabled={item.disabled ? "" : undefined}
                       data-hook={`${dataHookBase}-item`}
+                      onPointerMove={(event) => {
+                        // Use motion, not pointer entry, which layout or
+                        // scrolling can trigger.
+                        if (
+                          item.disabled ||
+                          event.pointerType !== "mouse" ||
+                          (activeIndex === index && activeVia === "pointer")
+                        )
+                          return
+                        activate(item, "pointer")
+                      }}
+                      onPointerLeave={
+                        activeIndex === index ? clearPointer : undefined
+                      }
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => selectItem(item)}
+                      // The pointer rests on the clicked row, whatever was active.
+                      onClick={() => selectItem(item, "pointer")}
                     >
-                      <ItemLabel>
-                        {item.create ? `Add “${item.label}”` : item.label}
+                      <ItemLabel title={itemText(item)}>
+                        {itemText(item)}
                       </ItemLabel>
                       <Indicator>
                         {isSelected(item) && (

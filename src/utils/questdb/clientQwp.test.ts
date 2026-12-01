@@ -314,6 +314,33 @@ describe("Client over QWP", () => {
     expect(requestedUrl(fetchMock).searchParams.get("cols")).toBe('"a"')
   })
 
+  it("runs a statement with notebook variables over HTTP, which /exec reads", async () => {
+    // Given a QWP transport, which has no way to send the variables
+    const qwp = transport(() => Promise.reject(new Error("unexpected")))
+    const fetchMock = vi.fn().mockResolvedValue(
+      execResponse({
+        query: "select @b",
+        columns: [{ name: "@b", type: "INT" }],
+        dataset: [[2]],
+        count: 1,
+      }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    // When a notebook cell runs a statement that reads its variables
+    const result = await clientWith(qwp).queryRaw("select @b", {
+      variables: "@a := 1\n, @b := @a + 1",
+    })
+
+    // Then /exec runs the statement as written, with the variables beside it
+    expect(qwp.execute).not.toHaveBeenCalled()
+    const url = requestedUrl(fetchMock)
+    expect(url.pathname).toBe("/exec")
+    expect(url.searchParams.get("query")).toBe("select @b")
+    expect(url.searchParams.get("variables")).toBe("@a := 1\n, @b := @a + 1")
+    expect(result).toMatchObject({ dataset: [[2]], type: Type.DQL })
+  })
+
   it("reopens a lost cookie session with an HTTP request", async () => {
     authSessionState.setAuthPayload({
       access_token: "token",
