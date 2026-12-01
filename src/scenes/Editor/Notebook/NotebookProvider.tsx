@@ -8,7 +8,6 @@ import React, {
   useState,
 } from "react"
 import type { MutableRefObject } from "react"
-import { unstable_batchedUpdates } from "react-dom"
 import { useEditor } from "../../../providers/EditorProvider"
 import { QuestContext } from "../../../providers/QuestProvider"
 import type {
@@ -291,6 +290,7 @@ export const NotebookProvider: React.FC<{
   initialState: NotebookViewState
   bufferId: number
   preview?: boolean
+  children: React.ReactNode
 }> = ({ initialState, bufferId, preview = false, children }) => {
   const { updateBuffer } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
@@ -594,12 +594,10 @@ export const NotebookProvider: React.FC<{
           clearSettingsDrawerSessions(cell.id)
         }
       }
-      unstable_batchedUpdates(() => {
-        store.hydrateCells(() => parts.cells)
-        setSettingsState(parts.settings)
-        setMaximizedCellIdState(parts.maximizedCellId)
-        setFocusedCellState(parts.focusedCellId)
-      })
+      store.hydrateCells(() => parts.cells)
+      setSettingsState(parts.settings)
+      setMaximizedCellIdState(parts.maximizedCellId)
+      setFocusedCellState(parts.focusedCellId)
       // Clear only the history preceding an agent edit. Later gestures must
       // survive while its storage write is pending.
       if (out.clearUndoHistory && writesUndoHistory()) {

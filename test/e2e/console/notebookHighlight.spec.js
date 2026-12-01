@@ -453,7 +453,7 @@ describe("notebook highlight rules", () => {
     cy.contains("[role=option]", /^c79$/).click()
     // Then
     cy.getByDataHook("highlight-rule")
-      .find('button[aria-label="Column"]')
+      .find('button[aria-label="Column: c79"]')
       .should("contain.text", "c79")
       .click()
     cy.get('input[aria-label="Column"]').type("c79")

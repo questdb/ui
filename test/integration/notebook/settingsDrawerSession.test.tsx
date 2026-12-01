@@ -103,7 +103,7 @@ describe("highlight drawer session integration", () => {
     // Then
     expect(getHook("highlight-settings-drawer")).toBeVisible()
     expect(screen.getByLabelText("Value")).toHaveValue(3)
-    expect(screen.getByRole("button", { name: "Column" })).toHaveTextContent(
+    expect(screen.getByRole("button", { name: "Column: v" })).toHaveTextContent(
       "v",
     )
     expect(

@@ -59,7 +59,7 @@ type Props = {
   isCellBusy?: boolean
   left?: React.ReactNode
   right?: React.ReactNode
-  headerRef?: RefObject<HTMLDivElement>
+  headerRef?: RefObject<HTMLDivElement | null>
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean

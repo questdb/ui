@@ -231,8 +231,11 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
       !panelRef.current?.contains(target)
         ? target
         : null
+    // A menu, or the popover of a picker inside the drawer, which Radix
+    // portals outside the panel: focus there never hands the opener over.
     const inMenu = (control: HTMLElement) =>
-      control.closest("[role='menu']") !== null
+      control.closest("[role='menu'], [data-radix-popper-content-wrapper]") !==
+      null
     const focused = controlOutside(document.activeElement)
     if (focused && !inMenu(focused)) {
       openerRef.current = focused

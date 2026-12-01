@@ -203,7 +203,9 @@ export const CompactSelect = styled(SelectMenuControl).attrs({
   }
 `
 
-export const ColumnPicker = styled(SearchableSelect)`
+export const ColumnPicker = styled(SearchableSelect).attrs({
+  labelFontSize: CONTROL_FONT_SIZE,
+})`
   && {
     height: ${CONTROL_HEIGHT};
     min-height: ${CONTROL_HEIGHT};
