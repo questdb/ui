@@ -191,6 +191,9 @@ export class QwpTransport {
           errorPosition: true,
           stats: true,
           designatedTimestamp: true,
+          // The grid shows BINARY as `[]`, as `/exec` sends it, so the bytes
+          // stay on the server.
+          omitBinaryValues: true,
           countRows: request.countRows,
           skipRows: request.window.skipRows,
           maxRows: request.window.maxRows,

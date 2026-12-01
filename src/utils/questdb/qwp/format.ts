@@ -307,7 +307,8 @@ export const cellFormatter = (column: QwpResultColumnSchema): CellFormatter => {
     case QWP_COLUMN_TYPE.DECIMAL256:
       return nullable<QwpDecimalValue>(formatDecimal)
     case QWP_COLUMN_TYPE.BINARY:
-      // `/exec` never sends binary content, only an empty array.
+      // `/exec` never sends binary content, only an empty array. QWP queries
+      // ask QuestDB to leave the bytes out, so non-null values arrive empty.
       return () => []
     case QWP_COLUMN_TYPE.DOUBLE_ARRAY:
       return nullable<QwpResultArrayValue>((value) =>

@@ -89,9 +89,10 @@ const QWP_TERMINAL_MESSAGES = new Set([0x12, 0x13, 0x16])
 const QWP_HEADER_SIZE = 12
 
 // Counts the console's SQL requests answered over either transport, for
-// tests to wait for one. cy.intercept() sees only the `/exec` ones.
+// tests to wait for one, and the bytes QWP answers take. cy.intercept() sees
+// only the `/exec` ones.
 const countSqlRequests = (win) => {
-  const requests = { completed: 0, qwp: 0, http: 0 }
+  const requests = { completed: 0, qwp: 0, http: 0, qwpBytes: 0 }
   win.__sqlRequests = requests
   const NativeWebSocket = win.WebSocket
   win.WebSocket = class extends NativeWebSocket {
@@ -100,6 +101,8 @@ const countSqlRequests = (win) => {
       if (!String(url).includes("/read/v1")) return
       this.addEventListener("message", ({ data }) => {
         // The page's ArrayBuffer, not the spec's.
+        if (data instanceof win.ArrayBuffer)
+          requests.qwpBytes += data.byteLength
         if (
           data instanceof win.ArrayBuffer &&
           data.byteLength > QWP_HEADER_SIZE &&

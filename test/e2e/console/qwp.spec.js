@@ -68,6 +68,31 @@ describeQwp("SQL over QWP", () => {
     sentOverHttp("9007199254740993L").should("be.empty")
   })
 
+  it("shows BINARY values as /exec does, without streaming their bytes", () => {
+    // Given: 100 values of 64 KiB, about half of them NULL
+    loadConsole("select x, rnd_bin(65536, 65536, 1) b from long_sequence(100)")
+    let bytesBefore = 0
+    cy.window().then((win) => {
+      bytesBefore = win.__sqlRequests.qwpBytes
+    })
+
+    // When
+    cy.clickRunQuery()
+
+    // Then
+    cy.getGridCellAt(0, 0).should("have.text", "1")
+    // `/exec` sends every BINARY value as [], which the grid shows empty.
+    cy.getGridCellAt(0, 1).should("have.text", "")
+    cy.getGridCellAt(1, 1).should("have.text", "")
+    cy.getGridViewport().scrollTo("bottom")
+    cy.getGridCellAt(99, 0).should("have.text", "100")
+    // Fewer bytes than 10 of the values take, other reads included.
+    cy.window().should((win) => {
+      expect(win.__sqlRequests.qwpBytes - bytesBefore).to.be.below(10 * 65536)
+    })
+    sentOverHttp("rnd_bin(").should("be.empty")
+  })
+
   it("loads deep pages over QWP", () => {
     // Given
     loadConsole("select x a, x * 10 b from long_sequence(5000)")

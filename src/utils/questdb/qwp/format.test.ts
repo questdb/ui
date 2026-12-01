@@ -187,6 +187,8 @@ describe("cells", () => {
 
   it("sends BINARY as an empty array, as `/exec` does", () => {
     expect(format(QWP_COLUMN_TYPE.BINARY, new Uint8Array([1, 2]))).toEqual([])
+    // what QuestDB sends for a value when the query omits BINARY bytes
+    expect(format(QWP_COLUMN_TYPE.BINARY, new Uint8Array(0))).toEqual([])
     expect(format(QWP_COLUMN_TYPE.BINARY, null)).toEqual([])
   })
 

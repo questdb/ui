@@ -143,6 +143,7 @@ describe("QwpTransport", () => {
       errorPosition: true,
       stats: true,
       designatedTimestamp: true,
+      omitBinaryValues: true,
       countRows: true,
       skipRows: 0,
       maxRows: 1000,
