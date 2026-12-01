@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import React from "react"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { act, render, type RenderResult } from "@testing-library/react"
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest"
 import { useNotebookTransfer } from "./useNotebookTransfer"
 import { trackEvent } from "../modules/ConsoleEventTracker"
@@ -62,7 +63,7 @@ const request = {
   source: "result_grid" as const,
   queries: [{ sql: "select 1" }],
 }
-let renderer: ReactTestRenderer | undefined
+let renderer: RenderResult | undefined
 const mount = () => {
   let hook!: ReturnType<typeof useNotebookTransfer>
   const Harness = () => {
@@ -70,7 +71,7 @@ const mount = () => {
     return null
   }
   act(() => {
-    renderer = create(<Harness />)
+    renderer = render(<Harness />)
   })
   return () => hook
 }

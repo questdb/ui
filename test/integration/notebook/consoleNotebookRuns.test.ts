@@ -95,7 +95,7 @@ const consoleOpeners = ({
     }),
     setActiveBuffer: () => {
       onActivate()
-      return Promise.resolve()
+      return Promise.resolve(true)
     },
     exampleRequests: new Map(),
     lastExampleRequestRef: { current: null },

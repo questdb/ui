@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import React from "react"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
-import { act, create } from "react-test-renderer"
+import { act, render, type RenderResult } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { useEditorBusy } from "./useEditorBusy"
 import { RunningType } from "../store/Query/types"
@@ -25,9 +26,9 @@ describe("useEditorBusy", () => {
       isEditorBusy = useEditorBusy()
       return null
     }
-    let renderer!: ReturnType<typeof create>
+    let renderer!: RenderResult
     act(() => {
-      renderer = create(
+      renderer = render(
         <Provider store={store}>
           <Probe />
         </Provider>,

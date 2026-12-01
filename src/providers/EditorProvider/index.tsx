@@ -511,7 +511,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     bufferId: number
     batch: NotebookBatch
     session: AuthSession
-  }>()
+  }>(undefined)
   const getActiveBuffer = useCallback(() => activeBufferRef.current, [])
   const getActiveBufferId = useCallback(() => activeBufferRef.current.id, [])
   const focusEditorOnMountRef = useRef(true)

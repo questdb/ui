@@ -769,8 +769,11 @@ const OPENINGS: Array<{
 }> = [
   {
     opening: "the user activates the notebook",
-    open: async (tabs) =>
-      editor.setActiveBuffer((await bufferStore.getById(tabs.other)) as Buffer),
+    open: async (tabs) => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.other)) as Buffer,
+      )
+    },
     interruption: "mounted",
   },
   {

@@ -32,6 +32,7 @@ const resultOf = (query: string): DqlQueryResult => ({
 const downloadAsCsv = async (query: string) => {
   renderComponent(
     <ResultActionsBar
+      cellId="c1"
       data={resultOf(query)}
       gridRef={{ current: null }}
       isFrozen={false}

@@ -201,7 +201,7 @@ const Console = () => {
   // Import). It applies when its tab is shown again. The first render applies
   // too, so a console mounted on a notebook tab (e.g. after signing in again)
   // corrects a panel left by the previous session.
-  const appliedResultRef = React.useRef<{ result: typeof result }>()
+  const appliedResultRef = React.useRef<{ result: typeof result }>(undefined)
   const mountResultRef = React.useRef(result)
   useEffect(() => {
     const applied = appliedResultRef.current

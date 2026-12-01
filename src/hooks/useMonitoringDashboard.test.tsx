@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import React from "react"
 import { denyReasonFailClosedClassify } from "../utils/tools/permissions"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { act, render, type RenderResult } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { trackEvent } from "../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../modules/ConsoleEventTracker/events"
@@ -66,7 +67,7 @@ const deferred = <T,>() => {
   return { promise, resolve }
 }
 
-let renderer: ReactTestRenderer | undefined
+let renderer: RenderResult | undefined
 const mount = () => {
   let hook!: ReturnType<typeof useMonitoringDashboard>
   const Harness = () => {
@@ -74,7 +75,7 @@ const mount = () => {
     return null
   }
   act(() => {
-    renderer = create(<Harness />)
+    renderer = render(<Harness />)
   })
   return () => hook
 }
@@ -428,7 +429,7 @@ describe("monitoring telemetry", () => {
         return null
       }
       act(() => {
-        renderer = create(<Harness />)
+        renderer = render(<Harness />)
       })
       const onOpened = vi.fn()
       let pending!: Promise<void>
@@ -439,7 +440,7 @@ describe("monitoring telemetry", () => {
       // activating the dashboard would unmount the editor and abort it.
       startEditorWork()
       try {
-        act(() => renderer?.update(<Harness />))
+        act(() => renderer?.rerender(<Harness />))
         await act(async () => {
           opening.resolve({ buffer, outcome: "created" })
           await pending

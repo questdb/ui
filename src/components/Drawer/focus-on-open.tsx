@@ -34,7 +34,7 @@ const firstTabbable = (container: HTMLElement) =>
 export const FocusOnOpen = ({
   container,
 }: {
-  container: RefObject<HTMLElement>
+  container: RefObject<HTMLElement | null>
 }) => {
   useEffect(() => {
     const panel = container.current

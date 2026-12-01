@@ -343,7 +343,7 @@ const MonacoEditor = ({
   const pendingQueryRequestRef = useRef<{
     request: Request
     resultSource?: { bufferId?: number }
-  }>()
+  }>(undefined)
   const queriesToRunRef = useRef<Request[]>([])
   const scriptStopRef = useRef(false)
   const stopAfterFailureRef = useRef(true)
