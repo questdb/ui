@@ -857,22 +857,59 @@ describe("tabs panel example dashboards", () => {
     cy.getByDataHook("tabs-panel").should("be.visible")
   })
 
-  it("opens the Tabs panel by default on the first visit only", () => {
-    // Then the Tabs panel is open without a click, because examples are configured
+  it("opens the Tabs panel by default until a panel choice is stored, and a narrow window's hide is one", () => {
+    // Given a visitor with no stored panel choice (the storage was cleared)
+    // Then the Tabs panel is open without a click, because examples are
+    // configured, and that default is not stored as the visitor's choice
     cy.getByDataHook("tabs-panel").should("be.visible")
     cy.getByDataHook("tabs-panel-button").should(
       "have.attr",
       "data-selected",
       "true",
     )
+    cy.window().then((win) => {
+      expect(win.localStorage.getItem("left.panel.state")).to.equal(null)
+    })
 
-    // When the user switches to the schema panel and reloads
-    cy.getByDataHook("tables-panel-button").click()
+    // When the visitor comes back without choosing a panel
+    cy.reload()
+    cy.getEditorContent().should("be.visible")
+
+    // Then the default applies again
+    cy.getByDataHook("tabs-panel").should("be.visible")
+
+    // When a window of 1024px or less hides the panel, and the visitor comes
+    // back on a wide window
+    cy.viewport(1000, 1080)
+    cy.getByDataHook("tabs-panel-button").should(
+      "have.attr",
+      "data-selected",
+      "false",
+    )
     cy.getByDataHook("tabs-panel").should("not.be.visible")
+    cy.viewport(1920, 1080)
+    cy.reload()
+    cy.getEditorContent().should("be.visible")
+
+    // Then the hide is kept as the visitor's choice of no panel
+    cy.getByDataHook("tabs-panel-button").should(
+      "have.attr",
+      "data-selected",
+      "false",
+    )
+    cy.getByDataHook("tabs-panel").should("not.be.visible")
+
+    // When the user shows the schema panel and reloads
+    cy.getByDataHook("tables-panel-button").click()
     cy.reload()
     cy.getEditorContent().should("be.visible")
 
     // Then their choice is kept
+    cy.getByDataHook("tables-panel-button").should(
+      "have.attr",
+      "data-selected",
+      "true",
+    )
     cy.getByDataHook("tabs-panel").should("not.be.visible")
   })
 
