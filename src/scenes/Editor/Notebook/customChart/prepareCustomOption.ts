@@ -8,7 +8,7 @@ import {
   type SanitizedOption,
 } from "./sanitizeOption"
 import { buildCustomOption, type BuiltCustomOption } from "./buildCustomOption"
-import { MAP_NAMES } from "./maps"
+import { MAP_NAMES } from "./mapNames"
 import { enforceSinks } from "./sinks"
 
 const MAPS = new Set<string>(MAP_NAMES)
