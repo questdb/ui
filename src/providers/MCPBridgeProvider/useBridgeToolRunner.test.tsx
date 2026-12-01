@@ -14,6 +14,7 @@ import { dispatchTool } from "../../utils/tools/dispatch"
 import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
 import type { MetaToolContext } from "../../utils/mcp/metaResolvers"
 import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
+import { getWorkspace } from "../../utils/notebooks/notebookAIBridge"
 import type { Permissions } from "../../utils/tools/permissions"
 import type { Client } from "../../utils/questdb/client"
 import {
@@ -211,6 +212,59 @@ describe("useBridgeToolRunner: the tab on screen after a rename", () => {
           ),
         ).toBe(kind === "notebook")
       }
+    },
+  )
+})
+
+describe("useBridgeToolRunner: the tab on screen after the agent's switch", () => {
+  const TABS: Record<Kind, Partial<Buffer>> = {
+    sql: { label: "Alpha", value: "select 1" },
+    notebook: { label: "Beta", notebookViewState: { cells: [] } },
+  }
+
+  it.each<{ tool: string; from: Kind; to: Kind }>([
+    { tool: "activate_tab", from: "sql", to: "notebook" },
+    { tool: "activate_tab", from: "notebook", to: "sql" },
+    { tool: "activate_notebook", from: "sql", to: "notebook" },
+  ])(
+    "names the $to tab that $tool brought on screen before React renders it, from a $from tab",
+    async ({ tool, from, to }) => {
+      // Given a tab of each kind, the "from" one on screen
+      const [, target] = await seed([TABS[from], TABS[to]])
+      const label = TABS[to].label as string
+      renderBridge()
+      await findHook("editor-ready")
+      await waitFor(() => expect(getWorkspace()).toBeDefined())
+
+      // When the agent switches to the other tab and reads the workspace, all
+      // before the tab list re-renders (act holds React's renders)
+      let switched = ""
+      const reads: Record<string, string> = {}
+      let state = ""
+      await act(async () => {
+        switched = await mcp(tool, { buffer_id: target })
+        for (const { surface, read } of SURFACES) {
+          reads[surface] = await read(target)
+        }
+        state = await mcp("get_workspace_state", {})
+      })
+
+      // Then the switching call's own result, and every later MCP result,
+      // name the tab it switched to
+      expect(editor.activeBuffer.id).toBe(target)
+      expect(switched.split("\n")).toContain(
+        `  active_buffer: { id: ${target}, label: "${label}", kind: ${to} }`,
+      )
+      for (const { surface, line } of SURFACES) {
+        expect(reads[surface].split("\n"), surface).toContain(
+          line(target, label, to),
+        )
+      }
+      // A notebook on screen comes with its content; a SQL tab with none
+      expect(state.includes("<notebook_context>")).toBe(to === "notebook")
+      expect(
+        state.includes(`<notebook_context>\n  buffer_id: ${target}\n`),
+      ).toBe(to === "notebook")
     },
   )
 })

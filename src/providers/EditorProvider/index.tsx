@@ -171,6 +171,7 @@ export type EditorContext = {
   // them, before React renders them into activeBuffer and tabsDisabled. Code
   // that decides after an await reads these: a switch or a script that
   // started meanwhile may not have rendered yet.
+  getActiveBuffer: () => Buffer
   getActiveBufferId: () => Buffer["id"]
   getTabsDisabled: () => boolean
   setActiveBuffer: (
@@ -257,6 +258,7 @@ const defaultValues = {
   setTabsDisabled: () => undefined,
   buffers: [],
   activeBuffer: fallbackBuffer,
+  getActiveBuffer: () => fallbackBuffer,
   getActiveBufferId: () => fallbackBuffer.id,
   getTabsDisabled: () => false,
   setActiveBuffer: () => Promise.resolve(),
@@ -465,6 +467,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [activeBuffer, setActiveBufferState] = useState<Buffer>(fallbackBuffer)
   const activeBufferRef = useRef(activeBuffer)
+  const getActiveBuffer = useCallback(() => activeBufferRef.current, [])
   const getActiveBufferId = useCallback(() => activeBufferRef.current.id, [])
   const focusEditorOnMountRef = useRef(true)
   const recentBufferIdsRef = useRef<number[]>([])
@@ -1654,6 +1657,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         setTabsDisabled,
         buffers,
         activeBuffer,
+        getActiveBuffer,
         getActiveBufferId,
         getTabsDisabled,
         setActiveBuffer,

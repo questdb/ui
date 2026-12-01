@@ -1,4 +1,4 @@
-import { useContext, useMemo } from "react"
+import { useCallback, useContext, useMemo } from "react"
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { QuestContext } from "../QuestProvider"
@@ -17,30 +17,34 @@ export const useBridgeToolRunner = (
 ) => {
   const { quest } = useContext(QuestContext)
   const tables = useSelector(selectors.query.getTables)
-  const { activeBuffer, buffers } = useEditor()
+  const { buffers, getActiveBuffer } = useEditor()
 
   const modelToolsClient = useMemo(
     () => createModelToolsClient(quest, tables),
     [quest, tables],
   )
 
-  const workspace: WorkspaceInfo | null = useMemo(
-    () => buildWorkspaceInfo(buffers, activeBuffer) ?? null,
-    [buffers, activeBuffer],
+  // Built when a tool asks, with the tab the latest switch left on screen: an
+  // earlier tool call, or this call's own activate_tab, may have switched tabs
+  // before React renders the switch into activeBuffer.
+  const getWorkspace = useCallback(
+    (): WorkspaceInfo | null =>
+      buildWorkspaceInfo(buffers, getActiveBuffer()) ?? null,
+    [buffers, getActiveBuffer],
   )
-
-  // The notebook on screen, as <workspace> describes it.
-  const activeNotebookBufferId =
-    workspace?.active?.kind === "notebook" ? workspace.active.buffer_id : null
 
   const metaToolContext: MetaToolContext = useMemo(
     () => ({
-      getActiveBufferId: () => activeNotebookBufferId,
-      getWorkspace: () => workspace,
+      // The notebook on screen, as <workspace> describes it.
+      getActiveBufferId: () => {
+        const active = getWorkspace()?.active
+        return active?.kind === "notebook" ? active.buffer_id : null
+      },
+      getWorkspace,
       getDigest,
       consumeDigest,
     }),
-    [activeNotebookBufferId, workspace, getDigest, consumeDigest],
+    [getWorkspace, getDigest, consumeDigest],
   )
 
   return { modelToolsClient, metaToolContext }
