@@ -4,7 +4,6 @@ import type { NotebookCell } from "../../store/notebook"
 import { hasRunMarker } from "../../scenes/Editor/Notebook/resultHydration/cellResultHydration"
 import { getController, withBoundNotebookReadOnly } from "./notebookController"
 import {
-  importRunNote,
   planImportedNotebookRuns,
   type ImportedNotebook,
   type ImportRunRequest,
@@ -51,16 +50,14 @@ const readRequests = (): Map<number, string[]> => {
   return requests
 }
 
-const writeRequests = (requests: Map<number, string[]>): boolean => {
+const writeRequests = (requests: Map<number, string[]>) => {
   try {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify(Object.fromEntries(requests)),
     )
-    return true
   } catch (error) {
     console.error("Could not store the imported notebooks' runs:", error)
-    return false
   }
 }
 
@@ -122,17 +119,17 @@ export const runImportRunRequest = async (
 
 // Stores the requests, dropping those of tabs that no longer exist. A
 // notebook the user already opened (during the import's check) runs its
-// cells now instead. Resolves false when the requests could not be stored.
+// cells now instead.
 const requestImportRuns = async (
   requests: ImportRunRequest[],
   run: RunImportedCells,
-): Promise<boolean> => {
+): Promise<void> => {
   let tabIds: Set<number>
   try {
     tabIds = new Set(await db.buffers.toCollection().primaryKeys())
   } catch (error) {
     console.error("Could not store the imported notebooks' runs:", error)
-    return false
+    return
   }
   const stored = readRequests()
   for (const bufferId of stored.keys()) {
@@ -143,11 +140,10 @@ const requestImportRuns = async (
     if (getController(request.bufferId)) openNow.push(request)
     else stored.set(request.bufferId, request.cellIds)
   }
-  const saved = writeRequests(stored)
+  writeRequests(stored)
   for (const { bufferId, cellIds } of openNow) {
     void runRequestedCells(bufferId, cellIds, run)
   }
-  return saved
 }
 
 const importedNotebooks = (
@@ -165,10 +161,9 @@ const importedNotebooks = (
 
 // The tab import's step for the tabs it added, after it has confirmed the
 // import: checks each open notebook's cells that were showing a result
-// (`candidatesOf`, read from the export) with the server, requests the
-// read-only ones to run on first open, and resolves the note on them for a
-// toast of its own ("" when there are none). The check's requests are
-// bounded and time out (planImportedNotebookRuns), so it always resolves.
+// (`candidatesOf`, read from the export) with the server and requests the
+// read-only ones to run on first open. The check's requests are bounded and
+// time out (planImportedNotebookRuns), so it always resolves.
 export const requestImportedNotebookRuns = async (
   addedTabs: readonly Buffer[],
   {
@@ -180,12 +175,10 @@ export const requestImportedNotebookRuns = async (
     validateFor: ImportValidateFor
     run: RunImportedCells
   },
-): Promise<string> => {
-  const plan = await planImportedNotebookRuns(
+): Promise<void> => {
+  const requests = await planImportedNotebookRuns(
     importedNotebooks(addedTabs, candidatesOf),
     validateFor,
   )
-  const requestsSaved =
-    plan.requests.length === 0 || (await requestImportRuns(plan.requests, run))
-  return importRunNote({ ...plan, requestsSaved })
+  if (requests.length > 0) await requestImportRuns(requests, run)
 }

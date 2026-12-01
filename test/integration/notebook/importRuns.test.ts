@@ -153,16 +153,15 @@ const importTabs = (
     started.push(running)
     return running
   }
-  const note = requestImportedNotebookRuns(addedTabs, {
+  const requesting = requestImportedNotebookRuns(addedTabs, {
     candidatesOf,
     validateFor: (variables) =>
       createValidateWithGlobals(server.quest, () => variables),
     run,
   })
   return {
-    note,
     settled: async () => {
-      await note
+      await requesting
       await Promise.all(started)
       // Any later prune (the next notebook mount does one) applies the
       // budget to what the import left.
@@ -300,8 +299,8 @@ describe("importing notebooks next to the user's saved results", () => {
       await importing.settled()
 
       // Then no result of the user's is gone, nothing was sent to the server,
-      // no imported cell is marked as having a result, and the toast says
-      // when the read-only cells run and which were held
+      // no imported cell is marked as having a result, and each imported
+      // notebook's read-only cell waits for its first open, the write held
       expect(await savedResults()).toEqual(before)
       expect(server.sent).toEqual([])
       for (const tab of tabs) {
@@ -311,14 +310,8 @@ describe("importing notebooks next to the user's saved results", () => {
           [`never${tab.id}`]: "none",
         })
       }
-      expect(await importing.note).toBe(
-        imported === 0
-          ? ""
-          : imported === 1
-            ? "1 cell that was showing a result will run when you open its notebook. " +
-              "1 cell containing DDL/DML was not run automatically."
-            : `${imported} cells that were showing a result will run when you open their notebooks. ` +
-              `${imported} cells containing DDL/DML were not run automatically.`,
+      expect(storedRequests()).toEqual(
+        Object.fromEntries(tabs.map(({ id }) => [id, [`read${id}`]])),
       )
     },
   )
@@ -623,7 +616,7 @@ describe("an imported notebook's first open", () => {
     expect(server.sent).toEqual([])
   })
 
-  it("asks for no run of a cell the import could not check, and says so", async () => {
+  it("asks for no run of a cell the import could not check", async () => {
     // Given a server whose check of the SQL fails
     const server = answerQueries(() => {
       throw new Error("offline")
@@ -637,10 +630,7 @@ describe("an imported notebook's first open", () => {
     )
     await importing.settled()
 
-    // Then nothing is requested or run, and the toast says why
-    expect(await importing.note).toBe(
-      "2 cells could not be checked for DDL/DML and were not run automatically.",
-    )
+    // Then nothing is requested or run
     expect(storedRequests()).toEqual({})
     expect(server.sent).toEqual([])
   })
@@ -668,13 +658,7 @@ describe("an imported notebook's first open", () => {
     await importing.settled()
 
     // Then the answered notebook's read-only cell runs on its first open,
-    // the other notebook asks for nothing, nothing ran, and the note says
-    // which cells could not be checked
-    expect(await importing.note).toBe(
-      "1 cell that was showing a result will run when you open its notebook. " +
-        "1 cell containing DDL/DML was not run automatically. " +
-        "2 cells could not be checked for DDL/DML and were not run automatically.",
-    )
+    // the other notebook asks for nothing, and nothing ran
     expect(storedRequests()).toEqual({ [answered]: [`read${answered}`] })
     expect(server.sent).toEqual([])
   })
@@ -722,8 +706,7 @@ describe("an imported notebook with variables", () => {
     await importing.settled()
 
     // Then each check sent the notebook's variables, the SELECT waits for
-    // the first open, the INSERT … SELECT is held, nothing ran, and the note
-    // says so
+    // the first open, the INSERT … SELECT is held, and nothing ran
     expect(server.validateQuery).toHaveBeenCalledTimes(2)
     for (const sql of ["SELECT @x AS imported", "INSERT INTO t SELECT @x"]) {
       expect(server.validateQuery).toHaveBeenCalledWith(
@@ -734,10 +717,6 @@ describe("an imported notebook with variables", () => {
     }
     expect(storedRequests()).toEqual({ [id]: [`read${id}`] })
     expect(server.sent).toEqual([])
-    expect(await importing.note).toBe(
-      "1 cell that was showing a result will run when you open its notebook. " +
-        "1 cell containing DDL/DML was not run automatically.",
-    )
 
     // And when the user opens it, only the SELECT runs
     const notebook = await openNotebook(id)
@@ -810,7 +789,7 @@ describe("import run requests stored by an earlier session", () => {
     },
   )
 
-  it("tells the user the cells were not run when the request cannot be stored", async () => {
+  it("runs nothing on open when the request cannot be stored", async () => {
     // Given storage that refuses writes
     const server = answerQueries(validateSql)
     vi.spyOn(localStorage, "setItem").mockImplementation(() => {
@@ -827,11 +806,7 @@ describe("import run requests stored by an earlier session", () => {
     const notebook = await openNotebook(id)
     await notebook.runs
 
-    // Then the toast says the cell was not run, and nothing runs on open
-    expect(await importing.note).toBe(
-      "1 cell that was showing a result was not run automatically. " +
-        "1 cell containing DDL/DML was not run automatically.",
-    )
+    // Then nothing runs on open
     expect(notebook.controllerRuns).toEqual([])
     expect(server.sent).toEqual([])
   })

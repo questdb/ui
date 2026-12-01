@@ -1,14 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   cellsShowingResults,
-  heldCellsNote,
   IMPORT_CHECK_MAX_IN_FLIGHT,
   IMPORT_CHECK_TIMEOUT_MS,
-  importHoldNote,
-  importRunNote,
   planImportedNotebookRuns,
   planImportRuns,
-  type ImportRunPlan,
 } from "./importRunPlan"
 import { clearStatementClassCache } from "../tools/permissions"
 import type {
@@ -159,7 +155,7 @@ describe("planImportRuns", () => {
       ["a", "b", "c", "e"],
       validate,
     )
-    expect(plan).toEqual({ run: ["a"], held: ["b", "c"], unchecked: [] })
+    expect(plan).toEqual(["a"])
   })
 
   it("runs a cell whose statement validate rejects as invalid", async () => {
@@ -177,45 +173,18 @@ describe("planImportRuns", () => {
     )
     // Then it runs, as the auto-run gate lets it: the invalid statement is
     // reported by the run, never executed
-    expect(plan).toEqual({ run: ["a"], held: [], unchecked: [] })
+    expect(plan).toEqual(["a"])
   })
 
-  it("holds a cell that could not be checked, apart from DDL/DML", async () => {
+  it("holds a cell that could not be checked", async () => {
     // Given the validate request fails (server unreachable, 5xx, 401)
     const plan = await planImportRuns(
       [cell("a", "select 1;"), cell("b", "select 2; select 3;")],
       ["a", "b"],
       () => Promise.reject(new Error("offline")),
     )
-    // Then the cells are held as unchecked, not as DDL/DML
-    expect(plan).toEqual({ run: [], held: [], unchecked: ["a", "b"] })
-  })
-})
-
-describe("heldCellsNote", () => {
-  it("agrees in number", () => {
-    expect(heldCellsNote(1)).toBe(
-      "1 cell containing DDL/DML was not run automatically.",
-    )
-    expect(heldCellsNote(3)).toBe(
-      "3 cells containing DDL/DML were not run automatically.",
-    )
-  })
-})
-
-describe("importHoldNote", () => {
-  it("names DDL/DML and unchecked cells separately", () => {
-    expect(importHoldNote({ held: 0, unchecked: 0 })).toBe("")
-    expect(importHoldNote({ held: 2, unchecked: 0 })).toBe(
-      "2 cells containing DDL/DML were not run automatically.",
-    )
-    expect(importHoldNote({ held: 0, unchecked: 1 })).toBe(
-      "1 cell could not be checked for DDL/DML and was not run automatically.",
-    )
-    expect(importHoldNote({ held: 1, unchecked: 3 })).toBe(
-      "1 cell containing DDL/DML was not run automatically. " +
-        "3 cells could not be checked for DDL/DML and were not run automatically.",
-    )
+    // Then no cell runs
+    expect(plan).toEqual([])
   })
 })
 
@@ -251,11 +220,7 @@ describe("planImportedNotebookRuns", () => {
 
     // Then the first asks for its read-only cell, the second for nothing,
     // and both writes are held
-    expect(plan).toEqual({
-      requests: [{ bufferId: 11, cellIds: ["a"] }],
-      held: 2,
-      unchecked: 0,
-    })
+    expect(plan).toEqual([{ bufferId: 11, cellIds: ["a"] }])
     expect(checkedWith).toEqual([[{ name: "x", value: "1" }], undefined])
   })
 })
@@ -297,17 +262,15 @@ describe("the import's check of the cells", () => {
 
     // And every cell was checked once, and the plan keeps the cells' order
     expect(server.requests).toHaveLength(total)
-    expect(await planning).toEqual({
-      requests: notebooks.map(({ bufferId, candidateIds }) => ({
+    expect(await planning).toEqual(
+      notebooks.map(({ bufferId, candidateIds }) => ({
         bufferId,
         cellIds: candidateIds,
       })),
-      held: 0,
-      unchecked: 0,
-    })
+    )
   })
 
-  it("gives each request its deadline from when it is sent, then aborts it and counts its cell as not checked", async () => {
+  it("gives each request its deadline from when it is sent, then aborts it and holds its cell", async () => {
     // Given a server that never answers, and one cell more than requests
     // are sent at once
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
@@ -344,7 +307,7 @@ describe("the import's check of the cells", () => {
     ])
     expect(plan).toBeUndefined()
 
-    // And once that one passes too, no cell could be checked
+    // And once that one passes too, no cell could be checked and none runs
     await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS - 1)
     expect(server.requests[IMPORT_CHECK_MAX_IN_FLIGHT].signal?.aborted).toBe(
       false,
@@ -353,63 +316,41 @@ describe("the import's check of the cells", () => {
     expect(server.requests[IMPORT_CHECK_MAX_IN_FLIGHT].signal?.aborted).toBe(
       true,
     )
-    expect(plan).toEqual({
-      requests: [],
-      held: 0,
-      unchecked: IMPORT_CHECK_MAX_IN_FLIGHT + 1,
-    })
+    expect(plan).toEqual([])
   })
 
-  // Every way the check can leave a cell, and what the user is told about
-  // it. A new kind of plan fails to compile until it has its rows here.
-  const CHECK_OUTCOMES = {
-    run: [
-      {
-        cause: "the server says it only reads",
-        sql: "select 1;",
-        respond: (request: HeldRequest) => request.answer(),
-        note: "1 cell that was showing a result will run when you open its notebook.",
-      },
-    ],
-    held: [
-      {
-        cause: "the server says it writes",
-        sql: "insert into t values (1);",
-        respond: (request: HeldRequest) => request.answer(),
-        note: "1 cell containing DDL/DML was not run automatically.",
-      },
-    ],
-    unchecked: [
-      {
-        cause: "the request fails",
-        sql: "select 1;",
-        respond: (request: HeldRequest) => request.fail(),
-        note: "1 cell could not be checked for DDL/DML and was not run automatically.",
-      },
-      {
-        cause: "the server does not answer before the deadline",
-        sql: "select 1;",
-        respond: () => undefined,
-        note: "1 cell could not be checked for DDL/DML and was not run automatically.",
-      },
-    ],
-  } satisfies Record<
-    keyof ImportRunPlan,
-    Array<{
-      cause: string
-      sql: string
-      respond: (request: HeldRequest) => void
-      note: string
-    }>
-  >
+  // Every way the check can leave a cell, and whether the cell runs on
+  // first open.
+  const CHECK_OUTCOMES = [
+    {
+      cause: "the server says it only reads",
+      sql: "select 1;",
+      respond: (request: HeldRequest) => request.answer(),
+      runs: true,
+    },
+    {
+      cause: "the server says it writes",
+      sql: "insert into t values (1);",
+      respond: (request: HeldRequest) => request.answer(),
+      runs: false,
+    },
+    {
+      cause: "the request fails",
+      sql: "select 1;",
+      respond: (request: HeldRequest) => request.fail(),
+      runs: false,
+    },
+    {
+      cause: "the server does not answer before the deadline",
+      sql: "select 1;",
+      respond: () => undefined,
+      runs: false,
+    },
+  ]
 
-  const checkOutcomeCases = Object.entries(CHECK_OUTCOMES).flatMap(
-    ([outcome, rows]) => rows.map((row) => ({ outcome, ...row })),
-  )
-
-  it.each(checkOutcomeCases)(
-    "plans a cell as $outcome when $cause, and the note says so",
-    async ({ outcome, sql, respond, note }) => {
+  it.each(CHECK_OUTCOMES)(
+    "asks for the cell's run on first open when $cause: $runs",
+    async ({ sql, respond, runs }) => {
       // Given an imported notebook with one cell that was showing a result
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
       const server = heldServer()
@@ -422,73 +363,11 @@ describe("the import's check of the cells", () => {
       await vi.advanceTimersByTimeAsync(0)
       respond(server.requests[0])
       await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS)
-      const plan = await planning
 
-      // Then the cell is planned so, and the note on it says so
-      expect(plan).toEqual({
-        requests: outcome === "run" ? [{ bufferId: 1, cellIds: ["c"] }] : [],
-        held: outcome === "held" ? 1 : 0,
-        unchecked: outcome === "unchecked" ? 1 : 0,
-      })
-      expect(importRunNote({ ...plan, requestsSaved: true })).toBe(note)
+      // Then the cell is asked to run only when the server said it reads
+      expect(await planning).toEqual(
+        runs ? [{ bufferId: 1, cellIds: ["c"] }] : [],
+      )
     },
   )
-})
-
-describe("importRunNote", () => {
-  it.each([
-    {
-      name: "nothing to say",
-      requests: [],
-      requestsSaved: true,
-      held: 0,
-      unchecked: 0,
-      note: "",
-    },
-    {
-      name: "one cell in one notebook",
-      requests: [{ bufferId: 1, cellIds: ["a"] }],
-      requestsSaved: true,
-      held: 0,
-      unchecked: 0,
-      note: "1 cell that was showing a result will run when you open its notebook.",
-    },
-    {
-      name: "cells in one notebook",
-      requests: [{ bufferId: 1, cellIds: ["a", "b", "c"] }],
-      requestsSaved: true,
-      held: 0,
-      unchecked: 0,
-      note: "3 cells that were showing a result will run when you open their notebook.",
-    },
-    {
-      name: "cells in several notebooks, with held ones",
-      requests: [
-        { bufferId: 1, cellIds: ["a"] },
-        { bufferId: 2, cellIds: ["b"] },
-      ],
-      requestsSaved: true,
-      held: 1,
-      unchecked: 2,
-      note:
-        "2 cells that were showing a result will run when you open their notebooks. " +
-        "1 cell containing DDL/DML was not run automatically. " +
-        "2 cells could not be checked for DDL/DML and were not run automatically.",
-    },
-    {
-      name: "requests that could not be stored",
-      requests: [{ bufferId: 1, cellIds: ["a", "b"] }],
-      requestsSaved: false,
-      held: 1,
-      unchecked: 0,
-      note:
-        "2 cells that were showing a result were not run automatically. " +
-        "1 cell containing DDL/DML was not run automatically.",
-    },
-  ])("says $name", ({ requests, requestsSaved, held, unchecked, note }) => {
-    // Given the import's plan; When its note is written; Then it reads so
-    expect(importRunNote({ requests, requestsSaved, held, unchecked })).toBe(
-      note,
-    )
-  })
 })

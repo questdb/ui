@@ -2,10 +2,10 @@
 
 // An exported notebook carries which cells were showing a result, but not
 // the rows. On import, read-only cells that were showing a result run again
-// when the user first opens the notebook; cells with DDL/DML are held and the
-// note after the import's toast says so. Nothing runs before the notebook is
-// opened, so an import never takes the saved-results room of the user's
-// other notebooks.
+// when the user first opens the notebook; cells with DDL/DML are held. No
+// toast follows the import's own. Nothing runs before the notebook is opened,
+// so an import never takes the saved-results room of the user's other
+// notebooks.
 
 // The stored notebook cell and the number of saved results of the tab.
 const readStoredCell = (label, cellId) =>
@@ -65,29 +65,20 @@ describe("import runs read-only cells", () => {
       .should("be.visible")
       .should("contain", "Imported 1 tab successfully.")
 
-    // The note on the cells that were showing a result follows once the
-    // server has checked them, as a toast of its own.
-    cy.get(".toast-info-container")
-      .should("be.visible")
-      .should(
-        "contain",
-        "1 cell that was showing a result will run when you open its notebook.",
-      )
-      .should("contain", "1 cell containing DDL/DML was not run automatically.")
-
-    // Nothing ran in the background: the read-only cell waits for the
-    // notebook's first open, with no result saved and no run marker.
+    // Once the server has checked the cells, the read-only one waits for
+    // the notebook's first open: nothing ran in the background, with no
+    // result saved and no run marker, and no toast follows the import's.
     readStoredCell("Imported notebook runs", "dql").then(
       ({ bufferId, cell, savedResults }) => {
         expect(cell.lastRunStatus).to.equal(undefined)
         expect(savedResults).to.equal(0)
-        cy.window().then((win) => {
-          expect(
-            JSON.parse(win.localStorage.getItem("notebook.importRuns")),
-          ).to.deep.equal({ [bufferId]: ["dql"] })
-        })
+        cy.window()
+          .its("localStorage")
+          .invoke("getItem", "notebook.importRuns")
+          .should("equal", JSON.stringify({ [bufferId]: ["dql"] }))
       },
     )
+    cy.get(".toast-info-container").should("not.exist")
 
     cy.getEditorTabByTitle("Imported notebook runs")
       .find(".chrome-tab-drag-handle")

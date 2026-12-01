@@ -169,11 +169,14 @@ const renderTabs = (server: ReturnType<typeof heldServer>) =>
     </QuestContext.Provider>,
   )
 
-// What the user is told about the imported notebook's cells that were
-// showing a result, once the server has checked them.
-const CHECKED_NOTE =
-  "1 cell that was showing a result will run when you open its notebook. " +
-  "1 cell containing DDL/DML was not run automatically."
+// The cells each imported notebook asks to run on its first open.
+const storedRunRequests = () =>
+  Object.values(
+    JSON.parse(localStorage.getItem("notebook.importRuns") ?? "{}") as Record<
+      string,
+      string[]
+    >,
+  )
 
 type Toasts = { success: string[]; info: string[] }
 
@@ -190,14 +193,14 @@ const CONFIRMATIONS = {
     checks: 2,
     dialog: ["1 tab imported", "1 tab skipped", "Broken"],
     toasts: { success: [], info: [] },
-    note: CHECKED_NOTE,
+    runRequests: [["read"]],
   },
   imported: {
     rows: [NOTEBOOK_ROW],
     checks: 2,
     dialog: null,
     toasts: { success: ["Imported 1 tab successfully."], info: [] },
-    note: CHECKED_NOTE,
+    runRequests: [["read"]],
   },
   nothing: {
     rows: [],
@@ -207,7 +210,7 @@ const CONFIRMATIONS = {
       success: [],
       info: ["All tabs already exist. Nothing imported."],
     },
-    note: "",
+    runRequests: [],
   },
 } satisfies Record<
   ImportConfirmation,
@@ -218,8 +221,8 @@ const CONFIRMATIONS = {
     // The summary dialog's texts, when it opens.
     dialog: string[] | null
     toasts: Toasts
-    // The toast on the imported cells, after the check ("" when none).
-    note: string
+    // The cells asked to run on first open, after the check.
+    runRequests: string[][]
   }
 >
 
@@ -237,8 +240,8 @@ beforeEach(async () => {
 
 describe("importing tabs", () => {
   it.each(confirmationCases)(
-    "confirms the import ($confirmation) while the server has not answered its check, then notes the cells",
-    async ({ rows, checks, dialog, toasts, note }) => {
+    "confirms the import ($confirmation) while the server has not answered its check, then asks the read-only cells to run on first open",
+    async ({ rows, checks, dialog, toasts, runRequests }) => {
       // Given a server that has not answered any check of the SQL yet
       const server = heldServer()
       renderTabs(server)
@@ -257,19 +260,17 @@ describe("importing tabs", () => {
       await waitFor(() => expect(toastsShown()).toEqual(toasts))
       await waitFor(() => expect(server.requests).toHaveLength(checks))
 
-      // And when the server answers, the note on the cells follows as a
-      // toast of its own
+      // And when the server answers, the read-only cell is asked to run on
+      // the notebook's first open, nothing runs now, and no toast follows the
+      // confirmation
       for (const request of server.requests) request.answer()
-      await waitFor(() =>
-        expect(toastsShown()).toEqual({
-          success: toasts.success,
-          info: note ? [...toasts.info, note] : toasts.info,
-        }),
-      )
+      await waitFor(() => expect(storedRunRequests()).toEqual(runRequests))
+      expect(mocks.runImportedNotebookCells).not.toHaveBeenCalled()
+      expect(toastsShown()).toEqual(toasts)
     },
   )
 
-  it("notes the cells as not checked when the server never answers", async () => {
+  it("asks no cell to run when the server never answers", async () => {
     // Given a server that accepts the checks and never answers them. Testing
     // Library ends each wait on a setTimeout(0) it only advances under Jest,
     // so the faked clock also follows real time; the checks' deadline is
@@ -290,8 +291,8 @@ describe("importing tabs", () => {
     )
     await waitFor(() => expect(server.requests).toHaveLength(2))
 
-    // And once the checks' deadline passes, they are aborted, the note says
-    // the cells could not be checked, and nothing is asked to run
+    // And once the checks' deadline passes, they are aborted, nothing is
+    // asked to run, and no toast follows the confirmation
     await act(async () => {
       await vi.advanceTimersByTimeAsync(IMPORT_CHECK_TIMEOUT_MS)
     })
@@ -299,14 +300,7 @@ describe("importing tabs", () => {
       true,
       true,
     ])
-    await waitFor(() =>
-      expect(toastsShown()).toEqual({
-        success: CONFIRMATIONS.imported.toasts.success,
-        info: [
-          "2 cells could not be checked for DDL/DML and were not run automatically.",
-        ],
-      }),
-    )
+    expect(toastsShown()).toEqual(CONFIRMATIONS.imported.toasts)
     expect(localStorage.getItem("notebook.importRuns")).toBeNull()
     expect(mocks.runImportedNotebookCells).not.toHaveBeenCalled()
   })

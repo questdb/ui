@@ -410,8 +410,8 @@ export const Tabs = () => {
         // Give imported notebooks back the results they were showing: each
         // read-only cell runs again once the user opens its notebook; cells
         // with DDL/DML, or that could not be checked, are held. Telling them
-        // apart takes the server's check of each cell, so the note on them
-        // follows the confirmation as a toast of its own.
+        // apart takes the server's check of each cell, after the
+        // confirmation.
         const addedTabs = allBuffersAfterImport.filter(
           (b) =>
             b.id !== undefined &&
@@ -424,14 +424,9 @@ export const Tabs = () => {
           validateFor: (variables) =>
             createValidateWithGlobals(quest, () => variables),
           run: runImportedNotebookCells,
-        }).then(
-          (runNote) => {
-            if (runNote) toast.info(runNote)
-          },
-          (error) => {
-            console.error("Could not plan the imported notebooks' runs:", error)
-          },
-        )
+        }).catch((error) => {
+          console.error("Could not plan the imported notebooks' runs:", error)
+        })
       } catch (err) {
         console.error("Import error:", err)
         if (err instanceof Error) {
