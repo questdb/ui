@@ -572,6 +572,17 @@ describe("createNotebookController — live runCell supersession", () => {
       verdict: "notRun",
     },
     {
+      ending: "a script the user started owns the cell",
+      outcome: {
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled: "script_running",
+      },
+      reason: { cancelled: "script_running" },
+      verdict: "settled",
+    },
+    {
       ending: "the user leaves the notebook while it runs",
       outcome: { ok: true, superseded: true, cancelled: "notebook_left" },
       reason: { cancelled: "notebook_left" },

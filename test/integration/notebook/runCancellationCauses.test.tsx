@@ -91,6 +91,7 @@ const CAUSE_WORDS: Record<RunCancellation, RegExp> = {
   notebook_left: /the user left the notebook/,
   agent_switched: /the agent switched to another tab/,
   superseded: /a newer run of this cell started/,
+  script_running: /a script the user started/,
   cancelled: /was cancelled/,
 }
 const causesNamedBy = (note: string) =>
@@ -1072,6 +1073,101 @@ describe("the console's automatic run of a background notebook's cell, when the 
       // is not told it could not be run
       expect(server.queries).toEqual([SQL, SQL])
       expect(toastError).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
+})
+
+describe("every agent tool that runs a cell, when a script the user started owns the cell", () => {
+  // The agent tools that run an existing cell, and where each puts the run's
+  // outcome in its result. add_cell with run runs the cell it adds, which no
+  // script owns.
+  const RUNNING_TOOLS = [
+    {
+      tool: "run_cell",
+      call: (tabs: Tabs) =>
+        resultOf(
+          callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+        ),
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "run_cell from an MCP client",
+      call: async (tabs: Tabs) => {
+        const freshness = createNotebookFreshness()
+        await mcpSucceeded(
+          callMcpTool(
+            "get_notebook_state",
+            { buffer_id: tabs.notebook },
+            freshness,
+          ),
+        )
+        const { content, isError } = await callMcpTool(
+          "run_cell",
+          { buffer_id: tabs.notebook, cell_id: "c1" },
+          freshness,
+        )
+        expect(isError, content[0]?.text).toBe(false)
+        return JSON.parse(content[0]?.text ?? "") as Record<string, unknown>
+      },
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "apply_notebook_state",
+      call: (tabs: Tabs) =>
+        resultOf(
+          callTool("apply_notebook_state", {
+            buffer_id: tabs.notebook,
+            cells: [{ id: "c1", value: SQL, mode: "run" }],
+          }),
+        ),
+      outcome: (result: Record<string, unknown>) =>
+        (result.runs as Array<Record<string, unknown>>)[0],
+    },
+  ]
+
+  it.each(RUNNING_TOOLS)(
+    "$tool says the script owns the cell and runs nothing",
+    async ({ call, outcome }) => {
+      // Given the user's script running the open notebook's cell (a
+      // multi-statement run or a shared link, run as the notebook's batch)
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      await act(async () => {
+        await editor.setActiveBuffer(
+          (await bufferStore.getById(tabs.sql)) as Buffer,
+        )
+      })
+      await act(async () => {
+        await editor.setActiveBuffer(
+          (await bufferStore.getById(tabs.notebook)) as Buffer,
+          {
+            notebookBatch: {
+              cells: [{ id: "c1", sql: SQL }],
+              stopAfterFailure: false,
+            },
+          },
+        )
+      })
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toEqual([SQL]))
+
+      // When the agent's tool runs the cell
+      const run = outcome(await call(tabs))
+
+      // Then nothing more is sent, the script's run goes on, and the agent is
+      // told the script owns the cell, and only that
+      expect(run).toMatchObject({
+        success: false,
+        cancelled: "script_running",
+        queryCount: 0,
+        results: [],
+      })
+      expect(run.note).toMatch(/^Run NOT started/)
+      expect(causesNamedBy(run.note as string)).toEqual(["script_running"])
+      expect(server.queries).toEqual([SQL])
+      expect(vi.mocked(server.quest.abort)).not.toHaveBeenCalled()
       unmount()
     },
   )

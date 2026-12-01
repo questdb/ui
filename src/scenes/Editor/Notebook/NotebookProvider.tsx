@@ -826,10 +826,17 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
-    ) => {
+    ): Promise<CellRunOutcome> => {
+      // The user's script owns its cells until it ends: any other run of one
+      // (an agent's; the cells' own Run is disabled) is refused, and says so.
       const batch = batchExecutionRef.current
       if (batch?.cellIds.has(cellId) && batch.controller.signal !== signal)
-        return { ok: false, superseded: false, notStarted: true }
+        return {
+          ok: false,
+          superseded: false,
+          notStarted: true,
+          cancelled: "script_running",
+        }
 
       const runId = ++notebookRunIdRef.current
       const queryKey = createNotebookQueryKey(bufferId, cellId, runId)

@@ -119,6 +119,8 @@ const CANCELLED_RUN_OUTCOMES = {
   // cell runs once more, in the background.
   notebook_left: "retry",
   agent_switched: "retry",
+  // A script the user started owns the cell and runs it.
+  script_running: "settled",
   // The cell's result was discarded while it ran.
   result_cleared: "notRun",
   // The cell's Stop button, which must not be overridden, or the end of the
