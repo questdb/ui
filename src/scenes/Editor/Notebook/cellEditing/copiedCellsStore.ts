@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react"
-import { unstable_batchedUpdates } from "react-dom"
 import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
 import {
   CELL_CLIPBOARD_MIME,
@@ -19,13 +18,10 @@ const otherTabs = new BroadcastChannel(COPIED_CELLS_CHANNEL)
 
 export const getCopiedCells = (): CellClipboardPayload | null => copiedCells
 
-// A copy from the keyboard runs in a native listener, where React 17 does
-// not batch: without the batch, every Paste Cell button (one per cell in list
-// layout) would commit on its own.
 const updateCopiedCells = (payload: CellClipboardPayload | null): void => {
   if (copiedCells === payload) return
   copiedCells = payload
-  unstable_batchedUpdates(() => listeners.forEach((listener) => listener()))
+  listeners.forEach((listener) => listener())
 }
 
 export const setCopiedCells = (payload: CellClipboardPayload): void => {

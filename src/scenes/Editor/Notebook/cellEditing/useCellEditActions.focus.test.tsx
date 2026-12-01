@@ -187,8 +187,8 @@ const clickInto = (element: Element) =>
   userEvent.setup({ delay: null }).click(element)
 
 // The browser delivers a key to the open menu's document listener outside
-// React's batching (the console renders with ReactDOM.render), so the menu
-// closes before the action the key runs starts.
+// React's event system, so React renders the menu's close only after that
+// listener has started the action the key runs.
 const pressInOpenMenu = (init: KeyboardEventInit) => {
   const target = document.activeElement ?? document.body
   target.dispatchEvent(

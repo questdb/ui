@@ -44,10 +44,13 @@ describe("copiedCellsStore", () => {
     )
     commits = 0
 
-    // When a cell is copied from a keyboard shortcut, outside a React event
-    setCopiedCells({
-      cells: [],
-    } as unknown as CellClipboardPayload)
+    // When a cell is copied from a keyboard shortcut, outside a React event,
+    // and React renders the update it scheduled
+    act(() =>
+      setCopiedCells({
+        cells: [],
+      } as unknown as CellClipboardPayload),
+    )
 
     // Then the buttons update together, in one commit
     expect(commits).toBe(1)
