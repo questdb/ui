@@ -22,7 +22,7 @@
  *
  ******************************************************************************/
 import React from "react"
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { useDispatch, useSelector } from "react-redux"
 import { CSSTransition } from "react-transition-group"
 import styled, { css } from "styled-components"
@@ -87,6 +87,10 @@ const CloseIcon = styled(_CloseIcon)`
   color: ${color("contentPrimary")};
 `
 
+const MenuIconSlot = styled.span`
+  display: inline-flex;
+`
+
 const SideMenuMenuButton = styled(Button)`
   width: ${SIDEBAR_BUTTON_SIZE};
   min-width: ${SIDEBAR_BUTTON_SIZE};
@@ -139,6 +143,7 @@ const MenuItems = styled.div<{ $hidden: boolean }>`
 
 const Menu = () => {
   const dispatch = useDispatch()
+  const menuIconRef = useRef<HTMLSpanElement>(null)
   const { consoleConfig } = useSettings()
   const opened = useSelector(selectors.console.getSideMenuOpened)
   const isSmallScreen = useScreenSize() === ScreenSize.SM
@@ -200,11 +205,14 @@ const Menu = () => {
           onClick={handleSideMenuButtonClick}
         >
           <CSSTransition
+            nodeRef={menuIconRef}
             classNames="fade"
             in={opened}
             timeout={TransitionDuration.REG}
           >
-            {opened ? <CloseIcon size="26px" /> : <MenuIcon size="26px" />}
+            <MenuIconSlot ref={menuIconRef}>
+              {opened ? <CloseIcon size="26px" /> : <MenuIcon size="26px" />}
+            </MenuIconSlot>
           </CSSTransition>
         </SideMenuMenuButton>
       )}

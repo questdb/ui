@@ -4,14 +4,19 @@ import {
   Button,
   Checkbox,
   CopyButton,
-  MultiSelect,
+  SearchableSelect,
   SelectMenuControl,
   Text,
 } from "../../../../components"
 import { HighlightedSql } from "../../../../components/HighlightedSql"
 import type { ChartType, QueryChart, SeriesAxis } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
-import { availableChartTypes, findOhlc, groupColumns } from "./inferChartConfig"
+import {
+  availableChartTypes,
+  classifyColumn,
+  findOhlc,
+  groupColumns,
+} from "./inferChartConfig"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
   CheckboxRow,
@@ -95,9 +100,43 @@ export type QueryControlsProps = {
   anchorLabel: string
   isAnchorTab: boolean
   ohlcError: boolean
+  // Pie was picked but no selected series can be its Value. The choice is
+  // not in the draft until a Value is picked, so the settings own it.
+  choosingPieValue: boolean
+  onChoosingPieValueChange: (choosing: boolean) => void
+  pieValueError: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
   onSetQuery: (next: QueryChart) => void
   telemetry?: ChartSettingsTelemetry
+}
+
+type ColumnOption = { label: string; value: string }
+
+const summarizeSeries = (value: string[], options: ColumnOption[]): string => {
+  if (value.length === 0) return "None selected"
+  // Selected-only fallback columns are also visible and checked.
+  const count = new Set([...value, ...options.map((option) => option.value)])
+    .size
+  if (value.length === count) return `All (${count})`
+  if (value.length <= 2) return value.join(", ")
+  return `${value.length} of ${count}`
+}
+
+const toggleSeries = (
+  value: string[],
+  name: string,
+  columns: QueryTab["columns"],
+): string[] => {
+  if (value.includes(name)) return value.filter((v) => v !== name)
+  // A toggle changes only its own row: present series follow the query's
+  // column order, and a series the result no longer has, which the picker
+  // lists checked, stays after them until the user unchecks it. Removal
+  // preserves survivor order.
+  const next = new Set([...value, name])
+  const present = columns.flatMap((column) =>
+    next.delete(column.name) ? [column.name] : [],
+  )
+  return [...present, ...next]
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({
@@ -107,6 +146,9 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   anchorLabel,
   isAnchorTab,
   ohlcError,
+  choosingPieValue,
+  onChoosingPieValueChange,
+  pieValueError,
   onUpdateQuery,
   onSetQuery,
   telemetry,
@@ -121,10 +163,45 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     label: c.name,
     value: c.name,
   }))
+  const seriesOptions = activeTab.columns
+    .filter(
+      (c) =>
+        classifyColumn(c) === "numeric" ||
+        (c.type?.toUpperCase() === "BOOLEAN" &&
+          activeTab.inferredChart.yColumns.includes(c.name)),
+    )
+    .map((c) => ({ label: c.name, value: c.name }))
+  const selectedSeries = [...new Set(query.yColumns)]
   const partitionCandidates = groups.categorical.filter(
     (c) => c.name !== xColumn,
   )
   const idx = activeTab.index
+
+  const changeType = (type: ChartType) => {
+    onChoosingPieValueChange(false)
+    const patch: Partial<QueryChart> = { type }
+    if (type === "pie" && query.type !== "pie") {
+      const value = query.yColumns.find((name) =>
+        numericOptions.some((option) => option.value === name),
+      )
+      if (value === undefined) {
+        onChoosingPieValueChange(true)
+        return
+      }
+      if (value !== query.yColumns[0]) {
+        patch.yColumns = [
+          value,
+          ...query.yColumns.filter((name) => name !== value),
+        ]
+      }
+    }
+    if (type === "candlestick" && !query.ohlc) {
+      const oh = findOhlc(groups.numeric)
+      if (oh) patch.ohlc = oh
+    }
+    telemetry?.onTypeChange?.(query.type, type)
+    onUpdateQuery(patch)
+  }
 
   return (
     <QueryCard>
@@ -165,16 +242,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           name={`type-${idx}`}
           ariaLabel="Chart type"
           value={query.type}
-          onValueChange={(value) => {
-            const type = value as ChartType
-            telemetry?.onTypeChange?.(query.type, type)
-            const patch: Partial<QueryChart> = { type }
-            if (type === "candlestick" && !query.ohlc) {
-              const oh = findOhlc(groups.numeric)
-              if (oh) patch.ohlc = oh
-            }
-            onUpdateQuery(patch)
-          }}
+          onValueChange={(value) => changeType(value as ChartType)}
           options={types.map((t) => ({ label: TYPE_LABELS[t], value: t }))}
         />
       </Field>
@@ -229,21 +297,41 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         </FieldGroup>
       )}
 
-      {query.type === "pie" && (
-        <Field>
-          <FieldLabel>Value</FieldLabel>
-          <SelectMenuControl
-            name={`value-${idx}`}
-            ariaLabel="Value column"
-            value={query.yColumns[0] ?? ""}
-            onValueChange={(value) =>
-              onUpdateQuery({
-                yColumns: value ? [value] : [],
-              })
-            }
-            options={[{ label: "Select column", value: "" }, ...numericOptions]}
-          />
-        </Field>
+      {(query.type === "pie" || choosingPieValue) && (
+        <FieldGroup>
+          <Field>
+            <FieldLabel>
+              {choosingPieValue ? "Value for Pie" : "Value"}
+            </FieldLabel>
+            <SelectMenuControl
+              name={`value-${idx}`}
+              ariaLabel="Value column"
+              value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
+              onValueChange={(value) => {
+                if (choosingPieValue) {
+                  if (!value) return
+                  telemetry?.onTypeChange?.(query.type, "pie")
+                  onChoosingPieValueChange(false)
+                  onUpdateQuery({ type: "pie", yColumns: [value] })
+                } else {
+                  onUpdateQuery({ yColumns: value ? [value] : [] })
+                }
+              }}
+              options={[
+                { label: "Select column", value: "" },
+                ...numericOptions,
+              ]}
+            />
+          </Field>
+          {choosingPieValue && pieValueError && (
+            <IncompatibleNote>
+              <IncompatibleIcon size={14} weight="fill" />
+              <Text color="statusWarning" size="xs" lineHeight="1.2">
+                Pick a Value to switch to Pie, or choose another type
+              </Text>
+            </IncompatibleNote>
+          )}
+        </FieldGroup>
       )}
 
       {(query.type === "line" ||
@@ -255,12 +343,23 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         query.type === "scatter") && (
         <Field>
           <FieldLabel>Series</FieldLabel>
-          <MultiSelect
-            name="Series"
-            value={query.yColumns}
-            onChange={(next) => onUpdateQuery({ yColumns: next })}
-            options={numericOptions}
+          <SearchableSelect
+            ariaLabel="Series"
+            options={seriesOptions}
+            value={summarizeSeries(selectedSeries, seriesOptions)}
+            selectedValues={selectedSeries}
+            allowCreate={false}
+            onSelect={(name) =>
+              onUpdateQuery({
+                yColumns: toggleSeries(query.yColumns, name, activeTab.columns),
+              })
+            }
+            onReset={() => onUpdateQuery({ yColumns: [] })}
             placeholder="None selected"
+            searchPlaceholder="Column name"
+            emptyLabel="No numeric columns"
+            noMatchLabel="No columns matched"
+            dataHookBase="chart-series"
           />
         </Field>
       )}
@@ -312,6 +411,8 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         variant="secondary"
         onClick={() => {
           telemetry?.onResetAuto?.(query.type)
+          // The inferred query can be the one already in the draft.
+          onChoosingPieValueChange(false)
           onSetQuery(activeTab.inferredChart)
         }}
       >

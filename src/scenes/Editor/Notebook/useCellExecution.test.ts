@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { createElement } from "react"
-import { act, create, type ReactTestRenderer } from "react-test-renderer"
+import { act, render, type RenderResult } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
@@ -68,29 +69,35 @@ describe("useCellExecution at session end", () => {
       }).runCell
       return null
     }
-    const renderer = create(createElement(Harness))
-    const run = runCell("c1")
-    await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
+    const { unmount } = render(createElement(Harness))
+    let run!: ReturnType<typeof runCell>
+    await act(async () => {
+      run = runCell("c1")
+      await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
+    })
     expect(updateCell).toHaveBeenCalledOnce()
 
     // When logout ends the session before React unmounts the notebook, and
     // the aborted request settles
     act(() => authSessionState.endSession())
-    finish({
-      type: "error",
-      query: sql,
-      columns: [],
-      dataset: [],
-      count: 0,
-      error: SESSION_ENDED_MESSAGE,
-      sessionEnded: true,
+    await act(async () => {
+      finish({
+        type: "error",
+        query: sql,
+        columns: [],
+        dataset: [],
+        count: 0,
+        error: SESSION_ENDED_MESSAGE,
+        sessionEnded: true,
+      })
+      await run
     })
 
     // Then the run is superseded: the last good result and run history stay
     await expect(run).resolves.toMatchObject({ superseded: true })
     expect(updateCell).toHaveBeenCalledOnce()
     expect(persistCellSnapshot).not.toHaveBeenCalled()
-    act(() => renderer.unmount())
+    unmount()
   })
 })
 
@@ -99,30 +106,30 @@ describe("useCellExecution when its notebook goes away", () => {
   const ENDINGS = [
     {
       ending: "the user leaves the notebook",
-      end: (renderer: ReactTestRenderer) => renderer.unmount(),
+      end: (view: RenderResult) => view.unmount(),
       cancelled: "notebook_left",
     },
     {
       ending: "its tab is deleted",
-      end: (renderer: ReactTestRenderer) => {
+      end: (view: RenderResult) => {
         noteNotebookRemoval(1, "notebook_deleted")
-        renderer.unmount()
+        view.unmount()
       },
       cancelled: "notebook_deleted",
     },
     {
       ending: "its tab is closed into the history",
-      end: (renderer: ReactTestRenderer) => {
+      end: (view: RenderResult) => {
         noteNotebookRemoval(1, "notebook_archived")
-        renderer.unmount()
+        view.unmount()
       },
       cancelled: "notebook_archived",
     },
     {
       ending: "an agent switches to another tab",
-      end: (renderer: ReactTestRenderer) => {
+      end: (view: RenderResult) => {
         noteAgentSwitchedAway(1)
-        renderer.unmount()
+        view.unmount()
       },
       cancelled: "agent_switched",
     },
@@ -167,7 +174,7 @@ describe("useCellExecution when its notebook goes away", () => {
         }).runCell
         return null
       }
-      const renderer = create(createElement(Harness))
+      const view = render(createElement(Harness))
       const run = runCell("c1", undefined, undefined, true, {
         kind: "autoRun",
         initiator: "user",
@@ -175,7 +182,7 @@ describe("useCellExecution when its notebook goes away", () => {
       await vi.waitFor(() => expect(validateWithGlobals).toHaveBeenCalledOnce())
 
       // When the notebook's runs end this way
-      act(() => end(renderer))
+      act(() => end(view))
 
       // Then the run sent nothing and names why it stopped
       await expect(run).resolves.toEqual({
@@ -185,7 +192,7 @@ describe("useCellExecution when its notebook goes away", () => {
         cancelled,
       })
       expect(executeSingle).not.toHaveBeenCalled()
-      act(() => renderer.unmount())
+      view.unmount()
     },
   )
 })
