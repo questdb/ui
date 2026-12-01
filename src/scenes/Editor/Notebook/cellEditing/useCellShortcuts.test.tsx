@@ -91,6 +91,7 @@ const recordUndoableChange = () =>
 type Props = {
   selectedCellId?: string
   drawerOnCellId?: string
+  maximizedCellId?: string
   onPaste?: (afterCellId: string | undefined) => void
   onUndo?: () => HistoryStep
 }
@@ -98,6 +99,7 @@ type Props = {
 const FakeNotebook: React.FC<Props> = ({
   selectedCellId,
   drawerOnCellId,
+  maximizedCellId,
   onPaste,
   onUndo = nothingToStep,
 }) => {
@@ -130,9 +132,9 @@ const FakeNotebook: React.FC<Props> = ({
       undo: onUndo,
       redo: nothingToStep,
       setFocusedCell: setFocusedCellId,
-      getMaximizedCellId: () => null,
+      getMaximizedCellId: () => maximizedCellId ?? null,
     }),
-    [onPaste, onUndo],
+    [onPaste, onUndo, maximizedCellId],
   )
   notebook.enterNotebook = useCellShortcuts(focusedCellId).enterNotebook
 
@@ -633,6 +635,177 @@ describe("useCellShortcuts", () => {
       // Then cell "c" is pasted
       expect(notebook.pasted).toEqual([["SELECT 'c'"]])
     })
+  })
+
+  describe("duplicate, cut and paste in a maximized cell", () => {
+    type Edit = "duplicate" | "cut" | "paste"
+
+    const openMenuOfA = () =>
+      userEvent.click(screen.getByText("More actions a"))
+    const pressInMenu = (key: string) =>
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key,
+        metaKey: true,
+      })
+
+    // Every way to duplicate, cut or paste with cell a selected. The cell menu
+    // and the Paste Cell button are not shown in a maximized cell; they are
+    // here to show that the rule covers them too.
+    const ENTRIES: [string, Edit, () => unknown][] = [
+      [
+        "Cmd+D",
+        "duplicate",
+        () => fireEvent.keyDown(document.body, { key: "d", metaKey: true }),
+      ],
+      [
+        "Duplicate in the cell menu",
+        "duplicate",
+        async () => {
+          await openMenuOfA()
+          await userEvent.click(
+            screen.getByRole("menuitem", { name: /^Duplicate/ }),
+          )
+        },
+      ],
+      [
+        "Cmd+D in the cell menu",
+        "duplicate",
+        async () => {
+          await openMenuOfA()
+          pressInMenu("d")
+        },
+      ],
+      [
+        "Cmd+X",
+        "cut",
+        () => fireEvent.keyDown(document.body, { key: "x", metaKey: true }),
+      ],
+      [
+        "Cut cell in the cell menu",
+        "cut",
+        async () => {
+          await openMenuOfA()
+          await userEvent.click(
+            screen.getByRole("menuitem", { name: /^Cut cell/ }),
+          )
+        },
+      ],
+      [
+        "Cmd+X in the cell menu",
+        "cut",
+        async () => {
+          await openMenuOfA()
+          pressInMenu("x")
+        },
+      ],
+      [
+        "Cmd+V with this tab's copy",
+        "paste",
+        () => fireEvent.keyDown(document.body, { key: "v", metaKey: true }),
+      ],
+      [
+        "Cmd+V with the system clipboard's cells only",
+        "paste",
+        () => {
+          act(() => authSessionState.endSession())
+          fireEvent.keyDown(document.body, { key: "v", metaKey: true })
+          pasteFromSystemClipboard(copiedElsewhere("c"))
+        },
+      ],
+      [
+        "Paste cell below",
+        "paste",
+        async () => {
+          await openMenuOfA()
+          await userEvent.click(
+            screen.getByRole("menuitem", { name: /^Paste cell below/ }),
+          )
+        },
+      ],
+      [
+        "Cmd+V in the cell menu",
+        "paste",
+        async () => {
+          await openMenuOfA()
+          pressInMenu("v")
+        },
+      ],
+      [
+        "the Paste Cell button",
+        "paste",
+        () =>
+          userEvent.click(screen.getByRole("button", { name: "Paste Cell" })),
+      ],
+    ]
+
+    const cellIdsShown = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>("[data-notebook-cell]"),
+        (node) => node.dataset.cellId,
+      )
+
+    // What each edit leaves in the whole notebook, where it runs.
+    const EDIT_DONE: Record<Edit, () => void> = {
+      duplicate: () => expect(cellIdsShown()).toEqual(["a", "a-copy", "b"]),
+      cut: () => {
+        expect(cellIdsShown()).toEqual(["b"])
+        expect(getCopiedCells()?.cells[0].cell.id).toBe("a")
+      },
+      paste: () => expect(notebook.pasted).toHaveLength(1),
+    }
+
+    const editsInWholeNotebook = async (
+      _: string,
+      edit: Edit,
+      run: () => unknown,
+    ) => {
+      // Given cell a selected in the whole notebook, and cell b copied
+      const warning = vi.spyOn(toast, "warning")
+      setCopiedCells({ cells: [{ cell: cell("b") }] })
+      renderComponent(<FakeNotebook selectedCellId="a" />)
+
+      // When the user runs the entry
+      await run()
+      await nextFrame()
+
+      // Then the edit is done, with no warning
+      EDIT_DONE[edit]()
+      expect(warning).not.toHaveBeenCalled()
+      warning.mockRestore()
+    }
+
+    const refusesInMaximizedCell = async (
+      _: string,
+      edit: Edit,
+      run: () => unknown,
+    ) => {
+      // Given cell a maximized and selected, and cell b copied
+      const warning = vi.spyOn(toast, "warning")
+      const copied = { cells: [{ cell: cell("b") }] }
+      setCopiedCells(copied)
+      renderComponent(<FakeNotebook selectedCellId="a" maximizedCellId="a" />)
+
+      // When the user runs the entry
+      await run()
+      await nextFrame()
+
+      // Then nothing changes behind the maximized cell, and the user learns
+      // to restore it first, as for undo
+      expect(cellIdsShown()).toEqual(["a", "b"])
+      expect(notebook.pasted).toEqual([])
+      if (edit === "cut") expect(getCopiedCells()).toBe(copied)
+      expect(warning).toHaveBeenCalledWith(
+        `Restore the maximized cell to ${edit}.`,
+        expect.anything(),
+      )
+      warning.mockRestore()
+    }
+
+    it.each(ENTRIES)("%s runs in the whole notebook", editsInWholeNotebook)
+    it.fails.each(ENTRIES)(
+      "%s does nothing in a maximized cell and says to restore it",
+      refusesInMaximizedCell,
+    )
   })
 
   describe("in the preview of an archived notebook", () => {
