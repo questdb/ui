@@ -35,10 +35,12 @@ import { getValue, setValue } from "../../utils/localStorage"
 import { migrateLocalStorage } from "../../utils/localStorage/migrate"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
+  DEFAULT_LEFT_PANEL_WIDTH,
   parseInteger,
   parseBoolean,
   parseMaxColumnWidth,
   parseRunWithSelectionMode,
+  readStoredLeftPanelState,
 } from "./utils"
 import type { MaxColumnWidth } from "../../components/ResultGrid/types"
 import {
@@ -80,7 +82,7 @@ const defaultConfig: LocalConfig = {
   aiAssistantSettings: DEFAULT_AI_ASSISTANT_SETTINGS,
   leftPanelState: {
     type: LeftPanelType.DATASOURCES,
-    width: 350,
+    width: DEFAULT_LEFT_PANEL_WIDTH,
   },
   aiChatPanelWidth: 500,
   notebookOnboarding: DEFAULT_NOTEBOOK_ONBOARDING,
@@ -153,7 +155,11 @@ type ContextProps = {
   capitalizeKeywordsOnFormat: boolean
   maxColumnWidth: MaxColumnWidth
   leftPanelState: LeftPanelState
+  // The user's choice of left panel: shown and stored.
   updateLeftPanelState: (state: LeftPanelState) => void
+  // A change the console makes on its own (a showcase default, a narrow
+  // window): shown for this page only, leaving the user's stored choice.
+  applyAutomaticLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
@@ -196,6 +202,7 @@ const defaultValues: ContextProps = {
   maxColumnWidth: "auto",
   leftPanelState: defaultConfig.leftPanelState,
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
+  applyAutomaticLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
@@ -276,20 +283,9 @@ export const LocalStorageProvider = ({
     persistBooleanQueryOverride(QUICK_VIS_OVERRIDE)
   }, [])
 
-  const getLeftPanelState = (): LeftPanelState => {
-    const stored = getValue(StoreKey.LEFT_PANEL_STATE)
-    if (stored) {
-      try {
-        return JSON.parse(stored) as LeftPanelState
-      } catch (e) {
-        return defaultConfig.leftPanelState
-      }
-    }
-    return defaultConfig.leftPanelState
-  }
-
-  const [leftPanelState, setLeftPanelState] =
-    useState<LeftPanelState>(getLeftPanelState())
+  const [leftPanelState, setLeftPanelState] = useState<LeftPanelState>(
+    () => readStoredLeftPanelState() ?? defaultConfig.leftPanelState,
+  )
 
   const [aiAssistantSettings, setAiAssistantSettings] =
     useState<AiAssistantSettings>(() => {
@@ -342,6 +338,11 @@ export const LocalStorageProvider = ({
     setValue(StoreKey.LEFT_PANEL_STATE, JSON.stringify(state))
     setLeftPanelState(state)
   }, [])
+
+  const applyAutomaticLeftPanelState = useCallback(
+    (state: LeftPanelState) => setLeftPanelState(state),
+    [],
+  )
 
   const refreshSettings = useCallback((key: StoreKey) => {
     const value = getValue(key)
@@ -435,6 +436,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyAutomaticLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
@@ -456,6 +458,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyAutomaticLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
