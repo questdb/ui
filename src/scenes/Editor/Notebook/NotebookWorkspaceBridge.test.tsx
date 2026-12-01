@@ -85,12 +85,19 @@ const mountBridge = (initial: Buffer[], activeId: number) => {
     }),
   }
 
+  // Like EditorProvider's getters: stable, and reading the latest switch and
+  // lock before any re-render.
+  const getActiveBufferId = () => activeBufferId
+  const getTabsDisabled = () => tabsDisabled
+
   function snapshot() {
     return {
       ...fns,
       buffers,
       tabsDisabled,
       activeBuffer: buffers.find((b) => b.id === activeBufferId) as Buffer,
+      getActiveBufferId,
+      getTabsDisabled,
     }
   }
 
