@@ -300,7 +300,9 @@ describe("NotebookProvider execution telemetry", () => {
         { kind: "autoRun", initiator: "user" },
       )
     })
-    expect(auto).toEqual({ ok: false, superseded: true })
+    // The auto-run is dismissed: it is left to the cell's run in flight, which
+    // carries no cause (requestCellRun).
+    expect(auto).toEqual({ ok: false, superseded: false })
     expect(mocks.cancelCell).not.toHaveBeenCalled()
     expect(mocks.runCell).toHaveBeenCalledTimes(1)
     await act(async () => {

@@ -841,16 +841,6 @@ export const NotebookProvider: React.FC<{
       const runId = ++notebookRunIdRef.current
       const queryKey = createNotebookQueryKey(bufferId, cellId, runId)
       const scopeKey = createNotebookScopeKey(bufferId, cellId)
-      // An automatic run the console starts for the user (e.g. a dashboard's
-      // first run) never replaces a run of the cell already going, the user's
-      // or an agent's.
-      if (
-        gate?.kind === "autoRun" &&
-        gate.initiator === "user" &&
-        (questExecution.getActive(scopeKey) ||
-          questExecution.getPending(scopeKey))
-      )
-        return { ok: false, superseded: true }
 
       const session = authSessionState.capture()
       const startedAt = performance.now()
