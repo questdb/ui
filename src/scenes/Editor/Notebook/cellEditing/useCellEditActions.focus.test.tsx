@@ -3,7 +3,7 @@ import "../../../../test/fakeBroadcastChannel"
 import React, { useMemo, useRef, useState } from "react"
 import { act, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { Button, DropdownMenu } from "../../../../components"
 import type { NotebookCell, NotebookSettings } from "../../../../store/notebook"
@@ -16,7 +16,7 @@ import {
   settleUndo,
 } from "../undo/notebookUndoHistory"
 import { setCopiedCells } from "./copiedCellsStore"
-import { CellEditMenuItems } from "./CellEditMenuItems"
+import { CellEditMenuItems, keepFocusInAnotherCell } from "./CellEditMenuItems"
 import { useCellEditActions } from "./useCellEditActions"
 
 // Every edit action that selects a cell once it is done, and where focus is
@@ -64,6 +64,8 @@ const cell = (id: string): NotebookCell => ({
 const insertAfter = (cellIds: string[], afterCellId: string, newId: string) =>
   cellIds.flatMap((id) => (id === afterCellId ? [id, newId] : [id]))
 
+// The cell's menu, which keeps focus where an action put it on close, as
+// CellToolbar's does.
 const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
   const [open, setOpen] = useState(false)
 
@@ -73,7 +75,7 @@ const CellMenu: React.FC<{ cellId: string }> = ({ cellId }) => {
         <Button>{`More actions ${cellId}`}</Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content>
+        <DropdownMenu.Content onCloseAutoFocus={keepFocusInAnotherCell(cellId)}>
           <CellEditMenuItems
             cellId={cellId}
             showDuplicate
@@ -166,11 +168,17 @@ const FakeNotebook: React.FC = () => {
 const wrapperOf = (cellId: string) =>
   document.querySelector<HTMLElement>(`[data-cell-id="${cellId}"]`)
 
+// The frames the page asked for. Each runs when the test says, before or
+// after a pending timeout such as the menu giving focus back, whatever time
+// the renders took; jsdom would run it 16 ms after it was asked for.
+let requestedFrames: FrameRequestCallback[] = []
+
 const nextFrame = () =>
-  act(
-    () =>
-      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
-  )
+  act(() => {
+    const frame = requestedFrames
+    requestedFrames = []
+    frame.forEach((callback) => callback(performance.now()))
+  })
 
 const finishPendingDuplicate = () =>
   act(async () => {
@@ -325,11 +333,15 @@ const startFromCellB = (action: SelectingAction) => {
     await act(async () => {
       await done
     })
-    await nextFrame()
+    nextFrame()
   }
 }
 
 beforeEach(() => {
+  requestedFrames = []
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    requestedFrames.push(callback),
+  )
   __resetNotebookUndoHistoryForTests()
   notebook.historyStep = { kind: "empty" }
   notebook.settings = {}
@@ -339,6 +351,10 @@ beforeEach(() => {
     value: vi.fn(() => true),
     configurable: true,
   })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe("useCellEditActions focus", () => {
@@ -445,7 +461,7 @@ describe("useCellEditActions focus", () => {
 
     // When the user pastes below cell c before the duplicate is done
     act(() => notebook.edits?.pasteCells(copiedCell, "c", "shortcut"))
-    await nextFrame()
+    nextFrame()
     await finish()
 
     // Then the pasted cell, the newer one, keeps selection and focus
@@ -453,7 +469,7 @@ describe("useCellEditActions focus", () => {
     expect(document.activeElement).toBe(wrapperOf("pasted"))
   })
 
-  it("selects the cell of the newer of two actions done in one frame", async () => {
+  it("selects the cell of the newer of two actions done in one frame", () => {
     // Given cell b focused
     renderComponent(<FakeNotebook />)
     act(() => wrapperOf("b")?.focus())
@@ -463,7 +479,7 @@ describe("useCellEditActions focus", () => {
       notebook.edits?.deleteCell("b", "shortcut")
       notebook.edits?.pasteCells(copiedCell, "a", "shortcut")
     })
-    await nextFrame()
+    nextFrame()
 
     // Then the pasted cell is selected and has focus, not the one in b's place
     expect(notebook.selectedCellId).toBe("pasted")
@@ -551,17 +567,35 @@ describe("useCellEditActions focus", () => {
       await userEvent.click(screen.getByText("More actions b"))
 
       // When the user runs the action, and the menu gives focus back to its
-      // button before a duplicate is done
+      // button before the action selects its cell
       await pick(action)
       await menuGivesFocusBack()
       await finishPendingDuplicate()
-      await nextFrame()
+      nextFrame()
 
       // Then the cell the action selects has focus
       expect(notebook.selectedCellId).toBe(action.selects)
       expect(document.activeElement).toBe(wrapperOf(action.selects))
     },
   )
+
+  it("keeps focus on the cell a paste from the cell menu selected before the menu gave focus back", async () => {
+    // Given the menu of cell b open, and a copied cell
+    setCopiedCells(copiedCell)
+    renderComponent(<FakeNotebook />)
+    await userEvent.click(screen.getByText("More actions b"))
+
+    // When the user presses Cmd/Ctrl+V in it, and the paste selects its cell
+    // in a frame that comes before the menu gives focus back to its button,
+    // as when rendering the pasted cell takes longer than a frame
+    pressInOpenMenu(MENU_ACTIONS["Paste cell below"].shortcut)
+    nextFrame()
+    await menuGivesFocusBack()
+
+    // Then the pasted cell keeps selection and focus
+    expect(notebook.selectedCellId).toBe("pasted")
+    expect(document.activeElement).toBe(wrapperOf("pasted"))
+  })
 
   it.each(Object.entries(MENU_PICKS))(
     "leaves focus in the editor the user clicked into before a duplicate from the menu, %s, was done",
@@ -577,7 +611,7 @@ describe("useCellEditActions focus", () => {
       const editor = screen.getByRole("textbox", { name: "Editor a" })
       await clickInto(editor)
       await finishPendingDuplicate()
-      await nextFrame()
+      nextFrame()
 
       // Then the editor keeps focus and its cell stays selected
       expect(document.activeElement).toBe(editor)
