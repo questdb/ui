@@ -21,6 +21,7 @@ import {
   bufferStore,
   exceedsBufferNameLimit,
   MAX_BUFFER_NAME_LENGTH,
+  type Buffer,
 } from "../../../store/buffers"
 import { emitAgentEdit } from "../../../utils/notebooks/agentActivity"
 import {
@@ -41,6 +42,9 @@ const FIRST_LINE_RANGE = {
 // An agent's removal leaves keyboard focus where the user has it: they may be
 // typing in another field while the agent works.
 const AGENT_REMOVAL: RemoveBufferOptions = { initiator: "agent", focus: false }
+
+const SWITCH_LOCKED_MESSAGE =
+  "Cannot switch tabs while a script is running. Wait for it to finish, then retry."
 
 export const NotebookWorkspaceBridge: React.FC = () => {
   const {
@@ -90,15 +94,36 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   const remainingOpenTabs = async (bufferId: number) =>
     pinnedBuffersWithout(await bufferStore.getAll(), bufferId)
 
-  // Removing the active tab switches to another one, which a running script
-  // must not see: its markers and remaining statements belong to this tab.
+  // The one lock check of the agent's tab tools. While a script runs, the
+  // tab on screen is the one running it: its markers and remaining statements
+  // belong to it, so no agent tool takes it off screen.
+  const refuseWhileScriptRuns = (message: string) => {
+    if (tabsDisabledRef.current) {
+      throw new NotebookToolError("tabs_locked", message)
+    }
+  }
+
+  // Removing the active tab switches to another one.
   const assertNotRunningScript = (bufferId: number, action: string) => {
-    if (tabsDisabledRef.current && activeBufferRef.current.id === bufferId) {
-      throw new NotebookToolError(
-        "tabs_locked",
+    if (activeBufferRef.current.id === bufferId) {
+      refuseWhileScriptRuns(
         `Cannot ${action} the tab while its script is running. Wait for it to finish, then retry.`,
       )
     }
+  }
+
+  // The agent's activate_tab and activate_notebook: a switch to another tab is
+  // refused while a script runs, the same way for both. A switch the user asks
+  // for (View on an agent's change) is the user's own.
+  const assertCanSwitchTo = (bufferId: number, initiator: "user" | "agent") => {
+    if (initiator === "agent" && activeBufferRef.current.id !== bufferId) {
+      refuseWhileScriptRuns(SWITCH_LOCKED_MESSAGE)
+    }
+  }
+
+  const switchTo = async (target: Buffer, initiator: "user" | "agent") => {
+    assertCanSwitchTo(target.id as number, initiator)
+    await setActiveBuffer(target, { initiator })
   }
 
   useEffect(() => {
@@ -196,13 +221,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         if (activeBufferRef.current.id !== bufferId) {
-          if (tabsDisabledRef.current) {
-            throw new NotebookToolError(
-              "tabs_locked",
-              "Cannot switch tabs while a script is running. Wait for it to finish, then retry.",
-            )
-          }
-          await setActiveBuffer(target, { initiator: "agent" })
+          await switchTo(target, "agent")
         }
       },
       async renameTab(bufferId, label) {
@@ -239,7 +258,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             return false
           }
           if (activeBufferRef.current.id !== bufferId) {
-            await setActiveBuffer(target, { initiator })
+            await switchTo(target, initiator)
           }
           const cells =
             (await getController(bufferId)?.readView())?.cells ??
@@ -266,6 +285,9 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           if (!buffer || buffer.archived || !buffer.notebookViewState) {
             return null
           }
+          // Before the cell's focus is written: a refused switch changes
+          // nothing.
+          assertCanSwitchTo(bufferId, initiator)
           if (
             cellToFocus &&
             buffer.notebookViewState.cells.some((c) => c.id === cellToFocus)
@@ -287,7 +309,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           return buffer
         })
         if (!target) return false
-        await setActiveBuffer(target, { initiator })
+        await switchTo(target, initiator)
         return true
       },
     })

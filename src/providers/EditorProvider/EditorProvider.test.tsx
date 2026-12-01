@@ -40,6 +40,7 @@ import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
 import { StoreKey } from "../../utils/localStorage/types"
 import type { ExampleStartup } from "../../utils/examples/exampleLink"
 import {
+  getBufferActionSeq,
   on,
   requireWorkspace,
   type NotebookWorkspaceController,
@@ -958,64 +959,67 @@ describe("EditorProvider: agent tab tools and keyboard focus", () => {
   )
 })
 
+// The console agent's call, with the tool context its chat providers pass,
+// and an MCP bridge's call, each answering as its client sees it. `freshness`
+// is the reads the caller has made: a tool that changes a notebook is refused
+// until its notebook was read.
+const surfaces: Record<
+  ToolSurface,
+  (
+    tool: string,
+    args: Record<string, unknown>,
+    freshness?: ReturnType<typeof createNotebookFreshness>,
+  ) => Promise<{ isError: boolean; text: string }>
+> = {
+  ai: async (tool, args, freshness = createNotebookFreshness()) => {
+    const out = await dispatchTool(
+      tool,
+      args,
+      createModelToolsClient({} as Client),
+      () => undefined,
+      allGranted,
+      dqlValidator,
+      undefined,
+      { notebookFreshness: freshness },
+    )
+    return { isError: out.is_error === true, text: out.content }
+  },
+  mcp: async (tool, args, freshness = createNotebookFreshness()) => {
+    const out = await dispatchMCPTool(
+      {
+        v: "0.5.0",
+        type: "tool_call",
+        requestId: `r-${tool}`,
+        name: tool,
+        arguments: args,
+        deadlineMs: 15_000,
+      },
+      {
+        modelToolsClient: createModelToolsClient({} as Client),
+        freshness,
+        metaToolContext: {
+          getActiveBufferId: () => null,
+          getWorkspace: () => null,
+          getDigest: () => null,
+        },
+        permissions: { get: () => allGranted, consumeDirty: () => false },
+        validateSql: dqlValidator,
+      },
+    )
+    return { isError: out.isError === true, text: out.content[0].text }
+  },
+}
+
+// Each tool on the surfaces that offer it; the retired delete_notebook only
+// reaches the console from a bridge.
+const surfacesOf = (tool: string): ToolSurface[] =>
+  RETIRED_MCP_TOOL_REPLACEMENTS.has(tool)
+    ? ["mcp"]
+    : (ALL_DEFINITIONS.find((definition) => definition.name === tool)
+        ?.surfaces ?? [])
+
 describe("EditorProvider: malformed agent tab tool calls", () => {
   const missingBufferId = "buffer_id is required: a number."
-
-  // The console agent's call, with the tool context its chat providers pass,
-  // and an MCP bridge's call, each answering as its client sees it.
-  const surfaces: Record<
-    ToolSurface,
-    (
-      tool: string,
-      args: Record<string, unknown>,
-    ) => Promise<{ isError: boolean; text: string }>
-  > = {
-    ai: async (tool, args) => {
-      const out = await dispatchTool(
-        tool,
-        args,
-        createModelToolsClient({} as Client),
-        () => undefined,
-        allGranted,
-        dqlValidator,
-        undefined,
-        { notebookFreshness: createNotebookFreshness() },
-      )
-      return { isError: out.is_error === true, text: out.content }
-    },
-    mcp: async (tool, args) => {
-      const out = await dispatchMCPTool(
-        {
-          v: "0.5.0",
-          type: "tool_call",
-          requestId: `r-${tool}`,
-          name: tool,
-          arguments: args,
-          deadlineMs: 15_000,
-        },
-        {
-          modelToolsClient: createModelToolsClient({} as Client),
-          freshness: createNotebookFreshness(),
-          metaToolContext: {
-            getActiveBufferId: () => null,
-            getWorkspace: () => null,
-            getDigest: () => null,
-          },
-          permissions: { get: () => allGranted, consumeDirty: () => false },
-          validateSql: dqlValidator,
-        },
-      )
-      return { isError: out.isError === true, text: out.content[0].text }
-    },
-  }
-
-  // Each tool on the surfaces that offer it; the retired delete_notebook only
-  // reaches the console from a bridge.
-  const surfacesOf = (tool: string): ToolSurface[] =>
-    RETIRED_MCP_TOOL_REPLACEMENTS.has(tool)
-      ? ["mcp"]
-      : (ALL_DEFINITIONS.find((definition) => definition.name === tool)
-          ?.surfaces ?? [])
 
   const malformedCalls: Array<{
     call: string
@@ -1098,6 +1102,293 @@ describe("EditorProvider: malformed agent tab tool calls", () => {
       // And every tab, and the active one, stay as they were
       expect(await db.buffers.toArray()).toEqual(before)
       expect(await activeId()).toBe(a)
+    },
+  )
+})
+
+describe("EditorProvider: agent tab tools while a script runs", () => {
+  // While a script runs, the tab on screen is the one running it: no agent
+  // tool takes it off screen. A tool that would switch tabs is refused the
+  // way activate_tab is (settled.md: activate_notebook "exactly like
+  // activate_tab"), one that would remove the running tab is refused, and
+  // every other tool works as usual and leaves the running tab on screen.
+  const refusal = (message: string) => ({
+    error_code: "tabs_locked",
+    message,
+    hint: notebookErrorHint("tabs_locked"),
+  })
+  const SWITCH_REFUSED = refusal(
+    "Cannot switch tabs while a script is running. Wait for it to finish, then retry.",
+  )
+  const CLOSE_REFUSED = refusal(
+    "Cannot close the tab while its script is running. Wait for it to finish, then retry.",
+  )
+  const DELETE_REFUSED = refusal(
+    "Cannot delete the tab while its script is running. Wait for it to finish, then retry.",
+  )
+
+  const notebookTab: Partial<Buffer> = {
+    notebookViewState: {
+      cells: [
+        { id: "c1", position: 0, value: "select 1" },
+        { id: "c2", position: 1, value: "select 2" },
+      ],
+    },
+  }
+  const sqlTab: Partial<Buffer> = { value: "select 'T'" }
+  const closedTab: Partial<Buffer> = {
+    value: "select 'T'",
+    archived: true,
+    archivedAt: 1,
+    position: -1,
+  }
+  const onTarget = (target: number) => ({ buffer_id: target })
+
+  type LockedCall = {
+    call: string
+    tool: string
+    // Tab T, behind the running tab A.
+    t: Partial<Buffer>
+    // The tab the call names: the running tab A, or T.
+    target: "A" | "T"
+    args: (target: number) => Record<string, unknown>
+    // T's notebook is still mounted (the console has just left it).
+    mounted?: boolean
+    // What the agent is told, or nothing when the tool works.
+    refused?: ReturnType<typeof refusal>
+  }
+
+  // Every agent tool of each workspace operation. A new operation fails to
+  // compile here until its tools are listed.
+  const LOCKED_CALLS: Record<keyof NotebookWorkspaceController, LockedCall[]> =
+    {
+      activateTab: [
+        {
+          call: "activate_tab on an SQL tab",
+          tool: "activate_tab",
+          t: sqlTab,
+          target: "T",
+          args: onTarget,
+          refused: SWITCH_REFUSED,
+        },
+        {
+          call: "activate_tab on a notebook",
+          tool: "activate_tab",
+          t: notebookTab,
+          target: "T",
+          args: onTarget,
+          refused: SWITCH_REFUSED,
+        },
+      ],
+      activateNotebook: [
+        {
+          call: "activate_notebook",
+          tool: "activate_notebook",
+          t: notebookTab,
+          target: "T",
+          args: onTarget,
+          refused: SWITCH_REFUSED,
+        },
+        {
+          call: "activate_notebook focusing a cell",
+          tool: "activate_notebook",
+          t: notebookTab,
+          target: "T",
+          args: (target) => ({ buffer_id: target, cell_to_focus: "c2" }),
+          refused: SWITCH_REFUSED,
+        },
+        {
+          call: "activate_notebook on a notebook still mounted",
+          tool: "activate_notebook",
+          t: notebookTab,
+          target: "T",
+          args: (target) => ({ buffer_id: target, cell_to_focus: "c2" }),
+          mounted: true,
+          refused: SWITCH_REFUSED,
+        },
+      ],
+      archiveTab: [
+        {
+          call: "archive_tab on the running tab",
+          tool: "archive_tab",
+          t: sqlTab,
+          target: "A",
+          args: onTarget,
+          refused: CLOSE_REFUSED,
+        },
+        {
+          call: "archive_tab on another tab",
+          tool: "archive_tab",
+          t: sqlTab,
+          target: "T",
+          args: onTarget,
+        },
+        {
+          call: "delete_notebook on a notebook",
+          tool: "delete_notebook",
+          t: notebookTab,
+          target: "T",
+          args: onTarget,
+        },
+      ],
+      deleteTab: [
+        {
+          call: "delete_tab on the running tab",
+          tool: "delete_tab",
+          t: sqlTab,
+          target: "A",
+          args: onTarget,
+          refused: DELETE_REFUSED,
+        },
+        {
+          call: "delete_tab on another tab",
+          tool: "delete_tab",
+          t: sqlTab,
+          target: "T",
+          args: onTarget,
+        },
+      ],
+      createNotebook: [
+        {
+          call: "create_notebook",
+          tool: "create_notebook",
+          t: sqlTab,
+          target: "T",
+          args: () => ({ label: "M" }),
+        },
+      ],
+      duplicateNotebook: [
+        {
+          call: "duplicate_notebook",
+          tool: "duplicate_notebook",
+          t: notebookTab,
+          target: "T",
+          args: onTarget,
+        },
+      ],
+      restoreTab: [
+        {
+          call: "restore_tab",
+          tool: "restore_tab",
+          t: closedTab,
+          target: "T",
+          args: onTarget,
+        },
+      ],
+      renameTab: [
+        {
+          call: "rename_tab",
+          tool: "rename_tab",
+          t: sqlTab,
+          target: "T",
+          args: (target) => ({ buffer_id: target, label: "M" }),
+        },
+      ],
+    }
+
+  it("lists the agent tools of every workspace operation", async () => {
+    // Given the mounted workspace
+    await seed([{ label: "A", value: "select 1" }])
+    renderProvider({}, true)
+    await waitForReady()
+
+    // When its operations are listed
+    const operations = Object.keys(requireWorkspace()).sort()
+
+    // Then each one lists its tools
+    expect(operations).toEqual(Object.keys(LOCKED_CALLS).sort())
+  })
+
+  const cases = Object.values(LOCKED_CALLS)
+    .flat()
+    .flatMap((call) =>
+      surfacesOf(call.tool).map((surface) => ({ ...call, surface })),
+    )
+
+  it.each(cases)(
+    "$call from the $surface surface leaves the running tab on screen",
+    async ({ tool, t, target, args, mounted, refused, surface }) => {
+      // Given SQL tab A running a script, which locks the tabs, and tab T
+      // behind it, read by the agent
+      const [a, tId] = await seed([
+        { label: "A", value: "select 1;\nselect 2;" },
+        { label: "T", ...t },
+      ])
+      renderProvider({}, true)
+      await waitForReady()
+      if (mounted) {
+        registerController({
+          bufferId: tId,
+          kind: "live",
+          readView: () =>
+            Promise.resolve(t.notebookViewState as NotebookViewState),
+          mutate: vi.fn(),
+          mutateWithResultStatus: vi.fn(),
+          runCell: vi.fn(),
+        })
+      }
+      act(() => editor.setTabsDisabled(true))
+      const freshness = createNotebookFreshness()
+      freshness.recordRead(tId, getBufferActionSeq(tId))
+      const before = await db.buffers.toArray()
+
+      // When the agent calls the tool
+      let result: { isError: boolean; text: string } | undefined
+      try {
+        await act(async () => {
+          result = await surfaces[surface](
+            tool,
+            args(target === "A" ? a : tId),
+            freshness,
+          )
+        })
+      } finally {
+        if (mounted) unregisterController(tId)
+      }
+
+      // Then a refused tool is told so and changes no tab; any other works
+      if (refused) {
+        expect(result?.isError).toBe(true)
+        expect(JSON.parse(result?.text ?? "")).toEqual(refused)
+        expect(await db.buffers.toArray()).toEqual(before)
+      } else {
+        expect(result?.isError, result?.text).toBe(false)
+      }
+      // And the running tab stays on screen
+      expect(await activeId()).toBe(a)
+      expect(editor.activeBuffer.id).toBe(a)
+    },
+  )
+
+  it.each(["activate_tab", "activate_notebook"])(
+    "%s switches to the notebook once the script ends",
+    async (tool) => {
+      // Given a notebook the agent could not switch to while a script ran
+      const [a, notebook] = await seed([
+        { label: "A", value: "select 1;\nselect 2;" },
+        { label: "T", ...notebookTab },
+      ])
+      renderProvider({}, true)
+      await waitForReady()
+      act(() => editor.setTabsDisabled(true))
+      let refused: ToolResult | undefined
+      await act(async () => {
+        refused = await callTool(tool, onTarget(notebook))
+      })
+      expect(refused?.is_error).toBe(true)
+      expect(await activeId()).toBe(a)
+
+      // When the script ends and the agent retries
+      act(() => editor.setTabsDisabled(false))
+      let retried: ToolResult | undefined
+      await act(async () => {
+        retried = await callTool(tool, onTarget(notebook))
+      })
+
+      // Then the notebook is on screen
+      expectSucceeded(retried)
+      expect(await activeId()).toBe(notebook)
+      expect(editor.activeBuffer.id).toBe(notebook)
     },
   )
 })
