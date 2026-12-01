@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { clamp } from "../../utils/clamp"
 import { closestSlotIndex } from "./tabLayout"
 
@@ -148,7 +149,10 @@ class TabDragSession {
       lastReorderableIndex,
     )
     this.drag = { ...current, toIndex, x: absoluteX }
-    this.publish(this.drag)
+    // Render the tab at the pointer before onDragMove measures it and before
+    // the next frame. React would otherwise schedule a pointermove update for
+    // later: the tab trails the pointer and the glass stays one move behind.
+    flushSync(() => this.publish(this.drag))
     this.getCallbacks().onDragMove()
   }
 

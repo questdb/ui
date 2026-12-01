@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useRef } from "react"
-import { fireEvent } from "@testing-library/react"
+import { act, fireEvent } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../test/component"
 import { useRowDrag } from "./useRowDrag"
@@ -28,7 +28,8 @@ afterEach(() => {
 })
 
 // The same wiring as OpenTabList: a press starts a drag only while the rows are
-// reorderable, and a row's click activates it unless that click ends a drag.
+// reorderable, a row's click activates it unless that click ends a drag, and
+// the dragged row follows the pointer by its offset.
 const Rows = ({
   onActivate,
   reorderable,
@@ -37,7 +38,7 @@ const Rows = ({
   reorderable: boolean
 }) => {
   const listRef = useRef<HTMLDivElement>(null)
-  const { startDrag, consumeDrop } = useRowDrag({
+  const { drag, startDrag, consumeDrop } = useRowDrag({
     listRef,
     rowsKey: ids.join(","),
     rowCount: ids.length,
@@ -52,6 +53,11 @@ const Rows = ({
           tabIndex={0}
           key={id}
           data-hook={`row-${id}`}
+          style={
+            drag?.id === id
+              ? { transform: `translateY(${drag.offsetY}px)` }
+              : undefined
+          }
           onPointerDown={(event) => {
             if (reorderable) startDrag(id, index, event)
           }}
@@ -162,5 +168,24 @@ describe("useRowDrag", () => {
 
     // Then it activates
     expect(onActivate).toHaveBeenCalledWith(2)
+  })
+
+  // React 19 renders a state update from a pointermove later, after the
+  // browser has painted the frame for that move.
+  it("moves the dragged row under the pointer before the pointer move ends", () => {
+    // Given row 1 pressed 5px below its top
+    renderRows()
+    press(1, 5)
+
+    // When the pointer moves to 40px, and the row is read as that move's
+    // event returns, before any later render
+    let transform = ""
+    act(() => {
+      move(40)
+      transform = getHook("row-1").style.transform
+    })
+
+    // Then the row has already moved down with the pointer, by 35px
+    expect(transform).toBe("translateY(35px)")
   })
 })

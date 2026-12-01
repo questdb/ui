@@ -71,6 +71,22 @@ const releasePointer = (clientX: number) =>
     document.dispatchEvent(pointer("pointerup", clientX))
   })
 
+const translateX = (element: HTMLElement) =>
+  Number(/translate3d\((-?[\d.]+)px/.exec(element.style.transform)?.[1] ?? 0)
+
+// Places each tab, and the glass, where its inline transform puts it, the
+// way the browser lays them out; the bar itself starts at 0.
+const layOutFromTransforms = () =>
+  vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      const tab = this.closest<HTMLElement>(".chrome-tab")
+      const glass = this.classList.contains("chrome-tabs-selection-glass")
+      const left = tab ? translateX(tab) : glass ? translateX(this) : 0
+      const width = tab ? TAB_WIDTH : parseFloat(this.style.width) || 0
+      return new DOMRect(left, 0, width, 40)
+    })
+
 beforeEach(() => {
   onTabReorder.mockReset()
   onTabActive.mockReset()
@@ -110,6 +126,31 @@ describe("TabBar drag", () => {
     expect(onTabReorder).not.toHaveBeenCalled()
     expect(displayedIds(container)).toEqual(["2", "3", "4"])
     expect(container.querySelector(".chrome-tab-is-dragging")).toBeNull()
+  })
+
+  // React 19 renders a state update from a pointermove later, after the
+  // listener has measured the active tab for the glass.
+  it("keeps the selection glass on the dragged active tab when the pointer stops", () => {
+    // Given four tabs with tab 3 active
+    layOutFromTransforms()
+    const { container } = renderComponent(<Bar />)
+
+    // When tab 3 is dragged and the pointer stops over the second slot
+    pressOnTab(container, "3", slotCenter(2))
+    movePointer(slotCenter(2) - 10)
+    movePointer(slotCenter(1))
+
+    // Then tab 3 is centred under the pointer, and the glass sits on it
+    const dragged = container.querySelector(
+      '.chrome-tab[data-tab-id="3"]',
+    ) as HTMLElement
+    const glass = container.querySelector(
+      ".chrome-tabs-selection-glass",
+    ) as HTMLElement
+    expect(dragged.style.transform).toBe(
+      `translate3d(${slotCenter(1) - TAB_WIDTH / 2}px, 0, 0)`,
+    )
+    expect(glass.style.transform).toBe(dragged.style.transform)
   })
 })
 

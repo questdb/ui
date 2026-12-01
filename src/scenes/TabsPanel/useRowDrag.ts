@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { clamp } from "../../utils/clamp"
 
 const DRAG_THRESHOLD_PX = 4
@@ -97,7 +98,10 @@ export const useRowDrag = ({
         rowHeight,
       }
       dragRef.current = next
-      setDrag(next)
+      // Render the row at the pointer before the next frame. React would
+      // otherwise schedule a pointermove update for later, and the row
+      // trails the pointer.
+      flushSync(() => setDrag(next))
     }
 
     const autoScrollTick = () => {
