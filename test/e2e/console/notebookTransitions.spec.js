@@ -392,6 +392,12 @@ ${SQL_TWO}`,
     cell()
       .find('button[aria-label="Refresh"]')
       .should("have.attr", "aria-busy", "true")
+    // A slow round keeps the line and offers Stop beside it.
+    notification("success")
+      .find('button[aria-label="Stop"]')
+      .should("be.visible")
+    notification("success").should("contain.text", "4 rows")
+    notification("loading").should("not.exist")
 
     cy.then(() =>
       finish({ query: SQL, position: 0, error: "Refresh unavailable" }),
