@@ -58,6 +58,7 @@ import { acceptRowActionClick } from "../../../utils/buffers/rowActionClickGuard
 import { importTabLimitMessage } from "../../../utils/buffers/tabLimit"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
+import { useSelectTab } from "../../../hooks/useSelectTab"
 
 const Root = styled(Box).attrs({
   align: "center",
@@ -162,7 +163,6 @@ export const Tabs = () => {
   const {
     activeBuffer,
     buffers,
-    setActiveBuffer,
     addBuffer,
     updateBuffer,
     deleteBuffer,
@@ -174,6 +174,7 @@ export const Tabs = () => {
     runImportedNotebookCells,
   } = useEditor()
   const { quest } = useContext(QuestContext)
+  const selectTab = useSelectTab()
   const [tabsVisible, setTabsVisible] = useState(false)
   const userLocale = useMemo(fetchUserLocale, [])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -454,12 +455,7 @@ export const Tabs = () => {
 
   const closedBuffers = sortClosedBuffers(buffers)
 
-  const active = async (id: string) => {
-    const activeBuffer = buffers.find((buffer) => buffer.id === parseInt(id))
-    if (activeBuffer) {
-      await setActiveBuffer(activeBuffer)
-    }
-  }
+  const active = (id: string) => selectTab(parseInt(id))
 
   const close = (id: string) => closeBuffer(parseInt(id))
 

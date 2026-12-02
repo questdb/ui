@@ -25,10 +25,10 @@ import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
 import {
   movedToAnotherTab,
-  readyInBackgroundMessage,
   type ReadyInBackgroundCause,
 } from "../utils/notebooks/readyInBackground"
 import { useEditorBusy } from "./useEditorBusy"
+import { useReadyInBackgroundToast } from "./useReadyInBackgroundToast"
 
 // Transfers always create a new notebook next to the source tab.
 export type NotebookTransferRequest = {
@@ -60,6 +60,7 @@ const setTransferBusy = (busy: boolean) => {
 export const useNotebookTransfer = () => {
   const { addBuffer, buffers, setActiveBuffer, getActiveBufferId } = useEditor()
   const isEditorBusy = useEditorBusy()
+  const showReadyInBackground = useReadyInBackgroundToast()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   const busy = transferBusy
   useEffect(() => {
@@ -221,7 +222,7 @@ export const useNotebookTransfer = () => {
           toast.info(`${current.label} was created. Its queries haven’t run.`)
           return
         }
-        toast.info(readyInBackgroundMessage(current.label, cause))
+        showReadyInBackground(bufferId, current.label)
         return
       }
       requireSession()

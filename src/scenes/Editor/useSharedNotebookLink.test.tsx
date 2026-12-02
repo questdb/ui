@@ -3,6 +3,7 @@ import React from "react"
 import { act, render, type RenderResult } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Buffer } from "../../store/buffers"
+import { renderComponent } from "../../test/component"
 import { useSharedNotebookLink } from "./useSharedNotebookLink"
 
 const SHARED_SQL = "select 1;\nselect 2;"
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   addBuffer: vi.fn(),
   setActiveBuffer: vi.fn(),
   getById: vi.fn(),
-  info: vi.fn(),
+  info: vi.fn<[content: unknown, options?: unknown], void>(),
   error: vi.fn(),
 }))
 vi.mock("../../providers/EditorProvider", () => ({
@@ -126,9 +127,11 @@ describe("shared notebook link", () => {
 
     // Then the notebook stays in the background with the info toast
     await vi.waitFor(() => expect(mocks.info).toHaveBeenCalledTimes(1))
-    expect(mocks.info).toHaveBeenCalledWith(
-      "Notebook is ready. Open its tab to see it.",
+    const { container, getByRole } = renderComponent(
+      mocks.info.mock.calls[0][0] as React.ReactElement,
     )
+    expect(container).toHaveTextContent(/^Notebook is ready\.View$/)
+    expect(getByRole("button", { name: "View" })).toBeInTheDocument()
     const activations = await Promise.all(
       mocks.setActiveBuffer.mock.results.map(
         (result) => result.value as Promise<boolean>,

@@ -13,11 +13,11 @@ import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import {
   movedToAnotherTab,
-  readyInBackgroundMessage,
   type ReadyInBackgroundCause,
 } from "../utils/notebooks/readyInBackground"
 import type { CellRunOutcome } from "../utils/notebooks/runCellsAfterApply"
 import { useEditorBusy } from "./useEditorBusy"
+import { useReadyInBackgroundToast } from "./useReadyInBackgroundToast"
 
 // Why a first run did not fill its cell, or null when it ran or was only
 // interrupted (the dashboard was opened or closed, or the session ended
@@ -77,6 +77,7 @@ export const useMonitoringDashboard = () => {
   // Read after the first runs, seconds after the click: a script or query
   // started meanwhile would be aborted by activating the dashboard.
   const isEditorBusy = useEditorBusy()
+  const showReadyInBackground = useReadyInBackgroundToast()
 
   const open = async (
     request: MonitoringRequest,
@@ -187,7 +188,7 @@ export const useMonitoringDashboard = () => {
           ? "tab_changed"
           : "editor_running"
         trackFailure(cause)
-        toast.info(readyInBackgroundMessage(current.label, cause))
+        showReadyInBackground(buffer.id, current.label)
         return
       }
       if (!session.isCurrent()) return

@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import React from "react"
 import { denyReasonFailClosedClassify } from "../utils/tools/permissions"
-import { act, render, type RenderResult } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  within,
+  type RenderResult,
+} from "@testing-library/react"
+import { renderComponent } from "../test/component"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { trackEvent } from "../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../modules/ConsoleEventTracker/events"
@@ -29,7 +36,7 @@ const mocks = vi.hoisted(() => ({
   openDashboard: vi.fn(),
   getById: vi.fn(),
   error: vi.fn(),
-  info: vi.fn(),
+  info: vi.fn<[content: unknown, options?: unknown], void>(),
 }))
 vi.mock("../providers/EditorProvider", () => ({
   useEditor: () => mocks.editor,
@@ -85,6 +92,28 @@ const mount = () => {
   return () => hook
 }
 
+// Matches the canActivate check a switch is given.
+const ANY_FUNCTION: unknown = expect.any(Function)
+
+// The info toasts shown, as the user reads them: a toast with an action
+// lists it in brackets.
+const infoToasts = () =>
+  mocks.info.mock.calls.map(([content]) => {
+    if (typeof content === "string") return content
+    const { container, unmount } = renderComponent(
+      content as React.ReactElement,
+    )
+    const actions = within(container).queryAllByRole("button")
+    const text = actions.reduce(
+      (rest, action) => rest.replace(action.textContent ?? "", ""),
+      container.textContent ?? "",
+    )
+    unmount()
+    return actions.length > 0
+      ? `${text} [${actions.map((action) => action.textContent).join(", ")}]`
+      : text
+  })
+
 // The dashboards brought to the front, as their open events record them.
 const openEvents = () =>
   vi
@@ -104,6 +133,8 @@ const opens =
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.activeBufferId = 5
+  mocks.editor.tabsDisabled = false
+  mocks.editorQueryRunning = false
   mocks.getById.mockResolvedValue(buffer)
   mocks.editor.setActiveBuffer.mockResolvedValue(true)
   mocks.openDashboard
@@ -470,12 +501,8 @@ describe("monitoring telemetry", () => {
         })
         expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
         expect(openEvents()).toBe(0)
-        // The lock may come from a notebook batch, not the SQL editor.
-        expect(mocks.info.mock.calls).toEqual([
-          [
-            "trades · monitoring is ready. Open its tab once the running queries finish.",
-          ],
-        ])
+        // One ready toast whatever the cause; telemetry keeps the cause.
+        expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
           expect.objectContaining({
@@ -565,9 +592,7 @@ describe("monitoring dashboard activation after its first runs", () => {
       if (activated) {
         expect(mocks.info).not.toHaveBeenCalled()
       } else {
-        expect(mocks.info).toHaveBeenCalledWith(
-          "trades · monitoring is ready. Open its tab to see it.",
-        )
+        expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
           {
@@ -599,4 +624,92 @@ describe("monitoring dashboard activation after its first runs", () => {
       mocks.editor.tabsDisabled = false
     }
   })
+})
+
+describe("ready dashboard toast", () => {
+  // Why the dashboard stayed in the background: the user moved to another
+  // tab, or the editor became busy, during its first runs.
+  const CAUSES = [
+    { cause: "moved to another tab", leave: () => (mocks.activeBufferId = 9) },
+    { cause: "ran a query", leave: () => (mocks.editorQueryRunning = true) },
+  ]
+  // What View finds when the user clicks it, and what it does: what a click
+  // on the tab in the tab bar does.
+  const VIEWS = [
+    {
+      view: "an open dashboard",
+      stored: buffer,
+      locked: false,
+      switched: true,
+      notice: [],
+    },
+    {
+      view: "an open dashboard while a script locks the tabs",
+      stored: buffer,
+      locked: true,
+      switched: false,
+      notice: ["A script is running. Open the tab once it finishes."],
+    },
+    {
+      view: "a dashboard the user closed",
+      stored: { ...buffer, archived: true, archivedAt: 1 },
+      locked: false,
+      switched: false,
+      notice: [],
+    },
+    {
+      view: "a deleted dashboard",
+      stored: undefined,
+      locked: false,
+      switched: false,
+      notice: [],
+    },
+  ]
+
+  it.each(
+    CAUSES.flatMap((cause) => VIEWS.map((view) => ({ ...cause, ...view }))),
+  )(
+    "View on $view after the user $cause switches: $switched",
+    async ({ leave, stored, locked, switched, notice }) => {
+      // Given a dashboard left in the background, with its ready toast
+      const opening = deferred<MonitoringOpenResult>()
+      mocks.openDashboard.mockReset().mockReturnValueOnce(opening.promise)
+      const hook = mount()
+      let pending!: Promise<void>
+      act(() => {
+        pending = hook().open(request, () => true)
+      })
+      leave()
+      await act(async () => {
+        opening.resolve({ buffer, outcome: "created" })
+        await pending
+      })
+      mocks.editorQueryRunning = false
+      expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalledWith(
+        buffer,
+        expect.anything(),
+      )
+      expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
+      const [[toastContent]] = mocks.info.mock.calls
+      mocks.info.mockClear()
+      mocks.editor.setActiveBuffer.mockReset().mockResolvedValue(true)
+      mocks.getById.mockReset().mockResolvedValue(stored)
+      mocks.editor.tabsDisabled = locked
+
+      // When the user clicks View
+      const { getByRole } = renderComponent(toastContent as React.ReactElement)
+      await act(async () => {
+        fireEvent.click(getByRole("button", { name: "View" }))
+        await Promise.resolve()
+      })
+
+      // Then the dashboard's tab is selected as the tab bar selects it: only
+      // an open dashboard, and only while no script locks the tabs
+      expect(mocks.getById).toHaveBeenCalledWith(buffer.id)
+      expect(mocks.editor.setActiveBuffer.mock.calls).toEqual(
+        switched ? [[stored, { canActivate: ANY_FUNCTION }]] : [],
+      )
+      expect(mocks.info.mock.calls.map(([text]) => text)).toEqual(notice)
+    },
+  )
 })

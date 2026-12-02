@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, render, type RenderResult } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  within,
+  type RenderResult,
+} from "@testing-library/react"
+import { renderComponent } from "../test/component"
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest"
 import { useNotebookTransfer } from "./useNotebookTransfer"
 import { trackEvent } from "../modules/ConsoleEventTracker"
@@ -25,17 +32,23 @@ const mocks = vi.hoisted(() => ({
   setActiveBuffer: vi.fn(),
   getById: vi.fn(),
   error: vi.fn(),
-  info: vi.fn(),
+  info: vi.fn<[content: unknown, options?: unknown], void>(),
   editorBusy: false,
   // The live active tab id, as EditorProvider's getActiveBufferId reads it.
   activeBufferId: 1,
   getActiveBufferId: () => mocks.activeBufferId,
+  // The script lock as EditorProvider's getter reads it.
+  tabsLocked: false,
+  getTabsDisabled: () => mocks.tabsLocked,
 }))
 vi.mock("../providers/EditorProvider", () => ({ useEditor: () => mocks }))
 vi.mock("./useEditorBusy", () => ({
   useEditorBusy: () => () => mocks.editorBusy,
 }))
 vi.mock("../components", () => ({
+  toast: { error: mocks.error, info: mocks.info },
+}))
+vi.mock("../components/Toast", () => ({
   toast: { error: mocks.error, info: mocks.info },
 }))
 vi.mock("../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
@@ -80,9 +93,33 @@ const mount = () => {
   })
   return () => hook
 }
+// Matches the canActivate check a switch is given.
+const ANY_FUNCTION: unknown = expect.any(Function)
+
+// The info toasts shown, as the user reads them: a toast with an action
+// lists it in brackets.
+const infoToasts = () =>
+  mocks.info.mock.calls.map(([content]) => {
+    if (typeof content === "string") return content
+    const { container, unmount } = renderComponent(
+      content as React.ReactElement,
+    )
+    const actions = within(container).queryAllByRole("button")
+    const text = actions.reduce(
+      (rest, action) => rest.replace(action.textContent ?? "", ""),
+      container.textContent ?? "",
+    )
+    unmount()
+    return actions.length > 0
+      ? `${text} [${actions.map((action) => action.textContent).join(", ")}]`
+      : text
+  })
+
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.activeBufferId = 1
+  mocks.tabsLocked = false
+  mocks.editorBusy = false
   const buffer = {
     id: 42,
     label: "Notebook",
@@ -477,8 +514,9 @@ const entryPoints = Object.entries(TRANSFER_ENTRY_POINTS).map(
       source: source as NotebookTransferSource,
       sourceBufferId: 1,
     } as NotebookTransferRequest,
-    // The info toast for a notebook left in the background, by cause. A
-    // batch that did not start says so whatever the cause.
+    // The info toast for a notebook left in the background, by cause: one
+    // "ready" toast with View whatever the cause. A batch that did not start
+    // says so instead.
     background:
       "runBatch" in extra
         ? {
@@ -486,10 +524,13 @@ const entryPoints = Object.entries(TRANSFER_ENTRY_POINTS).map(
             lock: "Notebook was created. Its queries haven’t run.",
           }
         : {
-            moved: "Notebook is ready. Open its tab to see it.",
-            lock: "Notebook is ready. Open its tab once the running queries finish.",
+            moved: "Notebook is ready. [View]",
+            lock: "Notebook is ready. [View]",
           },
   }),
+)
+const readyEntryPoints = entryPoints.filter(
+  ({ request }) => request.runBatch === undefined,
 )
 
 describe("notebook transfer activation", () => {
@@ -532,7 +573,7 @@ describe("notebook transfer activation", () => {
 
       // Then the notebook stays in the background, and the toast and the
       // failure event name the switch, not a running editor
-      expect(mocks.info.mock.calls).toEqual([[background.moved]])
+      expect(infoToasts()).toEqual([background.moved])
       expect(trackEvent).toHaveBeenCalledWith(
         ConsoleEvent.NOTEBOOK_TRANSFER_FAILED,
         {
@@ -591,7 +632,7 @@ describe("notebook transfer activation", () => {
 
         // Then the notebook stays in the background, and the toast and the
         // failure event name the running queries
-        expect(mocks.info.mock.calls).toEqual([[background.lock]])
+        expect(infoToasts()).toEqual([background.lock])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.NOTEBOOK_TRANSFER_FAILED,
           {
@@ -717,6 +758,88 @@ describe("notebook transfer activation", () => {
         ConsoleEvent.NOTEBOOK_TRANSFER,
         expect.objectContaining({ source: request.source, notebookId: 42 }),
       )
+    },
+  )
+})
+
+describe("ready notebook toast", () => {
+  // Why the notebook stayed in the background: the user moved to another tab,
+  // or the editor became busy, while it was created.
+  const CAUSES = [
+    { cause: "moved", leave: () => (mocks.activeBufferId = 2) },
+    { cause: "lock", leave: () => (mocks.editorBusy = true) },
+  ]
+  // What View finds when the user clicks it, and what it does: what a click
+  // on the tab in the tab bar does.
+  const VIEWS = [
+    {
+      view: "an open notebook",
+      stored: { id: 42, label: "Notebook", position: 3 },
+      locked: false,
+      switched: true,
+      notice: [],
+    },
+    {
+      view: "an open notebook while a script locks the tabs",
+      stored: { id: 42, label: "Notebook", position: 3 },
+      locked: true,
+      switched: false,
+      notice: ["A script is running. Open the tab once it finishes."],
+    },
+    {
+      view: "a notebook the user closed",
+      stored: { id: 42, label: "Notebook", position: 3, archived: true },
+      locked: false,
+      switched: false,
+      notice: [],
+    },
+    {
+      view: "a deleted notebook",
+      stored: undefined,
+      locked: false,
+      switched: false,
+      notice: [],
+    },
+  ]
+
+  it.each(
+    readyEntryPoints.flatMap((entry) =>
+      CAUSES.flatMap((cause) =>
+        VIEWS.map((view) => ({ ...entry, ...cause, ...view })),
+      ),
+    ),
+  )(
+    "View on $view after the user $cause: $source switches: $switched",
+    async ({ request, leave, stored, locked, switched, notice }) => {
+      // Given a notebook left in the background, with its ready toast
+      const hook = mount()
+      await act(async () => {
+        const transfer = hook().transfer(request)
+        leave()
+        await transfer
+      })
+      mocks.editorBusy = false
+      expect(infoToasts()).toEqual(["Notebook is ready. [View]"])
+      const [[toastContent]] = mocks.info.mock.calls
+      mocks.info.mockClear()
+      mocks.setActiveBuffer.mockReset().mockResolvedValue(true)
+      mocks.getById.mockReset().mockResolvedValue(stored)
+      mocks.tabsLocked = locked
+
+      // When the user clicks View
+      const { getByRole } = renderComponent(toastContent as React.ReactElement)
+      await act(async () => {
+        fireEvent.click(getByRole("button", { name: "View" }))
+        await Promise.resolve()
+      })
+
+      // Then the notebook's tab is selected as the tab bar selects it: only
+      // an open notebook, and only while no script locks the tabs
+      expect(mocks.getById).toHaveBeenCalledWith(42)
+      expect(mocks.setActiveBuffer.mock.calls).toEqual(
+        switched ? [[stored, { canActivate: ANY_FUNCTION }]] : [],
+      )
+      expect(mocks.info.mock.calls.map(([text]) => text)).toEqual(notice)
     },
   )
 })
