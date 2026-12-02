@@ -50,6 +50,9 @@ type Props = Pick<ButtonProps, "className" | "disabled" | "onClick"> & {
   compactLabel?: string
   icon: React.ReactNode
   busy?: boolean
+  // Locked like `busy`, without progress: the action waits for something,
+  // which `description` names in the tooltip.
+  unavailable?: boolean
   description?: string
 }
 
@@ -59,6 +62,7 @@ export const ResultToolbarAction = ({
   compactLabel = label,
   icon,
   busy,
+  unavailable,
   description,
   ...props
 }: Props) => {
@@ -84,8 +88,9 @@ export const ResultToolbarAction = ({
         $iconOnly={density === "icon"}
         variant="secondary"
         aria-label={label}
-        // Keep focus on a button while its action is in progress.
-        aria-disabled={busy || undefined}
+        // Keep focus on a button while its action is in progress or waits,
+        // and its tooltip reachable.
+        aria-disabled={busy || unavailable || undefined}
         aria-busy={busy}
         leadingIcon={icon}
       >

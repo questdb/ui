@@ -60,13 +60,7 @@ const setOpenState = (next: Partial<typeof openState>) => {
 }
 
 export const useMonitoringDashboard = () => {
-  const {
-    addOrReuseBuffer,
-    setActiveBuffer,
-    tabsDisabled,
-    getTabsDisabled,
-    getActiveBufferId,
-  } = useEditor()
+  const { addOrReuseBuffer, setActiveBuffer, getActiveBufferId } = useEditor()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   useEffect(() => {
     openListeners.add(rerender)
@@ -83,9 +77,9 @@ export const useMonitoringDashboard = () => {
     request: MonitoringRequest,
     isCurrentTarget: () => boolean,
   ) => {
-    // A script owns the tabs: no dashboard can be opened during it, even one
-    // whose lock has not rendered yet.
-    if (openState.inFlight || getTabsDisabled()) return
+    // The button is disabled while the editor is busy (a script owns the tabs,
+    // or a query runs); a click before that renders is ignored too.
+    if (openState.inFlight || isEditorBusy()) return
     // The dashboard comes to the front only over the tab on screen at the
     // click: a user (or agent) who has moved to another tab by the end of its
     // first runs stays there, unless that tab is the dashboard itself.
@@ -213,7 +207,6 @@ export const useMonitoringDashboard = () => {
     }
   }
 
-  // `busy` means a dashboard is opening. `unavailable` means it can't be
-  // opened right now (a script owns the tabs), which is not progress.
-  return { open, busy: openState.busy, unavailable: tabsDisabled }
+  // `busy` means a dashboard is opening.
+  return { open, busy: openState.busy }
 }

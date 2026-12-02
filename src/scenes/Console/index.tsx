@@ -18,11 +18,7 @@ import type { StoreShape } from "../../store/types"
 import { Sidebar } from "../../components/Sidebar"
 import { Navigation } from "../../components/Sidebar/navigation"
 import { Database2, FileSearch } from "../../components/icons"
-import {
-  CardsThreeIcon,
-  ChartLineIcon,
-  GridNineIcon,
-} from "@phosphor-icons/react"
+import { CardsThreeIcon, GridNineIcon } from "@phosphor-icons/react"
 import { SIDEBAR_ICON_SIZE } from "../../consts"
 import { PrimaryToggleButton } from "../../components"
 import { Import } from "./import"
@@ -36,6 +32,7 @@ import { LeftPanelType } from "../../providers/LocalStorageProvider/types"
 import { AIStatusIndicator } from "../../components/AIStatusIndicator"
 import { useActiveBufferSummary } from "../../providers/EditorProvider"
 import { useNotebookTransfer } from "../../hooks/useNotebookTransfer"
+import { ChartInNotebookButton } from "./ChartInNotebookButton"
 import { Type } from "../../utils/questdb"
 import { toTransferResult } from "../../utils/notebooks/notebookTransfer"
 import { NotificationType } from "../../store/Query/types"
@@ -356,18 +353,10 @@ const Console = () => {
                     {result.type === Type.DQL &&
                       resultSource &&
                       !queryErrorActive && (
-                        <Tooltip placement="right" content="Chart in notebook">
-                          <Navigation
-                            aria-label="Chart in notebook"
-                            data-hook="chart-panel-button"
-                            direction="left"
-                            disabled={transferBusy}
-                            onClick={openChartInNotebook}
-                            selected={false}
-                          >
-                            <ChartLineIcon size={SIDEBAR_ICON_SIZE} />
-                          </Navigation>
-                        </Tooltip>
+                        <ChartInNotebookButton
+                          busy={transferBusy}
+                          onOpen={openChartInNotebook}
+                        />
                       )}
                   </>
                 )}

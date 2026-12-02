@@ -2,6 +2,10 @@ import React from "react"
 import { useSelector } from "react-redux"
 import { selectors } from "../../../store"
 import { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
+import {
+  EDITOR_BUSY_HINT,
+  useEditorBusyState,
+} from "../../../hooks/useEditorBusy"
 import type {
   MonitoringKind,
   MonitoringRefreshSchedule,
@@ -24,6 +28,8 @@ export const MonitoringDashboardAction = ({
   isCurrentTarget: (name: string, kind: MonitoringKind) => boolean
 }) => {
   const monitoringDashboard = useMonitoringDashboard()
+  // Opening the dashboard would switch tabs and abort the editor's work.
+  const editorBusy = useEditorBusyState()
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
 
   const open = () =>
@@ -42,7 +48,8 @@ export const MonitoringDashboardAction = ({
   return (
     <MonitoringDashboardButton
       busy={monitoringDashboard.busy}
-      disabled={monitoringDashboard.unavailable || tablesUnavailable}
+      disabled={tablesUnavailable}
+      unavailableReason={editorBusy ? EDITOR_BUSY_HINT : undefined}
       onClick={open}
     />
   )

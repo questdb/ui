@@ -1,9 +1,12 @@
 import { useCallback } from "react"
-import { useStore } from "react-redux"
+import { useSelector, useStore } from "react-redux"
 import { useEditor } from "../providers/EditorProvider"
 import { selectors } from "../store"
 import { RunningType } from "../store/Query/types"
 import type { StoreShape } from "../store/types"
+
+// The reason shown on a control that is unavailable while the editor is busy.
+export const EDITOR_BUSY_HINT = "Available when the running query finishes"
 
 // Whether the SQL editor holds work that switching away from it would abort:
 // a script (it owns the tabs) or a single query, refresh or explain in flight.
@@ -20,4 +23,14 @@ export const useEditorBusy = (): (() => boolean) => {
       selectors.query.getRunning(store.getState()) !== RunningType.NONE,
     [getTabsDisabled, store],
   )
+}
+
+// The same check as rendered: re-renders when a script takes or releases the
+// tabs, or a query, refresh or explain starts or ends. Controls that would
+// switch tabs are disabled with it; their clicks still check useEditorBusy,
+// as the work may have started before this render.
+export const useEditorBusyState = (): boolean => {
+  const { tabsDisabled } = useEditor()
+  const running = useSelector(selectors.query.getRunning)
+  return tabsDisabled || running !== RunningType.NONE
 }

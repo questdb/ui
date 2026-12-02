@@ -1,7 +1,7 @@
 import React from "react"
 import styled from "styled-components"
 import { ArrowRightIcon, NotebookIcon } from "@phosphor-icons/react"
-import { Button, Spinner } from "../../../components"
+import { Button, Spinner, Tooltip } from "../../../components"
 import { Section } from "./shared-styles"
 
 const NotebookGlyph = styled(NotebookIcon)`
@@ -49,39 +49,48 @@ const DashboardAction = styled(Button)`
   }
 `
 
-// `busy` is an in-progress open; `disabled` covers reasons that are not
-// progress (a script owns the tabs, table metadata is unavailable).
-// A busy button is locked with aria-disabled, not disabled: a native disabled
-// control drops the keyboard focus of the user who just pressed it.
+// `busy` is an in-progress open; `disabled` means table metadata is
+// unavailable; `unavailableReason` says why the action waits (the editor is
+// busy), in the button's tooltip.
+// Busy and waiting buttons are locked with aria-disabled, not disabled: a
+// native disabled control drops the keyboard focus of the user who just
+// pressed it, and gets no hover for its tooltip.
 export const MonitoringDashboardButton = ({
   onClick,
   busy,
   disabled,
+  unavailableReason,
 }: {
   onClick: () => void
   busy: boolean
   disabled: boolean
-}) => (
-  <Action>
-    <DashboardAction
-      variant="secondary"
-      disabled={disabled && !busy}
-      aria-disabled={busy || undefined}
-      aria-busy={busy}
-      onClick={busy ? undefined : onClick}
-      data-hook="table-details-monitoring-dashboard"
-    >
-      <NotebookGlyph size={16} aria-hidden="true" />
-      <ActionLabel>Create monitoring dashboard</ActionLabel>
-      {busy ? (
-        <Progress
-          size={16}
-          aria-hidden="true"
-          data-hook="table-details-monitoring-dashboard-progress"
-        />
-      ) : (
-        <Direction size={16} aria-hidden="true" />
-      )}
-    </DashboardAction>
-  </Action>
-)
+  unavailableReason?: string
+}) => {
+  const locked = busy || unavailableReason !== undefined
+  return (
+    <Action>
+      <Tooltip content={busy ? undefined : unavailableReason}>
+        <DashboardAction
+          variant="secondary"
+          disabled={disabled && !locked}
+          aria-disabled={locked || undefined}
+          aria-busy={busy}
+          onClick={locked ? undefined : onClick}
+          data-hook="table-details-monitoring-dashboard"
+        >
+          <NotebookGlyph size={16} aria-hidden="true" />
+          <ActionLabel>Create monitoring dashboard</ActionLabel>
+          {busy ? (
+            <Progress
+              size={16}
+              aria-hidden="true"
+              data-hook="table-details-monitoring-dashboard-progress"
+            />
+          ) : (
+            <Direction size={16} aria-hidden="true" />
+          )}
+        </DashboardAction>
+      </Tooltip>
+    </Action>
+  )
+}

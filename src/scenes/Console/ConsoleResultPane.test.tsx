@@ -26,6 +26,8 @@ const active = vi.hoisted(() => ({
 
 vi.mock("../../providers/EditorProvider", () => ({
   useActiveBufferSummary: () => active.summary,
+  // The editor is idle: "Chart in notebook" is available.
+  useEditor: () => ({ tabsDisabled: false, getTabsDisabled: () => false }),
 }))
 vi.mock("../../providers", () => ({
   useSettings: () => ({ consoleConfig: {} }),

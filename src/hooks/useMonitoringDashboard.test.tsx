@@ -607,10 +607,13 @@ describe("monitoring dashboard activation after its first runs", () => {
     },
   )
 
-  it("ignores a click once a script has locked the tabs, before the lock renders", async () => {
-    // Given a script that has just locked the tabs, not yet rendered
+  it.each([
+    ["a script has locked the tabs", () => (mocks.editor.tabsDisabled = true)],
+    ["a single query has started", () => (mocks.editorQueryRunning = true)],
+  ])("ignores a click once %s, before it renders", async (_label, start) => {
+    // Given editor work that has just started, not yet rendered
     const hook = mount()
-    mocks.editor.tabsDisabled = true
+    start()
     try {
       // When the user clicks
       await act(async () => {
@@ -622,6 +625,7 @@ describe("monitoring dashboard activation after its first runs", () => {
       expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
     } finally {
       mocks.editor.tabsDisabled = false
+      mocks.editorQueryRunning = false
     }
   })
 })

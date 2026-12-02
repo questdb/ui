@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { act } from "@testing-library/react"
 import type { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
 import { actions, selectors } from "../../../store"
+import { RunningType } from "../../../store/Query/types"
 import { StoreKey } from "../../../utils/localStorage/types"
 import { LeftPanelType } from "../../../providers/LocalStorageProvider/types"
 import {
@@ -19,7 +20,6 @@ const opener = vi.hoisted(() => ({
     Promise<void>
   >(),
   busy: false,
-  unavailable: false,
 }))
 vi.mock("../../../hooks/useMonitoringDashboard", () => ({
   useMonitoringDashboard: () => opener,
@@ -135,39 +135,42 @@ describe("drawer monitoring dashboard action", () => {
     },
   )
 
+  // Both locks keep the button focusable (aria-disabled): an opening keeps
+  // the focus of the user who pressed it, and a busy editor's reason is read
+  // from the button's tooltip.
   it.each([
-    [{ busy: true, unavailable: false }, "true"],
-    [{ busy: false, unavailable: true }, "false"],
-  ])(
-    "locks the action for %o and reports aria-busy=%s",
-    async (state, ariaBusy) => {
-      catalog()
-      Object.assign(opener, state)
-      try {
-        await mountDrawer()
-        // Busy is locked with aria-disabled; unavailable is natively disabled.
-        if (state.busy) {
-          expect(hook("monitoring-dashboard")).not.toBeDisabled()
-          expect(hook("monitoring-dashboard")).toHaveAttribute(
-            "aria-disabled",
-            "true",
-          )
-        } else {
-          expect(hook("monitoring-dashboard")).toBeDisabled()
-        }
-        expect(hook("monitoring-dashboard")).toHaveAttribute(
-          "aria-busy",
-          ariaBusy,
-        )
-        // Only an opening dashboard shows progress.
-        expect(queryHook("monitoring-dashboard-progress") !== null).toBe(
-          state.busy,
-        )
-      } finally {
-        Object.assign(opener, { busy: false, unavailable: false })
-      }
+    { state: "a dashboard is opening", busy: true, running: RunningType.NONE },
+    {
+      state: "the editor runs a query",
+      busy: false,
+      running: RunningType.QUERY,
     },
-  )
+  ])("locks the action while $state", async ({ busy, running }) => {
+    catalog()
+    opener.open.mockClear()
+    opener.busy = busy
+    try {
+      const store = await mountDrawer()
+      act(() => {
+        store.dispatch(actions.query.toggleRunning(running))
+      })
+      expect(hook("monitoring-dashboard")).not.toBeDisabled()
+      expect(hook("monitoring-dashboard")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      )
+      expect(hook("monitoring-dashboard")).toHaveAttribute(
+        "aria-busy",
+        String(busy),
+      )
+      // Only an opening dashboard shows progress.
+      expect(queryHook("monitoring-dashboard-progress") !== null).toBe(busy)
+      await click("monitoring-dashboard")
+      expect(opener.open).not.toHaveBeenCalled()
+    } finally {
+      opener.busy = false
+    }
+  })
 
   it("does not close a different target opened while a dashboard was being prepared", async () => {
     catalog()
