@@ -204,6 +204,7 @@ export type EditorContext = {
       signal?: AbortSignal
     },
   ) => Promise<Buffer | undefined>
+  addOrReuseBuffer: AddOrReuseBuffer
   deleteBuffer: (id: number, options?: DeleteBufferOptions) => Promise<void>
   archiveBuffer: (id: number, options?: RemoveBufferOptions) => Promise<void>
   duplicateNotebook: (
@@ -274,6 +275,8 @@ const defaultValues = {
   setActiveBuffer: () => Promise.resolve(false),
   takeNotebookBatch: () => undefined,
   addBuffer: () => Promise.resolve(fallbackBuffer),
+  addOrReuseBuffer: () =>
+    Promise.resolve({ buffer: fallbackBuffer, count: 1, reused: false }),
   deleteBuffer: () => Promise.resolve(),
   archiveBuffer: () => Promise.resolve(),
   duplicateNotebook: () => Promise.resolve(undefined),
@@ -320,13 +323,14 @@ export type AddedBuffer = {
   buffer: Buffer
   // The number of stored tabs afterwards.
   count: number
-  // An open tab was returned and no tab was added: the example's open copy,
-  // or the AI preview tab, updated with the new preview.
+  // An open tab was returned and no tab was added: the open copy of the
+  // example or monitoring dashboard, or the AI preview tab, updated with the
+  // new preview.
   reused: boolean
 }
 
-// addBuffer, also telling whether the example's open copy was used instead of
-// adding a tab.
+// addBuffer, also telling whether an open copy was used instead of adding a
+// tab.
 export type AddOrReuseBuffer = (
   ...args: Parameters<EditorContext["addBuffer"]>
 ) => Promise<AddedBuffer | undefined>
@@ -336,9 +340,10 @@ const isOpenPreviewBuffer = (buffer: Buffer) =>
 
 // Adds a tab in one store transaction, named and placed from the stored tabs:
 // a render's tab list can miss a tab another request or console tab has just
-// added. A tab for an example (`templateId`) is not added while a copy of that
-// example is open, and the open copy is returned instead: console tabs or
-// requests that load the same example together leave one copy. Likewise there
+// added. A tab for an example or a monitoring dashboard (`templateId`) is not
+// added while an open copy of it is (findOpenExampleCopy: for a dashboard, of
+// the same table), and the open copy is returned instead: console tabs or
+// requests that open the same template together leave one copy. Likewise there
 // is one AI preview tab: a preview added while one is open, or is being
 // added, replaces its content. Resolves undefined at the tab limit.
 const addStoredBuffer = (
@@ -354,15 +359,16 @@ const addStoredBuffer = (
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError")
     }
-    // RECONCILE: a monitoring dashboard's template id names its kind, not its
-    // table, so its add never reuses an open copy; openMonitoringDashboard
-    // finds the open dashboard of the same table under its own lock.
-    const openExample =
-      newBuffer?.templateId === undefined || newBuffer.monitoring !== undefined
+    const openCopy =
+      newBuffer?.templateId === undefined
         ? undefined
-        : findOpenExampleCopy(storedBuffers, newBuffer.templateId)
-    if (openExample) {
-      return { buffer: openExample, count: storedBuffers.length, reused: true }
+        : findOpenExampleCopy(
+            storedBuffers,
+            newBuffer.templateId,
+            newBuffer.monitoring?.target,
+          )
+    if (openCopy) {
+      return { buffer: openCopy, count: storedBuffers.length, reused: true }
     }
     const openPreview = newBuffer?.isPreviewBuffer
       ? storedBuffers.find(isOpenPreviewBuffer)
@@ -1764,6 +1770,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         setActiveBuffer,
         takeNotebookBatch,
         addBuffer,
+        addOrReuseBuffer,
         deleteBuffer,
         archiveBuffer,
         duplicateNotebook,

@@ -15,7 +15,7 @@ import type {
 
 const mocks = vi.hoisted(() => ({
   editor: {
-    addBuffer: vi.fn(),
+    addOrReuseBuffer: vi.fn(),
     setActiveBuffer: vi.fn(),
     tabsDisabled: false,
   },

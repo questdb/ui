@@ -52,7 +52,7 @@ const setOpenState = (next: Partial<typeof openState>) => {
 }
 
 export const useMonitoringDashboard = () => {
-  const { addBuffer, setActiveBuffer, tabsDisabled } = useEditor()
+  const { addOrReuseBuffer, setActiveBuffer, tabsDisabled } = useEditor()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   useEffect(() => {
     openListeners.add(rerender)
@@ -88,9 +88,13 @@ export const useMonitoringDashboard = () => {
       })
     }
     try {
-      const result = await openMonitoringDashboard(request, addBuffer, () => {
-        setOpenState({ busy: true })
-      })
+      const result = await openMonitoringDashboard(
+        request,
+        addOrReuseBuffer,
+        () => {
+          setOpenState({ busy: true })
+        },
+      )
       if (!session.isCurrent()) return
       if (!result) {
         trackFailure("tab_limit")

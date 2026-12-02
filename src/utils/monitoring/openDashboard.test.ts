@@ -12,6 +12,7 @@ import {
   openMonitoringDashboard,
   type MonitoringRequest,
 } from "./openDashboard"
+import { monitoringTemplateId } from "./identity"
 
 vi.hoisted(() => {
   const { jsdom } = globalThis as typeof globalThis & {
@@ -36,6 +37,7 @@ const request: MonitoringRequest = {
   target: { kind: "table", name: "trades" },
   telemetryEnabled: true,
 }
+// Adds the tab, as addOrReuseBuffer does when no open copy exists.
 const add = vi.fn(async (partial?: Partial<Buffer>) => {
   const buffer = makeBuffer({
     ...partial,
@@ -43,7 +45,7 @@ const add = vi.fn(async (partial?: Partial<Buffer>) => {
     position: 0,
   })
   const id = await db.buffers.add(buffer)
-  return { ...buffer, id }
+  return { buffer: { ...buffer, id }, count: 1, reused: false }
 })
 const summary = (note?: string) => ({
   success: true,
@@ -247,11 +249,37 @@ describe("opening a monitoring dashboard", () => {
   it("marks a created dashboard with its template, not its table", async () => {
     const created = await openMonitoringDashboard(request, add)
     const stored = await db.buffers.get(created!.buffer.id!)
-    // The template id goes to template telemetry, which carries no names.
-    expect(stored?.templateId).toBe("monitoring:table")
+    // The template id goes to template telemetry, which carries no names;
+    // it names the template's version, so a new structure is not reused.
+    expect(stored?.templateId).toBe("monitoring:table:v1")
     expect(stored?.monitoring).toEqual({
       target: { kind: "table", name: "trades" },
     })
+  })
+
+  it("runs nothing when another console tab added the table's dashboard meanwhile", async () => {
+    // Given another console tab that adds the dashboard after this one read
+    // the stored tabs (no Web Lock serializes them on a plain-http console),
+    // so this one's add returns that open copy
+    let theirs: Buffer | undefined
+    const reuse = vi.fn(async () => {
+      const added = await add({
+        label: "trades · monitoring",
+        templateId: monitoringTemplateId("table"),
+        monitoring: { target: request.target },
+      })
+      theirs = added.buffer
+      return { ...added, reused: true }
+    })
+
+    // When this console tab opens it
+    const opened = await openMonitoringDashboard(request, reuse)
+
+    // Then it is the open copy addOrReuseBuffer returned, and its first runs
+    // are left to the console tab that added it
+    expect(opened).toEqual({ buffer: theirs, outcome: "reused" })
+    expect(await db.buffers.count()).toBe(1)
+    expect(runner.run).not.toHaveBeenCalled()
   })
 
   it("allows a retry after creation fails", async () => {

@@ -38,6 +38,8 @@ import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
 import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
 import { StoreKey } from "../../utils/localStorage/types"
+import { monitoringTemplateId } from "../../utils/monitoring/identity"
+import type { MonitoringTarget } from "../../utils/monitoring/types"
 import type { ExampleStartup } from "../../utils/examples/exampleLink"
 import {
   getBufferActionSeq,
@@ -3883,6 +3885,77 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
       expect(runCell).toHaveBeenCalledTimes(1)
       expect(toastError).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe("EditorProvider: monitoring dashboards opened by two console tabs at once", () => {
+  const dashboardTab = (target: MonitoringTarget): Partial<Buffer> => ({
+    label: `${target.name} · monitoring`,
+    templateId: monitoringTemplateId(target.kind),
+    monitoring: { target },
+    notebookViewState: {
+      cells: [{ id: "c1", position: 0, value: "select 1" }],
+    },
+  })
+  const TRADES: MonitoringTarget = { kind: "table", name: "trades" }
+  // The second console tab's target, beside the first one's trades table.
+  const CASES: Array<{
+    other: string
+    target: MonitoringTarget
+    tabs: number
+  }> = [
+    { other: "the same table", target: TRADES, tabs: 1 },
+    {
+      other: "another table",
+      target: { kind: "table", name: "quotes" },
+      tabs: 2,
+    },
+    {
+      other: "the same name of another kind",
+      target: { kind: "matview", name: "trades" },
+      tabs: 2,
+    },
+    {
+      other: "the same name in another case",
+      target: { kind: "table", name: "TRADES" },
+      tabs: 2,
+    },
+  ]
+
+  it.each(CASES)(
+    "leaves $tabs dashboard tab(s) for trades and $other",
+    async ({ target, tabs }) => {
+      // Given two console tabs on one workspace
+      consoleTabs.length = 0
+      await seed([{ value: "" }])
+      for (const index of [0, 1]) {
+        renderProvider({}, false, <ConsoleTabProbe index={index} />)
+      }
+      await findHook("console-tab-ready-0")
+      await findHook("console-tab-ready-1")
+
+      // When both add a dashboard at once, each in the background
+      let added: Awaited<ReturnType<EditorContext["addOrReuseBuffer"]>>[] = []
+      await act(async () => {
+        added = await Promise.all([
+          consoleTabs[0].addOrReuseBuffer(dashboardTab(TRADES), {
+            activate: false,
+          }),
+          consoleTabs[1].addOrReuseBuffer(dashboardTab(target), {
+            activate: false,
+          }),
+        ])
+      })
+
+      // Then the same table's dashboard is added once and the other console
+      // tab gets that open copy; any other target gets its own tab
+      const dashboards = (await bufferStore.getAll()).filter(
+        (buffer) => buffer.monitoring !== undefined,
+      )
+      expect(dashboards).toHaveLength(tabs)
+      expect(added.filter((result) => result?.reused)).toHaveLength(2 - tabs)
+      expect(new Set(added.map((result) => result?.buffer.id)).size).toBe(tabs)
     },
   )
 })
