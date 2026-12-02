@@ -51,6 +51,16 @@ const createTab = (label, sql) => {
   cy.getEditorTabByTitle(label).should("have.attr", "active")
 }
 
+// Closes a tab with its X; `onScreen` is the tab active once the close has
+// finished. The tab leaves the bar before that: the next tab comes on screen
+// after it, and its editor takes keyboard focus, which would close a menu
+// opened in between.
+const closeFromTabBar = (label, onScreen = "SQL") => {
+  cy.getEditorTabByTitle(label).find(".chrome-tab-close").click()
+  cy.getEditorTabByTitle(label).should("not.exist")
+  cy.getEditorTabByTitle(onScreen).should("have.attr", "active")
+}
+
 // The user's open tabs (not the AI diff tab) as [label, position] pairs read
 // from IndexedDB, polled until they match: deletes compact the positions after
 // the tab bar has updated.
@@ -1206,10 +1216,7 @@ describe("tab history dropdown", () => {
   it("clears the history only after confirmation", () => {
     // Given a tab closed from the tab bar
     createTab("Alpha", "select 1;")
-    cy.getEditorTabByTitle("Alpha").within(() => {
-      cy.get(".chrome-tab-close").click()
-    })
-    cy.getEditorTabByTitle("Alpha").should("not.exist")
+    closeFromTabBar("Alpha")
     cy.getByDataHook("editor-tabs-history-button").click()
     cy.getByDataHook("editor-tabs-history-item").should("contain", "Alpha")
 
@@ -1243,10 +1250,8 @@ describe("tab history dropdown", () => {
     // Given two closed tabs
     createTab("Alpha", "select 1;")
     createTab("Beta", "select 2;")
-    cy.getEditorTabByTitle("Alpha").find(".chrome-tab-close").click()
-    cy.getEditorTabByTitle("Alpha").should("not.exist")
-    cy.getEditorTabByTitle("Beta").find(".chrome-tab-close").click()
-    cy.getEditorTabByTitle("Beta").should("not.exist")
+    closeFromTabBar("Alpha", "Beta")
+    closeFromTabBar("Beta")
     cy.getByDataHook("editor-tabs-history-button").click()
     cy.getByDataHook("editor-tabs-history-item-delete").should("have.length", 2)
 
@@ -1277,8 +1282,7 @@ describe("tab history dropdown", () => {
       ["Gamma", "select 3;"],
     ]) {
       createTab(label, sql)
-      cy.getEditorTabByTitle(label).find(".chrome-tab-close").click()
-      cy.getEditorTabByTitle(label).should("not.exist")
+      closeFromTabBar(label)
     }
 
     // When the user opens the history with the keyboard: focus lands on the
@@ -1319,8 +1323,7 @@ describe("tab history dropdown", () => {
       ["Gamma", "select 3;"],
     ]) {
       createTab(label, sql)
-      cy.getEditorTabByTitle(label).find(".chrome-tab-close").click()
-      cy.getEditorTabByTitle(label).should("not.exist")
+      closeFromTabBar(label)
     }
     cy.getByDataHook("editor-tabs-history-button").focus()
     cy.realPress("Enter")
@@ -1358,8 +1361,7 @@ describe("tab history dropdown", () => {
       ["Beta", "select 2;"],
     ]) {
       createTab(label, sql)
-      cy.getEditorTabByTitle(label).find(".chrome-tab-close").click()
-      cy.getEditorTabByTitle(label).should("not.exist")
+      closeFromTabBar(label)
     }
     openTabsPanel()
     includeClosed()
@@ -1386,8 +1388,7 @@ describe("tab history dropdown", () => {
   it("returns focus to the history button when Clear history is dismissed", () => {
     // Given a closed tab
     createTab("Alpha", "select 1;")
-    cy.getEditorTabByTitle("Alpha").find(".chrome-tab-close").click()
-    cy.getEditorTabByTitle("Alpha").should("not.exist")
+    closeFromTabBar("Alpha")
 
     // When a keyboard user opens Clear history and dismisses it
     cy.getByDataHook("editor-tabs-history-button").focus()
