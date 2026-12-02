@@ -10,6 +10,26 @@ const loadDownloadConsole = (query) => {
   })
 }
 
+// QuestDB forgets a cookie session once it has expired, so the browser still
+// sends the cookie of a session the server no longer knows.
+const EXPIRED_SESSION = "qs1ExpiredSessionOfTheDownloadSpec"
+
+const expireCookieSession = () => {
+  cy.clearCookie("qdb_session")
+  cy.setCookie("qdb_session", EXPIRED_SESSION, {
+    hostOnly: true,
+    httpOnly: true,
+    sameSite: "strict",
+  })
+  cy.getAllCookies().should((cookies) => {
+    expect(
+      cookies
+        .filter(({ name }) => name === "qdb_session")
+        .map(({ value }) => value),
+    ).to.deep.equal([EXPIRED_SESSION])
+  })
+}
+
 describe("download functionality", () => {
   it("downloads the query results as a CSV file", () => {
     // Given
@@ -44,6 +64,38 @@ describe("download functionality", () => {
           expect(csv.trim().split(/\r?\n/)).to.deep.equal([
             '"x"',
             ...Array.from({ length: 10 }, (_, index) => String(index + 1)),
+          ])
+        },
+      )
+    })
+  })
+
+  // The export request authenticates with the cookie session alone, and SQL
+  // over QWP does not extend the session.
+  it("downloads the query results after the cookie session has expired", () => {
+    // Given a result, and a cookie session that has expired since it opened
+    const query = "select x from long_sequence(3)"
+    loadDownloadConsole(query)
+    cy.intercept("GET", "**/exp?*").as("exportRequest")
+    cy.clickRunIconInLine(1)
+    cy.getByDataHook("download-dropdown-button").should("be.visible")
+    expireCookieSession()
+
+    // When
+    cy.getByDataHook("download-dropdown-button").click()
+    cy.getByDataHook("download-csv-button").should("be.visible").click()
+
+    // Then
+    cy.wait("@exportRequest").then(({ request, response }) => {
+      expect(response.statusCode).to.equal(200)
+      const filename = `${new URL(request.url).searchParams.get("filename")}.csv`
+      cy.readFile(`${Cypress.config("downloadsFolder")}/${filename}`).should(
+        (csv) => {
+          expect(csv.trim().split(/\r?\n/)).to.deep.equal([
+            '"x"',
+            "1",
+            "2",
+            "3",
           ])
         },
       )

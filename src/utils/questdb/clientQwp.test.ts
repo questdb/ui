@@ -400,3 +400,73 @@ describe("Client over QWP", () => {
     expect(qwp.execute).not.toHaveBeenCalled()
   })
 })
+
+// Downloads authenticate with the cookie session alone, and SQL over QWP does
+// not extend it.
+describe("Client cookie session for a download", () => {
+  it.each([
+    {
+      login: "SSO",
+      signIn: () =>
+        authSessionState.setAuthPayload({
+          access_token: "sso-token",
+          token_type: "Bearer",
+        } as AuthPayload),
+      authorization: "Bearer sso-token",
+    },
+    {
+      login: "password",
+      signIn: (client: Client) => {
+        authSessionState.markNonSSOAuthenticated()
+        client.setCommonHeaders({ Authorization: "Basic YWRtaW46cXVlc3Q=" })
+      },
+      authorization: "Basic YWRtaW46cXVlc3Q=",
+    },
+  ])(
+    "renews it over HTTP with the $login credential",
+    async ({ signIn, authorization }) => {
+      // Given a console that runs its SQL over QWP
+      const qwp = transport(() => Promise.reject(new Error("unexpected")))
+      const client = clientWith(qwp)
+      signIn(client)
+      const fetchMock = vi.fn((_url: string, _init?: RequestInit) =>
+        Promise.resolve(
+          execResponse({
+            query: "select 2",
+            columns: [{ name: "2", type: "INT" }],
+            dataset: [[2]],
+            count: 1,
+          }),
+        ),
+      )
+      vi.stubGlobal("fetch", fetchMock)
+
+      // When a download is about to start
+      await client.ensureCookieSession()
+
+      // Then /exec, which QWP cannot replace here, opens or extends the session
+      // with the credential of the login
+      expect(qwp.execute).not.toHaveBeenCalled()
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const url = requestedUrl(fetchMock)
+      expect(url.pathname).toBe("/exec")
+      expect(url.searchParams.get("session")).toBe("true")
+      const headers = new Headers(fetchMock.mock.calls[0][1]?.headers)
+      expect(headers.get("Authorization")).toBe(authorization)
+    },
+  )
+
+  it("sends nothing to a server without authentication", async () => {
+    // Given a server that needs no credential, so downloads need no session
+    const qwp = transport(() => Promise.reject(new Error("unexpected")))
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+
+    // When a download is about to start
+    await clientWith(qwp).ensureCookieSession()
+
+    // Then
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(qwp.execute).not.toHaveBeenCalled()
+  })
+})

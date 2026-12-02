@@ -352,7 +352,7 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
       return
     }
 
-    downloadQueryResult(sql, format)
+    void downloadQueryResult(sql, format)
   }
 
   const focusResultActions = () => {

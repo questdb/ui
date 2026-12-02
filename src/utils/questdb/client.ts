@@ -510,6 +510,17 @@ export class Client {
     this.noteCookieSessionLost(session)
   }
 
+  // Downloads authenticate with the cookie session alone. QuestDB extends the
+  // session with each HTTP request that carries the cookie, but a QWP
+  // connection carries it only when it opens, so the session can expire while
+  // the console runs SQL. Before a download, a request with the login's
+  // credential extends the session, or opens a new one if it has expired.
+  async ensureCookieSession() {
+    // Without authentication, downloads need no session.
+    if (!authSessionState.isAuthenticated()) return
+    await this.queryRaw("select 2", { session: true, background: true })
+  }
+
   private canReopenCookieSession() {
     const lost = this._lostCookieSession
     return (
@@ -816,13 +827,14 @@ export class Client {
     })
 
     let reopenSession = false
-    // A column projection and the `variables` parameter are `/exec` features.
-    // A lost cookie session is reopened by the next SQL request over HTTP;
-    // downloads depend on it.
+    // A column projection, the `variables` parameter and the cookie session
+    // are `/exec` features. A lost cookie session is reopened by the next SQL
+    // request over HTTP; downloads depend on it.
     if (
       this.qwp &&
       queryOptions.cols === undefined &&
       queryOptions.variables === undefined &&
+      queryOptions.session === undefined &&
       !this.canReopenCookieSession()
     ) {
       const qwp = await this._executeQwp(
