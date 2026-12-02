@@ -93,18 +93,26 @@ describe("Escape in a Monaco editor", () => {
       // Revealed on hover.
       .click({ force: true })
     cy.getByDataHook("diff-reject-button").should("be.visible")
+    // The diff editor is created after its tab shows "Loading...".
+    cy.getByDataHook("diff-editor-container")
+      .find(".modified-in-monaco-diff-editor .view-lines")
+      .should(($lines) => {
+        expect($lines.text().replace(/\s+/g, " ")).to.contain("SELECT 2")
+      })
 
     // When Escape is pressed with the focus in the diff editor
     cy.getByDataHook("diff-editor-container").then(($container) =>
-      cy.window().then((win) =>
-        win.monaco.editor
+      cy.window().then((win) => {
+        const diffEditor = win.monaco.editor
           .getDiffEditors()
           .find((editor) =>
             $container[0].contains(editor.getContainerDomNode()),
           )
-          .getModifiedEditor()
-          .focus(),
-      ),
+        expect(Boolean(diffEditor), "query tab diff editor exists").to.equal(
+          true,
+        )
+        diffEditor.getModifiedEditor().focus()
+      }),
     )
     cy.focused().should("have.class", "inputarea")
     cy.realPress("Escape")
