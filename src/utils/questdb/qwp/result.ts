@@ -113,8 +113,8 @@ export class QwpResultCollector {
 }
 
 /**
- * `/exec` timings from QWP statistics. `/exec` starts its execution timer once
- * the query is compiled, while QWP's covers the whole request.
+ * `/exec` timings from QWP statistics. Both servers start the execution timer
+ * before compiling the query, so the execution time includes the compile time.
  */
 export const timingsFromStats = (
   stats: QwpQueryStats | undefined,
@@ -122,9 +122,7 @@ export const timingsFromStats = (
 ): Timings => ({
   authentication: 0,
   compiler: stats ? Number(stats.compileNanos) : 0,
-  execute: stats
-    ? Math.max(Number(stats.executeNanos - stats.compileNanos), 0)
-    : 0,
+  execute: stats ? Number(stats.executeNanos) : 0,
   count: stats ? Number(stats.countNanos) : 0,
   fetch: fetchNanos,
 })

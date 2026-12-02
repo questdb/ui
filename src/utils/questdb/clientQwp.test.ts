@@ -96,7 +96,7 @@ describe("Client over QWP", () => {
       // The column QuestDB designates, as `/exec` reports it.
       timestamp: 1,
       explain: { jitCompiled: true },
-      timings: { compiler: 1_000, execute: 4_000, count: 0, authentication: 0 },
+      timings: { compiler: 1_000, execute: 5_000, count: 0, authentication: 0 },
       type: Type.DQL,
     })
     expect(qwp.execute).toHaveBeenCalledWith(

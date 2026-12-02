@@ -116,22 +116,25 @@ describe("QwpResultCollector", () => {
 })
 
 describe("timingsFromStats", () => {
-  it("times execution from the end of compilation, as /exec does", () => {
-    expect(
-      timingsFromStats(
-        {
-          compileNanos: BigInt(2_000),
-          executeNanos: BigInt(9_000),
-          countNanos: BigInt(500),
-          clientWaitNanos: BigInt(100),
-          jitCompiled: true,
-        },
-        12_000,
-      ),
-    ).toEqual({
+  it("keeps compilation within the execution time, as /exec does", () => {
+    // Given statistics whose execution time includes 2µs of compilation:
+    // QWP, like /exec, starts the execution timer before compiling.
+    const stats = {
+      compileNanos: BigInt(2_000),
+      executeNanos: BigInt(9_000),
+      countNanos: BigInt(500),
+      clientWaitNanos: BigInt(100),
+      jitCompiled: true,
+    }
+
+    // When they are read as /exec timings
+    const timings = timingsFromStats(stats, 12_000)
+
+    // Then Execute is the whole 9µs, leaving 3µs to the network
+    expect(timings).toEqual({
       authentication: 0,
       compiler: 2_000,
-      execute: 7_000,
+      execute: 9_000,
       count: 500,
       fetch: 12_000,
     })
