@@ -26,6 +26,10 @@ import {
   isRefreshable,
   tokenRefresh,
 } from "../../../src/utils/questdb/tokenRefresh"
+import type {
+  QwpQueryOutcome,
+  QwpQueryRequest,
+} from "../../../src/utils/questdb/qwp/transport"
 import {
   SettingsProvider,
   useSettings,
@@ -1882,6 +1886,14 @@ describe("AuthProvider bearer expiry", () => {
 
 describe("AuthProvider cookie session at sign-in", () => {
   const startSession = "exec?query=select 2&session=true"
+  const sentQueries = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.map(([url]) =>
+        typeof url === "string" && url.startsWith("exec?")
+          ? new URLSearchParams(url.split("?")[1]).get("query")
+          : null,
+      )
   const asksForSession = ([url]: unknown[]) =>
     url !== startSession &&
     String(url).startsWith("exec?") &&
@@ -1923,4 +1935,61 @@ describe("AuthProvider cookie session at sign-in", () => {
       expect(authSessionState.isSSOAuthenticated()).toBe(true)
     },
   )
+
+  it("sends SQL over QWP only once the server has answered the sign-in's session request", async () => {
+    // Given a sign-in whose session request the server has not answered yet,
+    // while the browser may still hold the cookie of another session
+    const session = Promise.withResolvers<Response>()
+    vi.mocked(fetch).mockImplementation((url) =>
+      url === "/token"
+        ? Promise.resolve(tokenResponse(initialToken))
+        : url === startSession
+          ? session.promise
+          : Promise.resolve(new Response(JSON.stringify({ ddl: "OK" }))),
+    )
+    const qwp = {
+      execute: vi.fn((request: QwpQueryRequest) => {
+        request.onSend()
+        return Promise.resolve<QwpQueryOutcome>({
+          kind: "statement",
+          operationType: 0,
+        })
+      }),
+      noteHttpSuccess: vi.fn(),
+      reset: vi.fn(),
+    }
+    questClient.setQwpTransport(qwp)
+    try {
+      await mount()
+      expect(fetch).toHaveBeenCalledWith(startSession, expect.anything())
+
+      // When the console sends SQL
+      await act(async () => {
+        await questClient.queryRaw("SELECT 98")
+      })
+
+      // Then it goes over HTTP, which sends the sign-in's bearer: a QWP
+      // connection would authenticate with whatever cookie the browser holds
+      expect(qwp.execute).not.toHaveBeenCalled()
+      expect(sentQueries()).toContain("SELECT 98")
+
+      // When the server opens the session, and the console sends SQL
+      await act(async () => {
+        session.resolve(new Response(JSON.stringify({ ddl: "OK" })))
+        await session.promise
+      })
+      await act(async () => {
+        await questClient.queryRaw("SELECT 99")
+      })
+
+      // Then QWP runs it
+      expect(qwp.execute).toHaveBeenCalledOnce()
+      expect(qwp.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ sql: "SELECT 99" }),
+      )
+      expect(sentQueries()).not.toContain("SELECT 99")
+    } finally {
+      questClient.setQwpTransport(undefined)
+    }
+  })
 })

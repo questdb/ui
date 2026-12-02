@@ -362,6 +362,36 @@ describe("Client over QWP", () => {
     expect(requestedUrl(fetchMock).searchParams.get("session")).toBe("true")
   })
 
+  it("uses QWP for a later login while an ended sign-in's session request is pending", async () => {
+    // Given an SSO sign-in whose session request the server has not answered
+    authSessionState.setAuthPayload({
+      access_token: "token",
+      token_type: "Bearer",
+    } as AuthPayload)
+    const sessionRequest = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => sessionRequest.promise),
+    )
+    const qwp = transport(() =>
+      Promise.resolve({ kind: "statement", operationType: 0 }),
+    )
+    const client = clientWith(qwp)
+    const started = client.startCookieSession("Bearer token")
+
+    // When that login ends, and the next one sends SQL
+    authSessionState.endSession()
+    authSessionState.markNonSSOAuthenticated()
+    await client.queryRaw("select 1")
+
+    // Then QWP runs it: the pending request opens no session of this login
+    expect(qwp.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ sql: "select 1" }),
+    )
+    sessionRequest.resolve(execResponse({ ddl: "OK" }))
+    await started
+  })
+
   it("ends a query with the session that started it", async () => {
     authSessionState.markNonSSOAuthenticated()
     const qwp = transport(
