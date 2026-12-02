@@ -121,6 +121,7 @@ describe("shared notebook link", () => {
     mocks.liveBuffer = tab(2, "select 99;")
     await act(async () => {
       created({ id: 42, label: "Notebook", position: 3 })
+      await Promise.resolve()
     })
 
     // Then the notebook stays in the background with the info toast
@@ -129,7 +130,9 @@ describe("shared notebook link", () => {
       "Notebook is ready. Open its tab once the editor finishes running.",
     )
     const activations = await Promise.all(
-      mocks.setActiveBuffer.mock.results.map((result) => result.value),
+      mocks.setActiveBuffer.mock.results.map(
+        (result) => result.value as Promise<boolean>,
+      ),
     )
     expect(activations).not.toContain(true)
   })
