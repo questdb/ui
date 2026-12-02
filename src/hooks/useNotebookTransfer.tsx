@@ -23,6 +23,10 @@ import { authSessionState } from "../modules/OAuth2/authSessionState"
 import { SessionEndedError } from "../modules/OAuth2/session"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
+import {
+  readyInBackgroundMessage,
+  type ReadyInBackgroundCause,
+} from "../utils/notebooks/readyInBackground"
 import { useEditorBusy } from "./useEditorBusy"
 
 // Transfers always create a new notebook next to the source tab.
@@ -177,11 +181,16 @@ export const useNotebookTransfer = () => {
       // A script or query started while the results were saved would be
       // aborted by switching away from the editor, and a user who moved to
       // another tab keeps it. The notebook stays in the tab bar instead.
-      const canActivate = () =>
-        session.isCurrent() &&
-        !isEditorBusy() &&
-        getActiveBufferId() === startedOnBufferId &&
-        (request.canActivate?.() ?? true)
+      let tabChanged = false
+      const canActivate = () => {
+        tabChanged = getActiveBufferId() !== startedOnBufferId
+        return (
+          session.isCurrent() &&
+          !isEditorBusy() &&
+          !tabChanged &&
+          (request.canActivate?.() ?? true)
+        )
+      }
       const notebookBatch = request.runBatch
         ? {
             ...request.runBatch,
@@ -197,14 +206,15 @@ export const useNotebookTransfer = () => {
         }))
       ) {
         if (!session.isCurrent()) return
-        trackFailure("editor_running")
+        const cause: ReadyInBackgroundCause = tabChanged
+          ? "tab_changed"
+          : "editor_running"
+        trackFailure(cause)
         if (notebookBatch) {
           toast.info(`${current.label} was created. Its queries haven’t run.`)
           return
         }
-        toast.info(
-          `${current.label} is ready. Open its tab once the editor finishes running.`,
-        )
+        toast.info(readyInBackgroundMessage(current.label, cause))
         return
       }
       requireSession()

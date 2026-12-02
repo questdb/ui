@@ -127,7 +127,7 @@ describe("shared notebook link", () => {
     // Then the notebook stays in the background with the info toast
     await vi.waitFor(() => expect(mocks.info).toHaveBeenCalledTimes(1))
     expect(mocks.info).toHaveBeenCalledWith(
-      "Notebook is ready. Open its tab once the editor finishes running.",
+      "Notebook is ready. Open its tab to see it.",
     )
     const activations = await Promise.all(
       mocks.setActiveBuffer.mock.results.map(

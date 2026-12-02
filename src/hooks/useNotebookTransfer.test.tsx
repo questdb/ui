@@ -477,9 +477,18 @@ const entryPoints = Object.entries(TRANSFER_ENTRY_POINTS).map(
       source: source as NotebookTransferSource,
       sourceBufferId: 1,
     } as NotebookTransferRequest,
-    background: ("runBatch" in extra
-      ? "Notebook was created. Its queries haven’t run."
-      : "Notebook is ready. Open its tab once the editor finishes running.") as string,
+    // The info toast for a notebook left in the background, by cause. A
+    // batch that did not start says so whatever the cause.
+    background:
+      "runBatch" in extra
+        ? {
+            moved: "Notebook was created. Its queries haven’t run.",
+            lock: "Notebook was created. Its queries haven’t run.",
+          }
+        : {
+            moved: "Notebook is ready. Open its tab to see it.",
+            lock: "Notebook is ready. Open its tab once the running queries finish.",
+          },
   }),
 )
 
@@ -521,15 +530,86 @@ describe("notebook transfer activation", () => {
         await transfer
       })
 
-      // Then the notebook stays in the background with the info toast
-      expect(mocks.info).toHaveBeenCalledTimes(1)
-      expect(mocks.info).toHaveBeenCalledWith(background)
+      // Then the notebook stays in the background, and the toast and the
+      // failure event name the switch, not a running editor
+      expect(mocks.info.mock.calls).toEqual([[background.moved]])
+      expect(trackEvent).toHaveBeenCalledWith(
+        ConsoleEvent.NOTEBOOK_TRANSFER_FAILED,
+        {
+          source: request.source,
+          notebookId: 42,
+          stage: "activate",
+          reason: "tab_changed",
+        },
+      )
       expect(mocks.activeBufferId).toBe(2)
       expect(trackEvent).not.toHaveBeenCalledWith(
         ConsoleEvent.NOTEBOOK_TRANSFER,
         expect.anything(),
       )
       expect(mocks.error).not.toHaveBeenCalled()
+    },
+  )
+
+  // A script or query that starts while the notebook is created locks the
+  // tabs: switching would unmount the editor and abort it.
+  it.each(
+    entryPoints.flatMap((entry) => [
+      { ...entry, when: "before the activation", lockAtLookup: true },
+      { ...entry, when: "while the activation waits", lockAtLookup: false },
+    ]),
+  )(
+    "keeps the notebook in the background while running queries lock the tabs $when: $source",
+    async ({ request, background, lockAtLookup }) => {
+      // Given a transfer started on tab 1, whose notebook lookup is pending
+      const lookup = deferred<unknown>()
+      mocks.getById.mockReturnValue(lookup.promise)
+      // The lock starts while the activation waits in the switch queue; the
+      // user stays on tab 1.
+      mocks.setActiveBuffer.mockImplementation(
+        (_buffer, options?: { canActivate?: () => boolean }) => {
+          mocks.editorBusy = true
+          return Promise.resolve(options?.canActivate?.() ?? true)
+        },
+      )
+      const hook = mount()
+      let transfer!: Promise<void>
+      await act(async () => {
+        transfer = hook().transfer(request)
+        await Promise.resolve()
+      })
+      expect(mocks.getById).toHaveBeenCalledWith(42)
+
+      try {
+        // When queries start running before the lookup ends, or only while
+        // the activation waits
+        mocks.editorBusy = lockAtLookup
+        await act(async () => {
+          lookup.resolve({ id: 42, label: "Notebook" })
+          await transfer
+        })
+
+        // Then the notebook stays in the background, and the toast and the
+        // failure event name the running queries
+        expect(mocks.info.mock.calls).toEqual([[background.lock]])
+        expect(trackEvent).toHaveBeenCalledWith(
+          ConsoleEvent.NOTEBOOK_TRANSFER_FAILED,
+          {
+            source: request.source,
+            notebookId: 42,
+            stage: "activate",
+            reason: "editor_running",
+          },
+        )
+        expect(mocks.activeBufferId).toBe(1)
+        expect(trackEvent).not.toHaveBeenCalledWith(
+          ConsoleEvent.NOTEBOOK_TRANSFER,
+          expect.anything(),
+        )
+        expect(mocks.error).not.toHaveBeenCalled()
+      } finally {
+        mocks.editorBusy = false
+      }
     },
   )
 

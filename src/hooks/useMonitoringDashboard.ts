@@ -11,6 +11,10 @@ import { ConsoleEvent } from "../modules/ConsoleEventTracker/events"
 import { bufferStore } from "../store/buffers"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
+import {
+  readyInBackgroundMessage,
+  type ReadyInBackgroundCause,
+} from "../utils/notebooks/readyInBackground"
 import type { CellRunOutcome } from "../utils/notebooks/runCellsAfterApply"
 import { useEditorBusy } from "./useEditorBusy"
 
@@ -175,15 +179,11 @@ export const useMonitoringDashboard = () => {
           trackFailure("target_changed")
           return
         }
-        if (tabChanged) {
-          trackFailure("tab_changed")
-          toast.info(`${current.label} is ready. Open its tab to see it.`)
-          return
-        }
-        trackFailure("editor_running")
-        toast.info(
-          `${current.label} is ready. Open its tab once the running queries finish.`,
-        )
+        const cause: ReadyInBackgroundCause = tabChanged
+          ? "tab_changed"
+          : "editor_running"
+        trackFailure(cause)
+        toast.info(readyInBackgroundMessage(current.label, cause))
         return
       }
       if (!session.isCurrent()) return
