@@ -1380,7 +1380,7 @@ describe("AI diff tab", () => {
   const dragTabOnto = (source, target) => {
     const handle = (title) =>
       `.chrome-tab[data-tab-title="${title}"] .chrome-tab-drag-handle`
-    cy.get(".chrome-tabs-ready").should("be.visible")
+    cy.waitForTabBarLayout(target, "tabs-panel")
     cy.get(handle(target)).then(($target) => {
       const { x, y, width, height } = $target[0].getBoundingClientRect()
       const destination = { x: x + width - 4, y: y + height / 2 }
