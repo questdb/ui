@@ -17,18 +17,24 @@ vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
 // Fake the operation boundary, not the MCP dispatcher or the bridge. This
 // exercises freshness, response decoration, metadata extraction and transport.
 vi.mock("../../../src/utils/tools/dispatch", () => ({ dispatchTool: vi.fn() }))
-vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({
-    activeBuffer: {
-      id: 1,
-      label: "Active notebook",
-      notebookViewState: { cells: [] },
-    },
-    buffers: [
-      { id: 1, label: "Active notebook", notebookViewState: { cells: [] } },
-    ],
-  }),
-}))
+vi.mock("../../../src/providers/EditorProvider", () => {
+  const activeBuffer = {
+    id: 1,
+    label: "Active notebook",
+    notebookViewState: { cells: [] },
+  }
+  // The bridge reads the active tab and the script lock through the live
+  // getters when it builds the workspace for a call.
+  return {
+    useEditor: () => ({
+      activeBuffer,
+      buffers: [activeBuffer],
+      getActiveBuffer: () => activeBuffer,
+      getActiveBufferId: () => activeBuffer.id,
+      getTabsDisabled: () => false,
+    }),
+  }
+})
 const reply = (output: unknown) => ({
   content: JSON.stringify(output),
   is_error: false,
