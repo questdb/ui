@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import { vi } from "vitest"
 
 import { useEditor } from "../../../../src/providers/EditorProvider"
@@ -8,6 +10,7 @@ import {
   useNotebookActions,
   type NotebookActions,
 } from "../../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { rootReducer } from "../../../../src/store"
 import type { NotebookViewState } from "../../../../src/store/notebook"
 import {
   beginNotebookMount,
@@ -144,22 +147,29 @@ export const OpenNotebook = () => {
   return <MountedNotebook key={activeBuffer.id} bufferId={activeBuffer.id} />
 }
 
-// The console's connection to the server, as QuestProvider supplies it.
+// The console's connection to the server, as QuestProvider supplies it,
+// inside the console's Redux store, as the app root supplies it (the open
+// notebook adds its script run summary to the query log).
 export const ServerConnection = ({
   quest,
   children,
 }: {
   quest: Client
   children?: React.ReactNode
-}) => (
-  <QuestContext.Provider
-    value={{
-      quest,
-      questExecution,
-      buildVersion: { type: "oss", version: "" },
-      commitHash: "",
-    }}
-  >
-    {children}
-  </QuestContext.Provider>
-)
+}) => {
+  const [store] = useState(() => createStore(rootReducer))
+  return (
+    <Provider store={store}>
+      <QuestContext.Provider
+        value={{
+          quest,
+          questExecution,
+          buildVersion: { type: "oss", version: "" },
+          commitHash: "",
+        }}
+      >
+        {children}
+      </QuestContext.Provider>
+    </Provider>
+  )
+}
