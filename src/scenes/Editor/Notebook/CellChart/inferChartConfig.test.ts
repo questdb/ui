@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import type { ColumnRole } from "./chartTypes"
 import {
   inferChartConfig,
   isResultChartable,
@@ -73,24 +74,74 @@ describe("availableChartTypes", () => {
   })
 })
 
+// Every column type string the server reports in a query result, with the
+// chart role it must get. Numeric, text and Boolean columns are the default
+// chart series (Q7); the others (UUID, BINARY, ...) cannot be plotted.
+const SERVER_COLUMN_TYPES: { type: string; role: ColumnRole }[] = [
+  { type: "BOOLEAN", role: "categorical" },
+  { type: "BYTE", role: "numeric" },
+  { type: "SHORT", role: "numeric" },
+  { type: "CHAR", role: "categorical" },
+  { type: "INT", role: "numeric" },
+  { type: "LONG", role: "numeric" },
+  { type: "FLOAT", role: "numeric" },
+  { type: "DOUBLE", role: "numeric" },
+  { type: "DECIMAL", role: "numeric" },
+  { type: "DECIMAL(10,2)", role: "numeric" },
+  { type: "DECIMAL(18,0)", role: "numeric" },
+  { type: "DECIMAL(76,38)", role: "numeric" },
+  { type: "DATE", role: "temporal" },
+  { type: "TIMESTAMP", role: "temporal" },
+  { type: "TIMESTAMP_NS", role: "temporal" },
+  { type: "STRING", role: "categorical" },
+  { type: "VARCHAR", role: "categorical" },
+  { type: "SYMBOL", role: "categorical" },
+  { type: "UUID", role: "other" },
+  { type: "BINARY", role: "other" },
+  { type: "LONG256", role: "other" },
+  { type: "LONG128", role: "other" },
+  { type: "IPv4", role: "other" },
+  { type: "INTERVAL", role: "other" },
+  { type: "GEOHASH(8c)", role: "other" },
+  { type: "GEOHASH(5b)", role: "other" },
+  { type: "ARRAY", role: "other" },
+  { type: "DOUBLE[]", role: "other" },
+  { type: "DOUBLE[][]", role: "other" },
+  { type: "NULL", role: "other" },
+]
+
 describe("classifyColumn", () => {
-  it("identifies temporal", () => {
-    expect(classifyColumn(col("ts", "TIMESTAMP"))).toBe("temporal")
-    expect(classifyColumn(col("ts", "TIMESTAMP_NS"))).toBe("temporal")
-    expect(classifyColumn(col("d", "DATE"))).toBe("temporal")
-  })
-  it("identifies numeric", () => {
-    expect(classifyColumn(col("p", "DOUBLE"))).toBe("numeric")
-    expect(classifyColumn(col("p", "LONG"))).toBe("numeric")
-  })
-  it("identifies categorical", () => {
-    expect(classifyColumn(col("s", "SYMBOL"))).toBe("categorical")
-    expect(classifyColumn(col("s", "VARCHAR"))).toBe("categorical")
-  })
-  it("flags arrays/uuid as other", () => {
-    expect(classifyColumn(col("u", "UUID"))).toBe("other")
-    expect(classifyColumn(col("a", "ARRAY"))).toBe("other")
-  })
+  it.each(SERVER_COLUMN_TYPES)(
+    "classifies $type as $role",
+    ({ type, role }) => {
+      // Given a result column of a server type
+      const column = col("v", type)
+
+      // When it is classified for charts
+      // Then it gets the role of its type
+      expect(classifyColumn(column)).toBe(role)
+    },
+  )
+
+  it.each(SERVER_COLUMN_TYPES)(
+    "keeps a $type column in the fallback series only when plottable",
+    ({ type, role }) => {
+      // Given a result no specific chart rule matches: an unplottable first
+      // column, then one column of the type
+      const columns = [col("id", "UUID"), col("v", type)]
+
+      // When its chart is inferred
+      const config = inferChartConfig(columns, [], "SELECT id, v FROM t")
+
+      // Then the fallback Bar plots the column if it is numeric, text or
+      // Boolean, and drops it otherwise
+      expect(config.chart.type).toBe("bar")
+      expect(config.xColumn).toBe("id")
+      expect(config.chart.yColumns).toEqual(
+        role === "numeric" || role === "categorical" ? ["v"] : [],
+      )
+    },
+  )
 })
 
 describe("isResultChartable", () => {
@@ -268,6 +319,24 @@ describe("inferChartConfig", () => {
     expect(config.xColumn).toBe("x")
     expect(config.chart.yColumns).toEqual(["y"])
   })
+
+  it.each(["DECIMAL", "DECIMAL(10,2)", "DECIMAL(38,6)"])(
+    "charts %s value columns over time as a line",
+    (type) => {
+      // Given a timestamp and two DECIMAL value columns
+      const columns = [col("ts", "TIMESTAMP"), col("v", type), col("w", type)]
+
+      // When its chart is inferred
+      const config = inferChartConfig(columns, [], "SELECT ts, v, w FROM t")
+
+      // Then both columns are line series over the timestamp
+      expect(config).toEqual({
+        xColumn: "ts",
+        chart: { type: "line", yColumns: ["v", "w"] },
+      })
+      expect(isResultChartable(columns.slice(1))).toBe(true)
+    },
+  )
 
   it("leaves the series empty for a result with only unsupported columns", () => {
     const columns = [col("u", "UUID"), col("b", "BINARY")]

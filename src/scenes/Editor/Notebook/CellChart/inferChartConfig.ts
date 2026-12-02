@@ -1,35 +1,31 @@
 import { parseToAst } from "@questdb/sql-parser"
+import {
+  columnKindOf,
+  type ColumnKind,
+} from "../../../../components/ResultGrid/highlight/columnKind"
 import { maskParserBlockComments } from "../../../../utils/parserSql"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ChartType, ColumnRole, QueryChart } from "./chartTypes"
 
 export type InferredChart = { xColumn: string | null; chart: QueryChart }
 
-const TEMPORAL = new Set(["TIMESTAMP", "TIMESTAMP_NS", "DATE"])
-const NUMERIC = new Set([
-  "DOUBLE",
-  "FLOAT",
-  "INT",
-  "LONG",
-  "SHORT",
-  "BYTE",
-  "DECIMAL",
-])
-const CATEGORICAL = new Set(["SYMBOL", "STRING", "VARCHAR", "CHAR", "BOOLEAN"])
+// Charts read column types the way result highlighting does, so both agree
+// on which server types (DECIMAL(p,s) included) are numbers.
+const ROLE_OF_KIND: Record<ColumnKind, ColumnRole> = {
+  numeric: "numeric",
+  temporal: "temporal",
+  text: "categorical",
+  boolean: "categorical",
+  other: "other",
+}
 
 export const MAX_DEFAULT_SERIES = 10
 const PIE_THRESHOLD = 12
 export const MAX_AUTO_PARTITION_CARDINALITY = 20
 export const MAX_PARTITION_SERIES = 30
 
-export const classifyColumn = (col: ColumnDefinition): ColumnRole => {
-  const t = col.type?.toUpperCase()
-  if (!t) return "other"
-  if (TEMPORAL.has(t)) return "temporal"
-  if (NUMERIC.has(t)) return "numeric"
-  if (CATEGORICAL.has(t)) return "categorical"
-  return "other"
-}
+export const classifyColumn = (col: ColumnDefinition): ColumnRole =>
+  ROLE_OF_KIND[columnKindOf(col)]
 
 export type ColumnGroups = {
   temporal: ColumnDefinition[]
