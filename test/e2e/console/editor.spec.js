@@ -2794,8 +2794,39 @@ describe("editor browser interactions", () => {
   })
 })
 
-const dragTabOnto = (source, target) => {
+// Right after a load the editor is first laid out over the schema panel and
+// then beside it, and its tabs take their widths a frame or two later. Waits
+// until the tab bar is beside the panel and the tab stays put for some frames.
+const waitForTabBarLayout = (title) => {
   cy.get(".chrome-tabs-ready").should("be.visible")
+  cy.getByDataHook("schema-tree").should(($tree) => {
+    const tabBar = $tree[0].ownerDocument.querySelector(".chrome-tabs")
+    expect(tabBar.getBoundingClientRect().left).to.be.at.least(
+      $tree[0].getBoundingClientRect().right,
+    )
+  })
+  cy.window().then(
+    (win) =>
+      new Cypress.Promise((resolve) => {
+        let previous = null
+        let stableFrames = 0
+        const check = () => {
+          const rect = JSON.stringify(
+            win.document
+              .querySelector(getTabDragHandleByTitle(title))
+              .getBoundingClientRect(),
+          )
+          stableFrames = rect === previous ? stableFrames + 1 : 0
+          previous = rect
+          if (stableFrames === 5) resolve()
+          else win.requestAnimationFrame(check)
+        }
+        check()
+      }),
+  )
+}
+const dragTabOnto = (source, target) => {
+  waitForTabBarLayout(target)
   cy.get(getTabDragHandleByTitle(source)).click(10, 10)
   cy.getEditorTabByTitle(source).should("have.attr", "active")
   cy.get(getTabDragHandleByTitle(target)).then(($target) => {
