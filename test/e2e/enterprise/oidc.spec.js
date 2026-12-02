@@ -3,12 +3,10 @@
 const contextPath = process.env.QDB_HTTP_CONTEXT_WEB_CONSOLE || ""
 const baseUrl =
   Cypress.config("baseUrl") || `http://localhost:9999${contextPath}`
-
-// These tests stub or inspect `/exec` requests, which carry the console's SQL
-// only over HTTP.
-Cypress.expose("sqlTransport", "http")
-
 const settingsUrl = `${baseUrl}/settings`
+
+// A run with `--expose sqlTransport=http` sends the console's SQL over HTTP.
+const sqlOverHttp = Cypress.expose("sqlTransport") === "http"
 
 const oidcProviderUrl = "http://localhost:9032"
 const oidcAuthorizationCodeUrl = `${oidcProviderUrl}/authorization`
@@ -29,6 +27,36 @@ const interceptAuthorizationCodeRequest = (redirectUrl, stateError) => {
 
 const interceptTokenRequest = (payload) => {
   cy.intercept({ method: "POST", url: oidcTokenUrl }, payload).as("tokens")
+}
+
+// The SQL the console sends over HTTP: cy.intercept() sees none it sends over
+// QWP.
+const recordSqlSentOverHttp = () => {
+  const queries = []
+  cy.intercept({ method: "GET", url: `${baseUrl}/exec*` }, (request) => {
+    queries.push(new URL(request.url).searchParams.get("query"))
+  })
+  return queries
+}
+
+// Checks who the console's SQL runs as. QWP connections authenticate with the
+// cookie session of the sign-in, and the console sends SQL over HTTP until one
+// has opened. It may open after the console's last read, so the check waits
+// for its first message, SERVER_INFO, which counts in qwpBytes, and not for a
+// QWP answer. Logging out reloads the page and SSO sign-in loads it, so the
+// page counts only this sign-in's connections.
+const expectCurrentUser = (user, sqlSentOverHttp) => {
+  if (!sqlOverHttp)
+    cy.window().its("__sqlRequests.qwpBytes").should("be.above", 0)
+  cy.executeSQL("select current_user();")
+  cy.getGridRow(0).should("contain.text", user)
+  // QWP answered the query, unless the run sends its SQL over HTTP.
+  cy.then(() =>
+    expect(
+      sqlSentOverHttp.some((sql) => sql?.includes("current_user()")),
+      "current_user() sent over HTTP",
+    ).to.equal(sqlOverHttp),
+  )
 }
 
 describe("OIDC", () => {
@@ -72,6 +100,9 @@ describe("OIDC", () => {
       "renews and resends once when the server rejects the bearer of a cookie session",
       { expose: { oidcStateRequired: false } },
       () => {
+        // The /exec requests that open a cookie session are inspected. Over
+        // QWP, the requests that follow a failed connection open one too.
+        cy.useSqlOverHttp()
         // No /exec request is stubbed: the EE server answers them all. Its
         // userinfo fixture accepts acceptedBearer and rejects rejectedBearer.
         const acceptedBearer = "gslpJtzmmi6RwaPSx0dYGD4tEkom" // gitleaks:allow
@@ -209,6 +240,7 @@ describe("OIDC", () => {
     )
 
     it("should keep silent re-auth on refresh, suppress it after logout, and reset state across users", () => {
+      const sqlSentOverHttp = recordSqlSentOverHttp()
       interceptAuthorizationCodeRequest(`${baseUrl}?code=abcdefgh`)
       interceptTokenRequest({
         access_token: "gslpJtzmmi6RwaPSx0dYGD4tEkom",
@@ -226,8 +258,7 @@ describe("OIDC", () => {
         ),
       )
       cy.getEditor().should("be.visible")
-      cy.executeSQL("select current_user();")
-      cy.getGridRow(0).should("contain", "john doe")
+      expectCurrentUser("john doe", sqlSentOverHttp)
       // Wait for the toolbar to write the SSO username to localStorage,
       // otherwise the boot-time silent re-auth gate won't fire on reload.
       cy.window()
@@ -271,8 +302,7 @@ describe("OIDC", () => {
       cy.loginWithUserAndPassword()
       cy.getEditor().should("be.visible")
       cy.get("[data-hook='grid-row']").should("not.exist")
-      cy.executeSQL("select current_user();")
-      cy.getGridRow(0).should("contain", "admin")
+      expectCurrentUser("admin", sqlSentOverHttp)
       cy.logout()
       cy.getByDataHook("auth-login").should("be.visible")
       cy.getByDataHook("button-sso-login").should(
@@ -290,8 +320,7 @@ describe("OIDC", () => {
       )
       cy.wait("@tokens")
       cy.getEditor().should("be.visible")
-      cy.executeSQL("select current_user();")
-      cy.getGridRow(0).should("contain", "john doe")
+      expectCurrentUser("john doe", sqlSentOverHttp)
       cy.get("@tokens.all").each(({ request }) =>
         expect(new URLSearchParams(request.body).get("grant_type")).to.equal(
           "authorization_code",
@@ -300,6 +329,7 @@ describe("OIDC", () => {
     })
 
     it("should preserve query and executeQuery params across OIDC redirect and show share-link confirmation dialog", () => {
+      cy.useSqlOverHttp()
       // Given
       const query =
         "DROP TABLE IF EXISTS share_link_oidc_a; DROP TABLE IF EXISTS share_link_oidc_b"
