@@ -314,6 +314,7 @@ describe("ai assistant", () => {
       // Given
       const gate = createResponseGate()
       const transportAborted = cy.stub().as("transportAborted")
+      const answerRequested = cy.stub().as("answerRequested")
       cy.window().then((win) => {
         const fetch = win.fetch
         cy.stub(win, "fetch").callsFake((input, init) => {
@@ -332,6 +333,7 @@ describe("ai assistant", () => {
           return
         }
         req.alias = "cancelledAnswer"
+        answerRequested()
         await gate.promise
         req.reply(
           createResponse(
@@ -346,6 +348,9 @@ describe("ai assistant", () => {
       cy.getByDataHook("chat-input-textarea").type("Question to abort")
       cy.getByDataHook("chat-send-button").click()
       cy.getByDataHook("chat-stop-button").should("be.visible")
+      // Stop only once the answer request is on the wire; stopping earlier
+      // cancels it in the browser and the late answer never exists.
+      cy.get("@answerRequested").should("have.been.calledOnce")
       cy.getByDataHook("chat-window-close").click()
       cy.getByDataHook("ai-status-stop").click()
 
