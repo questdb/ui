@@ -171,17 +171,40 @@ const questdbArgs = [
   root,
 ]
 
-// The preview proxies the same paths as vite.config.mts, to this server.
+// The preview proxies the same paths as vite.config.mts, to this server, and
+// keeps an entry's `ws: true` and `changeOrigin: false`: QuestDB accepts the
+// WebSocket upgrade of a QWP connection only when its Origin matches the Host.
 const viteConfig = fs.readFileSync(path.join(app, "vite.config.mts"), "utf8")
 const proxyBlock = viteConfig.slice(viteConfig.indexOf("proxySettings"))
-const proxyPaths = [...proxyBlock.matchAll(/['"](\/[A-Za-z0-9_/-]+)['"]\s*:\s*\{\s*target:/g)].map((m) => m[1])
-if (!proxyPaths.includes("/exec"))
+// An entry's options end at the brace that closes its `{`; the `${...}` of a
+// template literal in them pairs its braces.
+const entryOptions = (open) => {
+  let depth = 0
+  for (let i = open; i < proxyBlock.length; i++) {
+    if (proxyBlock[i] === "{") depth++
+    else if (proxyBlock[i] === "}" && --depth === 0) return proxyBlock.slice(open, i + 1)
+  }
+  return proxyBlock.slice(open)
+}
+const proxy = Object.fromEntries(
+  [...proxyBlock.matchAll(/['"](\/[A-Za-z0-9_/-]+)['"]\s*:\s*\{\s*target:/g)].map((m) => {
+    const options = entryOptions(m.index + m[0].indexOf("{"))
+    return [
+      m[1],
+      {
+        target: `http://127.0.0.1:${httpPort}`,
+        changeOrigin: !/\bchangeOrigin:\s*false\b/.test(options),
+        ...(/\bws:\s*true\b/.test(options) && { ws: true }),
+      },
+    ]
+  }),
+)
+if (!proxy["/exec"])
   die("could not find the /exec proxy in vite.config.mts")
 const previewConfig = path.join(dir, "vite-preview.config.mjs")
 fs.writeFileSync(
   previewConfig,
-  `const p = { target: "http://127.0.0.1:${httpPort}", changeOrigin: true }
-export default {
+  `export default {
   root: ${JSON.stringify(app)},
   base: "./",
   build: { outDir: "dist" },
@@ -189,7 +212,7 @@ export default {
     host: "127.0.0.1",
     port: ${previewPort},
     strictPort: true,
-    proxy: { ${proxyPaths.map((p) => `${JSON.stringify(p)}: p`).join(", ")} },
+    proxy: ${JSON.stringify(proxy, null, 2).replaceAll("\n", "\n    ")},
   },
 }
 `,
