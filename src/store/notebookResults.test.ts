@@ -77,16 +77,6 @@ const seedTabs = (...ids: number[]) =>
 beforeEach(async () => {
   await db.buffers.clear()
   await db.notebook_results.clear()
-  // Snapshots belong to existing notebooks; prune drops the others.
-  await db.buffers.clear()
-  await db.buffers.bulkPut(
-    [1, 2, 3, 4].map((id) => ({
-      id,
-      label: `n${id}`,
-      value: "",
-      position: id,
-    })),
-  )
 })
 
 describe("notebookResults", () => {
@@ -171,6 +161,7 @@ describe("notebookResults", () => {
   it("drops a deleted notebook's late save when it prunes", async () => {
     // Given a notebook deleted with its snapshots, whose unmounting provider
     // then flushed a pending frame, and two live notebooks
+    await seedTabs(1, 2)
     await db.buffers.put({ id: 77, label: "n77", value: "", position: 77 })
     await saveCellSnapshot(snap(77, "c1", 100))
     await db.buffers.delete(77)
