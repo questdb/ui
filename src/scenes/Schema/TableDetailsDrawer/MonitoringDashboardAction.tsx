@@ -1,7 +1,6 @@
-import React, { useRef } from "react"
+import React from "react"
 import { useSelector } from "react-redux"
 import { selectors } from "../../../store"
-import { useLocalStorage } from "../../../providers/LocalStorageProvider"
 import { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
 import type {
   MonitoringKind,
@@ -26,11 +25,6 @@ export const MonitoringDashboardAction = ({
 }) => {
   const monitoringDashboard = useMonitoringDashboard()
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
-  const { leftPanelState, updateLeftPanelState } = useLocalStorage()
-  // Read when a dashboard finishes opening, which can be seconds after the
-  // click: the user may have resized, opened or closed the panel meanwhile.
-  const leftPanelStateRef = useRef(leftPanelState)
-  leftPanelStateRef.current = leftPanelState
 
   const open = () =>
     void monitoringDashboard.open(
@@ -43,12 +37,6 @@ export const MonitoringDashboardAction = ({
         refreshSchedule,
       },
       () => isCurrentTarget(name, kind),
-      () => {
-        const current = leftPanelStateRef.current
-        if (current.type !== null) {
-          updateLeftPanelState({ type: null, width: current.width })
-        }
-      },
     )
 
   return (

@@ -70,7 +70,6 @@ export const useMonitoringDashboard = () => {
   const open = async (
     request: MonitoringRequest,
     isCurrentTarget: () => boolean,
-    onOpened: () => void,
   ) => {
     // A script owns the tabs: no dashboard can be opened during it.
     if (openState.inFlight || tabsDisabled) return
@@ -164,7 +163,6 @@ export const useMonitoringDashboard = () => {
         return
       }
       if (!session.isCurrent()) return
-      onOpened()
       void trackEvent(ConsoleEvent.MONITORING_DASHBOARD_OPEN, {
         notebookId,
         kind: request.target.kind,

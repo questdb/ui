@@ -80,6 +80,14 @@ const mount = () => {
   return () => hook
 }
 
+// The dashboards brought to the front, as their open events record them.
+const openEvents = () =>
+  vi
+    .mocked(trackEvent)
+    .mock.calls.filter(
+      ([name]) => name === ConsoleEvent.MONITORING_DASHBOARD_OPEN,
+    ).length
+
 // Like the real opener: reports a creation before it creates.
 const opens =
   (outcome: MonitoringOpenResult["outcome"]) =>
@@ -105,11 +113,10 @@ describe("monitoring dashboard opening lock", () => {
     const activation = deferred<boolean>()
     mocks.editor.setActiveBuffer.mockReturnValueOnce(activation.promise)
     const hook = mount()
-    const onOpened = vi.fn()
     let initial!: Promise<void>
     await act(async () => {
-      initial = hook().open(request, () => true, onOpened)
-      await hook().open(request, () => true, onOpened)
+      initial = hook().open(request, () => true)
+      await hook().open(request, () => true)
     })
     expect(hook().busy).toBe(true)
     expect(mocks.openDashboard).toHaveBeenCalledTimes(1)
@@ -118,13 +125,13 @@ describe("monitoring dashboard opening lock", () => {
       activation.resolve(true)
       await initial
     })
-    expect(onOpened).toHaveBeenCalledTimes(1)
+    expect(openEvents()).toBe(1)
     expect(hook().busy).toBe(false)
 
     await act(async () => {
-      await hook().open(request, () => true, onOpened)
+      await hook().open(request, () => true)
     })
-    expect(onOpened).toHaveBeenCalledTimes(2)
+    expect(openEvents()).toBe(2)
     expect(mocks.openDashboard).toHaveBeenCalledTimes(2)
   })
 
@@ -136,13 +143,13 @@ describe("monitoring dashboard opening lock", () => {
     const first = mount()
     let initial!: Promise<void>
     act(() => {
-      initial = first().open(request, () => true, vi.fn())
+      initial = first().open(request, () => true)
     })
     act(() => renderer?.unmount())
     const second = mount()
     expect(second().busy).toBe(true)
     await act(async () => {
-      await second().open(request, () => true, vi.fn())
+      await second().open(request, () => true)
     })
     expect(mocks.openDashboard).toHaveBeenCalledTimes(1)
 
@@ -160,7 +167,7 @@ describe("monitoring dashboard opening lock", () => {
     const hook = mount()
     let initial!: Promise<void>
     act(() => {
-      initial = hook().open(request, () => true, vi.fn())
+      initial = hook().open(request, () => true)
     })
     expect(hook().busy).toBe(true)
     await act(async () => {
@@ -176,7 +183,7 @@ describe("monitoring dashboard opening lock", () => {
     )
     let next!: Promise<void>
     act(() => {
-      next = hook().open(request, () => true, vi.fn())
+      next = hook().open(request, () => true)
     })
     expect(hook().busy).toBe(true)
     await act(async () => {
@@ -191,11 +198,10 @@ describe("monitoring dashboard opening lock", () => {
     const activation = deferred<boolean>()
     mocks.editor.setActiveBuffer.mockReturnValueOnce(activation.promise)
     const hook = mount()
-    const onOpened = vi.fn()
     let initial!: Promise<void>
     await act(async () => {
-      initial = hook().open(request, () => true, onOpened)
-      await hook().open(request, () => true, onOpened)
+      initial = hook().open(request, () => true)
+      await hook().open(request, () => true)
     })
     expect(hook().busy).toBe(false)
     expect(mocks.openDashboard).toHaveBeenCalledTimes(1)
@@ -205,7 +211,7 @@ describe("monitoring dashboard opening lock", () => {
       await initial
     })
     expect(hook().busy).toBe(false)
-    expect(onOpened).toHaveBeenCalledTimes(1)
+    expect(openEvents()).toBe(1)
   })
 })
 
@@ -213,7 +219,7 @@ describe("monitoring telemetry", () => {
   it("joins successful creation and opening by notebook ID", async () => {
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_CREATE, {
       source: "table_monitoring",
@@ -286,7 +292,7 @@ describe("monitoring telemetry", () => {
     } satisfies MonitoringOpenResult)
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     const failed = vi
       .mocked(trackEvent)
@@ -330,7 +336,7 @@ describe("monitoring telemetry", () => {
     } satisfies MonitoringOpenResult)
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     expect(mocks.error).toHaveBeenCalledWith(
       "1 monitoring cell could not run. Check its error in the notebook.",
@@ -348,7 +354,7 @@ describe("monitoring telemetry", () => {
     mocks.getById.mockResolvedValue(undefined)
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     const failed = vi
       .mocked(trackEvent)
@@ -372,7 +378,7 @@ describe("monitoring telemetry", () => {
     mocks.openDashboard.mockReset().mockResolvedValue(undefined)
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     expect(trackEvent).toHaveBeenCalledWith(
       ConsoleEvent.MONITORING_DASHBOARD_FAILED,
@@ -393,7 +399,7 @@ describe("monitoring telemetry", () => {
     )
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => true, vi.fn())
+      await hook().open(request, () => true)
     })
     expect(trackEvent).toHaveBeenCalledWith(
       ConsoleEvent.MONITORING_DASHBOARD_FAILED,
@@ -413,7 +419,7 @@ describe("monitoring telemetry", () => {
   it("does not count a changed drawer target as an opened dashboard", async () => {
     const hook = mount()
     await act(async () => {
-      await hook().open(request, () => false, vi.fn())
+      await hook().open(request, () => false)
     })
     expect(trackEvent).toHaveBeenCalledWith(
       ConsoleEvent.MONITORING_DASHBOARD_FAILED,
@@ -443,10 +449,9 @@ describe("monitoring telemetry", () => {
       act(() => {
         renderer = render(<Harness />)
       })
-      const onOpened = vi.fn()
       let pending!: Promise<void>
       act(() => {
-        pending = hook.open(request, () => true, onOpened)
+        pending = hook.open(request, () => true)
       })
       // The user starts editor work while the first runs are in flight:
       // activating the dashboard would unmount the editor and abort it.
@@ -458,7 +463,7 @@ describe("monitoring telemetry", () => {
           await pending
         })
         expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
-        expect(onOpened).not.toHaveBeenCalled()
+        expect(openEvents()).toBe(0)
         expect(mocks.info).toHaveBeenCalledTimes(1)
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
