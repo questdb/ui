@@ -1,6 +1,7 @@
 import React, { forwardRef, useEffect, useState } from "react"
-import { ChatsCircleIcon } from "@phosphor-icons/react"
+import { ChatsCircleIcon, WarningIcon } from "@phosphor-icons/react"
 import { Button } from "../../../components"
+import { AgentLogo } from "../../../components/AgentLogo"
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
 import {
   useLocalAgent,
@@ -59,6 +60,8 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const {
       status,
       versionMismatch,
+      lastError,
+      retryAttempt,
       url,
       token,
       disconnect,
@@ -82,11 +85,10 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     // A custom agent (--agent-command) has no preset: no command runs it.
     const preset = chatAgentOf({ id: agent?.info.id, label: agentLabel })
     const isConnected = status === "connected"
+    const agentWarning = isConnected && agent?.state === "error" && agent.error
     const isDisconnected =
       agentStatus.tone === "error" && versionMismatch !== "major"
     const permissionsDirty = !permissionsEqual(draftPermissions, permissions)
-    // The AI Assistant way has the chat bubble everywhere; the tone colors it.
-    const HeaderIcon = ChatsCircleIcon
 
     useEffect(() => {
       if (open) setDraftPermissions(permissions)
@@ -110,20 +112,26 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       <Root ref={ref} {...rest} data-hook="agent-popover">
         <Header>
           <IconBadge $tone={agentStatus.tone}>
-            <HeaderIcon size={20} weight="duotone" />
+            {preset ? (
+              <AgentLogo id={preset.id} size={20} />
+            ) : (
+              <ChatsCircleIcon size={20} weight="duotone" />
+            )}
           </IconBadge>
           <HeaderText>
             <Title>{agentStatus.label}</Title>
-            <Lede data-hook="agent-popover-description">
-              {versionMismatch === "minor"
-                ? chatAgentStatusOf({
-                    agentLabel,
-                    agent,
-                    bridgeTone,
-                    versionMismatch: null,
-                  }).description
-                : agentStatus.description}
-            </Lede>
+            {(!agentWarning || versionMismatch === "major") && (
+              <Lede data-hook="agent-popover-description">
+                {versionMismatch === "minor"
+                  ? chatAgentStatusOf({
+                      agentLabel,
+                      agent,
+                      bridgeTone,
+                      versionMismatch: null,
+                    }).description
+                  : agentStatus.description}
+              </Lede>
+            )}
           </HeaderText>
         </Header>
 
@@ -151,6 +159,37 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               agentLabel={agentLabel}
               agentId={agent?.info.id ?? null}
             />
+          </StatusRow>
+        )}
+
+        {status !== "connecting" &&
+          status !== "reconnecting" &&
+          versionMismatch !== "major" &&
+          (lastError || (status === "disconnected" && retryAttempt > 0)) && (
+            <StatusRow
+              $tone="danger"
+              role="alert"
+              data-hook="agent-popover-connection-error"
+            >
+              <WarningIcon size={16} weight="duotone" />
+              <StatusText>
+                <strong>Could not connect to {agentLabel}</strong>
+                <span>
+                  {lastError ??
+                    "It stopped responding. Try again, or run the connect command again in your terminal."}
+                </span>
+              </StatusText>
+            </StatusRow>
+          )}
+
+        {agentWarning && (
+          <StatusRow
+            $tone="warning"
+            role="alert"
+            data-hook="agent-popover-warning"
+          >
+            <WarningIcon size={16} weight="duotone" />
+            <StatusText>{agentWarning}</StatusText>
           </StatusRow>
         )}
 

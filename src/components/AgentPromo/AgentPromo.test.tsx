@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
 import { NEVER_SAID, wordingOf } from "../../test/wording"
@@ -121,35 +121,53 @@ describe("the coding agent promo", () => {
     expect(queryHook("agent-promo")).toBeNull()
   })
 
-  it("names the chosen agent in the command that works in the AI Assistant, and only there", () => {
+  it.each([
+    ["codex", "Codex", "codex"],
+    ["antigravity", "Antigravity", "agy"],
+  ])("offers %s in the AI Assistant connect command", (id, label, flag) => {
     // Given
     renderComponent(<AgentPromoModal />)
 
     // When an agent is chosen from the keyboard
-    fireEvent.click(getHook("agent-promo-agent-codex"))
+    fireEvent.click(getHook(`agent-promo-agent-${id}`))
 
     // Then
-    expect(getHook("agent-promo-agent-codex")).toHaveAttribute(
+    expect(getHook(`agent-promo-agent-${id}`)).toHaveAttribute(
       "aria-pressed",
       "true",
     )
-    expect(getHook("agent-promo-works-with")).toHaveTextContent("Codex")
+    expect(getHook("agent-promo-works-with")).toHaveTextContent(label)
     expect(connectCommand()).toHaveTextContent(
-      `${command} connect http://localhost:3000--agent codex`,
+      `${command} connect http://localhost:3000--agent ${flag}`,
     )
     expect(terminalOption()).not.toHaveTextContent("--agent")
     expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.AGENT_PROMO_AGENT, {
-      agent: "codex",
+      agent: id,
     })
 
     // When it is chosen again, it lets go
-    fireEvent.click(getHook("agent-promo-agent-codex"))
+    fireEvent.click(getHook(`agent-promo-agent-${id}`))
 
     // Then
-    expect(getHook("agent-promo-agent-codex")).toHaveAttribute(
+    expect(getHook(`agent-promo-agent-${id}`)).toHaveAttribute(
       "aria-pressed",
       "false",
     )
+  })
+
+  it("lists all eight agents in the gallery order", () => {
+    renderComponent(<AgentPromoModal />)
+    const badges = within(getHook("agent-promo-agents")).getAllByRole("button")
+    expect(badges.map((badge) => badge.getAttribute("aria-label"))).toEqual([
+      "Claude Code",
+      "Codex",
+      "Cursor",
+      "Antigravity",
+      "OpenCode",
+      "Pi",
+      "GitHub Copilot",
+      "Gemini CLI",
+    ])
   })
 
   it("shows the agents in turn while nobody points at them", () => {

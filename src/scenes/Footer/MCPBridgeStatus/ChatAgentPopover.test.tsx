@@ -8,6 +8,7 @@ import { EXPECTED_MCP_VERSION } from "../../../utils/mcp/protocolVersion"
 import { ChatAgentPopover } from "./ChatAgentPopover"
 import { NEVER_SAID, wordingOf } from "../../../test/wording"
 import type { AgentChanges } from "./useAgentChanges"
+import * as localAgent from "../../../utils/localAgent/LocalAgentContext"
 
 const bridge = vi.hoisted(() => ({
   status: "connected",
@@ -31,6 +32,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
 }))
 
 const noAgentChanges: AgentChanges = {
+  messagePrefix: "New changes from the agent in",
   hasUnseen: false,
   showPopper: false,
   unread: false,
@@ -52,6 +54,52 @@ const renderPopover = (agentLabel = "Claude Code") =>
   )
 
 describe("ChatAgentPopover", () => {
+  it("shows the paired agent's logo while waiting for its first update", () => {
+    // Given the pairing already named Antigravity
+    bridge.status = "connected"
+    bridge.versionMismatch = null
+
+    // When
+    renderPopover("Antigravity")
+
+    // Then
+    expect(
+      getHook("agent-popover").querySelector('img[src*="antigravity-color"]'),
+    ).toBeVisible()
+  })
+
+  it.each([null, "minor"] as const)(
+    "shows sign-in guidance once, below any version warning (%s)",
+    (mismatch) => {
+      bridge.status = "connected"
+      bridge.versionMismatch = mismatch
+      const error =
+        "Open Gemini CLI in your terminal and sign in, then try again."
+      const agent = vi.spyOn(localAgent, "useLocalAgent").mockReturnValue({
+        info: { id: "gemini", label: "Gemini CLI", cwd: "~/work" },
+        state: "error",
+        error,
+        config: null,
+        commands: [],
+        questions: [],
+        acceptsImages: false,
+      })
+      try {
+        renderPopover("Gemini CLI")
+        expect(screen.getAllByText(error)).toHaveLength(1)
+        const warning = getHook("agent-popover-warning")
+        expect(warning).toHaveTextContent(error)
+        expect(screen.getAllByRole("alert")).toEqual(
+          mismatch
+            ? [getHook("agent-popover-version-mismatch"), warning]
+            : [warning],
+        )
+      } finally {
+        agent.mockRestore()
+      }
+    },
+  )
+
   it("shows the agent and where it works, with no MCP connection fields", () => {
     // Given
     bridge.status = "connected"
@@ -76,6 +124,9 @@ describe("ChatAgentPopover", () => {
 
     // Then
     const notice = getHook("agent-popover-version-mismatch")
+    expect(notice).toHaveTextContent(
+      `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and restart with:`,
+    )
     expect(notice).toHaveTextContent(
       `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect`,
     )

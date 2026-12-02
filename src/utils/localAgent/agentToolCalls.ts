@@ -9,7 +9,10 @@ export type AgentToolCallKind = "questdb" | "review" | "lookup" | "own"
 
 // Agents join the server and tool names differently: mcp__questdb_console__x
 // (Claude Code), mcp.questdb_console.x (Codex), questdb_console_x (OpenCode).
-const QUESTDB_TOOL_PATTERN = /questdb_console(?:__|\.|_)([a-z_]+)/
+// Antigravity can add an eight-digit hex suffix to the server name, e.g.
+// mcp_questdb_console_2650da13_get_workspace_state.
+const QUESTDB_TOOL_PATTERN =
+  /questdb_console(?:__|\.|_(?:[0-9a-fA-F]{8}_)?)([a-z_]+)/
 // Cursor titles every MCP call "MCP: …" without the server's name. The bridge
 // gives it no MCP server but QuestDB's, and the console shows the call's own
 // status, so the step itself is not shown.

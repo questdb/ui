@@ -26,12 +26,10 @@ const Detail = styled.span`
   word-break: break-word;
 `
 
-// `run` ends the sentence: the command to run, or how to run it. The title
-// and the popover already say which agent needs the update.
-const messageOf = (severity: BridgeVersionMismatch, run: string) =>
+const messageOf = (severity: BridgeVersionMismatch, restart: string) =>
   severity === "major"
-    ? `This console expects ${EXPECTED_MCP_VERSION}. Stop it with Ctrl+C and run ${run}`
-    : `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop it with Ctrl+C and run ${run}`
+    ? `This console expects ${EXPECTED_MCP_VERSION}. Stop the process and ${restart}`
+    : `This console expects ${EXPECTED_MCP_VERSION}. Some tools may not work until you stop the process and ${restart}`
 
 // Chat mode: the agent's MCP server runs another version than this console
 // expects. Titles match the terminal mode's BridgeUpgradeNotice; the command
@@ -57,7 +55,9 @@ export const AgentUpgradeNotice = ({
         <Detail>
           {messageOf(
             severity,
-            preset ? "this:" : "the connect command you started it with again.",
+            preset
+              ? "restart with:"
+              : "restart with the connect command you used before.",
           )}
         </Detail>
         {preset && (

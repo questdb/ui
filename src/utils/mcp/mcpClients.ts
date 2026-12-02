@@ -17,6 +17,7 @@ const preset = (id: string): ChatAgent =>
 const CLAUDE_CODE = preset("claude")
 const CODEX = preset("codex")
 const CURSOR = preset("cursor")
+const ANTIGRAVITY = preset("antigravity")
 const GEMINI = preset("gemini")
 const COPILOT = preset("copilot")
 const OPENCODE = preset("opencode")
@@ -38,6 +39,7 @@ const KNOWN_CLIENTS: Record<string, McpClient> = {
   // The Cursor CLI sends "Cursor"; the Cursor app "cursor-vscode" (reports).
   cursor: same(CURSOR),
   "cursor-vscode": same(CURSOR),
+  "antigravity-client": same(ANTIGRAVITY),
   // From the Gemini CLI source.
   "gemini-cli-mcp-client": same(GEMINI),
   "copilot-cli": same(COPILOT),

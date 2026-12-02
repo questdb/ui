@@ -26,6 +26,7 @@ import { CircleNotchSpinner } from "../../Monaco/icons"
 import type { LocalAgentSnapshot } from "../../../../utils/localAgent/localAgentChannel"
 import { ComposerTrigger } from "./ComposerTrigger"
 import { ModelIcon } from "./ModelIcon"
+import { chatAgentOf } from "../../../../utils/localAgent/chatAgents"
 import {
   filterModelGroups,
   type ModelGroup,
@@ -220,7 +221,7 @@ type ModelPickerProps = {
   groups: ModelGroup[]
   selectedKey: string | null
   triggerLabel: string
-  triggerProvider: string | null
+  triggerProvider: string | null | undefined
   agent: LocalAgentSnapshot | null
   // Offers to connect a coding agent, while none is.
   agentInvite: AgentInvite | null
@@ -317,6 +318,7 @@ export const ModelPicker = ({
     [groups, query],
   )
   const agentGroupKey = agent ? `agent:${agent.info.id}` : null
+  const logoAgent = chatAgentOf(agent?.info)
   const showAgentNotice =
     agent !== null && agent.state !== "ready" && query.trim() === ""
   const shownGroups = groups
@@ -441,7 +443,7 @@ export const ModelPicker = ({
     <RadixPopover.Root open={open && !disabled} onOpenChange={changeOpen}>
       <RadixPopover.Trigger asChild>
         <ComposerTrigger
-          icon={<ModelIcon provider={triggerProvider} />}
+          icon={<ModelIcon provider={triggerProvider} agent={logoAgent} />}
           label={triggerLabel}
           aria-label={`Model: ${triggerLabel}`}
           disabled={disabled}
@@ -509,7 +511,7 @@ export const ModelPicker = ({
                     data-hook="chat-model-picker-group"
                   >
                     <GroupIcon>
-                      <ModelIcon provider={group.provider} />
+                      <ModelIcon provider={group.provider} agent={logoAgent} />
                     </GroupIcon>
                     <GroupLabel>{group.label}</GroupLabel>
                     {group.caption && (

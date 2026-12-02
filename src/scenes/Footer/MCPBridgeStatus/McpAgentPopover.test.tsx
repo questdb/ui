@@ -40,6 +40,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
 }))
 
 const noAgentChanges: AgentChanges = {
+  messagePrefix: "New changes from the agent in",
   hasUnseen: false,
   showPopper: false,
   unread: false,
@@ -70,6 +71,21 @@ afterEach(() => {
 })
 
 describe("the coding agent popover in MCP mode", () => {
+  it("shows the logo of the client that identified itself during pairing", () => {
+    // Given
+    connectedTo(mcpClientOf("antigravity-client"))
+
+    // When
+    renderPopover()
+
+    // Then
+    expect(
+      getHook("mcp-pair-popover").querySelector(
+        'img[src*="antigravity-color"]',
+      ),
+    ).toBeVisible()
+  })
+
   it("offers both ways to connect a coding agent, chat first, and keeps the address and key folded", async () => {
     // Given no agent connected
     bridge.status = "disconnected"

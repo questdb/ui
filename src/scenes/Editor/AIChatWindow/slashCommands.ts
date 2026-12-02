@@ -89,7 +89,7 @@ export const availableCommands = (
 
 // The command being typed, while the message is still just "/" and a name.
 export const typedCommandQuery = (input: string): string | null =>
-  /^\/([\w:.-]*)$/.exec(input)?.[1] ?? null
+  /^\/([\w:.-]*)$/.exec(input.trimStart())?.[1] ?? null
 
 export const matchingCommands = (
   commands: SlashCommand[],

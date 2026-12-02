@@ -3,6 +3,11 @@ import styled, { css, keyframes } from "styled-components"
 import type { DefaultTheme } from "styled-components"
 import { PlugsConnectedIcon, PlugsIcon } from "@phosphor-icons/react"
 import { ButtonBase, PopperToggle } from "../../../components"
+import { AgentLogo } from "../../../components/AgentLogo"
+import {
+  chatAgentOf,
+  type ChatAgent,
+} from "../../../utils/localAgent/chatAgents"
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
 import { McpAgentPopover } from "./McpAgentPopover"
 import { ChatAgentPopover } from "./ChatAgentPopover"
@@ -93,7 +98,7 @@ const Wrapper = styled(ButtonBase)<PillStyleProps>`
 
   ${(props) => isFlush(props) && flushStyles}
 
-  svg {
+  svg, img {
     color: ${accent};
     flex-shrink: 0;
     ${({ $tone, $blink }) =>
@@ -107,6 +112,7 @@ const Wrapper = styled(ButtonBase)<PillStyleProps>`
 `
 
 type PillProps = {
+  agent: ChatAgent | null
   tone: Tone
   label: string
   title: string
@@ -117,7 +123,7 @@ type PillProps = {
 const Pill = forwardRef<
   HTMLButtonElement,
   PillProps & React.HTMLAttributes<HTMLButtonElement>
->(({ tone, label, title, blink, newChanges, ...rest }, ref) => {
+>(({ agent, tone, label, title, blink, newChanges, ...rest }, ref) => {
   const Icon =
     tone === "connected" || tone === "warning" ? PlugsConnectedIcon : PlugsIcon
   return (
@@ -132,7 +138,11 @@ const Pill = forwardRef<
       $newChanges={newChanges}
       {...rest}
     >
-      <Icon size={15} weight="duotone" />
+      {agent ? (
+        <AgentLogo id={agent.id} size={15} />
+      ) : (
+        <Icon size={15} weight="duotone" />
+      )}
       <span>{label}</span>
     </Wrapper>
   )
@@ -169,9 +179,8 @@ export const MCPBridgeStatus: React.FC = () => {
   const paired = !!(url && token)
   const bridgeTone = deriveTone(paired, status, versionMismatch)
   // Chat mode: a pairing that brought an agent to chat with.
-  const chatAgentLabel = paired
-    ? (localAgent?.info.label ?? pairedAgent?.label ?? null)
-    : null
+  const chatAgent = paired ? (localAgent?.info ?? pairedAgent) : null
+  const chatAgentLabel = chatAgent?.label
   const agentStatus = chatAgentLabel
     ? chatAgentStatusOf({
         agentLabel: chatAgentLabel,
@@ -205,8 +214,8 @@ export const MCPBridgeStatus: React.FC = () => {
 
   const suffix = pillSuffix(agentChanges.unread, bridgeTone)
   if (suffix) label = `${label} (${suffix})`
-  if (agentChanges.unread)
-    title = `${title} New agent changes in ${agentChanges.label}.`
+  const changeMessage = `${agentChanges.messagePrefix} ${agentChanges.label}`
+  if (agentChanges.unread) title = `${title} ${changeMessage}.`
 
   return (
     <Container ref={setAnchorEl}>
@@ -217,6 +226,7 @@ export const MCPBridgeStatus: React.FC = () => {
         onToggle={handleToggle}
         trigger={
           <Pill
+            agent={paired ? chatAgentOf(chatAgent ?? mcpClient) : null}
             tone={tone}
             label={label}
             title={title}
@@ -243,15 +253,14 @@ export const MCPBridgeStatus: React.FC = () => {
       <AgentChangesPopper
         open={agentChanges.showPopper && !popoverOpen}
         anchorEl={anchorEl}
+        messagePrefix={agentChanges.messagePrefix}
         label={agentChanges.label}
         onView={handleView}
         onDismiss={agentChanges.dismiss}
         onAutoHidePausedChange={agentChanges.setAutoHidePaused}
       />
       <Announcer role="status" aria-live="polite" aria-atomic="true">
-        {agentChanges.hasUnseen
-          ? `New changes from the agent in ${agentChanges.label}`
-          : ""}
+        {agentChanges.hasUnseen ? changeMessage : ""}
       </Announcer>
     </Container>
   )

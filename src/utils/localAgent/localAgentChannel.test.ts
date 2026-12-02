@@ -60,6 +60,22 @@ const connect = () => {
   }
 }
 
+it("replaces one-off CLI download instructions from an older bridge", () => {
+  const { channel, deliver } = connect()
+  deliver({
+    v: "0.5.0",
+    type: "agent_status",
+    state: "error",
+    error: "Sign in: run `npx @anthropic-ai/claude-code` in your terminal.",
+    config: null,
+    commands: [],
+    acceptsImages: false,
+  })
+  expect(channel.getSnapshot().error).toBe(
+    "Open Claude Code in your terminal and sign in, then try again.",
+  )
+})
+
 it("identifies the registered channel by instance, not by agent name", () => {
   const { channel } = connect()
   const { channel: other } = connect()

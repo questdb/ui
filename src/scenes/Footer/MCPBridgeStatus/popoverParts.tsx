@@ -206,7 +206,7 @@ export const AgentChangesNotice = ({
     <InfoRow $tone="info" data-hook="mcp-pair-agent-changes">
       <InfoIcon size={16} weight="duotone" />
       <RowMessage>
-        New changes from the agent in <strong>{agentChanges.label}</strong>.
+        {agentChanges.messagePrefix} <strong>{agentChanges.label}</strong>.
       </RowMessage>
       <RowAction
         type="button"

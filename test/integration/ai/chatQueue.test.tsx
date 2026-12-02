@@ -273,6 +273,8 @@ it("keeps a submitted first message when an empty notebook chat is closed", asyn
     const [original] = await aiConversationStore.getAllMetas()
     await sendMessage("Summarize the sample notebook.")
     await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
+    // Preparing an idle submission must not display the follow-up controls.
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     await userEvent.click(getByHook("chat-window-close"))
     expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
     expect(await aiConversationStore.getMeta(original.id)).toBeDefined()
@@ -294,6 +296,33 @@ it("keeps a submitted first message when an empty notebook chat is closed", asyn
   } finally {
     await snapshot.release()
   }
+})
+
+it("lets the user recover an idle submission when preparing it fails", async () => {
+  // Given a notebook chat whose context cannot be prepared
+  const bufferId = await db.buffers.add({
+    label: "Sample notebook",
+    value: "",
+    position: 0,
+    notebookViewState: { cells: [] },
+  })
+  await seedChat("Sample chat", { notebookBufferId: bufferId })
+  renderChat()
+  await openChat()
+  vi.spyOn(notebookSnapshot, "buildSnapshot").mockImplementation(() => {
+    throw new Error("Cannot prepare notebook context")
+  })
+
+  // When an idle submission fails before it reaches the model
+  await sendMessage("Summarize the notebook.")
+
+  // Then the user can recover the submitted text
+  const edit = await screen.findByRole("button", { name: "Edit" })
+  await userEvent.click(edit)
+  expect(getByHook("chat-input-textarea")).toHaveValue(
+    "Summarize the notebook.",
+  )
+  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
 })
 
 it("revokes the outgoing queue owner before waiting for the chat save", async () => {

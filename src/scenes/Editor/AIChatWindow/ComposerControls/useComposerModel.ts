@@ -113,7 +113,7 @@ export const useComposerModel = () => {
     groups,
     selectedKey,
     triggerLabel,
-    triggerProvider: selected?.group.provider ?? null,
+    triggerProvider: selected?.group.provider,
     effort,
     agent,
     selectModel,

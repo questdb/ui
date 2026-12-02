@@ -6,7 +6,7 @@ import { getHook, renderComponent } from "../../../test/component"
 import { SlashCommandMenu } from "./SlashCommandMenu"
 import type { SlashCommand } from "./slashCommands"
 
-it("fits the command list inside the chat panel and scrolls only the list for the active row", () => {
+it("keeps the command list above the composer and scrolls only the list for the active row", () => {
   const commands: SlashCommand[] = ["history", "compact"].map((name) => ({
     name,
     description: name,
@@ -53,7 +53,7 @@ it("fits the command list inside the chat panel and scrolls only the list for th
   const { rerender } = renderComponent(view(0))
   const menu = getHook("chat-command-menu")
   expect(menu.style.getPropertyValue("--command-popup-room")).toBe("68px")
-  expect(menu.style.getPropertyValue("--command-popup-bottom")).toBe("6px")
+  expect(getComputedStyle(menu).bottom).toBe("calc(100% + 6px)")
   vi.spyOn(menu, "clientHeight", "get").mockReturnValue(68)
   menu.scrollTop = 0
   rerender(view(1))
@@ -65,7 +65,6 @@ it("fits the command list inside the chat panel and scrolls only the list for th
 
   anchorTop = 135
   onResize()
-  expect(menu.style.getPropertyValue("--command-popup-top")).toBe("-29px")
-  expect(menu.style.getPropertyValue("--command-popup-bottom")).toBe("auto")
-  expect(menu.style.getPropertyValue("--command-popup-room")).toBe("188px")
+  expect(menu.style.getPropertyValue("--command-popup-room")).toBe("23px")
+  expect(getComputedStyle(menu).bottom).toBe("calc(100% + 6px)")
 })

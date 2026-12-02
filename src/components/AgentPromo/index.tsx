@@ -34,9 +34,9 @@ import {
   shouldShowAgentPromo,
 } from "../../utils/agentPromo"
 import { color } from "../../utils"
-import { AgentGallery } from "./AgentGallery"
+import { AgentGallery, type PromoAgentId } from "./AgentGallery"
 import { AgentPromoDemo } from "./AgentPromoDemo"
-import type { PromoAgentId } from "./AgentLogos"
+import { chatAgentFlagOf } from "../../utils/localAgent/chatAgents"
 import type { Flow, Scene } from "./demo/scene"
 
 // The coding agent promo: what an agent does in the console (dashboards,
@@ -137,9 +137,7 @@ const Feature = styled(ButtonBase)<{ $active: boolean }>`
     font-size: 1.4rem;
     text-align: left;
     color: ${color("contentSecondary")};
-    transition:
-      background 0.3s,
-      color 0.3s;
+    transition: none;
   }
 
   svg {
@@ -147,7 +145,6 @@ const Feature = styled(ButtonBase)<{ $active: boolean }>`
     width: 1.7rem;
     height: 1.7rem;
     color: ${color("contentMuted")};
-    transition: color 0.3s;
   }
 
   &&:hover {
@@ -285,7 +282,8 @@ const ConnectCommand = ({ agent }: { agent: PromoAgentId | null }) => {
           agent ? (
             // A new agent slides its flag in: the key remounts it.
             <Flag key={agent}>
-              <FlagName>--agent</FlagName> <FlagValue>{agent}</FlagValue>
+              <FlagName>--agent</FlagName>{" "}
+              <FlagValue>{chatAgentFlagOf(agent)}</FlagValue>
             </Flag>
           ) : null
         }

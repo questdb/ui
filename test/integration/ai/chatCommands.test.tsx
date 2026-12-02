@@ -85,6 +85,37 @@ describe("slash commands", () => {
     )
   })
 
+  it("filters slash suggestions and opens the effort picker after a blank line", async () => {
+    // Given a draft with a blank line and indentation
+    renderChat()
+    await openChat()
+    await typeInChat("{Shift>}{Enter}{/Shift}  ")
+
+    // When the user starts typing a command
+    await userEvent.keyboard("/ef")
+
+    // Then the draft keeps its whitespace and Enter chooses the matching command
+    expect(getByHook("chat-input-textarea")).toHaveValue("\n  /ef")
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+      "/effort",
+    )
+    await userEvent.keyboard("{Enter}")
+    expect(await findMenuItem("High")).toBeVisible()
+    expect(queryByHook("chat-message-user")).toBeNull()
+  })
+
+  it("reopens the full list when the draft returns to a slash after dismissal", async () => {
+    renderChat()
+    await openChat()
+    await typeInChat("/{Escape}")
+    expect(queryByHook("chat-command-menu")).not.toBeInTheDocument()
+
+    await userEvent.keyboard("e{Backspace}")
+
+    expect(getByHook("chat-input-textarea")).toHaveValue("/")
+    expect(getAllByHook("chat-command-option")).toHaveLength(2)
+  })
+
   it("says what Enter does for the highlighted command", async () => {
     // Given
     renderChat()

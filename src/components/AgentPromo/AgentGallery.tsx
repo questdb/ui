@@ -2,8 +2,11 @@ import React, { useEffect, useRef, useState } from "react"
 import styled, { css } from "styled-components"
 import { ButtonBase } from "../Button"
 import { color } from "../../utils"
-import { CHAT_AGENTS } from "../../utils/localAgent/chatAgents"
-import { AgentLogo, PROMO_AGENT_IDS, type PromoAgentId } from "./AgentLogos"
+import { CHAT_AGENTS, type ChatAgent } from "../../utils/localAgent/chatAgents"
+import { AgentLogo } from "../AgentLogo"
+
+export type PromoAgentId = ChatAgent["id"]
+const PROMO_AGENT_IDS = CHAT_AGENTS.map((agent) => agent.id)
 
 // The agents the promo works with, as overlapping badges across the panel.
 // The one shown (hovered, kept, or the gallery's turn) wears the active
@@ -82,10 +85,7 @@ const Badge = styled(ButtonBase)<{
     box-shadow:
       0 0 0 0.25rem ${color("surfaceOverlay")},
       inset 0 0 0 1px ${color("borderSubtle")};
-    transition:
-      transform 0.25s cubic-bezier(0.3, 0.7, 0.4, 1),
-      background 0.25s ease,
-      color 0.25s ease;
+    transition: transform 0.25s cubic-bezier(0.3, 0.7, 0.4, 1);
     animation: agentBadgeIn 0.35s ease backwards;
   }
 
@@ -98,7 +98,8 @@ const Badge = styled(ButtonBase)<{
     outline-offset: 3px;
   }
 
-  svg {
+  svg,
+  img {
     width: 38%;
     height: 38%;
   }

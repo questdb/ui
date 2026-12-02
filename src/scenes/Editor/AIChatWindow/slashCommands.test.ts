@@ -188,6 +188,15 @@ describe("an agent's own command for a setting the console controls", () => {
 })
 
 describe("the command being typed", () => {
+  it.each([
+    ["  /", ""],
+    ["\t\n  /ef", "ef"],
+    ["\n/model ", null],
+    ["a question\n/model", null],
+  ])("recognizes a slash after leading whitespace in %j", (draft, query) => {
+    expect(typedCommandQuery(draft)).toBe(query)
+  })
+
   it("is read until the first space, and matches by start before anywhere", () => {
     expect(typedCommandQuery("/")).toBe("")
     expect(typedCommandQuery("/re")).toBe("re")

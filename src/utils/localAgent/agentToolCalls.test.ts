@@ -46,6 +46,22 @@ describe("classifyAgentToolCall", () => {
     expect(questdbToolName(toolCall("MCP: tool"))).toBeNull()
   })
 
+  it.each(["2650da13", "abcdef12", "deadbeef"])(
+    "reads Antigravity's tool name after the server suffix %s",
+    (suffix) => {
+      const call = toolCall(
+        `Run mcp_questdb_console_${suffix}_get_workspace_state`,
+      )
+      expect(classifyAgentToolCall(call)).toBe("questdb")
+      expect(questdbToolName(call)).toBe("get_workspace_state")
+      expect(
+        classifyAgentToolCall(
+          toolCall(`Run mcp_files_${suffix}_get_workspace_state`),
+        ),
+      ).toBe("own")
+    },
+  )
+
   it("keeps the agent's own tools, housekeeping and reviews apart", () => {
     // Then
     expect(classifyAgentToolCall(toolCall("yarn test"))).toBe("own")

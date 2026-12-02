@@ -3,12 +3,13 @@ import styled from "styled-components"
 import { floatingSurfaceStyles } from "../../../components/overlayStyles"
 import type { SlashCommand } from "./slashCommands"
 
+const POPUP_INSET = 6
+
 const Menu = styled.div`
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--command-popup-bottom, calc(100% + 0.6rem));
-  top: var(--command-popup-top, auto);
+  bottom: calc(100% + ${POPUP_INSET}px);
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -30,24 +31,13 @@ const useCommandPopup = (highlighted?: number) => {
     if (!popup || !anchor || !panel) return
 
     const update = () => {
-      const { top, bottom } = panel.getBoundingClientRect()
-      const anchorTop = anchor.getBoundingClientRect().top
-      const inset = 6
-      const roomAbove = anchorTop - top - 2 * inset
-      // When the transcript cannot fit even a full row, overlay the top of
-      // the chat panel instead. The textarea retains keyboard focus.
-      const overlay = roomAbove < 48
-      popup.style.setProperty(
-        "--command-popup-top",
-        overlay ? `${top - anchorTop + inset}px` : "auto",
-      )
-      popup.style.setProperty(
-        "--command-popup-bottom",
-        overlay ? "auto" : `${inset}px`,
-      )
+      const roomAbove =
+        anchor.getBoundingClientRect().top -
+        panel.getBoundingClientRect().top -
+        2 * POPUP_INSET
       popup.style.setProperty(
         "--command-popup-room",
-        `${Math.max(0, overlay ? bottom - top - 2 * inset : roomAbove)}px`,
+        `${Math.max(0, roomAbove)}px`,
       )
       revealActiveOption(popup)
     }

@@ -55,11 +55,17 @@ import { PairingConsentModal } from "./PairingConsentModal"
 import { useLocalAgentConnection } from "./useLocalAgentConnection"
 import { getLocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
 import {
+  useLocalAgentSnapshot,
   LocalAgentContext,
   LocalAgentSchemaAccessContext,
 } from "../../utils/localAgent/LocalAgentContext"
 import { emitLocalAgentPairedViaLink } from "../../utils/localAgent/localAgentPairing"
 import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
+import {
+  agentLabelForDisplay,
+  DEFAULT_AGENT_LABEL,
+} from "../../utils/mcp/pairValidation"
+import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
 
 // Glossary. Code names follow the protocols; the user only ever sees "your
 // coding agent" or the agent's name, never MCP, bridge, WebSocket or pairing.
@@ -182,6 +188,16 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     freshnessFor: agentFreshnessFor,
   } = useLocalAgentConnection({ aiAssistantSettings })
 
+  const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
+  const pairingAgent =
+    consentSucceeded && pendingConsent?.agent ? agentSnapshot : null
+  const agentWarning =
+    pairingAgent?.state === "error"
+      ? (pairingAgent.error ?? "The agent is unavailable.")
+      : null
+  const waitingForAgent =
+    !!pendingConsent?.agent && pairingAgent?.state !== "ready"
+
   // User actions reach the agent with tool results (see deferUntilSent).
   const digestRef = useRef(createUserActionDigestState())
   const getDigest = useCallback(() => digestRef.current.peek(), [])
@@ -252,12 +268,18 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     const offVersionMismatch = client.on("versionMismatch", (m) =>
       setVersionMismatch(m),
     )
+    let editAuthor: string | undefined
     const offHelloAck = client.on("helloAck", (ack) => {
       // Promote pending → consented so a same-tab refresh silently restores.
       markPendingPairConsented()
       setLastError(null)
       const name = ack.mcpClient?.name
-      setMcpClientName(!ack.agent && typeof name === "string" ? name : null)
+      const clientName = !ack.agent && typeof name === "string" ? name : null
+      setMcpClientName(clientName)
+      editAuthor =
+        typeof ack.agent?.label === "string"
+          ? agentLabelForDisplay(ack.agent.label)
+          : mcpClientOf(clientName)?.label
     })
 
     const offToolCall = client.on("toolCall", (call: ToolCallMessage) => {
@@ -292,6 +314,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         return
       }
       const aborter = new AbortController()
+      if (editAuthor && editAuthor !== DEFAULT_AGENT_LABEL) {
+        setAgentEditAuthor(aborter.signal, editAuthor)
+      }
       inflightAbortersRef.current.set(call.requestId, aborter)
       const deadlineTimer =
         typeof call.deadlineMs === "number" && call.deadlineMs > 0
@@ -557,12 +582,19 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   // A minor mismatch connects fine but must keep the modal open so the user
   // actually reads the upgrade command — never auto-close past it.
   useEffect(() => {
-    if (!consentSucceeded || versionMismatch === "minor") return
+    if (
+      !consentSucceeded ||
+      versionMismatch ||
+      waitingForAgent ||
+      status !== "connected" ||
+      lastError
+    )
+      return
     const t = setTimeout(() => {
       setPendingConsent(null)
     }, CONSENT_SUCCESS_AUTOCLOSE_MS)
     return () => clearTimeout(t)
-  }, [consentSucceeded, versionMismatch])
+  }, [consentSucceeded, versionMismatch, waitingForAgent, status, lastError])
 
   const acceptPendingConsent = useCallback(
     (committedPermissions: Permissions) => {
@@ -665,7 +697,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       <PairingConsentModal
         pending={pendingConsent}
         isConnecting={consentInFlight}
-        succeeded={consentSucceeded}
+        succeeded={consentSucceeded && status === "connected"}
+        agentWarning={agentWarning}
+        agentStarting={waitingForAgent && !agentWarning}
+        onRestartAgent={() => localAgentChannel?.restart()}
         retryAttempt={retryAttempt}
         error={consentInFlight ? null : lastError}
         versionMismatch={versionMismatch}

@@ -6,6 +6,8 @@ import {
   WarningIcon,
 } from "@phosphor-icons/react"
 import { Button, LoadingSpinner } from "../../../components"
+import { AgentLogo } from "../../../components/AgentLogo"
+import { chatAgentOf } from "../../../utils/localAgent/chatAgents"
 import type { AgentChanges } from "./useAgentChanges"
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
 import { MAX_RECONNECT_ATTEMPTS } from "../../../utils/mcp/MCPBridgeClient"
@@ -249,6 +251,7 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
     }
 
     const tone = deriveTone(isPaired, status, versionMismatch)
+    const logoAgent = isPaired ? chatAgentOf(mcpClient) : null
     const HeaderIcon =
       tone === "connected" || tone === "warning"
         ? PlugsConnectedIcon
@@ -339,7 +342,11 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
             $tone={tone}
             data-hook={succeeded ? "mcp-pair-success-badge" : undefined}
           >
-            <HeaderIcon size={20} weight="duotone" />
+            {logoAgent ? (
+              <AgentLogo id={logoAgent.id} size={20} />
+            ) : (
+              <HeaderIcon size={20} weight="duotone" />
+            )}
           </IconBadge>
           <HeaderText>
             <Title>{title}</Title>
@@ -348,19 +355,6 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
         </Header>
 
         {!succeeded && isPaired && <Body>{permissionsSection}</Body>}
-
-        {showWsError && (
-          <StatusRow $tone="danger" data-hook="mcp-pair-error" role="alert">
-            <WarningIcon size={16} weight="duotone" />
-            <StatusText>
-              <strong>Could not connect to {names.inline}</strong>
-              <StatusDetail>
-                {lastError ??
-                  `${names.subject} stopped responding. Try again, or ask it to connect to the QuestDB Web Console again.`}
-              </StatusDetail>
-            </StatusText>
-          </StatusRow>
-        )}
 
         {showMajorMismatch && (
           <StatusRow
@@ -398,6 +392,19 @@ export const McpAgentPopover = forwardRef<HTMLDivElement, Props>(
             role="alert"
           >
             <BridgeUpgradeNotice severity="minor" client={mcpClient} />
+          </StatusRow>
+        )}
+
+        {showWsError && (
+          <StatusRow $tone="danger" data-hook="mcp-pair-error" role="alert">
+            <WarningIcon size={16} weight="duotone" />
+            <StatusText>
+              <strong>Could not connect to {names.inline}</strong>
+              <StatusDetail>
+                {lastError ??
+                  `${names.subject} stopped responding. Try again, or ask it to connect to the QuestDB Web Console again.`}
+              </StatusDetail>
+            </StatusText>
           </StatusRow>
         )}
 

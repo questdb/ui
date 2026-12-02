@@ -35,6 +35,38 @@ const renderConsent = (
   )
 
 describe("PairingConsentModal", () => {
+  it("keeps an agent startup error below the version warning after pairing and allows retry", async () => {
+    const retry = vi.fn()
+    renderComponent(
+      <PairingConsentModal
+        pending={{
+          url: "ws://localhost:1234",
+          token: "pairing-token",
+          agent: { label: "Gemini CLI", cwd: "~/work" },
+        }}
+        isConnecting={false}
+        succeeded
+        retryAttempt={0}
+        error={null}
+        versionMismatch="minor"
+        agentWarning="Open Gemini CLI in your terminal and sign in, then try again."
+        onRestartAgent={retry}
+        permissions={PERMISSIONS}
+        onConnect={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(
+      screen.getByRole("heading", { name: "Gemini CLI unavailable" }),
+    ).toBeVisible()
+    expect(screen.getAllByRole("alert")).toEqual([
+      getHook("mcp-pair-consent-version-mismatch"),
+      getHook("mcp-pair-consent-agent-error"),
+    ])
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
   it("asks to connect a coding agent with where it works, and keeps the connection details folded", async () => {
     // Given
     renderConsent({

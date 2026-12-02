@@ -51,6 +51,7 @@ import { PermissionsSection } from "../../scenes/Footer/MCPBridgeStatus/Permissi
 import type { Permissions } from "../../utils/tools/permissions"
 import { ForwardRef } from "../ForwardRef"
 import { Badge } from "../Badge"
+import { AgentLogo } from "../AgentLogo"
 import { CheckCircle } from "../icons"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -66,6 +67,7 @@ import {
   useLocalAgentChannel,
 } from "../../utils/localAgent/LocalAgentContext"
 import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
+import { chatAgentOf } from "../../utils/localAgent/chatAgents"
 import {
   selectedApiModelOf,
   withApiModelSelected,
@@ -198,7 +200,8 @@ const ProviderTabTitle = styled(Box).attrs({
 })`
   width: 100%;
 
-  svg {
+  svg,
+  img {
     flex-shrink: 0;
   }
 `
@@ -556,6 +559,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const [draftAgentPermissions, setDraftAgentPermissions] =
     useState<Permissions | null>(null)
   const localAgent = useLocalAgent()
+  const logoAgent = chatAgentOf(localAgent?.info)
   const localAgentChannel = useLocalAgentChannel()
   const [isAgentTabActive, setIsAgentTabActive] = useState(
     () => aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL,
@@ -1300,14 +1304,15 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                       data-hook="ai-settings-provider-local-agent"
                     >
                       <ProviderTabTitle>
-                        <ChatsCircleIcon
-                          size={20}
-                          color={
-                            showAgentPanel
-                              ? theme.color.contentPrimary
-                              : theme.color.contentSecondary
-                          }
-                        />
+                        {logoAgent ? (
+                          <AgentLogo
+                            id={logoAgent.id}
+                            size={20}
+                            active={showAgentPanel}
+                          />
+                        ) : (
+                          <ChatsCircleIcon size={20} />
+                        )}
                         <ProviderTabName $active={showAgentPanel}>
                           {localAgent?.info.label ?? "Agent"}
                         </ProviderTabName>

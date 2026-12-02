@@ -1,3 +1,4 @@
+import { Description } from "@radix-ui/react-alert-dialog"
 import React, { useEffect, useRef, useState } from "react"
 import styled from "styled-components"
 import {
@@ -8,6 +9,8 @@ import {
   WarningIcon,
 } from "@phosphor-icons/react"
 import { AlertDialog } from "../../components/AlertDialog"
+import { AgentLogo } from "../../components/AgentLogo"
+import { chatAgentOf } from "../../utils/localAgent/chatAgents"
 import { Overlay } from "../../components/Overlay"
 import { Button, LoadingSpinner } from "../../components"
 import { DisclosureToggle } from "../../scenes/Footer/MCPBridgeStatus/popoverParts"
@@ -174,6 +177,9 @@ type Props = {
   } | null
   isConnecting: boolean
   succeeded: boolean
+  agentStarting?: boolean
+  agentWarning?: string | null
+  onRestartAgent?: () => void
   retryAttempt: number
   error: string | null
   versionMismatch: BridgeVersionMismatch | null
@@ -191,6 +197,8 @@ type View = Pick<
   | "pending"
   | "isConnecting"
   | "succeeded"
+  | "agentStarting"
+  | "agentWarning"
   | "retryAttempt"
   | "error"
   | "versionMismatch"
@@ -200,6 +208,7 @@ export const PairingConsentModal: React.FC<Props> = ({
   permissions,
   onConnect,
   onCancel,
+  onRestartAgent,
   ...live
 }) => {
   const open = live.pending !== null
@@ -210,6 +219,8 @@ export const PairingConsentModal: React.FC<Props> = ({
     isConnecting,
     succeeded,
     retryAttempt,
+    agentWarning,
+    agentStarting,
     error,
     versionMismatch,
   } = open ? live : lastOpenView.current
@@ -225,6 +236,7 @@ export const PairingConsentModal: React.FC<Props> = ({
   const agent = pending?.agent
   // MCP mode names the agent when the console knows it.
   const client = agent ? null : mcpClientOf(pending?.mcpClient)
+  const logoAgent = chatAgentOf(agent ?? client)
   const names = mcpAgentNames(client)
   const connectionFields = (
     <Fields>
@@ -269,12 +281,20 @@ export const PairingConsentModal: React.FC<Props> = ({
         >
           <Hero>
             <IconBadge
-              $tone={succeeded ? "success" : "neutral"}
+              $tone={
+                succeeded && !agentWarning && !agentStarting
+                  ? "success"
+                  : "neutral"
+              }
               data-hook={
-                succeeded ? "mcp-pair-consent-success-badge" : undefined
+                succeeded && !agentWarning && !agentStarting
+                  ? "mcp-pair-consent-success-badge"
+                  : undefined
               }
             >
-              {agent ? (
+              {logoAgent ? (
+                <AgentLogo id={logoAgent.id} size={28} />
+              ) : agent ? (
                 <ChatsCircleIcon size={28} weight="duotone" />
               ) : succeeded ? (
                 <PlugsConnectedIcon size={28} weight="duotone" />
@@ -285,7 +305,11 @@ export const PairingConsentModal: React.FC<Props> = ({
             <Title>
               {agent
                 ? succeeded
-                  ? `${agent.label} connected`
+                  ? agentWarning
+                    ? `${agent.label} unavailable`
+                    : agentStarting
+                      ? `${agent.label} starting…`
+                      : `${agent.label} connected`
                   : `Connect ${agent.label}?`
                 : succeeded
                   ? `${names.label} connected`
@@ -293,15 +317,21 @@ export const PairingConsentModal: React.FC<Props> = ({
                     ? `Connect ${client.label}?`
                     : "Connect your agent?"}
             </Title>
-            <Lede>
-              {succeeded
-                ? agent
-                  ? `${chatAgentNames(agent.label).subject} works in the AI Assistant. Its status is at the bottom of the screen.`
-                  : `${names.subject} works from your terminal. Its status is at the bottom of the screen.`
-                : agent
-                  ? "It works in the AI Assistant: analyze your data, monitor your instance and build dashboards."
-                  : "It works from your terminal and can read and edit notebooks, run SQL and inspect schemas."}
-            </Lede>
+            {!(succeeded && agentWarning) && (
+              <Description asChild>
+                <Lede>
+                  {succeeded && agentStarting
+                    ? "Waiting for the agent to start on your computer."
+                    : succeeded
+                      ? agent
+                        ? `${chatAgentNames(agent.label).subject} works in the AI Assistant. Its status is at the bottom of the screen.`
+                        : `${names.subject} works from your terminal. Its status is at the bottom of the screen.`
+                      : agent
+                        ? "It works in the AI Assistant: analyze your data, monitor your instance and build dashboards."
+                        : "It works from your terminal and can read and edit notebooks, run SQL and inspect schemas."}
+                </Lede>
+              </Description>
+            )}
           </Hero>
 
           {!succeeded && (
@@ -372,10 +402,30 @@ export const PairingConsentModal: React.FC<Props> = ({
             </StatusRow>
           )}
 
-          {!succeeded &&
-            !isConnecting &&
+          {!isConnecting && versionMismatch && (
+            <StatusRow
+              $tone={versionMismatch === "major" ? "danger" : "warning"}
+              data-hook="mcp-pair-consent-version-mismatch"
+              role="alert"
+            >
+              {agent ? (
+                <AgentUpgradeNotice
+                  severity={versionMismatch}
+                  agentLabel={agent.label}
+                  agentId={null}
+                />
+              ) : (
+                <BridgeUpgradeNotice
+                  severity={versionMismatch}
+                  client={client}
+                />
+              )}
+            </StatusRow>
+          )}
+
+          {!isConnecting &&
             versionMismatch !== "major" &&
-            (error || retryAttempt > 0) && (
+            (error || (!succeeded && retryAttempt > 0)) && (
               <StatusRow
                 $tone="danger"
                 data-hook="mcp-pair-consent-error"
@@ -398,28 +448,27 @@ export const PairingConsentModal: React.FC<Props> = ({
               </StatusRow>
             )}
 
-          {!isConnecting && versionMismatch && (
+          {succeeded && agentWarning && (
             <StatusRow
-              $tone={versionMismatch === "major" ? "danger" : "warning"}
-              data-hook="mcp-pair-consent-version-mismatch"
+              $tone="warning"
               role="alert"
+              data-hook="mcp-pair-consent-agent-error"
             >
-              {agent ? (
-                <AgentUpgradeNotice
-                  severity={versionMismatch}
-                  agentLabel={agent.label}
-                  agentId={null}
-                />
-              ) : (
-                <BridgeUpgradeNotice
-                  severity={versionMismatch}
-                  client={client}
-                />
-              )}
+              <WarningIcon size={16} weight="duotone" />
+              <StatusText>
+                <Description asChild>
+                  <StatusDetail>{agentWarning}</StatusDetail>
+                </Description>
+              </StatusText>
             </StatusRow>
           )}
 
           <Actions>
+            {succeeded && agentWarning && onRestartAgent && (
+              <Button variant="secondary" onClick={onRestartAgent}>
+                Try again
+              </Button>
+            )}
             <AlertDialog.Cancel asChild>
               <Button
                 variant="secondary"

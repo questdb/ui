@@ -42,6 +42,17 @@ const commandAt = (pathname: string) =>
   connectCommandOf(consoleUrlOf({ origin: ORIGIN, pathname }), "npx")
 
 describe("the console address in the connect command", () => {
+  it("uses the Antigravity executable name in the command users copy", () => {
+    // Given a connected Antigravity agent
+    const id = "antigravity"
+
+    // When
+    const command = connectCommandOf(ORIGIN, "npx", id)
+
+    // Then
+    expect(command).toBe(`${NPX} connect ${ORIGIN} --agent agy`)
+  })
+
   it.each(SHELL_SPECIAL)(
     "writes %j in the page path as %s, so the shell runs nothing from the link",
     (char, escape) => {

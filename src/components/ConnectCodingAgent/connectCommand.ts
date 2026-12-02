@@ -2,7 +2,7 @@ import {
   EXPECTED_MCP_VERSION,
   MCP_PACKAGE,
 } from "../../utils/mcp/protocolVersion"
-import { CHAT_AGENTS } from "../../utils/localAgent/chatAgents"
+import { chatAgentFlagOf } from "../../utils/localAgent/chatAgents"
 
 export const MCP_RELEASES_URL =
   "https://github.com/questdb/mcp-server-questdb/releases"
@@ -45,7 +45,7 @@ export const connectCommandOf = (
     channel === "npx"
       ? `npx ${MCP_PACKAGE}@${EXPECTED_MCP_VERSION}`
       : `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs`
-  const known = CHAT_AGENTS.some((agent) => agent.id === agentId)
-  const agent = known ? ` --agent ${agentId}` : ""
+  const flag = chatAgentFlagOf(agentId)
+  const agent = flag ? ` --agent ${flag}` : ""
   return `${launch} connect ${consoleUrl}${agent}`
 }

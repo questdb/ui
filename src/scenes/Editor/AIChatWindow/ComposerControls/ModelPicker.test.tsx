@@ -84,6 +84,55 @@ describe("ModelPicker", () => {
     expect(optionNames()).toEqual(["Claude Haiku", "Claude Sonnet"])
   })
 
+  it("shows the agent logo on its selected model and group header", async () => {
+    // Given
+    const agentGroup: ModelGroup = {
+      key: "agent:antigravity",
+      label: "Antigravity",
+      caption: "Agent",
+      provider: null,
+      options: [
+        {
+          key: "agent:antigravity:flash",
+          label: "Flash",
+          detail: null,
+          selection: { kind: "agent", agentId: "antigravity", model: "flash" },
+        },
+      ],
+    }
+    renderComponent(
+      <ModelPicker
+        groups={[...groups, agentGroup]}
+        selectedKey="agent:antigravity:flash"
+        triggerLabel="Flash · Antigravity"
+        triggerProvider={null}
+        agent={{
+          info: { id: "antigravity", label: "Antigravity", cwd: "/work" },
+          state: "ready",
+          error: null,
+          config: null,
+          questions: [],
+          commands: [],
+          acceptsImages: false,
+        }}
+        agentInvite={null}
+        disabled={false}
+        onSelect={vi.fn()}
+        onRestartAgent={vi.fn()}
+      />,
+    )
+    const trigger = group("Model: Flash · Antigravity")
+    const logo = 'img[src*="antigravity-color"]'
+
+    // When
+    await userEvent.click(trigger)
+
+    // Then
+    expect(trigger.querySelector(logo)).toBeVisible()
+    expect(group("Antigravity Agent").querySelector(logo)).toBeVisible()
+    expect(group("OpenAI").querySelector(logo)).toBeNull()
+  })
+
   it("expands and collapses a provider from its header", async () => {
     // Given
     renderPicker()

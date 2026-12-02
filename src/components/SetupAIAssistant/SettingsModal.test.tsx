@@ -85,6 +85,37 @@ const levels = [
 ]
 const schemaPermissions = levels[3].permissions
 
+it("shows the agent logo in color only while its settings tab is selected", async () => {
+  // Given a connected Antigravity agent and the OpenAI tab selected
+  modelServer()
+  const snapshot = {
+    ...pairedAgent,
+    info: { ...pairedAgent.info, id: "antigravity", label: "Antigravity" },
+  }
+  const channel = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => undefined,
+    isTransportReady: () => true,
+  } as unknown as LocalAgentChannel
+  renderAISettings(
+    <LocalAgentContext.Provider value={channel}>
+      <SettingsModal open onOpenChange={() => undefined} />
+    </LocalAgentContext.Provider>,
+    configuredOpenAI,
+  )
+  const tab = screen.getByRole("tab", { name: /Antigravity/ })
+  const logo = () => tab.querySelector('img[src*="antigravity-color"]')
+  expect(logo()).toHaveStyle({ filter: "grayscale(1)" })
+
+  // When the agent tab is selected
+  await userEvent.click(tab)
+  expect(logo()).toHaveStyle({ filter: "none" })
+
+  // Then selecting a provider makes the logo grayscale again
+  await userEvent.click(screen.getByRole("tab", { name: /OpenAI/ }))
+  expect(logo()).toHaveStyle({ filter: "grayscale(1)" })
+})
+
 const ReopenableSettings = () => {
   const [open, setOpen] = useState(true)
   return (

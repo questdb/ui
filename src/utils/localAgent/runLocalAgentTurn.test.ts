@@ -146,44 +146,53 @@ describe("runLocalAgentTurn", () => {
     })
   })
 
-  it("shows a QuestDB tool's status while the agent prepares it, then the console's own, and agent housekeeping as transient", async () => {
-    // Given
-    const bridge = createFakeBridge()
-    const { channel } = connectChannel(bridge.client)
-    activeChannel = channel
+  it.each([
+    "mcp.questdb_console.run_query",
+    "Run mcp_questdb_console_2650da13_run_query",
+  ])(
+    "shows the console status for %s and keeps the agent's own tools visible",
+    async (title) => {
+      // Given
+      const bridge = createFakeBridge()
+      const { channel } = connectChannel(bridge.client)
+      activeChannel = channel
 
-    // When
-    const { turn, setStatus } = startTurn()
-    bridge.update(toolCall("t1", "mcp.questdb_console.run_query"))
-    bridge.update(toolCall("guardian_assessment:1", "Guardian Review"))
-    const queryTurn = channel.captureToolRequest(bridge.client, CONVERSATION_ID)
-    const reportQuery =
-      queryTurn?.stopped === false ? queryTurn.setStatus : undefined
-    reportQuery?.(AIOperationStatus.RunningQuery, { content: "SELECT 1" })
-    bridge.update(toolCall("t2", "tool_search 'questdb_console'"))
-    bridge.update(toolCall("t3", "pwd"))
-    bridge.endTurn({
-      outcome: "completed",
-      stopReason: "end_turn",
-      usage: null,
-    })
-    await turn
+      // When
+      const { turn, setStatus } = startTurn()
+      bridge.update(toolCall("t1", title))
+      bridge.update(toolCall("guardian_assessment:1", "Guardian Review"))
+      const queryTurn = channel.captureToolRequest(
+        bridge.client,
+        CONVERSATION_ID,
+      )
+      const reportQuery =
+        queryTurn?.stopped === false ? queryTurn.setStatus : undefined
+      reportQuery?.(AIOperationStatus.RunningQuery, { content: "SELECT 1" })
+      bridge.update(toolCall("t2", "tool_search 'questdb_console'"))
+      bridge.update(toolCall("t3", "pwd"))
+      bridge.endTurn({
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      })
+      await turn
 
-    // Then
-    const callId = setStatus.mock.calls[2]?.[1]?.callId
-    expect(callId).toBeTypeOf("string")
-    expect(setStatus.mock.calls).toEqual([
-      [AIOperationStatus.RunningQuery, { transient: true }],
-      [AIOperationStatus.ReviewingToolCall, { transient: true }],
-      [AIOperationStatus.RunningQuery, { content: "SELECT 1", callId }],
-      [AIOperationStatus.LoadingTools, { transient: true }],
-      [
-        AIOperationStatus.UsingAgentTools,
-        { name: "pwd", toolKind: "execute", callId: "t3" },
-      ],
-      [null],
-    ])
-  })
+      // Then
+      const callId = setStatus.mock.calls[2]?.[1]?.callId
+      expect(callId).toBeTypeOf("string")
+      expect(setStatus.mock.calls).toEqual([
+        [AIOperationStatus.RunningQuery, { transient: true }],
+        [AIOperationStatus.ReviewingToolCall, { transient: true }],
+        [AIOperationStatus.RunningQuery, { content: "SELECT 1", callId }],
+        [AIOperationStatus.LoadingTools, { transient: true }],
+        [
+          AIOperationStatus.UsingAgentTools,
+          { name: "pwd", toolKind: "execute", callId: "t3" },
+        ],
+        [null],
+      ])
+    },
+  )
 
   it.each(Object.getOwnPropertyNames(Object.prototype))(
     "shows no status while the agent prepares a QuestDB tool named %s, which the console does not have",

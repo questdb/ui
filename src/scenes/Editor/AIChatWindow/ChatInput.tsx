@@ -159,6 +159,7 @@ export type QueuedEntry = {
   agentModelPreference: string | null
   awaitingInitialAgentModel: boolean
   heldByStop?: boolean
+  preparationFailed?: boolean
   waitingFor?: AbortSignal
 }
 
@@ -291,6 +292,7 @@ export type NotebookContext = {
 type ChatInputProps = {
   conversationId: string | null
   queue: ChatQueue
+  sendingImmediately?: boolean
   setQueue: (update: (current: ChatQueue) => ChatQueue) => boolean
   // The token usage of the chat's latest answer, shown beside the settings.
   contextUsage?: ContextUsage | null
@@ -334,6 +336,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     {
       conversationId,
       queue,
+      sendingImmediately = false,
       setQueue,
       contextUsage = null,
       chatTokens = null,
@@ -541,6 +544,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const changeInput = (value: string) => {
       setInput(value)
+      setDismissedAt(null)
       setAttachError(null)
       setHighlighted(0)
     }
@@ -908,7 +912,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           />
         ) : (
           <>
-            {queued && (
+            {queued && (!sendingImmediately || attachError) && (
               <QueuedMessage
                 text={queued.text}
                 imageCount={queued.images.length}

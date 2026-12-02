@@ -685,7 +685,17 @@ const AIChatWindow: React.FC = () => {
       })
       .catch((error) => {
         preparingQueued.current.delete(conversationId)
+        if (
+          chatQueueRef.current[conversationId] !== queued ||
+          queued.preparationFailed
+        )
+          return
         console.error("Could not prepare chat context", error)
+        // Keep Edit and Remove available if preparing an idle send failed.
+        setChatQueue((current) => ({
+          ...current,
+          [conversationId]: { ...queued, preparationFailed: true },
+        }))
         toast.error("Could not prepare the message. It is still queued.")
       })
   })
@@ -1298,6 +1308,13 @@ const AIChatWindow: React.FC = () => {
                 ref={chatInputRef}
                 queue={chatQueue}
                 setQueue={setChatQueue}
+                sendingImmediately={Boolean(
+                  conversationId &&
+                    queued &&
+                    !queued.waitingFor &&
+                    !queued.preparationFailed &&
+                    canDispatchQueued(conversationId, queued),
+                )}
                 conversationId={chatWindowState.activeConversationId}
                 contextUsage={contextUsage}
                 chatTokens={chatTokens}

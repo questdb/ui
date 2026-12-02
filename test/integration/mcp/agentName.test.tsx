@@ -11,6 +11,11 @@ import { AIConversationProvider } from "../../../src/providers/AIConversationPro
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
+import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
+import {
+  registerWorkspace,
+  unregisterWorkspace,
+} from "../../../src/utils/notebooks/notebookAIBridge"
 import {
   installFakeWebSocket,
   TEST_BRIDGE_URL,
@@ -58,6 +63,71 @@ const acceptWith = async (ack: Record<string, unknown>) => {
 }
 
 describe("naming the coding agent that works from the terminal", () => {
+  it("attributes the notebook change to the client that made the edit", async () => {
+    // Given a paired terminal client and a background notebook
+    await openLink("&mcp-client=antigravity-client")
+    await acceptWith({ mcpClient: { name: "antigravity-client" } })
+    registerWorkspace({
+      createNotebook: ({ signal }) => {
+        emitAgentEdit({ bufferId: 842 }, signal)
+        return Promise.resolve({ bufferId: 842, label: "Research" })
+      },
+      duplicateNotebook: vi.fn(),
+      deleteNotebook: vi.fn(),
+      activateNotebook: vi.fn(),
+      listNotebookBuffers: () => [],
+    })
+    try {
+      // When Antigravity creates the notebook
+      act(() => {
+        win.__mcpFakeWS.toolCall("create_notebook", { label: "Research" })
+      })
+      const notice = await findHook("agent-changes-popper")
+      const expected = "New changes from Antigravity in #842"
+      expect(notice).toHaveTextContent(expected)
+      expect(screen.getByRole("status")).toHaveTextContent(expected)
+
+      // Then a different client connecting cannot rename the earlier edit
+      act(() =>
+        win.__mcpFakeWS.helloAck({ mcpClient: { name: "codex-mcp-client" } }),
+      )
+      expect(notice).toHaveTextContent(expected)
+      act(() => emitAgentEdit({ bufferId: 843 }))
+      expect(notice).toHaveTextContent("New changes from the agent in #843")
+    } finally {
+      unregisterWorkspace()
+    }
+  })
+
+  it.each([
+    {
+      mode: "terminal",
+      params: "&mcp-client=antigravity-client",
+      ack: { mcpClient: { name: "antigravity-client" } },
+    },
+    {
+      mode: "chat",
+      params: "&mcp-agent=Antigravity&mcp-agent-cwd=/work",
+      ack: { agent: { id: "antigravity", label: "Antigravity", cwd: "/work" } },
+    },
+  ])(
+    "shows the $mode agent's logo in the dialog and then the footer",
+    async ({ params, ack }) => {
+      // Given
+      await openLink(params)
+      const logo = 'img[src*="antigravity-color"]'
+      expect(screen.getByRole("alertdialog").querySelector(logo)).toBeVisible()
+
+      // When
+      await acceptWith(ack)
+
+      // Then
+      await waitFor(() =>
+        expect(getHook("mcp-status-pill").querySelector(logo)).toBeVisible(),
+      )
+    },
+  )
+
   it("names it from the pairing link before it connects, then in the bottom bar", async () => {
     // Given
     await openLink("&mcp-client=claude-code")

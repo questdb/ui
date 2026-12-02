@@ -42,7 +42,9 @@ const terminalCloseMessage = (code: number, reason: string): string => {
   if (code === WS_CLOSE_CODES.major_version_mismatch) {
     return `Your agent runs a version this console does not support. This console expects ${EXPECTED_MCP_VERSION}.`
   }
-  return reason || `The connection closed with code ${code}.`
+  return reason && !/\bnpx\b/i.test(reason)
+    ? reason
+    : `The connection closed with code ${code}.`
 }
 
 export type MCPBridgeClientStatus =

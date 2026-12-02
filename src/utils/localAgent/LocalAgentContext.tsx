@@ -14,12 +14,14 @@ export const useLocalAgentChannel = (): LocalAgentChannel | null =>
 
 // The paired agent's live state, or null when no agent bridge is paired.
 export const useLocalAgent = (): LocalAgentSnapshot | null => {
-  const channel = useLocalAgentChannel()
-  return useSyncExternalStore(
+  return useLocalAgentSnapshot(useLocalAgentChannel())
+}
+
+export const useLocalAgentSnapshot = (channel: LocalAgentChannel | null) =>
+  useSyncExternalStore(
     channel?.subscribe ?? subscribeToNothing,
     channel?.getSnapshot ?? noSnapshot,
   )
-}
 
 const notReady = () => false
 
