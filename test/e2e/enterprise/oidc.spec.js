@@ -328,6 +328,34 @@ describe("OIDC", () => {
       )
     })
 
+    it("runs SQL as the SSO user while the browser holds another user's cookie session", () => {
+      // Given a cookie session of admin, as after a password sign-in in
+      // another tab
+      cy.request({
+        url: `${baseUrl}/exec`,
+        qs: { query: "select 1", session: true },
+        headers: { Authorization: `Basic ${btoa("admin:quest")}` },
+      })
+      cy.getCookie("qdb_session").should("exist")
+      const sqlSentOverHttp = recordSqlSentOverHttp()
+      interceptAuthorizationCodeRequest(`${baseUrl}?code=abcdefgh`)
+      interceptTokenRequest({
+        access_token: "gslpJtzmmi6RwaPSx0dYGD4tEkom",
+        token_type: "Bearer",
+        expires_in: 300,
+      })
+
+      // When john doe signs in with SSO
+      cy.getByDataHook("button-sso-login").click()
+      cy.wait("@authorizationCode")
+      cy.wait("@tokens")
+      cy.getEditor().should("be.visible")
+
+      // Then the console's SQL runs as john doe, over QWP too
+      expectCurrentUser("john doe", sqlSentOverHttp)
+      cy.logout()
+    })
+
     it("should preserve query and executeQuery params across OIDC redirect and show share-link confirmation dialog", () => {
       cy.useSqlOverHttp()
       // Given
