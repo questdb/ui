@@ -52,7 +52,7 @@ const executionOutcome = (output: Record<string, unknown>): string => {
   // A run stopped before its SQL was sent executed nothing, whatever stopped
   // it; one stopped after is reported by its cause, and only a plain cancel
   // (the tool call's abort, the session's end) is "cancelled".
-  if (typeof output.cancelled === "string") {
+  if (output.cancelled) {
     const cause = runCancelReasonOf(output.cancelled)
     return output.unverified && cause !== undefined
       ? droppedRunOutcome(cause)
