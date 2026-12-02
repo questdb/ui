@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
   // getters read: a switch is live before React renders it.
   renderedBuffer: undefined as unknown as Buffer,
   liveBuffer: undefined as unknown as Buffer,
+  // The tab the store adds; addOrReuseBuffer returns it as added.
   addBuffer: vi.fn(),
+  addOrReuseBuffer: async (...args: unknown[]) => {
+    const buffer = (await mocks.addBuffer(...args)) as unknown
+    return buffer && { buffer, count: 1, reused: false }
+  },
   setActiveBuffer: vi.fn(),
   getById: vi.fn(),
   info: vi.fn<[content: unknown, options?: unknown], void>(),
@@ -34,7 +39,7 @@ vi.mock("../../providers/EditorProvider", () => ({
     buffers: [mocks.renderedBuffer, mocks.liveBuffer],
     getActiveBuffer: () => mocks.liveBuffer,
     getActiveBufferId: () => mocks.liveBuffer.id,
-    addBuffer: mocks.addBuffer,
+    addOrReuseBuffer: mocks.addOrReuseBuffer,
     setActiveBuffer: mocks.setActiveBuffer,
   }),
 }))

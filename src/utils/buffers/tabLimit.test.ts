@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { importTabLimitMessage, tabLimitReachedMessage } from "./tabLimit"
+import {
+  importTabLimitMessage,
+  runAllTabLimitMessage,
+  tabLimitReachedMessage,
+} from "./tabLimit"
 
 describe("tab limit messages", () => {
   // The Tabs panel lists closed tabs only with "Include closed tabs" ticked;
@@ -10,6 +14,12 @@ describe("tab limit messages", () => {
       message: tabLimitReachedMessage(100),
       expected:
         "Tab limit reached (100). Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.",
+    },
+    {
+      when: "a Run all needs a tab for its notebook",
+      message: runAllTabLimitMessage(100),
+      expected:
+        "Tab limit reached (100). Run all needs a free tab for its notebook. Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.",
     },
     {
       when: "an import of one tab would pass the limit",

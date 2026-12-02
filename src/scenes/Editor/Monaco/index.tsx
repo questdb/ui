@@ -778,6 +778,8 @@ const MonacoEditor = ({
         runBatch: {
           stopAfterFailure: plan.runAll && plan.stopAfterFailure === true,
         },
+        // The model is still the plan's version (isCurrentScriptRunPlan).
+        ...(plan.runAll ? { runAllScript: plan.model.getValue() } : {}),
       })
       return
     }
@@ -2738,7 +2740,9 @@ const MonacoEditor = ({
               <Text color="contentPrimary">
                 {isPendingSelectionRun
                   ? `You are about to run ${pendingScriptRunRef.current?.queries?.length ?? 0} selected queries. This action may modify or delete your data permanently.`
-                  : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
+                  : hasMultipleStatements
+                    ? "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently."
+                    : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
               </Text>
               {!isPendingSelectionRun && (
                 <Box gap="1rem" margin="1.6rem 0">

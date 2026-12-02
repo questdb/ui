@@ -28,7 +28,14 @@ import type { NotebookTransferRequest } from "./useNotebookTransfer"
 
 const mocks = vi.hoisted(() => ({
   buffers: [],
+  // The tab the store adds, or undefined at the tab limit; addOrReuseBuffer
+  // returns it as added, or as reused when `reused` is set.
   addBuffer: vi.fn(),
+  reused: false,
+  addOrReuseBuffer: async (...args: unknown[]) => {
+    const buffer = (await mocks.addBuffer(...args)) as unknown
+    return buffer && { buffer, count: 1, reused: mocks.reused }
+  },
   setActiveBuffer: vi.fn(),
   getById: vi.fn(),
   error: vi.fn(),
@@ -41,7 +48,10 @@ const mocks = vi.hoisted(() => ({
   tabsLocked: false,
   getTabsDisabled: () => mocks.tabsLocked,
 }))
-vi.mock("../providers/EditorProvider", () => ({ useEditor: () => mocks }))
+vi.mock("../providers/EditorProvider", () => ({
+  MAX_TABS: 100,
+  useEditor: () => mocks,
+}))
 vi.mock("./useEditorBusy", () => ({
   useEditorBusy: () => () => mocks.editorBusy,
 }))
@@ -118,6 +128,7 @@ const infoToasts = () =>
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.activeBufferId = 1
+  mocks.reused = false
   mocks.tabsLocked = false
   mocks.editorBusy = false
   const buffer = {
@@ -842,4 +853,164 @@ describe("ready notebook toast", () => {
       expect(mocks.info.mock.calls.map(([text]) => text)).toEqual(notice)
     },
   )
+})
+
+describe("Run all notebook reuse", () => {
+  const SCRIPT = "select 1;\nselect 2;"
+  const runAll: NotebookTransferRequest = {
+    source: "editor_run",
+    queries: [{ sql: "select 1" }, { sql: "select 2" }],
+    sourceBufferId: 1,
+    compare: true,
+    runBatch: { stopAfterFailure: true },
+    runAllScript: SCRIPT,
+  }
+  // The notebook an earlier Run all of SCRIPT created, with its own cells.
+  const earlier = {
+    id: 42,
+    label: "Script – notebook",
+    value: "",
+    position: 1,
+    notebookViewState: {
+      cells: [
+        { id: "earlier-1", position: 0, value: "select 1" },
+        { id: "earlier-2", position: 1, value: "select 2" },
+      ],
+    },
+    runAllSource: { bufferId: 1, script: SCRIPT },
+  }
+
+  it.each([
+    {
+      name: "a Run all",
+      request: runAll,
+      link: { runAllSource: { bufferId: 1, script: SCRIPT } },
+      options: {
+        tabLimitMessage:
+          "Tab limit reached (100). Run all needs a free tab for its notebook. Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.",
+      },
+    },
+    {
+      name: "a run of selected queries",
+      request: { ...runAll, runAllScript: undefined },
+      link: {},
+      options: {},
+    },
+    {
+      name: "a shared link",
+      request: {
+        ...runAll,
+        source: "shared_sql" as const,
+        runAllScript: undefined,
+        runBatch: { sharedSql: SCRIPT, stopAfterFailure: false },
+      },
+      link: {},
+      options: {},
+    },
+  ])(
+    "asks the store for the Run all notebook only for $name",
+    async ({ request: transferRequest, link, options }) => {
+      // Given a transfer
+      const hook = mount()
+
+      // When it runs
+      await act(async () => {
+        await hook().transfer(transferRequest)
+      })
+
+      // Then only a Run all keeps its source tab and exact script on the
+      // notebook, and names Run all at the tab limit
+      const [[notebook, addOptions]] = mocks.addBuffer.mock.calls as [
+        [Record<string, unknown>, Record<string, unknown>],
+      ]
+      expect(notebook.runAllSource).toEqual(link.runAllSource)
+      expect(addOptions.tabLimitMessage).toEqual(options.tabLimitMessage)
+    },
+  )
+
+  it.each([
+    { opened: "from the script's tab", activeAtLookup: 1 },
+    {
+      opened: "after the user opened it during the transfer",
+      activeAtLookup: 42,
+    },
+  ])(
+    "runs the earlier notebook's own cells there $opened",
+    async ({ activeAtLookup }) => {
+      // Given the store returns the earlier Run all's notebook
+      vi.mocked(createTransferCells).mockReturnValue([
+        { id: "new-1", position: 0, value: "select 1" },
+        { id: "new-2", position: 1, value: "select 2" },
+      ])
+      mocks.reused = true
+      mocks.addBuffer.mockResolvedValue(earlier)
+      const lookup = deferred<unknown>()
+      mocks.getById.mockReturnValue(lookup.promise)
+      mocks.setActiveBuffer.mockImplementation(
+        (_buffer, options?: { canActivate?: () => boolean }) =>
+          Promise.resolve(options?.canActivate?.() ?? true),
+      )
+      const hook = mount()
+
+      // When the Run all transfers its script
+      let transfer!: Promise<void>
+      await act(async () => {
+        transfer = hook().transfer(runAll)
+        await Promise.resolve()
+      })
+      mocks.activeBufferId = activeAtLookup
+      await act(async () => {
+        lookup.resolve(earlier)
+        await transfer
+      })
+
+      // Then the earlier notebook comes to the front with a batch of its own
+      // cells; it is not reported as created and nothing is written to it
+      expect(mocks.setActiveBuffer).toHaveBeenCalledWith(
+        earlier,
+        expect.objectContaining({
+          focus: true,
+          notebookBatch: {
+            stopAfterFailure: true,
+            cells: [
+              { id: "earlier-1", sql: "select 1" },
+              { id: "earlier-2", sql: "select 2" },
+            ],
+          },
+        }),
+      )
+      expect(trackEvent).not.toHaveBeenCalledWith(
+        ConsoleEvent.NOTEBOOK_CREATE,
+        expect.anything(),
+      )
+      expect(stageTransferSnapshot).not.toHaveBeenCalled()
+      expect(persistCellSnapshot).not.toHaveBeenCalled()
+      expect(mocks.info).not.toHaveBeenCalled()
+      expect(mocks.error).not.toHaveBeenCalled()
+    },
+  )
+
+  it("says the queries have not run in the earlier notebook left in the background", async () => {
+    // Given the store returns the earlier Run all's notebook, and the user
+    // moves to another tab before it comes to the front
+    mocks.reused = true
+    mocks.addBuffer.mockResolvedValue(earlier)
+    mocks.getById.mockImplementation(() => {
+      mocks.activeBufferId = 2
+      return Promise.resolve(earlier)
+    })
+    const hook = mount()
+
+    // When the Run all transfers its script
+    await act(async () => {
+      await hook().transfer(runAll)
+    })
+
+    // Then the notebook stays in the background and the toast does not
+    // claim it was created
+    expect(mocks.setActiveBuffer).not.toHaveBeenCalled()
+    expect(infoToasts()).toEqual([
+      "The queries haven’t run in Script – notebook.",
+    ])
+  })
 })

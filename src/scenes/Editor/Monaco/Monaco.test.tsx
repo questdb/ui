@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useEffect } from "react"
-import { act } from "@testing-library/react"
+import { act, fireEvent, screen } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -18,6 +18,7 @@ import {
   useEditor,
   type EditorContext,
 } from "../../../providers/EditorProvider"
+import { toast } from "../../../components/Toast"
 import MonacoEditor from "."
 
 // jsdom cannot run Monaco: the editor is a stand-in that mounts with an empty
@@ -309,6 +310,205 @@ describe("MonacoEditor: run selected queries after a tab switch", () => {
     )!
     await vi.waitFor(() =>
       expect(editorContext.getActiveBufferId()).toBe(notebook.id),
+    )
+  })
+})
+
+describe("MonacoEditor: Run all of a script", () => {
+  const SCRIPT = "select 1;\nselect 2;"
+  // The cells of the notebook an earlier Run all of SCRIPT created.
+  const EARLIER_CELLS = [
+    { id: "earlier-1", position: 0, value: "select 1" },
+    { id: "earlier-2", position: 1, value: "select 2" },
+  ]
+
+  type Row = {
+    state: string
+    // The script text the earlier Run all ran, from the Script tab unless
+    // fromOtherTab is set.
+    earlierScript: string
+    fromOtherTab?: boolean
+    // What happened to the earlier notebook before this Run all.
+    change?: (notebookId: number) => Promise<void>
+    // Closed tabs that fill the store up to the tab limit.
+    atTabLimit?: boolean
+    expected: "reuse" | "new notebook" | "refused"
+  }
+
+  const rows: Row[] = [
+    { state: "same text", earlierScript: SCRIPT, expected: "reuse" },
+    {
+      state: "one-character difference",
+      earlierScript: "select 1;\nselect 3;",
+      expected: "new notebook",
+    },
+    {
+      state: "whitespace difference",
+      earlierScript: `${SCRIPT}\n`,
+      expected: "new notebook",
+    },
+    {
+      state: "other source tab",
+      earlierScript: SCRIPT,
+      fromOtherTab: true,
+      expected: "new notebook",
+    },
+    {
+      state: "archived notebook",
+      earlierScript: SCRIPT,
+      change: (id) => editorContext.archiveBuffer(id),
+      expected: "new notebook",
+    },
+    {
+      state: "edited notebook",
+      earlierScript: SCRIPT,
+      change: async (id) => {
+        await bufferStore.update(id, {
+          notebookViewState: {
+            cells: [EARLIER_CELLS[0], { ...EARLIER_CELLS[1], value: "drop" }],
+          },
+        })
+      },
+      expected: "new notebook",
+    },
+    {
+      state: "renamed notebook",
+      earlierScript: SCRIPT,
+      change: async (id) => {
+        await bufferStore.update(id, { label: "Kept results" })
+      },
+      expected: "new notebook",
+    },
+    {
+      state: "deleted notebook",
+      earlierScript: SCRIPT,
+      change: (id) => editorContext.deleteBuffer(id),
+      expected: "new notebook",
+    },
+    {
+      state: "at tab limit with a reusable notebook",
+      earlierScript: SCRIPT,
+      atTabLimit: true,
+      expected: "reuse",
+    },
+    {
+      state: "at tab limit without a reusable notebook",
+      earlierScript: "select 1;\nselect 3;",
+      atTabLimit: true,
+      expected: "refused",
+    },
+  ]
+
+  it.each(rows)(
+    "$state: $expected",
+    async ({ earlierScript, fromOtherTab, change, atTabLimit, expected }) => {
+      // Given the Script tab holding SCRIPT, and the notebook an earlier Run
+      // all created
+      const scriptId = (await db.buffers.toArray())[0].id!
+      await db.buffers.update(scriptId, { value: SCRIPT })
+      const otherId = await db.buffers.add(
+        makeBuffer({ label: "Other", value: SCRIPT, position: 1 }),
+      )
+      const notebookId = await db.buffers.add({
+        ...makeBuffer({
+          label: "Earlier – notebook",
+          position: 2,
+          notebookViewState: { cells: EARLIER_CELLS },
+        }),
+        runAllSource: {
+          bufferId: fromOtherTab ? otherId : scriptId,
+          script: earlierScript,
+        },
+      })
+      if (atTabLimit) {
+        const stored = await db.buffers.count()
+        await db.buffers.bulkAdd(
+          Array.from({ length: 100 - stored }, (_, index) =>
+            makeBuffer({
+              label: `Closed ${index}`,
+              position: -1,
+              archived: true,
+              archivedAt: index + 1,
+            }),
+          ),
+        )
+      }
+      const toastError = vi.spyOn(toast, "error")
+      renderEditor()
+      await findHook("editor-ready")
+      await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+      await act(async () => {
+        await change?.(notebookId)
+      })
+      const before = await db.buffers.count()
+
+      // When the user runs all queries and confirms
+      await act(async () => {
+        runEditorAction("Run script")
+        await Promise.resolve()
+      })
+      fireEvent.click(await findHook("run-all-queries-confirm"))
+
+      // Then
+      if (expected === "reuse") {
+        // the earlier notebook comes to the front and runs its own cells,
+        // and no tab is added
+        await vi.waitFor(() =>
+          expect(editorContext.getActiveBufferId()).toBe(notebookId),
+        )
+        expect(editorContext.takeNotebookBatch(notebookId)?.cells).toEqual([
+          { id: "earlier-1", sql: "select 1" },
+          { id: "earlier-2", sql: "select 2" },
+        ])
+        expect(await db.buffers.count()).toBe(before)
+        expect(toastError).not.toHaveBeenCalled()
+      } else if (expected === "new notebook") {
+        // a new notebook of the Script tab comes to the front
+        await vi.waitFor(async () =>
+          expect(await openTabLabels()).toContain("Script – notebook"),
+        )
+        const created = (await db.buffers.toArray()).find(
+          (buffer) => buffer.label === "Script – notebook",
+        )!
+        await vi.waitFor(() =>
+          expect(editorContext.getActiveBufferId()).toBe(created.id),
+        )
+        expect(created.runAllSource).toEqual({
+          bufferId: scriptId,
+          script: SCRIPT,
+        })
+      } else {
+        // nothing runs in the editor or a notebook: an error says why
+        await vi.waitFor(() =>
+          expect(toastError).toHaveBeenCalledWith(
+            "Tab limit reached (100). Run all needs a free tab for its notebook. Delete closed tabs from Tab history or the Tabs panel (Include closed tabs) to free up space.",
+          ),
+        )
+        expect(await db.buffers.count()).toBe(before)
+        expect(editorContext.getActiveBufferId()).toBe(scriptId)
+        expect(editorContext.takeNotebookBatch(notebookId)).toBeUndefined()
+      }
+    },
+  )
+
+  it("says in the confirmation that the queries run in a notebook", async () => {
+    // Given the Script tab holding SCRIPT
+    const scriptId = (await db.buffers.toArray())[0].id!
+    await db.buffers.update(scriptId, { value: SCRIPT })
+    renderEditor()
+    await findHook("editor-ready")
+    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+
+    // When the user runs all queries
+    await act(async () => {
+      runEditorAction("Run script")
+      await Promise.resolve()
+    })
+
+    // Then the confirmation says where the queries run
+    const text = await screen.findByText(/^You are about to run all/)
+    expect(text.textContent).toBe(
+      "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently.",
     )
   })
 })

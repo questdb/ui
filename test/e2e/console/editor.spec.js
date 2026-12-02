@@ -283,20 +283,33 @@ describe("run all queries in tab", () => {
     cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
       requests.push(req.query.query)
     })
-    cy.clickRunScript()
+    cy.getEditor().should("be.visible")
+    cy.getByDataHook("button-run-query-dropdown").click()
+    cy.getByDataHook("button-run-script").click()
+    cy.getByRoleAttribute("dialog").should(
+      "contain",
+      "You are about to run all queries of this tab in a notebook.",
+    )
+    cy.getByDataHook("run-all-queries-confirm").click()
 
     notebookCell(5).should("contain", "table does not exist")
     notebookCell(6).should("contain", "Not run")
     cy.wrap(requests).should("deep.eq", statements.slice(0, 6))
+    cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
 
+    // When the same script runs again from its tab
     cy.getEditorTabByTitle("SQL").find(".chrome-tab-drag-handle").click()
     cy.then(() => {
       requests.length = 0
     })
     cy.clickRunScript(true)
+
+    // Then it runs in the notebook of the first run: no tab is added
     notebookCell(5).should("contain", "table does not exist")
     notebookCell(6).find('[data-hook="grid-row"]').should("contain", "4")
     cy.wrap(requests).should("deep.eq", statements)
+    cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
+    cy.getEditorTabs().should("have.length", 2)
   })
 })
 

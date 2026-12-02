@@ -6,6 +6,10 @@ const DELETE_CLOSED_TABS_HINT =
 export const tabLimitReachedMessage = (maxTabs: number): string =>
   `Tab limit reached (${maxTabs}). ${DELETE_CLOSED_TABS_HINT}`
 
+// Run all opens its notebook in a new tab, unless an earlier one is reused.
+export const runAllTabLimitMessage = (maxTabs: number): string =>
+  `Tab limit reached (${maxTabs}). Run all needs a free tab for its notebook. ${DELETE_CLOSED_TABS_HINT}`
+
 export const importTabLimitMessage = ({
   importTabCount,
   existingTabCount,

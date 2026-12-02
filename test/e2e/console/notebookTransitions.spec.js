@@ -705,7 +705,9 @@ ${SQL_TWO}`,
       })),
     )
     cy.clickRunScript()
-    cy.contains("Tab limit reached (100)").should("be.visible")
+    cy.contains(
+      "Tab limit reached (100). Run all needs a free tab for its notebook.",
+    ).should("be.visible")
     cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
     cy.get("[data-notebook-cell]").should("not.exist")
     cy.then(() => expect(executions).to.be.empty)

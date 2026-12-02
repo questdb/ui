@@ -1,7 +1,8 @@
 import { useEffect, useReducer } from "react"
 import { toast } from "../components"
-import { useEditor } from "../providers/EditorProvider"
+import { MAX_TABS, useEditor } from "../providers/EditorProvider"
 import { bufferStore, MAX_BUFFER_NAME_LENGTH } from "../store/buffers"
+import { runAllTabLimitMessage } from "../utils/buffers/tabLimit"
 import { buildPersistPayload } from "../scenes/Editor/Notebook/notebookUtils"
 import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapshot"
 import {
@@ -30,7 +31,9 @@ import {
 import { useEditorBusy } from "./useEditorBusy"
 import { useReadyInBackgroundToast } from "./useReadyInBackgroundToast"
 
-// Transfers always create a new notebook next to the source tab.
+// Transfers create a new notebook next to the source tab. A Run all reuses the
+// notebook an earlier Run all of the same script from the same tab created
+// (runAllScript).
 export type NotebookTransferRequest = {
   queries: TransferQuery[]
   source: NotebookTransferSource
@@ -45,6 +48,11 @@ export type NotebookTransferRequest = {
   // active, and no editor work would be aborted.
   canActivate?: () => boolean
   runBatch?: Omit<NotebookBatch, "cells">
+  // The exact text of the script a Run all runs, with sourceBufferId and
+  // runBatch. The new notebook keeps both; while the notebook an earlier Run
+  // all of this text from that tab created is open and unchanged, the batch
+  // runs there instead, and its own cells run.
+  runAllScript?: string
 }
 
 // One transfer at a time, shared by every instance: "Convert to notebook"
@@ -58,7 +66,8 @@ const setTransferBusy = (busy: boolean) => {
 }
 
 export const useNotebookTransfer = () => {
-  const { addBuffer, buffers, setActiveBuffer, getActiveBufferId } = useEditor()
+  const { addOrReuseBuffer, buffers, setActiveBuffer, getActiveBufferId } =
+    useEditor()
   const isEditorBusy = useEditorBusy()
   const showReadyInBackground = useReadyInBackgroundToast()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
@@ -107,8 +116,14 @@ export const useNotebookTransfer = () => {
       const label = (
         request.label ?? `${sourceBuffer?.label ?? "Query"} – notebook`
       ).slice(0, MAX_BUFFER_NAME_LENGTH)
+      const runAllSource =
+        request.runAllScript !== undefined &&
+        request.runBatch !== undefined &&
+        request.sourceBufferId !== undefined
+          ? { bufferId: request.sourceBufferId, script: request.runAllScript }
+          : undefined
       stage = "create"
-      const created = await addBuffer(
+      const added = await addOrReuseBuffer(
         {
           label,
           notebookViewState: buildPersistPayload(
@@ -117,26 +132,34 @@ export const useNotebookTransfer = () => {
             null,
             view.settings,
           ),
+          ...(runAllSource ? { runAllSource } : {}),
         },
         {
           activate: false,
           afterBufferId: sourceBuffer?.id,
           signal: abort.signal,
+          ...(runAllSource
+            ? { tabLimitMessage: runAllTabLimitMessage(MAX_TABS) }
+            : {}),
         },
       )
-      if (created?.id === undefined) {
+      if (added?.buffer.id === undefined) {
         trackFailure("tab_limit")
         return
       }
       requireSession()
-      const bufferId = created.id
+      const bufferId = added.buffer.id
+      // An earlier Run all's notebook: its stored cells run, and nothing of
+      // the new view is written to it.
+      const reused = added.reused
       notebookId = bufferId
-      void trackEvent(ConsoleEvent.NOTEBOOK_CREATE, {
-        source: request.source,
-        notebookId: bufferId,
-      })
+      if (!reused)
+        void trackEvent(ConsoleEvent.NOTEBOOK_CREATE, {
+          source: request.source,
+          notebookId: bufferId,
+        })
       const savedAt = Date.now()
-      const snapshots = view.cells.flatMap((cell) =>
+      const snapshots = (reused ? [] : view.cells).flatMap((cell) =>
         cell.result
           ? [
               {
@@ -199,10 +222,13 @@ export const useNotebookTransfer = () => {
           (request.canActivate?.() ?? true)
         )
       }
+      const batchCells = reused
+        ? (current.notebookViewState?.cells ?? [])
+        : view.cells
       const notebookBatch = request.runBatch
         ? {
             ...request.runBatch,
-            cells: view.cells.map(({ id, value }) => ({ id, sql: value })),
+            cells: batchCells.map(({ id, value }) => ({ id, sql: value })),
           }
         : undefined
       if (
@@ -219,7 +245,11 @@ export const useNotebookTransfer = () => {
           : "editor_running"
         trackFailure(cause)
         if (notebookBatch) {
-          toast.info(`${current.label} was created. Its queries haven’t run.`)
+          toast.info(
+            reused
+              ? `The queries haven’t run in ${current.label}.`
+              : `${current.label} was created. Its queries haven’t run.`,
+          )
           return
         }
         showReadyInBackground(bufferId, current.label)

@@ -65,6 +65,7 @@ import {
 } from "../../utils/examples/exampleLink"
 import { examplePersonalizationReason } from "../../utils/examples/examplePersonalization"
 import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
+import { findRunAllNotebook } from "../../utils/notebooks/runAllNotebook"
 import { stripCellResults } from "../../scenes/Editor/Notebook/notebookUtils"
 import { getValue, setValue } from "../../utils/localStorage"
 import { StoreKey } from "../../utils/localStorage/types"
@@ -205,6 +206,8 @@ export type EditorContext = {
       afterBufferId?: number
       activate?: boolean
       signal?: AbortSignal
+      // The error shown at the tab limit, instead of the general one.
+      tabLimitMessage?: string
     },
   ) => Promise<Buffer | undefined>
   addOrReuseBuffer: AddOrReuseBuffer
@@ -347,9 +350,12 @@ const isOpenPreviewBuffer = (buffer: Buffer) =>
 // added. A tab for an example or a monitoring dashboard (`templateId`) is not
 // added while an open copy of it is (findOpenExampleCopy: for a dashboard, of
 // the same table), and the open copy is returned instead: console tabs or
-// requests that open the same template together leave one copy. Likewise there
-// is one AI preview tab: a preview added while one is open, or is being
-// added, replaces its content. Resolves undefined at the tab limit.
+// requests that open the same template together leave one copy. Likewise the
+// notebook of a Run all is not added while the one an earlier Run all of the
+// same script from the same tab added is open (findRunAllNotebook): that one
+// is returned, even at the tab limit. And there is one AI preview tab: a
+// preview added while one is open, or is being added, replaces its content.
+// Resolves undefined at the tab limit.
 const addStoredBuffer = (
   newBuffer: Partial<Buffer> | undefined,
   {
@@ -364,13 +370,15 @@ const addStoredBuffer = (
       throw new DOMException("Aborted", "AbortError")
     }
     const openCopy =
-      newBuffer?.templateId === undefined
-        ? undefined
-        : findOpenExampleCopy(
+      newBuffer?.templateId !== undefined
+        ? findOpenExampleCopy(
             storedBuffers,
             newBuffer.templateId,
             newBuffer.monitoring?.target,
           )
+        : newBuffer?.runAllSource !== undefined
+          ? findRunAllNotebook(storedBuffers, newBuffer.runAllSource)
+          : undefined
     if (openCopy) {
       return { buffer: openCopy, count: storedBuffers.length, reused: true }
     }
@@ -840,14 +848,20 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   const addOrReuseBuffer: AddOrReuseBuffer = useCallback(
     async (
       newBuffer,
-      { shouldSelectAll = false, afterBufferId, activate = true, signal } = {},
+      {
+        shouldSelectAll = false,
+        afterBufferId,
+        activate = true,
+        signal,
+        tabLimitMessage,
+      } = {},
     ) => {
       if (signal?.aborted) {
         throw new DOMException("Aborted", "AbortError")
       }
       const added = await addStoredBuffer(newBuffer, { afterBufferId, signal })
       if (!added) {
-        toast.error(tabLimitReachedMessage(MAX_TABS))
+        toast.error(tabLimitMessage ?? tabLimitReachedMessage(MAX_TABS))
         return undefined
       }
 
