@@ -8,7 +8,11 @@ import React, {
   useRef,
   useState,
 } from "react"
+import { useDispatch } from "react-redux"
 import { toast } from "../../../components/Toast"
+import { Text } from "../../../components"
+import { actions as storeActions } from "../../../store"
+import { NotificationType } from "../../../store/Query/types"
 import type { MutableRefObject } from "react"
 import {
   discardTransferSnapshot,
@@ -272,6 +276,10 @@ const createNotebookQueryKey = (
   runId: number,
 ): QueryKey => `notebook:${bufferId}:${cellId}:run-${runId}@0-0` as QueryKey
 
+// The query log entry of the notebook's script runs, one key per notebook.
+const createBatchSummaryQueryKey = (bufferId: number): QueryKey =>
+  `notebook:${bufferId}:script-summary@0-0` as QueryKey
+
 const createNotebookScopeKey = (bufferId: number, cellId: string): string =>
   `notebook:${bufferId}:${cellId}`
 
@@ -297,6 +305,7 @@ export const NotebookProvider: React.FC<{
     runImportedNotebookCells,
   } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
+  const dispatch = useDispatch()
   const batchExecutionRef = useRef<{
     controller: AbortController
     cellIds: ReadonlySet<string>
@@ -1248,12 +1257,27 @@ export const NotebookProvider: React.FC<{
           setBatchRun(null)
           setSharedConfirmation(null)
           if (sequentialStartedAt !== null) {
-            setBatchSummary(
-              formatScriptRunSummary(
-                (Date.now() - sequentialStartedAt) * 1e6,
-                successfulQueries,
-                failedQueries,
-                successfulQueries + failedQueries === cellIds.length,
+            const completed =
+              successfulQueries + failedQueries === cellIds.length
+            const summary = formatScriptRunSummary(
+              (Date.now() - sequentialStartedAt) * 1e6,
+              successfulQueries,
+              failedQueries,
+              completed,
+            )
+            setBatchSummary(summary)
+            // The notebook shows the summary briefly; the query log keeps
+            // it, as it keeps an editor script's.
+            dispatch(
+              storeActions.query.addNotification(
+                {
+                  query: createBatchSummaryQueryKey(bufferId),
+                  content: <Text color="contentPrimary">{summary}</Text>,
+                  type: completed
+                    ? NotificationType.SUCCESS
+                    : NotificationType.ERROR,
+                },
+                bufferId,
               ),
             )
           }
@@ -1271,6 +1295,7 @@ export const NotebookProvider: React.FC<{
   }, [
     bufferId,
     cellsRef,
+    dispatch,
     persistInterruptedRun,
     preview,
     quest,

@@ -2,6 +2,10 @@
 import React from "react"
 import { act, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+// NotebookProvider adds its script run summary to the query log.
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../src/store"
 import { renderComponent } from "../../../src/test/component"
 import {
   EditorProvider,
@@ -74,9 +78,11 @@ const mount = async () => {
     )
   }
   renderComponent(
-    <EditorProvider>
-      <Harness />
-    </EditorProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <EditorProvider>
+        <Harness />
+      </EditorProvider>
+    </Provider>,
   )
   await waitFor(() =>
     expect(screen.getByTestId("active")).toHaveTextContent(String(DASHBOARD)),

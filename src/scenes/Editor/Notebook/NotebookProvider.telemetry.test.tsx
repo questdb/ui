@@ -13,6 +13,10 @@ import {
   type NotebookActions,
 } from "./NotebookProvider"
 import { useCellRunActions } from "./cells/useCellRunActions"
+// NotebookProvider adds its script run summary to the query log.
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"
@@ -103,23 +107,25 @@ const mount = (sql = "select 1", result?: CellResult) => {
     return <Button onClick={gestures.runAll}>Run all</Button>
   }
   renderComponent(
-    <QuestContext.Provider
-      value={{
-        quest: questClient,
-        questExecution: coordinator,
-        buildVersion: { type: "oss", version: "test" },
-        commitHash: "test",
-      }}
-    >
-      <NotebookProvider
-        bufferId={42}
-        initialState={{
-          cells: [{ id: "c1", position: 0, value: sql, result }],
+    <Provider store={createStore(rootReducer)}>
+      <QuestContext.Provider
+        value={{
+          quest: questClient,
+          questExecution: coordinator,
+          buildVersion: { type: "oss", version: "test" },
+          commitHash: "test",
         }}
       >
-        <Harness />
-      </NotebookProvider>
-    </QuestContext.Provider>,
+        <NotebookProvider
+          bufferId={42}
+          initialState={{
+            cells: [{ id: "c1", position: 0, value: sql, result }],
+          }}
+        >
+          <Harness />
+        </NotebookProvider>
+      </QuestContext.Provider>
+    </Provider>,
   )
   return { actions: () => actions, coordinator }
 }

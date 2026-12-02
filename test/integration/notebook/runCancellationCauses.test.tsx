@@ -3,6 +3,10 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+// NotebookProvider adds its script run summary to the query log.
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../src/store"
 import { findHook, renderComponent } from "../../../src/test/component"
 import {
   EditorProvider,
@@ -211,25 +215,27 @@ const openConsole = async (server: HeldServer, tabs: Tabs) => {
   const consoleConfig: ConsoleConfig = { exampleDashboards: [example] }
   localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
   const view = renderComponent(
-    <SettingContext.Provider
-      value={{
-        settings: {},
-        preferences: {},
-        consoleConfig,
-        warnings: [],
-        refreshSettingsAndPreferences: () =>
-          Promise.resolve({ settings: {}, preferences: {} }),
-      }}
-    >
-      <ServerConnection quest={server.quest}>
-        <EditorProvider>
-          <NotebookWorkspaceBridge />
-          <OpenNotebook />
-          <Probe />
-          <AgentChangesProbe />
-        </EditorProvider>
-      </ServerConnection>
-    </SettingContext.Provider>,
+    <Provider store={createStore(rootReducer)}>
+      <SettingContext.Provider
+        value={{
+          settings: {},
+          preferences: {},
+          consoleConfig,
+          warnings: [],
+          refreshSettingsAndPreferences: () =>
+            Promise.resolve({ settings: {}, preferences: {} }),
+        }}
+      >
+        <ServerConnection quest={server.quest}>
+          <EditorProvider>
+            <NotebookWorkspaceBridge />
+            <OpenNotebook />
+            <Probe />
+            <AgentChangesProbe />
+          </EditorProvider>
+        </ServerConnection>
+      </SettingContext.Provider>
+    </Provider>,
   )
   await findHook("editor-ready")
   await waitFor(() => expect(getController(tabs.notebook)).toBeDefined())

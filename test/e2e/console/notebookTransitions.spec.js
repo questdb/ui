@@ -566,6 +566,16 @@ ${SQL_TWO}`,
         /^Running completed in .+ with 1 successful and 1 failed queries$/,
       )
     cy.then(() => expect(executions).to.deep.equal([first, second]))
+    // The query log keeps the summary after the notebook's line clears.
+    cy.getByDataHook("notebook-batch-status").should("not.exist")
+    cy.getByDataHook("expand-notifications").click()
+    cy.getByDataHook("notifications-expanded")
+      .find('[data-hook="success-notification"]')
+      .invoke("text")
+      .should(
+        "match",
+        /Running completed in .+ with 1 successful and 1 failed queries/,
+      )
   })
 
   for (const stopAfterFailure of [true, false]) {
@@ -644,6 +654,9 @@ ${SQL_TWO}`,
       "have.text",
       "Stopped after running 1 successful query",
     )
+    cy.getByDataHook("notifications-collapsed")
+      .find('[data-hook="error-notification"]')
+      .should("contain.text", "Stopped after running 1 successful query")
     cy.get('button[aria-label="Restore"]').click()
     cy.get("[data-notebook-cell]").eq(2).should("contain.text", "Not run")
     checkBatchPaneHeights(3)
