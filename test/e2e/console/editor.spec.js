@@ -496,9 +496,7 @@ describe("&query URL param", () => {
     )
 
     // When
-    cy.wrap(null).should(() =>
-      expect(validationReleases.length).to.be.greaterThan(0),
-    )
+    cy.wrap(null).should(() => expect(validationReleases).to.have.length(2))
     cy.then(() => validationReleases.forEach((release) => release()))
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
@@ -558,9 +556,7 @@ describe("&query URL param", () => {
     )
 
     // When
-    cy.wrap(null).should(() =>
-      expect(validationReleases.length).to.be.greaterThan(0),
-    )
+    cy.wrap(null).should(() => expect(validationReleases).to.have.length(2))
     cy.then(() => validationReleases.forEach((release) => release()))
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
