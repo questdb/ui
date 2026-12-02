@@ -1226,16 +1226,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   ) =>
     enqueueBufferRemoval(id, initiator, async (target, snapshot) => {
       if (target.archived) return
-      await updateBuffer(id, {
-        archived: true,
-        archivedAt: new Date().getTime(),
-        position: -1,
-        // An explicitly archived example becomes a recoverable personal copy.
-        // The example menu can then open a fresh copy of the template.
-        ...(target.templateId !== undefined ? { templateId: undefined } : {}),
-      })
-      // Reported as soon as the tab leaves the tab bar, not after the next tab
-      // is activated, so an agent never sees the tab gone but not closed.
+      // Reported before the tab leaves the tab bar, so an agent never sees the
+      // tab gone but not closed: the tab list shows the write before it is
+      // committed (Dexie's optimistic live queries).
       if (initiator === "user") {
         emitUserAction({
           kind: "user_archived_tab",
@@ -1244,6 +1237,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
           label: target.label,
         })
       }
+      await updateBuffer(id, {
+        archived: true,
+        archivedAt: new Date().getTime(),
+        position: -1,
+        // An explicitly archived example becomes a recoverable personal copy.
+        // The example menu can then open a fresh copy of the template.
+        ...(target.templateId !== undefined ? { templateId: undefined } : {}),
+      })
       // Before the switch unmounts the open notebook: its runs report the
       // archive, not the user leaving.
       if (target.notebookViewState) noteNotebookRemoval(id, "notebook_archived")
@@ -1336,6 +1337,19 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }: DeleteBufferOptions = {},
   ) => {
     const id = target.id as number
+    // The AI diff tab is not a user tab and agents never see it in
+    // <workspace>: its removal is not a user deletion, whatever path closed it.
+    // Reported before the tab leaves the tab bar, so an agent never sees the
+    // tab gone but not deleted: the tab list shows the delete before it is
+    // committed (Dexie's optimistic live queries).
+    if (initiator === "user" && !target.isPreviewBuffer) {
+      emitUserAction({
+        kind: "user_deleted_tab",
+        bufferId: id,
+        tabKind: tabKindOf(target),
+        label: target.label,
+      })
+    }
     await bufferStore.delete(id)
     // Before the switch unmounts the open notebook: its runs report the
     // deletion, not the user leaving.
@@ -1345,18 +1359,6 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     // row that no longer exists.
     if (id === temporaryBufferId) {
       setTemporaryBufferId(null)
-    }
-    // The AI diff tab is not a user tab and agents never see it in
-    // <workspace>: its removal is not a user deletion, whatever path closed it.
-    // Reported as soon as the tab leaves the tab bar, not after the next tab is
-    // activated, so an agent never sees the tab gone but not deleted.
-    if (initiator === "user" && !target.isPreviewBuffer) {
-      emitUserAction({
-        kind: "user_deleted_tab",
-        bufferId: id,
-        tabKind: tabKindOf(target),
-        label: target.label,
-      })
     }
     // The AI preview tab closes on the user's Accept, Reject, Send or X:
     // the tab it leaves for is the user's opening, not the agent's.

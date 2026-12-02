@@ -2724,6 +2724,63 @@ describe("EditorProvider: user actions", () => {
     // Then nothing is reported back as a user action
     expect(tabEvents()).toEqual([])
   })
+
+  it.each([
+    ["close", "user_archived_tab"],
+    ["delete", "user_deleted_tab"],
+  ] as const)(
+    "reports the user's %s by the time the tab leaves the tab list",
+    async (action, kind) => {
+      // Given a SQL tab next to the active one, whose removal is slow to be
+      // stored: the tab list shows a write before it is committed
+      const [, a] = await seed([{ value: "x" }, { label: "A", value: "a" }])
+      renderProvider()
+      await waitForReady()
+      let release: () => void = () => undefined
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const update = bufferStore.update
+      const remove = bufferStore.delete
+      const updateSpy = vi
+        .spyOn(bufferStore, "update")
+        .mockImplementation(async (id, payload) => {
+          const result = await update(id, payload)
+          if (payload.archived) await released
+          return result
+        })
+      const deleteSpy = vi
+        .spyOn(bufferStore, "delete")
+        .mockImplementation((id) => remove(id).then(() => released))
+      try {
+        // When the user closes or deletes it
+        let removing = Promise.resolve()
+        act(() => {
+          removing =
+            action === "close" ? editor.closeBuffer(a) : editor.deleteBuffer(a)
+        })
+
+        // Then it is reported once it has left the open tabs
+        await waitFor(() =>
+          expect(
+            editor.buffers.some(
+              (buffer) => buffer.id === a && !buffer.archived,
+            ),
+          ).toBe(false),
+        )
+        expect(tabEvents()).toEqual([
+          { kind, bufferId: a, tabKind: "sql", label: "A" },
+        ])
+        await act(async () => {
+          release()
+          await removing
+        })
+      } finally {
+        updateSpy.mockRestore()
+        deleteSpy.mockRestore()
+      }
+    },
+  )
 })
 
 describe("EditorProvider: example dashboards", () => {
