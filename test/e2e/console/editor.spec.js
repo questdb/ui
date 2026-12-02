@@ -370,6 +370,78 @@ describe("&query URL param", () => {
     cy.getGridRow(0).should("contain", "1")
   })
 
+  // A single shared statement stays in the SQL editor: the editor stays
+  // read-only, with the tabs locked, until the server has classified it.
+  it("keeps the editor read-only while a shared write statement is checked", () => {
+    // Given
+    const tableName = "share_link_a3"
+    cy.execAdminQuery(`DROP TABLE IF EXISTS ${tableName}`)
+    cy.execAdminQuery(`CREATE TABLE ${tableName} (val INT)`)
+    cy.execAdminQuery(`INSERT INTO ${tableName} VALUES (1)`)
+    const validationReleases = []
+    cy.intercept(
+      "/api/v1/sql/validate*",
+      (req) =>
+        new Cypress.Promise((resolve) => {
+          validationReleases.push(() => {
+            req.reply({ body: { queryType: "UPDATE" } })
+            resolve()
+          })
+        }),
+    )
+    const requests = []
+    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+      if (req.query.query.includes(tableName)) requests.push(req.query.query)
+    })
+    const query = `UPDATE ${tableName} SET val=999`
+
+    // When
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      {
+        url: `${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`,
+      },
+    )
+
+    // Then
+    cy.getEditorTabByTitle("Shared Query").should("have.attr", "active")
+    cy.getByDataHook("editor-tabs-disabled").should("be.visible")
+    cy.window().then((win) => {
+      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
+        true,
+      )
+    })
+    cy.getByDataHook("success-notification").should("not.exist")
+
+    // When
+    cy.wrap(null).should(() =>
+      expect(validationReleases.length).to.be.greaterThan(0),
+    )
+    cy.then(() => validationReleases.forEach((release) => release()))
+    cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
+    cy.wrap(requests).should("have.length", 0)
+
+    // Then
+    cy.getByDataHook("editor-tabs").should("be.visible")
+    cy.window().then((win) => {
+      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
+        false,
+      )
+    })
+
+    // When
+    cy.getByDataHook("share-link-confirmation-confirm").click()
+
+    // Then
+    cy.getByDataHook("success-notification").should("contain", query)
+    cy.execAdminQuery(`SELECT val FROM ${tableName}`)
+      .its("body.dataset")
+      .should("deep.eq", [[999]])
+    cy.wrap(requests).should("deep.eq", [query])
+    cy.execAdminQuery(`DROP TABLE ${tableName}`)
+  })
+
   it("asks before executing shared DML with SELECT in the notebook", () => {
     // Given
     const tableName = "share_link_a1"
