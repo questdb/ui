@@ -44,16 +44,17 @@ const recordSqlSentOverHttp = () => {
 // has opened. It may open after the console's last read, so the check waits
 // for its first message, SERVER_INFO, which counts in qwpBytes, and not for a
 // QWP answer. Logging out reloads the page and SSO sign-in loads it, so the
-// page counts only this sign-in's connections.
+// page counts only this sign-in's connections. The import panel sends a
+// current_user() query of its own at startup, so this one names its column.
 const expectCurrentUser = (user, sqlSentOverHttp) => {
   if (!sqlOverHttp)
     cy.window().its("__sqlRequests.qwpBytes").should("be.above", 0)
-  cy.executeSQL("select current_user();")
+  cy.executeSQL("select current_user() signed_in_user;")
   cy.getGridRow(0).should("contain.text", user)
   // QWP answered the query, unless the run sends its SQL over HTTP.
   cy.then(() =>
     expect(
-      sqlSentOverHttp.some((sql) => sql?.includes("current_user()")),
+      sqlSentOverHttp.some((sql) => sql?.includes("signed_in_user")),
       "current_user() sent over HTTP",
     ).to.equal(sqlOverHttp),
   )
