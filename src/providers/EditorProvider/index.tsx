@@ -193,6 +193,10 @@ export type EditorContext = {
       // after its archive_tab or delete_tab of the tab on screen) is named to
       // the runs of the notebooks it leaves and opens; a user's switch is not.
       initiator?: "user" | "agent"
+      // The removed tab this one replaces on screen. The console made that
+      // switch, not the user: an example requested on the removed tab is still
+      // opened on screen when it loads.
+      replacesRemovedId?: number
     },
   ) => Promise<boolean>
   takeNotebookBatch: (bufferId: number) => NotebookBatch | undefined
@@ -703,6 +707,17 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
           // Before the switch mounts the notebook it opens: its background
           // runs report the agent's own opening, not the user's.
           noteNotebookOpening(buffer.id as number, options?.initiator ?? "user")
+          const exampleRequest = lastExampleRequestRef.current
+          if (
+            exampleRequest &&
+            options?.replacesRemovedId !== undefined &&
+            exampleRequest.activeBufferId === options.replacesRemovedId
+          ) {
+            lastExampleRequestRef.current = {
+              ...exampleRequest,
+              activeBufferId: buffer.id,
+            }
+          }
           activeBufferRef.current = buffer
           focusEditorOnMountRef.current = options?.focus !== false
           setActiveBufferState(buffer)
@@ -1177,7 +1192,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         recentIds: recentBufferIdsRef.current,
         previewId: temporaryBufferId,
       })
-      await setActiveBuffer(nextActive ?? fallbackBuffer, { focus, initiator })
+      // A tab the user opened meanwhile, such as an example they clicked
+      // right after the close, stays on screen.
+      await setActiveBuffer(nextActive ?? fallbackBuffer, {
+        focus,
+        initiator,
+        replacesRemovedId: id,
+        canActivate: () => activeBufferRef.current.id === id,
+      })
     } else if (focus) {
       editorRef.current?.focus()
     }

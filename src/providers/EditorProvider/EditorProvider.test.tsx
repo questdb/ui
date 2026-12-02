@@ -3323,6 +3323,122 @@ describe("EditorProvider: example dashboards", () => {
     expect(await activeId()).toBe(other)
   })
 
+  it("opens a delayed example asked for while the tab on screen was closing", async () => {
+    // Given tab B on screen and an example whose file is still being fetched
+    const [first] = await seed(
+      [
+        { label: "A", value: "select 1" },
+        { label: "B", value: "select 2" },
+      ],
+      1,
+    )
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    let respond: (response: Response) => void = () => undefined
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (respond = resolve))),
+    )
+    const example = { id: "trades", title: "Trades", path: "t.json" }
+    renderProvider({ exampleDashboards: [example] })
+    await waitForReady()
+
+    // When the user closes B and asks for the example before the next tab is
+    // on screen, and the file arrives once the console has put A there
+    let closing = Promise.resolve()
+    let opening = Promise.resolve()
+    act(() => {
+      closing = editor.closeBuffer(editor.activeBuffer.id as number)
+      opening = editor.openExampleDashboard(example)
+    })
+    await act(async () => {
+      await closing
+    })
+    expect(editor.activeBuffer.id).toBe(first)
+    await act(async () => {
+      respond(new Response(JSON.stringify(exampleFile("Trades"))))
+      await opening
+    })
+
+    // Then the example opens on screen: the console moved the user to A, they
+    // did not move away from their request
+    expect(editor.activeBuffer.templateId).toBe(example.id)
+    expect(await activeId()).toBe(editor.activeBuffer.id)
+  })
+
+  it("keeps an example opened while the closed tab's replacement was being chosen", async () => {
+    // Given tab B on screen, A visited before it, and B closed by the user:
+    // the close has stored B as closed and read that B is the active tab, and
+    // has not switched to A yet
+    await seed([
+      { label: "A", value: "select 1" },
+      { label: "B", value: "select 2" },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(new Response(JSON.stringify(exampleFile("Trades")))),
+      ),
+    )
+    const example = { id: "trades", title: "Trades", path: "t.json" }
+    renderProvider({ exampleDashboards: [example] })
+    await waitForReady()
+    await act(async () => {
+      await editor.setActiveBuffer(editor.buffers[1])
+    })
+    const update = bufferStore.update
+    const getActiveId = bufferStore.getActiveId
+    let readAfterArchive = false
+    let activeIdRead: () => void = () => undefined
+    const activeIdWasRead = new Promise<void>((resolve) => {
+      activeIdRead = resolve
+    })
+    let release: () => void = () => undefined
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const updateSpy = vi
+      .spyOn(bufferStore, "update")
+      .mockImplementation(async (id, payload) => {
+        const result = await update(id, payload)
+        if (payload.archived) readAfterArchive = true
+        return result
+      })
+    const getActiveIdSpy = vi
+      .spyOn(bufferStore, "getActiveId")
+      .mockImplementation(() => {
+        if (!readAfterArchive) return getActiveId()
+        readAfterArchive = false
+        return getActiveId().then(async (value) => {
+          activeIdRead()
+          await released
+          return value
+        })
+      })
+    try {
+      let closing = Promise.resolve()
+      act(() => {
+        closing = editor.closeBuffer(editor.activeBuffer.id as number)
+      })
+      await activeIdWasRead
+
+      // When the user opens the example meanwhile, and the close goes on
+      await act(() => editor.openExampleDashboard(example))
+      expect(editor.activeBuffer.templateId).toBe(example.id)
+      await act(async () => {
+        release()
+        await closing
+      })
+
+      // Then the example stays on screen
+      expect(editor.activeBuffer.templateId).toBe(example.id)
+      expect(await activeId()).toBe(editor.activeBuffer.id)
+    } finally {
+      updateSpy.mockRestore()
+      getActiveIdSpy.mockRestore()
+    }
+  })
+
   it.each([
     { clicks: ["x", "y"], arrivals: ["x", "y"], active: "y" },
     { clicks: ["x", "y"], arrivals: ["y", "x"], active: "y" },
