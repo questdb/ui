@@ -341,7 +341,7 @@ describe("OIDC", () => {
       const sqlSentOverHttp = recordSqlSentOverHttp()
       interceptAuthorizationCodeRequest(`${baseUrl}?code=abcdefgh`)
       interceptTokenRequest({
-        access_token: "gslpJtzmmi6RwaPSx0dYGD4tEkom",
+        access_token: "gslpJtzmmi6RwaPSx0dYGD4tEkom", // gitleaks:allow
         token_type: "Bearer",
         expires_in: 300,
       })
