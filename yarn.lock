@@ -1776,10 +1776,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-interval-null.ae1319b.tgz::locator=%40questdb%2Fweb-console%40workspace%3A.":
-  version: 5.1.0-interval-null.ae1319b
-  resolution: "@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-interval-null.ae1319b.tgz#./vendor/questdb-browser-client-5.1.0-interval-null.ae1319b.tgz::hash=f5a3ba&locator=%40questdb%2Fweb-console%40workspace%3A."
-  checksum: 10/a5e81a0fe41242306c49210842f36cb2558c15392f2388c8bc06a9ace88e9de1b636d5620d54a956079768000e39ec618f0b94352484318d98610e5b87ca6297
+"@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-qwp-v3.4e20425.tgz::locator=%40questdb%2Fweb-console%40workspace%3A.":
+  version: 5.1.0-qwp-v3.4e20425
+  resolution: "@questdb/browser-client@file:./vendor/questdb-browser-client-5.1.0-qwp-v3.4e20425.tgz#./vendor/questdb-browser-client-5.1.0-qwp-v3.4e20425.tgz::hash=8b4f70&locator=%40questdb%2Fweb-console%40workspace%3A."
+  checksum: 10/ef4541b2fbb056655468c20ec04c97ab455e4b66ab78932cb1a72572d0debfa73dde7def6bea821d77ff935e9f9dca8c9e39bb74c9e758afa37875d7333c26c1
   languageName: node
   linkType: hard
 
@@ -1807,7 +1807,7 @@ __metadata:
     "@monaco-editor/react": "npm:^4.7.0"
     "@phosphor-icons/react": "npm:^2.1.10"
     "@popperjs/core": "npm:2.4.2"
-    "@questdb/browser-client": "file:./vendor/questdb-browser-client-5.1.0-interval-null.ae1319b.tgz"
+    "@questdb/browser-client": "file:./vendor/questdb-browser-client-5.1.0-qwp-v3.4e20425.tgz"
     "@questdb/sql-parser": "npm:0.1.22"
     "@radix-ui/react-alert-dialog": "npm:^1.1.15"
     "@radix-ui/react-context-menu": "npm:^2.2.16"
