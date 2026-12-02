@@ -12,6 +12,7 @@ import { bufferStore } from "../store/buffers"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import {
+  movedToAnotherTab,
   readyInBackgroundMessage,
   type ReadyInBackgroundCause,
 } from "../utils/notebooks/readyInBackground"
@@ -161,8 +162,11 @@ export const useMonitoringDashboard = () => {
       let tabChanged = false
       const canActivate = () => {
         targetChanged = !isCurrentTarget()
-        const active = getActiveBufferId()
-        tabChanged = active !== activeAtClick && active !== current.id
+        tabChanged = movedToAnotherTab(
+          getActiveBufferId(),
+          activeAtClick,
+          current.id,
+        )
         return (
           session.isCurrent() &&
           !targetChanged &&

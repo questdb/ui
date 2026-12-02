@@ -1172,3 +1172,88 @@ describe("every agent tool that runs a cell, when a script the user started owns
     },
   )
 })
+
+describe("the user's script handed to a notebook as its batch", () => {
+  // A transferred notebook's tab can be opened before the transfer activates
+  // it; the batch then reaches the notebook already on screen.
+  it.each([
+    { from: "from another tab", startOn: (tabs: Tabs) => tabs.sql },
+    {
+      from: "to the notebook already on screen",
+      startOn: (tabs: Tabs) => tabs.notebook,
+    },
+  ])("runs its queries once when activated $from", async ({ startOn }) => {
+    // Given the console on the SQL tab or on the notebook
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(startOn(tabs))) as Buffer,
+      )
+    })
+
+    // When the notebook is activated with the batch
+    let activated: boolean | undefined
+    await act(async () => {
+      activated = await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        {
+          notebookBatch: {
+            cells: [{ id: "c1", sql: SQL }],
+            stopAfterFailure: false,
+          },
+        },
+      )
+    })
+    act(() => server.answerValidations())
+
+    // Then the notebook runs the batch's query once, and the batch's script
+    // lock holds the tabs until the query ends
+    expect(activated).toBe(true)
+    await waitFor(() => expect(server.queries).toEqual([SQL]))
+    expect(editor.getTabsDisabled()).toBe(true)
+    act(() => server.completeQuery(0))
+    await waitFor(() => expect(editor.getTabsDisabled()).toBe(false))
+    expect(server.queries).toEqual([SQL])
+    unmount()
+  })
+
+  it("refuses a second batch for the notebook on screen while its batch runs", async () => {
+    // Given the open notebook running its batch's query
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    const batch = {
+      cells: [{ id: "c1", sql: SQL }],
+      stopAfterFailure: false,
+    }
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        { notebookBatch: batch },
+      )
+    })
+    act(() => server.answerValidations())
+    await waitFor(() => expect(server.queries).toEqual([SQL]))
+
+    // When the notebook is activated with another batch
+    let activated: boolean | undefined
+    await act(async () => {
+      activated = await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        { notebookBatch: batch },
+      )
+    })
+
+    // Then the activation is refused, and the running batch goes on alone
+    // and still holds the tabs
+    expect(activated).toBe(false)
+    expect(vi.mocked(server.quest.abort)).not.toHaveBeenCalled()
+    expect(editor.getTabsDisabled()).toBe(true)
+    act(() => server.completeQuery(0))
+    await waitFor(() => expect(editor.getTabsDisabled()).toBe(false))
+    expect(server.queries).toEqual([SQL])
+    unmount()
+  })
+})

@@ -292,6 +292,7 @@ export const NotebookProvider: React.FC<{
   const {
     updateBuffer,
     takeNotebookBatch,
+    notebookBatchQueued,
     setTabsDisabled,
     runImportedNotebookCells,
   } = useEditor()
@@ -1065,6 +1066,9 @@ export const NotebookProvider: React.FC<{
     applyTransition: applyTransitionPersisted,
   }
 
+  // Takes a batch queued before the notebook mounted, or one queued while it
+  // is on screen. A batch is never queued for the open notebook while a
+  // script holds the tabs, so this never stops a running batch.
   useEffect(() => {
     if (preview) return
     const plan = takeNotebookBatch(bufferId)
@@ -1272,6 +1276,7 @@ export const NotebookProvider: React.FC<{
     quest,
     setTabsDisabled,
     takeNotebookBatch,
+    notebookBatchQueued,
     warnPersistFailure,
   ])
 

@@ -24,6 +24,7 @@ import { SessionEndedError } from "../modules/OAuth2/session"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
 import {
+  movedToAnotherTab,
   readyInBackgroundMessage,
   type ReadyInBackgroundCause,
 } from "../utils/notebooks/readyInBackground"
@@ -74,7 +75,8 @@ export const useNotebookTransfer = () => {
     if (transferBusy) return
     setTransferBusy(true)
     // The user's tab at the click. The notebook comes to the front only while
-    // that tab is still active; after a switch it stays in the background.
+    // that tab is still active; after a switch it stays in the background,
+    // unless the user switched to the new notebook itself.
     const startedOnBufferId = getActiveBufferId()
     const session = authSessionState.capture()
     const abort = new AbortController()
@@ -180,10 +182,15 @@ export const useNotebookTransfer = () => {
         )
       // A script or query started while the results were saved would be
       // aborted by switching away from the editor, and a user who moved to
-      // another tab keeps it. The notebook stays in the tab bar instead.
+      // another tab keeps it. The notebook stays in the tab bar instead. A
+      // user who already opened the notebook gets its batch there.
       let tabChanged = false
       const canActivate = () => {
-        tabChanged = getActiveBufferId() !== startedOnBufferId
+        tabChanged = movedToAnotherTab(
+          getActiveBufferId(),
+          startedOnBufferId,
+          bufferId,
+        )
         return (
           session.isCurrent() &&
           !isEditorBusy() &&

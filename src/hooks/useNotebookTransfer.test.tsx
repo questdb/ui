@@ -613,6 +613,75 @@ describe("notebook transfer activation", () => {
     },
   )
 
+  // The new tab is in the tab bar while the results are written: a user who
+  // opens it is already looking at the notebook, as the transfer would show it.
+  it.each(
+    entryPoints.flatMap((entry) => [
+      { ...entry, when: "before the activation", activeAtLookup: 42 },
+      { ...entry, when: "while the activation waits", activeAtLookup: 1 },
+    ]),
+  )(
+    "treats the user opening the new notebook's tab $when as opening it: $source",
+    async ({ request, activeAtLookup }) => {
+      // Given a transfer started on tab 1, whose notebook lookup is pending
+      const lookup = deferred<unknown>()
+      mocks.getById.mockReturnValue(lookup.promise)
+      // The switch queue runs the activation after the user's own switch to
+      // the new tab, 42.
+      mocks.setActiveBuffer.mockImplementation(
+        (_buffer, options?: { canActivate?: () => boolean }) => {
+          mocks.activeBufferId = 42
+          return Promise.resolve(options?.canActivate?.() ?? true)
+        },
+      )
+      const hook = mount()
+      let transfer!: Promise<void>
+      await act(async () => {
+        transfer = hook().transfer(request)
+        await Promise.resolve()
+      })
+      expect(mocks.getById).toHaveBeenCalledWith(42)
+
+      // When the user opens the new tab before the lookup ends, or only while
+      // the activation waits in the switch queue
+      mocks.activeBufferId = activeAtLookup
+      await act(async () => {
+        lookup.resolve({ id: 42, label: "Notebook" })
+        await transfer
+      })
+
+      // Then the transfer hands the notebook (and its batch, if any) to the
+      // activation and counts as opened: no toast, no failure event
+      expect(mocks.setActiveBuffer).toHaveBeenCalledWith(
+        { id: 42, label: "Notebook" },
+        expect.objectContaining(
+          request.runBatch
+            ? {
+                focus: true,
+                notebookBatch: {
+                  ...request.runBatch,
+                  cells: [{ id: "c1", sql: "select 1" }],
+                },
+              }
+            : { focus: true },
+        ),
+      )
+      expect(mocks.info).not.toHaveBeenCalled()
+      expect(mocks.error).not.toHaveBeenCalled()
+      expect(trackEvent).not.toHaveBeenCalledWith(
+        ConsoleEvent.NOTEBOOK_TRANSFER_FAILED,
+        expect.anything(),
+      )
+      expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_TRANSFER, {
+        source: request.source,
+        notebookId: 42,
+        cellCount: 1,
+        capturedResults: 0,
+      })
+      expect(mocks.activeBufferId).toBe(42)
+    },
+  )
+
   it.each(entryPoints)(
     "brings the notebook to the front while the user's tab is still active: $source",
     async ({ request }) => {

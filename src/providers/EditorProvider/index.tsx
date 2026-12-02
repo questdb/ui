@@ -195,6 +195,9 @@ export type EditorContext = {
     },
   ) => Promise<boolean>
   takeNotebookBatch: (bufferId: number) => NotebookBatch | undefined
+  // Changes when a batch is queued for the notebook already on screen, which
+  // then takes it as a notebook takes one when it mounts.
+  notebookBatchQueued: number
   addBuffer: (
     buffer?: Partial<Buffer>,
     options?: {
@@ -274,6 +277,7 @@ const defaultValues = {
   getTabsDisabled: () => false,
   setActiveBuffer: () => Promise.resolve(false),
   takeNotebookBatch: () => undefined,
+  notebookBatchQueued: 0,
   addBuffer: () => Promise.resolve(fallbackBuffer),
   addOrReuseBuffer: () =>
     Promise.resolve({ buffer: fallbackBuffer, count: 1, reused: false }),
@@ -501,6 +505,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   )?.value
 
   const [activeBuffer, setActiveBufferState] = useState<Buffer>(fallbackBuffer)
+  const [notebookBatchQueued, setNotebookBatchQueued] = useState(0)
   const activeIsNotebook = !!activeBuffer.notebookViewState
   const canRerunResult =
     activeBuffer.editorViewState !== undefined && !activeBuffer.isTemporary
@@ -612,6 +617,18 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     (buffer, options) => {
       const switchBuffer = async () => {
         const canActivate = options?.canActivate
+        // A Run gesture belongs to this activation only. Reopening the
+        // notebook later must never replay its SQL.
+        const queueNotebookBatch = () => {
+          notebookBatchRef.current =
+            options?.notebookBatch && typeof buffer.id === "number"
+              ? {
+                  bufferId: buffer.id,
+                  batch: options.notebookBatch,
+                  session: authSessionState.capture(),
+                }
+              : undefined
+        }
         try {
           const currentActiveBufferId = (await bufferStore.getActiveId())?.value
           if (canActivate && !canActivate()) return false
@@ -623,8 +640,16 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               buffer.id === currentActiveBufferId &&
               activeBufferRef.current.id === buffer.id
             ) {
+              // The open notebook takes a new batch at once, which would stop
+              // the script holding the tabs.
+              if (options?.notebookBatch && tabsDisabledRef.current)
+                return false
               activeBufferRef.current = buffer
               setActiveBufferState(buffer)
+              if (options?.notebookBatch) {
+                queueNotebookBatch()
+                setNotebookBatchQueued((count) => count + 1)
+              }
               return true
             }
           }
@@ -657,16 +682,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
             !previousBuffer.isTemporary
               ? pushRecentBuffer(recentIds, previousBuffer.id as number)
               : recentIds
-          // A Run gesture belongs to this activation only. Reopening the
-          // notebook later must never replay its SQL.
-          notebookBatchRef.current =
-            options?.notebookBatch && typeof buffer.id === "number"
-              ? {
-                  bufferId: buffer.id,
-                  batch: options.notebookBatch,
-                  session: authSessionState.capture(),
-                }
-              : undefined
+          queueNotebookBatch()
           // Before the switch unmounts the open notebook: its runs report the
           // agent's switch, not the user leaving.
           if (
@@ -1769,6 +1785,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         getTabsDisabled,
         setActiveBuffer,
         takeNotebookBatch,
+        notebookBatchQueued,
         addBuffer,
         addOrReuseBuffer,
         deleteBuffer,

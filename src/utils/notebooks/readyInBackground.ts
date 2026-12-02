@@ -12,3 +12,12 @@ export const readyInBackgroundMessage = (
   cause === "tab_changed"
     ? `${label} is ready. Open its tab to see it.`
     : `${label} is ready. Open its tab once the running queries finish.`
+
+// Whether the user (or agent) moved on from the tab active at the click. Only
+// a switch to another tab counts: one to the ready notebook itself shows it
+// already, as bringing it to the front would.
+export const movedToAnotherTab = (
+  activeBufferId: number | undefined,
+  activeAtClick: number | undefined,
+  readyBufferId: number | undefined,
+) => activeBufferId !== activeAtClick && activeBufferId !== readyBufferId
