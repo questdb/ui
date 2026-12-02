@@ -51,8 +51,9 @@ const createTab = (label, sql) => {
   cy.getEditorTabByTitle(label).should("have.attr", "active")
 }
 
-// Open tabs as [label, position] pairs read from IndexedDB, polled until they
-// match: deletes compact the positions after the tab bar has updated.
+// The user's open tabs (not the AI diff tab) as [label, position] pairs read
+// from IndexedDB, polled until they match: deletes compact the positions after
+// the tab bar has updated.
 const waitForOpenPositions = (expected) =>
   cy.window().then((win) => {
     const deadline = Date.now() + 8000
@@ -72,7 +73,7 @@ const waitForOpenPositions = (expected) =>
             database.close()
             resolve(
               rows.result
-                .filter((buffer) => !buffer.archived)
+                .filter((buffer) => !buffer.archived && !buffer.isPreviewBuffer)
                 .sort((left, right) => left.position - right.position)
                 .map((buffer) => [buffer.label, buffer.position]),
             )
@@ -141,9 +142,27 @@ const confirmDeleteTab = (label) => {
   cy.getByDataHook("tabs-panel-delete-confirm").click()
 }
 
+// Close, Reopen and Delete accept one click per 500 ms across every row
+// (ROW_ACTION_CLICK_WINDOW_MS), so a double-click acts once. noteRowAction
+// records when the last accepted action was seen to take effect, which is
+// after the app accepted it; afterRowActionWindow waits out what is left of
+// that window before the next action.
+const ROW_ACTION_CLICK_WINDOW_MS = 500
+let lastRowActionAt = -Infinity
+const noteRowAction = () =>
+  cy.then(() => {
+    lastRowActionAt = Date.now()
+  })
+const afterRowActionWindow = () =>
+  cy.then(() => {
+    const left = lastRowActionAt + ROW_ACTION_CLICK_WINDOW_MS + 50 - Date.now()
+    if (left > 0) cy.wait(left)
+  })
+
 const closeFromPanel = (label) => {
   openRow(label).find('[data-hook="tabs-panel-close"]').click()
   cy.getEditorTabByTitle(label).should("not.exist")
+  noteRowAction()
 }
 
 // A person's double-click: two clicks on the same spot, slow enough for the
@@ -195,7 +214,7 @@ describe("tabs panel", () => {
     createTab("Beta", "select 2;")
     createTab("Gamma", "select 3;")
     closeFromPanel("Alpha")
-    cy.wait(1100)
+    afterRowActionWindow()
     closeFromPanel("Beta")
 
     // Then closed tabs are not listed by default
@@ -314,7 +333,7 @@ describe("tabs panel", () => {
     includeClosed()
 
     // When the user reopens it from its row, past the double-click window
-    cy.wait(600)
+    afterRowActionWindow()
     closedRow("Alpha").find('[data-hook="tabs-panel-reopen"]').click()
 
     // Then it is active and placed after the other open tabs
@@ -342,13 +361,15 @@ describe("tabs panel", () => {
 
     // Then it is gone for good
     cy.get('[data-hook="tabs-panel-closed-row"]').should("not.exist")
+    noteRowAction()
 
     // When the user deletes two open tabs in the middle, confirming each
-    cy.wait(600)
+    afterRowActionWindow()
     openRow("Beta").find('[data-hook="tabs-panel-delete"]').click()
     confirmDeleteTab("Beta")
     cy.getEditorTabByTitle("Beta").should("not.exist")
-    cy.wait(600)
+    noteRowAction()
+    afterRowActionWindow()
     openRow("Gamma").find('[data-hook="tabs-panel-delete"]').click()
     confirmDeleteTab("Gamma")
 
@@ -378,6 +399,7 @@ describe("tabs panel", () => {
     // When a keyboard user closes another tab from its row
     chooseRowAction(openRow("Alpha"), "Close tab")
     cy.getEditorTabByTitle("Alpha").should("not.exist")
+    noteRowAction()
 
     // Then focus stays in the panel, on a neighbouring row, and typing does
     // not reach the active tab's SQL
@@ -388,7 +410,7 @@ describe("tabs panel", () => {
 
     // When the user deletes the active tab from its row, and confirms with
     // the keyboard (the dialog opens on Keep)
-    cy.wait(600)
+    afterRowActionWindow()
     chooseRowAction(openRow("Beta"), "Delete tab")
     cy.getByDataHook("tabs-panel-delete-dismiss").should("have.focus")
     cy.realPress("Tab")
@@ -406,11 +428,11 @@ describe("tabs panel", () => {
     createTab("Alpha", "select 1;")
     createTab("Beta", "select 2;")
     closeFromPanel("Alpha")
-    cy.wait(600)
+    afterRowActionWindow()
     closeFromPanel("Beta")
     includeClosed()
     cy.get('[data-hook="tabs-panel-closed-row"]').should("have.length", 2)
-    cy.wait(600)
+    afterRowActionWindow()
 
     // When the user double-clicks Delete on the first closed row
     doubleClickLikeAPerson(() =>
@@ -432,7 +454,14 @@ describe("tabs panel", () => {
     createTab("Alpha", "select 1;")
     createTab("Beta", "select 2;")
     createTab("Gamma", "select 3;")
-    cy.wait(600)
+    cy.get(`[data-hook="tabs-panel-open-row"] ${ROW}`).should(($rows) => {
+      expect([...$rows].map((row) => row.textContent)).to.deep.equal([
+        "SQL",
+        "Alpha",
+        "Beta",
+        "Gamma",
+      ])
+    })
 
     // When the user double-clicks Close on Alpha's row (the second open row)
     doubleClickLikeAPerson(() =>
@@ -694,6 +723,17 @@ describe("tabs panel example dashboards", () => {
     ],
   }
 
+  // The auto-open is decided when the console mounts, which fetches the
+  // example file at once, before the editor shows. So no new request for the
+  // file by a load whose editor is visible means it will not open the example.
+  const reloadWithoutFetching = (alias) =>
+    cy.get(`@${alias}.all`).then((requests) => {
+      const before = requests.length
+      cy.reload()
+      cy.getEditorContent().should("be.visible")
+      cy.get(`@${alias}.all`).should("have.length", before)
+    })
+
   beforeEach(() => {
     cy.intercept(
       { method: "GET", url: `${baseUrl}/assets/console-configuration.json` },
@@ -744,11 +784,9 @@ describe("tabs panel example dashboards", () => {
     cy.getEditorTabs().should("have.length", 1)
     cy.getEditorTabByTitle("SQL").should("have.attr", "active")
     cy.waitForActiveBufferValue("")
-    cy.reload()
-    cy.getEditorContent().should("be.visible")
+    reloadWithoutFetching("getTradesExample")
 
     // Then it does not open again on its own
-    cy.wait(1500)
     cy.getEditorTabs().should("have.length", 1)
     cy.getEditorTabByTitle("SQL").should("have.attr", "active")
   })
@@ -785,7 +823,7 @@ describe("tabs panel example dashboards", () => {
     cy.intercept(
       { method: "GET", url: `${baseUrl}/assets/examples/trades.json` },
       { statusCode: 404, body: "" },
-    )
+    ).as("getMissingTradesExample")
 
     // When a first-time visitor loads the console
     cy.handleStorageAndVisit(baseUrl, true, {})
@@ -800,9 +838,7 @@ describe("tabs panel example dashboards", () => {
     )
 
     // And a reload does not try again
-    cy.reload()
-    cy.getEditorContent().should("be.visible")
-    cy.wait(1000)
+    reloadWithoutFetching("getMissingTradesExample")
     cy.get(".Toastify").should("not.contain", "Could not open")
   })
 
@@ -827,14 +863,15 @@ describe("tabs panel example dashboards", () => {
       .find('[data-hook="loading-spinner"]')
       .should("be.visible")
 
-    // And one notebook opens
+    // And one notebook opens: the row stops loading once the one open,
+    // its tab included, has finished
     cy.wait("@getSlowTradesExample")
     cy.getEditorTabByTitle("Trades overview").should("have.attr", "active")
-    cy.wait(1000)
-    cy.getEditorTabs().should("have.length", 2)
     cy.getByDataHook("tabs-panel-example-list")
       .contains(ROW, "Trades overview")
       .should("not.have.attr", "aria-busy")
+    cy.getEditorTabs().should("have.length", 2)
+    cy.get("@getSlowTradesExample.all").should("have.length", 1)
   })
 
   it("does not show the notebook onboarding modal when examples are configured", () => {
@@ -851,10 +888,10 @@ describe("tabs panel example dashboards", () => {
     cy.loginWithUserAndPassword()
     cy.getEditorContent().should("be.visible")
 
-    // Then no onboarding dialog appears, and the console is usable
-    cy.wait(1000)
-    cy.contains("Introducing Notebooks").should("not.exist")
+    // Then no onboarding dialog appears (it opens, or not, as the console
+    // mounts), and the console is usable
     cy.getByDataHook("tabs-panel").should("be.visible")
+    cy.contains("Introducing Notebooks").should("not.exist")
   })
 
   it("opens the Tabs panel by default until a panel choice is stored, and a narrow window's hide is one", () => {
@@ -1081,11 +1118,9 @@ describe("tabs panel example dashboards", () => {
     // When the visitor empties the workspace and comes back
     cy.clearEditor()
     cy.waitForActiveBufferValue("")
-    cy.reload()
-    cy.getEditorContent().should("be.visible")
+    reloadWithoutFetching("getTradesExample")
 
     // Then the example still does not open on its own
-    cy.wait(1500)
     cy.getEditorTabs().should("have.length", 1)
     cy.getEditorTabByTitle("SQL").should("have.attr", "active")
   })
@@ -1461,7 +1496,12 @@ describe("AI diff tab", () => {
     // Then the list and the tab bar agree, and the diff tab is still last
     expectPanelLabels(["Beta", "SQL"])
     expectTabTitles(["Beta", "SQL", "AI Suggestion"])
-    cy.wait(500)
+
+    // And they still agree once the new order is stored
+    waitForOpenPositions([
+      ["Beta", 0],
+      ["SQL", 1],
+    ])
     expectPanelLabels(["Beta", "SQL"])
     setViewMode("groups")
 
@@ -1521,7 +1561,6 @@ describe("AI diff tab", () => {
     // While deleting one of the user's tabs is reported (control)
     createTab("Gamma", "select 3;")
     openTabsPanel()
-    cy.wait(600)
     openRow("Gamma").find('[data-hook="tabs-panel-delete"]').click()
     confirmDeleteTab("Gamma")
     cy.getEditorTabByTitle("Gamma").should("not.exist")
