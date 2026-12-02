@@ -353,6 +353,7 @@ const MonacoEditor = ({
   const requestRef = useRef(request)
   const inflightQueryRef = useRef<InflightQuery | null>(null)
   const runSeqRef = useRef(0)
+  const settledRunCountRef = useRef(0)
   const queryNotificationsRef = useRef(queryNotifications)
   const activeNotificationRef = useRef(activeNotification)
   const canUseAIRef = useRef(canUseAI)
@@ -1170,11 +1171,20 @@ const MonacoEditor = ({
         window.clearTimeout(cursorChangeTimeoutRef.current)
       }
 
+      const settledRunCountAtMove = settledRunCountRef.current
       cursorChangeTimeoutRef.current = window.setTimeout(() => {
         syncQueriesToRun(editor, runWithSelectionModeRef.current)
 
         if (monacoRef.current && editorRef.current) {
-          applyLineMarkings(monaco, editor, e.source)
+          // A run that settled after this move has just shown its
+          // notification; the earlier move must not replace it.
+          applyLineMarkings(
+            monaco,
+            editor,
+            settledRunCountRef.current === settledRunCountAtMove
+              ? e.source
+              : "run-finished",
+          )
         }
         cursorChangeTimeoutRef.current = null
       }, 50)
@@ -2182,6 +2192,7 @@ const MonacoEditor = ({
           if (!isCurrentRun()) {
             return { inflightQuery: null, currentQueryKey: parentQueryKey }
           }
+          settledRunCountRef.current += 1
           if (notificationTimeoutRef.current) {
             window.clearTimeout(notificationTimeoutRef.current)
             notificationTimeoutRef.current = null

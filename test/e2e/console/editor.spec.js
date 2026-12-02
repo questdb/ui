@@ -2472,6 +2472,11 @@ describe("editor browser interactions", () => {
 
     // And no success glyph is drawn for the edited query
     cy.get(".glyph-run-icon.success").should("not.exist")
+
+    // And the result stays in the log once the edited query is validated,
+    // after the cursor moves made before the result have been handled
+    cy.getErrorMarker().should("be.visible")
+    cy.getByDataHook("success-notification").should("contain", "select 1")
   })
   it("keeps the cursor where the user types when the query fails after an edit", () => {
     // Given a running query that will fail
