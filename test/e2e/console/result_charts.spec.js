@@ -53,6 +53,12 @@ const loadChartConsole = (count, valueColumn) => {
 const chartCanvas = () => cy.getByDataHook("draw-canvas").find("canvas")
 const resetZoom = () =>
   cy.get('[data-notebook-cell] button[aria-label="Reset zoom"]')
+// A cell widened past the expanded tier swaps in the labelled toolbar, Reset
+// zoom included, one debounce after the chart itself resized.
+const expandedCellToolbar = () =>
+  cy
+    .get('[data-notebook-cell] button[aria-label="View chart"]')
+    .should("contain.text", "Chart")
 
 describe("questdb charts", () => {
   it("should render the chart after a successful query invocation", () => {
@@ -144,6 +150,7 @@ describe("chart zoom across viewport changes", () => {
             1500,
           )
         })
+        expandedCellToolbar()
 
         // Then
         chartPointValue(0.1).should("be.closeTo", zoomedStart, 15)
