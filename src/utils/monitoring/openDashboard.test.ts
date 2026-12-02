@@ -7,7 +7,7 @@ import type {
   CellRunOutcome,
   runCellsAfterApply,
 } from "../notebooks/runCellsAfterApply"
-import { MOUNTED_MID_RUN_NOTE } from "../../scenes/Editor/Notebook/notebookUtils"
+import type { RunCellSummary } from "../notebooks/notebookController"
 import {
   openMonitoringDashboard,
   type MonitoringRequest,
@@ -47,11 +47,10 @@ const add = vi.fn(async (partial?: Partial<Buffer>) => {
   const id = await db.buffers.add(buffer)
   return { buffer: { ...buffer, id }, count: 1, reused: false }
 })
-const summary = (note?: string) => ({
+const summary = (): RunCellSummary => ({
   success: true,
   queryCount: 1,
   results: [],
-  ...(note ? { unverified: true, note, interruption: "mounted" as const } : {}),
 })
 // A committed run stamps run history on its cells, as the real runner does.
 const commitRuns = async (
@@ -120,14 +119,15 @@ describe("opening a monitoring dashboard", () => {
     expect((await db.buffers.get(first!.buffer.id!))?.archived).toBe(true)
   })
 
-  it("runs a created dashboard's grid cells once, like an applied agent notebook", async () => {
+  it("runs a created dashboard's grid cells once, as the console's automatic run", async () => {
     const onProgress = vi.fn()
     const created = await openMonitoringDashboard(request, add, onProgress)
     expect(onProgress).toHaveBeenCalledTimes(1)
     expect(runner.run).toHaveBeenCalledTimes(1)
     const [bufferId, cells, signal, gate] = runner.run.mock.calls[0]
     expect(bufferId).toBe(created?.buffer.id)
-    expect(signal).toBeInstanceOf(AbortSignal)
+    // runConsoleCells: no signal of its own, the user's auto-run gate.
+    expect(signal).toBeUndefined()
     expect(gate).toEqual({ kind: "autoRun", initiator: "user" })
     // Grid SQL cells only: charts draw themselves, markdown is prose.
     const view = created!.buffer.notebookViewState!
@@ -135,9 +135,7 @@ describe("opening a monitoring dashboard", () => {
       (cell) => cell.type !== "markdown" && cell.mode !== "draw",
     )
     expect(grids.length).toBeGreaterThan(0)
-    expect(cells).toEqual(
-      grids.map((cell) => ({ cellId: cell.id, sql: cell.value })),
-    )
+    expect(cells).toEqual(grids.map((cell) => ({ cellId: cell.id })))
 
     // Reusing the open dashboard runs nothing and reports no creation.
     expect(
@@ -147,40 +145,84 @@ describe("opening a monitoring dashboard", () => {
     expect(onProgress).toHaveBeenCalledTimes(1)
   })
 
-  // The tab is in the tab bar while the first runs are in flight. Opening it
-  // then refuses those runs' background results; nothing else would ever run
-  // the cells, so the open runs them again, now in the open notebook.
-  it("runs again the cells whose first run the user interrupted by opening the tab", async () => {
-    runner.run.mockImplementationOnce((_bufferId, cells) =>
-      Promise.resolve(
-        cells.map(
-          ({ cellId }, index): CellRunOutcome => ({
-            cellId,
-            summary: summary(index === 0 ? MOUNTED_MID_RUN_NOTE : undefined),
-          }),
+  // The tab is in the tab bar while the first runs are in flight. A result
+  // dropped because the tab was opened, left or switched away from then
+  // would leave its cell empty for good (its auto-refresh starts only once
+  // it has a result), so those cells run once more: the console's retry set.
+  const FIRST_RUN_ENDINGS: Array<{
+    ending: string
+    summary: Partial<RunCellSummary>
+    retried: boolean
+  }> = [
+    {
+      ending: "the user opened the tab",
+      summary: { unverified: true, interruption: "mounted" },
+      retried: true,
+    },
+    {
+      ending: "the agent's tab tool opened the tab",
+      summary: { unverified: true, interruption: "agent_opened" },
+      retried: true,
+    },
+    {
+      ending: "the user changed the open notebook",
+      summary: { unverified: true, interruption: "user_changed" },
+      retried: true,
+    },
+    {
+      ending: "the user left the open tab",
+      summary: { cancelled: "notebook_left" },
+      retried: true,
+    },
+    {
+      ending: "the agent switched away from the open tab",
+      summary: { cancelled: "agent_switched" },
+      retried: true,
+    },
+    {
+      ending: "the user edited the cell",
+      summary: { unverified: true, interruption: "cell_changed" },
+      retried: false,
+    },
+    {
+      ending: "the user pressed Stop",
+      summary: { cancelled: "cancelled" },
+      retried: false,
+    },
+  ]
+
+  it.each(FIRST_RUN_ENDINGS)(
+    "runs a cell again only when its first run's result was dropped: $ending",
+    async ({ summary: ending, retried }) => {
+      // Given a first run of the first grid cell that ends so
+      runner.run.mockImplementationOnce((_bufferId, cells) =>
+        Promise.resolve(
+          cells.map(
+            ({ cellId }, index): CellRunOutcome => ({
+              cellId,
+              summary: {
+                ...summary(),
+                ...(index === 0 ? { success: false, ...ending } : {}),
+              },
+            }),
+          ),
         ),
-      ),
-    )
-    runner.run.mockImplementationOnce((_bufferId, cells) =>
-      Promise.resolve(
-        cells.map(
-          ({ cellId }): CellRunOutcome => ({ cellId, summary: summary() }),
-        ),
-      ),
-    )
-    const created = await openMonitoringDashboard(request, add)
-    expect(runner.run).toHaveBeenCalledTimes(2)
-    const [firstCells] = [runner.run.mock.calls[0][1]]
-    const [, retriedCells, , gate] = runner.run.mock.calls[1]
-    expect(retriedCells).toEqual([firstCells[0]])
-    expect(gate).toEqual({ kind: "autoRun", initiator: "user" })
-    expect(created?.runs).toHaveLength(firstCells.length)
-    expect(
-      created?.runs?.every(
-        (run) => "summary" in run && !run.summary.unverified,
-      ),
-    ).toBe(true)
-  })
+      )
+
+      // When the dashboard is created
+      const created = await openMonitoringDashboard(request, add)
+
+      // Then that cell alone runs once more, and its final outcome is
+      // reported
+      const [, firstCells] = runner.run.mock.calls[0]
+      expect(runner.run.mock.calls.map(([, cells]) => cells)).toEqual(
+        retried ? [firstCells, [firstCells[0]]] : [firstCells],
+      )
+      expect(created?.runs).toHaveLength(firstCells.length)
+      const first = created!.runs![0]
+      expect("summary" in first && first.summary.success).toBe(retried)
+    },
+  )
 
   it("isolates kinds and names", async () => {
     const first = await openMonitoringDashboard(request, add)
