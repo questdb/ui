@@ -470,7 +470,12 @@ describe("monitoring telemetry", () => {
         })
         expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
         expect(openEvents()).toBe(0)
-        expect(mocks.info).toHaveBeenCalledTimes(1)
+        // The lock may come from a notebook batch, not the SQL editor.
+        expect(mocks.info.mock.calls).toEqual([
+          [
+            "trades · monitoring is ready. Open its tab once the running queries finish.",
+          ],
+        ])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
           expect.objectContaining({

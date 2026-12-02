@@ -182,7 +182,7 @@ export const useMonitoringDashboard = () => {
         }
         trackFailure("editor_running")
         toast.info(
-          `${current.label} is ready. Open its tab once the editor finishes running.`,
+          `${current.label} is ready. Open its tab once the running queries finish.`,
         )
         return
       }
