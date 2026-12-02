@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { QWP_COLUMN_TYPE } from "@questdb/browser-client"
+import { QWP_COLUMN_TYPE, QWP_INTERVAL_UNIT } from "@questdb/browser-client"
 import {
   cellFormatter,
   columnDefinition,
@@ -231,6 +231,10 @@ describe("cells", () => {
     expect(format(QWP_COLUMN_TYPE.DECIMAL64, null)).toBe(null)
   })
 
+  it("sends every value of an untyped NULL column as null", () => {
+    expect(format(QWP_COLUMN_TYPE.NULL, null)).toBe(null)
+  })
+
   it("rejects a column type it cannot render", () => {
     expect(() => cellFormatter({ name: "c", type: 0x7f as never })).toThrow(
       QwpUnsupportedColumnError,
@@ -238,9 +242,96 @@ describe("cells", () => {
   })
 })
 
+describe("INTERVAL cells", () => {
+  const { MICROS, NANOS, RAW } = QWP_INTERVAL_UNIT
+
+  // Values QuestDB returned for the same rows over QWP and `/exec`: each bound
+  // quoted, timestamps cut to the millisecond whatever their unit.
+  it.each([
+    [
+      MICROS,
+      "1704164645123456",
+      "1704164645987654",
+      "('2024-01-02T03:04:05.123Z', '2024-01-02T03:04:05.987Z')",
+    ],
+    [
+      MICROS,
+      "-2194729076543211",
+      "-1",
+      "('1900-06-15T01:02:03.456Z', '1969-12-31T23:59:59.999Z')",
+    ],
+    [
+      MICROS,
+      "-1001",
+      "-999",
+      "('1969-12-31T23:59:59.998Z', '1969-12-31T23:59:59.999Z')",
+    ],
+    [
+      MICROS,
+      "-62198755200000000",
+      "-62167219200000000",
+      "('000-1-01-01T00:00:00.000Z', '0001-01-01T00:00:00.000Z')",
+    ],
+    [
+      MICROS,
+      "253402300799999999",
+      "253402300800000000",
+      "('9999-12-31T23:59:59.999Z', '10000-01-01T00:00:00.000Z')",
+    ],
+    [
+      NANOS,
+      "1704164645123456789",
+      "1704164645999999999",
+      "('2024-01-02T03:04:05.123Z', '2024-01-02T03:04:05.999Z')",
+    ],
+    [
+      NANOS,
+      "-2194729076543210877",
+      "-999999",
+      "('1900-06-15T01:02:03.456Z', '1969-12-31T23:59:59.999Z')",
+    ],
+    [
+      NANOS,
+      "-1000001",
+      "-1000000",
+      "('1969-12-31T23:59:59.998Z', '1969-12-31T23:59:59.999Z')",
+    ],
+    [RAW, "1", "3", "('1', '3')"],
+    // An INT NULL bound of the `lo:hi` range
+    [RAW, "-2147483648", "3", "('-2147483648', '3')"],
+  ] as const)("formats unit %d bounds %s and %s", (unit, lo, hi, expected) => {
+    expect(
+      format(QWP_COLUMN_TYPE.INTERVAL, { lo: big(lo), hi: big(hi), unit }),
+    ).toBe(expected)
+  })
+
+  it("sends a NULL interval as null and a NULL bound as a bare null", () => {
+    expect(format(QWP_COLUMN_TYPE.INTERVAL, null)).toBe(null)
+    // No SQL function returns a NULL bound; Interval.toSink() prints it
+    // unquoted.
+    expect(
+      format(QWP_COLUMN_TYPE.INTERVAL, {
+        lo: big("-9223372036854775808"),
+        hi: big(1000),
+        unit: MICROS,
+      }),
+    ).toBe("(null, '1970-01-01T00:00:00.001Z')")
+    expect(
+      format(QWP_COLUMN_TYPE.INTERVAL, {
+        lo: big(1),
+        hi: big("-9223372036854775808"),
+        unit: RAW,
+      }),
+    ).toBe("('1', null)")
+  })
+})
+
 describe("column definitions", () => {
   it.each([
     [{ type: QWP_COLUMN_TYPE.TIMESTAMP_NANOS }, "TIMESTAMP_NS"],
+    [{ type: QWP_COLUMN_TYPE.INTERVAL }, "INTERVAL"],
+    // `/exec` reports the type of the NULL and NaN literals as STRING.
+    [{ type: QWP_COLUMN_TYPE.NULL }, "STRING"],
     [{ type: QWP_COLUMN_TYPE.IPV4 }, "IPv4"],
     [{ type: QWP_COLUMN_TYPE.GEOHASH, precisionBits: 25 }, "GEOHASH(5c)"],
     [{ type: QWP_COLUMN_TYPE.GEOHASH, precisionBits: 7 }, "GEOHASH(7b)"],

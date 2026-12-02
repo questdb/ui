@@ -238,6 +238,7 @@ describe("QwpTransport", () => {
   })
 
   it("leaves a result QWP cannot carry to HTTP", async () => {
+    // A QuestDB that speaks only QWP version 1 cannot send INTERVAL.
     const session = fakeSession([
       () =>
         Promise.resolve(

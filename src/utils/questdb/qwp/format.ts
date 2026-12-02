@@ -1,8 +1,10 @@
 import {
   QWP_COLUMN_TYPE,
+  QWP_INTERVAL_UNIT,
   type QwpColumnType,
   type QwpDecimalValue,
   type QwpGeohashValue,
+  type QwpIntervalValue,
   type QwpLong256Value,
   type QwpResultArrayValue,
   type QwpResultColumnSchema,
@@ -68,6 +70,9 @@ const TYPE_NAMES: Partial<Record<QwpColumnType, string>> = {
   [QWP_COLUMN_TYPE.LONG256]: "LONG256",
   [QWP_COLUMN_TYPE.BINARY]: "BINARY",
   [QWP_COLUMN_TYPE.IPV4]: "IPv4",
+  [QWP_COLUMN_TYPE.INTERVAL]: "INTERVAL",
+  // The type of the NULL and NaN literals, which `/exec` reports as STRING.
+  [QWP_COLUMN_TYPE.NULL]: "STRING",
 }
 
 const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
@@ -162,6 +167,32 @@ export const epochFormatter = (unit: EpochUnit) => {
 /** `yyyy-MM-ddTHH:mm:ss.<fraction>Z` of an epoch offset, as `/exec` prints it. */
 export const formatEpoch = (value: bigint, unit: EpochUnit): string =>
   epochFormatter(unit)(value)
+
+// Interval.toSink(): `(lo, hi)`, each bound quoted and a NULL bound a bare
+// null. Timestamp bounds print to the millisecond, whatever their unit.
+const intervalFormatter = () => {
+  const millis = epochFormatter("millis")
+  // The millisecond that holds the value, also before the epoch.
+  const timestamp = (unitsPerMilli: bigint) => (value: bigint) => {
+    let milli = value / unitsPerMilli
+    if (value % unitsPerMilli < ZERO) milli -= ONE
+    return millis(milli)
+  }
+  const micros = timestamp(BigInt(1_000))
+  const nanos = timestamp(BigInt(1_000_000))
+  const raw = (value: bigint) => value.toString()
+  return ({ lo, hi, unit }: QwpIntervalValue): string => {
+    const text =
+      unit === QWP_INTERVAL_UNIT.RAW
+        ? raw
+        : unit === QWP_INTERVAL_UNIT.NANOS
+          ? nanos
+          : micros
+    const bound = (value: bigint) =>
+      value === LONG_NULL ? "null" : `'${text(value)}'`
+    return `(${bound(lo)}, ${bound(hi)})`
+  }
+}
 
 // `/exec` prints a FLOAT as the shortest decimal that reads back as the same
 // 32-bit value (Java's Float.toString), so 0.1f arrives as 0.1, not as the
@@ -318,6 +349,11 @@ export const cellFormatter = (column: QwpResultColumnSchema): CellFormatter => {
       return nullable<QwpResultArrayValue>((value) =>
         formatArray(value, longElement),
       )
+    case QWP_COLUMN_TYPE.INTERVAL:
+      return nullable<QwpIntervalValue>(intervalFormatter())
+    case QWP_COLUMN_TYPE.NULL:
+      // The type of the NULL and NaN literals: every value is NULL.
+      return () => null
     default:
       throw new QwpUnsupportedColumnError(column.name)
   }

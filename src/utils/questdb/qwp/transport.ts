@@ -73,7 +73,9 @@ class QwpCapabilityError extends Error {
   }
 }
 
-// Result types QWP cannot carry yet, such as INTERVAL. `/exec` renders them.
+// Result types the server cannot send over QWP, such as INTERVAL and the type
+// of the NULL literal from a QuestDB that speaks only QWP version 1. `/exec`
+// renders them.
 const UNSUPPORTED_TYPE = /^QWP egress: unsupported (column|array element) type/
 
 // QWP connections that may fail, each followed by an HTTP request that

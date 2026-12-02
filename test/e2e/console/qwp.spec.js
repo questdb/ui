@@ -9,18 +9,37 @@ const sleepQuery = "sleep(30.0) /* qwp_cancel_journey */"
 
 let httpQueries = []
 
-const loadConsole = (query) => {
+const loadConsole = (query, onBeforeLoad) => {
   httpQueries = []
   cy.intercept("GET", "**/exec*", (request) => {
     httpQueries.push(new URL(request.url).searchParams.get("query"))
   })
-  cy.loadConsoleWithAuth(false, {}, { buffers: [{ value: query }] })
+  cy.loadConsoleWithAuth(
+    false,
+    {},
+    { buffers: [{ value: query }], onBeforeLoad },
+  )
   // The console's first reads open the first connection.
   cy.window().its("__sqlRequests.qwp").should("be.above", 0)
 }
 
 const sentOverHttp = (text) =>
   cy.then(() => httpQueries.filter((query) => query?.includes(text)))
+
+// The console's QWP connections ask for version 1 of QWP, the only one a
+// QuestDB without INTERVAL and NULL results speaks.
+const askForQwpVersion1 = (win) => {
+  const PageWebSocket = win.WebSocket
+  win.WebSocket = class extends PageWebSocket {
+    constructor(url, protocols) {
+      const target = new URL(url)
+      if (target.searchParams.has("qwp_max_version")) {
+        target.searchParams.set("qwp_max_version", "1")
+      }
+      super(target.toString(), protocols)
+    }
+  }
+}
 
 // A run with `--expose sqlTransport=http` has no QWP to test.
 const describeQwp =
@@ -66,6 +85,35 @@ describeQwp("SQL over QWP", () => {
     )
     cy.getGridCellAt(0, 5).should("have.text", "null")
     sentOverHttp("9007199254740993L").should("be.empty")
+  })
+
+  it("shows INTERVAL and NULL values as /exec would send them", () => {
+    // Given
+    loadConsole(
+      "select interval('2024-01-02T03:04:05.123456Z'::timestamp, " +
+        "'2024-01-02T03:04:05.987654Z'::timestamp) i, " +
+        "interval('2024-01-02T03:04:05.123456789Z'::timestamp_ns, " +
+        "'2024-01-02T03:04:05.999999999Z'::timestamp_ns) i_ns, " +
+        "1:3 r, null n from long_sequence(1)",
+    )
+
+    // When
+    cy.clickRunQuery()
+
+    // Then
+    cy.getGridCellAt(0, 0).should(
+      "have.text",
+      "('2024-01-02T03:04:05.123Z', '2024-01-02T03:04:05.987Z')",
+    )
+    cy.getGridCellAt(0, 1).should(
+      "have.text",
+      "('2024-01-02T03:04:05.123Z', '2024-01-02T03:04:05.999Z')",
+    )
+    cy.getGridCellAt(0, 2).should("have.text", "('1', '3')")
+    cy.getGridCellAt(0, 3).should("have.text", "null")
+    // `/exec` reports the type of the NULL literal as STRING.
+    cy.get("[role='columnheader']").eq(3).should("contain", "string")
+    sentOverHttp("1:3 r").should("be.empty")
   })
 
   it("shows BINARY values as /exec does, without streaming their bytes", () => {
@@ -154,16 +202,21 @@ describeQwp("SQL over QWP", () => {
     sentOverHttp(table).should("be.empty")
   })
 
-  it("leaves results QWP cannot carry to /exec", () => {
+  it("leaves results a QuestDB on QWP version 1 cannot send to /exec", () => {
     // Given
-    const query = "select interval(0::timestamp, 1000000::timestamp) i"
-    loadConsole(query)
+    loadConsole(
+      "select interval(0::timestamp, 1000000::timestamp) i",
+      askForQwpVersion1,
+    )
 
     // When
     cy.clickRunQuery()
 
     // Then
-    cy.getGridCellAt(0, 0).should("contain", "1970-01-01T00:00:01")
+    cy.getGridCellAt(0, 0).should(
+      "have.text",
+      "('1970-01-01T00:00:00.000Z', '1970-01-01T00:00:01.000Z')",
+    )
     sentOverHttp("select interval(").should("have.length", 1)
   })
 
