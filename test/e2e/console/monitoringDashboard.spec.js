@@ -45,27 +45,27 @@ const readBuffers = () =>
       }),
   )
 
-// The SQL a notebook sends for a cell: its variables as a DECLARE prefix, one
-// request per statement.
+// The requests a notebook sends for a cell: one per statement, each as
+// written, with the notebook's variables in the `variables` parameter
+// (assignments joined as the console joins them).
 const statementsOf = (view) => {
-  const variables = view.settings?.variables ?? []
-  const declare = variables.length
-    ? `DECLARE\n${variables.map((v) => `  @${v.name} := ${v.value}`).join(",\n")}\n`
-    : ""
+  const variables = (view.settings?.variables ?? [])
+    .map((v) => `@${v.name} := ${v.value}`)
+    .join("\n, ")
   return view.cells
     .filter((cell) => cell.type !== "markdown")
     .flatMap((cell) =>
       cell.value
         .split(/;\s*\n/)
-        .map((sql) => ({ cell: cell.name, sql: declare + sql.trim() })),
+        .map((sql) => ({ cell: cell.name, sql: sql.trim(), variables })),
     )
 }
 
-const exec = (sql, limit = "0,5") =>
+const exec = (sql, limit = "0,5", variables) =>
   cy.request({
     method: "GET",
     url: `${Cypress.config("baseUrl")}/exec`,
-    qs: { query: sql, limit },
+    qs: { query: sql, limit, ...(variables ? { variables } : {}) },
     headers: { Authorization: `Basic ${btoa("admin:quest")}` },
     failOnStatusCode: false,
   })
@@ -165,6 +165,11 @@ describe("monitoring dashboards on a real server", () => {
     [MATVIEW, "matview"],
   ])
     it(`opens the ${kind} dashboard and runs every panel without an error`, () => {
+      cy.intercept({
+        method: "GET",
+        pathname: "/exec",
+        query: { variables: /^@window_minutes := 30\b/ },
+      }).as("dashboardQuery")
       if (kind === "table") cy.expandTables()
       else cy.expandMatViews()
       cy.openDetailsDrawer(name, kind)
@@ -186,6 +191,15 @@ describe("monitoring dashboards on a real server", () => {
         cy.contains(name).should("be.visible")
       })
 
+      // The console sends each panel's statement as written, its variables
+      // in the `variables` parameter.
+      cy.wait("@dashboardQuery")
+        .its("request.query")
+        .should((query) => {
+          expect(query.query).to.include(`'${name}'`)
+          expect(query.query).not.to.match(/\bDECLARE\b/)
+        })
+
       // Every other panel's SQL, including those not scrolled into view.
 
       readBuffers().then((buffers) => {
@@ -201,8 +215,11 @@ describe("monitoring dashboards on a real server", () => {
           "history panels",
         ).to.be.true
 
-        for (const { cell, sql } of statements) {
-          exec(sql).then(({ body }) => {
+        for (const { cell, sql, variables } of statements) {
+          expect(variables, `${cell} variables`).to.match(
+            /^@window_minutes := 30\b/,
+          )
+          exec(sql, "0,5", variables).then(({ body }) => {
             expect(body.error, `${cell}: ${body.error}`).to.be.undefined
             if (/^Live (table|view) health$/.test(cell))
               expect(body.count, `${cell} rows`).to.eq(1)

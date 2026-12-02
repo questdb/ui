@@ -38,10 +38,12 @@ const mockTransport = () => {
   vi.stubGlobal("fetch", transport)
   return transport
 }
-const requestQuery = (input: Parameters<typeof fetch>[0]) => {
+const requestParams = (input: Parameters<typeof fetch>[0]) => {
   if (typeof input !== "string") throw new Error("Expected an exec URL")
-  return new URL(input, "http://localhost/").searchParams.get("query")!
+  return new URL(input, "http://localhost/").searchParams
 }
+const requestQuery = (input: Parameters<typeof fetch>[0]) =>
+  requestParams(input).get("query")!
 const numeric = /^(BYTE|SHORT|INT|LONG|FLOAT|DOUBLE|DECIMAL)/
 
 describe("monitoring template execution integration", () => {
@@ -61,26 +63,35 @@ describe("monitoring template execution integration", () => {
           const fixture = monitoringResponse(cell.name!, variant.kind, index)
           transport.mockResolvedValueOnce(new Response(JSON.stringify(fixture)))
 
-          // When the real notebook executor expands variables and parses HTTP data
+          // When the real notebook executor sends the statement with the
+          // dashboard's variables and parses HTTP data
           const result = await executeSingleRaw(
             client,
             query,
             dashboard.settings?.variables,
           )
-          const sent = requestQuery(transport.mock.calls[queried][0])
+          const params = requestParams(transport.mock.calls[queried][0])
+          const sent = params.get("query")!
+          const variables = params.get("variables")!
           queried++
 
-          // Then results keep the columns needed by charts and grid highlights
+          // Then the statement goes as written, its variables in the
+          // `variables` parameter, and results keep the columns needed by
+          // charts and grid highlights
           const label = `${variant.label}: ${cell.name} [${index}]`
           expect(result.type, label).toBe("dql")
           expect(result.dataset, label).toEqual(fixture.dataset)
+          expect(sent, label).toBe(query)
           expect(sent, label).toContain("'trades'")
           expect(sent, label).not.toContain("__TARGET")
-          expect(sent, label).toMatch(/^DECLARE\s+@window_minutes := 30\b/)
+          expect(sent, label).not.toMatch(/\bDECLARE\b/)
+          expect(variables, label).toMatch(/^@window_minutes := 30\b/)
           if (variant.kind === "matview" && variant.telemetryEnabled)
-            expect(sent, label).toContain("@incident_hours := 24")
-          else expect(sent, label).not.toContain("@incident_hours")
-          expect(result.effectiveQuery, label).toBe(sent)
+            expect(variables, label).toContain("\n, @incident_hours := 24")
+          else expect(variables, label).not.toContain("@incident_hours")
+          expect(result.effectiveQuery, label).toBe(
+            `DECLARE ${variables}\n${query}`,
+          )
           // View refresh telemetry follows the setting; WAL telemetry does not.
           if (!variant.telemetryEnabled)
             expect(sent, label).not.toContain("sys.telemetry_mat_view")
@@ -120,7 +131,7 @@ describe("monitoring template execution integration", () => {
     },
   )
 
-  it("preserves a quoted table name through variable expansion and HTTP encoding", async () => {
+  it("preserves a quoted table name through the variables parameter and HTTP encoding", async () => {
     const name = "desk's trades & quotes"
     const dashboard = buildMonitoringDashboard({
       name,
