@@ -1505,7 +1505,7 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
     expect(await activeId()).toBe(a)
     expect(editor.activeBuffer.id).toBe(a)
     expect(toastInfo.mock.calls.map(([content]) => content)).toEqual([
-      "A script is running in the editor. View the agent's changes once it finishes.",
+      "A script is running. View the agent's changes once it finishes.",
     ])
     expect(toastError).not.toHaveBeenCalled()
     expect(agentChanges.hasUnseen).toBe(true)
