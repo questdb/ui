@@ -17,8 +17,13 @@ const mocks = vi.hoisted(() => ({
   editor: {
     addOrReuseBuffer: vi.fn(),
     setActiveBuffer: vi.fn(),
+    // The script lock as the last render saw it, and as it is now.
     tabsDisabled: false,
+    getTabsDisabled: () => mocks.editor.tabsDisabled,
+    getActiveBufferId: () => mocks.activeBufferId,
   },
+  // The tab on screen.
+  activeBufferId: 5 as number | undefined,
   // A single editor query in flight (redux `running`), not a script.
   editorQueryRunning: false,
   openDashboard: vi.fn(),
@@ -98,6 +103,7 @@ const opens =
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.activeBufferId = 5
   mocks.getById.mockResolvedValue(buffer)
   mocks.editor.setActiveBuffer.mockResolvedValue(true)
   mocks.openDashboard
@@ -479,4 +485,113 @@ describe("monitoring telemetry", () => {
       }
     },
   )
+})
+
+describe("monitoring dashboard activation after its first runs", () => {
+  // Where the user is when the first runs end, and whether the dashboard then
+  // comes to the front: only over the tab that was on screen at the click.
+  const MOVES: Array<{
+    move: string
+    whileRunning: () => void
+    atActivation?: () => void
+    activated: boolean
+  }> = [
+    {
+      move: "stays on the tab",
+      whileRunning: () => undefined,
+      activated: true,
+    },
+    {
+      move: "moves to another tab",
+      whileRunning: () => (mocks.activeBufferId = 9),
+      activated: false,
+    },
+    {
+      move: "moves to another tab and back",
+      whileRunning: () => {
+        mocks.activeBufferId = 9
+        mocks.activeBufferId = 5
+      },
+      activated: true,
+    },
+    {
+      // The tab is in the tab bar while its first runs are in flight.
+      move: "opens the dashboard's tab",
+      whileRunning: () => (mocks.activeBufferId = buffer.id),
+      activated: true,
+    },
+    {
+      // A switch that lands while the activation waits its turn.
+      move: "moves to another tab as the dashboard is about to open",
+      whileRunning: () => undefined,
+      atActivation: () => (mocks.activeBufferId = 9),
+      activated: false,
+    },
+  ]
+
+  it.each(MOVES)(
+    "a user who $move gets the dashboard in front: $activated",
+    async ({ whileRunning, atActivation, activated }) => {
+      // Given a dashboard whose first runs are in flight
+      const opening = deferred<MonitoringOpenResult>()
+      mocks.openDashboard.mockReset().mockReturnValueOnce(opening.promise)
+      mocks.editor.setActiveBuffer.mockImplementation(
+        (_buffer: Buffer, options: { canActivate: () => boolean }) => {
+          atActivation?.()
+          return Promise.resolve(options.canActivate())
+        },
+      )
+      const hook = mount()
+      let pending!: Promise<void>
+      act(() => {
+        pending = hook().open(request, () => true)
+      })
+
+      // When the user moves, and the first runs end
+      whileRunning()
+      await act(async () => {
+        opening.resolve({ buffer, outcome: "created" })
+        await pending
+      })
+
+      // Then the dashboard comes to the front only over the tab on screen
+      // at the click; otherwise it stays in the tab bar, and the user is told
+      expect(openEvents()).toBe(activated ? 1 : 0)
+      if (activated) {
+        expect(mocks.info).not.toHaveBeenCalled()
+      } else {
+        expect(mocks.info).toHaveBeenCalledWith(
+          "trades · monitoring is ready. Open its tab to see it.",
+        )
+        expect(trackEvent).toHaveBeenCalledWith(
+          ConsoleEvent.MONITORING_DASHBOARD_FAILED,
+          {
+            notebookId: buffer.id,
+            kind: "table",
+            stage: "activate",
+            reason: "tab_changed",
+          },
+        )
+      }
+      expect(hook().busy).toBe(false)
+    },
+  )
+
+  it("ignores a click once a script has locked the tabs, before the lock renders", async () => {
+    // Given a script that has just locked the tabs, not yet rendered
+    const hook = mount()
+    mocks.editor.tabsDisabled = true
+    try {
+      // When the user clicks
+      await act(async () => {
+        await hook().open(request, () => true)
+      })
+
+      // Then no dashboard is created or opened
+      expect(mocks.openDashboard).not.toHaveBeenCalled()
+      expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
+    } finally {
+      mocks.editor.tabsDisabled = false
+    }
+  })
 })

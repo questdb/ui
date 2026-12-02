@@ -55,7 +55,13 @@ const setOpenState = (next: Partial<typeof openState>) => {
 }
 
 export const useMonitoringDashboard = () => {
-  const { addOrReuseBuffer, setActiveBuffer, tabsDisabled } = useEditor()
+  const {
+    addOrReuseBuffer,
+    setActiveBuffer,
+    tabsDisabled,
+    getTabsDisabled,
+    getActiveBufferId,
+  } = useEditor()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   useEffect(() => {
     openListeners.add(rerender)
@@ -71,8 +77,13 @@ export const useMonitoringDashboard = () => {
     request: MonitoringRequest,
     isCurrentTarget: () => boolean,
   ) => {
-    // A script owns the tabs: no dashboard can be opened during it.
-    if (openState.inFlight || tabsDisabled) return
+    // A script owns the tabs: no dashboard can be opened during it, even one
+    // whose lock has not rendered yet.
+    if (openState.inFlight || getTabsDisabled()) return
+    // The dashboard comes to the front only over the tab on screen at the
+    // click: a user (or agent) who has moved to another tab by the end of its
+    // first runs stays there, unless that tab is the dashboard itself.
+    const activeAtClick = getActiveBufferId()
     // Repeated clicks are ignored for the whole open, but the button shows
     // progress only while a new dashboard is created: activating an open one
     // is immediate and must not flash a disabled spinner.
@@ -143,9 +154,17 @@ export const useMonitoringDashboard = () => {
         return
       }
       let targetChanged = false
+      let tabChanged = false
       const canActivate = () => {
         targetChanged = !isCurrentTarget()
-        return session.isCurrent() && !targetChanged && !isEditorBusy()
+        const active = getActiveBufferId()
+        tabChanged = active !== activeAtClick && active !== current.id
+        return (
+          session.isCurrent() &&
+          !targetChanged &&
+          !tabChanged &&
+          !isEditorBusy()
+        )
       }
       if (
         !canActivate() ||
@@ -154,6 +173,11 @@ export const useMonitoringDashboard = () => {
         if (!session.isCurrent()) return
         if (targetChanged) {
           trackFailure("target_changed")
+          return
+        }
+        if (tabChanged) {
+          trackFailure("tab_changed")
+          toast.info(`${current.label} is ready. Open its tab to see it.`)
           return
         }
         trackFailure("editor_running")
