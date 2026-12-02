@@ -16,7 +16,8 @@ import { useEditorBusy } from "./useEditorBusy"
 
 // Why a first run did not fill its cell, or null when it ran or was only
 // interrupted (the dashboard was opened or closed, or the session ended
-// mid-run).
+// mid-run). A result the browser's storage could not hold leaves the cell
+// empty whether or not its query succeeded.
 const firstRunFailure = (outcome: CellRunOutcome): string | null => {
   if ("error" in outcome) {
     const { error } = outcome
@@ -31,6 +32,8 @@ const firstRunFailure = (outcome: CellRunOutcome): string | null => {
     return notebookFailureReason(error)
   }
   const { summary } = outcome
+  // The code notebookFailureReason gives a quota error.
+  if (summary.storageFull) return "storage_quota"
   if (summary.success) return null
   if (summary.denied !== undefined)
     return summary.deniedCode === "classify_failed"

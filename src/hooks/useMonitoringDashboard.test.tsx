@@ -265,6 +265,17 @@ describe("monitoring telemetry", () => {
           cellId: "full",
           error: new DOMException("quota", "QuotaExceededError"),
         },
+        // The query ran, but the browser's storage could not hold its result.
+        {
+          cellId: "unsaved",
+          summary: {
+            ...summary,
+            success: true,
+            unverified: true,
+            storageFull: true,
+            note: "storage full",
+          },
+        },
         // The user closed the dashboard before or during a run.
         { cellId: "closed", error: new NotebookToolError("deleted", "gone") },
         {
@@ -290,6 +301,7 @@ describe("monitoring telemetry", () => {
         ["offline", "validation_failed"],
         ["broken", "query_error"],
         ["full", "storage_quota"],
+        ["unsaved", "storage_quota"],
       ].map(([cellId, reason]) => ({
         notebookId: buffer.id,
         kind: "table",
@@ -300,7 +312,7 @@ describe("monitoring telemetry", () => {
       })),
     )
     expect(mocks.error).toHaveBeenCalledWith(
-      "4 monitoring cells could not run. Check their errors in the notebook.",
+      "5 monitoring cells could not run. Check their errors in the notebook.",
     )
     expect(mocks.editor.setActiveBuffer).toHaveBeenCalledTimes(1)
   })
