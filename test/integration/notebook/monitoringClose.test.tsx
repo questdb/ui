@@ -309,6 +309,56 @@ describe("closing an open monitoring dashboard", () => {
     }
   })
 
+  it("archives when the first chat message lands after the initial close check", async () => {
+    // Given an empty chat and a close held at the live-view check
+    await mount()
+    const conversationId = "monitoring-chat"
+    await aiConversationStore.saveMeta({
+      id: conversationId,
+      notebookBufferId: DASHBOARD,
+      conversationName: "AI Assistant",
+      updatedAt: Date.now(),
+      hasMessages: false,
+    })
+    const live = getController(DASHBOARD)!
+    const readView = live.readView.bind(live)
+    let finishRead = () => {}
+    const delay = new Promise<void>((resolve) => {
+      finishRead = resolve
+    })
+    const viewRead = vi
+      .spyOn(live, "readView")
+      .mockImplementationOnce(async () => {
+        await delay
+        return readView()
+      })
+
+    let closing = Promise.resolve()
+    try {
+      // When the prompt is saved after close has observed the empty chat
+      act(() => {
+        closing = editor.closeBuffer(DASHBOARD)
+      })
+      await waitFor(() => expect(viewRead).toHaveBeenCalledTimes(1))
+      await aiConversationStore.saveMessages(conversationId, [
+        {
+          id: "prompt",
+          role: "user",
+          content: "What does this chart show?",
+          timestamp: Date.now(),
+        },
+      ])
+    } finally {
+      await act(async () => {
+        finishRead()
+        await closing
+      })
+    }
+
+    // Then the deletion check sees the saved message and preserves the notebook
+    expect((await stored())?.archived).toBe(true)
+  })
+
   it("flushes the last keyboard resize on tab switch and waits for it before close", async () => {
     const grid = await mountHealthGrid()
     const timer = holdResizeDebounce()
@@ -423,11 +473,24 @@ describe("closing an open monitoring dashboard", () => {
     expect((await stored())?.archived).toBe(true)
   })
 
-  it("still discards an untouched dashboard that is open with a live controller", async () => {
-    await mount()
-    await act(async () => {
-      await editor.closeBuffer(DASHBOARD)
-    })
-    expect(await stored()).toBeUndefined()
-  })
+  it.each([false, true])(
+    "still discards an untouched dashboard (empty chat: %s)",
+    async (withEmptyChat) => {
+      // Given a pristine dashboard, optionally with a chat but no sent message
+      await mount()
+      if (withEmptyChat) {
+        await aiConversationStore.saveMeta({
+          id: "empty-chat",
+          notebookBufferId: DASHBOARD,
+          conversationName: "AI Assistant",
+          updatedAt: Date.now(),
+          hasMessages: false,
+        })
+      }
+      // When the user closes it
+      await act(async () => editor.closeBuffer(DASHBOARD))
+      // Then there is no dashboard to restore
+      expect(await stored()).toBeUndefined()
+    },
+  )
 })

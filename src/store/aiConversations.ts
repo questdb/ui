@@ -52,6 +52,34 @@ export const aiConversationStore = {
     )
   },
 
+  saveFirstNotebookMessage(
+    conversationId: ConversationId,
+    message: ConversationMessage,
+  ): Promise<boolean> {
+    // Share both tables with template close: if close won, do not save a
+    // message attached to a deleted notebook. If Send won, close archives it.
+    return db.transaction(
+      "rw",
+      db.buffers,
+      db.ai_conversations,
+      db.ai_conversation_messages,
+      async () => {
+        const meta = await db.ai_conversations.get(conversationId)
+        if (
+          meta?.notebookBufferId === undefined ||
+          !(await db.buffers.get(meta.notebookBufferId))
+        ) {
+          throw new Error("The notebook or conversation no longer exists.")
+        }
+        if (meta.hasMessages) return false
+        await aiConversationStore.saveMessages(conversationId, [message], {
+          updatedAt: message.timestamp,
+        })
+        return true
+      },
+    )
+  },
+
   async saveConversation(conversation: AIConversation) {
     const { messages, ...rest } = conversation
     const meta: ConversationMeta = { ...rest, hasMessages: messages.length > 0 }
@@ -69,12 +97,20 @@ export const aiConversationStore = {
     )
   },
 
-  deleteConversation: (conversationId: ConversationId) =>
+  deleteConversation: (
+    conversationId: ConversationId,
+    { onlyIfEmpty = false } = {},
+  ) =>
     db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
       async () => {
+        if (
+          onlyIfEmpty &&
+          (await db.ai_conversations.get(conversationId))?.hasMessages
+        )
+          return
         await db.ai_conversations.delete(conversationId)
         await db.ai_conversation_messages.delete(conversationId)
       },

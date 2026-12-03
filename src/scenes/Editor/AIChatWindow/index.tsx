@@ -220,6 +220,7 @@ const AIChatWindow: React.FC = () => {
     acceptSuggestion,
     rejectSuggestion,
     persistMessages,
+    persistFirstNotebookMessage,
     bindConversationToNotebook,
     readUserActionDigest,
     rotateUserActionDigest,
@@ -449,6 +450,11 @@ const AIChatWindow: React.FC = () => {
         setStatus,
         setIsStreaming,
         persistMessages,
+        persistFirstNotebookMessage:
+          conversation.notebookBufferId !== undefined &&
+          conversation.messages.length === 0
+            ? persistFirstNotebookMessage
+            : undefined,
         updateConversationName,
         bindConversationToNotebook,
         rotateUserActionDigest,

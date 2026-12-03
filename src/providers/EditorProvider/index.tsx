@@ -1262,17 +1262,6 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   ) =>
     enqueueBufferRemoval(id, initiator, async (target, snapshot) => {
       if (target.archived) return
-      // Reported before the tab leaves the tab bar, so an agent never sees the
-      // tab gone but not closed: the tab list shows the write before it is
-      // committed (Dexie's optimistic live queries).
-      if (initiator === "user") {
-        emitUserAction({
-          kind: "user_archived_tab",
-          bufferId: id,
-          tabKind: tabKindOf(target),
-          label: target.label,
-        })
-      }
       await updateBuffer(id, {
         archived: true,
         archivedAt: new Date().getTime(),
@@ -1281,6 +1270,16 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         // The example menu can then open a fresh copy of the template.
         ...(target.templateId !== undefined ? { templateId: undefined } : {}),
       })
+      // Report a completed close only after the archive is stored, but before
+      // switching tabs or compacting positions.
+      if (initiator === "user") {
+        emitUserAction({
+          kind: "user_archived_tab",
+          bufferId: id,
+          tabKind: tabKindOf(target),
+          label: target.label,
+        })
+      }
       // Before the switch unmounts the open notebook: its runs report the
       // archive, not the user leaving.
       if (target.notebookViewState) noteNotebookRemoval(id, "notebook_archived")
@@ -1371,6 +1370,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       initiator = "user",
       focus,
     }: DeleteBufferOptions = {},
+    alreadyDeleted = false,
   ) => {
     const id = target.id as number
     // The AI diff tab is not a user tab and agents never see it in
@@ -1386,7 +1386,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         label: target.label,
       })
     }
-    await bufferStore.delete(id)
+    if (!alreadyDeleted) await bufferStore.delete(id)
     // Before the switch unmounts the open notebook: its runs report the
     // deletion, not the user leaving.
     if (target.notebookViewState) noteNotebookRemoval(id, "notebook_deleted")
@@ -1555,12 +1555,33 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               archive = true
               return
             }
+            // A first chat message can land after the earlier lookup. Recheck
+            // the stored template and chat in the same transaction as deletion.
+            archive = !(await db.transaction(
+              "rw",
+              db.buffers,
+              db.ai_conversations,
+              async () => {
+                const latest = await bufferStore.getById(id)
+                if (
+                  !latest ||
+                  latest.archived ||
+                  !isTemplate(latest) ||
+                  (await aiConversationStore.hasNotebookConversation(id)) ||
+                  getBufferActionSeq(id) !== actionSeq
+                )
+                  return false
+                await bufferStore.delete(id)
+                return true
+              },
+            ))
+            if (archive) return
           } catch {
             // If the live document cannot be checked, keep the tab recoverable.
             archive = true
             return
           }
-          await deleteBufferNow(current, snapshot, options)
+          await deleteBufferNow(current, snapshot, options, true)
         })
       })
       if (!archive) return

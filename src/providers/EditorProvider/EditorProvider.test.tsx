@@ -2801,62 +2801,126 @@ describe("EditorProvider: user actions", () => {
     expect(tabEvents()).toEqual([])
   })
 
-  it.each([
-    ["close", "user_archived_tab"],
-    ["delete", "user_deleted_tab"],
-  ] as const)(
-    "reports the user's %s by the time the tab leaves the tab list",
-    async (action, kind) => {
-      // Given a SQL tab next to the active one, whose removal is slow to be
-      // stored: the tab list shows a write before it is committed
-      const [, a] = await seed([{ value: "x" }, { label: "A", value: "a" }])
-      renderProvider()
-      await waitForReady()
-      let release: () => void = () => undefined
-      const released = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      const update = bufferStore.update
-      const remove = bufferStore.delete
-      const updateSpy = vi
-        .spyOn(bufferStore, "update")
-        .mockImplementation(async (id, payload) => {
-          const result = await update(id, payload)
-          if (payload.archived) await released
-          return result
-        })
-      const deleteSpy = vi
-        .spyOn(bufferStore, "delete")
-        .mockImplementation((id) => remove(id).then(() => released))
-      try {
-        // When the user closes or deletes it
-        let removing = Promise.resolve()
-        act(() => {
-          removing =
-            action === "close" ? editor.closeBuffer(a) : editor.deleteBuffer(a)
-        })
+  it("does not report a failed notebook close, but reports a successful retry", async () => {
+    // Given an open notebook whose first archive write fails
+    const [notebook, other] = await seed([
+      { label: "Notes", notebookViewState: { cells: [] } },
+      { value: "select 1" },
+    ])
+    renderProvider()
+    await waitForReady()
+    const before = await bufferStore.getById(notebook)
+    const failed = new Error("Could not write archive")
+    vi.spyOn(db.buffers, "update").mockRejectedValueOnce(failed)
 
-        // Then it is reported once it has left the open tabs
-        await waitFor(() =>
-          expect(
-            editor.buffers.some(
-              (buffer) => buffer.id === a && !buffer.archived,
-            ),
-          ).toBe(false),
-        )
-        expect(tabEvents()).toEqual([
-          { kind, bufferId: a, tabKind: "sql", label: "A" },
-        ])
-        await act(async () => {
-          release()
-          await removing
-        })
-      } finally {
-        updateSpy.mockRestore()
-        deleteSpy.mockRestore()
+    // When the user tries to close it
+    await act(async () => {
+      await expect(editor.closeBuffer(notebook)).rejects.toThrow(failed.message)
+    })
+
+    // Then the tab remains open and no close is reported to the assistant
+    expect(await bufferStore.getById(notebook)).toEqual(before)
+    expect(editor.activeBuffer.id).toBe(notebook)
+    expect(tabEvents()).toEqual([])
+
+    // A successful retry produces one completed event and selects the other tab
+    await act(() => editor.closeBuffer(notebook))
+    expect((await bufferStore.getById(notebook))?.archived).toBe(true)
+    expect(editor.activeBuffer.id).toBe(other)
+    expect(tabEvents()).toEqual([
+      {
+        kind: "user_archived_tab",
+        bufferId: notebook,
+        tabKind: "notebook",
+        label: "Notes",
+      },
+    ])
+  })
+
+  it("reports a close after saving the archive and before switching the active tab", async () => {
+    // Given an active SQL tab whose archive write is held before storage
+    const [a, b] = await seed([
+      { label: "A", value: "a" },
+      { label: "B", value: "b" },
+    ])
+    renderProvider()
+    await waitForReady()
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const update = bufferStore.update
+    const write = vi
+      .spyOn(bufferStore, "update")
+      .mockImplementationOnce(async (id, payload) => {
+        await released
+        return update(id, payload)
+      })
+    const activeWhenReported: Array<number | undefined> = []
+    const unsubscribe = on("user-action", (event) => {
+      if (event.kind === "user_archived_tab") {
+        activeWhenReported.push(editor.getActiveBufferId())
       }
-    },
-  )
+    })
+
+    // When the user closes the tab
+    let closing = Promise.resolve()
+    act(() => {
+      closing = editor.closeBuffer(a)
+    })
+    try {
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+
+      // Then no completion is reported while the write is pending
+      expect(tabEvents()).toEqual([])
+    } finally {
+      await act(async () => {
+        release()
+        await closing
+      })
+      unsubscribe()
+    }
+    expect((await bufferStore.getById(a))?.archived).toBe(true)
+    expect(tabEvents()).toEqual([
+      { kind: "user_archived_tab", bufferId: a, tabKind: "sql", label: "A" },
+    ])
+    expect(activeWhenReported).toEqual([a])
+    expect(editor.activeBuffer.id).toBe(b)
+  })
+
+  it("reports the user's delete by the time the tab leaves the tab list", async () => {
+    // Given a SQL tab next to the active one and a delayed deletion result
+    const [, a] = await seed([{ value: "x" }, { label: "A", value: "a" }])
+    renderProvider()
+    await waitForReady()
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const remove = bufferStore.delete
+    vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
+      remove(id).then(() => released),
+    )
+    // When the user deletes it
+    let removing = Promise.resolve()
+    act(() => {
+      removing = editor.deleteBuffer(a)
+    })
+    try {
+      // Then the deletion is reported once the tab has left the list
+      await waitFor(() =>
+        expect(editor.buffers.some((buffer) => buffer.id === a)).toBe(false),
+      )
+      expect(tabEvents()).toEqual([
+        { kind: "user_deleted_tab", bufferId: a, tabKind: "sql", label: "A" },
+      ])
+    } finally {
+      await act(async () => {
+        release()
+        await removing
+      })
+    }
+  })
 })
 
 describe("EditorProvider: example dashboards", () => {

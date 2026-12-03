@@ -141,6 +141,10 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
+  persistFirstNotebookMessage: (
+    conversationId: ConversationId,
+    message: ConversationMessage,
+  ) => Promise<boolean>
   getLastRoundMessages: (conversationId: ConversationId) => Promise<{
     lastUserMessage?: ConversationMessage
     lastAssistantMessage?: ConversationMessage
@@ -303,6 +307,26 @@ export const AIConversationProvider: React.FC<{
       } catch (e) {
         console.error("Failed to persist messages:", e)
         toast.error("Failed to save conversation")
+      }
+    },
+    [],
+  )
+
+  const persistFirstNotebookMessage = useCallback(
+    async (conversationId: ConversationId, message: ConversationMessage) => {
+      if (conversationId !== activeMessagesConversationIdRef.current)
+        return false
+      try {
+        const saved = await aiConversationStore.saveFirstNotebookMessage(
+          conversationId,
+          message,
+        )
+        return (
+          saved && conversationId === activeMessagesConversationIdRef.current
+        )
+      } catch {
+        toast.error("Failed to save conversation")
+        return false
       }
     },
     [],
@@ -737,7 +761,9 @@ export const AIConversationProvider: React.FC<{
         if (prevId && prevId !== conversationId) {
           const prevMeta = conversationMetas.get(prevId)
           if (prevMeta && activeConversationMessagesRef.current.length === 0) {
-            await aiConversationStore.deleteConversation(prevId)
+            await aiConversationStore.deleteConversation(prevId, {
+              onlyIfEmpty: true,
+            })
           } else {
             await persistMessages(prevId, false)
           }
@@ -791,6 +817,7 @@ export const AIConversationProvider: React.FC<{
       if (activeConversationMessagesRef.current.length === 0) {
         void aiConversationStore.deleteConversation(
           chatWindowState.activeConversationId,
+          { onlyIfEmpty: true },
         )
       }
     }
@@ -1241,6 +1268,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     }),
     [
@@ -1275,6 +1303,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     ],
   )
@@ -1317,6 +1346,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     }),
     [
@@ -1356,6 +1386,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     ],
   )
