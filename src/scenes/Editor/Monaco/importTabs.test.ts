@@ -1114,14 +1114,24 @@ describe("sanitizeBuffer", () => {
       expect(cells?.[2].autoRefresh).toBeUndefined()
     })
 
-    it("imports supported color scales and uses Default for unknown palette IDs", () => {
+    it("imports supported chart colors and uses Default for unknown palette IDs", () => {
       // Given exported chart settings with dormant bindings and a future hue
       const chartConfig = {
         xColumn: "ts",
         singleQuery: 0,
         queries: [
           { type: "heatmap", yColumns: [], colorScale: "purple" },
-          { type: "line", yColumns: ["v"], colorScale: "amber" },
+          {
+            type: "line",
+            yColumns: ["v"],
+            colorScale: "amber",
+            seriesColors: [
+              { column: "v", color: "red" },
+              { column: "__proto__", color: "amber" },
+              { column: "unknown", color: "future" },
+            ],
+            roleColors: { band: "purple", range: "future", pie: "olive" },
+          },
           { type: "heatmap", yColumns: [], colorScale: "future" },
         ],
         scatterColorScales: [
@@ -1129,7 +1139,12 @@ describe("sanitizeBuffer", () => {
           { column: "Humidity %", color: "pink" },
           { column: "future", color: "future" },
         ],
-        visual: { type: "map", mapMode: "points", colorScale: "olive" },
+        visual: {
+          type: "map",
+          mapMode: "points",
+          colorScale: "olive",
+          pointColor: "teal",
+        },
       }
       const exported = JSON.stringify({
         label: "Charts",
@@ -1160,7 +1175,16 @@ describe("sanitizeBuffer", () => {
       expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
       expect(saved?.queries).toEqual([
         { type: "heatmap", yColumns: [], colorScale: "purple" },
-        { type: "line", yColumns: ["v"], colorScale: "amber" },
+        {
+          type: "line",
+          yColumns: ["v"],
+          colorScale: "amber",
+          seriesColors: [
+            { column: "v", color: "red" },
+            { column: "__proto__", color: "amber" },
+          ],
+          roleColors: { band: "purple" },
+        },
         { type: "heatmap", yColumns: [] },
       ])
       expect(saved?.scatterColorScales).toEqual(

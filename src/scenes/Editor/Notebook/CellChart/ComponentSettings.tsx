@@ -1,12 +1,13 @@
 import { FieldError } from "../settingsDrawer/validationStyles"
 import React, { useMemo } from "react"
-import styled from "styled-components"
+import styled, { useTheme } from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
 import type { VisualColumns, VisualConfig, OrderBookConfig } from "./chartTypes"
 import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
 import { CountryDirectory, CountryFieldHelp } from "./CountryFieldHelp"
 import { SourceSelect } from "./SourceSelect"
+import { SeriesColorSwatch } from "./SeriesColorSwatch"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import {
   CANDLE_ROLES,
@@ -80,6 +81,7 @@ export const ComponentSettings: React.FC<Props> = ({
   statements,
   onChange,
 }) => {
+  const { color } = useTheme()
   const trades = visual.footprintTrades
   const footprintInput = trades ? "trades" : "levels"
   const series = visual.statSeries
@@ -404,6 +406,23 @@ export const ComponentSettings: React.FC<Props> = ({
             ) : (
               renderRole(role)
             ),
+          )}
+        {mapMode === "points" &&
+          [mappedColumns.lat, mappedColumns.lon].every((mapped) =>
+            columns.some(
+              (column) =>
+                column.name === mapped && accepts("numeric", column.type),
+            ),
+          ) && (
+            <CheckboxRow as="div">
+              <SeriesColorSwatch
+                label="Point color"
+                defaultColor={color.contentAccent}
+                value={visual.pointColor}
+                onChange={(hue) => set("pointColor", hue)}
+              />
+              Point color
+            </CheckboxRow>
           )}
         {trades && (
           <Row>

@@ -11,12 +11,14 @@ import {
   hasStateMappings,
   isUptimeClass,
   storesVisualColorScale,
+  SERIES_COLOR_ROLES,
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type CustomChartConfig,
   type StateSeverity,
   type EventColumns,
-  type ScatterColorScale,
+  type QueryChart,
+  type SeriesColor,
   type VisualColumns,
   type VisualConfig,
 } from "../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -118,11 +120,11 @@ const ROLE_KEYS: (keyof VisualColumns)[] = [
 export const isSourceIndex = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 
-export const sanitizeScatterColorScales = (
+export const sanitizeColumnColors = (
   value: unknown,
-): ScatterColorScale[] | undefined => {
+): SeriesColor[] | undefined => {
   if (!Array.isArray(value)) return undefined
-  const scales = new Map<string, ScatterColorScale>()
+  const scales = new Map<string, SeriesColor>()
   for (const entry of value) {
     if (
       isRecord(entry) &&
@@ -134,6 +136,18 @@ export const sanitizeScatterColorScales = (
   return scales.size ? Array.from(scales.values()) : undefined
 }
 
+export const sanitizeRoleColors = (
+  value: unknown,
+): QueryChart["roleColors"] => {
+  if (!isRecord(value)) return
+  const colors: NonNullable<QueryChart["roleColors"]> = {}
+  for (const role of SERIES_COLOR_ROLES) {
+    const hue = value[role]
+    if (isHighlightHue(hue)) colors[role] = hue
+  }
+  return Object.keys(colors).length ? colors : undefined
+}
+
 export const sanitizeVisualConfig = (
   value: unknown,
 ): VisualConfig | undefined => {
@@ -143,6 +157,8 @@ export const sanitizeVisualConfig = (
   const visual: VisualConfig = { type: value.type as VisualConfig["type"] }
   if (storesVisualColorScale(visual.type) && isHighlightHue(value.colorScale))
     visual.colorScale = value.colorScale
+  if (visual.type === "map" && isHighlightHue(value.pointColor))
+    visual.pointColor = value.pointColor
   if (
     visual.type === "stat" &&
     isRecord(value.statSeries) &&

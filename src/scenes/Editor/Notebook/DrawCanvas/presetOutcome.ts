@@ -72,6 +72,7 @@ const draw = ({
       resolution.renderQueries,
       {
         ...context,
+        notebook: true,
         onGuideProblem: (message) => guideWarnings.push(message),
         formats,
       },

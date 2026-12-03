@@ -844,6 +844,8 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
   if (q.events) next.events = q.events
   if (q.heatmap) next.heatmap = q.heatmap
   if (q.colorScale) next.colorScale = q.colorScale
+  if (q.seriesColors?.length) next.seriesColors = q.seriesColors
+  if (q.roleColors) next.roleColors = q.roleColors
   if (q.band) next.band = q.band
   if (q.range) next.range = q.range
   if (q.box) next.box = q.box

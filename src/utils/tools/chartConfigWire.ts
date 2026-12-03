@@ -1,13 +1,21 @@
+import { SERIES_COLOR_ROLES } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type {
   ChartConfig,
   ChartType,
   PieShape,
   QueryChart,
+  SeriesColorRole,
 } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 
 import { parseReference } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
-import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
-import { sanitizeScatterColorScales } from "../../store/notebookFormat"
+import {
+  isHighlightHue,
+  type HighlightHue,
+} from "../../components/ResultGrid/highlight/types"
+import {
+  sanitizeColumnColors,
+  sanitizeRoleColors,
+} from "../../store/notebookFormat"
 import { WireError, parseEvents, type EventsWire } from "./dashboardWire"
 
 // Snake-case shapes the agent tools speak, and their mapping to the internal
@@ -23,6 +31,8 @@ export type ToolQueryChart = {
   events?: EventsWire | null
   heatmap?: { y: string; value: string } | null
   color_scale?: QueryChart["colorScale"] | null
+  series_colors?: QueryChart["seriesColors"] | null
+  role_colors?: Partial<Record<SeriesColorRole, HighlightHue | null>> | null
   band?: { lower: string; upper: string } | null
   range?: { start: string; end: string } | null
   box?: {
@@ -52,7 +62,7 @@ export const mapChartOptions = (o: ToolChartOptions) => {
   > = {}
   if (o.horizontal != null) out.horizontal = o.horizontal || undefined
   if (o.scatter_color_scales != null) {
-    const scales = sanitizeScatterColorScales(o.scatter_color_scales)
+    const scales = sanitizeColumnColors(o.scatter_color_scales)
     if (
       !Array.isArray(o.scatter_color_scales) ||
       (scales?.length ?? 0) !== o.scatter_color_scales.length
@@ -92,6 +102,33 @@ export const mapQueryChart = (q: ToolQueryChart): QueryChart => {
   if (q.events) out.events = parseEvents(q.events)
   if (q.heatmap) out.heatmap = q.heatmap
   if (isHighlightHue(q.color_scale)) out.colorScale = q.color_scale
+  if (q.series_colors != null) {
+    const colors = sanitizeColumnColors(q.series_colors)
+    if (
+      !Array.isArray(q.series_colors) ||
+      (colors?.length ?? 0) !== q.series_colors.length
+    )
+      throw new WireError(
+        "series_colors must give one named color per distinct column.",
+      )
+    if (colors) out.seriesColors = colors
+  }
+  if (q.role_colors != null) {
+    const colors = sanitizeRoleColors(q.role_colors)
+    if (
+      typeof q.role_colors !== "object" ||
+      Array.isArray(q.role_colors) ||
+      Object.entries(q.role_colors).some(
+        ([role, hue]) =>
+          !(SERIES_COLOR_ROLES as readonly string[]).includes(role) ||
+          (hue != null && !isHighlightHue(hue)),
+      )
+    )
+      throw new WireError(
+        "role_colors must give a named color for each specified band, range or box role.",
+      )
+    if (colors) out.roleColors = colors
+  }
   if (q.band) out.band = q.band
   if (q.range) out.range = q.range
   if (q.box) out.box = q.box

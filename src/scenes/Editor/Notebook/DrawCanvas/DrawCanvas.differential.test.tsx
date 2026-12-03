@@ -206,6 +206,13 @@ const QUERY_VARIATIONS = {
     (_, q) => void (q.heatmap = q.heatmap && { y: "side", value: "size" }),
   ],
   colorScale: [(_, q) => void (q.colorScale = "purple")],
+  seriesColors: [
+    (_, q) => void (q.seriesColors = [{ column: "price", color: "blue" }]),
+  ],
+  roleColors: [
+    (_, q) =>
+      void (q.roleColors = { band: "purple", range: "amber", box: "teal" }),
+  ],
   band: [(_, q) => void (q.band = q.band && { lower: "low", upper: "high" })],
   range: [(_, q) => void (q.range = q.range && { start: "ts", end: "end_ts" })],
   box: [(_, q) => void (q.box = q.box && { ...q.box, median: "price" })],

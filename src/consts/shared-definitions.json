@@ -692,6 +692,45 @@
                 "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
                 "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
               },
+              "series_colors": {
+                "type": ["array", "null"],
+                "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "color": {
+                      "type": "string",
+                      "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                    }
+                  },
+                  "required": ["column", "color"]
+                }
+              },
+              "role_colors": {
+                "type": ["object", "null"],
+                "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
+                "additionalProperties": false,
+                "properties": {
+                  "band": {
+                    "type": ["string", "null"],
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                  },
+                  "range": {
+                    "type": ["string", "null"],
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                  },
+                  "box": {
+                    "type": ["string", "null"],
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                  }
+                },
+                "required": ["band", "range", "box"]
+              },
               "heatmap": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
@@ -791,6 +830,8 @@
               "name",
               "heatmap",
               "color_scale",
+              "series_colors",
+              "role_colors",
               "band",
               "range",
               "box",
@@ -1455,6 +1496,11 @@
               "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
               "description": "Named color scale for Liquidity heatmap or a World map in Countries mode. A World map keeps it while showing Points. Null uses Default."
             },
+            "point_color": {
+              "type": ["string", "null"],
+              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+              "description": "Named point hue for a World map in Points mode, including outlines for missing sizes. A World map keeps it in Countries mode. Null uses Default."
+            },
             "map_mode": {
               "type": ["string", "null"],
               "enum": ["countries", "points", null],
@@ -1497,6 +1543,7 @@
             "highlight_highest",
             "map_mode",
             "color_scale",
+            "point_color",
             "stat_series"
           ],
           "description": "The component to draw."
@@ -2064,6 +2111,45 @@
                           "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
                           "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
                         },
+                        "series_colors": {
+                          "type": ["array", "null"],
+                          "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "column": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "color": {
+                                "type": "string",
+                                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                              }
+                            },
+                            "required": ["column", "color"]
+                          }
+                        },
+                        "role_colors": {
+                          "type": ["object", "null"],
+                          "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
+                          "additionalProperties": false,
+                          "properties": {
+                            "band": {
+                              "type": ["string", "null"],
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                            },
+                            "range": {
+                              "type": ["string", "null"],
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                            },
+                            "box": {
+                              "type": ["string", "null"],
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                            }
+                          },
+                          "required": ["band", "range", "box"]
+                        },
                         "heatmap": {
                           "type": ["object", "null"],
                           "additionalProperties": false,
@@ -2163,6 +2249,8 @@
                         "name",
                         "heatmap",
                         "color_scale",
+                        "series_colors",
+                        "role_colors",
                         "band",
                         "range",
                         "box",
@@ -2444,6 +2532,11 @@
                         "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
                         "description": "Named color scale for Liquidity heatmap or a World map in Countries mode. A World map keeps it while showing Points. Null uses Default."
                       },
+                      "point_color": {
+                        "type": ["string", "null"],
+                        "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                        "description": "Named point hue for a World map in Points mode, including outlines for missing sizes. A World map keeps it in Countries mode. Null uses Default."
+                      },
                       "map_mode": {
                         "type": ["string", "null"],
                         "enum": ["countries", "points", null],
@@ -2490,6 +2583,7 @@
                       "highlight_highest",
                       "map_mode",
                       "color_scale",
+                      "point_color",
                       "stat_series"
                     ],
                     "description": "The component to draw."

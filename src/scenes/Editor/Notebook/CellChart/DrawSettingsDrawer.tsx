@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react"
-import styled from "styled-components"
+import styled, { useTheme } from "styled-components"
 import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import { Spinner, Text } from "../../../../components"
 import {
@@ -23,6 +23,8 @@ import {
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   isGuideOnly,
+  resolveDraw,
+  successResults,
   sharesXAxis,
   xRoleOf,
   type QueryTab,
@@ -45,7 +47,8 @@ import {
 } from "../visuals/visualCatalog"
 import { SourceSelect } from "./SourceSelect"
 import { Field, FieldLabel, SettingsSelect } from "./chartSettingsStyles"
-import { drawsAlone } from "./buildEchartsOption"
+import { drawsAlone, seriesColorPreviews } from "./buildEchartsOption"
+import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import { ComponentSettings } from "./ComponentSettings"
 import { ChartCodeBoundary } from "./lazyCharts"
 import { chartOptionsOffered } from "./chartOptions"
@@ -159,6 +162,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   onSave,
   telemetry,
 }) => {
+  const { color } = useTheme()
   const [draft, setDraft] = useState<DrawDraft>(
     () => initialDraft ?? draftOf(saved, effective, statements[0]?.columns),
   )
@@ -213,18 +217,20 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     [telemetry, onClose],
   )
 
-  const queries =
-    sql ??
-    Array.from(
-      {
-        length: Math.max(
-          draft.chart.queries.length,
-          statements.length,
-          (tabs.at(-1)?.index ?? -1) + 1,
-        ),
-      },
-      (_, i) => tabs.find((t) => t.index === i)?.query ?? "",
-    )
+  const queryCount = Math.max(
+    draft.chart.queries.length,
+    statements.length,
+    (tabs.at(-1)?.index ?? -1) + 1,
+  )
+  const queries = useMemo(
+    () =>
+      sql ??
+      Array.from(
+        { length: queryCount },
+        (_, i) => tabs.find((t) => t.index === i)?.query ?? "",
+      ),
+    [sql, queryCount, tabs],
+  )
   const standalone = draft.chart.singleQuery
   const seriesTabs = tabs.filter(
     (t) =>
@@ -268,6 +274,40 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     fieldTabs.find((t) => t.index === activeIndex)?.index ??
     fieldTabs[0]?.index ??
     0
+  const previews = useMemo(() => {
+    if (!open || section !== "chart" || draft.kind !== "chart") return
+    const results = successResults(
+      statements.map((statement, index) =>
+        statement
+          ? {
+              type: "dql" as const,
+              query: queries[index] ?? "",
+              statementIndex: index,
+              columns: statement.columns,
+              dataset: statement.rows as QueryExecResult["dataset"],
+              count: statement.rows.length + (statement.partial ? 1 : 0),
+            }
+          : null,
+      ),
+    )
+    const { chart, renderQueries } = resolveDraw(
+      queries,
+      results,
+      single === draft.chart.singleQuery
+        ? draft.chart
+        : { ...draft.chart, singleQuery: single },
+    )
+    return seriesColorPreviews(chart, renderQueries, color)
+  }, [
+    open,
+    section,
+    draft.kind,
+    draft.chart,
+    queries,
+    statements,
+    single,
+    color,
+  ])
   const timelineSelected =
     mainQuery?.type === "rangeBar" && single !== undefined
   const builtInType =
@@ -294,13 +334,21 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     })
     updateDraft({ ...next, editedSeries: [...edited] })
   }
-  const inferredWithColorScale = (index: number): QueryChart | null => {
+  const slotColors = (index: number) => {
+    const query = draft.chart.queries[index]
+    return {
+      colorScale: query?.colorScale,
+      seriesColors: query?.seriesColors,
+      roleColors: query?.roleColors,
+    }
+  }
+  const inferredWithColors = (index: number): QueryChart | null => {
     const inferred = tabAt(index)?.inferredChart
     const saved = draft.chart.queries[index]
-    // Restore the slot's inferred settings when moving a standalone chart
-    // elsewhere, and keep the slot's hue for when it draws a heatmap again.
-    if (!saved?.colorScale) return inferred ?? null
-    return inferred ? { ...inferred, colorScale: saved.colorScale } : saved
+    const colors = slotColors(index)
+    // Restore inferred mappings and keep inactive choices in their original slot.
+    if (!Object.values(colors).some(Boolean)) return inferred ?? null
+    return inferred ? { ...inferred, ...colors } : (saved ?? null)
   }
   const choosePreset = (
     type: ChartType,
@@ -327,11 +375,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const patch = chartTypePatch(type, prev, columns, xColumn)
     const next = patch ? { ...prev, ...patch } : { ...prev }
     delete next.enabled
-    if (forceSingle && index !== standalone) {
-      delete next.colorScale
-      const scale = draft.chart.queries[index]?.colorScale
-      if (scale) next.colorScale = scale
-    }
+    if (forceSingle && index !== standalone)
+      Object.assign(next, slotColors(index))
 
     if (!forceSingle && type === "rangeBar") {
       const group = columns.filter(
@@ -361,9 +406,9 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       standalone !== undefined &&
       standalone < queries.length
     )
-      chart.queries[standalone] = inferredWithColorScale(standalone)
+      chart.queries[standalone] = inferredWithColors(standalone)
     if (!alone && index !== anchorIndex && mainQuery && ownType)
-      chart.queries[anchorIndex] = inferredWithColorScale(anchorIndex)
+      chart.queries[anchorIndex] = inferredWithColors(anchorIndex)
     telemetry?.onTypeChange?.(prev.type, type)
     setActiveIndex(index)
     updatePreset({
@@ -722,6 +767,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           {draft.kind === "chart" && (
             <PresetChartFields
               notebook
+              seriesColorPreviews={previews}
               timeline={timelineSelected}
               tabs={fieldTabs}
               draft={draft.chart}

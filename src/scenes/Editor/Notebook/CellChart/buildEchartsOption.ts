@@ -31,6 +31,8 @@ import {
 } from "../interactions/selection"
 import { maxOf, minOf } from "../../../../utils/values"
 import { colorRamp } from "./colorRamp"
+import { chartSeriesPalette } from "./questdbTheme"
+import { notebookSeriesId, seriesHue } from "./seriesColors"
 
 type Dataset = (boolean | string | number | null)[][]
 
@@ -46,6 +48,8 @@ export type ResolvedQuery = {
   // The columns of a heatmap, band, range bar or boxplot, resolved.
   roles?: Record<string, string>
   colorScale?: QueryChart["colorScale"]
+  seriesColors?: QueryChart["seriesColors"]
+  roleColors?: QueryChart["roleColors"]
   percentStack?: boolean
   pieShape?: PieShape
   scatter?: ScatterColumns
@@ -74,6 +78,7 @@ export type ChartGlobals = {
 // Theme colours and column formats; without them the chart draws with the
 // theme defaults and unformatted values.
 export type ChartContext = {
+  notebook?: boolean
   onGuideProblem?: (message: string) => void
   colors?: ColorShape
   formats?: ColumnFormats
@@ -94,6 +99,7 @@ type XMode = "time" | "value" | "category"
 type SeriesContext = {
   xMode: XMode
   clickEnabled?: boolean
+  notebook?: boolean
   categoryUnion: string[] | null // set only when overlaying series onto a shared category axis; null for a single positional query
 }
 
@@ -500,6 +506,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   const { seriesType, lineExtras, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type, ctx.clickEnabled === true)
   const scatter = scatterEncoding(q)
+  const metrics = ctx.notebook ? [...new Set(q.yColumns)] : q.yColumns
   // A sized or coloured point carries its x in every mode.
   const xValue = (row: Dataset[number], xIdx: number) =>
     ctx.xMode === "time"
@@ -560,7 +567,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         metricMap = new Map()
         groups.set(partVal, metricMap)
       }
-      for (const yName of q.yColumns) {
+      for (const yName of metrics) {
         const yIdx = idx.get(yName)
         if (yIdx === undefined) continue
         let rows = metricMap.get(yName)
@@ -580,7 +587,14 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         if (yIdx === undefined) continue
         const data = pointsFor(rows, yIdx)
         out.push({
-          name: q.yColumns.length > 1 ? `${partVal} · ${yName}` : partVal,
+          name: metrics.length > 1 ? `${partVal} · ${yName}` : partVal,
+          ...(ctx.notebook && {
+            id: notebookSeriesId(q.index, {
+              column: yName,
+              partition: q.partitionByColumn,
+              group: partVal,
+            }),
+          }),
           [Y_COLUMN]: yName,
           type: seriesType,
           yAxisIndex,
@@ -595,7 +609,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     return out
   }
 
-  for (const name of q.yColumns) {
+  for (const name of metrics) {
     const yIdx = idx.get(name)
     if (yIdx === undefined) continue
     const data = pointsFor(
@@ -604,6 +618,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     )
     out.push({
       name,
+      ...(ctx.notebook && { id: notebookSeriesId(q.index, { column: name }) }),
       [Y_COLUMN]: name,
       type: seriesType,
       yAxisIndex,
@@ -684,6 +699,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   const yAxisIndex = q.axis === "right" ? 1 : 0
   const band: Series = {
     name: q.name ?? `${q.roles?.lower} – ${q.roles?.upper}`,
+    ...(ctx.notebook && { id: notebookSeriesId(q.index, { role: "band" }) }),
     type: "custom",
     renderItem: "areaRange",
     clip: true,
@@ -711,6 +727,7 @@ const buildRangeSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   return [
     {
       name: q.name ?? `${q.roles?.start} – ${q.roles?.end}`,
+      ...(ctx.notebook && { id: notebookSeriesId(q.index, { role: "range" }) }),
       type: "custom",
       renderItem: "barRange",
       // Bars partly outside a zoomed window are cut at the plot's edge.
@@ -859,6 +876,9 @@ const buildCandlestickSeries = (
   return [
     {
       name: q.name ?? DEFAULT_CANDLESTICK_SERIES_NAME,
+      ...(ctx.notebook && {
+        id: notebookSeriesId(q.index, { role: "candle" }),
+      }),
       type: "candlestick",
       yAxisIndex: q.axis === "right" ? 1 : 0,
       data,
@@ -1090,6 +1110,13 @@ const buildBoxplotOption = (
   if (xIdx === undefined || !boxes) return { tooltip: { textStyle: chartText } }
   const format = formatterOf(context, q.roles?.median)
   const colors = context.colors
+  const hue =
+    colors &&
+    seriesHue(
+      colors,
+      context.notebook ? q.roleColors?.box : undefined,
+      colors.chartSeries1,
+    )
   return {
     useUTC: true,
     ...(q.name && { legend: { ...legend, data: [q.name] } }),
@@ -1133,14 +1160,17 @@ const buildBoxplotOption = (
     series: [
       {
         name: q.name ?? q.roles?.median,
+        ...(context.notebook && {
+          id: notebookSeriesId(q.index, { role: "box" }),
+        }),
         type: "boxplot",
         // Wide enough to read, never a wall of colour with few categories.
         boxWidth: [8, 56],
-        ...(colors
+        ...(hue
           ? {
               itemStyle: {
-                color: withAlpha(colors.chartSeries1, 0.18),
-                borderColor: colors.chartSeries1,
+                color: withAlpha(hue, 0.18),
+                borderColor: hue,
                 borderWidth: 1.5,
               },
             }
@@ -1172,6 +1202,13 @@ const buildGanttOption = (
   if (xIdx === undefined || !ends) return { tooltip: { textStyle: chartText } }
   const lanes = [...new Set(q.dataset.map((row) => toCategoryLabel(row[xIdx])))]
   const colors = context.colors
+  const hue =
+    colors &&
+    seriesHue(
+      colors,
+      context.notebook ? q.roleColors?.range : undefined,
+      colors.chartSeries1,
+    )
   return {
     useUTC: true,
     ...(q.name && { legend: { ...legend, data: [q.name] } }),
@@ -1215,6 +1252,9 @@ const buildGanttOption = (
     series: [
       {
         name: q.name ?? q.xColumn ?? "",
+        ...(context.notebook && {
+          id: notebookSeriesId(q.index, { role: "range" }),
+        }),
         type: "custom",
         renderItem: "barRange",
         // Bars partly outside a zoomed window are cut at the plot's edge.
@@ -1229,7 +1269,7 @@ const buildGanttOption = (
         ),
         encode: { y: 0, x: [1, 2] },
         itemPayload: { barWidth: "56%", borderRadius: 3 },
-        ...(colors ? { itemStyle: { color: colors.chartSeries1 } } : {}),
+        ...(hue ? { itemStyle: { color: hue } } : {}),
       },
     ] as EChartsOption["series"],
   }
@@ -1259,6 +1299,67 @@ const valueFormatterFor =
     Array.isArray(value)
       ? value.map((v) => formatValue(v, format)).join(" ")
       : formatValue(value, format)
+
+// Reserve theme positions by the original palette names before replacing
+// any color or separating repeated labels for ECharts' legend.
+const notebookPalette = (colors: ColorShape) => {
+  const palette = chartSeriesPalette(colors)
+  const used = new Map<unknown, string>()
+  let next = 0
+  return (name: unknown) => {
+    const color = used.get(name) ?? palette[next++ % palette.length]
+    // ECharts doesn't memoize empty names.
+    if (name) used.set(name, color)
+    return color
+  }
+}
+
+const applyNotebookSeriesColors = (
+  series: Series[],
+  q: ResolvedQuery,
+  defaultColor: ReturnType<typeof notebookPalette>,
+  colors: ColorShape,
+) => {
+  const hues = new Map(
+    q.seriesColors?.map(({ column, color }) => [column, color]),
+  )
+  const partitioned = q.columns.some(({ name }) => name === q.partitionByColumn)
+  const scaled =
+    q.type === "scatter" &&
+    q.columns.some(({ name }) => name === q.scatter?.color)
+  for (const s of series) {
+    // The theme assigns Candlesticks explicit side colors outside the palette.
+    if (s.type === "candlestick") continue
+    const hue =
+      s.renderItem === "areaRange"
+        ? q.roleColors?.band
+        : s.renderItem === "barRange"
+          ? q.roleColors?.range
+          : !partitioned && !scaled
+            ? hues.get(s[Y_COLUMN] as string)
+            : undefined
+    s.itemStyle = {
+      ...(s.itemStyle as object),
+      color: seriesHue(colors, hue, defaultColor(s.name)),
+    }
+  }
+}
+
+const separateLegendLabels = (series: Series[], slots: number[]) => {
+  const counts = new Map<unknown, number>()
+  for (const { name } of series) counts.set(name, (counts.get(name) ?? 0) + 1)
+  const used = new Set(counts.keys())
+  series.forEach((s, i) => {
+    if (counts.get(s.name) === 1) return
+    const label = typeof s.name === "string" && s.name ? s.name : "(blank)"
+    const query = `Query ${slots[i] + 1}`
+    let name = `${label} (${query})`
+    let suffix = 2
+    while (used.has(name)) name = `${label} (${query}, ${suffix++})`
+    used.add(name)
+    s.name = name
+  })
+}
 
 const buildPresetOption = (
   chart: ChartGlobals,
@@ -1339,6 +1440,7 @@ const buildPresetOption = (
     xMode,
     categoryUnion,
     clickEnabled: context.clickEnabled,
+    notebook: context.notebook,
   }
   const hasCandle = queries.some((q) => q.type === "candlestick")
   const hasBar = queries.some(
@@ -1346,13 +1448,25 @@ const buildPresetOption = (
   )
 
   const series: Series[] = []
+  const slots: number[] = []
+  const colors = context.notebook ? context.colors : undefined
+  const defaultColor = colors && notebookPalette(colors)
   for (const q of queries) {
     if (drawsAlone(q)) continue // these can't share an axis
-    if (q.type === "candlestick") series.push(...buildCandlestickSeries(q, ctx))
-    else if (q.type === "band") series.push(...buildBandSeries(q, ctx))
-    else if (q.type === "rangeBar") series.push(...buildRangeSeries(q, ctx))
-    else series.push(...buildCartesianSeries(q, ctx)) // line/area/bar/stackedBar/scatter
+    const drawn =
+      q.type === "candlestick"
+        ? buildCandlestickSeries(q, ctx)
+        : q.type === "band"
+          ? buildBandSeries(q, ctx)
+          : q.type === "rangeBar"
+            ? buildRangeSeries(q, ctx)
+            : buildCartesianSeries(q, ctx)
+    if (defaultColor && colors)
+      applyNotebookSeriesColors(drawn, q, defaultColor, colors)
+    series.push(...drawn)
+    if (context.notebook) for (const _series of drawn) slots.push(q.index)
   }
+  if (context.notebook) separateLegendLabels(series, slots)
 
   const overlaidByBars =
     series.some((s) => s.type === "bar") && series.some((s) => s.type !== "bar")
@@ -1565,6 +1679,49 @@ const buildPresetOption = (
     series: series as EChartsOption["series"],
   }
   return horizontal ? layDown(option) : option
+}
+
+// The palette needs partition values, not every point. Keep only the first
+// row from each group that can appear in the chart.
+const rowsForPalette = (q: ResolvedQuery): Dataset => {
+  const at = q.columns.findIndex(({ name }) => name === q.partitionByColumn)
+  if (at < 0) return []
+  const groups = new Map<string, Dataset[number]>()
+  for (const row of q.dataset) {
+    const label = toCategoryLabel(row[at])
+    if (!groups.has(label)) groups.set(label, row)
+  }
+  return [...groups.keys()]
+    .sort()
+    .slice(0, MAX_PARTITION_SERIES)
+    .map((label) => groups.get(label)!)
+}
+
+export const seriesColorPreviews = (
+  chart: ChartGlobals,
+  queries: ResolvedQuery[],
+  colors: ColorShape,
+) => {
+  if (sharesProblem(queries)) return new Map<string, string>()
+  const option = buildPresetOption(
+    chart,
+    queries.map((q) => ({
+      ...q,
+      seriesColors: undefined,
+      roleColors: undefined,
+      dataset: rowsForPalette(q),
+    })),
+    { notebook: true, colors },
+  )
+  const previews = new Map<string, string>()
+  for (const series of Array.isArray(option.series) ? option.series : []) {
+    const style = "itemStyle" in series ? series.itemStyle : undefined
+    const color =
+      series.type === "boxplot" ? series.itemStyle?.borderColor : style?.color
+    if (typeof series.id === "string" && typeof color === "string")
+      previews.set(series.id, color)
+  }
+  return previews
 }
 
 const HORIZONTAL_TYPES = new Set<ChartType>(["bar", "stackedBar", "rangeBar"])

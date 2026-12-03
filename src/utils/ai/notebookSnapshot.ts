@@ -55,6 +55,8 @@ type ChartQueryWire = {
   events?: { time?: string; end?: string; label?: string; tone?: string }
   heatmap?: { y: string; value: string }
   color_scale?: QueryChart["colorScale"]
+  series_colors?: QueryChart["seriesColors"]
+  role_colors?: QueryChart["roleColors"]
   band?: { lower: string; upper: string }
   range?: { start: string; end: string }
   box?: { min: string; q1: string; median: string; q3: string; max: string }
@@ -171,6 +173,8 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
           ...(q.events ? { events: q.events } : {}),
           ...(q.heatmap ? { heatmap: q.heatmap } : {}),
           ...(isHighlightHue(q.colorScale) && { color_scale: q.colorScale }),
+          ...(q.seriesColors?.length && { series_colors: q.seriesColors }),
+          ...(q.roleColors && { role_colors: q.roleColors }),
           ...(q.band ? { band: q.band } : {}),
           ...(q.range ? { range: q.range } : {}),
           ...(q.box ? { box: q.box } : {}),

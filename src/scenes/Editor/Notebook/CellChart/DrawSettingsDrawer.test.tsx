@@ -149,7 +149,204 @@ const chooseSetting = async (
   await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
 }
 
+const chooseHue = async (
+  drawer: Pick<typeof screen, "getByRole">,
+  label: string,
+  hue: string,
+) => {
+  await userEvent.click(drawer.getByRole("button", { name: label }))
+  await userEvent.click(screen.getByRole("button", { name: hue }))
+}
+
 describe("draw settings drawer", () => {
+  it("keeps a metric hue while partitioned or numerically colored, and supports keyboard reset", async () => {
+    // Given a size-only Scatter with a numeric color column available
+    const scatter = {
+      ...effective,
+      queries: [
+        {
+          type: "scatter" as const,
+          yColumns: ["price"],
+          scatter: { size: "price" },
+        },
+      ],
+    }
+    const onSave = vi.fn()
+    const Stateful = () => {
+      const [chartConfig, setChartConfig] = useState<ChartConfig>(scatter)
+      return (
+        <Fixture
+          saved={{ chartConfig }}
+          effectiveOverride={chartConfig}
+          onSave={(next) => {
+            onSave(next)
+            setChartConfig(next.chartConfig ?? scatter)
+          }}
+        />
+      )
+    }
+    renderComponent(<Stateful />)
+    let drawer = within(await openDrawer())
+
+    // When the author chooses Purple by keyboard, then maps a numeric hue or partitions the metric
+    const trigger = drawer.getByRole("button", {
+      name: "Color for price: Default",
+    })
+    expect(trigger).toHaveStyle({ background: darkTheme.color.chartSeries1 })
+    trigger.focus()
+    await userEvent.keyboard("{Enter}{Tab}{Tab}{Tab}{Tab}{Tab}{Tab}{Enter}")
+    const purple = "Color for price: Purple"
+    expect(drawer.getByRole("button", { name: purple })).toHaveFocus()
+    await chooseSetting(drawer, /^Point colour column:/, "price")
+    expect(
+      drawer.queryByRole("button", { name: /^Color for price:/ }),
+    ).toBeNull()
+    await chooseSetting(drawer, /^Point colour column:/, "None")
+    expect(drawer.getByRole("button", { name: purple })).toBeVisible()
+    await chooseSetting(drawer, /^Partition by:/, "symbol")
+    expect(
+      drawer.queryByRole("button", { name: /^Color for price:/ }),
+    ).toBeNull()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the saved hue returns when the partition is removed and Cancel discards Default
+    drawer = within(await openDrawer())
+    await chooseSetting(drawer, /^Partition by:/, "None")
+    await chooseHue(drawer, purple, "Default")
+    expect(
+      drawer.getByRole("button", { name: "Color for price: Default" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Cancel" }))
+    drawer = within(await openDrawer())
+    await chooseSetting(drawer, /^Partition by:/, "None")
+    expect(drawer.getByRole("button", { name: purple })).toBeVisible()
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Reset all settings" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenLastCalledWith({ chartConfig: effective }),
+    )
+  })
+
+  it("keeps Gantt role colors per statement slot when renaming and switching Source", async () => {
+    // Given two sources for a Gantt
+    const laneColumns = [
+      { name: "job", type: "SYMBOL" },
+      { name: "start", type: "TIMESTAMP" },
+      { name: "end", type: "TIMESTAMP" },
+    ]
+    const timeline: ChartConfig = {
+      xColumn: "job",
+      singleQuery: 0,
+      queries: [
+        {
+          type: "rangeBar",
+          yColumns: [],
+          range: { start: "start", end: "end" },
+        },
+        null,
+      ],
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: timeline }}
+        effectiveOverride={timeline}
+        tabsOverride={[0, 1].map((index) => ({
+          ...tabs[0],
+          index,
+          columns: laneColumns,
+          xColumn: "job",
+          query: `SELECT job, start, end FROM jobs${index}`,
+        }))}
+        statementsOverride={[0, 1].map(() => ({
+          columns: laneColumns,
+          rows: [["Example", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"]],
+        }))}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When the author chooses a hue for each SQL slot and renames the first timeline
+    await chooseHue(drawer, "Color for Timeline series: Default", "Purple")
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    await chooseHue(drawer, "Color for Timeline series: Default", "Amber")
+    await chooseSetting(drawer, /^Source:/, /^Query 1/)
+    await userEvent.type(
+      drawer.getByRole("textbox", { name: "Timeline series name" }),
+      "Jobs",
+    )
+    expect(
+      drawer.getByRole("button", { name: "Color for Jobs: Purple" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the role colors stay in their original slots
+    expect(savedOf(onSave).chartConfig.queries).toMatchObject([
+      { name: "Jobs", roleColors: { range: "purple" } },
+      { roleColors: { range: "amber" } },
+    ])
+  })
+
+  it("keeps a World map point hue when changing the source and map mode", async () => {
+    // Given a map with both coordinate and country columns
+    const mapColumns = [
+      { name: "lat", type: "DOUBLE" },
+      { name: "lon", type: "DOUBLE" },
+      { name: "country", type: "SYMBOL" },
+      { name: "value", type: "DOUBLE" },
+    ]
+    const config: ChartConfig = {
+      xColumn: null,
+      queries: [null, null],
+      visual: {
+        type: "map",
+        source: 0,
+        mapMode: "points",
+        columns: { lat: "lat", lon: "lon", value: "value" },
+      },
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: config }}
+        effectiveOverride={config}
+        tabsOverride={[0, 1].map((index) => ({
+          ...tabs[0],
+          index,
+          columns: mapColumns,
+          query: `SELECT lat, lon, country, value FROM places${index}`,
+        }))}
+        statementsOverride={[0, 1].map(() => ({
+          columns: mapColumns,
+          rows: [[12, 34, "Portugal", 0]],
+        }))}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When choosing Blue and switching both the map mode and the query
+    await chooseHue(drawer, "Point color: Default", "Blue")
+    await chooseSetting(drawer, /^Show:/, "Countries")
+    expect(drawer.queryByRole("button", { name: /^Point color:/ })).toBeNull()
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    await chooseSetting(drawer, /^Show:/, "Points")
+    expect(
+      drawer.getByRole("button", { name: "Point color: Blue" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the single visual color is stored alongside the new source and mode
+    expect(savedOf(onSave).chartConfig.visual).toMatchObject({
+      source: 1,
+      mapMode: "points",
+      pointColor: "blue",
+    })
+  })
+
   it("keeps each Heatmap source's color scale when switching SQL statements", async () => {
     // Given two statements for a Heatmap using the first statement
     const heatmap: ChartConfig = {

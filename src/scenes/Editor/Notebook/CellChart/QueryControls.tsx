@@ -13,6 +13,7 @@ import {
   type QueryChart,
   type RoleChartType,
   type SeriesAxis,
+  type SeriesColorRole,
 } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
@@ -37,6 +38,8 @@ import {
   SettingsSearchableSelect,
 } from "./chartSettingsStyles"
 import { summarizePicked, togglePicked } from "./multiPick"
+import { SeriesColorSwatch } from "./SeriesColorSwatch"
+import { notebookSeriesId } from "./seriesColors"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 
@@ -81,6 +84,42 @@ const seriesNameField = (query: QueryChart, temporalRange: boolean) => {
       }
   }
 }
+
+const colorRoleOf = (type: ChartType): SeriesColorRole | undefined => {
+  switch (type) {
+    case "band":
+      return "band"
+    case "rangeBar":
+      return "range"
+    case "boxplot":
+      return "box"
+  }
+}
+
+const SeriesRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+`
+
+const SeriesColors = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+`
+
+const SeriesName = styled.span`
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+`
+
+const NameInput = styled(Input)`
+  min-width: 0;
+  flex: 1;
+`
 
 const MAPPING_TITLES: Partial<Record<ChartType, string>> = {
   pie: "Slices",
@@ -279,6 +318,7 @@ export type QueryControlsProps = {
   rangeKind?: "temporal" | "numeric"
   typeMode?: "hidden" | "overlay"
   notebook?: boolean
+  seriesColorPreviews?: Map<string, string>
   scatterColorScale?: HighlightHue
   onScatterColorScaleChange?: (
     column: string,
@@ -301,6 +341,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   typeMode,
   rangeKind,
   notebook,
+  seriesColorPreviews,
   scatterColorScale,
   onScatterColorScaleChange,
 }) => {
@@ -338,6 +379,45 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   const typeLabel = typeMode === "overlay" ? "Overlay type" : "Chart type"
   const idx = activeTab.index
   const pointColorColumn = query.scatter?.color
+  const colorRole = colorRoleOf(query.type)
+  const rolePreview =
+    colorRole &&
+    seriesColorPreviews?.get(notebookSeriesId(idx, { role: colorRole }))
+  const showMetricColors =
+    !choosingPieValue &&
+    !(
+      query.type === "scatter" &&
+      activeTab.columns.some(({ name }) => name === pointColorColumn)
+    )
+  const metricSwatch = (column: string) => {
+    const defaultColor = seriesColorPreviews?.get(
+      notebookSeriesId(idx, { column }),
+    )
+    if (!defaultColor) return null
+    return (
+      <SeriesRow key={column}>
+        <SeriesColorSwatch
+          label={`Color for ${column}`}
+          defaultColor={defaultColor}
+          value={
+            query.seriesColors?.find((entry) => entry.column === column)?.color
+          }
+          onChange={(color) => {
+            const next = (query.seriesColors ?? []).filter(
+              (entry) => entry.column !== column,
+            )
+            if (color) next.push({ column, color })
+            onUpdateQuery({ seriesColors: next.length ? next : undefined })
+          }}
+        />
+        <SeriesName title={column}>{column}</SeriesName>
+      </SeriesRow>
+    )
+  }
+
+  const metricSwatches = showMetricColors
+    ? selectedSeries.map(metricSwatch).filter((swatch) => swatch !== null)
+    : []
 
   const changeType = (type: ChartType) => {
     const patch = chartTypePatch(type, query, activeTab.columns, xColumn)
@@ -529,7 +609,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           query.type === "stackedBar" ||
           query.type === "scatter" ||
           query.type === "band") && (
-          <Field>
+          <Field as="div">
             <FieldLabel>
               {query.type === "band" ? "Lines inside the band" : "Series"}
             </FieldLabel>
@@ -558,6 +638,9 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
               noMatchLabel="No columns matched"
               dataHookBase="chart-series"
             />
+            {metricSwatches.length > 0 && (
+              <SeriesColors>{metricSwatches}</SeriesColors>
+            )}
           </Field>
         )}
 
@@ -609,16 +692,36 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         )}
 
         {nameField && (
-          <Field>
-            <FieldLabel>{nameField.label}</FieldLabel>
-            <Input
-              name={`series-name-${idx}`}
-              placeholder={nameField.placeholder}
-              value={query.name ?? ""}
-              onChange={(e) =>
-                onUpdateQuery({ name: e.target.value || undefined })
-              }
-            />
+          <Field as="div">
+            <FieldLabel as="label" htmlFor={`series-name-${idx}`}>
+              {nameField.label}
+            </FieldLabel>
+            <SeriesRow>
+              <NameInput
+                id={`series-name-${idx}`}
+                name={`series-name-${idx}`}
+                placeholder={nameField.placeholder}
+                value={query.name ?? ""}
+                onChange={(e) =>
+                  onUpdateQuery({ name: e.target.value || undefined })
+                }
+              />
+              {colorRole && rolePreview && (
+                <SeriesColorSwatch
+                  label={`Color for ${query.name || nameField.label.replace(/ name$/, "")}`}
+                  defaultColor={rolePreview}
+                  value={query.roleColors?.[colorRole]}
+                  onChange={(color) => {
+                    const next = { ...query.roleColors }
+                    if (color) next[colorRole] = color
+                    else delete next[colorRole]
+                    onUpdateQuery({
+                      roleColors: Object.keys(next).length ? next : undefined,
+                    })
+                  }}
+                />
+              )}
+            </SeriesRow>
           </Field>
         )}
       </SettingsSection>

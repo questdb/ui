@@ -69,6 +69,7 @@ type PresetFieldsProps = {
   telemetry?: ChartSettingsTelemetry
   timeline?: boolean
   notebook?: boolean
+  seriesColorPreviews?: Map<string, string>
   onScatterColorScalesChange?: (
     scales: ChartConfig["scatterColorScales"],
   ) => void
@@ -85,6 +86,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   saveAttempted,
   telemetry,
   notebook,
+  seriesColorPreviews,
   timeline,
   onScatterColorScalesChange,
 }) => {
@@ -211,6 +213,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       {activeTab && query && (
         <QueryControls
           notebook={notebook}
+          seriesColorPreviews={seriesColorPreviews}
           scatterColorScale={
             draft.scatterColorScales?.find(
               ({ column }) => column === query.scatter?.color,

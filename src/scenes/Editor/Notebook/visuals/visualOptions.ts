@@ -1,3 +1,4 @@
+import { seriesHue } from "../CellChart/seriesColors"
 import {
   aggregateFootprintTrades,
   type FootprintLevel,
@@ -806,6 +807,11 @@ export const mapOption = ({
     label: { show: false },
   }
   if (mapModeOf(visual, c) === "points") {
+    const pointColor = seriesHue(
+      colors,
+      visual.pointColor,
+      colors.contentAccent,
+    )
     const err =
       need(rows, latIdx, "Latitude", c.lat) ??
       need(rows, lonIdx, "Longitude", c.lon)
@@ -840,7 +846,7 @@ export const mapOption = ({
             coordinateSystem: "geo",
             showEffectOn: "emphasis",
             rippleEffect: { scale: 2.5, brushType: "stroke" },
-            itemStyle: { color: colors.contentAccent },
+            itemStyle: { color: pointColor },
             symbolSize:
               valueIdx < 0
                 ? 10
@@ -862,7 +868,7 @@ export const mapOption = ({
                 ? {
                     itemStyle: {
                       color: "transparent",
-                      borderColor: colors.contentAccent,
+                      borderColor: pointColor,
                       borderWidth: 1.5,
                     },
                   }

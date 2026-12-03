@@ -38,6 +38,8 @@ export type QueryChart = {
   // type "heatmap": cells of x × y, coloured by value.
   heatmap?: HeatmapColumns
   colorScale?: HighlightHue
+  seriesColors?: SeriesColor[]
+  roleColors?: Partial<Record<SeriesColorRole, HighlightHue>>
   // type "band": the area between two columns; yColumns draw as lines in it.
   band?: BandColumns
   // type "rangeBar": a bar from start to end per x. With times for start and
@@ -65,6 +67,10 @@ export const PIE_SHAPES = ["pie", "donut", "halfDonut"] as const
 export type PieShape = (typeof PIE_SHAPES)[number]
 
 export type ScatterColumns = { size?: string; color?: string }
+
+export const SERIES_COLOR_ROLES = ["band", "range", "box"] as const
+export type SeriesColorRole = (typeof SERIES_COLOR_ROLES)[number]
+export type SeriesColor = { column: string; color: HighlightHue }
 
 export type ScatterColorScale = { column: string; color: HighlightHue }
 
@@ -300,6 +306,7 @@ export type VisualConfig = {
   highlightHighest?: boolean
   mapMode?: MapMode
   colorScale?: HighlightHue
+  pointColor?: HighlightHue
   stateMappings?: StateMapping[]
   // Present for one tile per series. Row summaries keep their original mappings.
   statSeries?: StatSeries

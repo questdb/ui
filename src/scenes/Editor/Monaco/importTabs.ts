@@ -47,7 +47,8 @@ import {
   sanitizeEventColumns,
   sanitizeGridMode,
   sanitizeInteractions,
-  sanitizeScatterColorScales,
+  sanitizeColumnColors,
+  sanitizeRoleColors,
   sanitizeVisualConfig,
   isSourceIndex,
 } from "../../../store/notebookFormat"
@@ -282,6 +283,8 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
         pieShape,
         scatter,
         colorScale,
+        seriesColors,
+        roleColors,
         ...rest
       } = query
       const next: QueryChart = events ? { ...rest, events } : rest
@@ -291,6 +294,10 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
       const points = sanitizeScatterColumns(scatter)
       if (points) next.scatter = points
       if (isHighlightHue(colorScale)) next.colorScale = colorScale
+      const seriesHues = sanitizeColumnColors(seriesColors)
+      if (seriesHues) next.seriesColors = seriesHues
+      const roleHues = sanitizeRoleColors(roleColors)
+      if (roleHues) next.roleColors = roleHues
       return next
     }),
   }
@@ -298,7 +305,7 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
     config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
   if (obj.horizontal === true) config.horizontal = true
-  const scatterColorScales = sanitizeScatterColorScales(obj.scatterColorScales)
+  const scatterColorScales = sanitizeColumnColors(obj.scatterColorScales)
   if (scatterColorScales) config.scatterColorScales = scatterColorScales
   if (Array.isArray(obj.references)) {
     const refs = obj.references

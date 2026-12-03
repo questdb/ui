@@ -12,18 +12,19 @@ import { withAlpha } from "../../../../theme"
 // family names only.
 export const CHART_FONT = '"Open Sans", Helvetica, Arial, sans-serif'
 
-export const createQuestdbTheme = (colors: ColorShape) => {
-  const seriesPalette = [
-    colors.chartSeries1,
-    colors.chartSeries2,
-    colors.chartSeries3,
-    colors.chartSeries4,
-    colors.chartSeries5,
-    colors.chartSeries6,
-    colors.chartSeries7,
-    colors.chartSeries8,
-  ]
+export const chartSeriesPalette = (colors: ColorShape) => [
+  colors.chartSeries1,
+  colors.chartSeries2,
+  colors.chartSeries3,
+  colors.chartSeries4,
+  colors.chartSeries5,
+  colors.chartSeries6,
+  colors.chartSeries7,
+  colors.chartSeries8,
+]
 
+export const createQuestdbTheme = (colors: ColorShape) => {
+  const seriesPalette = chartSeriesPalette(colors)
   const text = colors.contentPrimary
   const quiet = colors.contentSecondary
   const surface = colors.surfaceInset

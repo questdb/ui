@@ -1,6 +1,13 @@
 import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
+import {
+  dispatchMCPTool,
+  type DispatchContext,
+} from "../../../src/utils/mcp/dispatchMCPTool"
+import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
+import { textOf } from "../../../src/utils/mcp/types"
+import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import type {
   ModelToolsClient,
@@ -312,6 +319,167 @@ describe("dispatchTool — dashboard tools", () => {
     expect(await chartOf("heatmap")).toEqual(preset)
     expect(await chartOf("map")).toEqual(map)
   })
+
+  it.each(["AI", "MCP"] as const)(
+    "round-trips named series and point colors through %s notebook tools",
+    async (route) => {
+      // Given two notebook charts with saved UI colors
+      const { state } = mountLive(1, [
+        cell("series", "SELECT 1; SELECT 2", {
+          mode: "draw",
+          chartConfig: {
+            xColumn: "ts",
+            queries: [
+              {
+                type: "band",
+                yColumns: ["price"],
+                seriesColors: [{ column: "price", color: "purple" }],
+                roleColors: { band: "amber" },
+              },
+              {
+                type: "line",
+                yColumns: ["price"],
+                seriesColors: [{ column: "price", color: "teal" }],
+              },
+            ],
+          },
+        }),
+        cell("map", "SELECT 1", {
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [null],
+            visual: { type: "map", mapMode: "countries", pointColor: "pink" },
+          },
+        }),
+      ])
+      const ctx: DispatchContext = {
+        modelToolsClient: makeClient(),
+        freshness: createNotebookFreshness(),
+        metaToolContext: {
+          getActiveBufferId: () => 1,
+          getWorkspace: () => null,
+          getDigest: () => null,
+        },
+        permissions: { get: () => ALL_GRANTED, consumeDirty: () => false },
+        validateSql: dqlValidator,
+      }
+      const dispatch =
+        route === "AI"
+          ? call
+          : async (name: string, args: Record<string, unknown>) => {
+              const result = await dispatchMCPTool(
+                {
+                  v: EXPECTED_MCP_VERSION,
+                  type: "tool_call",
+                  requestId: name,
+                  name,
+                  arguments: args,
+                  deadlineMs: 15_000,
+                },
+                ctx,
+              )
+              return {
+                content: textOf(result.content[0]) ?? "",
+                is_error: result.isError,
+              }
+            }
+      const target = (cell_id: string) => ({ buffer_id: 1, cell_id })
+      const chartOf = async (id: string) =>
+        parsed(await dispatch("get_cell", target(id))).chart_config as {
+          queries: Record<string, unknown>[]
+          visual?: Record<string, unknown>
+        }
+      if (route === "MCP") {
+        const read = await dispatch("get_notebook_state", { buffer_id: 1 })
+        expect(read.is_error, read.content).not.toBe(true)
+      }
+      const priorSeries = await chartOf("series")
+      expect(priorSeries.queries).toMatchObject([
+        {
+          series_colors: [{ column: "price", color: "purple" }],
+          role_colors: { band: "amber" },
+        },
+        { series_colors: [{ column: "price", color: "teal" }] },
+      ])
+      const priorMap = await chartOf("map")
+      expect(priorMap.visual?.point_color).toBe("pink")
+
+      // When sending an unrelated patch, and replacing saved hues via the chart and visual tools
+      const xAxis = await dispatch("set_cell_chart_config", {
+        ...target("series"),
+        x_column: "time",
+      })
+      expect(xAxis.is_error, xAxis.content).not.toBe(true)
+      expect((await chartOf("series")).queries).toEqual(priorSeries.queries)
+      const set = await dispatch("set_cell_chart_config", {
+        ...target("series"),
+        queries: [
+          {
+            ...priorSeries.queries[0],
+            series_colors: [],
+            role_colors: { band: null, range: null, box: null },
+          },
+          {
+            ...priorSeries.queries[1],
+            series_colors: [{ column: "price", color: "orange" }],
+          },
+        ],
+      })
+      expect(set.is_error, set.content).not.toBe(true)
+      expect(cellById(state, "series")?.chartConfig?.queries).toEqual([
+        { type: "band", yColumns: ["price"] },
+        {
+          type: "line",
+          yColumns: ["price"],
+          seriesColors: [{ column: "price", color: "orange" }],
+        },
+      ])
+      const replace = await dispatch("set_cell_visual", {
+        ...target("map"),
+        visual: {
+          ...priorMap.visual,
+          map_mode: "points",
+          point_color: "olive",
+        },
+      })
+      expect(replace.is_error, replace.content).not.toBe(true)
+      expect(cellById(state, "map")?.chartConfig?.visual?.pointColor).toBe(
+        "olive",
+      )
+      const invalid = await dispatch("set_cell_chart_config", {
+        ...target("series"),
+        queries: [
+          { ...priorSeries.queries[0], role_colors: { box: "#abcd00" } },
+          priorSeries.queries[1],
+        ],
+      })
+      expect(invalid.is_error).toBe(true)
+      expect(invalid.content).toContain("role_colors")
+
+      // Then a bulk apply of the snapshots restores the original hues
+      const applied = await dispatch("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "series",
+            mode: "draw",
+            preserve_value: true,
+            chart_config: priorSeries,
+          },
+          {
+            id: "map",
+            mode: "draw",
+            preserve_value: true,
+            chart_config: priorMap,
+          },
+        ],
+      })
+      expect(applied.is_error, applied.content).not.toBe(true)
+      expect(await chartOf("series")).toEqual(priorSeries)
+      expect(await chartOf("map")).toEqual(priorMap)
+    },
+  )
 
   it("round-trips the inferred chart configuration after clearing a visual", async () => {
     await db.buffers.put({

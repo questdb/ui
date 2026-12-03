@@ -1090,12 +1090,6 @@ export const dispatchTool = async (
         const patch: Partial<ChartConfig> = {}
         if (x_column !== undefined && x_column !== null)
           patch.xColumn = x_column
-        if (queries !== undefined && queries !== null) {
-          patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
-          // Preset series replace a visual or custom option.
-          patch.visual = undefined
-          patch.custom = undefined
-        }
         if (single_query != null) {
           if (!Number.isSafeInteger(single_query) || single_query < -1)
             return validationResult(
@@ -1106,6 +1100,12 @@ export const dispatchTool = async (
         if (right_axis !== undefined && right_axis !== null)
           patch.rightAxis = mapRightAxis(right_axis)
         try {
+          if (queries != null) {
+            patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
+            // Preset series replace a visual or custom option.
+            patch.visual = undefined
+            patch.custom = undefined
+          }
           Object.assign(
             patch,
             mapChartOptions({ horizontal, references, scatter_color_scales }),

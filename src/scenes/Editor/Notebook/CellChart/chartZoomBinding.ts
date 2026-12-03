@@ -1,6 +1,8 @@
+import { notebookLegendKeys } from "./seriesColors"
 import type { EChartsOption, EChartsType } from "echarts"
 import {
   chartZoomState,
+  chartLegendSelected,
   setChartLegendSelected,
   setChartRoam,
   type ChartRoam,
@@ -140,7 +142,23 @@ export const bindChartZoom = (
   const onLegend = (payload: unknown) => {
     const selected = (payload as { selected?: Record<string, boolean> })
       .selected
-    if (selected) setChartLegendSelected(scope, selected)
+    if (!selected) return
+    const names = notebookLegendKeys(authored())
+    const keys = new Map(names)
+    setChartLegendSelected(
+      scope,
+      keys.size
+        ? {
+            ...chartLegendSelected(scope),
+            ...Object.fromEntries(
+              Object.entries(selected).map(([name, visible]) => [
+                keys.get(name) ?? name,
+                visible,
+              ]),
+            ),
+          }
+        : selected,
+    )
   }
 
   // Pans and zooms of roaming maps and graphs: kept as the chart reports

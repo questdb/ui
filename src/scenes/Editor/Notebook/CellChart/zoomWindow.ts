@@ -1,3 +1,4 @@
+import { notebookLegendKeys } from "./seriesColors"
 import type { ChartRoam } from "../cellVirtualization/chartZoomStore"
 import type { EChartsOption } from "echarts"
 import type { ZoomControl } from "./liveZoom"
@@ -220,13 +221,21 @@ export const withViewState = (
     next = { ...next, dataZoom: zooms as EChartsOption["dataZoom"] }
   }
   if (legendSelected && option.legend != null) {
+    const names = notebookLegendKeys(option)
+    const selected = names.length
+      ? Object.fromEntries(
+          names
+            .filter(([, id]) => Object.hasOwn(legendSelected, id))
+            .map(([name, id]) => [name, legendSelected[id]]),
+        )
+      : legendSelected
     const select = (legend: unknown) =>
       typeof legend === "object" && legend !== null
         ? {
             ...legend,
             selected: {
               ...((legend as Part).selected as object | undefined),
-              ...legendSelected,
+              ...selected,
             },
           }
         : legend

@@ -74,6 +74,7 @@ export type VisualWire = {
   highlight_highest?: boolean | null
   map_mode?: string | null
   color_scale?: VisualConfig["colorScale"] | null
+  point_color?: VisualConfig["pointColor"] | null
   stat_series?: {
     calculation: string
     show_sparkline?: boolean | null
@@ -105,6 +106,13 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
         `${at}.color_scale requires Liquidity heatmap or World map and a named color.`,
       )
     visual.colorScale = wire.color_scale
+  }
+  if (wire.point_color != null) {
+    if (visual.type !== "map" || !isHighlightHue(wire.point_color))
+      throw new WireError(
+        `${at}.point_color requires World map and a named color.`,
+      )
+    visual.pointColor = wire.point_color
   }
   if (wire.footprint_trades != null) {
     const { bar_seconds, buy_value, sell_value, show_candle } =
@@ -286,6 +294,7 @@ export const visualToWire = (visual: VisualConfig) => ({
   }),
   ...(visual.mapMode && { map_mode: visual.mapMode }),
   ...(isHighlightHue(visual.colorScale) && { color_scale: visual.colorScale }),
+  ...(isHighlightHue(visual.pointColor) && { point_color: visual.pointColor }),
   ...(visual.statSeries && {
     stat_series: {
       calculation: visual.statSeries.calculation,
