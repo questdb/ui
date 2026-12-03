@@ -148,7 +148,6 @@ const CellInner: React.FC<Props> = ({
   const { batchRun } = useNotebookState()
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const inBatch = batchIndex !== -1
-  const queued = batchRun !== null && batchIndex > batchRun.index
   const theme = useTheme()
   const { quest } = React.useContext(QuestContext)
   const bufferIdForEvents = useNotebookBufferId()
@@ -643,7 +642,6 @@ const CellInner: React.FC<Props> = ({
               cell={cell}
               contentMode={contentMode}
               expectingResult={expectingResult}
-              queued={queued}
               isFocused={isFocused}
               isRunning={isRunning}
               refreshIntervalMs={autoRefreshIntervalMs(effectiveAutoRefresh)}

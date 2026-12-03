@@ -26,13 +26,17 @@ export const BACKGROUND_STOP_MIN_VISIBLE_MS = 500
 // Announcements ride on TEXT CHANGES: a steady-state poll that reverifies the
 // same rows keeps the message identical, so the screen reader stays quiet.
 // Failures, recoveries and row-count changes alter the text and are read out.
-const liveRegionMessage = (slot: StatementSlotView): string => {
+const liveRegionMessage = (
+  slot: StatementSlotView,
+  retainedResultStatus?: string,
+): string => {
   if (showsRefreshProgress(slot) && slot.result === null)
     return "Refreshing query"
   if (slot.result?.type === "running") return "Query running"
   if (slot.refreshError !== undefined) {
     return `Refresh failed: ${slot.refreshError}`
   }
+  if (retainedResultStatus !== undefined) return retainedResultStatus
   if (slot.result === null) return "Query not run"
   const { result } = slot
   switch (result.type) {
@@ -58,6 +62,7 @@ const liveRegionMessage = (slot: StatementSlotView): string => {
 type Props = {
   // Labels this cell's telemetry.
   cellId?: string
+  retainedResultStatus?: string
   slot: StatementSlotView
   onCancelQuery?: (statementKey: string) => void
 }
@@ -66,6 +71,7 @@ export const StatusNotification: React.FC<Props> = ({
   cellId,
   slot,
   onCancelQuery,
+  retainedResultStatus,
 }) => {
   const trackEvent = useNotebookTelemetry(cellId)
   const refreshProgress = showsRefreshProgress(slot)
@@ -82,6 +88,10 @@ export const StatusNotification: React.FC<Props> = ({
     BACKGROUND_STOP_DELAY_MS,
     BACKGROUND_STOP_MIN_VISIBLE_MS,
   )
+  const displayedStatus =
+    retainedResultStatus !== undefined && slot.result?.type === "dql"
+      ? `${retainedResultStatus} Showing previous results.`
+      : retainedResultStatus
   const isError =
     type === "error" || (slot.refreshError !== undefined && type !== "running")
   const isCancelled = type === "cancelled"
@@ -161,6 +171,16 @@ export const StatusNotification: React.FC<Props> = ({
           <span>{`Refresh failed: ${slot.refreshError}`}</span>,
         )}
         type={NotificationType.ERROR}
+      />
+    )
+  } else if (displayedStatus !== undefined) {
+    body = (
+      <Notification
+        {...baseProps}
+        content={steadyContent(
+          <Text color="contentPrimary">{displayedStatus}</Text>,
+        )}
+        type={NotificationType.INFO}
       />
     )
   } else if (slot.result === null) {
@@ -249,7 +269,7 @@ export const StatusNotification: React.FC<Props> = ({
         aria-live={isError || isCancelled ? "assertive" : "polite"}
         aria-atomic="true"
       >
-        {liveRegionMessage(slot)}
+        {liveRegionMessage(slot, displayedStatus)}
       </LiveRegion>
       {body}
     </NotificationContainer>

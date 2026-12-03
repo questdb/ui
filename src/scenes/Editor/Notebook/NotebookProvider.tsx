@@ -379,6 +379,10 @@ export const NotebookProvider: React.FC<{
   })
 
   const { hydrateCells, cellsRef } = store
+  // Use the current persistence callback without restarting a running batch
+  // when the editor provides a new updateBuffer.
+  const updateCellsRef = useRef(store.updateCells)
+  updateCellsRef.current = store.updateCells
 
   useEffect(() => {
     const unpin = pinNotebookSnapshots(bufferId)
@@ -829,6 +833,16 @@ export const NotebookProvider: React.FC<{
     [execution, questExecution, store],
   )
 
+  // Only the batch's own signal can authorize a run of an owned cell.
+  const isBatchOwned = useCallback((cellId: string, signal?: AbortSignal) => {
+    const batch = batchExecutionRef.current
+    return (
+      batch !== null &&
+      batch.cellIds.has(cellId) &&
+      batch.controller.signal !== signal
+    )
+  }, [])
+
   const runCell = useCallback(
     async (
       cellId: string,
@@ -837,10 +851,7 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
     ): Promise<CellRunOutcome> => {
-      // The user's script owns its cells until it ends: any other run of one
-      // (an agent's; the cells' own Run is disabled) is refused, and says so.
-      const batch = batchExecutionRef.current
-      if (batch?.cellIds.has(cellId) && batch.controller.signal !== signal)
+      if (isBatchOwned(cellId, signal))
         return {
           ok: false,
           superseded: false,
@@ -902,7 +913,7 @@ export const NotebookProvider: React.FC<{
         )
       })
     },
-    [bufferId, cancelCell, questExecution, runCellNow],
+    [bufferId, cancelCell, isBatchOwned, questExecution, runCellNow],
   )
 
   const stopBatchRun = () => {
@@ -1024,6 +1035,7 @@ export const NotebookProvider: React.FC<{
     runCell,
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
+      if (isBatchOwned(cellId)) return Promise.resolve(false)
       // A per-tab rerun is a manual run: it cancels the refresh round, and
       // any COMMIT clears that statement's refresh error — a committed error
       // result is newer than the stale refresh failure it replaces.
@@ -1137,6 +1149,8 @@ export const NotebookProvider: React.FC<{
 
     const run = async () => {
       let sequentialStartedAt: number | null = null
+      let nextCellIndex = 0
+      let unvisitedMessage = "Not run: the batch stopped."
       let successfulQueries = 0
       let failedQueries = 0
       try {
@@ -1231,6 +1245,7 @@ export const NotebookProvider: React.FC<{
         sequentialStartedAt = Date.now()
         for (const [index, cell] of plan.cells.entries()) {
           if (signal.aborted) break
+          nextCellIndex = index + 1
           setProgress(
             `${successfulQueries + failedQueries}/${cellIds.length} queries completed`,
             index,
@@ -1240,7 +1255,10 @@ export const NotebookProvider: React.FC<{
           if (!outcome?.result) continue
           if (outcome.ok) successfulQueries++
           else failedQueries++
-          if (!outcome.ok && plan.stopAfterFailure) break
+          if (!outcome.ok && plan.stopAfterFailure) {
+            unvisitedMessage = "Skipped: a previous query failed."
+            break
+          }
         }
       } catch (error) {
         if (!signal.aborted)
@@ -1251,8 +1269,27 @@ export const NotebookProvider: React.FC<{
           )
       } finally {
         unsubscribe()
-        batchExecutionRef.current = null
+        if (batchExecutionRef.current === batch)
+          batchExecutionRef.current = null
         if (mounted) {
+          if (sequentialStartedAt !== null && nextCellIndex < cellIds.length) {
+            const unvisited = new Map(
+              plan.cells.slice(nextCellIndex).map(({ id, sql }) => [id, sql]),
+            )
+            // Stamp the run history, not the snapshot. The older rows remain
+            // available, and the diagnosis survives hydration or tab changes.
+            updateCellsRef.current((cells) =>
+              cells.map((cell) =>
+                unvisited.get(cell.id) === cell.value && cell.mode !== "draw"
+                  ? {
+                      ...cell,
+                      lastRunStatus: "cancelled",
+                      lastRunError: unvisitedMessage,
+                    }
+                  : cell,
+              ),
+            )
+          }
           setTabsDisabled(false)
           setBatchRun(null)
           setSharedConfirmation(null)

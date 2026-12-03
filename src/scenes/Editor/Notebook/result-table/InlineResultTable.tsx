@@ -19,7 +19,8 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
+  retainedResultStatus?: string
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -38,6 +39,7 @@ export const InlineResultTable: React.FC<Props> = ({
   cellId,
   isRunning,
   onReRun,
+  retainedResultStatus,
   onYieldFocus,
   viewportStore,
   highlightConfig,
@@ -79,6 +81,7 @@ export const InlineResultTable: React.FC<Props> = ({
         cellId={cellId}
         key={`status-${activeSlot.key}`}
         slot={activeSlot}
+        retainedResultStatus={retainedResultStatus}
         onCancelQuery={onCancelQuery}
       />
 

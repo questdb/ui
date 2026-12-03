@@ -48,7 +48,7 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -201,7 +201,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         isFrozen={pinnedCount > 0}
         hasSelection={hasSelection}
         isRunning={isRunning}
-        onReRun={() => onReRun(statementKey)}
+        onReRun={onReRun && (() => onReRun(statementKey))}
       />
       <ResultGrid
         ref={gridRef}
