@@ -52,7 +52,7 @@ import { DrawOutcomePane, VisuallyHiddenStatus } from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
 import { PaneEmptyState } from "../PaneEmptyState"
 import { withNewVariables } from "../interactions/InteractionsEditor"
-import { normalizeVariables } from "../declareUtils"
+import { findVariable, normalizeVariables } from "../declareUtils"
 import type { NotebookVariable } from "../../../../store/notebook"
 
 const NO_RESULTS: QueryExecResult[] = []
@@ -412,9 +412,9 @@ export const DrawCanvas: React.FC<Props> = ({
                 formats={formats}
                 interactions={cell.interactions}
                 clickVariableValue={
-                  settings.variables?.find(
-                    (variable) =>
-                      variable.name === cell.interactions?.click?.variable,
+                  findVariable(
+                    settings.variables,
+                    cell.interactions?.click?.variable,
                   )?.value
                 }
                 queriesKey={queriesKey}

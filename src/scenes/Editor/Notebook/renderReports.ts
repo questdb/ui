@@ -1,15 +1,25 @@
+import type { VisualConfig } from "./CellChart/chartTypes"
+import type { DrawStatus } from "./drawOutcome"
+
 // What each chart cell last drew, and what went wrong, so an agent can check
 // its work: get_cell returns the cell's report as `render_report`. Memory only;
 // a cell that has not drawn since the page loaded has no report.
 
-export type RenderProblem = {
+type WireProblem = {
   path?: string
   message: string
   severity: "error" | "warning"
 }
 
-import type { VisualConfig } from "./CellChart/chartTypes"
-import type { DrawStatus } from "./drawOutcome"
+export type RenderProblem = WireProblem & {
+  // Opt in only for messages and paths derived from settings or static text.
+  structural?: true
+}
+
+export const structuralProblem = (problem: WireProblem): RenderProblem => ({
+  ...problem,
+  structural: true,
+})
 
 export type RenderReport = {
   /** Internal provenance; not exposed on the wire. */
@@ -48,13 +58,12 @@ export const clearRenderReport = (bufferId: number, cellId: string): void => {
 
 /**
  * Stands in for `drawn` when the agent may not see query results (no 'read'
- * permission): `drawn` describes the results a chart drew. The problems stay;
- * they are about the cell's columns and settings.
+ * permission): chart readings and diagnostics can both contain result values.
  */
 export const DRAWN_NEEDS_READ =
   "Read access not granted: `drawn` describes the query results the chart " +
-  "drew, so it is withheld. `problems` still lists what went wrong while " +
-  "drawing. To check what the chart shows, ask the user to grant the 'read' " +
+  "drew, so it and result-dependent problem details are withheld. To see what " +
+  "the chart shows, ask the user to grant the 'read' " +
   "permission in the QuestDB console (footer → MCP popover or AI Assistant " +
   "settings)."
 
@@ -63,13 +72,13 @@ export type RenderReportWire = {
   status: DrawStatus
   drawn?: RenderReport["drawn"]
   drawn_withheld?: string
-  problems: RenderProblem[]
+  problems: WireProblem[]
   seconds_ago: number
 }
 
 /**
  * A report in the agent wire's snake case. A reader not allowed query results
- * gets everything but `drawn`.
+ * sees only configuration diagnostics in full.
  */
 export const renderReportWire = (
   report: RenderReport,
@@ -80,6 +89,13 @@ export const renderReportWire = (
   ...(canReadResults
     ? { drawn: report.drawn }
     : { drawn_withheld: DRAWN_NEEDS_READ }),
-  problems: report.problems,
+  problems: report.problems.map(({ structural, severity, message, path }) =>
+    canReadResults || structural
+      ? { severity, message, ...(path !== undefined && { path }) }
+      : {
+          severity,
+          message: "Read permission is required for this drawing detail.",
+        },
+  ),
   seconds_ago: Math.round((Date.now() - report.at) / 1000),
 })

@@ -314,6 +314,17 @@ describe("dashboard grid", () => {
       expect(
         screen.getByText("east").closest('[role="gridcell"]'),
       ).not.toHaveAttribute("data-highlight")
+      // When only the spelling of the variable changes, the selected row remains highlighted.
+      notebook.state = {
+        settings: { variables: [{ name: "Sel", value: "42" }] },
+      }
+      rerender(panel())
+      expect(
+        screen.getByText("west").closest('[role="gridcell"]'),
+      ).toHaveAttribute("data-highlight")
+      expect(
+        screen.getByText("east").closest('[role="gridcell"]'),
+      ).not.toHaveAttribute("data-highlight")
     } finally {
       notebook.actions = {}
       notebook.state = { settings: {} }

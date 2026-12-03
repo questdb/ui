@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../src/test/component"
+import type { NotebookViewState } from "../../../src/store/notebook"
 import { db } from "../../../src/store/db"
 import { Button } from "../../../src/components/Button"
 import {
@@ -15,7 +16,10 @@ import {
   createNotebookFreshness,
 } from "../../../src/utils/notebooks/notebookFreshness"
 
-const updateBuffer = vi.fn()
+const updateBuffer = vi.fn(
+  (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
+    Promise.resolve(),
+)
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({ updateBuffer }),
 }))
@@ -45,7 +49,11 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
       bufferId={bufferId}
       initialState={{
         cells: [],
-        settings: { variables: [{ name: "station", value: "'east'" }] },
+        settings: {
+          variables: [
+            { name: "station", value: "'east'", valueAuthored: true },
+          ],
+        },
       }}
     >
       <Selection />
@@ -63,6 +71,12 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
   fireEvent.click(screen.getByRole("button", { name: "West" }))
   expect(screen.getByRole("status")).toHaveTextContent("'west'")
   expect(freshness.assertFresh(bufferId)).toBe("stale")
+  // The selected expression is saved locally with its authored marker cleared.
+  await waitFor(() =>
+    expect(
+      updateBuffer.mock.lastCall?.[1].notebookViewState.settings?.variables,
+    ).toEqual([{ name: "station", value: "'west'" }]),
+  )
 })
 
 it("neither saves nor re-queries when a selection sets the value it already has", async () => {

@@ -141,6 +141,35 @@ afterEach(() => {
 })
 
 describe("dispatchMCPTool — envelope shape", () => {
+  it.each([
+    { read: true, variable: { name: "lookback", value: "7" } },
+    {
+      read: false,
+      variable: { name: "lookback", value: "7", valueAuthored: true as const },
+    },
+  ])(
+    "includes an available variable expression in workspace context (read=$read)",
+    async ({ read, variable }) => {
+      // Given a saved notebook with a starting expression and no results
+      await db.buffers.update(1, {
+        notebookViewState: { cells: [], settings: { variables: [variable] } },
+      })
+      const context = ctx()
+      context.permissions.get = () => ({
+        grantSchemaAccess: true,
+        read,
+        write: false,
+      })
+      // When the MCP workspace tool reads the active notebook
+      const out = await dispatchMCPTool(
+        makeCall("get_workspace_state"),
+        context,
+      )
+      // Then the permitted expression appears in the context
+      expect(textOf(out.content[0])).toContain('lookback: "7"')
+    },
+  )
+
   it("wraps dispatchTool output in the wire ToolResultPayload shape", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
       content: '{"x":1}',

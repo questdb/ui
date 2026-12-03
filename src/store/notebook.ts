@@ -190,6 +190,9 @@ export type ChartSync = {
 export type NotebookVariable = {
   name: string
   value: string
+  // Only an explicitly authored expression can be shared without read access.
+  // Dashboard selections and older assignments of unknown origin omit this.
+  valueAuthored?: true
 }
 
 export type NotebookSettings = {

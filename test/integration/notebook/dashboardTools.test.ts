@@ -867,6 +867,85 @@ describe("dispatchTool — dashboard tools", () => {
     })
   })
 
+  it("shares an agent-authored expression as notebook configuration", async () => {
+    // Given a notebook under authoring, without a result
+    const { state } = mountLive(1, [cell("c")])
+    const permissions = { grantSchemaAccess: false, read: false, write: false }
+    // When the author gives a variable its starting expression
+    const applied = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [{ name: "lookback", value: "7" }],
+        cells: [{ id: "c", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      permissions,
+      dqlValidator,
+    )
+    // Then a structural read includes the expression without internal provenance
+    expect(applied.is_error).not.toBe(true)
+    expect(state.parts.settings.variables).toEqual([
+      { name: "lookback", value: "7", valueAuthored: true },
+    ])
+    const snapshot = await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      permissions,
+      dqlValidator,
+    )
+    expect(parsed(snapshot).variables).toEqual([
+      { name: "lookback", value: "7" },
+    ])
+  })
+
+  it("retains value provenance when a reader re-sends or renames saved expressions", async () => {
+    // Given an authorized agent and a notebook with two older assignments
+    const { state } = mountLive(1, [cell("c")])
+    state.parts.settings.variables = [
+      { name: "filter", value: "7" },
+      { name: "start", value: "8" },
+    ]
+    // When it saves them with another setting, renaming one variable
+    const applied = await call("apply_notebook_state", {
+      buffer_id: 1,
+      variables: [
+        { name: "Filter", value: "7" },
+        { name: "next", value: "8" },
+        { name: "step", value: "2" },
+      ],
+      cells: [{ id: "c", preserve_value: true }],
+    })
+    // Then only the newly authored expression acquires the marker
+    expect(applied.is_error).not.toBe(true)
+    expect(state.parts.settings.variables).toEqual([
+      { name: "Filter", value: "7" },
+      { name: "next", value: "8" },
+      { name: "step", value: "2", valueAuthored: true },
+    ])
+  })
+
+  it("recognizes existing click and brush variable names regardless of case", async () => {
+    // Given variables whose authored spelling differs from their bindings
+    const { state } = mountLive(1, [cell("c")])
+    state.parts.settings.variables = ["Desk", "START", "End"].map((name) => ({
+      name,
+      value: "1",
+    }))
+    // When the bindings are saved
+    const response = await call("set_cell_interactions", {
+      buffer_id: 1,
+      cell_id: "c",
+      click: { variable: "desk" },
+      brush: { from_variable: "start", to_variable: "end" },
+    })
+    // Then the authored variables are recognized without a creation advisory
+    expect(parsed(response)).toEqual({ ok: true })
+  })
+
   it("set_cell_interactions stores click and brush variables", async () => {
     // Given
     const { state } = mountLive(1, [cell("c")])
@@ -1003,7 +1082,13 @@ describe("dispatchTool — dashboard tools", () => {
         kind: "visual",
         status: "drawn",
         drawn: { type: "gauge", value: 987654.321 },
-        problems: [{ message: 'column "v" is missing', severity: "error" }],
+        problems: [
+          {
+            message: 'column "v" is missing',
+            structural: true,
+            severity: "error",
+          },
+        ],
       })
 
       try {

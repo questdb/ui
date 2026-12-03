@@ -4,7 +4,7 @@ import type { EChartsOption } from "echarts"
 import type { ColorShape } from "../../../../types/styled"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { VisualConfig } from "../CellChart/chartTypes"
-import type { RenderProblem } from "../renderReports"
+import { structuralProblem, type RenderProblem } from "../renderReports"
 import { boundColumnProblem } from "../interactions/selection"
 import {
   LOADING_MAP,
@@ -174,11 +174,14 @@ const readVisual = (
   switch (visual.type) {
     case "stat": {
       const read = statTiles(visual, statements)
-      const problems = read.problems.map(error)
+      const problems = read.problems.map((message) =>
+        structuralProblem(error(message)),
+      )
       if (read.tiles.length === 0)
         return {
           outcome: notDrawn("refused", problems[0]?.message ?? NO_ROWS, {
             drawn,
+            first: problems[0],
             rest: problems.slice(1),
           }),
           read: null,
@@ -281,7 +284,7 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
         outcome: notDrawn(
           "refused",
           `Q${(visual.source ?? 0) + 1} is missing column ${missing.join(", ")}.`,
-          { drawn: typed },
+          { drawn: typed, structural: true },
         ),
         read: null,
       }
@@ -295,7 +298,10 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
     }
   } else if (mapStatus === "error") {
     return {
-      outcome: notDrawn("failed", MAP_LOAD_FAILED, { drawn: typed }),
+      outcome: notDrawn("failed", MAP_LOAD_FAILED, {
+        drawn: typed,
+        structural: true,
+      }),
       read: null,
     }
   } else if (mapStatus === "loading") {
@@ -306,7 +312,10 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
   } else if (visual.type === "orderBook") {
     draw = orderBookDraw(input, typed)
   } else if (!statements[visual.source ?? 0]?.rows.length) {
-    draw = { outcome: notDrawn("empty", NO_ROWS, { drawn: typed }), read: null }
+    draw = {
+      outcome: notDrawn("empty", NO_ROWS, { drawn: typed, structural: true }),
+      read: null,
+    }
   } else {
     draw = readVisual(input, typed)
   }
@@ -316,7 +325,10 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
     : boundColumnProblem(clickColumn, [main ?? null])
   if (!clickProblem || incomplete || draw.outcome.status === "failed")
     return draw
-  const problems = [...draw.outcome.problems, error(clickProblem)]
+  const problems = [
+    ...draw.outcome.problems,
+    structuralProblem(error(clickProblem)),
+  ]
   return {
     ...draw,
     outcome: {

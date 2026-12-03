@@ -82,6 +82,35 @@ describe("pickLiteral", () => {
     expect(pickLiteral(pickOf(0, [0], 2), undefined, [trades])).toBe("1.50m")
   })
 
+  it.each([
+    { dim: undefined, value: [[1, 2]], literal: "ARRAY[[1,2]]" },
+    { dim: 1, value: [1, 2.5], literal: "ARRAY[1,2.5]::double[]" },
+    {
+      dim: 2,
+      value: [
+        [1e25, null],
+        [4, 5],
+      ],
+      literal: "ARRAY[[1e+25,null],[4,5]]::double[][]",
+    },
+    { dim: 3, value: [], literal: "ARRAY[]::double[][][]" },
+    { dim: 1, value: [null], literal: "ARRAY[null]::double[]" },
+  ])(
+    "keeps a selected numeric array as a SQL array ($literal)",
+    ({ dim, value, literal }) => {
+      // Given the dimensionality and numeric elements reported by QuestDB
+      const columns = [
+        { name: "sample", type: "ARRAY", dim, elemType: "DOUBLE" },
+      ]
+      // When a click selects the column
+      const picked = pickLiteral(pickOf(0, [0], 0), undefined, [
+        { columns, rows: [[value]] },
+      ])
+      // Then the variable expression retains its element type and dimensionality
+      expect(picked).toBe(literal)
+    },
+  )
+
   it("writes a TIMESTAMP as its quoted timestamp text", () => {
     expect(pickLiteral(pickOf(0, [1], 3), undefined, [trades])).toBe(
       "'2026-01-01T10:00:00.000000Z'",

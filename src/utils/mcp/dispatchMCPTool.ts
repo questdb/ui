@@ -191,6 +191,7 @@ const dispatchInner = async (
       const content = await resolveGetWorkspaceState(
         call.arguments as { include_user_events?: boolean } | undefined,
         ctx.metaToolContext,
+        ctx.permissions.get().read,
       )
       if (activeId !== null && seqBeforeRead !== null) {
         ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)

@@ -1,3 +1,4 @@
+import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellation"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -8,6 +9,7 @@ import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
   type AppliedNotebookState,
+  type ViewParts,
   type ApplyNotebookStateCellRequest,
   type ApplyNotebookStateRequest,
 } from "../notebooks/notebookController"
@@ -31,6 +33,7 @@ import { hasExplicitModeForEditor } from "../../scenes/Editor/Notebook/cellSizin
 import type { ValidateQueryResult } from "../questdb/types"
 import {
   isValidVariableName,
+  normalizeVariables,
   renderDeclareValidationQuery,
   validateVariableShape,
 } from "../../scenes/Editor/Notebook/declareUtils"
@@ -86,6 +89,29 @@ const validationError = (message: string): ToolResult => ({
   }),
   is_error: true,
 })
+
+// A reader can echo an old expression while editing a notebook. Preserve its
+// origin even when renamed. An agent without read access authors every
+// expression it provides; that decision is independent of any hidden values.
+const agentVariableAssignments = (
+  assignments: NotebookVariable[],
+  saved: NotebookVariable[] | undefined,
+  canRead: boolean,
+): NotebookVariable[] => {
+  const visible = canRead ? normalizeVariables(saved) : []
+  const privateExpressions = new Set(
+    visible.filter((v) => !v.valueAuthored).map((v) => v.value),
+  )
+  return assignments.map(({ name, value }) => {
+    const original = visible.find(
+      (v) => sameVariableName(v.name, name) && v.value === value,
+    )
+    if (original) return { ...original, name }
+    return privateExpressions.has(value)
+      ? { name, value }
+      : { name, value, valueAuthored: true }
+  })
+}
 
 const validateApplyVariables = async (
   variables: NotebookVariable[] | null | undefined,
@@ -525,10 +551,19 @@ export const dispatchApplyNotebookState = async (
     const sameSql = c.preserve_value === true || c.value === live?.value
     return sameSql ? live : undefined
   }
-  const withHighlightConfigs = (
-    existing: NotebookCell[],
-  ): ApplyNotebookStateRequest => ({
+  const requestFor = ({
+    cells: existing,
+    settings,
+  }: ViewParts): ApplyNotebookStateRequest => ({
     ...request,
+    variables:
+      request.variables == null
+        ? undefined
+        : agentVariableAssignments(
+            request.variables,
+            settings.variables,
+            perms.read,
+          ),
     cells: request.cells.map((cell, index) => {
       const wire = cells[index].highlight_config
       if (!wire) return cell
@@ -568,7 +603,7 @@ export const dispatchApplyNotebookState = async (
         ctrl.mutateWithResultStatus((parts, resultStatusOf) =>
           applyNotebookStateTransition(
             parts,
-            withHighlightConfigs(parts.cells),
+            requestFor(parts),
             resultStatusOf,
           ),
         ),

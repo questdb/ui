@@ -220,6 +220,7 @@ const InlineHint = styled.div`
 
 type Draft = {
   key: string
+  original?: NotebookVariable
   name: string
   value: string
   // One-shot "@-was-stripped" hint per row.
@@ -232,7 +233,12 @@ const newKey = () => `v${++DRAFT_KEY}`
 const draftsFromVariables = (vars: unknown): Draft[] => {
   const normalized = normalizeVariables(vars)
   if (normalized.length === 0) return [{ key: newKey(), name: "", value: "" }]
-  return normalized.map(({ name, value }) => ({ key: newKey(), name, value }))
+  return normalized.map((original) => ({
+    key: newKey(),
+    name: original.name,
+    value: original.value,
+    original,
+  }))
 }
 
 const isDuplicate = (drafts: Draft[], idx: number): boolean => {
@@ -273,7 +279,12 @@ const buildPersistList = (drafts: Draft[]): NotebookVariable[] => {
     if (!isValidVariableName(d.name)) continue
     if (seen.has(d.name)) continue
     seen.add(d.name)
-    out.push({ name: d.name, value: d.value })
+    const authored = d.value !== d.original?.value || d.original.valueAuthored
+    out.push({
+      name: d.name,
+      value: d.value,
+      ...(authored && { valueAuthored: true }),
+    })
   }
   return out
 }

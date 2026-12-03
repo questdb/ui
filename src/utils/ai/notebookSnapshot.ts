@@ -130,7 +130,9 @@ export type NotebookContextSnapshot =
       // Absent when the notebook has no configured default.
       auto_refresh_default?: AutoRefresh
       maximized_cell_id: string | null
-      variables?: Array<{ name: string; value: string }>
+      variables?: Array<
+        { name: string; value: string } | { name: string; value_withheld: true }
+      >
       chart_sync?: { crosshair: "off" | "line" | "tooltip"; zoom: boolean }
       cells: NotebookContextCell[]
     }
@@ -301,6 +303,7 @@ const buildCell = (
 
 export const buildSnapshot = async (
   bufferId: number,
+  canReadResults = false,
 ): Promise<NotebookContextSnapshot | null> => {
   const controller = getController(bufferId)
   const meta = await enqueueBufferTask(bufferId, () =>
@@ -350,7 +353,11 @@ export const buildSnapshot = async (
   }
   const variables = normalizeVariables(settings.variables)
   if (variables.length > 0) {
-    out.variables = variables
+    out.variables = variables.map(({ name, value, valueAuthored }) =>
+      canReadResults || valueAuthored
+        ? { name, value }
+        : { name, value_withheld: true },
+    )
   }
   if (settings.chartSync) out.chart_sync = settings.chartSync
   return out
@@ -404,10 +411,12 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
     lines.push(`  chart_sync: ${stringifyForPromptContext(snap.chart_sync)}`)
   if (snap.variables && snap.variables.length > 0) {
     lines.push("  variables:")
-    for (const { name, value } of snap.variables) {
-      lines.push(
-        `    ${name}: ${JSON.stringify(sanitizeForPromptContext(value))}`,
-      )
+    for (const variable of snap.variables) {
+      const text =
+        "value" in variable
+          ? JSON.stringify(sanitizeForPromptContext(variable.value))
+          : "(value withheld; read permission required)"
+      lines.push(`    ${sanitizeForPromptContext(variable.name)}: ${text}`)
     }
   }
   lines.push("  cells:")
@@ -681,8 +690,9 @@ export const serializeCell = (
 // enforces. Returns the "ok" snapshot; throws typed errors otherwise.
 export const readNotebookState = async (
   bufferId: number,
+  canReadResults: boolean,
 ): Promise<NotebookContextSnapshot> => {
-  const snap = await buildSnapshot(bufferId)
+  const snap = await buildSnapshot(bufferId, canReadResults)
   if (!snap) {
     throw new NotebookToolError(
       "not_a_notebook",

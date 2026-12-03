@@ -1,4 +1,4 @@
-import type { RenderProblem } from "../renderReports"
+import { structuralProblem, type RenderProblem } from "../renderReports"
 import type { StatementRows } from "../visuals/statementRows"
 import {
   LOADING_MAP,
@@ -11,7 +11,7 @@ import {
   type DrawOutcome,
 } from "../drawOutcome"
 import { customSeriesCount, partialDatasetWarnings } from "./buildCustomOption"
-import { problemsOf, type PreparedCustomOption } from "./prepareCustomOption"
+import type { PreparedCustomOption } from "./prepareCustomOption"
 import type { OptionProblem } from "./sanitizeOption"
 
 export type CustomDraw = {
@@ -48,7 +48,10 @@ const draw = ({
   mapStatus,
 }: CustomDrawInput): CustomDraw => {
   const { sanitized, built } = prepared
-  const problems: RenderProblem[] = problemsOf(prepared)
+  const problems: RenderProblem[] = [
+    ...sanitized.problems.map(structuralProblem),
+    ...built.problems,
+  ]
   const partial = partialDatasetWarnings(statements)
   // No statement settled with rows or none: the first failure says why.
   const error = statements.every((s) => s === null)
@@ -59,7 +62,7 @@ const draw = ({
       outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
       partial,
     }
-  const fatal = [...sanitized.problems, ...built.problems].find(
+  const fatal = problems.find(
     (problem) => problem.severity === "error" && problem.path === "",
   )
   if (fatal)
@@ -73,6 +76,7 @@ const draw = ({
   if (mapStatus === "error") {
     const mapProblem: RenderProblem = {
       path: "",
+      structural: true,
       message: MAP_LOAD_FAILED,
       severity: "error",
     }
@@ -87,7 +91,10 @@ const draw = ({
   if (mapStatus === "loading")
     return { outcome: notDrawn("waiting", LOADING_MAP), partial }
   if (statements.every((s) => !s || s.rows.length === 0))
-    return { outcome: notDrawn("empty", NO_ROWS, { rest: problems }), partial }
+    return {
+      outcome: notDrawn("empty", NO_ROWS, { structural: true, rest: problems }),
+      partial,
+    }
   return {
     outcome: drawnOutcome(
       {

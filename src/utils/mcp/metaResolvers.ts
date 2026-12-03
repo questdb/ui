@@ -38,12 +38,13 @@ const emptyDigestText =
 export const resolveGetWorkspaceState = async (
   args: { include_user_events?: boolean } | undefined,
   ctx: MetaToolContext,
+  canReadResults = false,
 ): Promise<TextToolContent[]> => {
   const ws = ctx.getWorkspace()
   const bufferId = ctx.getActiveBufferId()
   if (bufferId === null) return noNotebookOpenPayload(ws)
 
-  const snapshot = await buildSnapshot(bufferId)
+  const snapshot = await buildSnapshot(bufferId, canReadResults)
 
   const parts: string[] = []
   if (ws) parts.push(formatWorkspace(ws))

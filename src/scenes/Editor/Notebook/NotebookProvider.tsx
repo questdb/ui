@@ -10,7 +10,6 @@ import React, {
 import type { MutableRefObject } from "react"
 import { useEditor } from "../../../providers/EditorProvider"
 import { QuestContext } from "../../../providers/QuestProvider"
-import { sameVariableName } from "./variableName"
 import type {
   CellPaneView,
   CellResult,
@@ -87,6 +86,8 @@ import { persistCellSnapshot } from "./persistCellSnapshot"
 import type { QueryKey } from "../../../store/Query/types"
 import {
   affectedVariables,
+  findVariable,
+  normalizeVariables,
   createBindingKeys,
   createValidateWithGlobals,
   usesVariables,
@@ -1031,11 +1032,11 @@ export const NotebookProvider: React.FC<{
     resetAutoRefreshOverrides,
     refreshAllCells: () => cellRefreshEngine.refreshAll(),
     setVariableValues: (given) => {
-      const current = settingsRef.current.variables ?? []
+      const current = normalizeVariables(settingsRef.current.variables)
       // A name that differs only in case is the stored variable.
       const values = Object.fromEntries(
         Object.entries(given).map(([name, value]) => [
-          current.find((v) => sameVariableName(v.name, name))?.name ?? name,
+          findVariable(current, name)?.name ?? name,
           value,
         ]),
       )
@@ -1056,7 +1057,7 @@ export const NotebookProvider: React.FC<{
       }
       if (names.length === 0) return
       const next = current.map((v) =>
-        names.includes(v.name) ? { ...v, value: values[v.name] } : v,
+        names.includes(v.name) ? { name: v.name, value: values[v.name] } : v,
       )
       for (const name of names) {
         if (!current.some((v) => v.name === name))

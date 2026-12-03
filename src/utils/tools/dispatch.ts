@@ -10,6 +10,7 @@ import {
   waitForCellChart,
   type CellChartPicture,
 } from "../../scenes/Editor/Notebook/cellChartImages"
+import { findVariable } from "../../scenes/Editor/Notebook/declareUtils"
 import { getRenderReport } from "../../scenes/Editor/Notebook/renderReports"
 import {
   cellImage,
@@ -708,7 +709,9 @@ export const dispatchTool = async (
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.InspectingNotebook)
         const seqBeforeRead = captureReadSeq(buffer_id)
-        const res = await routeNotebookTool(() => readNotebookState(buffer_id))
+        const res = await routeNotebookTool(() =>
+          readNotebookState(buffer_id, perms.read),
+        )
         if (!res.is_error) {
           toolContext?.notebookFreshness?.recordRead(buffer_id, seqBeforeRead)
         }
@@ -1303,12 +1306,14 @@ export const dispatchTool = async (
         }
         return routeNotebookTool(async () => {
           const settings = await readSettings(buffer_id, signal)
-          const known = new Set((settings.variables ?? []).map((v) => v.name))
           const missing = [
             interactions?.click?.variable,
             interactions?.brush?.from,
             interactions?.brush?.to,
-          ].filter((v): v is string => v !== undefined && !known.has(v))
+          ].filter(
+            (v): v is string =>
+              v !== undefined && !findVariable(settings.variables, v),
+          )
           await runTransition(
             buffer_id,
             (parts) =>

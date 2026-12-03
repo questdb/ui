@@ -183,6 +183,18 @@ describe("normalizeVariables", () => {
     ).toEqual(vars({ base: "10", derived: "@base + 1" }))
   })
 
+  it("retains explicitly authored expressions through normalization", () => {
+    // Given variables saved by the settings editor
+    const authored = { name: "base", value: "10", valueAuthored: true as const }
+    // When a settings drawer normalizes variables before appending another one
+    const variables = normalizeVariables([
+      authored,
+      { name: "old", value: "10" },
+    ])
+    // Then only the known authoring action is carried forward
+    expect(variables).toEqual([authored, { name: "old", value: "10" }])
+  })
+
   it("upgrades old object-shaped variables without crashing", () => {
     expect(normalizeVariables({ x: "1", y: "@x + 1" })).toEqual(
       vars({ x: "1", y: "@x + 1" }),

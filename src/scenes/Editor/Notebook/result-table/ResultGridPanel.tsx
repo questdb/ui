@@ -53,7 +53,7 @@ import type { CellHighlight } from "../../../../components/ResultGrid/highlight/
 import { pickLiteral, pickOf } from "../interactions/selection"
 import { useLiveRows } from "./liveRows"
 import { withNewVariables } from "../interactions/InteractionsEditor"
-import { normalizeVariables } from "../declareUtils"
+import { findVariable, normalizeVariables } from "../declareUtils"
 import { identityColumnIndexes } from "../../../../components/ResultGrid/highlight/identityIndex"
 
 const SELECTED_ROW_HIGHLIGHT: CellHighlight = {
@@ -252,10 +252,14 @@ const ResultGridPanelInner: React.FC<Props> = ({
   )
   // The row a click selected: its column holds the variable's value.
   const settings = useNotebookSettings()
-  const selectedValue = interactions?.click
-    ? settings.variables?.find((v) => v.name === interactions.click?.variable)
-        ?.value
-    : undefined
+  const variables = useMemo(
+    () => normalizeVariables(settings.variables),
+    [settings.variables],
+  )
+  const selectedValue = findVariable(
+    variables,
+    interactions?.click?.variable,
+  )?.value
   // Only a bound click names the column its value comes from.
   const selectedColumn = interactions?.click?.column
   const isSelected = useMemo(() => {
@@ -344,10 +348,6 @@ const ResultGridPanelInner: React.FC<Props> = ({
         focus: { section: "highlights" },
       }),
     [cellId],
-  )
-  const variables = useMemo(
-    () => normalizeVariables(settings.variables),
-    [settings.variables],
   )
   const samples = useMemo(
     () =>

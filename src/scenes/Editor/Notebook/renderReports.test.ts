@@ -66,7 +66,7 @@ describe("render report on the agent wire", () => {
       kind: "visual",
       status: "drawn",
       drawn,
-      problems,
+      problems: problems.map((problem) => ({ ...problem, structural: true })),
     })
 
     // When an agent without the 'read' permission reads the cell
@@ -82,6 +82,53 @@ describe("render report on the agent wire", () => {
     expect(report).not.toHaveProperty("drawn")
     expect(JSON.stringify(report)).not.toContain("987654")
   })
+
+  it("keeps diagnostic classification internal when sharing an authored setting error", () => {
+    // Given a configuration-only report before any result has been loaded
+    const problem = {
+      severity: "error" as const,
+      message: "Choose a value column.",
+    }
+    setRenderReport(BUFFER_ID, cell.id, {
+      kind: "visual",
+      status: "refused",
+      drawn: {},
+      problems: [{ ...problem, structural: true }],
+    })
+    // When the cell's configuration is inspected at either permission level
+    for (const canRead of [true, false]) {
+      // Then the caller receives only the wire fields
+      expect(getCell(cell, canRead)?.problems).toEqual([problem])
+    }
+  })
+
+  it.each(["chart", "custom", "visual"] as const)(
+    "requires read by default for an unclassified %s diagnostic",
+    (kind) => {
+      // Given a new diagnostic containing only placeholder text, with no result
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind,
+        status: "refused",
+        drawn: {},
+        problems: [
+          {
+            severity: "warning",
+            message: "Drawing details.",
+            path: "placeholder",
+          },
+        ],
+      })
+      // When a caller inspects configuration metadata
+      const problems = getCell(cell, false)?.problems
+      // Then only the severity and the access requirement are public
+      expect(problems).toEqual([
+        {
+          severity: "warning",
+          message: "Read permission is required for this drawing detail.",
+        },
+      ])
+    },
+  )
 
   it("has no report for a cell that has not drawn", () => {
     // Given a draw cell and a SQL cell that have not drawn since the page loaded

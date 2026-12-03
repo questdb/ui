@@ -4,7 +4,7 @@ import type { NotebookVariable } from "../../../store/notebook"
 import type { Client } from "../../../utils/questdb/client"
 import { maskParserBlockComments } from "../../../utils/parserSql"
 
-import { isValidVariableName } from "./variableName"
+import { isValidVariableName, sameVariableName } from "./variableName"
 
 export { isValidVariableName }
 
@@ -19,7 +19,15 @@ const isVariableLike = (value: unknown): value is NotebookVariable => {
 export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
   if (Array.isArray(raw)) {
     return raw.flatMap((v) =>
-      isVariableLike(v) ? [{ name: v.name, value: v.value }] : [],
+      isVariableLike(v)
+        ? [
+            {
+              name: v.name,
+              value: v.value,
+              ...(v.valueAuthored === true && { valueAuthored: true as const }),
+            },
+          ]
+        : [],
     )
   }
   if (raw && typeof raw === "object") {
@@ -28,6 +36,17 @@ export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
     )
   }
   return []
+}
+
+export const findVariable = (
+  variables: NotebookVariable[] | undefined,
+  name: string | undefined,
+): NotebookVariable | undefined => {
+  if (name === undefined) return undefined
+  const entries = Array.isArray(variables)
+    ? variables
+    : normalizeVariables(variables)
+  return entries.find((v) => sameVariableName(v.name, name))
 }
 
 export const stripLeadingAt = (raw: string): string =>

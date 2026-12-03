@@ -58,6 +58,7 @@ import {
   type TreeNode,
 } from "./statementRows"
 import { maxOf, minOf } from "../../../../utils/values"
+import type { RenderProblem } from "../renderReports"
 import { colorRamp } from "../CellChart/colorRamp"
 
 // Visuals drawn with ECharts: each builds an option from the cell's statements,
@@ -66,7 +67,7 @@ import { colorRamp } from "../CellChart/colorRamp"
 // Clickable items carry the statement rows they are drawn from (a `pick`,
 // see selection.ts).
 
-export type VisualProblem = { message: string; severity: "error" | "warning" }
+export type VisualProblem = RenderProblem
 
 export type VisualBuild = {
   option: EChartsOption | null
@@ -81,10 +82,10 @@ export type VisualContext = {
   formats: ColumnFormats
 }
 
-const missing = (message: string): VisualBuild => ({
+const missing = (message: string, structural?: true): VisualBuild => ({
   option: null,
   drawn: {},
-  problems: [{ message, severity: "error" }],
+  problems: [{ message, severity: "error", ...(structural && { structural }) }],
 })
 
 const columnNames = (rows: StatementRows) =>
@@ -117,7 +118,7 @@ export const gaugeOption = ({
   const valueColumn = c.value
   const valueIdx = columnIndex(rows, valueColumn)
   const err = need(rows, valueIdx, "value", c.value)
-  if (err) return missing(err)
+  if (err) return missing(err, true)
   const valueName = rows.columns[valueIdx].name
   const format = formats[valueName]
   const rawValue = rows.rows[0][valueIdx]
@@ -131,7 +132,7 @@ export const gaugeOption = ({
   const max =
     visual.max ?? (format?.kind === "percent" ? 1 : Math.max(100, value))
   if (min >= max)
-    return missing("Gauge maximum must be greater than its minimum.")
+    return missing("Gauge maximum must be greater than its minimum.", true)
   const span = max - min
   const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
@@ -833,7 +834,7 @@ export const mapOption = ({
     const err =
       need(rows, latIdx, "Latitude", c.lat) ??
       need(rows, lonIdx, "Longitude", c.lon)
-    if (err) return missing(err)
+    if (err) return missing(err, true)
 
     // A NULL value stays missing: it is not a reading of 0.
     const values = rows.rows.map((r) =>
@@ -903,7 +904,7 @@ export const mapOption = ({
   const err =
     need(rows, regionIdx, "Country", c.region) ??
     need(rows, valueIdx, "Color by", c.value)
-  if (err) return missing(err)
+  if (err) return missing(err, true)
   const matches = matchCountryValues(rows.rows, regionIdx)
   if (!matches.matched)
     return missing(
@@ -1048,7 +1049,7 @@ export const liquidityHeatmapOption = ({
     need(rows, timeIdx, "time", c.time) ??
     need(rows, priceIdx, "price", c.price) ??
     need(rows, valueIdx, "value", c.value)
-  if (err) return missing(err)
+  if (err) return missing(err, true)
   const cells = rows.rows.flatMap((row, index) => {
     const time = toTime(row[timeIdx])
     const price = toNumber(row[priceIdx])
@@ -1176,12 +1177,12 @@ export const volumeProfileOption = ({
     need(rows, priceIdx, "Price", c.price) ??
     need(rows, volumeIndex, "Volume", c.value) ??
     (c.group ? need(rows, splitIndex, "Split by", c.group) : null)
-  if (err) return missing(err)
+  if (err) return missing(err, true)
   if (
     visual.priceInterval !== undefined &&
     !(Number.isFinite(visual.priceInterval) && visual.priceInterval > 0)
   )
-    return missing("Price interval must be greater than zero.")
+    return missing("Price interval must be greater than zero.", true)
   const interval =
     visual.priceInterval === undefined
       ? undefined
@@ -1383,13 +1384,13 @@ export const footprintOption = ({
         footprintTradeProblem(trades))
       : (need(rows, buyIdx, "buy", c.buy) ??
         need(rows, sellIdx, "sell", c.sell)))
-  if (err) return missing(err)
+  if (err) return missing(err, true)
   let levels: FootprintLevel[]
   let candles: number[][]
   const interval = trades ? visual.priceInterval : undefined
   if (trades) {
     if (interval !== undefined && !(Number.isFinite(interval) && interval > 0))
-      return missing("Price interval must be greater than zero.")
+      return missing("Price interval must be greater than zero.", true)
     const built = aggregateFootprintTrades(
       rows,
       { time: timeIdx, price: priceIdx, quantity: buyIdx, side: sideIdx },

@@ -665,6 +665,7 @@ describe("VisualCanvas", () => {
         message:
           "Could not load the world map. Reload the console to try again.",
         severity: "error",
+        structural: true,
       },
     ])
   })
@@ -914,6 +915,7 @@ describe("VisualCanvas", () => {
       expect(getRenderReport(bufferId, cellId)?.problems).toContainEqual({
         message: 'Click column "desk_id" not found.',
         severity: "error",
+        structural: true,
       })
     },
   )

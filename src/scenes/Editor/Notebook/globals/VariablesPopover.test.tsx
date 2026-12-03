@@ -71,7 +71,25 @@ describe("variables popover", () => {
     await answer(1)
     expect(notebook.updateSettings).toHaveBeenCalledOnce()
     expect(notebook.updateSettings).toHaveBeenCalledWith({
-      variables: [{ name: "a", value: "3" }],
+      variables: [{ name: "a", value: "3", valueAuthored: true }],
+    })
+  })
+
+  it("keeps the origin of an expression when only its name changes", async () => {
+    // Given an older assignment with no stored provenance
+    notebook.updateSettings.mockClear()
+    const { answer } = deferChecks()
+    renderComponent(<VariablesPopover />)
+    await openPopover()
+    // When the user renames it, leaving the expression as it was
+    fireEvent.change(screen.getByDisplayValue("a"), {
+      target: { value: "renamed" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }))
+    await answer(0)
+    // Then the saved expression retains its original provenance
+    expect(notebook.updateSettings).toHaveBeenCalledWith({
+      variables: [{ name: "renamed", value: "1" }],
     })
   })
 
@@ -99,7 +117,7 @@ describe("variables popover", () => {
     await answer(1)
     await waitFor(() =>
       expect(notebook.updateSettings).toHaveBeenCalledWith({
-        variables: [{ name: "a", value: "3" }],
+        variables: [{ name: "a", value: "3", valueAuthored: true }],
       }),
     )
     expect(notebook.updateSettings).toHaveBeenCalledOnce()

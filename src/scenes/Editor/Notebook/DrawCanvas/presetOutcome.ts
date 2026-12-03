@@ -8,6 +8,7 @@ import {
   sharesProblem,
   type ChartContext,
 } from "../CellChart/buildEchartsOption"
+import { structuralProblem } from "../renderReports"
 import { withBrush } from "../interactions/chartInteractions"
 import {
   NO_ROWS,
@@ -113,6 +114,7 @@ const draw = ({
         outcome: notDrawn(
           "refused",
           `Q${source + 1} is missing column: ${missing.join(", ")}.`,
+          { structural: true },
         ),
       }
   }
@@ -125,10 +127,10 @@ const draw = ({
       option,
       outcome: error
         ? notDrawn("failed", queryFailed(error))
-        : notDrawn("empty", NO_ROWS),
+        : notDrawn("empty", NO_ROWS, { structural: true }),
     }
   const problems = [
-    ...drawProblems(resolution, config),
+    ...drawProblems(resolution, config).map(structuralProblem),
     ...guideWarnings.map((message) => ({
       message,
       severity: "warning" as const,
@@ -171,8 +173,10 @@ const draw = ({
         option,
         outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
       }
-    const lead = problems.find((p) => p.severity === "error") ??
-      problems[0] ?? { message: NOTHING_TO_DRAW, severity: "error" as const }
+    const lead =
+      problems.find((p) => p.severity === "error") ??
+      problems[0] ??
+      structuralProblem({ message: NOTHING_TO_DRAW, severity: "error" })
     return {
       option,
       outcome: notDrawn("refused", lead.message, {

@@ -34,6 +34,27 @@ beforeEach(async () => {
   await db.notebook_results.clear()
 })
 
+describe("formatSnapshot variables", () => {
+  it("describes a variable when only its name is available", () => {
+    // Given structural metadata with no expression or results
+    const snapshot = {
+      status: "ok",
+      buffer_id: 1,
+      label: "Notebook",
+      layout_mode: "list",
+      maximized_cell_id: null,
+      variables: [{ name: "picked", value_withheld: true }],
+      cells: [],
+    } satisfies NotebookContextSnapshot
+    // When the AI context is written
+    const context = formatSnapshot(snapshot)
+    // Then the author knows which permission supplies its value
+    expect(context).toContain(
+      "picked: (value withheld; read permission required)",
+    )
+  })
+})
+
 describe("summarizeCells", () => {
   it("includes the cell name when the cell has one", () => {
     // Given a named cell and an unnamed one

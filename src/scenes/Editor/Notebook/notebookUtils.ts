@@ -1,3 +1,4 @@
+import { normalizeVariables } from "./declareUtils"
 import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import type { ColumnFormats } from "../../../utils/formats/columnFormat"
 import type {
@@ -813,7 +814,7 @@ export const cloneNotebookViewStateWithCellIdMap = (
         .map((item) => ({ ...item, i: idMap.get(item.i) as string }))
     }
     if (source.settings.variables) {
-      settings.variables = source.settings.variables.map((v) => ({ ...v }))
+      settings.variables = normalizeVariables(source.settings.variables)
     }
     next.settings = settings
   }

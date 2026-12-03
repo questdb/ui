@@ -71,6 +71,20 @@ describe("interactions editor", () => {
     expect(interactionErrors(latest, variables)).toBeNull()
   })
 
+  it("shows the declared spelling of a bound variable after a case-only rename", () => {
+    // Given a saved binding with another spelling of a declared name
+    const initial = {
+      created: {},
+      interactions: { click: { variable: "Symbol" } },
+    }
+    // When the settings open
+    renderComponent(<Editor initial={initial} />)
+    // Then the selected option is the authored variable
+    expect(
+      screen.getByRole("button", { name: /^Variable:/ }),
+    ).toHaveTextContent("@symbol")
+  })
+
   it("keeps two new variables for a drag apart", async () => {
     // Given
     renderComponent(<Editor />)
@@ -162,7 +176,10 @@ describe("interactions editor", () => {
         { name: "t0", value: "now()" },
         { name: "t0", value: "now() - 1" },
       ]),
-    ).toEqual([...variables, { name: "t0", value: "now()" }])
+    ).toEqual([
+      ...variables,
+      { name: "t0", value: "now()", valueAuthored: true },
+    ])
     expect(
       interactionErrors(
         {

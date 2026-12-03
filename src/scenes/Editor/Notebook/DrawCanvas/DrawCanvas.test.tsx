@@ -62,10 +62,17 @@ vi.mock("../CellChart/lazyCharts", () => ({
   ),
   LazyChartRenderer: React.forwardRef(() => <div data-hook="stub-chart" />),
   LazyCustomChart: () => <div />,
-  LazyVisualCanvas: (props: { events?: Record<string, unknown> }) => {
+  LazyVisualCanvas: (props: {
+    events?: Record<string, unknown>
+    clickVariableValue?: string
+  }) => {
     ;(globalThis as unknown as { __visualEvents?: unknown }).__visualEvents =
       props.events
-    return <div />
+    return (
+      <output aria-label="Selected expression">
+        {props.clickVariableValue}
+      </output>
+    )
   },
   preloadChartCode: () => undefined,
 }))
@@ -127,6 +134,7 @@ const getCell = (cell: NotebookCell) =>
   serializeCell([cell], cell.id, BUFFER_ID, false, undefined, "loaded", true)
 
 afterEach(() => {
+  state.settings = {}
   clearRenderReport(BUFFER_ID, "c1")
   ;(globalThis as unknown as { __fetch?: unknown }).__fetch = undefined
 })
@@ -276,6 +284,27 @@ describe("DrawCanvas render report", () => {
 })
 
 describe("DrawCanvas click interactions", () => {
+  it("supplies the selected value after a case-only rename", () => {
+    // Given a stat whose variable was renamed in the notebook
+    ;(globalThis as unknown as { __sql: string }).__sql = SQL
+    state.settings = { variables: [{ name: "Picked", value: "100" }] }
+    const cell: NotebookCell = {
+      ...cellWith(dql(1)),
+      interactions: { click: { variable: "picked", column: "price" } },
+      chartConfig: {
+        xColumn: null,
+        queries: [],
+        visual: { type: "stat", columns: { value: "price" } },
+      },
+    }
+    // When the visual receives its saved selection
+    renderComponent(ui(cell))
+    // Then it can highlight the matching tile
+    expect(screen.getByLabelText("Selected expression")).toHaveTextContent(
+      "100",
+    )
+  })
+
   it("writes a visual's click on a LONG column as a number", () => {
     // Given a gauge whose click sets a LONG id, which QuestDB sends as text
     ;(globalThis as unknown as { __sql: string }).__sql = SQL

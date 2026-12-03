@@ -15,12 +15,23 @@
 
 const INTEGER_TYPES = new Set(["BYTE", "SHORT", "INT", "LONG"])
 
+const numericArray = (value: unknown[]): boolean =>
+  value.every((element) =>
+    Array.isArray(element)
+      ? numericArray(element)
+      : element === null || typeof element === "number",
+  )
+
 /**
  * A value as a SQL literal: numbers as they are, text quoted. LONG and
  * DECIMAL values arrive as decimal text, so the column's SQL type, when
  * known, keeps them numbers: `42`, and `1.50m` for a DECIMAL.
  */
-export const sqlLiteral = (value: unknown, type?: string): string => {
+export const sqlLiteral = (
+  value: unknown,
+  type?: string,
+  dim?: number,
+): string => {
   if (value === null || value === undefined) return "null"
   if (typeof value === "number")
     return Number.isFinite(value) ? String(value) : "null"
@@ -29,6 +40,18 @@ export const sqlLiteral = (value: unknown, type?: string): string => {
     if (INTEGER_TYPES.has(type) && /^-?\d+$/.test(value)) return value
     if (type.startsWith("DECIMAL") && /^-?\d+(\.\d+)?$/.test(value))
       return `${value}m`
+  }
+  // QuestDB sends DOUBLE arrays as nested JSON numbers or null. The cast
+  // supplies the dimensions even when the server sends [] for an empty array.
+  if (type === "ARRAY" && Array.isArray(value) && numericArray(value)) {
+    const literal = `ARRAY${JSON.stringify(value)}`
+    const dimensions = dim ?? (value.length === 0 ? 1 : undefined)
+    return dimensions !== undefined &&
+      Number.isInteger(dimensions) &&
+      dimensions >= 1 &&
+      dimensions <= 32
+      ? `${literal}::double${"[]".repeat(dimensions)}`
+      : literal
   }
   const text = typeof value === "string" ? value : JSON.stringify(value)
   return `'${text.replace(/'/g, "''")}'`
@@ -43,7 +66,7 @@ export type Pick = { statement: number; rows: number[]; column?: number }
 
 /** A statement's result, as far as a pick reads it. */
 export type PickSource = {
-  columns: readonly { name: string; type: string }[]
+  columns: readonly { name: string; type: string; dim?: number }[]
   rows: readonly (readonly unknown[])[]
 }
 
@@ -137,13 +160,13 @@ export const pickLiteral = (
       : statement.columns.findIndex((c) => c.name === bound)
   if (column === undefined || column < 0 || column >= statement.columns.length)
     return undefined
-  const type = statement.columns[column].type
+  const { type, dim } = statement.columns[column]
   let literal: string | undefined
   for (const index of pick.rows) {
     const row = statement.rows[index]
     if (!row) return undefined
     // Values compare as literals: LONG and DECIMAL text stays exact.
-    const next = sqlLiteral(row[column], type)
+    const next = sqlLiteral(row[column], type, dim)
     if (literal === undefined) literal = next
     else if (literal !== next) return undefined
   }

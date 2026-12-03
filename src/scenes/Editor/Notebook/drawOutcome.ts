@@ -108,10 +108,12 @@ export const notDrawn = (
   {
     drawn = {},
     first,
+    structural,
     rest = [],
   }: {
     drawn?: DrawOutcome["drawn"]
     first?: RenderProblem
+    structural?: true
     rest?: RenderProblem[]
   } = {},
 ): DrawOutcome => ({
@@ -120,7 +122,14 @@ export const notDrawn = (
   problems:
     status === "waiting"
       ? []
-      : [first ?? { message, severity: SEVERITY[status] }, ...rest],
+      : [
+          first ?? {
+            message,
+            severity: SEVERITY[status],
+            ...(structural && { structural }),
+          },
+          ...rest,
+        ],
   drawn,
 })
 
@@ -165,7 +174,7 @@ export const fetchOutcome = (
     return notDrawn(
       "blocked",
       `Cannot draw a write query ('${block.queryType}'). Switch to Run mode to execute this SQL.`,
-      { drawn },
+      { drawn, structural: true },
     )
   if (block?.kind === "failed")
     return notDrawn(
@@ -174,9 +183,10 @@ export const fetchOutcome = (
       { drawn },
     )
   if (fetch.statementCount === 0)
-    return notDrawn("empty", TYPE_A_QUERY, { drawn })
+    return notDrawn("empty", TYPE_A_QUERY, { drawn, structural: true })
   if (fetch.loading) return notDrawn("waiting", LOADING_CHART_DATA, { drawn })
-  if (fetch.cancelled) return notDrawn("cancelled", DRAW_CANCELLED, { drawn })
+  if (fetch.cancelled)
+    return notDrawn("cancelled", DRAW_CANCELLED, { drawn, structural: true })
   // The engine takes up edited SQL after a short debounce; until then its
   // settled answer is for the old SQL, not for what the cell holds.
   if (!fetch.hasFrame && !fetch.settledForCurrentSql)

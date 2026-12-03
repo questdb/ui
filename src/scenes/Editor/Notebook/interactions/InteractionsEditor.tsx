@@ -18,6 +18,7 @@ import {
 import { isVariableName } from "../../../../store/notebookFormat"
 import { sameVariableName } from "../variableName"
 import {
+  findVariable,
   renderDeclareValidationQuery,
   validateVariableShape,
 } from "../declareUtils"
@@ -132,7 +133,8 @@ export const withNewVariables = (
 ): NotebookVariable[] => {
   const out = [...variables]
   for (const c of created)
-    if (!out.some((v) => sameVariableName(v.name, c.name))) out.push(c)
+    if (!out.some((v) => sameVariableName(v.name, c.name)))
+      out.push({ ...c, valueAuthored: true })
   return out
 }
 
@@ -215,10 +217,8 @@ const VariableField: React.FC<VariableFieldProps> = ({
 }) => {
   const created = draft.created[slot]
   const name = slotName(draft.interactions, slot) ?? ""
-  const undeclared =
-    !created &&
-    name !== "" &&
-    !variables.some((v) => sameVariableName(v.name, name))
+  const declared = findVariable(variables, name)
+  const undeclared = !created && name !== "" && !declared
   return (
     <SettingsFields>
       <Field as="div">
@@ -226,7 +226,7 @@ const VariableField: React.FC<VariableFieldProps> = ({
         <SettingsSelect
           name={`${slot}-variable`}
           ariaLabel={label}
-          value={created ? NEW : name}
+          value={created ? NEW : (declared?.name ?? name)}
           placeholder="Choose a variable"
           onValueChange={(next) => {
             if (next === NEW) onCreate({ name: "", value: "" })
