@@ -143,6 +143,63 @@ describe("dashboard visuals", () => {
     expect(eth).toHaveFocus()
   })
 
+  it.each([
+    [
+      "LONG",
+      "min",
+      ["-9007199254740992", "-9007199254740993"],
+      "-9,007,199,254,740,993",
+    ],
+    [
+      "LONG",
+      "max",
+      ["9007199254740992", "9007199254740993"],
+      "9,007,199,254,740,993",
+    ],
+    [
+      "DECIMAL(19,2)",
+      "min",
+      ["9007199254740993.22", "9007199254740993.20"],
+      "9,007,199,254,740,993.20",
+    ],
+    [
+      "DECIMAL(19,2)",
+      "max",
+      ["9007199254740993.22", "9007199254740993.24"],
+      "9,007,199,254,740,993.24",
+    ],
+    ["BOOLEAN", "min", [true, null, false], "0"],
+    ["BOOLEAN", "max", [false, null, true], "1"],
+    ["DOUBLE", "min", [0, -0], "-0"],
+    ["DOUBLE", "max", [-0, 0], "0"],
+  ] as const)(
+    "shows the %s series %s at the reading's precision",
+    (type, calculation, values, expected) => {
+      // Given readings that return to their starting value after an extreme
+      const data = {
+        columns: [{ name: "reading", type }],
+        rows: [...values, values[0]].map((value) => [value]),
+      }
+      const visual: VisualConfig = {
+        type: "stat",
+        columns: { value: "reading" },
+        statSeries: { calculation },
+      }
+
+      // When the tile calculates the selected extreme
+      renderComponent(
+        <StatTiles
+          visual={visual}
+          formats={{}}
+          read={statTiles(visual, [data])}
+        />,
+      )
+
+      // Then its headline shows the winning reading with the column's formatting
+      expect(screen.getByText(expected)).toBeVisible()
+    },
+  )
+
   it("marks the tile of a LONG id the variable holds as a number", () => {
     // Given tiles that select their LONG id, which arrives as text
     const statements = [

@@ -5,7 +5,11 @@ import { RollingNumber } from "./RollingNumber"
 import { Check } from "@phosphor-icons/react"
 import { ButtonBase } from "../../../../components/Button"
 import { pickOf, type Pick } from "../interactions/selection"
-import { minOf, maxOf } from "../../../../utils/values"
+import {
+  asNumeric,
+  compareValues,
+  type Numeric,
+} from "../../../../components/ResultGrid/highlight/comparable"
 import { sparklineSample } from "../../../../utils/sparklineSample"
 import {
   formatValue,
@@ -230,6 +234,36 @@ export type StatTilesRead = {
 
 type Reading = { row: number; value: number; time: number; nanos: number }
 
+function seriesExtreme(
+  rows: StatementRows,
+  valueIdx: number,
+  readings: Reading[],
+  calculation: "min" | "max",
+): unknown {
+  const direction = calculation === "min" ? -1 : 1
+  const preferredZero = calculation === "min" ? -0 : 0
+  let best: Numeric | undefined
+  let value: unknown
+  for (const reading of readings) {
+    const raw = rows.rows[reading.row][valueIdx]
+    const numeric =
+      typeof raw === "bigint"
+        ? raw
+        : typeof raw === "string"
+          ? (asNumeric(raw) ?? reading.value)
+          : reading.value
+    const order = best === undefined ? direction : compareValues(numeric, best)
+    if (
+      order === direction ||
+      (order === 0 && Object.is(numeric, preferredZero))
+    ) {
+      best = numeric
+      value = typeof raw === "boolean" ? reading.value : raw
+    }
+  }
+  return value
+}
+
 function seriesTiles(
   rows: StatementRows,
   options: StatSeries,
@@ -277,10 +311,8 @@ function seriesTiles(
         value = values.reduce((sum, n) => sum + n / values.length, 0)
         break
       case "min":
-        value = minOf(values)
-        break
       case "max":
-        value = maxOf(values)
+        value = seriesExtreme(rows, valueIdx, readings, options.calculation)
         break
     }
     const change =
