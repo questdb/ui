@@ -70,7 +70,11 @@ export const withColourMode = (
 }
 
 /** A one-line summary, e.g. "Price · 2 decimals · $ · by sign". */
-export const summarise = (format: ColumnFormat): string => {
+export const summarise = (
+  format: ColumnFormat,
+  showColour = true,
+  cellVisuals = true,
+): string => {
   const parts: string[] = []
   parts.push(
     format.kind ? KIND_LABELS[format.kind].replace(/ \(.*\)$/, "") : "Number",
@@ -85,13 +89,13 @@ export const summarise = (format: ColumnFormat): string => {
         .map((a) => `"${a}"`)
         .join(" … "),
     )
-  const mode = colourModeOf(format)
+  const mode = showColour ? colourModeOf(format) : "none"
   if (mode === "sign") parts.push("coloured by sign")
   if (mode === "thresholds") {
     const n = format.thresholds?.length ?? 0
     parts.push(`${n} threshold${n === 1 ? "" : "s"}`)
   }
-  if (format.visual) parts.push(`in-cell ${format.visual}`)
+  if (cellVisuals && format.visual) parts.push(`in-cell ${format.visual}`)
   return parts.join(" · ")
 }
 

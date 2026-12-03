@@ -27,7 +27,6 @@ import {
   draftOf,
   drawSettingsOf,
   settingsOf,
-  starterCustomOption,
   supportsInteractions,
   type DrawDraft,
   type DrawSettings,
@@ -210,7 +209,7 @@ const presetOf = (r: Rng, statementCount: number): ChartConfig => {
   }
   if (r.chance(0.3)) chart.rightAxis = { name: "Right", min: 0, max: 100 }
   if (r.chance(0.35)) chart.horizontal = true
-  if (r.chance(0.3)) chart.thresholds = r.pick(["lines", "bands"])
+  if (r.chance(0.3)) chart.references = [{ type: "line", value: 15 }]
   return chart
 }
 
@@ -234,9 +233,14 @@ const visualOf = (r: Rng): VisualConfig => {
     visual.min = 0
     visual.max = 100
   }
-  if (type === "uptime" && r.chance(0.6)) visual.buckets = 30
   if ((type === "uptime" || type === "stateTimeline") && r.chance(0.5))
-    visual.severity = { up: "good", down: "bad" }
+    visual.stateMappings = [
+      {
+        value: "down",
+        label: "Unavailable",
+        ...(type === "uptime" && { countsAs: "down" }),
+      },
+    ]
   return visual
 }
 
@@ -571,11 +575,7 @@ type DraftEdit = {
   draft: DrawDraft
 }
 
-const draftEditOf = (
-  r: Rng,
-  draft: DrawDraft,
-  resolved: Resolved,
-): DraftEdit => {
+const draftEditOf = (r: Rng, draft: DrawDraft): DraftEdit => {
   const section = r.pick(["chart", "formats", "interactions"] as const)
   if (section === "formats") {
     const column = r.pick(["price", "qty", "lo", "hi", "sym"])
@@ -623,22 +623,14 @@ const draftEditOf = (
           kind === "component" && !draft.visual
             ? { type: "stat" }
             : draft.visual,
-        customJson:
-          kind === "custom" && draft.customJson.trim() === ""
-            ? JSON.stringify(
-                starterCustomOption(draft.chart, resolved.tabs),
-                null,
-                2,
-              )
-            : draft.customJson,
       },
     }
   }
   if (draft.kind === "component" && draft.visual) {
     return {
       section: "chart",
-      name: "set the component's buckets",
-      draft: { ...draft, visual: { ...draft.visual, buckets: 12 } },
+      name: "select the component query",
+      draft: { ...draft, visual: { ...draft.visual, source: 0 } },
     }
   }
   if (draft.kind === "custom") {
@@ -654,7 +646,7 @@ const draftEditOf = (
   const first = draft.chart.queries.findIndex((q) => q !== null)
   const chart: ChartConfig = r.pick([
     () => ({ ...draft.chart, horizontal: !draft.chart.horizontal }),
-    () => ({ ...draft.chart, thresholds: "bands" as const }),
+    () => ({ ...draft.chart, references: [{ type: "band" as const, to: 50 }] }),
     () => ({
       ...draft.chart,
       queries: draft.chart.queries.map((q, i) =>
@@ -705,11 +697,7 @@ describe("a draw settings save (pure)", () => {
       const world = worldOf(seed)
       const resolved = resolvedOf(world)
       const r = rngOf(seed * 7919)
-      const edit = draftEditOf(
-        r,
-        draftOf(resolved.saved, resolved.effective),
-        resolved,
-      )
+      const edit = draftEditOf(r, draftOf(resolved.saved, resolved.effective))
       const result = drawSave(edit.draft, resolved)
       if (!result.ok) continue
       // A switch to a component without clicks drops the cell's clicks.
@@ -922,7 +910,15 @@ describe("a draw settings save (drawer)", () => {
               (k) => k.toLowerCase() !== kind,
             ),
           )
-          fireEvent.click(within(drawer).getByRole("button", { name: to }))
+          const ui = within(drawer)
+          await pickMenuItem(
+            ui.getByRole("button", { name: /^Chart type:/ }),
+            to === "Custom"
+              ? "Custom chart (ECharts JSON)"
+              : to === "Component"
+                ? "Stat tiles"
+                : "Line",
+          )
           return { section: "chart", name: `switch to ${to}` }
         })
         if (!run?.edit) continue

@@ -239,6 +239,70 @@ describe("dispatchTool — dashboard tools", () => {
     })
     expect(applied.is_error, applied.content).not.toBe(true)
   })
+  it("round-trips chart references, rejects invalid bands and clears references on request", async () => {
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1 volume", { mode: "draw" }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    const set = await call("set_cell_chart_config", {
+      ...target,
+      references: [
+        { type: "band", kind: "number", from: 80, to: 40 },
+        {
+          type: "line",
+          axis: "x",
+          kind: "time",
+          source: 0,
+          value: "ts",
+          labelColumn: "label",
+        },
+      ],
+    })
+    expect(set.is_error, set.content).not.toBe(true)
+    const chart_config = parsed(await call("get_cell", target)).chart_config
+    expect(chart_config).toMatchObject({
+      references: [
+        { type: "band", kind: "number", from: 80, to: 40 },
+        {
+          type: "line",
+          axis: "x",
+          kind: "time",
+          source: 0,
+          value: "ts",
+          labelColumn: "label",
+        },
+      ],
+    })
+    expect(
+      (
+        await call("set_cell_chart_config", {
+          ...target,
+          references: [{ type: "band", kind: "number", from: null, to: null }],
+        })
+      ).is_error,
+    ).toBe(true)
+    await call("set_cell_chart_config", { ...target, references: [] })
+    expect(cellById(state, "c")?.chartConfig?.references).toBeUndefined()
+    const restored = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [{ id: "c", mode: "draw", preserve_value: true, chart_config }],
+    })
+    expect(restored.is_error, restored.content).not.toBe(true)
+    expect(cellById(state, "c")?.chartConfig).toMatchObject({
+      references: [
+        { type: "band", kind: "number", from: 80, to: 40 },
+        {
+          type: "line",
+          axis: "x",
+          kind: "time",
+          source: 0,
+          value: "ts",
+          labelColumn: "label",
+        },
+      ],
+    })
+  })
+
   it("round-trips visual and interaction settings through a closed notebook", async () => {
     await db.buffers.put({
       id: 2,
@@ -293,7 +357,6 @@ describe("dispatchTool — dashboard tools", () => {
         columns: { price: "px", size: null },
         min: null,
         max: null,
-        sparkline_query: null,
       },
     })
 

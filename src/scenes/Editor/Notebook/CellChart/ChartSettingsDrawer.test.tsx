@@ -136,7 +136,7 @@ const option = (name: string, selected: boolean) =>
 const search = () => screen.getByRole("combobox", { name: "Series" })
 
 describe("chart settings field pickers", () => {
-  it.each(CHART_TYPES)(
+  it.each(CHART_TYPES.filter((type) => type !== "events"))(
     "sizes every %s picker label like SelectMenuControl",
     (type) => {
       // Given / When
@@ -437,13 +437,13 @@ describe("chart settings Pie waiting for its Value", () => {
     })
   })
 
-  it("drops the waiting Pie on Reset to auto", async () => {
+  it("drops the waiting Pie when series settings are reset", async () => {
     // Given
     const { user, button, choose } = setup(refreshed, rows, old)
     await choose("Chart type: Bar", "Pie")
     expect(screen.getByText("Value for Pie")).toBeVisible()
     // When
-    await user.click(button("Reset to auto"))
+    await user.click(button("Reset all settings"))
     // Then
     expect(screen.queryByText("Value for Pie")).toBeNull()
   })
@@ -501,7 +501,7 @@ describe("chart settings Pie waiting for its Value", () => {
     expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual(old)
   })
 
-  it("shows the query tab whose Pie waits for its Value when Save is blocked", async () => {
+  it("keeps the selected source while a standalone Pie waits for its Value", async () => {
     // Given: two queries; Pie waits on Q2 while Q1 is shown.
     const sql2 = "select * from other"
     const { effectiveConfig: config, tabs } = resolveDraw(
@@ -548,11 +548,13 @@ describe("chart settings Pie waiting for its Value", () => {
     const drawer = within(
       screen.getByRole("dialog", { name: "Chart settings" }),
     )
-    await user.click(drawer.getByRole("tab", { name: "Q2" }))
+    await user.click(drawer.getByRole("tab", { name: "Query 2" }))
     await user.click(drawer.getByRole("button", { name: "Chart type: Bar" }))
     await user.click(screen.getByRole("menuitemradio", { name: "Pie" }))
-    await user.click(drawer.getByRole("tab", { name: "Q1" }))
-    expect(screen.queryByText("Value for Pie")).toBeNull()
+    expect(drawer.queryByRole("tab", { name: "Query 1" })).toBeNull()
+    expect(
+      drawer.getByRole("button", { name: /^Source: Query 2/ }),
+    ).toBeVisible()
     // When
     await user.click(drawer.getByRole("button", { name: "Save" }))
     // Then
@@ -562,7 +564,7 @@ describe("chart settings Pie waiting for its Value", () => {
   })
 })
 
-it("preserves missing hierarchy levels when another column is checked", async () => {
+it("preserves missing hierarchy levels when a subgroup is added", async () => {
   // The saved Sunburst still uses a level missing from today's result.
   const columns = [{ name: "country", type: "SYMBOL" }, sales]
   const config: ChartConfig = {
@@ -590,16 +592,24 @@ it("preserves missing hierarchy levels when another column is checked", async ()
     </VirtuosoMockContext.Provider>,
   )
   const drawer = within(screen.getByRole("dialog", { name: "Chart settings" }))
-  await userEvent.click(drawer.getByRole("button", { name: "Levels: region" }))
-  await userEvent.click(option("country", false))
-  expect(option("region", true)).toBeVisible()
-  await userEvent.keyboard("{Escape}")
+  await userEvent.click(drawer.getByRole("button", { name: "+ Add subgroup" }))
+  await userEvent.click(
+    drawer.getByRole("button", { name: "Subgroup: Choose column" }),
+  )
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "country" }))
+  expect(
+    drawer.getByRole("button", { name: "Group: region (missing)" }),
+  ).toBeVisible()
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
   expect(onSave).toHaveBeenCalledWith(
     {
       chartConfig: {
         ...config,
-        visual: { type: "sunburst", columns: { path: ["country", "region"] } },
+        visual: {
+          type: "sunburst",
+          source: 0,
+          columns: { path: ["region", "country"], value: "sales" },
+        },
       },
     },
     [],

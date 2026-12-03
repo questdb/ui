@@ -483,7 +483,7 @@ export const mergeCellChartConfig = (
     (base.visual !== undefined && Object.hasOwn(patch, "visual")) ||
     (base.custom !== undefined && Object.hasOwn(patch, "custom"))
   if (
-    clearedVisual &&
+    (clearedVisual || merged.references !== undefined) &&
     !merged.visual &&
     !merged.custom &&
     merged.queries.length === 0

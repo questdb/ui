@@ -1016,7 +1016,16 @@ export const NotebookProvider: React.FC<{
     setActiveStatement: execution.setActiveStatement,
     setCellMode,
     clearCellResult,
-    setCellSettings: store.setCellSettings,
+    setCellSettings: (cellId, patch) => {
+      const before = store.cellsRef.current
+      store.setCellSettings(cellId, patch)
+      // A drawer Save is an explicit commit. Start its document write before
+      // the drawer closes, even if the user immediately reloads the page.
+      if (store.cellsRef.current !== before)
+        void persistImmediately(store.cellsRef.current).catch(
+          warnPersistFailure,
+        )
+    },
     setCellHighlightConfig: store.setCellHighlightConfig,
     setCellRefresh: store.setCellRefresh,
     resetAutoRefreshOverrides,

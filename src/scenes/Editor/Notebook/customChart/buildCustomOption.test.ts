@@ -91,7 +91,7 @@ describe("buildCustomOption", () => {
         [["2026-01-01", 1, "a"]],
       ),
     ]
-    const tuples = { $rows: { shape: "tuples" } }
+    const tuples = { $rows: { shape: "tuples", columns: ["day", "v", "kind"] } }
     const built = buildCustomOption(
       {
         series: [
@@ -259,8 +259,8 @@ describe("buildCustomOption", () => {
           links: {
             $rows: {
               shape: "links",
-              from: "source",
-              to: "target",
+              source: "source",
+              target: "target",
               value: "weight",
             },
           },
@@ -508,8 +508,15 @@ describe("buildCustomOption", () => {
         series: [
           {
             type: "sankey",
-            data: { $rows: { shape: "nodes" } },
-            links: { $rows: { shape: "links", value: "mw" } },
+            data: { $rows: { shape: "nodes", source: "src", target: "dst" } },
+            links: {
+              $rows: {
+                shape: "links",
+                source: "src",
+                target: "dst",
+                value: "mw",
+              },
+            },
           },
         ],
       },
@@ -638,7 +645,14 @@ describe("buildCustomOption", () => {
 
     // When
     const { option } = buildCustomOption(
-      { series: [{ type: "heatmap", data: { $rows: { shape: "tuples" } } }] },
+      {
+        series: [
+          {
+            type: "heatmap",
+            data: { $rows: { shape: "tuples", columns: ["hour", "day"] } },
+          },
+        ],
+      },
       [counts],
       false,
     )

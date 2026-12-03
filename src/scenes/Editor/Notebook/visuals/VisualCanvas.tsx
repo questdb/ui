@@ -1,3 +1,7 @@
+import type { EChartsType } from "echarts"
+import { bindMapHover } from "./mapHover"
+import { CountryMatchStatus } from "./CountryMatchStatus"
+import type { ChartReference } from "../CellChart/chartTypes"
 import React, { useCallback, useEffect, useMemo } from "react"
 import styled, { useTheme } from "styled-components"
 import type { VisualConfig } from "../CellChart/chartTypes"
@@ -14,6 +18,7 @@ import { pickLiteral, type Pick } from "../interactions/selection"
 import type { StatementRows } from "./statementRows"
 import { visualDraw } from "./visualOutcome"
 import { OrderBook } from "./OrderBook"
+import { fitGauge } from "./fitGauge"
 import { StatTiles } from "./StatTiles"
 import { Bullets } from "./Bullets"
 import { PlanTree } from "./PlanTree"
@@ -23,6 +28,18 @@ import { MAP_NAMES, ensureMaps, isMapLoaded } from "../customChart/maps"
 const Fill = styled.div`
   height: 100%;
   min-height: 0;
+`
+
+const MapWithNotice = styled.div`
+  display: flex;
+  flex-direction: column;
+  > ${Fill} {
+    flex: 1;
+  }
+  height: 100%;
+  > [role="status"] {
+    padding: 0.4rem 0.8rem;
+  }
 `
 
 const useWorldMap = (needed: boolean) => {
@@ -50,6 +67,7 @@ const useWorldMap = (needed: boolean) => {
 type Props = {
   bufferId: number
   cellId: string
+  references?: ChartReference[]
   visual: VisualConfig
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
@@ -70,6 +88,7 @@ export const VisualCanvas = ({
   bufferId,
   cellId,
   visual,
+  references,
   statements,
   statementErrors,
   formats,
@@ -83,6 +102,20 @@ export const VisualCanvas = ({
   onInstance,
   onDraw,
 }: Props) => {
+  const [chartInstance, setChartInstance] = React.useState<EChartsType | null>(
+    null,
+  )
+  const handleInstance = useCallback(
+    (chart: EChartsType | null) => {
+      setChartInstance(chart)
+      onInstance?.(chart)
+    },
+    [onInstance],
+  )
+  useEffect(() => {
+    if (visual.type === "map" && chartInstance && !chartInstance.isDisposed())
+      return bindMapHover(chartInstance)
+  }, [visual.type, chartInstance])
   const theme = useTheme()
   const zoomScope = useMemo(() => ({ bufferId, cellId }), [bufferId, cellId])
   const mapStatus = useWorldMap(visual.type === "map")
@@ -94,6 +127,7 @@ export const VisualCanvas = ({
     () =>
       visualDraw({
         visual,
+        references,
         statements,
         statementErrors,
         mapStatus,
@@ -103,6 +137,7 @@ export const VisualCanvas = ({
       }),
     [
       visual,
+      references,
       statements,
       statementErrors,
       mapStatus,
@@ -144,7 +179,6 @@ export const VisualCanvas = ({
       return (
         <OrderBook
           read={read.read}
-          statementErrors={statementErrors}
           formats={formats}
           animateDigits={visual.animateDigits}
           queriesKey={queriesKey}
@@ -155,7 +189,9 @@ export const VisualCanvas = ({
     case "bullet":
       return <Bullets read={read.read} visual={visual} formats={formats} />
     case "planTree":
-      return <PlanTree tree={read.tree} />
+      return (
+        <PlanTree tree={read.tree} scope={zoomScope} isFocused={isFocused} />
+      )
     case "uptime":
       return (
         <UptimeBars
@@ -165,8 +201,8 @@ export const VisualCanvas = ({
           onSelect={select}
         />
       )
-    case "echarts":
-      return (
+    case "echarts": {
+      const chart = (
         <Fill>
           <ChartRenderer
             option={read.option}
@@ -174,12 +210,24 @@ export const VisualCanvas = ({
             animate={!live}
             zoomScope={zoomScope}
             zoomable={false}
-            fit
+            fit={visual.type === "gauge" ? fitGauge : true}
             events={events}
-            onInstance={onInstance}
+            onInstance={handleInstance}
             onDraw={onDraw}
           />
         </Fill>
       )
+      const warning =
+        visual.type === "map" &&
+        outcome.problems.find((p) => p.severity === "warning")
+      return visual.type === "map" ? (
+        <MapWithNotice>
+          {warning && <CountryMatchStatus warning message={warning.message} />}
+          {chart}
+        </MapWithNotice>
+      ) : (
+        chart
+      )
+    }
   }
 }

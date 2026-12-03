@@ -50,10 +50,10 @@ import {
   type RuleMove,
 } from "./ruleDraft"
 import type { RuleErrors } from "./ruleValidation"
+import { FieldError } from "../settingsDrawer/validationStyles"
 import {
   ColumnPicker,
   DisplayField,
-  FieldError,
   RuleAlert,
   RuleAppearance,
   RuleColors,

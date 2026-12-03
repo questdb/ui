@@ -1,3 +1,6 @@
+import { parseReference } from "./chartReferences"
+import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { classifyColumn, groupColumns } from "./inferChartConfig"
 import isEqual from "lodash.isequal"
 import type {
   CellInteractions,
@@ -5,9 +8,12 @@ import type {
   NotebookVariable,
 } from "../../../../store/notebook"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
-import type { ColumnDefinition } from "../../../../utils/questdb/types"
-import type { ChartConfig, QueryChart, VisualConfig } from "./chartTypes"
-import { classifyColumn } from "./inferChartConfig"
+import {
+  footprintMappingProblem,
+  stateMappingProblem,
+  type ChartConfig,
+  type VisualConfig,
+} from "./chartTypes"
 import {
   MAX_OPTION_DEPTH,
   MAX_OPTION_NODES,
@@ -26,12 +32,6 @@ import { withoutUnofferedOptions } from "./chartOptions"
 
 export type DrawKind = "chart" | "component" | "custom"
 
-export const DRAW_KINDS: { kind: DrawKind; label: string }[] = [
-  { kind: "chart", label: "Chart" },
-  { kind: "component", label: "Component" },
-  { kind: "custom", label: "Custom" },
-]
-
 /** The saved settings of a draw cell. */
 export type DrawSettings = {
   chartConfig: ChartConfig
@@ -48,6 +48,8 @@ export type DrawDraft = {
   // Whether the user changed the preset chart. A component or custom cell
   // whose preset was not touched keeps its saved preset (often none), so
   // inferred defaults are not frozen into it.
+  editedSeries?: number[]
+  guidesEdited?: boolean
   chartEdited: boolean
   // A Pie conversion waiting for an explicit numeric value in this query.
   pendingPieIndex?: number
@@ -60,6 +62,37 @@ export type DrawDraft = {
   interactions?: CellInteractions
   // Variables the Interactions section creates, by the slot using them.
   created: Partial<Record<VariableSlot, NotebookVariable>>
+}
+
+const customExample = (columns: ColumnDefinition[]) => {
+  const groups = groupColumns(columns)
+  const x =
+    groups.temporal.length === 1
+      ? groups.temporal[0]
+      : groups.categorical.length === 1
+        ? groups.categorical[0]
+        : undefined
+  const y = groups.numeric.length === 1 ? groups.numeric[0] : undefined
+  return JSON.stringify(
+    {
+      xAxis: {
+        type: x && classifyColumn(x) === "temporal" ? "time" : "category",
+      },
+      yAxis: { type: "value" },
+      series:
+        x && y
+          ? [
+              {
+                type: "line",
+                datasetId: "q0",
+                encode: { x: x.name, y: y.name },
+              },
+            ]
+          : [],
+    },
+    null,
+    2,
+  )
 }
 
 const NO_CHART: ChartConfig = { xColumn: null, queries: [] }
@@ -103,6 +136,7 @@ const presetOnly = (config: ChartConfig): ChartConfig => {
 export const draftOf = (
   saved: DrawSettings,
   effective: ChartConfig,
+  columns: ColumnDefinition[] = [],
 ): DrawDraft => {
   const custom = saved.chartConfig.custom
   return {
@@ -111,7 +145,9 @@ export const draftOf = (
     chartEdited: false,
     savedChart: presetOnly(saved.chartConfig),
     visual: saved.chartConfig.visual ?? null,
-    customJson: custom ? JSON.stringify(custom.option, null, 2) : "",
+    customJson: custom
+      ? JSON.stringify(custom.option, null, 2)
+      : customExample(columns),
     formats: saved.formats,
     interactions: saved.interactions,
     created: {},
@@ -168,7 +204,7 @@ const customJsonOf = (config: ChartConfig): string =>
  *
  * The chart section saves the chosen kind only, with the preset kept for
  * switching back. Options the preset no longer offers after an edit (bars
- * lying down after a switch to lines, thresholds on a pie) are not saved;
+ * lying down after a switch to lines) are not saved;
  * `tabs` are the current result's statements, which tell.
  */
 export const settingsOf = (
@@ -181,6 +217,27 @@ export const settingsOf = (
   if (draft.kind === "component") {
     if (!draft.visual)
       return { ok: false, error: "Choose a component to draw." }
+    const book = draft.visual.book
+    if (
+      book &&
+      ((book.askValue ?? "sell") === (book.bidValue ?? "buy") ||
+        book.askValue === "" ||
+        book.bidValue === "")
+    )
+      return {
+        ok: false,
+        error: "Choose two different, non-empty side values for asks and bids.",
+      }
+    const mappingError = stateMappingProblem(draft.visual.stateMappings)
+    if (mappingError) return { ok: false, error: mappingError }
+    const footprintError = footprintMappingProblem(draft.visual)
+    if (footprintError) return { ok: false, error: footprintError }
+    const { priceInterval } = draft.visual
+    if (
+      priceInterval !== undefined &&
+      !(Number.isFinite(priceInterval) && priceInterval > 0)
+    )
+      return { ok: false, error: "Price interval must be greater than zero." }
     const { min, max } = draft.visual
     if (min !== undefined && max !== undefined && min >= max)
       return { ok: false, error: "The minimum must be below the maximum." }
@@ -210,6 +267,34 @@ export const settingsOf = (
       chartConfig.visual = draft.visual
     else if (custom) chartConfig.custom = { option: custom }
   }
+  if (draft.guidesEdited) {
+    chartConfig = { ...chartConfig }
+    // Full notebook snapshots have one configuration slot per statement.
+    // Null preserves inference for previously unconfigured guide sources.
+    if (
+      draft.kind === "chart" &&
+      chartConfig.queries.length < draft.chart.queries.length
+    )
+      chartConfig.queries = draft.chart.queries.map(
+        (_, i) => chartConfig.queries[i] ?? null,
+      )
+    if (draft.chart.references?.length)
+      chartConfig.references = draft.chart.references
+    else delete chartConfig.references
+  }
+  if ((draft.guidesEdited || chartEdited) && chartConfig.references?.length) {
+    const references = []
+    for (const [i, ref] of chartConfig.references.entries()) {
+      const parsed = parseReference(ref)
+      if (typeof parsed !== "string") references.push(parsed)
+      else if (draft.guidesEdited || draft.kind === "chart")
+        return { ok: false, error: `Guide ${i + 1}: ${parsed}` }
+    }
+    // A different visualization can be saved with an unfinished preset draft.
+    // Keep only complete references in the stored preset.
+    if (references.length) chartConfig.references = references
+    else delete chartConfig.references
+  }
   const formats = formatsToSave(saved.formats, draft.formats)
   // A switch to a component without clicks or drags drops them; one saved
   // that way keeps them until its chart changes.
@@ -225,72 +310,5 @@ export const settingsOf = (
       ...(formats ? { formats } : {}),
       ...(interactions ? { interactions } : {}),
     },
-  }
-}
-
-type ColumnsOf = { index: number; columns: ColumnDefinition[] }
-
-const yColumnsOf = (query: QueryChart | null | undefined): string[] =>
-  query?.yColumns ?? []
-
-/**
- * A custom option that draws what the preset chart draws now, as a place to
- * start: the first statement's series over its x column.
- */
-export const starterCustomOption = (
-  chart: ChartConfig,
-  statements: ColumnsOf[],
-): Record<string, unknown> => {
-  const first = statements[0]
-  const query = first ? chart.queries[first.index] : undefined
-  const x = chart.xColumn ?? first?.columns[0]?.name
-  const xColumn = first?.columns.find((c) => c.name === x)
-  const xRole = xColumn ? classifyColumn(xColumn) : "other"
-  const numeric = (first?.columns ?? []).filter(
-    (c) => classifyColumn(c) === "numeric" && c.name !== x,
-  )
-  const ys =
-    yColumnsOf(query).length > 0
-      ? yColumnsOf(query)
-      : numeric.slice(0, 1).map((c) => c.name)
-  const dataset = `q${first?.index ?? 0}`
-  // A pie names its slices by x and sizes them by the first value.
-  if (query?.type === "pie")
-    return {
-      tooltip: { trigger: "item" },
-      series: [
-        {
-          type: "pie",
-          radius: ["35%", "70%"],
-          datasetId: dataset,
-          encode: { itemName: x, value: ys[0] },
-        },
-      ],
-    }
-  const isBar = query?.type === "bar" || query?.type === "stackedBar"
-  const isArea = query?.type === "area" || query?.type === "stepArea"
-  return {
-    tooltip: { trigger: query?.type === "scatter" ? "item" : "axis" },
-    xAxis: {
-      type:
-        xRole === "temporal"
-          ? "time"
-          : xRole === "numeric"
-            ? "value"
-            : "category",
-    },
-    yAxis: { type: "value" },
-    series: ys.map((y) => ({
-      type: isBar ? "bar" : query?.type === "scatter" ? "scatter" : "line",
-      name: y,
-      datasetId: dataset,
-      encode: { x, y },
-      ...(isBar || query?.type === "scatter" ? {} : { showSymbol: false }),
-      ...(query?.type === "stackedBar" || isArea ? { stack: "total" } : {}),
-      ...(isArea ? { areaStyle: {} } : {}),
-      ...(query?.type === "stepLine" || query?.type === "stepArea"
-        ? { step: "end" }
-        : {}),
-    })),
   }
 }

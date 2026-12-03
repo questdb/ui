@@ -273,8 +273,8 @@ describe("inferChartConfig", () => {
     const columns = [col("u", "UUID"), col("b", "BINARY")]
     const config = inferChartConfig(columns, [], "SELECT u, b FROM t")
     expect(config.chart.type).toBe("bar")
-    expect(config.xColumn).toBe("u")
-    expect(config.chart.yColumns).toEqual(["b"])
+    expect(config.xColumn).toBeNull()
+    expect(config.chart.yColumns).toEqual([])
   })
 
   it("caps default series at MAX_DEFAULT_SERIES", () => {

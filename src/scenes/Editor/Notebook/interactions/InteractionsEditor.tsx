@@ -1,3 +1,4 @@
+import { FieldError } from "../settingsDrawer/validationStyles"
 import React from "react"
 import styled from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
@@ -8,8 +9,10 @@ import type {
 import {
   CheckboxRow,
   Field,
-  FieldGroup,
+  SettingsFields,
   FieldLabel,
+  SettingsSection,
+  SectionTitle,
   SettingsSelect,
 } from "../CellChart/chartSettingsStyles"
 import { isVariableName } from "../../../../store/notebookFormat"
@@ -28,13 +31,8 @@ const NEW = "\u0000new"
 
 export type VariableSlot = "click" | "from" | "to"
 
-const Section = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 0.8rem;
-  padding: 1rem;
-  border: 1px solid ${({ theme }) => theme.color.interactionNeutral};
-  border-radius: 0.6rem;
+const ToggleLabel = styled(CheckboxRow)`
+  font: inherit;
 `
 
 const Row = styled.div`
@@ -48,11 +46,6 @@ const Row = styled.div`
 
 const Hint = styled(Text)`
   line-height: 1.45;
-`
-
-const FieldError = styled.span`
-  font-size: 1.1rem;
-  color: ${({ theme }) => theme.color.statusDanger};
 `
 
 export type InteractionsDraft = {
@@ -227,7 +220,7 @@ const VariableField: React.FC<VariableFieldProps> = ({
     name !== "" &&
     !variables.some((v) => sameVariableName(v.name, name))
   return (
-    <FieldGroup>
+    <SettingsFields>
       <Field as="div">
         <FieldLabel>{label}</FieldLabel>
         <SettingsSelect
@@ -287,7 +280,7 @@ const VariableField: React.FC<VariableFieldProps> = ({
         </Row>
       )}
       {error && <FieldError role="alert">{error}</FieldError>}
-    </FieldGroup>
+    </SettingsFields>
   )
 }
 
@@ -358,24 +351,26 @@ export const InteractionsEditor: React.FC<Props> = ({
         Cells whose SQL uses @variable refresh with the new value.
       </Hint>
 
-      <Section>
-        <CheckboxRow>
-          <Checkbox
-            checked={click !== undefined}
-            onChange={(e) => {
-              const created = { ...draft.created }
-              if (!e.target.checked) delete created.click
-              setInteractions(
-                {
-                  ...draft.interactions,
-                  click: e.target.checked ? { variable: "" } : undefined,
-                },
-                created,
-              )
-            }}
-          />
-          A click sets a variable
-        </CheckboxRow>
+      <SettingsSection>
+        <SectionTitle>
+          <ToggleLabel>
+            <Checkbox
+              checked={click !== undefined}
+              onChange={(e) => {
+                const created = { ...draft.created }
+                if (!e.target.checked) delete created.click
+                setInteractions(
+                  {
+                    ...draft.interactions,
+                    click: e.target.checked ? { variable: "" } : undefined,
+                  },
+                  created,
+                )
+              }}
+            />
+            A click sets a variable
+          </ToggleLabel>
+        </SectionTitle>
         {click && (
           <>
             <VariableField
@@ -423,31 +418,35 @@ export const InteractionsEditor: React.FC<Props> = ({
             </Hint>
           </>
         )}
-      </Section>
+      </SettingsSection>
 
       {brush && (
-        <Section>
-          <CheckboxRow>
-            <Checkbox
-              checked={drag !== undefined}
-              disabled={!brush.available && drag === undefined}
-              onChange={(e) => {
-                const created = { ...draft.created }
-                if (!e.target.checked) {
-                  delete created.from
-                  delete created.to
-                }
-                setInteractions(
-                  {
-                    ...draft.interactions,
-                    brush: e.target.checked ? { from: "", to: "" } : undefined,
-                  },
-                  created,
-                )
-              }}
-            />
-            Dragging across the chart sets a time window
-          </CheckboxRow>
+        <SettingsSection>
+          <SectionTitle>
+            <ToggleLabel>
+              <Checkbox
+                checked={drag !== undefined}
+                disabled={!brush.available && drag === undefined}
+                onChange={(e) => {
+                  const created = { ...draft.created }
+                  if (!e.target.checked) {
+                    delete created.from
+                    delete created.to
+                  }
+                  setInteractions(
+                    {
+                      ...draft.interactions,
+                      brush: e.target.checked
+                        ? { from: "", to: "" }
+                        : undefined,
+                    },
+                    created,
+                  )
+                }}
+              />
+              Dragging across the chart sets a time window
+            </ToggleLabel>
+          </SectionTitle>
           {!brush.available && (
             <Hint color="contentSecondary" size="xs">
               {brush.reason}
@@ -472,7 +471,7 @@ export const InteractionsEditor: React.FC<Props> = ({
               </Hint>
             </>
           )}
-        </Section>
+        </SettingsSection>
       )}
     </>
   )

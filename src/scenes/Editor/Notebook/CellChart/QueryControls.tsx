@@ -1,14 +1,9 @@
+import { FieldError } from "../settingsDrawer/validationStyles"
 import React from "react"
 import styled from "styled-components"
+import { Checkbox, Input, Text } from "../../../../components"
 import {
-  Button,
-  Checkbox,
-  CopyButton,
-  Input,
-  Text,
-} from "../../../../components"
-import { HighlightedSql } from "../../../../components/HighlightedSql"
-import {
+  DEFAULT_CANDLESTICK_SERIES_NAME,
   PIE_SHAPES,
   ROLE_COLUMNS,
   ROLE_FIELD,
@@ -26,6 +21,7 @@ import {
   findOhlc,
   groupColumns,
   guessRoleColumns,
+  eventColumnsOf,
 } from "./inferChartConfig"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
@@ -34,12 +30,15 @@ import {
   FieldGroup,
   FieldLabel,
   IncompatibleIcon,
+  SectionTitle,
+  SettingsSection,
+  SettingsFields,
   SettingsSelect,
   SettingsSearchableSelect,
 } from "./chartSettingsStyles"
 import { summarizePicked, togglePicked } from "./multiPick"
 
-const TYPE_LABELS: Record<ChartType, string> = {
+export const TYPE_LABELS: Record<ChartType, string> = {
   line: "Line",
   area: "Area",
   stepLine: "Step line",
@@ -56,9 +55,40 @@ const TYPE_LABELS: Record<ChartType, string> = {
   events: "Events (markers on the time axis)",
 }
 
-// Types drawn as one series, whose legend name the user can set (the others
-// name their series after their columns).
-const NAMED_TYPES: ChartType[] = ["candlestick", "band", "rangeBar", "boxplot"]
+const seriesNameField = (query: QueryChart, temporalRange: boolean) => {
+  const legendHint = "Shown in the legend and tooltip"
+  switch (query.type) {
+    case "candlestick":
+      return {
+        label: "Series name",
+        placeholder: DEFAULT_CANDLESTICK_SERIES_NAME,
+      }
+    case "band":
+      return { label: "Band name", placeholder: legendHint }
+    case "rangeBar":
+      return temporalRange
+        ? {
+            label: "Timeline series name",
+            placeholder: legendHint,
+          }
+        : { label: "Range name", placeholder: legendHint }
+    case "boxplot":
+      return {
+        label: "Box plot series name",
+        placeholder: legendHint,
+      }
+  }
+}
+
+const MAPPING_TITLES: Partial<Record<ChartType, string>> = {
+  pie: "Slices",
+  candlestick: "Prices",
+  heatmap: "Heatmap cells",
+  band: "Band and lines",
+  rangeBar: "Interval",
+  boxplot: "Five-number summary",
+  events: "Event markers",
+}
 
 const PIE_SHAPE_LABELS: Record<PieShape, string> = {
   pie: "Pie",
@@ -69,7 +99,7 @@ const PIE_SHAPE_LABELS: Record<PieShape, string> = {
 // What each role type draws, under its pickers.
 const ROLE_HINTS: Record<RoleChartType, string> = {
   heatmap:
-    "One cell per x and y, coloured by the value. Shows as a chart of its own.",
+    "Cell colour comes from the last result row for each X and Y pair. Shows as a chart of its own.",
   band: "A shaded area between the two columns; the series below draw as lines inside it.",
   rangeBar:
     "A bar from start to end per x. With times for start and end, one lane per x along a time axis (a Gantt), as a chart of its own.",
@@ -101,41 +131,13 @@ const PARTITION_TYPES: ChartType[] = [
   "scatter",
 ]
 
-const QueryCard = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-`
-
-const QueryLabelRow = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-`
-
-const SqlPre = styled(HighlightedSql)`
-  margin: 0;
-  padding: 0.7rem;
-  max-height: 9rem;
-  overflow: auto;
-  background: ${({ theme }) => theme.color.surfaceInset};
-  border: 1px solid ${({ theme }) => theme.color.interactionNeutral};
-  border-radius: 0.4rem;
-  color: ${({ theme }) => theme.color.contentPrimary};
-  font-family: ${({ theme }) => theme.fontMonospace};
-  font-size: 1.1rem;
-`
-
 const OhlcGrid = styled.div`
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.8rem;
 `
 
-const MiniField = styled.label`
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
+const MiniField = styled(Field)`
   min-width: 0;
 `
 
@@ -148,11 +150,12 @@ const IncompatibleNote = styled.div`
 
 const RoleControls: React.FC<{
   type: RoleChartType
+  rangeKind?: "temporal" | "numeric"
   query: QueryChart
   groups: ReturnType<typeof groupColumns>
   idx: number
   onUpdateQuery: (patch: Partial<QueryChart>) => void
-}> = ({ type, query, groups, idx, onUpdateQuery }) => {
+}> = ({ type, query, groups, idx, onUpdateQuery, rangeKind }) => {
   const field = ROLE_FIELD[type]
   const current = (query[field] ?? {}) as Record<string, string>
   return (
@@ -160,9 +163,7 @@ const RoleControls: React.FC<{
       <OhlcGrid>
         {ROLE_COLUMNS[type].map(([role, label]) => (
           <MiniField key={role}>
-            <Text color="contentSecondary" size="xs">
-              {label}
-            </Text>
+            <FieldLabel>{label}</FieldLabel>
             <SettingsSelect
               name={`${type}-${role}-${idx}`}
               ariaLabel={`${label} column`}
@@ -187,7 +188,10 @@ const RoleControls: React.FC<{
                 ...(current[role]
                   ? []
                   : [{ label: "Select column", value: "" }]),
-                ...roleCandidates(type, role, groups).map((c) => ({
+                ...(type === "rangeBar" && rangeKind
+                  ? groups[rangeKind]
+                  : roleCandidates(type, role, groups)
+                ).map((c) => ({
                   label: c.name,
                   value: c.name,
                 })),
@@ -203,6 +207,47 @@ const RoleControls: React.FC<{
   )
 }
 
+export const chartTypePatch = (
+  type: ChartType,
+  query: QueryChart,
+  columns: QueryTab["columns"],
+  xColumn: string | null,
+): Partial<QueryChart> | undefined => {
+  const groups = groupColumns(columns)
+  const patch: Partial<QueryChart> = { type }
+  if (type === "pie" && query.type !== "pie") {
+    const value = query.yColumns.find((name) =>
+      groups.numeric.some((c) => c.name === name),
+    )
+    if (value === undefined) {
+      return
+    }
+    if (value !== query.yColumns[0]) {
+      patch.yColumns = [
+        value,
+        ...query.yColumns.filter((name) => name !== value),
+      ]
+    }
+  }
+  if (type === "events" && !query.events) patch.events = eventColumnsOf(columns)
+  if (type === "candlestick" && !query.ohlc) {
+    const oh = findOhlc(groups.numeric)
+    if (oh) patch.ohlc = oh
+  }
+  if (isRoleChartType(type)) {
+    const roles =
+      (query[ROLE_FIELD[type]] as Record<string, string> | undefined) ??
+      guessRoleColumns(type, columns, xColumn)
+    if (roles) Object.assign(patch, { [ROLE_FIELD[type]]: roles })
+    // These read their own columns; a partition would split them.
+    patch.partitionByColumn = undefined
+    // The band's edges are not also lines inside it.
+    if (type === "band" && roles)
+      patch.yColumns = withoutColumns(query.yColumns, Object.values(roles))
+  }
+  return patch
+}
+
 export type QueryControlsProps = {
   activeTab: QueryTab
   query: QueryChart
@@ -216,11 +261,9 @@ export type QueryControlsProps = {
   onRequestPieValue: () => void
   pieValueError: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
-  onSetQuery: (next: QueryChart) => void
   telemetry?: ChartSettingsTelemetry
-  // Offer "Events" for statements after the first that have a timestamp:
-  // their rows mark the chart's time axis (notebook charts).
-  offerEvents?: boolean
+  rangeKind?: "temporal" | "numeric"
+  typeMode?: "hidden" | "overlay"
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({
@@ -234,18 +277,19 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   onRequestPieValue,
   pieValueError,
   onUpdateQuery,
-  onSetQuery,
   telemetry,
-  offerEvents = false,
+  typeMode,
+  rangeKind,
 }) => {
   const groups = groupColumns(activeTab.columns)
+  const nameField = seriesNameField(
+    query,
+    rangeKind === "temporal" ||
+      (rangeKind === undefined &&
+        groups.temporal.some((c) => c.name === query.range?.start)),
+  )
   const hasOhlc = !!findOhlc(groups.numeric)
-  const baseTypes: ChartType[] = [
-    ...availableChartTypes(groups, hasOhlc),
-    ...(offerEvents && !isAnchorTab && groups.temporal.length > 0
-      ? (["events"] as const)
-      : []),
-  ]
+  const baseTypes = availableChartTypes(groups, hasOhlc)
   const types = baseTypes.includes(query.type)
     ? baseTypes
     : [query.type, ...baseTypes]
@@ -265,54 +309,33 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   const partitionCandidates = groups.categorical.filter(
     (c) => c.name !== xColumn,
   )
+  const canStackToPercent = ["area", "stepArea", "stackedBar"].includes(
+    query.type,
+  )
+  const typeLabel = typeMode === "overlay" ? "Overlay type" : "Chart type"
   const idx = activeTab.index
 
   const changeType = (type: ChartType) => {
-    const patch: Partial<QueryChart> = { type }
-    if (type === "pie" && query.type !== "pie") {
-      const value = query.yColumns.find((name) =>
-        numericOptions.some((option) => option.value === name),
-      )
-      if (value === undefined) {
-        onRequestPieValue()
-        return
+    const patch = chartTypePatch(type, query, activeTab.columns, xColumn)
+    if (!patch) {
+      onRequestPieValue()
+      return
+    }
+    if (
+      type === "rangeBar" &&
+      rangeKind === "numeric" &&
+      !groups.numeric.some((c) => c.name === patch.range?.start)
+    )
+      patch.range = {
+        start: groups.numeric[0]?.name ?? "",
+        end: groups.numeric[1]?.name ?? "",
       }
-      if (value !== query.yColumns[0]) {
-        patch.yColumns = [
-          value,
-          ...query.yColumns.filter((name) => name !== value),
-        ]
-      }
-    }
-    if (type === "candlestick" && !query.ohlc) {
-      const oh = findOhlc(groups.numeric)
-      if (oh) patch.ohlc = oh
-    }
-    if (isRoleChartType(type)) {
-      const roles =
-        (query[ROLE_FIELD[type]] as Record<string, string> | undefined) ??
-        guessRoleColumns(type, activeTab.columns, xColumn)
-      if (roles) Object.assign(patch, { [ROLE_FIELD[type]]: roles })
-      // These read their own columns; a partition would split them.
-      patch.partitionByColumn = undefined
-      // The band's edges are not also lines inside it.
-      if (type === "band" && roles)
-        patch.yColumns = withoutColumns(query.yColumns, Object.values(roles))
-    }
     telemetry?.onTypeChange?.(query.type, type)
     onUpdateQuery(patch)
   }
 
   return (
-    <QueryCard>
-      <FieldGroup>
-        <QueryLabelRow>
-          <FieldLabel>Query</FieldLabel>
-          <CopyButton type="button" text={activeTab.query} size="sm" iconOnly />
-        </QueryLabelRow>
-        <SqlPre code={activeTab.query} />
-      </FieldGroup>
-
+    <SettingsFields>
       {!activeTab.compatible && (
         <IncompatibleNote>
           <IncompatibleIcon size={14} weight="fill" />
@@ -336,344 +359,282 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         </CheckboxRow>
       )}
 
-      <Field>
-        <FieldLabel>Type</FieldLabel>
-        <SettingsSelect
-          name={`type-${idx}`}
-          ariaLabel="Chart type"
-          value={query.type}
-          onValueChange={(value) => changeType(value as ChartType)}
-          options={types.map((t) => ({ label: TYPE_LABELS[t], value: t }))}
-        />
-      </Field>
+      {typeMode !== "hidden" && (
+        <Field>
+          <FieldLabel>{typeLabel}</FieldLabel>
+          <SettingsSelect
+            name={`type-${idx}`}
+            ariaLabel={typeLabel}
+            value={query.type}
+            onValueChange={(value) => changeType(value as ChartType)}
+            options={types
+              .filter(
+                (t) =>
+                  typeMode !== "overlay" ||
+                  (!["pie", "heatmap", "boxplot"].includes(t) &&
+                    (t !== "rangeBar" || groups.numeric.length >= 2)),
+              )
+              .map((t) => ({ label: TYPE_LABELS[t], value: t }))}
+          />
+        </Field>
+      )}
 
-      {query.type === "candlestick" && (
-        <FieldGroup>
-          <OhlcGrid>
-            {(
-              [
-                ["open", "Open"],
-                ["high", "High"],
-                ["low", "Low"],
-                ["close", "Close"],
-              ] as const
-            ).map(([k, label]) => (
-              <MiniField key={k}>
-                <Text color="contentSecondary" size="xs">
-                  {label}
-                </Text>
-                <SettingsSelect
-                  name={`ohlc-${k}-${idx}`}
-                  ariaLabel={`${label} column`}
-                  value={query.ohlc?.[k] ?? ""}
-                  onValueChange={(value) =>
-                    onUpdateQuery({
-                      ohlc: {
-                        open: "",
-                        high: "",
-                        low: "",
-                        close: "",
-                        ...query.ohlc,
-                        [k]: value,
-                      },
-                    })
-                  }
-                  options={[
-                    { label: "Select column", value: "" },
-                    ...numericOptions,
-                  ]}
-                />
-              </MiniField>
-            ))}
-          </OhlcGrid>
-          {ohlcError && (
-            <IncompatibleNote>
-              <IncompatibleIcon size={14} weight="fill" />
-              <Text color="statusWarning" size="xs" lineHeight="1.2">
+      <SettingsSection>
+        <SectionTitle>
+          {MAPPING_TITLES[query.type] ?? "Series settings"}
+        </SectionTitle>
+        {query.type === "candlestick" && (
+          <FieldGroup>
+            <OhlcGrid>
+              {(
+                [
+                  ["open", "Open"],
+                  ["high", "High"],
+                  ["low", "Low"],
+                  ["close", "Close"],
+                ] as const
+              ).map(([k, label]) => (
+                <MiniField key={k}>
+                  <FieldLabel>{label}</FieldLabel>
+                  <SettingsSelect
+                    name={`ohlc-${k}-${idx}`}
+                    ariaLabel={`${label} column`}
+                    value={query.ohlc?.[k] ?? ""}
+                    onValueChange={(value) =>
+                      onUpdateQuery({
+                        ohlc: {
+                          open: "",
+                          high: "",
+                          low: "",
+                          close: "",
+                          ...query.ohlc,
+                          [k]: value,
+                        },
+                      })
+                    }
+                    options={[
+                      { label: "Select column", value: "" },
+                      ...numericOptions,
+                    ]}
+                  />
+                </MiniField>
+              ))}
+            </OhlcGrid>
+            {ohlcError && (
+              <FieldError role="alert">
                 Map all four OHLC fields to distinct numeric columns
-              </Text>
-            </IncompatibleNote>
+              </FieldError>
+            )}
+          </FieldGroup>
+        )}
+
+        {isRoleChartType(query.type) && (
+          <RoleControls
+            type={query.type}
+            rangeKind={rangeKind}
+            query={query}
+            groups={groups}
+            idx={idx}
+            onUpdateQuery={onUpdateQuery}
+          />
+        )}
+
+        {(query.type === "pie" || choosingPieValue) && (
+          <FieldGroup>
+            <Field>
+              <FieldLabel>
+                {choosingPieValue ? "Value for Pie" : "Value"}
+              </FieldLabel>
+              <SettingsSelect
+                name={`value-${idx}`}
+                ariaLabel="Value column"
+                value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
+                onValueChange={(value) => {
+                  if (choosingPieValue) {
+                    if (!value) return
+                    telemetry?.onTypeChange?.(query.type, "pie")
+                    onUpdateQuery({ type: "pie", yColumns: [value] })
+                  } else {
+                    onUpdateQuery({ yColumns: value ? [value] : [] })
+                  }
+                }}
+                options={[
+                  { label: "Select column", value: "" },
+                  ...numericOptions,
+                ]}
+              />
+            </Field>
+            {choosingPieValue && pieValueError && (
+              <FieldError role="alert">
+                Pick a Value to switch to Pie, or choose another type
+              </FieldError>
+            )}
+          </FieldGroup>
+        )}
+
+        {PARTITION_TYPES.includes(query.type) &&
+          partitionCandidates.length > 0 && (
+            <Field>
+              <FieldLabel>Partition by</FieldLabel>
+              <SettingsSelect
+                name={`partition-${idx}`}
+                ariaLabel="Partition by"
+                value={query.partitionByColumn ?? ""}
+                onValueChange={(value) =>
+                  onUpdateQuery({
+                    partitionByColumn: value || undefined,
+                  })
+                }
+                options={[
+                  { label: "None", value: "" },
+                  ...partitionCandidates.map((c) => ({
+                    label: c.name,
+                    value: c.name,
+                  })),
+                ]}
+              />
+            </Field>
           )}
-        </FieldGroup>
-      )}
 
-      {query.type === "events" && (
-        <FieldGroup>
-          <OhlcGrid>
-            {(
-              [
-                ["time", "Time", groups.temporal, "Default: column 1"],
-                [
-                  "end",
-                  "End (ranges)",
-                  groups.temporal,
-                  "None: single moments",
-                ],
-                [
-                  "label",
-                  "Label",
-                  [...groups.categorical, ...groups.other],
-                  "Default: column 2",
-                ],
-                [
-                  "tone",
-                  "Tone column",
-                  [...groups.categorical, ...groups.other],
-                  "None: neutral",
-                ],
-              ] as const
-            ).map(([k, label, candidates, fallback]) => (
-              <MiniField key={k}>
-                <Text color="contentSecondary" size="xs">
-                  {label}
-                </Text>
-                <SettingsSelect
-                  name={`events-${k}-${idx}`}
-                  ariaLabel={`Events ${label.toLowerCase()} column`}
-                  value={query.events?.[k] ?? ""}
-                  onValueChange={(value) => {
-                    const events = { ...query.events, [k]: value || undefined }
-                    if (!value) delete events[k]
-                    onUpdateQuery({
-                      events:
-                        Object.keys(events).length > 0 ? events : undefined,
-                    })
-                  }}
-                  options={[
-                    { label: fallback, value: "" },
-                    ...candidates.map((c) => ({
-                      label: c.name,
-                      value: c.name,
-                    })),
-                  ]}
-                />
-              </MiniField>
-            ))}
-          </OhlcGrid>
-          <Text color="contentSecondary" size="xs" lineHeight="1.3">
-            Each row marks the time axis of the chart. A tone column holds
-            positive, negative, warning, info or neutral.
-          </Text>
-        </FieldGroup>
-      )}
-
-      {isRoleChartType(query.type) && (
-        <RoleControls
-          type={query.type}
-          query={query}
-          groups={groups}
-          idx={idx}
-          onUpdateQuery={onUpdateQuery}
-        />
-      )}
-
-      {(query.type === "pie" || choosingPieValue) && (
-        <FieldGroup>
+        {(query.type === "line" ||
+          query.type === "area" ||
+          query.type === "stepLine" ||
+          query.type === "stepArea" ||
+          query.type === "bar" ||
+          query.type === "stackedBar" ||
+          query.type === "scatter" ||
+          query.type === "band") && (
           <Field>
             <FieldLabel>
-              {choosingPieValue ? "Value for Pie" : "Value"}
+              {query.type === "band" ? "Lines inside the band" : "Series"}
             </FieldLabel>
-            <SettingsSelect
-              name={`value-${idx}`}
-              ariaLabel="Value column"
-              value={choosingPieValue ? "" : (query.yColumns[0] ?? "")}
-              onValueChange={(value) => {
-                if (choosingPieValue) {
-                  if (!value) return
-                  telemetry?.onTypeChange?.(query.type, "pie")
-                  onUpdateQuery({ type: "pie", yColumns: [value] })
-                } else {
-                  onUpdateQuery({ yColumns: value ? [value] : [] })
-                }
-              }}
-              options={[
-                { label: "Select column", value: "" },
-                ...numericOptions,
-              ]}
-            />
-          </Field>
-          {choosingPieValue && pieValueError && (
-            <IncompatibleNote>
-              <IncompatibleIcon size={14} weight="fill" />
-              <Text color="statusWarning" size="xs" lineHeight="1.2">
-                Pick a Value to switch to Pie, or choose another type
-              </Text>
-            </IncompatibleNote>
-          )}
-        </FieldGroup>
-      )}
-
-      {query.type === "pie" && (
-        <Field>
-          <FieldLabel>Shape</FieldLabel>
-          <SettingsSelect
-            name={`pie-shape-${idx}`}
-            ariaLabel="Pie shape"
-            value={query.pieShape ?? "donut"}
-            onValueChange={(value) =>
-              onUpdateQuery({ pieShape: value as PieShape })
-            }
-            options={PIE_SHAPES.map((shape) => ({
-              label: PIE_SHAPE_LABELS[shape],
-              value: shape,
-            }))}
-          />
-        </Field>
-      )}
-
-      {(query.type === "line" ||
-        query.type === "area" ||
-        query.type === "stepLine" ||
-        query.type === "stepArea" ||
-        query.type === "bar" ||
-        query.type === "stackedBar" ||
-        query.type === "scatter" ||
-        query.type === "band") && (
-        <Field>
-          <FieldLabel>
-            {query.type === "band" ? "Lines inside the band" : "Series"}
-          </FieldLabel>
-          <SettingsSearchableSelect
-            ariaLabel="Series"
-            options={seriesOptions}
-            value={
-              summarizePicked(selectedSeries, seriesOptions) || "None selected"
-            }
-            selectedValues={selectedSeries}
-            allowCreate={false}
-            onSelect={(name) =>
-              onUpdateQuery({
-                yColumns: togglePicked(query.yColumns, name, activeTab.columns),
-              })
-            }
-            onReset={() => onUpdateQuery({ yColumns: [] })}
-            placeholder="None selected"
-            searchPlaceholder="Column name"
-            emptyLabel="No numeric columns"
-            noMatchLabel="No columns matched"
-            dataHookBase="chart-series"
-          />
-        </Field>
-      )}
-
-      {query.type === "scatter" && (
-        <FieldGroup>
-          <OhlcGrid>
-            {(
-              [
-                ["size", "Point size"],
-                ["color", "Point colour"],
-              ] as const
-            ).map(([role, label]) => (
-              <MiniField key={role}>
-                <Text color="contentSecondary" size="xs">
-                  {label}
-                </Text>
-                <SettingsSelect
-                  name={`scatter-${role}-${idx}`}
-                  ariaLabel={`${label} column`}
-                  value={query.scatter?.[role] ?? ""}
-                  onValueChange={(value) => {
-                    const scatter = {
-                      ...query.scatter,
-                      [role]: value || undefined,
-                    }
-                    onUpdateQuery({
-                      scatter:
-                        scatter.size || scatter.color ? scatter : undefined,
-                    })
-                  }}
-                  options={[{ label: "None", value: "" }, ...numericOptions]}
-                />
-              </MiniField>
-            ))}
-          </OhlcGrid>
-          <Text color="contentSecondary" size="xs" lineHeight="1.3">
-            Bigger points for bigger values; colour runs light to strong.
-          </Text>
-        </FieldGroup>
-      )}
-
-      {PARTITION_TYPES.includes(query.type) &&
-        partitionCandidates.length > 0 && (
-          <Field>
-            <FieldLabel>Partition by</FieldLabel>
-            <SettingsSelect
-              name={`partition-${idx}`}
-              ariaLabel="Partition by"
-              value={query.partitionByColumn ?? ""}
-              onValueChange={(value) =>
+            <SettingsSearchableSelect
+              ariaLabel="Series"
+              options={seriesOptions}
+              value={
+                summarizePicked(selectedSeries, seriesOptions) ||
+                "None selected"
+              }
+              selectedValues={selectedSeries}
+              allowCreate={false}
+              onSelect={(name) =>
                 onUpdateQuery({
-                  partitionByColumn: value || undefined,
+                  yColumns: togglePicked(
+                    query.yColumns,
+                    name,
+                    activeTab.columns,
+                  ),
                 })
               }
-              options={[
-                { label: "None", value: "" },
-                ...partitionCandidates.map((c) => ({
-                  label: c.name,
-                  value: c.name,
-                })),
-              ]}
+              onReset={() => onUpdateQuery({ yColumns: [] })}
+              placeholder="None selected"
+              searchPlaceholder="Column name"
+              emptyLabel="No numeric columns"
+              noMatchLabel="No columns matched"
+              dataHookBase="chart-series"
             />
           </Field>
         )}
 
-      {(query.type === "area" ||
-        query.type === "stepArea" ||
-        query.type === "stackedBar") && (
-        <CheckboxRow>
-          <Checkbox
-            checked={query.percentStack === true}
-            onChange={(e) =>
-              onUpdateQuery({ percentStack: e.target.checked || undefined })
-            }
-          />
-          Stack to 100% (each x shows shares)
-        </CheckboxRow>
-      )}
+        {!isAnchorTab && query.type !== "events" && (
+          <Field>
+            <FieldLabel>Y-axis</FieldLabel>
+            <SettingsSelect
+              name={`axis-${idx}`}
+              ariaLabel="Y-axis"
+              value={query.axis ?? "left"}
+              onValueChange={(value) =>
+                onUpdateQuery({ axis: value as SeriesAxis })
+              }
+              options={[
+                { label: "Left", value: "left" },
+                { label: "Right", value: "right" },
+              ]}
+            />
+          </Field>
+        )}
+        {query.type === "pie" && (
+          <Field>
+            <FieldLabel>Shape</FieldLabel>
+            <SettingsSelect
+              name={`pie-shape-${idx}`}
+              ariaLabel="Pie shape"
+              value={query.pieShape ?? "donut"}
+              onValueChange={(value) =>
+                onUpdateQuery({ pieShape: value as PieShape })
+              }
+              options={PIE_SHAPES.map((shape) => ({
+                label: PIE_SHAPE_LABELS[shape],
+                value: shape,
+              }))}
+            />
+          </Field>
+        )}
 
-      {NAMED_TYPES.includes(query.type) && (
-        <Field>
-          <FieldLabel>Series name</FieldLabel>
-          <Input
-            name={`series-name-${idx}`}
-            placeholder="From the columns"
-            value={query.name ?? ""}
-            onChange={(e) =>
-              onUpdateQuery({ name: e.target.value || undefined })
-            }
-          />
-        </Field>
-      )}
+        {canStackToPercent && (
+          <CheckboxRow>
+            <Checkbox
+              checked={query.percentStack === true}
+              onChange={(e) =>
+                onUpdateQuery({ percentStack: e.target.checked || undefined })
+              }
+            />
+            Stack series as percentages of the total at each point
+          </CheckboxRow>
+        )}
 
-      {!isAnchorTab && query.type !== "events" && (
-        <Field>
-          <FieldLabel>Y-axis</FieldLabel>
-          <SettingsSelect
-            name={`axis-${idx}`}
-            ariaLabel="Y-axis"
-            value={query.axis ?? "left"}
-            onValueChange={(value) =>
-              onUpdateQuery({ axis: value as SeriesAxis })
-            }
-            options={[
-              { label: "Left", value: "left" },
-              { label: "Right", value: "right" },
-            ]}
-          />
-        </Field>
+        {nameField && (
+          <Field>
+            <FieldLabel>{nameField.label}</FieldLabel>
+            <Input
+              name={`series-name-${idx}`}
+              placeholder={nameField.placeholder}
+              value={query.name ?? ""}
+              onChange={(e) =>
+                onUpdateQuery({ name: e.target.value || undefined })
+              }
+            />
+          </Field>
+        )}
+      </SettingsSection>
+      {query.type === "scatter" && (
+        <SettingsSection>
+          <SectionTitle>Point appearance</SectionTitle>
+          <FieldGroup>
+            <OhlcGrid>
+              {(
+                [
+                  ["size", "Point size"],
+                  ["color", "Point colour"],
+                ] as const
+              ).map(([role, label]) => (
+                <MiniField key={role}>
+                  <FieldLabel>{label}</FieldLabel>
+                  <SettingsSelect
+                    name={`scatter-${role}-${idx}`}
+                    ariaLabel={`${label} column`}
+                    value={query.scatter?.[role] ?? ""}
+                    onValueChange={(value) => {
+                      const scatter = {
+                        ...query.scatter,
+                        [role]: value || undefined,
+                      }
+                      onUpdateQuery({
+                        scatter:
+                          scatter.size || scatter.color ? scatter : undefined,
+                      })
+                    }}
+                    options={[{ label: "None", value: "" }, ...numericOptions]}
+                  />
+                </MiniField>
+              ))}
+            </OhlcGrid>
+            <Text color="contentSecondary" size="xs" lineHeight="1.3">
+              Bigger points for bigger values; colour runs light to strong.
+            </Text>
+          </FieldGroup>
+        </SettingsSection>
       )}
-
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => {
-          telemetry?.onResetAuto?.(query.type)
-          onSetQuery(activeTab.inferredChart)
-        }}
-      >
-        Reset to auto
-      </Button>
-    </QueryCard>
+    </SettingsFields>
   )
 }

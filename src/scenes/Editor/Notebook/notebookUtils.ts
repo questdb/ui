@@ -860,9 +860,10 @@ const normalizeChartConfig = (
     xColumn: cfg.xColumn ?? null,
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
+  if (cfg.singleQuery !== undefined) next.singleQuery = cfg.singleQuery
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
   if (cfg.horizontal) next.horizontal = true
-  if (cfg.thresholds) next.thresholds = cfg.thresholds
+  if (cfg.references?.length) next.references = cfg.references
   if (cfg.visual) next.visual = cfg.visual
   if (cfg.custom) next.custom = cfg.custom
   return next

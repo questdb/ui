@@ -322,6 +322,11 @@ identity—components must not pick a series by color name.
 | `chartSeries1..8`              | `#8be9fd #d14671 #ffb86c #bd93f9 #f1fa8c #ff79c6 #50fa7b #ff5555` / `#1590aa #e42560 #c16f18 #7425e4 #728d11 #e425ac #139842 #e42525` | Auto-assigned series order for notebook/result charts. Calm brand hues lead; assignment is positional, not user-picked.               |
 | `dataPositive`, `dataNegative` | `#2ca875`, `#d94d58` / `#05603e`, `#a81f2e`                                                                                           | Directional financial/operational data, not generic form success/error.                                                               |
 
+World maps use `chartMapWater` for the background, `chartMapLand` for countries
+without a value, and `chartMapBorder` for coastlines and country borders.
+Country values run from `chartMapLow` to `contentAccent`. The separate violet
+`chartMapHover` fill marks the country under the pointer in either theme.
+
 ### Authentication
 
 Authentication is a visually isolated first impression and keeps a deliberate

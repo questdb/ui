@@ -20,7 +20,7 @@ import {
 import {
   CheckboxRow,
   Field,
-  FieldGroup,
+  SettingsFields,
   FieldLabel,
   SettingsSelect,
 } from "../CellChart/chartSettingsStyles"
@@ -153,6 +153,7 @@ type Props = {
   // Grid only: draw a bar, meter or sparkline in the cell.
   cellVisuals: boolean
   // What the column holds: numbers get every setting, arrays a sparkline.
+  showColour: boolean
   target: "number" | "array"
 }
 
@@ -164,6 +165,7 @@ export const ColumnFormatFields: React.FC<Props> = ({
   sample,
   cellVisuals,
   target,
+  showColour,
 }) => {
   const theme = useTheme()
   const set = <K extends keyof ColumnFormat>(
@@ -212,12 +214,12 @@ export const ColumnFormatFields: React.FC<Props> = ({
       "thresholds",
       thresholds.map((t, i) => (i === index ? { ...t, ...patch } : t)),
     )
-  const tone = toneOf(sample, format)
+  const tone = showColour ? toneOf(sample, format) : undefined
   const id = (field: string) => `format-${field}-${column}`
 
   if (target === "array")
     return (
-      <FieldGroup>
+      <SettingsFields>
         {cellVisuals ? (
           <Field as="div">
             <FieldLabel>In the grid cell</FieldLabel>
@@ -240,11 +242,11 @@ export const ColumnFormatFields: React.FC<Props> = ({
             settings.
           </Text>
         )}
-      </FieldGroup>
+      </SettingsFields>
     )
 
   return (
-    <FieldGroup>
+    <SettingsFields>
       <Field as="div">
         <FieldLabel>Show as</FieldLabel>
         <SettingsSelect
@@ -320,24 +322,26 @@ export const ColumnFormatFields: React.FC<Props> = ({
         </>
       )}
 
-      <Field as="div">
-        <FieldLabel>Colour</FieldLabel>
-        <SettingsSelect
-          name={id("colour")}
-          ariaLabel={`${column}: colour`}
-          value={mode}
-          onValueChange={(next) =>
-            onChange(withColourMode(format, next as ColourMode))
-          }
-          options={(Object.keys(COLOUR_LABELS) as ColourMode[]).map((m) => ({
-            label: COLOUR_LABELS[m],
-            value: m,
-          }))}
-        />
-      </Field>
+      {showColour && (
+        <Field as="div">
+          <FieldLabel>Colour</FieldLabel>
+          <SettingsSelect
+            name={id("colour")}
+            ariaLabel={`${column}: colour`}
+            value={mode}
+            onValueChange={(next) =>
+              onChange(withColourMode(format, next as ColourMode))
+            }
+            options={(Object.keys(COLOUR_LABELS) as ColourMode[]).map((m) => ({
+              label: COLOUR_LABELS[m],
+              value: m,
+            }))}
+          />
+        </Field>
+      )}
 
-      {mode === "thresholds" && (
-        <FieldGroup ref={thresholdsRef}>
+      {showColour && mode === "thresholds" && (
+        <SettingsFields ref={thresholdsRef}>
           <Field as="div">
             <FieldLabel>Below the first threshold</FieldLabel>
             <ToneSelect
@@ -401,7 +405,7 @@ export const ColumnFormatFields: React.FC<Props> = ({
               + Add threshold
             </Button>
           </div>
-        </FieldGroup>
+        </SettingsFields>
       )}
 
       {cellVisuals && (
@@ -446,6 +450,6 @@ export const ColumnFormatFields: React.FC<Props> = ({
           </strong>
         )}
       </Preview>
-    </FieldGroup>
+    </SettingsFields>
   )
 }

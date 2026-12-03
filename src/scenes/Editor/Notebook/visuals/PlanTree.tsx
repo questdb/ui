@@ -1,15 +1,20 @@
+import { usePlanViewport } from "./usePlanViewport"
+import type { ZoomScope } from "../cellVirtualization/chartZoomStore"
+import { visualColumnsOf } from "./visualCatalog"
 import React from "react"
 import styled, { useTheme } from "styled-components"
 import {
-  CircleIcon,
+  ArrowsDownUpIcon,
+  ArrowsMergeIcon,
   ColumnsIcon,
-  CpuIcon,
+  CubeIcon,
+  FrameCornersIcon,
   FunnelIcon,
-  GitMergeIcon,
-  LightningIcon,
+  HashIcon,
+  StackIcon,
   ListNumbersIcon,
   SigmaIcon,
-  SortAscendingIcon,
+  ClockCounterClockwiseIcon,
   TableIcon,
 } from "@phosphor-icons/react"
 import { withAlpha } from "../../../../theme"
@@ -24,32 +29,57 @@ import type { VisualConfig } from "../CellChart/chartTypes"
 export type PlanNode = {
   id: string
   name: string
-  attributes: { key: string; value: string }[]
+  attributes: { line: number; key: string; value: string }[]
   children: PlanNode[]
 }
 
-const ATTRIBUTE = /^([A-Za-z][A-Za-z0-9_]*):\s?(.*)$/
-// " workers: 14", " lo: 5", " on: trades" at the end of an operator line.
-const INLINE = /\s([A-Za-z][A-Za-z0-9_]*):\s(\S.*)$/
+// TextPlanSink indents attributes by two spaces and child operators by four.
+const ATTRIBUTE = /^([^:]+):(?:\s|$)(.*)$/
+const INLINE = /^([\w -]+?) ([a-z][\w-]*):(?: |$)/
+const NEXT_INLINE = /^([\w.+-]+) ([a-z][\w-]*):(?: |$)/
+
+// Split consecutive scalar metadata (e.g. "vectorized: true workers: 4").
+// Free-form text, including filter SQL and quoted identifiers, stays intact.
+export const operatorFields = (text: string) => {
+  const first = INLINE.exec(text)
+  if (!first) return { title: text, fields: [] }
+  const fields: { key: string; value: string }[] = []
+  let key = first[2]
+  let value = text.slice(first[0].length)
+  while (!/^(?:filter|on)$/.test(key)) {
+    const next = NEXT_INLINE.exec(value)
+    if (!next) break
+    fields.push({ key, value: next[1] })
+    key = next[2]
+    value = value.slice(next[0].length)
+  }
+  fields.push({ key, value })
+  return { title: first[1], fields }
+}
 
 export const parsePlan = (lines: string[]): PlanNode[] => {
   const roots: PlanNode[] = []
   const stack: { indent: number; node: PlanNode }[] = []
-  for (const raw of lines) {
+  for (const [lineIndex, raw] of lines.entries()) {
     if (raw.trim() === "") continue
     const indent = raw.length - raw.trimStart().length
-    const text = raw.trim()
+    const text = raw.trimStart()
     const attribute = ATTRIBUTE.exec(text)
     while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
       stack.pop()
     }
-    const parent = stack[stack.length - 1]?.node
-    if (attribute && parent) {
-      parent.attributes.push({ key: attribute[1], value: attribute[2] })
+    const parentEntry = stack[stack.length - 1]
+    const parent = parentEntry?.node
+    if (attribute && parent && indent === parentEntry.indent + 2) {
+      parent.attributes.push({
+        line: lineIndex,
+        key: attribute[1],
+        value: attribute[2],
+      })
       continue
     }
     const node: PlanNode = {
-      id: `${roots.length}.${stack.length}.${text}.${indent}`,
+      id: String(lineIndex),
       name: text,
       attributes: [],
       children: [],
@@ -61,99 +91,138 @@ export const parsePlan = (lines: string[]): PlanNode[] => {
   return roots
 }
 
-type Kind =
-  | "scan"
-  | "filter"
-  | "aggregate"
-  | "sort"
-  | "limit"
-  | "join"
-  | "project"
-  | "other"
+// Tints group related operations. The glyph and the engine's name identify
+// the individual operation even when two families look alike.
+const OPERATIONS = [
+  { match: /\bjoin\b|^splice\b/i, icon: ArrowsMergeIcon, tint: "chartSeries6" },
+  {
+    match: /^(union|intersect|except)\b/i,
+    icon: StackIcon,
+    tint: "chartSeries6",
+  },
+  {
+    match: /\b(group ?by|sample ?by|aggregate|distinct|count)/i,
+    icon: SigmaIcon,
+    tint: "chartSeries6",
+  },
+  {
+    match: /^latest ?by/i,
+    icon: ClockCounterClockwiseIcon,
+    tint: "chartSeries4",
+  },
+  {
+    match: /\bfilter|filterpageframe/i,
+    icon: FunnelIcon,
+    tint: "chartSeries4",
+  },
+  { match: /\blimit\b/i, icon: ListNumbersIcon, tint: "chartSeries4" },
+  {
+    match: /\bsort\b|\btop k\b/i,
+    icon: ArrowsDownUpIcon,
+    tint: "contentSecondary",
+  },
+  {
+    match: /^(cached)?window/i,
+    icon: FrameCornersIcon,
+    tint: "contentSecondary",
+  },
+  { match: /^hash\b/i, icon: HashIcon, tint: "contentSecondary" },
+  {
+    match:
+      /\bscan\b|pageframe|^long_sequence\b|^empty table\b|^generate_series\b/i,
+    icon: TableIcon,
+    tint: "chartSeries1",
+  },
+  {
+    match:
+      /^(selected|virtual|generic|extranullcolumn)record|^recordasafield|\bproject/i,
+    icon: ColumnsIcon,
+    tint: "contentSecondary",
+  },
+] as const
 
-const kindOf = (name: string): Kind => {
-  const n = name.toLowerCase()
-  if (/scan|pageframe|long_sequence|table/.test(n)) return "scan"
-  if (/join|union|splice|intersect|except/.test(n)) return "join"
-  if (/group by|sample by|aggregate|distinct|count/.test(n)) return "aggregate"
-  if (/sort|top k|order/.test(n)) return "sort"
-  if (/limit|lo:/.test(n)) return "limit"
-  if (/filter/.test(n)) return "filter"
-  if (/selectedrecord|virtualrecord|project|record/.test(n)) return "project"
-  return "other"
-}
-
-const ICONS: Record<Kind, React.ElementType> = {
-  scan: TableIcon,
-  filter: FunnelIcon,
-  aggregate: SigmaIcon,
-  sort: SortAscendingIcon,
-  limit: ListNumbersIcon,
-  join: GitMergeIcon,
-  project: ColumnsIcon,
-  other: CircleIcon,
-}
+const GENERIC = { icon: CubeIcon, tint: "contentSecondary" } as const
 
 const Root = styled.div`
   height: 100%;
-  padding: 1.6rem 1.2rem;
-  overflow: auto;
+  position: relative;
+  overflow: clip;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  &:active {
+    cursor: grabbing;
+  }
   font-size: 1.25rem;
 `
 
 const Tree = styled.ul`
   display: flex;
+  width: max-content;
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
   justify-content: center;
   margin: 0;
   padding: 0;
   list-style: none;
 `
 
-// The classic CSS tree: each child draws half of the bar that joins its
-// siblings and a stem up to it, so any number of children connect.
+// A branching operator draws one horizontal rail across its children's centers.
+// A single child uses only the parent's vertical stem.
 const Branch = styled.li<{ $root: boolean }>`
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: ${({ $root }) => ($root ? "0 0.8rem" : "2.4rem 0.8rem 0")};
+  padding: 0 0.8rem;
   list-style: none;
 
   ${({ $root, theme }) =>
-    $root
-      ? ""
-      : `
-    &::before, &::after {
+    !$root &&
+    `
+    &:not(:only-child) {
+      padding-top: 2.4rem;
+    }
+    &:not(:only-child)::before, &:not(:only-child)::after {
       content: "";
       position: absolute;
       top: 0;
-      width: 50%;
-      height: 2.4rem;
-      border-top: 1px solid ${theme.color.borderStrong};
     }
-    &::before { right: 50%; }
-    &::after { left: 50%; border-left: 1px solid ${theme.color.borderStrong}; }
-    &:only-child::before, &:only-child::after { border-top: none; }
-    &:first-child::before, &:last-child::after { border-top: none; }
-    &:last-child::before { border-right: 1px solid ${theme.color.borderStrong}; }
-    &:last-child::after { border-left: none; }
+    &::before {
+      left: 0;
+      right: 0;
+      border-top: 1px solid ${theme.color.contentMuted};
+    }
+    &:first-child::before { left: 50%; }
+    &:last-child::before { right: 50%; }
+    &::after {
+      left: 50%;
+      height: 2.4rem;
+      border-left: 1px solid ${theme.color.contentMuted};
+    }
   `}
 `
 
 const Children = styled.ul`
+  --stem-height: 2.4rem;
+  &:has(> :only-child) {
+    --stem-height: 4.8rem;
+  }
   position: relative;
   display: flex;
   justify-content: center;
   margin: 0;
-  padding: 2.4rem 0 0;
+  padding: var(--stem-height) 0 0;
 
   &::before {
     content: "";
     position: absolute;
     top: 0;
     left: 50%;
-    height: 2.4rem;
-    border-left: 1px solid ${({ theme }) => theme.color.borderStrong};
+    height: var(--stem-height);
+    border-left: 1px solid ${({ theme }) => theme.color.contentMuted};
   }
 `
 
@@ -177,11 +246,16 @@ const Icon = styled.span<{ $tint: string }>`
   width: 2.8rem;
   height: 2.8rem;
   border-radius: 0.6rem;
-  color: ${({ $tint }) => $tint};
+  color: color-mix(
+    in srgb,
+    ${({ $tint }) => $tint} 78%,
+    ${({ theme }) => theme.color.contentPrimary}
+  );
   background: ${({ $tint }) => withAlpha($tint, 0.14)};
 `
 
 const Body = styled.div`
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -189,40 +263,20 @@ const Body = styled.div`
 `
 
 const Title = styled.div`
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: ${({ theme }) => theme.color.contentPrimary};
 `
 
-const Subtitle = styled.div`
-  color: ${({ theme }) => theme.color.contentSecondary};
-`
-
-const Badges = styled.div`
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-`
-
-const Badge = styled.span`
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.1rem 0.6rem;
-  border-radius: 1rem;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: ${({ theme }) => theme.color.contentAccent};
-  background: ${({ theme }) => withAlpha(theme.color.contentAccent, 0.1)};
-`
-
 const Attributes = styled.dl`
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.2rem 0.8rem;
+  grid-template-columns: fit-content(11rem) minmax(0, 1fr);
+  gap: 0.4rem 0.8rem;
   margin: 0.2rem 0 0;
   font-size: 1.15rem;
 
   dt {
+    overflow-wrap: anywhere;
     color: ${({ theme }) => theme.color.contentMuted};
   }
 
@@ -231,76 +285,33 @@ const Attributes = styled.dl`
     font-family: ${({ theme }) => theme.fontMonospace};
     font-size: 1.1rem;
     color: ${({ theme }) => theme.color.contentSecondary};
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 `
 
-const useTint = (kind: Kind): string => {
-  const { color } = useTheme()
-  switch (kind) {
-    case "scan":
-      return color.chartSeries1
-    case "filter":
-      return color.chartSeries3
-    case "aggregate":
-      return color.chartSeries4
-    case "sort":
-    case "limit":
-      return color.statusWarning
-    case "join":
-      return color.chartSeries6
-    default:
-      return color.contentSecondary
-  }
-}
-
 const Operator = ({ node }: { node: PlanNode }) => {
-  const inline = INLINE.exec(node.name)
-  const title = inline ? node.name.slice(0, inline.index) : node.name
-  const extra = inline ? { key: inline[1], value: inline[2] } : null
-  const kind = kindOf(node.name)
-  const tint = useTint(kind)
-  const KindIcon = ICONS[kind]
-  const parallel = /^async/i.test(title)
-  const jit = /\bjit\b/i.test(title)
-  const workers = extra?.key === "workers" ? extra.value : null
-  const subtitle = extra && extra.key !== "workers" ? extra : null
+  const { title, fields } = operatorFields(node.name)
+  const { icon: KindIcon, tint } =
+    OPERATIONS.find(({ match }) => match.test(title)) ?? GENERIC
+  const theme = useTheme()
+  const attributes: { key: string; value: string; line?: number }[] = [
+    ...fields,
+    ...node.attributes,
+  ]
   return (
     <Card>
-      <Icon $tint={tint}>
+      <Icon aria-hidden="true" $tint={theme.color[tint]}>
         <KindIcon size={16} weight="bold" />
       </Icon>
       <Body>
-        <Title>
-          {title.replace(/^Async\s+/i, "").replace(/\bJIT\s+/i, "")}
-        </Title>
-        {subtitle && (
-          <Subtitle>
-            {subtitle.key} {subtitle.value}
-          </Subtitle>
-        )}
-        {(parallel || jit) && (
-          <Badges>
-            {parallel && (
-              <Badge>
-                <CpuIcon size={11} weight="bold" />
-                {workers ? `${workers} workers` : "parallel"}
-              </Badge>
-            )}
-            {jit && (
-              <Badge>
-                <LightningIcon size={11} weight="bold" />
-                JIT
-              </Badge>
-            )}
-          </Badges>
-        )}
-        {node.attributes.length > 0 && (
+        <Title>{title}</Title>
+        {attributes.length > 0 && (
           <Attributes>
-            {node.attributes.map((a) => (
-              <React.Fragment key={`${a.key}=${a.value}`}>
-                <dt>{a.key}</dt>
-                <dd>{a.value}</dd>
+            {attributes.map(({ key, value, line }) => (
+              <React.Fragment key={line ?? key}>
+                <dt>{key}</dt>
+                <dd>{value}</dd>
               </React.Fragment>
             ))}
           </Attributes>
@@ -328,15 +339,31 @@ export const planLines = (
   rows: StatementRows | null,
 ): string[] => {
   if (!rows) return []
-  const textIdx = columnIndex(rows, visual.columns?.text, 0)
+  const textIdx = columnIndex(rows, visualColumnsOf(visual, rows.columns).text)
   return textIdx < 0 ? [] : rows.rows.map((r) => toLabel(r[textIdx]))
 }
 
 /** A parsed plan (parsePlan), read by the visual's outcome. */
-export const PlanTree = ({ tree }: { tree: PlanNode[] }) => {
+export const PlanTree = ({
+  tree,
+  scope,
+  isFocused,
+}: {
+  tree: PlanNode[]
+  scope: ZoomScope
+  isFocused: boolean
+}) => {
+  const { viewportRef, treeRef } = usePlanViewport(scope, isFocused)
   return (
-    <Root data-hook="plan-tree">
-      <Tree>
+    <Root
+      data-hook="plan-tree"
+      ref={viewportRef}
+      tabIndex={0}
+      role="region"
+      aria-label="Query plan"
+      onPointerDown={(e) => e.currentTarget.focus({ preventScroll: true })}
+    >
+      <Tree ref={treeRef}>
         {tree.map((node) => (
           <NodeView key={node.id} node={node} root />
         ))}

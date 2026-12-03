@@ -40,6 +40,23 @@ export const createQuestdbTheme = (colors: ColorShape) => {
     textBorderWidth: 0,
   }
 
+  const mapStyle = {
+    itemStyle: {
+      areaColor: colors.chartMapLand,
+      borderColor: colors.chartMapBorder,
+      borderWidth: 1,
+    },
+    label: { color: text, fontSize: 10 },
+    emphasis: {
+      itemStyle: {
+        areaColor: colors.chartMapHover,
+        borderColor: colors.contentPrimary,
+        borderWidth: 1.5,
+      },
+      label: { color: colors.chartMapWater },
+    },
+  }
+
   const axis = {
     axisLine: { show: true, lineStyle: { color: colors.borderDefault } },
     axisTick: { show: false, lineStyle: { color: colors.borderDefault } },
@@ -204,30 +221,8 @@ export const createQuestdbTheme = (colors: ColorShape) => {
       axisLine: { show: true, lineStyle: { color: colors.borderStrong } },
       nameTextStyle: { color: quiet, fontSize: 11 },
     },
-    map: {
-      itemStyle: {
-        areaColor: colors.surfaceRaised,
-        borderColor: colors.borderDefault,
-        borderWidth: 0.6,
-      },
-      label: { color: quiet, fontSize: 10 },
-      emphasis: {
-        itemStyle: { areaColor: colors.interactionHover },
-        label: { color: text },
-      },
-    },
-    geo: {
-      itemStyle: {
-        areaColor: colors.surfaceRaised,
-        borderColor: colors.borderDefault,
-        borderWidth: 0.6,
-      },
-      label: { color: quiet, fontSize: 10 },
-      emphasis: {
-        itemStyle: { areaColor: colors.interactionHover },
-        label: { color: text },
-      },
-    },
+    map: mapStyle,
+    geo: mapStyle,
     visualMap: {
       textStyle: { color: quiet, fontSize: 11 },
       itemWidth: 10,

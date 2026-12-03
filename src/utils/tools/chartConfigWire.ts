@@ -5,7 +5,8 @@ import type {
   QueryChart,
 } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 
-import { parseEvents, type EventsWire } from "./dashboardWire"
+import { parseReference } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
+import { WireError, parseEvents, type EventsWire } from "./dashboardWire"
 
 // Snake-case shapes the agent tools speak, and their mapping to the internal
 // camelCase ChartConfig. Shared by set_cell_chart_config and apply_notebook_state.
@@ -36,20 +37,24 @@ export type ToolQueryChart = {
 /** Chart-wide switches, in the agent's words. */
 export type ToolChartOptions = {
   horizontal?: boolean | null
-  thresholds?: "off" | "lines" | "bands" | null
+  references?: unknown
 }
 
-/**
- * The chart-wide switches an agent set, as a patch: null leaves a switch as
- * it is, false and "off" clear it.
- */
-export const mapChartOptions = (
-  o: ToolChartOptions,
-): Pick<ChartConfig, "horizontal" | "thresholds"> => {
-  const out: Pick<ChartConfig, "horizontal" | "thresholds"> = {}
+/** Null leaves a chart option unchanged. An empty array clears its references. */
+export const mapChartOptions = (o: ToolChartOptions) => {
+  const out: Pick<ChartConfig, "horizontal" | "references"> = {}
   if (o.horizontal != null) out.horizontal = o.horizontal || undefined
-  if (o.thresholds != null)
-    out.thresholds = o.thresholds === "off" ? undefined : o.thresholds
+  if (o.references != null) {
+    if (!Array.isArray(o.references))
+      throw new WireError("references must be an array.")
+    const references = o.references.map((r, i) => {
+      const parsed = parseReference(r)
+      if (typeof parsed === "string")
+        throw new WireError(`Reference ${i + 1}: ${parsed}`)
+      return parsed
+    })
+    out.references = references.length ? references : undefined
+  }
   return out
 }
 

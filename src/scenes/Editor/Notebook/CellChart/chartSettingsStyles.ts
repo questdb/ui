@@ -40,6 +40,26 @@ export const FieldGroup = styled.div`
   gap: 0.4rem;
 `
 
+export const SettingsFields = styled(FieldGroup)`
+  gap: 1rem;
+`
+
+export const SettingsSection = styled.section`
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  border-top: 1px solid ${({ theme }) => theme.color.borderDefault};
+  padding-top: 1.4rem;
+`
+
+export const SectionTitle = styled.h4`
+  margin: 0 0 0.4rem;
+  font-size: 1.4rem;
+  line-height: 1.4;
+  font-weight: 600;
+  color: ${({ theme }) => theme.color.contentPrimary};
+`
+
 export const FieldLabel = styled.span`
   font-size: 1.2rem;
   font-weight: 600;

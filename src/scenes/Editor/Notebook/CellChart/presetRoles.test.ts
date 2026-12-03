@@ -241,7 +241,7 @@ describe("role chart types", () => {
     expect(oneNumber).not.toContain("band")
   })
 
-  it("keeps saved columns while the result has them, else guesses again", () => {
+  it("keeps saved column names and refuses missing bindings", () => {
     // Given
     const columns = [
       col("ts", "TIMESTAMP"),
@@ -263,7 +263,7 @@ describe("role chart types", () => {
         columns,
         "ts",
       ),
-    ).toEqual({ lower: "lo", upper: "hi" })
+    ).toBeUndefined()
   })
 
   it("draws a band as a range area with its lines over a time axis", () => {
@@ -399,6 +399,58 @@ describe("role chart types", () => {
     }
   })
 
+  it("renders unbroken strips across adjacent cells with a gap between rows", () => {
+    const chart = echarts.init(null, undefined, {
+      renderer: "svg",
+      ssr: true,
+      width: 600,
+      height: 320,
+    })
+    try {
+      const option = buildEchartsOption({ xColumn: "hour" }, [
+        query({
+          type: "heatmap",
+          xColumn: "hour",
+          roles: { y: "asset", value: "volume" },
+          columns: [
+            col("hour", "INT"),
+            col("asset", "SYMBOL"),
+            col("volume", "DOUBLE"),
+          ],
+          dataset: [
+            [1, "BTC", 0],
+            [2, "BTC", 12],
+            [1, "ETH", 5],
+            [2, "ETH", null],
+          ],
+        }),
+      ])
+      chart.setOption({ ...option, animation: false })
+      const center = (x: number, y: number): number[] =>
+        chart.convertToPixel({ gridIndex: 0 }, [x, y])
+      const [x0, y0] = center(0, 0)
+      const [x1, y1] = center(1, 1)
+      const strips = chart
+        .getZr()
+        .storage.getDisplayList()
+        .filter((element) => element.type === "rect")
+        .map((element) => element.getBoundingRect())
+        .filter((rect) => Math.abs(rect.width - (x1 - x0 + 1)) < 0.01)
+      expect(strips).toHaveLength(3)
+      for (const strip of strips) {
+        expect(strip.height).toBeCloseTo(Math.abs(y1 - y0) * 0.8)
+      }
+      const covers = (x: number, y: number) =>
+        strips.some((strip) => strip.contain(x, y))
+      expect(covers((x0 + x1) / 2, y0)).toBe(true)
+      expect(covers(x0, (y0 + y1) / 2)).toBe(false)
+      expect(covers(x0, y0)).toBe(true) // A real zero has a shade.
+      expect(covers(x1, y1)).toBe(false) // SQL null leaves the slot empty.
+    } finally {
+      chart.dispose()
+    }
+  })
+
   it("orders a numeric heatmap y by value, not as text", () => {
     // Given price levels as y
     const option = buildEchartsOption({ xColumn: "ts" }, [
@@ -449,7 +501,7 @@ describe("role chart types", () => {
     }
     expect(axis.data.map(axis.axisLabel.formatter)).toEqual(["b10", "b2"])
     const heatmap = seriesOf(option)[0]
-    expect(heatmap.type).toBe("heatmap")
+    expect(heatmap.name).toBe("n")
     expect(
       (heatmap.data as { value: unknown[] }[]).map((d) => d.value),
     ).toEqual([
@@ -463,10 +515,42 @@ describe("role chart types", () => {
     expect(clickWrites(cells, undefined, cell)).toBe("0")
   })
 
+  it("uses the last result row per heatmap cell for its value, scale and click", () => {
+    // Given interleaved updates, including a cell whose last value is null
+    const cells = query({
+      type: "heatmap",
+      columns: [col("hour", "INT"), col("day", "SYMBOL"), col("n", "LONG")],
+      dataset: [
+        [8, "Mon", 100],
+        [8, "Tue", 9],
+        [9, "Mon", -50],
+        [8, "Mon", 4],
+        [9, "Mon", null],
+      ],
+      xColumn: "hour",
+      roles: { y: "day", value: "n" },
+    })
+
+    // When the heatmap is drawn
+    const option = buildEchartsOption({ xColumn: "hour" }, [cells], {
+      clickEnabled: true,
+    })
+
+    // Then the superseded values affect neither the colour scale nor selection
+    const data = seriesOf(option)[0].data as unknown[]
+    expect(data).toMatchObject([
+      { value: [0, 0, 4] },
+      { value: [0, 1, 9] },
+      { value: [1, 0, null] },
+    ])
+    expect(option.visualMap).toMatchObject({ min: 4, max: 9 })
+    expect(clickWrites(cells, "n", data[0])).toBe("4")
+  })
+
   it("draws a boxplot from the five columns", () => {
     // Given
     const option = buildEchartsOption(
-      { xColumn: "venue" },
+      { xColumn: "venue", references: [{ type: "band", from: 2, to: 4 }] },
       [
         query({
           type: "boxplot",
@@ -483,6 +567,11 @@ describe("role chart types", () => {
     )
 
     // Then
+    expect(seriesOf(option)[1]).toMatchObject({
+      markArea: {
+        data: [[{ coord: [-Infinity, 2] }, { coord: [Infinity, 4] }]],
+      },
+    })
     expect(seriesOf(option)[0]).toMatchObject({
       type: "boxplot",
       data: [
@@ -510,33 +599,43 @@ describe("role chart types", () => {
     ).toEqual(["2026-01-01", "2026-01-02"])
   })
 
-  it("escapes result values in tooltips", () => {
-    // Given a lane whose name is markup
-    const option = buildEchartsOption({ xColumn: "venue" }, [
-      query({
-        type: "boxplot",
-        columns: [
-          col("venue", "SYMBOL"),
-          ...["a", "b", "c", "d", "e"].map((n) => col(n, "DOUBLE")),
-        ],
-        dataset: [["<img src=x>", 1, 2, 3, 4, 5]],
-        xColumn: "venue",
-        roles: { min: "a", q1: "b", median: "c", q3: "d", max: "e" },
-      }),
-    ])
+  it.each([undefined, "Latency <ms>"])(
+    "shows and escapes the box plot name %s and category in the tooltip",
+    (name) => {
+      const option = buildEchartsOption({ xColumn: "venue" }, [
+        query({
+          type: "boxplot",
+          name,
+          columns: [
+            col("venue", "SYMBOL"),
+            ...["a", "b", "c", "d", "e"].map((n) => col(n, "DOUBLE")),
+          ],
+          dataset: [["<img src=x>", 1, 2, 3, 4, 5]],
+          xColumn: "venue",
+          roles: { min: "a", q1: "b", median: "c", q3: "d", max: "e" },
+        }),
+      ])
 
-    // When
-    const formatter = (option.tooltip as { formatter: (p: unknown) => string })
-      .formatter
-    const html = formatter({
-      name: "<img src=x>",
-      value: [0, 1, 2, 3, 4, 5],
-    })
+      // When
+      const formatter = (
+        option.tooltip as { formatter: (p: unknown) => string }
+      ).formatter
+      const html = formatter({
+        name: "<img src=x>",
+        value: [0, 1, 2, 3, 4, 5],
+      })
 
-    // Then
-    expect(html).not.toContain("<img")
-    expect(html).toContain("&lt;img src=x&gt;")
-  })
+      // Then
+      if (name) expect(option.legend).toMatchObject({ data: [name] })
+      else expect(option.legend).toBeUndefined()
+      const heading = name
+        ? "Latency &lt;ms&gt; · &lt;img src=x&gt;"
+        : "&lt;img src=x&gt;"
+      expect(html).toBe(
+        `<b>${heading}</b><br/>max 5<br/>q3 4<br/>median 3<br/>q1 2<br/>min 1`,
+      )
+    },
+  )
 
   it("formats band and range tooltips and the y-axis with the drawn columns", () => {
     // Given
@@ -597,7 +696,7 @@ describe("role chart types", () => {
 
   it("puts events on a timeline", () => {
     // Given a Gantt and a deploy marker
-    const build = () =>
+    const build = (name?: string) =>
       buildEchartsOption(
         {
           xColumn: "job",
@@ -606,13 +705,14 @@ describe("role chart types", () => {
               index: 1,
               columns: [col("at", "TIMESTAMP"), col("what", "STRING")],
               dataset: [["2026-01-01T01:00:00.000000Z", "deploy"]],
-              columnsRole: {},
+              columnsRole: { time: "at", label: "what" },
             },
           ],
         },
         [
           query({
             type: "rangeBar",
+            name,
             columns: [
               col("job", "SYMBOL"),
               col("s", "TIMESTAMP"),
@@ -636,7 +736,22 @@ describe("role chart types", () => {
     const zoomed = withZoomDensity(option, chartZoomDensity(option, 900))
 
     // Then the markers draw, and linked charts can follow the pointer and zoom
-    expect(seriesOf(option).map((s) => s.name)).toEqual(["job", "Events"])
+    expect(seriesOf(option)[1]).toMatchObject({
+      markLine: { data: [{ xAxis: Date.parse("2026-01-01T01:00:00Z") }] },
+    })
+    expect(option.legend).toBeUndefined()
+    const named = build("Night <shift>")
+    expect(named.legend).toMatchObject({ data: ["Night <shift>"] })
+    const bar = (seriesOf(named)[0].data as { value: unknown[] }[])[0]
+    const hover = (chart: typeof option) =>
+      (chart.tooltip as { formatter: (p: unknown) => string }).formatter({
+        componentType: "series",
+        value: bar.value,
+      })
+    expect(hover(named)).toContain(
+      "<b>Night &lt;shift&gt; · ingest</b><br/>00:00 → 02:00",
+    )
+    expect(hover(option)).toContain("<b>ingest</b><br/>00:00 → 02:00")
     expect(option.xAxis).toMatchObject({ axisPointer: { show: true } })
     // The timeline keeps its own zoom, armed even with few bars
     expect((zoomed.dataZoom as unknown[])[0]).toMatchObject({
@@ -750,30 +865,45 @@ describe("role chart types", () => {
     expect(drawn.shape.width).toBe(50)
   })
 
-  it("tints a footprint level by its imbalance and outlines the point of control", () => {
+  it("tints imbalances and outlines both cells of the busiest footprint level", () => {
     // Given footprint levels on a time axis: 10 px per ms, 2 px per price unit
-    const draw = (sell: number, buy: number, poc: number) =>
+    const draw = (
+      sell: number,
+      buy: number,
+      poc: number,
+      maxVolume?: number,
+      dt = 10,
+      borderColor?: string,
+      ink = "#f8f8f2",
+    ) =>
       (
         footprintRenderItem as unknown as (
           p: unknown,
           a: unknown,
         ) => {
-          shape: { x: number; width: number; height: number }
-          style: { fill: string; stroke?: string }
-          textContent: { style: { text: string } }
+          children: {
+            shape: { x: number; width: number; height: number }
+            style: { fill: string; fillOpacity: number; stroke?: string }
+            textContent: {
+              style: { text: string; fontWeight: string; stroke?: string }
+            }
+          }[]
         }
       )(
         {
           encode: { x: [0], y: [1] },
           itemPayload: {
-            dt: 10,
+            dt,
+            maxVolume,
+            hasCandle: true,
             step: 25,
             sell: 2,
             buy: 3,
             poc: 4,
             color: "green",
             color0: "red",
-            borderColor: "gold",
+            borderColor,
+            label: { color: ink },
           },
         },
         {
@@ -784,23 +914,48 @@ describe("role chart types", () => {
         },
       )
 
-    // When / Then a 3:1 buy side is green, a 3:1 sell side red, else grey
-    expect(draw(1, 3, 0).style.fill).toBe("green")
-    expect(draw(4, 1, 0).style.fill).toBe("red")
-    expect(draw(2, 3, 0).style.fill).toBe("grey")
-    // And the point of control is outlined, the others are not
-    expect(draw(2, 3, 1).style.stroke).toBe("gold")
-    expect(draw(2, 3, 0).style.stroke).toBeUndefined()
-    // And the cell fills the bar's 100 px less its margins, 50 px tall,
-    // reading "sell × buy"
-    const cell = draw(2, 3, 0)
-    expect(cell.shape.width).toBeCloseTo(92)
-    expect(cell.shape.height).toBe(49)
-    expect(cell.textContent.style.text).toBe("2.00 × 3.00")
-    // And a side with no volume is shown as unknown and tints nothing
-    const missing = draw(NaN, 9, 0)
-    expect(missing.style.fill).toBe("grey")
-    expect(missing.textContent.style.text).toBe("– × 9.00")
+    const [sell, buy] = draw(2, 3, 1, 9).children
+    expect(sell.shape.x + sell.shape.width).toBeLessThan(50)
+    expect(buy.shape.x).toBe(100 - sell.shape.x - sell.shape.width)
+    expect(sell.shape.height).toBe(49)
+    expect(sell.textContent.style.text).toBe("2")
+    expect(buy.textContent.style.text).toBe("3")
+    expect(sell.style.fill).toBe("red")
+    expect(buy.style.fill).toBe("green")
+    expect(sell.style.fillOpacity).toBeLessThan(buy.style.fillOpacity)
+    expect([sell.style.stroke, buy.style.stroke]).toEqual(["red", "green"])
+    expect(draw(2, 3, 0, 9).children.map((cell) => cell.style.stroke)).toEqual([
+      undefined,
+      undefined,
+    ])
+    expect(
+      draw(2, 3, 1, 9, 10, "gold").children.map((c) => c.style.stroke),
+    ).toEqual(["gold", "gold"])
+    expect(draw(1, 3, 0).children.map((c) => c.style.fill)).toEqual([
+      "grey",
+      "green",
+    ])
+    expect(draw(4, 1, 0).children.map((c) => c.style.fill)).toEqual([
+      "red",
+      "grey",
+    ])
+    for (const ink of ["#f8f8f2", "#1c2029"]) {
+      const [sell, buy] = draw(1, 3, 0, 9, 10, undefined, ink).children
+      expect(sell.textContent.style.fontWeight).toBe("normal")
+      expect(sell.textContent.style.stroke).toBeUndefined()
+      expect(buy.textContent.style.fontWeight).toBe("bold")
+      expect(buy.textContent.style.stroke).toBe(
+        ink === "#f8f8f2" ? ink : undefined,
+      )
+    }
+    const missing = draw(NaN, 9, 0).children
+    expect(missing.map((c) => c.style.fill)).toEqual(["grey", "grey"])
+    expect(missing[0].textContent.style.text).toBe("–")
+    expect(missing[0].style.stroke).toBeUndefined()
+    expect(draw(0, 4, 0).children[0].textContent.style.text).toBe("0")
+    expect(
+      draw(2, 3, 0, 9, 1).children.map((c) => c.textContent.style.text),
+    ).toEqual(["", ""])
   })
 
   it("reports statements a chart that draws alone leaves out", () => {
@@ -904,9 +1059,7 @@ describe("role chart types", () => {
 
     // Then
     expect(live.map((p) => p.message)).toEqual([
-      expect.stringMatching(
-        /"lo", "hi" not in the result; drew lower=low, upper=high instead/,
-      ) as string,
+      expect.stringMatching(/Missing "lo", "hi". Cannot draw band/) as string,
     ])
     expect(disabled).toEqual([])
   })

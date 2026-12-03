@@ -8,20 +8,17 @@ import React, {
 } from "react"
 import styled, { useTheme } from "styled-components"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import type { ColorShape } from "../../../../types/styled"
 import type { VisualConfig } from "../CellChart/chartTypes"
-import { withAlpha } from "../../../../theme"
 import { pickOf, type Pick } from "../interactions/selection"
 import {
-  SEVERITY_RANK,
+  stateColor,
   bucketLanes,
-  bucketSeverity,
+  bucketState,
   latestStateByLane,
-  severityOf,
   uptimeByLane,
   type Bucket,
   type Segment,
-  type Severity,
+  type StateMappings,
   type StateSegments,
 } from "./stateSegments"
 
@@ -29,7 +26,7 @@ import {
 // a bar per time bucket coloured by the worst state inside it, and the share
 // of time up. Hovering a bar lists what happened in it.
 
-const DEFAULT_BUCKETS = 90
+const MAX_BARS = 90
 const MIN_SLOT_PX = 5
 
 const Root = styled.div`
@@ -48,24 +45,6 @@ const Summary = styled.div`
   padding: 0.8rem 0 1rem;
   font-size: 1.2rem;
   color: ${({ theme }) => theme.color.contentMuted};
-`
-
-const Overall = styled.span<{ $color: string; $labelColor: string }>`
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 1.3rem;
-  font-weight: 600;
-  color: ${({ $labelColor }) => $labelColor};
-
-  &::before {
-    content: "";
-    width: 0.8rem;
-    height: 0.8rem;
-    border-radius: 50%;
-    background: ${({ $color }) => $color};
-    box-shadow: 0 0 0 3px ${({ $color }) => withAlpha($color, 0.2)};
-  }
 `
 
 const Lanes = styled.div`
@@ -99,9 +78,12 @@ const Name = styled.span`
   white-space: nowrap;
 `
 
-const Current = styled.span<{ $color: string }>`
+const Current = styled.span`
   font-size: 1.25rem;
-  color: ${({ $color }) => $color};
+  color: ${({ theme }) => theme.color.contentPrimary};
+  display: inline-flex;
+  gap: 0.6rem;
+  align-items: center;
   white-space: nowrap;
 `
 
@@ -205,37 +187,6 @@ const Dot = styled.span<{ $color: string }>`
   background: ${({ $color }) => $color};
 `
 
-const severityColor = (
-  severity: Severity | null,
-  colors: ColorShape,
-): string => {
-  switch (severity) {
-    case "bad":
-      return colors.chartDown
-    case "warning":
-      return colors.statusWarning
-    case "good":
-      return colors.chartUp
-    case "neutral":
-      return colors.statusInfo
-    default:
-      return colors.borderDefault
-  }
-}
-
-const severityTextColor = (
-  severity: Severity | null,
-  colors: ColorShape,
-): string =>
-  severity === "bad"
-    ? colors.dataNegative
-    : severity === "good"
-      ? colors.dataPositive
-      : colors.contentPrimary
-
-const capitalise = (text: string) =>
-  text.length > 0 ? text[0].toUpperCase() + text.slice(1) : text
-
 export const formatDuration = (ms: number): string => {
   const minutes = Math.round(ms / 60_000)
   if (minutes < 1) return `${Math.max(1, Math.round(ms / 1000))} s`
@@ -301,7 +252,7 @@ const LaneBars = memo(function LaneBars({
   count,
   gap,
   activeIndex,
-  severity,
+  mappings,
   onEnter,
 }: {
   lane: string
@@ -309,20 +260,27 @@ const LaneBars = memo(function LaneBars({
   count: number
   gap: number
   activeIndex: number | null
-  severity: VisualConfig["severity"]
+  mappings: StateMappings
   onEnter: (lane: string, index: number) => void
 }) {
   const { color: colors } = useTheme()
   return (
     <Bars $count={count} $gap={gap}>
-      {buckets.map((bucket, index) => (
-        <Bar
-          key={bucket.from}
-          $active={activeIndex === index}
-          $color={severityColor(bucketSeverity(bucket, severity), colors)}
-          onMouseEnter={() => onEnter(lane, index)}
-        />
-      ))}
+      {buckets.map((bucket, index) => {
+        const state = bucketState(bucket, mappings)
+        return (
+          <Bar
+            key={bucket.from}
+            $active={activeIndex === index}
+            $color={
+              state === null
+                ? colors.borderDefault
+                : stateColor(mappings.get(state), colors)
+            }
+            onMouseEnter={() => onEnter(lane, index)}
+          />
+        )
+      })}
     </Bars>
   )
 })
@@ -372,10 +330,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   const barsWidth = Math.max(width - 32, 0)
   const count = Math.max(
     10,
-    Math.min(
-      visual.buckets ?? DEFAULT_BUCKETS,
-      Math.floor(barsWidth / MIN_SLOT_PX) || DEFAULT_BUCKETS,
-    ),
+    Math.min(MAX_BARS, Math.floor(barsWidth / MIN_SLOT_PX) || MAX_BARS),
   )
   const firstVisibleLane = visible[0]?.index ?? 0
   const lastVisibleLane = visible.at(-1)?.index ?? -1
@@ -399,10 +354,13 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
       count,
     )
   }, [read, count, firstVisibleLane, lastVisibleLane, segmentsByLane])
-  const severity = visual.severity
+  const mappings = useMemo(
+    () => new Map(visual.stateMappings?.map((entry) => [entry.value, entry])),
+    [visual.stateMappings],
+  )
   const uptimes = useMemo(
-    () => uptimeByLane(read.segments, severity),
-    [read, severity],
+    () => uptimeByLane(read.segments, mappings),
+    [read, mappings],
   )
   const current = useMemo(() => latestStateByLane(read.segments), [read])
   // A lane is drawn from all of its rows, by its lane column; a click on it
@@ -411,28 +369,11 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
     const out = new Map<string, Pick>()
     if (!pickLiteral) return out
     for (const [lane, rows] of read.laneRows) {
-      const pick = pickOf(0, rows, read.laneColumn)
+      const pick = pickOf(visual.source ?? 0, rows, read.laneColumn)
       if (pickLiteral(pick) !== undefined) out.set(lane, pick)
     }
     return out
   }, [read, pickLiteral])
-  const counts = { bad: 0, warning: 0, neutral: 0, good: 0 }
-  for (const state of current.values()) counts[severityOf(state, severity)]++
-  const overallSeverity = counts.bad
-    ? "bad"
-    : counts.warning
-      ? "warning"
-      : counts.neutral
-        ? "neutral"
-        : "good"
-  const overallText =
-    [
-      counts.bad ? `${counts.bad} down` : "",
-      counts.warning ? `${counts.warning} degraded` : "",
-      counts.neutral ? `${counts.neutral} neutral` : "",
-    ]
-      .filter(Boolean)
-      .join(" · ") || "All operational"
   const span = spanLabel(read.to - read.from)
   const slot = barsWidth / count
   const gap = Math.max(1, Math.min(3, Math.round(slot * 0.4)))
@@ -441,13 +382,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   return (
     <Root ref={ref} data-hook="uptime-bars">
       <Summary>
-        <Overall
-          $color={severityColor(overallSeverity, colors)}
-          $labelColor={severityTextColor(overallSeverity, colors)}
-        >
-          {overallText}
-        </Overall>
-        <span>Uptime over the last {span}</span>
+        <span>Uptime over {span}</span>
       </Summary>
       <Lanes
         ref={lanesRef}
@@ -496,13 +431,9 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
             >
               <Head>
                 <Name>{lane}</Name>
-                <Current
-                  $color={severityTextColor(
-                    severityOf(state, severity),
-                    colors,
-                  )}
-                >
-                  {capitalise(state)}
+                <Current>
+                  <Dot $color={stateColor(mappings.get(state), colors)} />
+                  {mappings.get(state)?.label || state}
                 </Current>
               </Head>
               <LaneBars
@@ -511,24 +442,29 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
                 count={count}
                 gap={gap}
                 activeIndex={hover?.lane === lane ? hover.index : null}
-                severity={severity}
+                mappings={mappings}
                 onEnter={enterBar}
               />
               <Foot>
-                <span>{span} ago</span>
+                <span>
+                  {nearNow ? `${span} ago` : MOMENT.format(read.from)}
+                </span>
                 <hr />
                 <span>
                   {uptime === null
-                    ? "No data"
+                    ? "— uptime"
                     : `${(uptime * 100).toFixed(uptime === 1 ? 0 : 2)} % uptime`}
                 </span>
                 <hr />
                 <span>{nearNow ? "Now" : MOMENT.format(read.to)}</span>
               </Foot>
+              {uptime === null && (
+                <small>Map a state to Up or Down to calculate uptime.</small>
+              )}
               {active && (
                 <Card style={{ left }}>
                   <b>{bucketTitle(active)}</b>
-                  <BucketDetail bucket={active} visual={visual} />
+                  <BucketDetail bucket={active} mappings={mappings} />
                 </Card>
               )}
             </Lane>
@@ -541,37 +477,23 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
 
 const BucketDetail = ({
   bucket,
-  visual,
+  mappings,
 }: {
   bucket: Bucket
-  visual: VisualConfig
+  mappings: StateMappings
 }) => {
   const { color: colors } = useTheme()
-  const entries = [...bucket.time.entries()]
-    .filter(([, ms]) => ms > 0)
-    .map(([state, ms]) => ({
-      state,
-      ms,
-      severity: severityOf(state, visual.severity),
-    }))
-    .sort(
-      (a, b) =>
-        SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.ms - a.ms,
-    )
+  const entries = [...bucket.time.entries()].sort((a, b) => b[1] - a[1])
   if (entries.length === 0) return <p>No data recorded.</p>
-  const down = entries.some((e) => e.severity === "bad")
   return (
-    <>
-      {!down && <p>No downtime recorded.</p>}
-      <ul style={down ? undefined : { marginTop: "0.6rem" }}>
-        {entries.map((e) => (
-          <li key={e.state}>
-            <Dot $color={severityColor(e.severity, colors)} />
-            <span>{e.state}</span>
-            <span>{formatDuration(e.ms)}</span>
-          </li>
-        ))}
-      </ul>
-    </>
+    <ul>
+      {entries.map(([state, duration]) => (
+        <li key={state}>
+          <Dot $color={stateColor(mappings.get(state), colors)} />
+          <span>{mappings.get(state)?.label || state}</span>
+          <span>{formatDuration(duration)}</span>
+        </li>
+      ))}
+    </ul>
   )
 }

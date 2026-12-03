@@ -1,10 +1,10 @@
 import React from "react"
 import { WarningIcon } from "@phosphor-icons/react"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
-import { FieldGroup } from "../CellChart/chartSettingsStyles"
+import { SettingsSection } from "../CellChart/chartSettingsStyles"
+import { FieldError } from "../settingsDrawer/validationStyles"
 import {
   ColumnPicker,
-  FieldError,
   SectionHeader,
   SectionHint,
   SectionTitle,
@@ -32,7 +32,7 @@ export const IdentitySection: React.FC<Props> = ({
   }))
 
   return (
-    <FieldGroup>
+    <SettingsSection>
       <SectionHeader>
         <SectionTitle>Match rows using</SectionTitle>
         <SectionHint>needed for comparison rules and live updates</SectionHint>
@@ -65,6 +65,6 @@ export const IdentitySection: React.FC<Props> = ({
           a key with another row.
         </StatusLine>
       )}
-    </FieldGroup>
+    </SettingsSection>
   )
 }

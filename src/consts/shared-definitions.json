@@ -603,7 +603,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first query is always included — it defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). pie/scatter/stackedBar only render as a chart of their own (single-query). Type 'events' turns a statement into MARKERS on the time axis (deploys, rollouts, news, incidents): one dashed line per row, or a shaded range when `events.end` is set, labelled from `events.label` and coloured by `events.tone`. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `thresholds` draws the y column's format thresholds as lines or bands.",
+    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first series query defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). pie/scatter/stackedBar only render as a chart of their own (single-query). Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -640,8 +640,7 @@
                   "heatmap",
                   "band",
                   "rangeBar",
-                  "boxplot",
-                  "events"
+                  "boxplot"
                 ]
               },
               "y_columns": {
@@ -682,32 +681,11 @@
               },
               "enabled": {
                 "type": ["boolean", "null"],
-                "description": "false opts this query out of the chart. null = included. The first query is always included."
+                "description": "false opts this query out of the chart. null = included. The first series query is included."
               },
               "name": {
                 "type": ["string", "null"],
                 "description": "Legend label for this query."
-              },
-              "events": {
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "properties": {
-                  "time": {
-                    "type": ["string", "null"]
-                  },
-                  "end": {
-                    "type": ["string", "null"]
-                  },
-                  "label": {
-                    "type": ["string", "null"]
-                  },
-                  "tone": {
-                    "type": ["string", "null"],
-                    "description": "A column holding tone names (positive, warning, negative, info, accent, muted)."
-                  }
-                },
-                "required": ["time", "end", "label", "tone"],
-                "description": "Only for type 'events': the statement's rows become markers on the time axis instead of a series. time = when (default the first column); end = range end (optional: without it each row is a line); label = text (default the second column)."
               },
               "heatmap": {
                 "type": ["object", "null"],
@@ -721,7 +699,7 @@
                   }
                 },
                 "required": ["y", "value"],
-                "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Null = guessed (first text column, first numeric)."
+                "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
               },
               "band": {
                 "type": ["object", "null"],
@@ -772,7 +750,7 @@
                   }
                 },
                 "required": ["min", "q1", "median", "q3", "max"],
-                "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = guessed from names or the first five numeric columns."
+                "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
               },
               "percent_stack": {
                 "type": ["boolean", "null"],
@@ -806,7 +784,6 @@
               "axis",
               "enabled",
               "name",
-              "events",
               "heatmap",
               "band",
               "range",
@@ -840,10 +817,100 @@
           "type": ["boolean", "null"],
           "description": "Lay bars down: categories down the side, values across (long labels, rankings). Applies only when every drawn query is bar, stackedBar or a numeric rangeBar. Null preserves; false turns it off."
         },
-        "thresholds": {
-          "type": ["string", "null"],
-          "enum": ["off", "lines", "bands", null],
-          "description": "Draw the thresholds of the first column drawn on the LEFT axis whose FORMAT has them (set_cell_formats thresholds + base_tone; y columns, band edges and range ends count, percent_stack shares do not): 'lines' = dashed lines with the value, 'bands' = shaded tone bands (ok / warning / breach zones). The axis stretches to show them. Null preserves; 'off' turns it off."
+        "references": {
+          "type": ["array", "null"],
+          "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["line", "band"]
+              },
+              "value": {
+                "type": ["string", "number", "null"],
+                "description": "Line position. Supply a number, UTC timestamp, category name or source column."
+              },
+              "from": {
+                "type": ["string", "number", "null"],
+                "description": "First band endpoint or source column. Null means the axis edge."
+              },
+              "to": {
+                "type": ["string", "number", "null"],
+                "description": "Second band endpoint or source column. Either endpoint can come first. At least one endpoint must be a value."
+              },
+              "axis": {
+                "type": ["string", "null"],
+                "enum": ["x", "left", "right", null]
+              },
+              "label": {
+                "type": ["string", "null"]
+              },
+              "color": {
+                "type": ["string", "null"],
+                "description": "Select a named grid highlight colour. Null selects Automatic. Older dashboards can also contain tone tokens.",
+                "enum": [
+                  "red",
+                  "teal",
+                  "amber",
+                  "lime",
+                  "orange",
+                  "purple",
+                  "green",
+                  "pink",
+                  "blue",
+                  "olive",
+                  "positive",
+                  "negative",
+                  "warning",
+                  "info",
+                  "accent",
+                  "neutral",
+                  "muted",
+                  "series1",
+                  "series2",
+                  "series3",
+                  "series4",
+                  "series5",
+                  "series6",
+                  "series7",
+                  "series8",
+                  null
+                ]
+              },
+              "kind": {
+                "type": ["string", "null"],
+                "enum": ["number", "time", "category", null]
+              },
+              "source": {
+                "type": ["integer", "null"],
+                "minimum": 0,
+                "description": "Zero-based SQL statement index. Null selects fixed values."
+              },
+              "labelColumn": {
+                "type": ["string", "null"],
+                "description": "A column of the source query for per-row labels. Leave label null when using this."
+              }
+            },
+            "required": [
+              "type",
+              "value",
+              "from",
+              "to",
+              "axis",
+              "label",
+              "color",
+              "kind",
+              "source",
+              "labelColumn"
+            ]
+          }
+        },
+        "single_query": {
+          "type": ["integer", "null"],
+          "minimum": -1,
+          "description": "Draw a standalone preset from this zero-based statement. -1 enables overlays. Null preserves the current setting in a patch."
         }
       },
       "required": [
@@ -853,7 +920,8 @@
         "queries",
         "right_axis",
         "horizontal",
-        "thresholds"
+        "references",
+        "single_query"
       ]
     }
   },
@@ -1094,7 +1162,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Draw a draw-mode cell as a COMPONENT instead of a chart: stat tiles, gauge, bullet, order book, state timeline, treemap, sunburst, graph, Sankey, chord, map, liquidity heatmap, volume profile, footprint or query plan tree. The console styles it; the QUERY does the shaping (aggregation, bucketing, sorting) and the component maps as little as possible. Roles map columns by name; every role has a default, so a query that returns the documented column order needs no mapping. The cell must be in draw mode (set_cell_mode 'draw'). Column formats (set_cell_formats) set number formats and colour thresholds; set_cell_interactions makes clicks set a variable. visual:null removes the visual (back to the preset chart). After it draws, get_cell returns render_report with what was drawn and any missing columns.\n\nTYPES (statements are the cell's ;-separated SELECTs, first = statement 0):\n- stat: one tile per row of statement 0. value (default: first numeric), label (default: first text column), caption (optional text under the value, e.g. '254 use WAL'), change (a FRACTION, e.g. 0.012 = +1.2%; default: a column named change). Sparkline: statement `sparkline_query` (default statement 1) with rows (time, value[, label]); rows whose label matches the tile's draw its line. Tip: SELECT symbol, last(price) price, last(price)/first(price)-1 change FROM t WHERE ts > dateadd('d',-1,now()); SELECT ts, symbol, last(price) price FROM t SAMPLE BY 5m.\n- gauge: first row of statement 0. value, label; min/max (default 0..100, or 0..1 when the value's format is percent); colour bands from the value column's format thresholds.\n- bullet: one bar per row: label, value, target (default: a column named target, limit, budget or max); min/max; bands from thresholds. For limit usage, VaR vs limit.\n- orderBook: statement 0 = ASKS, best (lowest price) first; statement 1 = BIDS, best (highest price) first. price and size = first two columns (or columns.price/size); a third column shows as is (cumulative size, order count). Spread and mid are shown; depth bars update without flashing. Use formats for price decimals (kind price) and size (compact).\n- stateTimeline: coloured state bands per lane. time (default: first timestamp), lane (default: first text), state; end optional (default: the lane's next row). States named ok/up/active colour positive, down/error/failed negative, warning/degraded warning; `severity` overrides.\n- uptime: a status page. Same rows as stateTimeline (time, lane, state[, end]); per lane the current state, `buckets` bars over the time range each coloured by the worst state inside it (hover lists the time per state), and the uptime %. For service, replication or device health.\n- treemap / sunburst: path = text columns from outer to inner level (default: all text columns in order), value (default: first numeric) sizes the leaf; change (optional, a number) colours leaves on a red-to-green diverging scale (market movers).\n- graph / sankey / chord: from, to, value (default: columns 1, 2, 3). graph = force layout sized by flow; sankey = flows left to right; chord = flows around a circle.\n- map: world map. Either region (country name as in Natural Earth, e.g. 'Germany', 'United States of America') + value, coloured on a scale; or lat + lon (+ value, label) as sized points.\n- liquidityHeatmap: time x price cells coloured by value (time, price, value; default first timestamp, first and second numerics). Bucket in SQL (SAMPLE BY, round(price, n)). Optional statement 1 (time, price) draws a price line on top.\n- volumeProfile: horizontal volume per price level: price, buy, sell (default columns 1-3) or value; marks the point of control.\n- footprint: order-flow footprint. One row per bar and price level: time, price, buy, sell (default: first timestamp, then the first three numerics). Each level shows \"sell × buy\"; a level where one side outweighs the other 3:1 is tinted, and each bar's busiest level (point of control) is outlined. Bucket in SQL: SAMPLE BY for bars, floor(price / step) * step for levels. Optional statement 1 (time, open, high, low, close) draws each bar's candle beside its levels. Tip: SELECT ts, floor(price / 25) * 25 lvl, sum(CASE WHEN side = 'buy' THEN amount ELSE 0.0 END) buy, sum(CASE WHEN side = 'sell' THEN amount ELSE 0.0 END) sell FROM trades WHERE symbol = 'BTC-USDT' AND ts > dateadd('h', -2, now()) SAMPLE BY 15m; SELECT ts, first(price), max(price), min(price), last(price) FROM trades WHERE symbol = 'BTC-USDT' AND ts > dateadd('h', -2, now()) SAMPLE BY 15m.\n- planTree: statement 0 is EXPLAIN <query>; draws the plan as an operator tree with attributes.",
+    "description": "Draw a draw-mode cell as a COMPONENT instead of a chart: stat tiles, gauge, bullet, order book, state timeline, treemap, sunburst, graph, Sankey, chord, map, liquidity heatmap, volume profile, footprint or query plan tree. The console styles it; the QUERY does the shaping (aggregation, bucketing, sorting) and the component maps as little as possible. Set each column role to the SQL result column name. All roles use the same statement result, selected by source. The cell must be in draw mode (set_cell_mode 'draw'). Column formats (set_cell_formats) set number formats and colour thresholds; set_cell_interactions makes clicks set a variable. visual:null removes the visual (back to the preset chart). After it draws, get_cell returns render_report with what was drawn and any missing columns.\n\nTYPES (statements are the cell's ;-separated SELECTs, first = statement 0):\n- stat: for one tile per series, set stat_series.calculation to latest, mean, min or max. Map value to a numeric reading, label optionally to the column that splits tiles (e.g. station), and time optionally to the timestamp. Without time, samples use query order. The sparkline and first-to-last percent change come from those readings. With stat_series null, draw one tile per summary row of the selected source. value, label, caption (optional text under the value, e.g. '254 use WAL'), change (a FRACTION, e.g. 0.012 = +1.2%). Map sparkline to a numeric array of history samples in time order, one array per tile.\n- gauge: first row of the selected source. value, label; min/max (default 0..100, or 0..1 when the value's format is percent); colour bands from the value column's format thresholds.\n- bullet: one bar per row: label, value, target; min/max; bands from thresholds. For limit usage, VaR vs limit.\n- orderBook: Map columns.price, columns.size and order_book.side from one result. Set ask_value and bid_value (defaults sell and buy), and optional total. Both sides are sorted by price.\n- stateTimeline: coloured state bands per lane. time and state, optionally split by lane. An optional end timestamp sets the interval end. Use state_mappings to set the color and display label for an exact state value.\n- uptime: a status page. Same columns as stateTimeline. Map exact states with state_mappings.counts_as. Uptime is Up time divided by Up plus Down time. Unmapped states and gaps are excluded. Each bar shows the longest Down state if present, otherwise the longest observed state. For service, replication or device health.\n- treemap: path lists the group column followed by any subgroup columns. value sets tile size and its displayed number. Optional change selects a numeric color column. Its column format sets the tile color (thresholds or sign). Without a matching color rule the group palette applies.\n- sunburst: path lists the group and optional subgroups from inner to outer rings. value sizes each sector. Optional change colors leaves using that column's Formats rules. Without a matching tone they use the group color.\n- graph / sankey / chord: from, to, value. graph = force layout sized by flow; sankey = flows left to right; chord = flows around a circle.\n- map: world map. Set map_mode to countries with region (English country name or ISO alpha-2/alpha-3 code) and value to shade countries, or points with lat and lon plus optional label and value (point size).\n- liquidityHeatmap: time x price cells coloured by value (time, price, value). Bucket in SQL (SAMPLE BY, round(price, n)). Map line to an optional price per time bucket.\n- volumeProfile: map price and value (volume), optionally group (split by). Volumes are summed at each price or zero-aligned price_interval. highlight_highest marks the level with the highest total volume.\n- footprint: Use footprint_trades for individual trades from one instrument. Map time to trade timestamp, price to execution price, value to quantity, and group to the side column. Set buy_value and sell_value to its exact values (defaults buy and sell). UTC bars span bar_seconds (default 300). Optional price_interval groups trade prices; show_candle (default true) draws OHLC from the original trades. With footprint_trades null, map time, price, buy and sell from one aggregated row per bar and price level.\n- planTree: the selected source is EXPLAIN <query>; draws the plan as an operator tree with attributes.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1173,6 +1241,9 @@
                 "lon": {
                   "type": ["string", "null"]
                 },
+                "group": {
+                  "type": ["string", "null"]
+                },
                 "region": {
                   "type": ["string", "null"]
                 },
@@ -1196,6 +1267,24 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "sparkline": {
+                  "type": ["string", "null"]
+                },
+                "line": {
+                  "type": ["string", "null"]
+                },
+                "open": {
+                  "type": ["string", "null"]
+                },
+                "high": {
+                  "type": ["string", "null"]
+                },
+                "low": {
+                  "type": ["string", "null"]
+                },
+                "close": {
+                  "type": ["string", "null"]
                 }
               },
               "required": [
@@ -1212,15 +1301,22 @@
                 "to",
                 "lat",
                 "lon",
+                "group",
                 "region",
                 "price",
                 "size",
                 "buy",
                 "sell",
                 "text",
-                "path"
+                "path",
+                "sparkline",
+                "line",
+                "open",
+                "high",
+                "low",
+                "close"
               ],
-              "description": "Column roles, by column name. Null = the default (by position or kind, see the tool description)."
+              "description": "Map roles to SQL result column names. Omit unused optional roles."
             },
             "min": {
               "type": ["number", "null"],
@@ -1230,37 +1326,128 @@
               "type": ["number", "null"],
               "description": "Scale maximum (gauge, bullet). Null = automatic."
             },
-            "sparkline_query": {
-              "type": ["integer", "null"],
-              "description": "stat: 0-based index of the statement whose rows (time, value[, label]) draw each tile's sparkline. Null = the second statement when there is one."
-            },
             "animate_digits": {
               "type": ["boolean", "null"],
               "description": "Stat tiles and order book: roll changed digits in the main value or mid price. Null or false is off."
             },
-            "buckets": {
-              "type": ["integer", "null"],
-              "minimum": 10,
-              "maximum": 365,
-              "description": "uptime: bars the time range splits into (e.g. 90 for 90 days of daily rows). Fewer are drawn when the panel is narrow. Null = 90."
-            },
-            "severity": {
+            "state_mappings": {
               "type": ["array", "null"],
+              "description": "State timeline and Uptime exact-value mappings. A null label displays the state value. A null color uses the default swatch. For Uptime, counts_as classifies time as up, down or excluded. Null excludes the state.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "state": {
-                    "type": "string"
-                  },
-                  "level": {
+                  "value": {
                     "type": "string",
-                    "enum": ["good", "neutral", "warning", "bad"]
+                    "minLength": 1
+                  },
+                  "color": {
+                    "type": ["string", "null"],
+                    "enum": [
+                      "red",
+                      "teal",
+                      "amber",
+                      "lime",
+                      "orange",
+                      "purple",
+                      "green",
+                      "pink",
+                      "blue",
+                      "olive",
+                      null
+                    ]
+                  },
+                  "label": {
+                    "type": ["string", "null"]
+                  },
+                  "counts_as": {
+                    "type": ["string", "null"],
+                    "enum": ["up", "down", "exclude", null]
                   }
                 },
-                "required": ["state", "level"]
+                "required": ["value", "color", "label", "counts_as"]
+              }
+            },
+            "source": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "description": "SQL statement that supplies every column of this visualization, zero-based. Null uses the first."
+            },
+            "order_book": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "side": {
+                  "type": ["string", "null"]
+                },
+                "ask_value": {
+                  "type": ["string", "null"]
+                },
+                "bid_value": {
+                  "type": ["string", "null"]
+                },
+                "total": {
+                  "type": ["string", "null"]
+                }
               },
-              "description": "stateTimeline / uptime: what a state means when its name does not say (e.g. {state:'charging', level:'warning'}). Uptime = time not in a bad state. Null = by name."
+              "required": ["side", "ask_value", "bid_value", "total"]
+            },
+            "footprint_trades": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "bar_seconds": {
+                  "type": ["integer", "null"],
+                  "minimum": 1
+                },
+                "buy_value": {
+                  "type": ["string", "null"]
+                },
+                "sell_value": {
+                  "type": ["string", "null"]
+                },
+                "show_candle": {
+                  "type": ["boolean", "null"]
+                }
+              },
+              "required": [
+                "bar_seconds",
+                "buy_value",
+                "sell_value",
+                "show_candle"
+              ]
+            },
+            "price_interval": {
+              "type": ["number", "null"],
+              "exclusiveMinimum": 0
+            },
+            "highlight_highest": {
+              "type": ["boolean", "null"]
+            },
+            "map_mode": {
+              "type": ["string", "null"],
+              "enum": ["countries", "points", null],
+              "description": "World map display mode. Null retains coordinate-based inference for older configurations."
+            },
+            "stat_series": {
+              "type": ["object", "null"],
+              "description": "Stat tiles only. Object draws one tile per series of readings. Null draws one tile per summary row.",
+              "additionalProperties": false,
+              "properties": {
+                "calculation": {
+                  "type": "string",
+                  "enum": ["latest", "mean", "min", "max"]
+                },
+                "show_sparkline": {
+                  "type": ["boolean", "null"],
+                  "description": "Default true."
+                },
+                "show_change": {
+                  "type": ["boolean", "null"],
+                  "description": "Show percentage change between first and last readings. Default false."
+                }
+              },
+              "required": ["calculation", "show_sparkline", "show_change"]
             }
           },
           "required": [
@@ -1268,10 +1455,17 @@
             "columns",
             "min",
             "max",
-            "sparkline_query",
             "animate_digits",
-            "buckets",
-            "severity"
+
+            "state_mappings",
+
+            "source",
+            "order_book",
+            "footprint_trades",
+            "price_interval",
+            "highlight_highest",
+            "map_mode",
+            "stat_series"
           ],
           "description": "The component to draw."
         }
@@ -1285,7 +1479,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Draw a draw-mode cell from an ECharts option you write as JSON (option_json, a JSON string), for charts no preset or visual covers: radar, polar bars, funnel, boxplot, parallel, themeRiver, calendar heatmap, pictorialBar, matrix, broken axes, custom series, combinations. option_json:null removes it (back to the preset chart). The cell must be in draw mode.\n\nDATA: never put rows in the option. Each statement of the cell is a dataset with id \"q0\", \"q1\", … whose dimensions are the column names; series bind with {\"datasetId\":\"q0\",\"encode\":{\"x\":\"ts\",\"y\":\"price\"}} (timestamps become a time axis). For series that do not read datasets (graph, sankey, chord, tree, treemap, sunburst, gauge, radar, funnel, heatmap tuples, axis category lists), put a placeholder where the data goes: {\"$rows\":{\"query\":0,\"shape\":S,…}} with shape: tuples (columns:[…]) → [[a,b,c],…]; column (column) → [v,…]; value (column) → first row's number; items (name, value or [values]) → [{name,value}]; tree (path:[…], value, color) → nested children; links (source,target,value) → [{source,target,value}]; nodes (source,target) → [{name}]; lines (columns:[from lon, from lat, to lon, to lat], name, value) → [{coords,name,value}] for a lines series on geo. You may add your own datasets with transforms ({\"fromDatasetId\":\"q0\",\"transform\":{\"type\":\"filter\",…}}) using other ids.\n\nLAYOUT: the console lays the chart out for the panel; do not tune paddings. Grid, calendar, geo, parallel, singleAxis, matrix and the boxes of funnel/sankey/tree/treemap/graph/map, and the center/radius of pie/gauge/sunburst/chord/radar/polar, are fitted to the panel with room for their labels; only their ARRANGEMENT is kept (two grids stacked 70/30, concentric rings, a pie beside a grid). Legends, shown visualMaps and zoom sliders always sit along the bottom. A title placed inside the chart (top: '45%') is an overlay that moves with the chart (e.g. a total in a donut's middle); a title at the edge gets its own band, but the cell name is already the heading.\n\nSTYLE: the console theme sets fonts, palette, axes, tooltips and background; fonts and literal colours are REMOVED. Colour with tones: \"$positive\", \"$negative\", \"$warning\", \"$info\", \"$accent\", \"$neutral\", \"$muted\", \"$series1\"…\"$series8\", optionally with opacity \"$positive:0.3\" (anywhere a colour goes, including visualMap inRange.color and gradient colorStops).\n\nNO JAVASCRIPT: functions cannot be expressed. Formatters are string templates ({a} series, {b} name, {c} value, {d} percent, label templates also {@column}); HTML in tooltip templates is shown as text. One option scope only: timeline and media options (baseOption, options, media, timeline) are rejected; switch what a chart shows with notebook variables. Title links, tooltip DOM options and the toolbox are removed; images must be data: URIs. custom series name a built-in renderItem: barRange, areaRange, lineRange, stage, violin, contour, segmentedDoughnut or footprint. footprint draws order-flow cells: encode x = bar (time or category), y = price level; itemPayload {step: level size, dt: bar length in ms on a time axis, buy, sell: column names, poc: optional 0/1 column outlining the busiest level, ratio: imbalance ratio (default 3), color / color0 / borderColor: buy-imbalance, sell-imbalance and point-of-control colours, label: {color}}. Maps: \"world\" (geo or map series; country names as in Natural Earth).\n\nThe response lists problems found now (removed colours, unknown series types); get_cell's render_report adds problems found while drawing (e.g. encode columns missing from a dataset). Example: {\"radar\":{\"indicator\":{\"$rows\":{\"query\":0,\"shape\":\"items\",\"name\":\"metric\",\"value\":\"max\"}}},\"series\":[{\"type\":\"radar\",\"data\":[{\"name\":\"today\",\"value\":{\"$rows\":{\"query\":0,\"shape\":\"column\",\"column\":\"value\"}},\"areaStyle\":{\"color\":\"$series2:0.25\"}}]}]}",
+    "description": "Draw a draw-mode cell from an ECharts option you write as JSON (option_json, a JSON string), for charts no preset or visual covers: radar, polar bars, funnel, boxplot, parallel, themeRiver, calendar heatmap, pictorialBar, matrix, broken axes, custom series, combinations. option_json:null removes it (back to the preset chart). The cell must be in draw mode.\n\nDATA: never put rows in the option. Each statement of the cell is a dataset with id \"q0\", \"q1\", … whose dimensions are the column names; series bind with {\"datasetId\":\"q0\",\"encode\":{\"x\":\"ts\",\"y\":\"price\"}} (timestamps become a time axis). For series that do not read datasets (graph, sankey, chord, tree, treemap, sunburst, gauge, radar, funnel, heatmap tuples, axis category lists), put a placeholder where the data goes: {\"$rows\":{\"query\":0,\"shape\":S,…}} with named column mappings for each shape: tuples (columns:[…]) → [[a,b,c],…]; column (column) → [v,…]; value (column) → first row's number; items (name, value or [values]) → [{name,value}]; tree (path:[…], value, color) → nested children; links (source,target,value) → [{source,target,value}]; nodes (source,target) → [{name}]; lines (columns:[from lon, from lat, to lon, to lat], name, value) → [{coords,name,value}] for a lines series on geo. You may add your own datasets with transforms ({\"fromDatasetId\":\"q0\",\"transform\":{\"type\":\"filter\",…}}) using other ids.\n\nLAYOUT: the console lays the chart out for the panel; do not tune paddings. Grid, calendar, geo, parallel, singleAxis, matrix and the boxes of funnel/sankey/tree/treemap/graph/map, and the center/radius of pie/gauge/sunburst/chord/radar/polar, are fitted to the panel with room for their labels; only their ARRANGEMENT is kept (two grids stacked 70/30, concentric rings, a pie beside a grid). Legends, shown visualMaps and zoom sliders always sit along the bottom. A title placed inside the chart (top: '45%') is an overlay that moves with the chart (e.g. a total in a donut's middle); a title at the edge gets its own band, but the cell name is already the heading.\n\nSTYLE: the console theme sets fonts, palette, axes, tooltips and background; fonts and literal colours are REMOVED. Colour with tones: \"$positive\", \"$negative\", \"$warning\", \"$info\", \"$accent\", \"$neutral\", \"$muted\", \"$series1\"…\"$series8\", optionally with opacity \"$positive:0.3\" (anywhere a colour goes, including visualMap inRange.color and gradient colorStops).\n\nNO JAVASCRIPT: functions cannot be expressed. Formatters are string templates ({a} series, {b} name, {c} value, {d} percent, label templates also {@column}); HTML in tooltip templates is shown as text. One option scope only: timeline and media options (baseOption, options, media, timeline) are rejected; switch what a chart shows with notebook variables. Title links, tooltip DOM options and the toolbox are removed; images must be data: URIs. custom series name a built-in renderItem: barRange, areaRange, lineRange, stage, violin, contour, segmentedDoughnut or footprint. footprint draws order-flow cells: encode x = bar (time or category), y = price level; itemPayload {step: level size, dt: bar length in ms on a time axis, buy, sell: column names, poc: optional 0/1 column outlining the busiest level, ratio: imbalance ratio (default 3), color / color0 / borderColor: buy-imbalance, sell-imbalance and point-of-control colours, label: {color}}. Maps: \"world\" (geo or map series; country names as in Natural Earth).\n\nThe response lists problems found now (removed colours, unknown series types); get_cell's render_report adds problems found while drawing (e.g. encode columns missing from a dataset). Example: {\"radar\":{\"indicator\":{\"$rows\":{\"query\":0,\"shape\":\"items\",\"name\":\"metric\",\"value\":\"max\"}}},\"series\":[{\"type\":\"radar\",\"data\":[{\"name\":\"today\",\"value\":{\"$rows\":{\"query\":0,\"shape\":\"column\",\"column\":\"value\"}},\"areaStyle\":{\"color\":\"$series2:0.25\"}}]}]}",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1310,7 +1504,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set how a cell's columns read, by column name, everywhere the cell shows them: result grid text, colours and in-cell bars/meters/sparklines; preset chart tooltips and y-axis labels; stat tiles, gauges, bullets, the order book and other visuals. Also sets the grid's live mode. formats: a non-null array REPLACES all formats ([] clears them); null keeps them. grid_mode: 'stable' keeps each row in place across refreshes (by the highlight identity columns; for watchlists sorted by a moving value), 'stream' flashes rows that are new since the last refresh (trade tapes, logs; order the query newest first and LIMIT it), 'default' clears; null keeps it.",
+    "description": "Set how a cell's columns read, by column name, everywhere the cell shows them: result grid text, colours and in-cell bars/meters/sparklines; preset chart tooltips and y-axis labels; stat tiles, gauges, bullets, the order book and other visuals. Sign and threshold colours apply to numeric grid cells and the mapped value of stat tiles, gauges and bullet bars. Also sets the grid's live mode. formats: a non-null array REPLACES all formats ([] clears them); null keeps them. grid_mode: 'stable' keeps each row in place across refreshes (by the highlight identity columns; for watchlists sorted by a moving value), 'stream' flashes rows that are new since the last refresh (trade tapes, logs; order the query newest first and LIMIT it), 'default' clears; null keeps it.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1792,8 +1986,7 @@
                             "heatmap",
                             "band",
                             "rangeBar",
-                            "boxplot",
-                            "events"
+                            "boxplot"
                           ]
                         },
                         "y_columns": {
@@ -1834,27 +2027,6 @@
                         "name": {
                           "type": ["string", "null"]
                         },
-                        "events": {
-                          "type": ["object", "null"],
-                          "additionalProperties": false,
-                          "properties": {
-                            "time": {
-                              "type": ["string", "null"]
-                            },
-                            "end": {
-                              "type": ["string", "null"]
-                            },
-                            "label": {
-                              "type": ["string", "null"]
-                            },
-                            "tone": {
-                              "type": ["string", "null"],
-                              "description": "A column holding tone names (positive, warning, negative, info, accent, muted)."
-                            }
-                          },
-                          "required": ["time", "end", "label", "tone"],
-                          "description": "Only for type 'events': the statement's rows become markers on the time axis instead of a series. time = when (default the first column); end = range end (optional: without it each row is a line); label = text (default the second column)."
-                        },
                         "heatmap": {
                           "type": ["object", "null"],
                           "additionalProperties": false,
@@ -1867,7 +2039,7 @@
                             }
                           },
                           "required": ["y", "value"],
-                          "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Null = guessed (first text column, first numeric)."
+                          "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
                         },
                         "band": {
                           "type": ["object", "null"],
@@ -1918,7 +2090,7 @@
                             }
                           },
                           "required": ["min", "q1", "median", "q3", "max"],
-                          "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = guessed from names or the first five numeric columns."
+                          "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
                         },
                         "percent_stack": {
                           "type": ["boolean", "null"],
@@ -1952,7 +2124,6 @@
                         "axis",
                         "enabled",
                         "name",
-                        "events",
                         "heatmap",
                         "band",
                         "range",
@@ -2047,6 +2218,9 @@
                           "lon": {
                             "type": ["string", "null"]
                           },
+                          "group": {
+                            "type": ["string", "null"]
+                          },
                           "region": {
                             "type": ["string", "null"]
                           },
@@ -2070,6 +2244,24 @@
                             "items": {
                               "type": "string"
                             }
+                          },
+                          "sparkline": {
+                            "type": ["string", "null"]
+                          },
+                          "line": {
+                            "type": ["string", "null"]
+                          },
+                          "open": {
+                            "type": ["string", "null"]
+                          },
+                          "high": {
+                            "type": ["string", "null"]
+                          },
+                          "low": {
+                            "type": ["string", "null"]
+                          },
+                          "close": {
+                            "type": ["string", "null"]
                           }
                         },
                         "required": [
@@ -2086,15 +2278,22 @@
                           "to",
                           "lat",
                           "lon",
+                          "group",
                           "region",
                           "price",
                           "size",
                           "buy",
                           "sell",
                           "text",
-                          "path"
+                          "path",
+                          "sparkline",
+                          "line",
+                          "open",
+                          "high",
+                          "low",
+                          "close"
                         ],
-                        "description": "Column roles, by column name. Null = the default (by position or kind, see the tool description)."
+                        "description": "Map roles to SQL result column names. Omit unused optional roles."
                       },
                       "min": {
                         "type": ["number", "null"],
@@ -2104,37 +2303,132 @@
                         "type": ["number", "null"],
                         "description": "Scale maximum (gauge, bullet). Null = automatic."
                       },
-                      "sparkline_query": {
-                        "type": ["integer", "null"],
-                        "description": "stat: 0-based index of the statement whose rows (time, value[, label]) draw each tile's sparkline. Null = the second statement when there is one."
-                      },
                       "animate_digits": {
                         "type": ["boolean", "null"],
                         "description": "Stat tiles and order book: roll changed digits in the main value or mid price. Null or false is off."
                       },
-                      "buckets": {
-                        "type": ["integer", "null"],
-                        "minimum": 10,
-                        "maximum": 365,
-                        "description": "uptime: bars the time range splits into (e.g. 90 for 90 days of daily rows). Fewer are drawn when the panel is narrow. Null = 90."
-                      },
-                      "severity": {
+                      "state_mappings": {
                         "type": ["array", "null"],
+                        "description": "State timeline and Uptime exact-value mappings. A null label displays the state value. A null color uses the default swatch. For Uptime, counts_as classifies time as up, down or excluded. Null excludes the state.",
                         "items": {
                           "type": "object",
                           "additionalProperties": false,
                           "properties": {
-                            "state": {
-                              "type": "string"
-                            },
-                            "level": {
+                            "value": {
                               "type": "string",
-                              "enum": ["good", "neutral", "warning", "bad"]
+                              "minLength": 1
+                            },
+                            "color": {
+                              "type": ["string", "null"],
+                              "enum": [
+                                "red",
+                                "teal",
+                                "amber",
+                                "lime",
+                                "orange",
+                                "purple",
+                                "green",
+                                "pink",
+                                "blue",
+                                "olive",
+                                null
+                              ]
+                            },
+                            "label": {
+                              "type": ["string", "null"]
+                            },
+                            "counts_as": {
+                              "type": ["string", "null"],
+                              "enum": ["up", "down", "exclude", null]
                             }
                           },
-                          "required": ["state", "level"]
+                          "required": ["value", "color", "label", "counts_as"]
+                        }
+                      },
+                      "source": {
+                        "type": ["integer", "null"],
+                        "minimum": 0,
+                        "description": "SQL statement that supplies every column of this visualization, zero-based. Null uses the first."
+                      },
+                      "order_book": {
+                        "type": ["object", "null"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "side": {
+                            "type": ["string", "null"]
+                          },
+                          "ask_value": {
+                            "type": ["string", "null"]
+                          },
+                          "bid_value": {
+                            "type": ["string", "null"]
+                          },
+                          "total": {
+                            "type": ["string", "null"]
+                          }
                         },
-                        "description": "stateTimeline / uptime: what a state means when its name does not say (e.g. {state:'charging', level:'warning'}). Uptime = time not in a bad state. Null = by name."
+                        "required": ["side", "ask_value", "bid_value", "total"]
+                      },
+                      "footprint_trades": {
+                        "type": ["object", "null"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "bar_seconds": {
+                            "type": ["integer", "null"],
+                            "minimum": 1
+                          },
+                          "buy_value": {
+                            "type": ["string", "null"]
+                          },
+                          "sell_value": {
+                            "type": ["string", "null"]
+                          },
+                          "show_candle": {
+                            "type": ["boolean", "null"]
+                          }
+                        },
+                        "required": [
+                          "bar_seconds",
+                          "buy_value",
+                          "sell_value",
+                          "show_candle"
+                        ]
+                      },
+                      "price_interval": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0
+                      },
+                      "highlight_highest": {
+                        "type": ["boolean", "null"]
+                      },
+                      "map_mode": {
+                        "type": ["string", "null"],
+                        "enum": ["countries", "points", null],
+                        "description": "World map display mode. Null retains coordinate-based inference for older configurations."
+                      },
+                      "stat_series": {
+                        "type": ["object", "null"],
+                        "description": "Stat tiles only. Object draws one tile per series of readings. Null draws one tile per summary row.",
+                        "additionalProperties": false,
+                        "properties": {
+                          "calculation": {
+                            "type": "string",
+                            "enum": ["latest", "mean", "min", "max"]
+                          },
+                          "show_sparkline": {
+                            "type": ["boolean", "null"],
+                            "description": "Default true."
+                          },
+                          "show_change": {
+                            "type": ["boolean", "null"],
+                            "description": "Show percentage change between first and last readings. Default false."
+                          }
+                        },
+                        "required": [
+                          "calculation",
+                          "show_sparkline",
+                          "show_change"
+                        ]
                       }
                     },
                     "required": [
@@ -2142,10 +2436,17 @@
                       "columns",
                       "min",
                       "max",
-                      "sparkline_query",
                       "animate_digits",
-                      "buckets",
-                      "severity"
+
+                      "state_mappings",
+
+                      "source",
+                      "order_book",
+                      "footprint_trades",
+                      "price_interval",
+                      "highlight_highest",
+                      "map_mode",
+                      "stat_series"
                     ],
                     "description": "The component to draw."
                   },
@@ -2157,10 +2458,100 @@
                     "type": ["boolean", "null"],
                     "description": "Lay bars down: categories down the side, values across (long labels, rankings). Applies only when every drawn query is bar, stackedBar or a numeric rangeBar. Null = off."
                   },
-                  "thresholds": {
-                    "type": ["string", "null"],
-                    "enum": ["off", "lines", "bands", null],
-                    "description": "Draw the thresholds of the first column drawn on the LEFT axis whose FORMAT has them (set_cell_formats thresholds + base_tone; y columns, band edges and range ends count, percent_stack shares do not): 'lines' = dashed lines with the value, 'bands' = shaded tone bands (ok / warning / breach zones). The axis stretches to show them. Null = off."
+                  "references": {
+                    "type": ["array", "null"],
+                    "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": ["line", "band"]
+                        },
+                        "value": {
+                          "type": ["string", "number", "null"],
+                          "description": "Line position. Supply a number, UTC timestamp, category name or source column."
+                        },
+                        "from": {
+                          "type": ["string", "number", "null"],
+                          "description": "First band endpoint or source column. Null means the axis edge."
+                        },
+                        "to": {
+                          "type": ["string", "number", "null"],
+                          "description": "Second band endpoint or source column. Either endpoint can come first. At least one endpoint must be a value."
+                        },
+                        "axis": {
+                          "type": ["string", "null"],
+                          "enum": ["x", "left", "right", null]
+                        },
+                        "label": {
+                          "type": ["string", "null"]
+                        },
+                        "color": {
+                          "type": ["string", "null"],
+                          "description": "Select a named grid highlight colour. Null selects Automatic. Older dashboards can also contain tone tokens.",
+                          "enum": [
+                            "red",
+                            "teal",
+                            "amber",
+                            "lime",
+                            "orange",
+                            "purple",
+                            "green",
+                            "pink",
+                            "blue",
+                            "olive",
+                            "positive",
+                            "negative",
+                            "warning",
+                            "info",
+                            "accent",
+                            "neutral",
+                            "muted",
+                            "series1",
+                            "series2",
+                            "series3",
+                            "series4",
+                            "series5",
+                            "series6",
+                            "series7",
+                            "series8",
+                            null
+                          ]
+                        },
+                        "kind": {
+                          "type": ["string", "null"],
+                          "enum": ["number", "time", "category", null]
+                        },
+                        "source": {
+                          "type": ["integer", "null"],
+                          "minimum": 0,
+                          "description": "Zero-based SQL statement index. Null selects fixed values."
+                        },
+                        "labelColumn": {
+                          "type": ["string", "null"],
+                          "description": "A column of the source query for per-row labels. Leave label null when using this."
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "value",
+                        "from",
+                        "to",
+                        "axis",
+                        "label",
+                        "color",
+                        "kind",
+                        "source",
+                        "labelColumn"
+                      ]
+                    }
+                  },
+                  "single_query": {
+                    "type": ["integer", "null"],
+                    "minimum": -1,
+                    "description": "Draw a standalone preset from this zero-based statement. -1 enables overlays. Null preserves the current setting in a patch."
                   }
                 },
                 "required": [
@@ -2170,7 +2561,8 @@
                   "visual",
                   "custom_option_json",
                   "horizontal",
-                  "thresholds"
+                  "references",
+                  "single_query"
                 ]
               },
               "highlight_config": {

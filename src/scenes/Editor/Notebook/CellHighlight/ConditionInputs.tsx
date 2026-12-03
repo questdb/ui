@@ -7,7 +7,8 @@ import {
   type HighlightRule,
 } from "../../../../components/ResultGrid/highlight"
 import { FieldLabel, SettingsSelect } from "../CellChart/chartSettingsStyles"
-import { CompactInput, FieldError, RuleField } from "./highlightSettingsStyles"
+import { FieldError } from "../settingsDrawer/validationStyles"
+import { CompactInput, RuleField } from "./highlightSettingsStyles"
 import type { RuleErrors } from "./ruleValidation"
 
 const CHANGE_UNIT_OPTIONS = [

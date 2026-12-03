@@ -1,13 +1,9 @@
+import { queryLabel } from "../queryPreview"
 import React, { useCallback, useEffect, useState } from "react"
 import styled from "styled-components"
-import { Checkbox, Input, Text } from "../../../../components"
-import {
-  THRESHOLD_MARKS,
-  type ChartConfig,
-  type QueryChart,
-  type ThresholdMarks,
-} from "./chartTypes"
-import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
+import { LiteEditor } from "../../../../components/LiteEditor"
+import { Button, Checkbox, Input } from "../../../../components"
+import { type ChartConfig, type QueryChart } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import { groupColumns } from "./inferChartConfig"
 import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
@@ -15,10 +11,11 @@ import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
   CheckboxRow,
   Field,
-  FieldGroup,
   FieldLabel,
   IncompatibleIcon,
   SettingsSelect,
+  SettingsSection,
+  SectionTitle,
 } from "./chartSettingsStyles"
 import { QueryControls } from "./QueryControls"
 import { SettingsDrawerShell } from "../settingsDrawer/SettingsDrawerShell"
@@ -31,10 +28,6 @@ const Row = styled.div`
     flex: 1 1 0;
     min-width: 0;
   }
-`
-
-const Divider = styled.div`
-  border-top: 1px solid ${({ theme }) => theme.color.interactionNeutral};
 `
 
 const parseBound = (v: string): number | undefined => {
@@ -52,8 +45,14 @@ const candlestickMissingOhlc = (q: QueryChart | null): boolean => {
 export const chartSaveProblem = (
   draft: ChartConfig,
   pendingPieIndex?: number,
+  visibleTabs?: QueryTab[],
 ) => {
-  const index = draft.queries.findIndex(candlestickMissingOhlc)
+  const index = draft.queries.findIndex(
+    (q, i) =>
+      (draft.singleQuery === undefined || i === draft.singleQuery) &&
+      (!visibleTabs || visibleTabs.some((tab) => tab.index === i)) &&
+      candlestickMissingOhlc(q),
+  )
   if (index >= 0) return { index, reason: "ohlc_incomplete" } as const
   if (pendingPieIndex != null)
     return { index: pendingPieIndex, reason: "pie_value_missing" } as const
@@ -68,14 +67,8 @@ type PresetFieldsProps = {
   onActiveIndexChange: (index: number) => void
   saveAttempted: boolean
   telemetry?: ChartSettingsTelemetry
-  offerEvents?: boolean
-  // The cell's column formats; thresholds are offered only with them.
-  formats?: ColumnFormats
-}
-
-const THRESHOLD_LABELS: Record<ThresholdMarks, string> = {
-  lines: "Lines",
-  bands: "Shaded bands",
+  timeline?: boolean
+  notebook?: boolean
 }
 
 /** The preset chart's settings: x-axis, right axis and each query's series. */
@@ -88,11 +81,16 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   onActiveIndexChange: setActiveIndex,
   saveAttempted,
   telemetry,
-  offerEvents,
-  formats,
+  notebook,
+  timeline,
 }) => {
   const anchorTab = tabs.find(
-    (tab) => draft.queries[tab.index]?.type !== "events",
+    (tab) =>
+      draft.queries[tab.index]?.type !== "events" &&
+      !(
+        draft.queries[tab.index]?.enabled === false &&
+        draft.references?.some((r) => r.source === tab.index)
+      ),
   )
   const anchorGroups = anchorTab
     ? groupColumns(anchorTab.columns)
@@ -110,7 +108,12 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       ? (draft.queries[activeTab.index] ?? undefined)
       : undefined
 
-  const hasRight = draft.queries.some((q) => q?.axis === "right")
+  const xLabel =
+    notebook && query?.type === "pie"
+      ? "Category"
+      : timeline
+        ? "Lane"
+        : "X-axis"
 
   // An edit to the query that was waiting for a Pie value cancels the
   // conversion. Changes to other queries and chart-wide options keep it.
@@ -142,8 +145,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       ),
     })
 
-  const offered = chartOptionsOffered(draft, tabs, formats ?? {})
-  const thresholdColumn = offered.thresholdColumn
+  const offered = chartOptionsOffered(draft, tabs)
 
   const setQuery = (index: number, next: QueryChart) =>
     updateDraft({
@@ -154,10 +156,10 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   return (
     <>
       <Field>
-        <FieldLabel>X-axis</FieldLabel>
+        <FieldLabel>{xLabel}</FieldLabel>
         <SettingsSelect
           name="x-axis"
-          ariaLabel="X-axis"
+          ariaLabel={xLabel}
           value={draft.xColumn ?? ""}
           placeholder="Select column"
           onValueChange={(value) => changeXColumn(value || null)}
@@ -168,113 +170,16 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         />
       </Field>
 
-      {offered.lieDown && (
-        <CheckboxRow>
-          <Checkbox
-            checked={draft.horizontal === true}
-            onChange={(e) =>
-              updateDraft({
-                ...draft,
-                horizontal: e.target.checked || undefined,
-              })
-            }
-          />
-          Horizontal bars ({draft.xColumn ?? "x"} down the side)
-        </CheckboxRow>
-      )}
-
-      {formats && offered.thresholds && (
-        <FieldGroup>
-          <Field>
-            <FieldLabel>Thresholds</FieldLabel>
-            <SettingsSelect
-              name="thresholds"
-              ariaLabel="Thresholds"
-              value={draft.thresholds ?? ""}
-              onValueChange={(value) =>
-                updateDraft({
-                  ...draft,
-                  thresholds: (value || undefined) as
-                    | ThresholdMarks
-                    | undefined,
-                })
-              }
-              options={[
-                { label: "Off", value: "" },
-                ...THRESHOLD_MARKS.map((mark) => ({
-                  label: THRESHOLD_LABELS[mark],
-                  value: mark,
-                })),
-              ]}
-            />
-          </Field>
-          <Text color="contentSecondary" size="xs" lineHeight="1.3">
-            {thresholdColumn
-              ? `From the thresholds in ${thresholdColumn}'s format.`
-              : "Drawn from the format thresholds of a column on the left axis; add them under Formats."}
-          </Text>
-        </FieldGroup>
-      )}
-
-      {hasRight && (
-        <FieldGroup>
-          <FieldLabel>Right axis</FieldLabel>
-          <Input
-            name="right-axis-name"
-            placeholder="Name (e.g. RSI)"
-            value={draft.rightAxis?.name ?? ""}
-            onChange={(e) =>
-              updateDraft({
-                ...draft,
-                rightAxis: { ...draft.rightAxis, name: e.target.value },
-              })
-            }
-          />
-          <Row>
-            <Input
-              name="right-axis-min"
-              type="number"
-              placeholder="min"
-              value={draft.rightAxis?.min ?? ""}
-              onChange={(e) =>
-                updateDraft({
-                  ...draft,
-                  rightAxis: {
-                    ...draft.rightAxis,
-                    min: parseBound(e.target.value),
-                  },
-                })
-              }
-            />
-            <Input
-              name="right-axis-max"
-              type="number"
-              placeholder="max"
-              value={draft.rightAxis?.max ?? ""}
-              onChange={(e) =>
-                updateDraft({
-                  ...draft,
-                  rightAxis: {
-                    ...draft.rightAxis,
-                    max: parseBound(e.target.value),
-                  },
-                })
-              }
-            />
-          </Row>
-        </FieldGroup>
-      )}
-
       {tabs.length > 1 && (
-        <>
-          <Divider />
-          <FieldLabel>Queries</FieldLabel>
+        <SettingsSection>
+          <SectionTitle>Queries</SectionTitle>
           <SettingsTabStrip role="tablist" aria-label="Chart queries">
             {tabs.map((t) => (
               <SettingsTab
                 key={t.index}
                 type="button"
-                $active={t.index === activeIndex}
+                $active={t.index === activeTab?.index}
+                aria-selected={t.index === activeTab?.index}
                 role="tab"
                 onClick={() => setActiveIndex(t.index)}
                 title={
@@ -283,34 +188,132 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
                     : `${t.query}\n\n(x-axis incompatible — excluded)`
                 }
               >
-                {t.label}
+                {queryLabel(t.index)}
                 {!t.compatible && <IncompatibleIcon size={14} weight="fill" />}
               </SettingsTab>
             ))}
           </SettingsTabStrip>
-        </>
+        </SettingsSection>
+      )}
+
+      {activeTab && (
+        <LiteEditor
+          key={activeTab.index}
+          value={activeTab.query}
+          maxHeight={120}
+        />
       )}
 
       {activeTab && query && (
         <QueryControls
+          rangeKind={notebook ? (timeline ? "temporal" : "numeric") : undefined}
+          typeMode={
+            notebook
+              ? tabs.length > 1 && !isAnchorTab
+                ? "overlay"
+                : "hidden"
+              : undefined
+          }
           activeTab={activeTab}
           query={query}
           xColumn={isAnchorTab ? draft.xColumn : activeTab.xColumn}
-          anchorLabel={anchorTab?.label ?? "Q1"}
+          anchorLabel={queryLabel(anchorTab?.index ?? 0)}
           isAnchorTab={isAnchorTab}
           ohlcError={saveAttempted && candlestickMissingOhlc(query)}
           choosingPieValue={pendingPieIndex === activeTab.index}
           onRequestPieValue={() => onChange(draft, activeTab.index)}
           pieValueError={saveAttempted}
           onUpdateQuery={(patch) => updateQuery(activeTab.index, patch)}
-          onSetQuery={(next) => setQuery(activeTab.index, next)}
           telemetry={telemetry}
-          // Markers need a time axis to sit on.
-          offerEvents={
-            offerEvents &&
-            anchorGroups.temporal.some((c) => c.name === draft.xColumn)
-          }
         />
+      )}
+      {activeTab && activeTab.index === offered.rightAxisQueryIndex && (
+        <SettingsSection>
+          <SectionTitle>Right axis</SectionTitle>
+          <Field>
+            <FieldLabel>Name</FieldLabel>
+            <Input
+              name="right-axis-name"
+              placeholder="e.g. RSI"
+              value={draft.rightAxis?.name ?? ""}
+              onChange={(e) =>
+                updateDraft({
+                  ...draft,
+                  rightAxis: { ...draft.rightAxis, name: e.target.value },
+                })
+              }
+            />
+          </Field>
+          <Row>
+            <Field>
+              <FieldLabel>Minimum</FieldLabel>
+              <Input
+                name="right-axis-min"
+                type="number"
+                placeholder="Automatic"
+                value={draft.rightAxis?.min ?? ""}
+                onChange={(e) =>
+                  updateDraft({
+                    ...draft,
+                    rightAxis: {
+                      ...draft.rightAxis,
+                      min: parseBound(e.target.value),
+                    },
+                  })
+                }
+              />
+            </Field>
+            <Field>
+              <FieldLabel>Maximum</FieldLabel>
+              <Input
+                name="right-axis-max"
+                type="number"
+                placeholder="Automatic"
+                value={draft.rightAxis?.max ?? ""}
+                onChange={(e) =>
+                  updateDraft({
+                    ...draft,
+                    rightAxis: {
+                      ...draft.rightAxis,
+                      max: parseBound(e.target.value),
+                    },
+                  })
+                }
+              />
+            </Field>
+          </Row>
+        </SettingsSection>
+      )}
+
+      {offered.lieDown && (
+        <SettingsSection>
+          <SectionTitle>Display</SectionTitle>
+
+          <CheckboxRow>
+            <Checkbox
+              checked={draft.horizontal === true}
+              onChange={(e) =>
+                updateDraft({
+                  ...draft,
+                  horizontal: e.target.checked || undefined,
+                })
+              }
+            />
+            Horizontal bars ({draft.xColumn ?? "x"} down the side)
+          </CheckboxRow>
+        </SettingsSection>
+      )}
+      {activeTab && query && (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            telemetry?.onResetAuto?.(query.type)
+            setQuery(activeTab.index, activeTab.inferredChart)
+          }}
+        >
+          Reset all settings
+        </Button>
       )}
     </>
   )

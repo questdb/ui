@@ -1,3 +1,6 @@
+import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
+import type { Tone } from "../../../../utils/formats/columnFormat"
+
 export const CHART_TYPES = [
   "line",
   "area",
@@ -16,6 +19,8 @@ export const CHART_TYPES = [
 ] as const
 
 export type ChartType = (typeof CHART_TYPES)[number]
+
+export const DEFAULT_CANDLESTICK_SERIES_NAME = "OHLC"
 
 export type ColumnRole = "temporal" | "numeric" | "categorical" | "other"
 
@@ -51,7 +56,7 @@ export type QueryChart = {
   enabled?: boolean
   name?: string
   // type "events": this statement's rows are markers on the time axis, not a
-  // series. Each column defaults by position: time, then label.
+  // series. Column roles refer to result names.
   events?: EventColumns
 }
 
@@ -60,8 +65,19 @@ export type PieShape = (typeof PIE_SHAPES)[number]
 
 export type ScatterColumns = { size?: string; color?: string }
 
-export const THRESHOLD_MARKS = ["lines", "bands"] as const
-export type ThresholdMarks = (typeof THRESHOLD_MARKS)[number]
+export type ChartReference = {
+  type: "line" | "band"
+  axis?: "x" | SeriesAxis
+  kind?: "number" | "time" | "category"
+  source?: number
+  labelColumn?: string
+  label?: string
+  color?: HighlightHue | Tone
+  // Query-backed positions name a column. Null is an explicit plot edge.
+  value?: number | string
+  from?: number | string | null
+  to?: number | string | null
+}
 
 export type HeatmapColumns = { y: string; value: string }
 export type BandColumns = { lower: string; upper: string }
@@ -77,8 +93,8 @@ export type BoxColumns = {
 /** The columns each of these types reads, and what each is called. */
 export const ROLE_COLUMNS = {
   heatmap: [
-    ["y", "Y (rows)"],
-    ["value", "Value (colour)"],
+    ["y", "Y-axis"],
+    ["value", "Cell value"],
   ],
   band: [
     ["lower", "Lower edge"],
@@ -121,14 +137,15 @@ export type EventColumns = {
 }
 
 export type ChartConfig = {
+  // A standalone preset reads this SQL statement even if earlier ones fail.
+  singleQuery?: number
   xColumn: string | null
   queries: (QueryChart | null)[]
   rightAxis?: { name?: string; min?: number; max?: number }
   // Bars lying along y: the x column runs down the side. Only when every
   // series is a bar, stacked bar or range bar.
   horizontal?: boolean
-  // The left axis's format thresholds drawn as lines or shaded bands.
-  thresholds?: ThresholdMarks
+  references?: ChartReference[]
   // A component (stat tile, order book, gauge, ...) drawn from the cell's
   // statements instead of the preset chart.
   visual?: VisualConfig
@@ -158,12 +175,17 @@ export const VISUAL_TYPES = [
 
 export type VisualType = (typeof VISUAL_TYPES)[number]
 
-// Column roles a visual reads. Every role defaults by position when unset, so
-// a query that returns its columns in the documented order needs no mapping.
+// Column roles refer to SQL result names. Path lists the selected hierarchy levels in order.
 export type VisualColumns = {
   value?: string
   label?: string
   // stat: a line of context under the value, e.g. "254 use WAL".
+  sparkline?: string
+  line?: string
+  open?: string
+  high?: string
+  low?: string
+  close?: string
   caption?: string
   change?: string
   target?: string
@@ -177,6 +199,7 @@ export type VisualColumns = {
   lat?: string
   lon?: string
   region?: string
+  group?: string
   price?: string
   size?: string
   buy?: string
@@ -184,18 +207,122 @@ export type VisualColumns = {
   text?: string
 }
 
+export type OrderBookConfig = {
+  side?: string
+  askValue?: string
+  bidValue?: string
+  total?: string
+}
+
+export const STAT_CALCULATIONS = ["latest", "mean", "min", "max"] as const
+export type StatCalculation = (typeof STAT_CALCULATIONS)[number]
+export const isStatCalculation = (value: unknown): value is StatCalculation =>
+  STAT_CALCULATIONS.some((calculation) => calculation === value)
+
+export type StatSeries = {
+  calculation: StatCalculation
+  showSparkline?: boolean
+  showChange?: boolean
+}
+
+export type UptimeClass = "up" | "down" | "exclude"
+
+export const isUptimeClass = (value: unknown): value is UptimeClass =>
+  value === "up" || value === "down" || value === "exclude"
+
+export const hasStateMappings = (type: VisualType) =>
+  type === "stateTimeline" || type === "uptime"
+
+export type StateMapping = {
+  countsAs?: UptimeClass
+  value: string
+  color?: HighlightHue
+  label?: string
+}
+
+// Preserve explicit mappings from dashboards saved with the severity editor.
+export const mappingsFromSeverity = (
+  severity: Record<string, StateSeverity>,
+  type: VisualType,
+): StateMapping[] =>
+  Object.entries(severity).map(([value, level]) => ({
+    value,
+    ...(type === "uptime" && { countsAs: level === "bad" ? "down" : "up" }),
+    color: (
+      {
+        good: "green",
+        warning: "amber",
+        bad: "red",
+        neutral: undefined,
+      } as const
+    )[level],
+  }))
+
+export const stateMappingProblem = (mappings: StateMapping[] = []) => {
+  const seen = new Set<string>()
+  for (const { value } of mappings) {
+    if (!value.length) return "Enter a state value for each mapping."
+    if (seen.has(value))
+      return `State value "${value}" has more than one mapping.`
+    seen.add(value)
+  }
+}
+
+export type MapMode = "countries" | "points"
+
+export type FootprintTrades = {
+  barSeconds?: number
+  buyValue?: string
+  sellValue?: string
+  showCandle?: boolean
+}
+
+export const footprintTradeProblem = (trades: FootprintTrades) => {
+  const { barSeconds = 300, buyValue = "buy", sellValue = "sell" } = trades
+  if (
+    !Number.isSafeInteger(barSeconds) ||
+    barSeconds < 1 ||
+    !Number.isSafeInteger(barSeconds * 1000)
+  )
+    return "Bar interval must be a positive whole number of seconds."
+  if (!buyValue || !sellValue || buyValue === sellValue)
+    return "Enter two different, non-empty values for the buy and sell sides."
+}
+
 export type VisualConfig = {
+  footprintTrades?: FootprintTrades
+  priceInterval?: number
+  highlightHighest?: boolean
+  mapMode?: MapMode
+  stateMappings?: StateMapping[]
+  // Present for one tile per series. Row summaries keep their original mappings.
+  statSeries?: StatSeries
+  source?: number
+  book?: OrderBookConfig
   type: VisualType
   columns?: VisualColumns
   min?: number
   max?: number
-  // stat: the statement whose rows draw the sparkline (time, value).
-  sparklineQuery?: number
   animateDigits?: boolean
-  // uptime: how many bars the time range splits into (fewer when narrow).
-  buckets?: number
-  // stateTimeline / uptime: what a state means, when its name does not say.
-  severity?: Record<string, StateSeverity>
+}
+
+export const CANDLE_ROLES = ["open", "high", "low", "close"] as const
+
+export const footprintMappingProblem = (
+  visual: VisualConfig,
+): string | undefined => {
+  if (visual.type !== "footprint") return
+  if (visual.footprintTrades)
+    return footprintTradeProblem(visual.footprintTrades)
+  const mapped = CANDLE_ROLES.map((role) => visual.columns?.[role]).filter(
+    Boolean,
+  )
+  if (
+    mapped.length &&
+    (mapped.length !== CANDLE_ROLES.length ||
+      new Set(mapped).size !== mapped.length)
+  )
+    return "Map four distinct OHLC columns to show candles, or clear all four."
 }
 
 export const STATE_SEVERITIES = ["good", "neutral", "warning", "bad"] as const

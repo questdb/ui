@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
   bucketLanes,
-  bucketSeverity,
+  bucketState,
   latestStateByLane,
   readStateSegments,
-  severityOf,
   uptimeByLane,
 } from "./stateSegments"
 import type { StatementRows } from "./statementRows"
@@ -28,6 +27,29 @@ it("does not infer end times when an explicitly bound end column is missing", ()
     lanes: ["db"],
   })
 })
+
+it.each(["stateTimeline", "uptime"] as const)(
+  "draws a single %s from a timestamp and a state value",
+  (type) => {
+    const read = readStateSegments(
+      { type },
+      {
+        columns: [
+          { name: "ts", type: "TIMESTAMP_NS" },
+          { name: "mode", type: "SYMBOL" },
+        ],
+        rows: [
+          ["2026-01-01T00:00:00Z", "moving"],
+          ["2026-01-01T00:01:00Z", "parked"],
+        ],
+      },
+    )
+    expect(read).toMatchObject({
+      lanes: ["mode"],
+      states: ["moving", "parked"],
+    })
+  },
+)
 
 it("keeps the latest state per lane, preferring the last row on a tie", () => {
   // Given interleaved segments and two reports at the newest timestamp
@@ -109,6 +131,12 @@ describe("readStateSegments", () => {
 })
 
 describe("uptime buckets", () => {
+  const mappings = new Map([
+    ["up", { value: "up", countsAs: "up" as const }],
+    ["down", { value: "down", countsAs: "down" as const }],
+    ["offline", { value: "offline", countsAs: "down" as const }],
+    ["maintenance", { value: "maintenance", countsAs: "exclude" as const }],
+  ])
   it("colours a bucket by its worst state and counts uptime by time", () => {
     // Given 4 hours: up, down for one hour, up
     const read = readStateSegments(
@@ -127,14 +155,14 @@ describe("uptime buckets", () => {
     const buckets = bucketLanes(read, 5).get("db") ?? []
 
     // Then
-    expect(buckets.map((b) => bucketSeverity(b))).toEqual([
-      "good",
-      "bad",
-      "good",
-      "good",
-      "good",
+    expect(buckets.map((b) => bucketState(b, mappings))).toEqual([
+      "up",
+      "down",
+      "up",
+      "up",
+      "up",
     ])
-    expect(uptimeByLane(read.segments).get("db")).toBeCloseTo(0.8)
+    expect(uptimeByLane(read.segments, mappings).get("db")).toBeCloseTo(0.8)
   })
 
   it("counts a lane's newest sample, also when every lane has one there", () => {
@@ -152,29 +180,57 @@ describe("uptime buckets", () => {
 
     // When / Then the down sample shows in the last bucket and the uptime
     expect(
-      (bucketLanes(read, 2).get("a") ?? []).map((b) => bucketSeverity(b)),
-    ).toEqual(["good", "bad"])
-    expect(uptimeByLane(read.segments).get("a")).toBeCloseTo(0.5)
-    expect(uptimeByLane(read.segments).get("b")).toBe(1)
+      (bucketLanes(read, 2).get("a") ?? []).map((b) =>
+        bucketState(b, mappings),
+      ),
+    ).toEqual(["up", "down"])
+    expect(uptimeByLane(read.segments, mappings).get("a")).toBeCloseTo(0.5)
+    expect(uptimeByLane(read.segments, mappings).get("b")).toBe(1)
   })
 
   it("counts overlapping coverage once and treats any simultaneous bad state as down", () => {
-    const uptime = uptimeByLane([
-      { lane: "db", state: "offline", start: 40, end: 60 },
-      { lane: "db", state: "up", start: 0, end: 60 },
-      { lane: "db", state: "down", start: 30, end: 50 },
-      { lane: "replica", state: "up", start: 30, end: 60 },
-      { lane: "invalid", state: "up", start: 60, end: 30 },
-    ])
+    const uptime = uptimeByLane(
+      [
+        { lane: "db", state: "offline", start: 40, end: 60 },
+        { lane: "db", state: "up", start: 0, end: 60 },
+        { lane: "db", state: "down", start: 30, end: 50 },
+        { lane: "replica", state: "up", start: 30, end: 60 },
+        { lane: "invalid", state: "up", start: 60, end: 30 },
+      ],
+      mappings,
+    )
     expect(uptime.get("db")).toBe(0.5)
     expect(uptime.get("replica")).toBe(1)
     expect(uptime.has("invalid")).toBe(false)
   })
 
-  it("lets a severity override name what a state means", () => {
-    // Given / When / Then
-    expect(severityOf("picking")).toBe("neutral")
-    expect(severityOf("picking", { picking: "good" })).toBe("good")
-    expect(severityOf("Offline")).toBe("bad")
+  it("excludes gaps, unmapped values and explicitly excluded states from uptime", () => {
+    // Given a lane with 50 up, 5 down, 5 excluded, an unknown state and a gap
+    const segments = [
+      { lane: "db", state: "up", start: 0, end: 50 },
+      { lane: "db", state: "down", start: 50, end: 55 },
+      { lane: "db", state: "maintenance", start: 55, end: 60 },
+      { lane: "db", state: "running", start: 65, end: 70 },
+      { lane: "other", state: "running", start: 0, end: 70 },
+    ]
+    // When / Then only classified time contributes
+    expect(uptimeByLane(segments, mappings)).toEqual(new Map([["db", 50 / 55]]))
+  })
+
+  it("selects the longest outage even in a mostly healthy bar, otherwise the longest observed state", () => {
+    // Given a short outage among longer stretches
+    const time = new Map([
+      ["up", 90],
+      ["offline", 1],
+      ["down", 2],
+      ["unknown", 95],
+    ])
+    // When / Then outages take precedence even when shorter
+    expect(bucketState({ from: 0, to: 200, time }, mappings)).toBe("down")
+    time.delete("down")
+    time.delete("offline")
+    expect(bucketState({ from: 0, to: 200, time }, mappings)).toBe("unknown")
+    time.clear()
+    expect(bucketState({ from: 0, to: 200, time }, mappings)).toBeNull()
   })
 })

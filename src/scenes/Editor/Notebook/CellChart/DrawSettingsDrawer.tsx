@@ -1,3 +1,4 @@
+import { queryLabel } from "../queryPreview"
 import React, {
   lazy,
   Suspense,
@@ -9,15 +10,23 @@ import React, {
   useState,
 } from "react"
 import styled from "styled-components"
-import { XCircleIcon } from "@phosphor-icons/react"
+import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import { Spinner, Text } from "../../../../components"
 import {
-  NotebookViewToggle,
-  NotebookViewToggleSegment,
-} from "../NotebookViewToggle"
-import type { ChartConfig } from "./chartTypes"
+  CHART_TYPES,
+  VISUAL_TYPES,
+  type ChartConfig,
+  type ChartType,
+  type QueryChart,
+  type VisualType,
+} from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
-import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import {
+  isGuideOnly,
+  sharesXAxis,
+  xRoleOf,
+  type QueryTab,
+} from "../DrawCanvas/drawCanvasUtils"
 import type { StatementRows } from "../visuals/statementRows"
 import {
   SettingsDrawerShell,
@@ -28,6 +37,15 @@ import {
   chartSaveProblem,
   savePayloadOf,
 } from "./ChartSettingsDrawer"
+import { TYPE_LABELS, chartTypePatch } from "./QueryControls"
+import {
+  VISUAL_CATALOG,
+  isHierarchyVisual,
+  visualColumnsOf,
+} from "../visuals/visualCatalog"
+import { SourceSelect } from "./SourceSelect"
+import { Field, FieldLabel, SettingsSelect } from "./chartSettingsStyles"
+import { drawsAlone } from "./buildEchartsOption"
 import { ComponentSettings } from "./ComponentSettings"
 import { ChartCodeBoundary } from "./lazyCharts"
 import { chartOptionsOffered } from "./chartOptions"
@@ -45,17 +63,14 @@ import {
 import { QuestContext } from "../../../../providers/QuestProvider"
 import { useNotebookSettings } from "../NotebookProvider"
 import { normalizeVariables } from "../declareUtils"
-import { classifyColumn } from "./inferChartConfig"
+import { classifyColumn, guessRoleColumns } from "./inferChartConfig"
 import type { NotebookVariable } from "../../../../store/notebook"
 import {
-  DRAW_KINDS,
   draftOf,
   sameDrawSettings,
   settingsOf,
-  starterCustomOption,
   supportsInteractions,
   type DrawDraft,
-  type DrawKind,
   type DrawSettings,
 } from "./drawSettings"
 
@@ -67,32 +82,42 @@ const CustomOptionSettings = lazy(() =>
   })),
 )
 
-const KindSwitch = styled(NotebookViewToggle)`
-  display: flex;
-  width: 100%;
+const GuideSettings = lazy(() =>
+  import("./GuideSettings").then((m) => ({ default: m.GuideSettings })),
+)
 
-  & > button {
-    flex: 1 1 0;
-  }
+const visualizationOptions = [
+  ...CHART_TYPES.filter((type) => type !== "events").map((type) => ({
+    value: type,
+    label: TYPE_LABELS[type],
+  })),
+  { value: "gantt", label: "Gantt" },
+  ...VISUAL_CATALOG.map(({ type, label }) => ({ value: type, label })),
+  {
+    value: "custom",
+    label: "Custom chart (ECharts JSON)",
+    dividerBefore: true,
+  },
+]
+
+const LoadingStage = styled.div`
+  flex: 1;
+  display: grid;
+  place-items: center;
 `
 
-const SaveError = styled.div`
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
+const loadingSettings = (
+  <LoadingStage role="status" aria-label="Loading chart settings">
+    <Spinner size={18} />
+  </LoadingStage>
+)
 
-  svg {
-    flex-shrink: 0;
-    margin-top: 0.15rem;
-    color: ${({ theme }) => theme.color.statusDanger};
-  }
-`
-
-type Section = "chart" | "formats" | "interactions"
+type Section = "chart" | "guides" | "formats" | "interactions"
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "chart", label: "Chart" },
   { id: "formats", label: "Formats" },
+  { id: "guides", label: "Guides" },
   { id: "interactions", label: "Interactions" },
 ]
 
@@ -102,14 +127,6 @@ const TYPE_NAMES: Partial<Record<string, string>> = {
   boxplot: "box plot",
 }
 
-const KIND_HINTS: Record<DrawKind, string> = {
-  chart:
-    "A preset chart: lines, areas, bars, scatter, pie, candlesticks, heatmaps, bands, range bars, box plots.",
-  component:
-    "A dashboard component: stat tiles, gauges, an order book, uptime bars, maps and more.",
-  custom: "An ECharts option you write as JSON, for charts no preset draws.",
-}
-
 type Props = {
   open: boolean
   onClose: () => void
@@ -117,6 +134,7 @@ type Props = {
   initialDraft: DrawDraft | null
   onDraftChange: (draft: DrawDraft) => void
   appearInPlace: boolean
+  queries?: string[]
   tabs: QueryTab[]
   // What the cell saved, and the preset chart it resolves to.
   saved: DrawSettings
@@ -134,6 +152,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   onDraftChange,
   appearInPlace,
   tabs,
+  queries: sql,
   saved,
   effective,
   statements,
@@ -141,7 +160,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   telemetry,
 }) => {
   const [draft, setDraft] = useState<DrawDraft>(
-    () => initialDraft ?? draftOf(saved, effective),
+    () => initialDraft ?? draftOf(saved, effective, statements[0]?.columns),
   )
   const [activeIndex, setActiveIndex] = useState<number>(tabs[0]?.index ?? 0)
   const [saveAttempted, setSaveAttempted] = useState(false)
@@ -178,13 +197,13 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const justOpened = open && !wasOpenRef.current
     wasOpenRef.current = open
     if (!justOpened) return
-    updateDraft(draftOf(saved, effective))
+    updateDraft(draftOf(saved, effective, statements[0]?.columns))
     setActiveIndex(tabs[0]?.index ?? 0)
     setSaveAttempted(false)
     setSection("chart")
     setInteractionsChecked(false)
     setServerProblems(null)
-  }, [open, saved, effective, tabs, updateDraft])
+  }, [open, saved, effective, statements, tabs, updateDraft])
 
   const dismiss = useCallback(
     (method: SettingsDismissMethod) => {
@@ -194,15 +213,222 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     [telemetry, onClose],
   )
 
-  // A drag sets a time window on a preset chart over time.
-  const anchorTab = tabs.find(
-    (tab) => draft.chart.queries[tab.index]?.type !== "events",
+  const queries =
+    sql ??
+    Array.from(
+      {
+        length: Math.max(
+          draft.chart.queries.length,
+          statements.length,
+          (tabs.at(-1)?.index ?? -1) + 1,
+        ),
+      },
+      (_, i) => tabs.find((t) => t.index === i)?.query ?? "",
+    )
+  const standalone = draft.chart.singleQuery
+  const seriesTabs = tabs.filter(
+    (t) =>
+      draft.chart.queries[t.index]?.type !== "events" &&
+      !isGuideOnly(draft.chart, t.index, queries.length),
   )
+  const anchorTab =
+    standalone === undefined
+      ? seriesTabs[0]
+      : tabs.find((t) => t.index === standalone)
+  const anchorIndex = standalone ?? anchorTab?.index ?? 0
+  const mainQuery = draft.chart.queries[anchorIndex]
+  const ownType =
+    mainQuery &&
+    drawsAlone({
+      type: mainQuery.type,
+      columns: anchorTab?.columns ?? [],
+      roles: mainQuery.range,
+    })
+  const single = standalone ?? (ownType ? anchorIndex : undefined)
+  const tabAt = (index: number) => tabs.find((t) => t.index === index)
+  const anchorKind = xRoleOf(anchorTab?.columns ?? [], draft.chart.xColumn)
+  const overlayTabs = tabs.map((t) => ({
+    ...t,
+    compatible:
+      t.index === anchorIndex ||
+      (draft.chart.queries[t.index]?.type === "events"
+        ? anchorKind === "temporal"
+        : sharesXAxis(anchorKind, xRoleOf(t.columns, t.xColumn))),
+  }))
+  const fieldTabs =
+    single !== undefined
+      ? tabs
+          .filter((t) => t.index === single)
+          .map((t) => ({ ...t, compatible: true }))
+      : overlayTabs.filter((t) => t.compatible)
+  const excluded =
+    single === undefined ? overlayTabs.filter((t) => !t.compatible) : []
+  const fieldIndex =
+    single ??
+    fieldTabs.find((t) => t.index === activeIndex)?.index ??
+    fieldTabs[0]?.index ??
+    0
+  const timelineSelected =
+    mainQuery?.type === "rangeBar" && single !== undefined
+  const builtInType =
+    draft.visual?.type ??
+    (timelineSelected ? "gantt" : (mainQuery?.type ?? "line"))
+  const selectedType = draft.kind === "custom" ? "custom" : builtInType
+  const supportsGuides =
+    draft.kind === "chart"
+      ? selectedType !== "pie"
+      : draft.kind === "component" &&
+        [
+          "stateTimeline",
+          "footprint",
+          "volumeProfile",
+          "liquidityHeatmap",
+        ].includes(selectedType)
+  const selectedLabel = visualizationOptions.find(
+    (option) => option.value === selectedType,
+  )?.label
+  const updatePreset = (next: DrawDraft) => {
+    const edited = new Set(draft.editedSeries)
+    next.chart.queries.forEach((q, i) => {
+      if (q !== draft.chart.queries[i]) edited.add(i)
+    })
+    updateDraft({ ...next, editedSeries: [...edited] })
+  }
+  const choosePreset = (
+    type: ChartType,
+    index: number,
+    timeline = false,
+    forceSingle = false,
+  ) => {
+    const tab = tabAt(index)
+    const columns = tab?.columns ?? statements[index]?.columns ?? []
+    const prev = (forceSingle ? mainQuery : undefined) ??
+      draft.chart.queries[index] ??
+      tab?.inferredChart ?? { type: "line" as const, yColumns: [] }
+    const laneColumns = columns.filter(
+      (column) => classifyColumn(column) === "categorical",
+    )
+    const xColumn = forceSingle
+      ? draft.chart.xColumn
+      : timeline
+        ? (laneColumns.find((column) => column.name === draft.chart.xColumn)
+            ?.name ?? (laneColumns.length === 1 ? laneColumns[0].name : null))
+        : index === anchorIndex
+          ? draft.chart.xColumn
+          : (tab?.xColumn ?? null)
+    const patch = chartTypePatch(type, prev, columns, xColumn)
+    const next = patch ? { ...prev, ...patch } : { ...prev }
+    delete next.enabled
+
+    if (!forceSingle && type === "rangeBar") {
+      const group = columns.filter(
+        (column) =>
+          classifyColumn(column) === (timeline ? "temporal" : "numeric"),
+      )
+      if (
+        timeline ||
+        !group.some((column) => column.name === next.range?.start)
+      ) {
+        next.range = guessRoleColumns(
+          "rangeBar",
+          group,
+          null,
+        ) as QueryChart["range"]
+      }
+    }
+    const alone =
+      forceSingle || timeline || ["pie", "heatmap", "boxplot"].includes(type)
+    const chart = { ...draft.chart, queries: [...draft.chart.queries], xColumn }
+    if (alone) chart.singleQuery = index
+    else delete chart.singleQuery
+    chart.queries[index] = next
+    if (
+      alone &&
+      index !== standalone &&
+      standalone !== undefined &&
+      standalone < queries.length
+    )
+      chart.queries[standalone] = tabAt(standalone)?.inferredChart ?? null
+    if (!alone && index !== anchorIndex && mainQuery && ownType)
+      chart.queries[anchorIndex] = tabAt(anchorIndex)?.inferredChart ?? null
+    telemetry?.onTypeChange?.(prev.type, type)
+    setActiveIndex(index)
+    updatePreset({
+      ...draft,
+      kind: "chart",
+      visual: null,
+      chart,
+      chartEdited: true,
+      pendingPieIndex: !patch && type === "pie" ? index : undefined,
+    })
+  }
+  const chooseVisualization = (value: string) => {
+    if (value === selectedType) return
+    if (value === "custom") {
+      updateDraft({ ...draft, kind: "custom" })
+      return
+    }
+    if (draft.kind === "custom" && value === builtInType) {
+      updateDraft({ ...draft, kind: draft.visual ? "component" : "chart" })
+      return
+    }
+    const index = draft.visual ? (draft.visual.source ?? 0) : fieldIndex
+    if ((VISUAL_TYPES as readonly string[]).includes(value)) {
+      const type = value as VisualType
+      if (
+        draft.visual &&
+        isHierarchyVisual(draft.visual.type) &&
+        isHierarchyVisual(type)
+      ) {
+        updateDraft({
+          ...draft,
+          kind: "component",
+          visual: { ...draft.visual, type },
+        })
+        return
+      }
+      const columns = statements[index]?.columns ?? tabAt(index)?.columns ?? []
+      const visual =
+        type === "stat"
+          ? { type, statSeries: { calculation: "latest" as const } }
+          : type === "map"
+            ? { type, mapMode: "countries" as const }
+            : type === "footprint"
+              ? { type, footprintTrades: {} }
+              : { type }
+      const mapped = visualColumnsOf(visual, columns)
+      updateDraft({
+        ...draft,
+        kind: "component",
+        visual: {
+          ...visual,
+          source: index,
+          ...(Object.keys(mapped).length ? { columns: mapped } : {}),
+          ...(type === "orderBook"
+            ? {
+                book: {
+                  ...(columns.some((c) => c.name === "side")
+                    ? { side: "side" }
+                    : {}),
+                },
+              }
+            : {}),
+        },
+      })
+    } else {
+      const alone = ["pie", "heatmap", "boxplot", "gantt"].includes(value)
+      choosePreset(
+        value === "gantt" ? "rangeBar" : (value as ChartType),
+        alone ? index : (seriesTabs[0]?.index ?? 0),
+        value === "gantt",
+      )
+    }
+  }
   const anchorX = anchorTab?.columns.find((c) => c.name === draft.chart.xColumn)
   const anchorQuery = anchorTab && draft.chart.queries[anchorTab.index]
   const lying =
     draft.chart.horizontal === true &&
-    chartOptionsOffered(draft.chart, tabs, {}).lieDown
+    chartOptionsOffered(draft.chart, tabs).lieDown
   const rangeStart = anchorTab?.columns.find(
     (c) => c.name === anchorQuery?.range?.start,
   )
@@ -237,20 +463,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
             }
           : { available: true as const }
 
-  const switchKind = (kind: DrawKind) => {
-    if (kind === draft.kind) return
-    updateDraft({
-      ...draft,
-      kind,
-      visual:
-        kind === "component" && !draft.visual ? { type: "stat" } : draft.visual,
-      customJson:
-        kind === "custom" && draft.customJson.trim() === ""
-          ? JSON.stringify(starterCustomOption(draft.chart, tabs), null, 2)
-          : draft.customJson,
-    })
-  }
-
   const interactionProblems = interactionsChecked
     ? (interactionErrors(draft, variables) ?? serverProblems)
     : null
@@ -276,7 +488,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       ? original
       : { ...original, interactions: undefined }
     if (draft.kind === "chart") {
-      const problem = chartSaveProblem(draft.chart, draft.pendingPieIndex)
+      const problem = chartSaveProblem(
+        draft.chart,
+        draft.pendingPieIndex,
+        fieldTabs,
+      )
       if (problem) {
         telemetry?.onSaveBlocked?.(problem.reason)
         setSaveAttempted(true)
@@ -313,7 +529,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const result = settingsOf(original, saved, tabs)
     if (!result.ok) {
       setSaveError(result.error)
-      setSection("chart")
+      setSection(
+        result.error.startsWith("Guide ") && supportsGuides
+          ? "guides"
+          : "chart",
+      )
       return
     }
     track?.onSave?.({
@@ -338,18 +558,21 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       }}
       committing={session.busy}
       footerNote={
-        saveError && (
-          <SaveError role="alert">
-            <XCircleIcon size={14} weight="fill" />
-            <Text color="contentPrimary" size="xs" lineHeight="1.3">
-              {saveError}
+        saveError ? (
+          <ValidationSummary role="alert">{saveError}</ValidationSummary>
+        ) : saved.chartConfig.custom && draft.kind !== "custom" ? (
+          <div role="status">
+            <Text color="contentSecondary" size="xs">
+              Saving {selectedLabel} will replace your custom configuration.
             </Text>
-          </SaveError>
-        )
+          </div>
+        ) : undefined
       }
     >
       <SettingsTabs
-        tabs={SECTIONS}
+        tabs={
+          supportsGuides ? SECTIONS : SECTIONS.filter((s) => s.id !== "guides")
+        }
         active={section}
         onChange={setSection}
         ariaLabel="Chart settings sections"
@@ -376,6 +599,52 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         />
       )}
 
+      {section === "guides" && supportsGuides && (
+        <ChartCodeBoundary reloadNote="Reload to reopen chart settings.">
+          <Suspense fallback={loadingSettings}>
+            <GuideSettings
+              draft={draft}
+              queries={queries}
+              statements={statements}
+              onChange={(references) => {
+                // Inferred queries stay inferred across a guides-only save. Reflect
+                // their participation in the Chart tab immediately as sources change.
+                const originalQueries = draft.chart.queries.map((q, i) => {
+                  return saved.chartConfig.queries[i] ||
+                    draft.editedSeries?.includes(i)
+                    ? q
+                    : null
+                })
+                const config = {
+                  ...draft.chart,
+                  queries: originalQueries,
+                  references,
+                }
+                const mapped = draft.chart.queries.map((q, i) => {
+                  if (!q || originalQueries[i]) return q
+                  const guideOnly = isGuideOnly(config, i, queries.length)
+                  if ((q.enabled === false) === guideOnly) return q
+                  const { enabled: _enabled, ...series } = q
+                  return guideOnly ? { ...series, enabled: false } : series
+                })
+                updateDraft({
+                  ...draft,
+                  guidesEdited: true,
+                  chart: {
+                    ...draft.chart,
+                    queries: mapped.every(
+                      (q, i) => q === draft.chart.queries[i],
+                    )
+                      ? draft.chart.queries
+                      : mapped,
+                    references,
+                  },
+                })
+              }}
+            />
+          </Suspense>
+        </ChartCodeBoundary>
+      )}
       {section === "formats" && draft.kind === "custom" && (
         <Text color="contentSecondary" size="sm">
           Custom charts use the tooltip and axis formats in their chart option.
@@ -390,54 +659,78 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           columns={columns}
           samples={samples}
           cellVisuals={false}
+          colourColumn={
+            draft.kind === "component" &&
+            draft.visual &&
+            (isHierarchyVisual(draft.visual.type) ||
+              ["stat", "gauge", "bullet"].includes(draft.visual.type))
+              ? visualColumnsOf(
+                  draft.visual,
+                  statements[draft.visual.source ?? 0]?.columns ?? [],
+                )[isHierarchyVisual(draft.visual.type) ? "change" : "value"]
+              : undefined
+          }
         />
       )}
 
       {section === "chart" && (
         <>
-          <KindSwitch role="group" aria-label="Draw as">
-            {DRAW_KINDS.map(({ kind, label }) => (
-              <NotebookViewToggleSegment
-                key={kind}
-                type="button"
-                $size="sm"
-                $active={draft.kind === kind}
-                $activeTone="neutral"
-                aria-pressed={draft.kind === kind}
-                onClick={() => switchKind(kind)}
-              >
-                {label}
-              </NotebookViewToggleSegment>
-            ))}
-          </KindSwitch>
-          <Text color="contentSecondary" size="xs" lineHeight="1.4">
-            {KIND_HINTS[draft.kind]}
-          </Text>
-
+          <Field as="div">
+            <FieldLabel>Chart type</FieldLabel>
+            <SettingsSelect
+              name="visualization"
+              ariaLabel="Chart type"
+              value={selectedType}
+              onValueChange={chooseVisualization}
+              options={visualizationOptions}
+            />
+          </Field>
+          {draft.kind === "chart" && single !== undefined && mainQuery && (
+            <SourceSelect
+              label="Source"
+              queries={queries}
+              value={single}
+              onChange={(index) =>
+                choosePreset(mainQuery.type, index, !!timelineSelected, true)
+              }
+            />
+          )}
+          {draft.kind === "chart" && excluded.length > 0 && (
+            <Text color="contentSecondary" size="xs">
+              {excluded.map((t) => queryLabel(t.index)).join(", ")} cannot share
+              this X-axis.
+            </Text>
+          )}
+          {draft.kind === "chart" && single !== undefined && !tabAt(single) && (
+            <Text color="statusWarning" size="xs">
+              {queryLabel(single)} has no result rows.
+            </Text>
+          )}
           {draft.kind === "chart" && (
             <PresetChartFields
-              tabs={tabs}
+              notebook
+              timeline={timelineSelected}
+              tabs={fieldTabs}
               draft={draft.chart}
               pendingPieIndex={draft.pendingPieIndex}
-              onChange={(chart, pendingPieIndex) =>
-                updateDraft({
+              onChange={(chart, pendingPieIndex) => {
+                updatePreset({
                   ...draft,
                   chart,
                   chartEdited: draft.chartEdited || chart !== draft.chart,
                   pendingPieIndex,
                 })
-              }
-              activeIndex={activeIndex}
+              }}
+              activeIndex={fieldIndex}
               onActiveIndexChange={setActiveIndex}
               saveAttempted={saveAttempted}
               telemetry={telemetry}
-              offerEvents
-              formats={draft.formats ?? {}}
             />
           )}
 
           {draft.kind === "component" && draft.visual && (
             <ComponentSettings
+              queries={queries}
               visual={draft.visual}
               statements={statements}
               onChange={(visual) => updateDraft({ ...draft, visual })}
@@ -446,22 +739,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
 
           {draft.kind === "custom" && (
             <ChartCodeBoundary reloadNote="Reloading drops the changes not saved in this drawer.">
-              <Suspense fallback={<Spinner size={18} />}>
+              <Suspense fallback={loadingSettings}>
                 <CustomOptionSettings
                   json={draft.customJson}
                   statements={statements}
                   onChange={(customJson) =>
                     updateDraft({ ...draft, customJson })
-                  }
-                  onStartFromChart={() =>
-                    updateDraft({
-                      ...draft,
-                      customJson: JSON.stringify(
-                        starterCustomOption(draft.chart, tabs),
-                        null,
-                        2,
-                      ),
-                    })
                   }
                 />
               </Suspense>

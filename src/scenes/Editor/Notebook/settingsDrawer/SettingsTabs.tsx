@@ -14,6 +14,9 @@ export const SettingsTab = styled(TabButton)`
     flex: 0 0 auto;
     white-space: nowrap;
     padding: 0.8rem 1.4rem;
+  }
+
+  &&[aria-selected="true"] {
     margin-bottom: -1px;
   }
 `

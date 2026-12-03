@@ -1,15 +1,9 @@
 import { isVariableName } from "../../../../store/notebookFormat"
 import { describe, expect, it } from "vitest"
-import {
-  draftOf,
-  kindOf,
-  parseCustomJson,
-  settingsOf,
-  starterCustomOption,
-} from "./drawSettings"
+import { draftOf, kindOf, parseCustomJson, settingsOf } from "./drawSettings"
 import type { ChartConfig } from "./chartTypes"
 import { VISUAL_TYPES } from "./chartTypes"
-import { VISUAL_CATALOG } from "../visuals/visualCatalog"
+import { VISUAL_CATALOG, visualColumnsOf } from "../visuals/visualCatalog"
 
 const preset: ChartConfig = {
   xColumn: "ts",
@@ -106,64 +100,78 @@ describe("draw settings", () => {
     expect(isVariableName("9lives")).toBe(false)
   })
 
-  it("starts a custom option from the chart the cell draws", () => {
-    // Given
-    const statements = [
-      {
-        index: 0,
-        columns: [
-          { name: "ts", type: "TIMESTAMP" },
-          { name: "price", type: "DOUBLE" },
+  it("opens a minimal custom example independently of the preset", () => {
+    const pie: ChartConfig = {
+      xColumn: "symbol",
+      queries: [{ type: "pie", yColumns: ["price"] }],
+    }
+    const draft = draftOf({ chartConfig: pie }, pie, [
+      { name: "price", type: "DOUBLE" },
+      { name: "symbol", type: "SYMBOL" },
+    ])
+    expect(parseCustomJson(draft.customJson)).toMatchObject({
+      ok: true,
+      option: {
+        series: [
+          {
+            type: "line",
+            datasetId: "q0",
+            encode: { x: "symbol", y: "price" },
+          },
         ],
       },
-    ]
-
-    // When
-    const option = starterCustomOption(preset, statements)
-
-    // Then
-    expect(option).toMatchObject({
-      xAxis: { type: "time" },
-      series: [
-        {
-          type: "line",
-          datasetId: "q0",
-          encode: { x: "ts", y: "price" },
-        },
-      ],
     })
   })
 
-  it("starts a pie as a pie, and stacked bars stacked", () => {
-    // Given
-    const statements = [
-      {
-        index: 0,
-        columns: [
-          { name: "venue", type: "SYMBOL" },
-          { name: "volume", type: "DOUBLE" },
-        ],
-      },
-    ]
-    const as = (type: "pie" | "stackedBar") => ({
-      xColumn: "venue",
-      queries: [{ type, yColumns: ["volume"] }],
-    })
-
-    // When / Then
-    expect(starterCustomOption(as("pie"), statements)).toMatchObject({
-      series: [
-        {
-          type: "pie",
-          datasetId: "q0",
-          encode: { itemName: "venue", value: "volume" },
-        },
-      ],
-    })
-    expect(starterCustomOption(as("stackedBar"), statements)).toMatchObject({
-      series: [{ type: "bar", stack: "total" }],
+  it("starts with no custom series when the result has no unambiguous named axes", () => {
+    const draft = draftOf({ chartConfig: preset }, preset, [
+      { name: "a", type: "INT" },
+      { name: "b", type: "INT" },
+    ])
+    expect(parseCustomJson(draft.customJson)).toMatchObject({
+      ok: true,
+      option: { series: [] },
     })
   })
+
+  it.each(VISUAL_CATALOG)(
+    "preserves named mappings and resolves $label defaults regardless of SELECT order",
+    (spec) => {
+      const types = {
+        numeric: "DOUBLE",
+        categorical: "SYMBOL",
+        temporal: "TIMESTAMP",
+        timestamp: "TIMESTAMP",
+        any: "VARCHAR",
+        array: "ARRAY",
+      }
+      const columns = spec.roles.map(({ role, accepts }) => ({
+        name: role,
+        type: types[accepts],
+      }))
+      const expected = Object.fromEntries(
+        spec.roles.map(({ role }) => [role, role]),
+      )
+      for (const result of [columns, [...columns].reverse()]) {
+        expect(
+          visualColumnsOf({ type: spec.type, columns: expected }, result),
+        ).toMatchObject(expected)
+        const inferred = visualColumnsOf({ type: spec.type }, result)
+        if (spec.type === "volumeProfile") expect(inferred).toEqual({})
+        else if (spec.type === "treemap" || spec.type === "sunburst")
+          expect(inferred).toEqual({ value: "value" })
+        else expect(inferred).toMatchObject(expected)
+      }
+      expect(visualColumnsOf({ type: spec.type }, columns)).toEqual(
+        visualColumnsOf({ type: spec.type }, [...columns].reverse()),
+      )
+      // Two unrelated columns of every kind cannot identify any required role.
+      const ambiguous = Object.values(types).flatMap((type) =>
+        [0, 1].map((i) => ({ name: type + i, type })),
+      )
+      expect(visualColumnsOf({ type: spec.type }, ambiguous)).toEqual({})
+    },
+  )
 
   it("describes every component type in the settings catalog", () => {
     // Given / When / Then

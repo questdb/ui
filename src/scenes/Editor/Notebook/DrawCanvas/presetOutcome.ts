@@ -23,12 +23,10 @@ import { drawProblems, type DrawResolution } from "./drawCanvasUtils"
 export const NOTHING_TO_DRAW =
   "Nothing to draw: the chart settings select no column of the result."
 
-// Series a preset chart adds around the data: they draw no rows of their own.
-const DECORATIONS = new Set(["Events", "Thresholds"])
-
 export type PresetDrawInput = {
   // The statements that returned rows, and each statement's error (null for
   // one that succeeded).
+  statements?: (import("../visuals/statementRows").StatementRows | null)[]
   results: QueryExecResult[]
   statementErrors: (string | null)[] | undefined
   resolution: DrawResolution
@@ -43,6 +41,7 @@ export const presetDraw = (
   input: PresetDrawInput,
 ): { option: EChartsOption; outcome: DrawOutcome } => {
   const drawn = draw(input)
+  if (input.config?.singleQuery !== undefined) return drawn
   return {
     ...drawn,
     outcome: withLeftOutStatements(drawn.outcome, input.statementErrors),
@@ -51,6 +50,7 @@ export const presetDraw = (
 
 const draw = ({
   results,
+  statements,
   statementErrors,
   resolution,
   config,
@@ -58,22 +58,81 @@ const draw = ({
   context,
   interactions,
 }: PresetDrawInput): { option: EChartsOption; outcome: DrawOutcome } => {
-  const error = statementErrors?.find((e): e is string => e !== null)
+  const source = config?.singleQuery
+  const error =
+    source !== undefined
+      ? statementErrors?.[source]
+      : statementErrors?.find((e): e is string => e !== null)
+  const guideWarnings: string[] = []
   const option = withBrush(
-    buildEchartsOption(resolution.chart, resolution.renderQueries, {
-      ...context,
-      formats,
-    }),
+    buildEchartsOption(
+      statements
+        ? { ...resolution.chart, guideSources: statements }
+        : resolution.chart,
+      resolution.renderQueries,
+      {
+        ...context,
+        onGuideProblem: (message) => guideWarnings.push(message),
+        formats,
+      },
+    ),
     interactions,
   )
-  if (results.length === 0)
+  if (source !== undefined && !resolution.tabs.some((t) => t.index === source))
+    return {
+      option,
+      outcome: notDrawn(
+        error ? "failed" : "empty",
+        `Q${source + 1}: ${error ?? "No result rows."}`,
+      ),
+    }
+  if (source !== undefined) {
+    const tab = resolution.tabs.find((t) => t.index === source)
+    const query = config?.queries[source]
+    const roles =
+      query?.heatmap && query.type === "heatmap"
+        ? query.heatmap
+        : query?.type === "boxplot"
+          ? query.box
+          : query?.type === "rangeBar"
+            ? query.range
+            : undefined
+    const mapped = [
+      config?.xColumn,
+      ...(query?.type === "pie"
+        ? [query.yColumns[0]]
+        : Object.values(roles ?? {})),
+    ]
+    const missing = mapped.filter(
+      (name) => name && !tab?.columns.some((c) => c.name === name),
+    )
+    if (missing.length)
+      return {
+        option: {},
+        outcome: notDrawn(
+          "refused",
+          `Q${source + 1} is missing column: ${missing.join(", ")}.`,
+        ),
+      }
+  }
+  if (
+    results.length === 0 ||
+    (config?.references?.some((r) => r.source !== undefined) &&
+      !resolution.renderQueries.length)
+  )
     return {
       option,
       outcome: error
         ? notDrawn("failed", queryFailed(error))
         : notDrawn("empty", NO_ROWS),
     }
-  const problems = drawProblems(resolution, config, formats)
+  const problems = [
+    ...drawProblems(resolution, config),
+    ...guideWarnings.map((message) => ({
+      message,
+      severity: "warning" as const,
+    })),
+  ]
   // A share of a row-capped result, or a stack too large: refused in one
   // place (sharesProblem), for the pane and the report.
   const stack = sharesProblem(resolution.renderQueries)
@@ -91,10 +150,17 @@ const draw = ({
     }
   }
   const series = (Array.isArray(option.series) ? option.series : []) as {
-    name?: string
+    id?: string
+    markLine?: unknown
+    markArea?: unknown
     data?: unknown[]
   }[]
-  const dataSeries = series.filter((s) => !DECORATIONS.has(s.name ?? ""))
+  // Marker-only series decorate the plot without drawing result rows.
+  const dataSeries = series.filter(
+    (s) =>
+      !s.id?.startsWith("guide-slots-") &&
+      (s.data?.length || !(s.markLine || s.markArea)),
+  )
   // Rows, but no mark drawn from them: a column the settings name is not in
   // the result, or no statement draws a series. A failed statement is the
   // likelier reason when there is one.
@@ -119,7 +185,7 @@ const draw = ({
     outcome: drawnOutcome(
       {
         series: dataSeries.length,
-        points: series.reduce((n, s) => n + (s.data?.length ?? 0), 0),
+        points: dataSeries.reduce((n, s) => n + (s.data?.length ?? 0), 0),
         events: (resolution.chart.events ?? []).reduce(
           (n, e) => n + e.dataset.length,
           0,

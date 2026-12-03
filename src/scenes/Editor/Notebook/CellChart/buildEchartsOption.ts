@@ -1,6 +1,10 @@
-import type { EChartsOption } from "echarts"
+import { applyChartGuides, withCategoryNames } from "./chartGuides"
+import type { StatementRows } from "../visuals/statementRows"
+import type { CustomSeriesRenderItem, EChartsOption } from "echarts"
+import { lerp } from "zrender/lib/tool/color.js"
 import type { ChartZoomDensity } from "./chartDensity"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { DEFAULT_CANDLESTICK_SERIES_NAME } from "./chartTypes"
 import type {
   ChartConfig,
   ChartType,
@@ -15,12 +19,8 @@ import { withAlpha } from "../../../../theme"
 import { escapeHtml } from "../../../../utils/escapeHtml"
 import {
   formatValue,
-  isTone,
-  thresholdBands,
-  toneColor,
   type ColumnFormat,
   type ColumnFormats,
-  type Tone,
 } from "../../../../utils/formats/columnFormat"
 import {
   mergePicks,
@@ -63,13 +63,15 @@ export type ChartGlobals = {
   xColumn: string | null
   rightAxis?: ChartConfig["rightAxis"]
   horizontal?: boolean
-  thresholds?: ChartConfig["thresholds"]
+  guideSources?: (StatementRows | null)[]
+  references?: ChartConfig["references"]
   events?: ResolvedEvents[]
 }
 
 // Theme colours and column formats; without them the chart draws with the
 // theme defaults and unformatted values.
 export type ChartContext = {
+  onGuideProblem?: (message: string) => void
   colors?: ColorShape
   formats?: ColumnFormats
   // Clicks set a variable: clickable marks carry the rows they were drawn
@@ -853,7 +855,7 @@ const buildCandlestickSeries = (
       : rows.map(point)
   return [
     {
-      name: q.name ?? "OHLC",
+      name: q.name ?? DEFAULT_CANDLESTICK_SERIES_NAME,
       type: "candlestick",
       yAxisIndex: q.axis === "right" ? 1 : 0,
       data,
@@ -923,7 +925,6 @@ const buildPieChartOption = (
 }
 
 type StandaloneContext = {
-  events?: ResolvedEvents[]
   chartText: { fontSize: number }
   axisLabel: { fontSize: number; hideOverlap: boolean }
   axisName: { fontSize: number }
@@ -953,6 +954,25 @@ export const spanLabel = (from: unknown, to: unknown): string => {
     : `${a} → ${b}`
 }
 
+// Adjacent time slots meet along the row. Leave a fifth of each row
+// empty so the eye can follow one strip across the chart.
+const renderHeatmapStrip: CustomSeriesRenderItem = (_params, api) => {
+  if (!Number.isFinite(api.value(2))) return null
+  const [x, y] = api.coord([api.value(0), api.value(1)])
+  const [width, height] = api.size!([1, 1]) as number[]
+  const stripHeight = height * 0.8
+  return {
+    type: "rect",
+    shape: {
+      x: x - width / 2 - 0.5,
+      y: y - stripHeight / 2,
+      width: width + 1,
+      height: stripHeight,
+    },
+    style: { fill: api.visual("color") as string },
+  }
+}
+
 // Cells of x × y coloured by a value: latency by hour and bucket, volume by
 // time and price. Both axes are categories: numbers and times in order, text
 // in the result's order.
@@ -967,21 +987,17 @@ const buildHeatmapOption = (
   const [yIdx, valueIdx] = roles
   const x = heatmapAxis(q, xIdx)
   const y = heatmapAxis(q, yIdx)
-  // A cell is drawn from its row's x.
-  const data = q.dataset.map((row, i) =>
-    rowItem(
-      q,
-      context,
-      i,
-      xIdx,
-      [
-        x.positions.get(row[xIdx]),
-        y.positions.get(row[yIdx]),
-        toNumberOrNull(row[valueIdx]),
-      ],
-      toCategoryLabel(row[xIdx]),
-    ),
-  )
+  const cells = new Map<string, ReturnType<typeof rowItem>>()
+  q.dataset.forEach((row, i) => {
+    const xPosition = x.positions.get(row[xIdx])
+    const yPosition = y.positions.get(row[yIdx])
+    const value = [xPosition, yPosition, toNumberOrNull(row[valueIdx])]
+    cells.set(
+      `${xPosition},${yPosition}`,
+      rowItem(q, context, i, xIdx, value, toCategoryLabel(row[xIdx])),
+    )
+  })
+  const data = Array.from(cells.values())
   const values = data
     .map((d) => d.value[2])
     .filter((v): v is number => typeof v === "number")
@@ -998,32 +1014,42 @@ const buildHeatmapOption = (
       },
     },
     grid: { ...STANDALONE_GRID, top: 36 },
-    xAxis: {
-      type: "category",
-      data: x.data,
-      name: q.xColumn ?? "",
-      nameLocation: "middle",
-      nameGap: X_AXIS_NAME_GAP,
-      axisLabel: { ...axisLabel, formatter: x.tick },
-      nameTextStyle: axisName,
-      splitArea: { show: false },
-    },
-    yAxis: {
-      type: "category",
-      data: y.data,
-      name: q.roles?.y ?? "",
-      axisLabel: { ...axisLabel, formatter: y.tick },
-      nameTextStyle: axisName,
-      splitArea: { show: false },
-    },
+    xAxis: withCategoryNames(
+      {
+        type: "category",
+        data: x.data,
+        name: q.xColumn ?? "",
+        nameLocation: "middle",
+        nameGap: X_AXIS_NAME_GAP,
+        axisLabel: { ...axisLabel, formatter: x.tick },
+        nameTextStyle: axisName,
+        splitArea: { show: false },
+      },
+      x.labels,
+    ),
+    yAxis: withCategoryNames(
+      {
+        type: "category",
+        data: y.data,
+        name: q.roles?.y ?? "",
+        axisLabel: { ...axisLabel, formatter: y.tick },
+        nameTextStyle: axisName,
+        splitArea: { show: false },
+      },
+      y.labels,
+    ),
     visualMap: {
       type: "continuous",
+      seriesIndex: 0,
+      dimension: 2,
       min: values.length ? minOf(values) : 0,
       max: values.length ? maxOf(values) : 1,
       calculable: false,
       orient: "horizontal",
       left: "center",
       bottom: LEGEND_BOTTOM,
+      textGap: 8,
+      padding: 5,
       itemWidth: 10,
       itemHeight: 140,
       textStyle: chartText,
@@ -1036,8 +1062,7 @@ const buildHeatmapOption = (
         ? {
             inRange: {
               color: [
-                withAlpha(colors.chartSeries1, 0.08),
-                withAlpha(colors.chartSeries1, 0.55),
+                lerp(0.12, [colors.surfaceInset, colors.chartSeries1]),
                 colors.chartSeries1,
               ],
             },
@@ -1047,9 +1072,11 @@ const buildHeatmapOption = (
     series: [
       {
         name: q.roles?.value,
-        type: "heatmap",
+        type: "custom",
+        renderItem: renderHeatmapStrip,
+        clip: true,
+        encode: { x: 0, y: 1, tooltip: 2 },
         data,
-        itemStyle: { borderRadius: 2 },
         emphasis: { itemStyle: { borderWidth: 1 } },
       },
     ] as EChartsOption["series"],
@@ -1059,7 +1086,7 @@ const buildHeatmapOption = (
 // A box and whiskers per x from quartiles the query computes.
 const buildBoxplotOption = (
   q: ResolvedQuery,
-  { chartText, axisLabel, axisName, context }: StandaloneContext,
+  { chartText, axisLabel, axisName, context, legend }: StandaloneContext,
 ): EChartsOption => {
   const idx = buildColumnIndexMap(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
@@ -1069,6 +1096,7 @@ const buildBoxplotOption = (
   const colors = context.colors
   return {
     useUTC: true,
+    ...(q.name && { legend: { ...legend, data: [q.name] } }),
     tooltip: {
       trigger: "item",
       textStyle: chartText,
@@ -1083,19 +1111,23 @@ const buildBoxplotOption = (
           ["q1", q1],
           ["min", min],
         ].map(([label, v]) => `${label} ${escapeHtml(format(v))}`)
-        return `<b>${escapeHtml(name)}</b><br/>${lines.join("<br/>")}`
+        const heading = q.name ? `${q.name} · ${name}` : name
+        return `<b>${escapeHtml(heading)}</b><br/>${lines.join("<br/>")}`
       },
     },
     grid: STANDALONE_GRID,
-    xAxis: {
-      type: "category",
-      data: categoryLabelsOf(q, xIdx),
-      name: q.xColumn ?? "",
-      nameLocation: "middle",
-      nameGap: X_AXIS_NAME_GAP,
-      axisLabel,
-      nameTextStyle: axisName,
-    },
+    xAxis: withCategoryNames(
+      {
+        type: "category",
+        data: categoryLabelsOf(q, xIdx),
+        name: q.xColumn ?? "",
+        nameLocation: "middle",
+        nameGap: X_AXIS_NAME_GAP,
+        axisLabel,
+        nameTextStyle: axisName,
+      },
+      q.dataset.map((row) => toCategoryLabel(row[xIdx])),
+    ),
     yAxis: {
       type: "value",
       scale: true,
@@ -1136,7 +1168,7 @@ const buildBoxplotOption = (
 // maintenance windows, shifts.
 const buildGanttOption = (
   q: ResolvedQuery,
-  { chartText, axisLabel, axisName, context, events }: StandaloneContext,
+  { chartText, axisLabel, axisName, legend, context }: StandaloneContext,
 ): EChartsOption => {
   const idx = buildColumnIndexMap(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
@@ -1144,9 +1176,9 @@ const buildGanttOption = (
   if (xIdx === undefined || !ends) return { tooltip: { textStyle: chartText } }
   const lanes = [...new Set(q.dataset.map((row) => toCategoryLabel(row[xIdx])))]
   const colors = context.colors
-  const markers = events?.length ? eventsSeries(events, context) : null
   return {
     useUTC: true,
+    ...(q.name && { legend: { ...legend, data: [q.name] } }),
     tooltip: {
       trigger: "item",
       textStyle: chartText,
@@ -1156,7 +1188,8 @@ const buildGanttOption = (
           componentType?: string
         }
         if (componentType !== "series") return ""
-        return `<b>${escapeHtml(value[0])}</b><br/>${escapeHtml(spanLabel(value[1], value[2]))}`
+        const heading = q.name ? `${q.name} · ${value[0]}` : value[0]
+        return `<b>${escapeHtml(heading)}</b><br/>${escapeHtml(spanLabel(value[1], value[2]))}`
       },
     },
     grid: STANDALONE_GRID,
@@ -1202,82 +1235,14 @@ const buildGanttOption = (
         itemPayload: { barWidth: "56%", borderRadius: 3 },
         ...(colors ? { itemStyle: { color: colors.chartSeries1 } } : {}),
       },
-      ...(markers ? [markers] : []),
     ] as EChartsOption["series"],
-  }
-}
-
-const eventsSeries = (
-  events: ResolvedEvents[],
-  context: ChartContext,
-): Series | null => {
-  const lines: Record<string, unknown>[] = []
-  const areas: Record<string, unknown>[][] = []
-  const colorOf = (tone: unknown): string | undefined =>
-    context.colors && isTone(tone) ? toneColor(tone, context.colors) : undefined
-  for (const ev of events) {
-    const idx = buildColumnIndexMap(ev.columns)
-    const at = (name: string | undefined, fallback: number) =>
-      name !== undefined
-        ? idx.get(name)
-        : fallback < ev.columns.length
-          ? fallback
-          : undefined
-    const timeIdx = at(ev.columnsRole.time, 0)
-    if (timeIdx === undefined) continue
-    const labelIdx = at(ev.columnsRole.label, 1)
-    const endIdx =
-      ev.columnsRole.end !== undefined ? idx.get(ev.columnsRole.end) : undefined
-    const toneIdx =
-      ev.columnsRole.tone !== undefined
-        ? idx.get(ev.columnsRole.tone)
-        : undefined
-    for (const row of ev.dataset) {
-      const label = labelIdx !== undefined ? toCategoryLabel(row[labelIdx]) : ""
-      const color =
-        (toneIdx !== undefined ? colorOf(row[toneIdx]) : undefined) ??
-        context.colors?.contentAccent
-      if (endIdx !== undefined && row[endIdx] !== null) {
-        areas.push([
-          {
-            xAxis: row[timeIdx],
-            name: label,
-            itemStyle: { color, opacity: 0.12 },
-            label: { color, fontSize: 11 },
-          },
-          { xAxis: row[endIdx] },
-        ])
-      } else {
-        lines.push({
-          xAxis: row[timeIdx],
-          name: label,
-          lineStyle: { color, type: "dashed", width: 1 },
-          label: { formatter: label, color, fontSize: 11 },
-        })
-      }
-    }
-  }
-  if (lines.length === 0 && areas.length === 0) return null
-  return {
-    name: "Events",
-    type: "line",
-    data: [],
-    silent: false,
-    markLine: {
-      symbol: "none",
-      animation: false,
-      label: { position: "end", fontSize: 11 },
-      emphasis: { label: { show: true } },
-      data: lines,
-    },
-    markArea: { silent: false, data: areas, animation: false },
   }
 }
 
 // The columns a query draws on its y-axis.
 type DrawnQuery = Pick<
   ResolvedQuery,
-  "type" | "yColumns" | "roles" | "columns" | "axis" | "percentStack"
+  "type" | "yColumns" | "roles" | "columns" | "axis" | "percentStack" | "ohlc"
 >
 
 const drawnColumns = (q: DrawnQuery): string[] => {
@@ -1292,25 +1257,6 @@ const drawnColumns = (q: DrawnQuery): string[] => {
   return q.yColumns
 }
 
-/**
- * The column whose format thresholds a chart draws: the first column drawn
- * on the left axis, in values (not shares of 100), whose format has them.
- * The renderer, the drawer and the render report all ask this.
- */
-export const thresholdSource = (
-  queries: DrawnQuery[],
-  formats: ColumnFormats,
-): { column: string; format: ColumnFormat } | undefined => {
-  for (const q of queries) {
-    if (q.axis === "right" || isPercentStack(q)) continue
-    for (const column of drawnColumns(q)) {
-      const format = formats[column]
-      if ((format?.thresholds?.length ?? 0) > 0) return { column, format }
-    }
-  }
-  return undefined
-}
-
 const valueFormatterFor =
   (format: ColumnFormat) =>
   (value: unknown): string =>
@@ -1318,7 +1264,7 @@ const valueFormatterFor =
       ? value.map((v) => formatValue(v, format)).join(" ")
       : formatValue(value, format)
 
-export const buildEchartsOption = (
+const buildPresetOption = (
   chart: ChartGlobals,
   queries: ResolvedQuery[],
   context: ChartContext = {},
@@ -1348,7 +1294,6 @@ export const buildEchartsOption = (
     axisName,
     legend: baseLegend,
     context,
-    events: chart.events,
   }
   // These draw on axes of their own, so they show alone.
   if (anchor.type === "heatmap") return buildHeatmapOption(anchor, standalone)
@@ -1429,7 +1374,7 @@ export const buildEchartsOption = (
     }
   }
 
-  const hasRight = queries.some((q) => q.axis === "right")
+  const hasRight = queries.some((q) => q.axis === "right" && !drawsAlone(q))
   const rightQueries = queries.filter((q) => q.axis === "right")
   const rightTitle =
     chart.rightAxis?.name ??
@@ -1574,8 +1519,8 @@ export const buildEchartsOption = (
     if (format === PERCENT_FORMAT)
       return {
         ...axis,
-        min: 0,
-        max: 100,
+        ...(axis.min === undefined ? { dataMin: 0 } : {}),
+        ...(axis.max === undefined ? { dataMax: 100 } : {}),
         axisLabel: {
           ...(axis.axisLabel as object),
           formatter: (v: number) => `${v}%`,
@@ -1606,55 +1551,6 @@ export const buildEchartsOption = (
     series.length > 0 &&
     queries.every((q) => HORIZONTAL_TYPES.has(q.type))
 
-  // The left axis's thresholds, from the first drawn column that has them.
-  const thresholdFormat = chart.thresholds
-    ? thresholdSource(queries, formats)?.format
-    : undefined
-  const thresholdSeries =
-    chart.thresholds && thresholdFormat
-      ? thresholdMarks(
-          chart.thresholds,
-          thresholdFormat,
-          series,
-          horizontal,
-          context,
-        )
-      : null
-
-  const markers =
-    xMode === "time" && chart.events?.length && !horizontal
-      ? eventsSeries(chart.events, context)
-      : null
-  const helpers = [markers, thresholdSeries].filter(
-    (s): s is Series => s !== null,
-  )
-  series.push(...helpers)
-  // Marker series carry no data: keep them out of the legend.
-  const legend = helpers.length
-    ? {
-        ...baseLegend,
-        data: series
-          .filter((s) => !helpers.includes(s))
-          .map((s) => s.name as string),
-      }
-    : baseLegend
-
-  // Thresholds stay in view even when every value is below them.
-  const valueAxes = (
-    Array.isArray(formattedYAxis) ? formattedYAxis : [formattedYAxis]
-  ).map((a, i) => {
-    if (i !== 0) return a
-    const values = thresholdSeries && thresholdFormat?.thresholds
-    return values
-      ? {
-          ...(a as object),
-          dataMin: minOf(values.map((t) => t.value)),
-          dataMax: maxOf(values.map((t) => t.value)),
-        }
-      : a
-  })
-  const yAxisOut = Array.isArray(formattedYAxis) ? valueAxes : valueAxes[0]
-
   const colorScales = colorScalesOf(series, context)
 
   const option: EChartsOption = {
@@ -1662,13 +1558,13 @@ export const buildEchartsOption = (
     // axis and tooltip must not re-render those instants in the browser's zone.
     useUTC: true,
     tooltip,
-    legend,
+    legend: baseLegend,
     grid:
       colorScales.length > 1
         ? { ...grid, top: 40 + (colorScales.length - 1) * 24 }
         : grid,
     xAxis,
-    yAxis: yAxisOut as EChartsOption["yAxis"],
+    yAxis: formattedYAxis as EChartsOption["yAxis"],
     visualMap: colorScales.length === 1 ? colorScales[0] : colorScales,
     series: series as EChartsOption["series"],
   }
@@ -1736,79 +1632,44 @@ const colorScalesOf = (series: Series[], context: ChartContext) => {
   })
 }
 
-// Lines at, or shaded bands between, a format's thresholds, on the value axis.
-const thresholdMarks = (
-  marks: NonNullable<ChartGlobals["thresholds"]>,
-  format: ColumnFormat,
-  series: Series[],
-  horizontal: boolean,
-  context: ChartContext,
-): Series => {
-  const axis = horizontal ? "xAxis" : "yAxis"
-  const colorOf = (tone: Tone | undefined) =>
-    tone && context.colors ? toneColor(tone, context.colors) : undefined
-  const thresholds = [...(format.thresholds ?? [])].sort(
-    (a, b) => a.value - b.value,
+export const rotatedGuideAxes = (chart: ChartGlobals, option: EChartsOption) =>
+  chart.horizontal === true &&
+  (Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis)?.type ===
+    "value" &&
+  (Array.isArray(option.yAxis) ? option.yAxis[0] : option.yAxis)?.type !==
+    "value"
+
+export const buildEchartsOption = (
+  chart: ChartGlobals,
+  queries: ResolvedQuery[],
+  context: ChartContext = {},
+): EChartsOption => {
+  const option = buildPresetOption(chart, queries, context)
+  if (!chart.references?.length && !chart.events?.length) return option
+  // Previously saved event series are time guides with a single theme colour.
+  const sources = [...(chart.guideSources ?? [])]
+  const references = [...(chart.references ?? [])]
+  for (const event of chart.events ?? []) {
+    sources[event.index] = { columns: event.columns, rows: event.dataset }
+    const { time, end, label } = event.columnsRole
+    references.push({
+      axis: "x",
+      kind: "time",
+      source: event.index,
+      labelColumn: label,
+      ...(end
+        ? { type: "band", from: time, to: end }
+        : { type: "line", value: time }),
+    })
+  }
+  return applyChartGuides(
+    option,
+    references,
+    sources,
+    context.colors,
+    rotatedGuideAxes(chart, option),
+    context.onGuideProblem,
   )
-  if (marks === "lines")
-    return {
-      name: "Thresholds",
-      type: "line",
-      data: [],
-      silent: true,
-      markLine: {
-        symbol: "none",
-        animation: false,
-        data: thresholds.map((t) => ({
-          [axis]: t.value,
-          lineStyle: { color: colorOf(t.tone), type: "dashed", width: 1 },
-          label: {
-            formatter: formatValue(t.value, format),
-            position: "insideEndTop",
-            color: colorOf(t.tone),
-            fontSize: 11,
-          },
-        })),
-      },
-    }
-  // Bands reach past the data so they fill the plot; the grid clips them.
-  let lo = Infinity
-  let hi = -Infinity
-  const include = (value: number) => {
-    if (!Number.isFinite(value)) return
-    lo = Math.min(lo, value)
-    hi = Math.max(hi, value)
-  }
-  for (const { value } of thresholds) include(value)
-  for (const { data } of series) {
-    if (!Array.isArray(data)) continue
-    for (const point of data as unknown[]) {
-      const raw = pointValue(point)
-      const value = toNumberOrNull(Array.isArray(raw) ? raw[1] : raw)
-      if (value !== null) include(value)
-    }
-  }
-  const reach = Math.max(hi - lo, Math.abs(hi), 1) * 10
-  return {
-    name: "Thresholds",
-    type: "line",
-    data: [],
-    silent: true,
-    markArea: {
-      silent: true,
-      animation: false,
-      data: thresholdBands(format, lo - reach, hi + reach).map((band) => [
-        {
-          [axis]: band.from,
-          itemStyle: {
-            color: colorOf(band.tone),
-            opacity: band.tone === "muted" ? 0 : 0.1,
-          },
-        },
-        { [axis]: band.to },
-      ]),
-    },
-  }
 }
 
 // Swaps the axes of a bar chart: categories down the side, values across.

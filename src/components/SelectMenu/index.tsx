@@ -273,7 +273,14 @@ const Label = styled(RadixDropdownMenu.Label)`
   text-transform: uppercase;
 `
 
+const Divider = styled(RadixDropdownMenu.Separator)`
+  height: 1px;
+  background: ${({ theme }) => theme.color.interactionNeutral};
+  margin: 0.5rem 0.4rem;
+`
+
 export type SelectMenuControlOption = {
+  dividerBefore?: boolean
   label: React.ReactNode
   value: string
   description?: React.ReactNode
@@ -380,15 +387,17 @@ export const SelectMenuControl = ({
             onValueChange={onValueChange}
           >
             {options.map((option) => (
-              <Item
-                key={option.value}
-                value={option.value}
-                description={option.description}
-                icon={option.icon}
-                data-hook={option.dataHook}
-              >
-                {option.label}
-              </Item>
+              <React.Fragment key={option.value}>
+                {option.dividerBefore && <Divider />}
+                <Item
+                  value={option.value}
+                  description={option.description}
+                  icon={option.icon}
+                  data-hook={option.dataHook}
+                >
+                  {option.label}
+                </Item>
+              </React.Fragment>
             ))}
           </RadixDropdownMenu.RadioGroup>
         </Content>
@@ -406,9 +415,5 @@ export const SelectMenu = {
   RadioGroup: RadixDropdownMenu.RadioGroup,
   Item,
   Label,
-  Divider: styled.div`
-    height: 1px;
-    background: ${({ theme }) => theme.color.interactionNeutral};
-    margin: 0.5rem 0.4rem;
-  `,
+  Divider,
 }

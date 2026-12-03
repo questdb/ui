@@ -255,6 +255,7 @@ export const DrawCanvas: React.FC<Props> = ({
             results,
             statementErrors,
             resolution,
+            statements,
             config: cell.chartConfig,
             formats,
             context: {
@@ -271,6 +272,7 @@ export const DrawCanvas: React.FC<Props> = ({
       results,
       statementErrors,
       resolution,
+      statements,
       cell.chartConfig,
       formats,
       theme.color,
@@ -407,6 +409,7 @@ export const DrawCanvas: React.FC<Props> = ({
               <LazyVisualCanvas
                 bufferId={bufferId}
                 cellId={cell.id}
+                references={cell.chartConfig?.references}
                 visual={visual}
                 statements={statements}
                 statementErrors={statementErrors}
@@ -462,6 +465,7 @@ export const DrawCanvas: React.FC<Props> = ({
         onClose={settingsDrawer.close}
         initialDraft={settingsDrawer.initialDraft}
         onDraftChange={settingsDrawer.keepDraft}
+        queries={queries}
         tabs={resolution.tabs}
         saved={savedSettings}
         effective={resolution.effectiveConfig}

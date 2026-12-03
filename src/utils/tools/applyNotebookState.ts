@@ -36,6 +36,7 @@ import {
 } from "../../scenes/Editor/Notebook/declareUtils"
 import type { ToolExecutionContext } from "../ai/shared"
 import {
+  mapChartOptions,
   mapQueryChart,
   mapRightAxis,
   type ToolQueryChart,
@@ -256,11 +257,12 @@ export const dispatchApplyNotebookState = async (
         chart_config?: {
           x_column?: string | null
           queries?: (ToolQueryChart | null)[] | null
+          single_query?: number | null
           right_axis?: ToolRightAxis | null
           visual?: VisualWire | null
           custom_option_json?: string | null
           horizontal?: boolean | null
-          thresholds?: "off" | "lines" | "bands" | null
+          references?: unknown
         } | null
         formats?: FormatWire[] | null
         interactions?: InteractionsWire | null
@@ -468,11 +470,16 @@ export const dispatchApplyNotebookState = async (
               q ? mapQueryChart(q) : null,
             ),
           }
+          if (cfg.single_query != null && cfg.single_query !== -1) {
+            if (!Number.isSafeInteger(cfg.single_query) || cfg.single_query < 0)
+              throw new WireError(
+                "single_query must be a statement index or -1 for overlays.",
+              )
+            chartConfig.singleQuery = cfg.single_query
+          }
           if (cfg.right_axis)
             chartConfig.rightAxis = mapRightAxis(cfg.right_axis)
-          if (cfg.horizontal) chartConfig.horizontal = true
-          if (cfg.thresholds && cfg.thresholds !== "off")
-            chartConfig.thresholds = cfg.thresholds
+          Object.assign(chartConfig, mapChartOptions(cfg))
           if (cfg.visual)
             chartConfig.visual = parseVisual(
               cfg.visual,

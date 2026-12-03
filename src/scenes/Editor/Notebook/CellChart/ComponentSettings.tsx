@@ -1,31 +1,35 @@
-import React, { useMemo, useState } from "react"
+import { FieldError } from "../settingsDrawer/validationStyles"
+import React, { useMemo } from "react"
 import styled from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
-import type {
-  StateSeverity,
-  VisualColumns,
-  VisualConfig,
-  VisualType,
+import type { VisualColumns, VisualConfig, OrderBookConfig } from "./chartTypes"
+import { StateMappingSettings } from "./StateMappingSettings"
+import { HierarchyGroups } from "./HierarchyGroups"
+import { CountryDirectory, CountryFieldHelp } from "./CountryFieldHelp"
+import { SourceSelect } from "./SourceSelect"
+import {
+  CANDLE_ROLES,
+  hasStateMappings,
+  STAT_CALCULATIONS,
+  isStatCalculation,
 } from "./chartTypes"
-import { STATE_SEVERITIES } from "./chartTypes"
 import { classifyColumn } from "./inferChartConfig"
 import {
   CheckboxRow,
   Field,
-  FieldGroup,
+  SettingsSection,
+  SectionTitle,
   FieldLabel,
   SettingsSelect,
-  SettingsSearchableSelect,
 } from "./chartSettingsStyles"
-import { summarizePicked, togglePicked } from "./multiPick"
 import type { StatementRows } from "../visuals/statementRows"
 import {
-  VISUAL_CATALOG,
-  visualSpecOf,
+  mapModeOf,
+  specForVisual,
+  visualColumnsOf,
   type RoleKind,
   type RoleSpec,
 } from "../visuals/visualCatalog"
-import { readStateSegments, severityOf } from "../visuals/stateSegments"
 import { parseNumberInput as parseNumber } from "../../../../utils/values"
 
 const Row = styled.div`
@@ -37,132 +41,76 @@ const Row = styled.div`
   }
 `
 
+const CountryFieldHeader = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.8rem;
+`
+
 const Shape = styled(Text)`
   line-height: 1.4;
 `
 
-const SectionTitle = styled.span`
-  font-size: 1.2rem;
-  font-weight: 600;
-  color: ${({ theme }) => theme.color.contentPrimary};
-`
-
-const StateRow = styled.div`
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 14rem;
-  align-items: center;
-  gap: 0.8rem;
-  font-size: 1.2rem;
-  color: ${({ theme }) => theme.color.contentPrimary};
-
-  & > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-`
-
-const SEVERITY_LABELS: Record<StateSeverity, string> = {
-  good: "Good",
-  neutral: "Neutral",
-  warning: "Warning",
-  bad: "Bad",
-}
-
-const MAX_STATES = 30
-
 const accepts = (kind: RoleKind, type: string) => {
+  if (kind === "timestamp")
+    return ["TIMESTAMP", "TIMESTAMP_NS"].includes(type.toUpperCase())
   if (kind === "any") return true
+  if (kind === "array") return type.toUpperCase() === "ARRAY"
   const role = classifyColumn({ name: "", type })
   return kind === "categorical"
     ? role === "categorical" || role === "other"
     : role === kind
 }
 
-const FieldHint = styled.span<{ $invalid: boolean }>`
-  font-size: 1.1rem;
-  line-height: 1.4;
-  color: ${({ theme, $invalid }) =>
-    $invalid ? theme.color.statusDanger : theme.color.contentSecondary};
-`
-
-const MIN_BUCKETS = 10
-const MAX_BUCKETS = 365
-
-/** The uptime bar count: typed freely, applied once it is in range. */
-const BucketsField: React.FC<{
-  value: number | undefined
-  onChange: (value: number | undefined) => void
-}> = ({ value, onChange }) => {
-  const [text, setText] = useState(value === undefined ? "" : String(value))
-  const n = parseNumber(text)
-  const invalid =
-    text.trim() !== "" &&
-    (n === undefined || n < MIN_BUCKETS || n > MAX_BUCKETS)
-  return (
-    <Field>
-      <FieldLabel>Bars across the time range</FieldLabel>
-      <Input
-        name="component-buckets"
-        type="number"
-        min={MIN_BUCKETS}
-        max={MAX_BUCKETS}
-        step={1}
-        placeholder="90"
-        value={text}
-        aria-invalid={invalid}
-        aria-describedby="component-buckets-hint"
-        // Out of range snaps to the nearest bound when the field is left.
-        onBlur={() => {
-          if (n === undefined) return
-          const snapped = Math.min(
-            MAX_BUCKETS,
-            Math.max(MIN_BUCKETS, Math.round(n)),
-          )
-          setText(String(snapped))
-          onChange(snapped)
-        }}
-        onChange={(e) => {
-          setText(e.target.value)
-          const next = parseNumber(e.target.value)
-          if (next === undefined) onChange(undefined)
-          else if (next >= MIN_BUCKETS && next <= MAX_BUCKETS)
-            onChange(Math.round(next))
-        }}
-      />
-      <FieldHint id="component-buckets-hint" $invalid={invalid}>
-        {MIN_BUCKETS} to {MAX_BUCKETS}; fewer are drawn when the panel is
-        narrow.
-      </FieldHint>
-    </Field>
-  )
-}
-
 type Props = {
   visual: VisualConfig
+  queries: string[]
   statements: (StatementRows | null)[]
   onChange: (next: VisualConfig) => void
 }
 
 /** The settings of a component: its type, the columns it reads, its options. */
 
-const ScaleError = styled.span`
-  font-size: 1.2rem;
-  color: ${({ theme }) => theme.color.statusDanger};
-`
 export const ComponentSettings: React.FC<Props> = ({
   visual,
+  queries,
   statements,
   onChange,
 }) => {
-  const spec = visualSpecOf(visual.type)
-  const columns = statements[0]?.columns ?? []
+  const trades = visual.footprintTrades
+  const footprintInput = trades ? "trades" : "levels"
+  const series = visual.statSeries
+  const main = visual.source ?? 0
+  const columns = statements[main]?.columns ?? []
+
+  const mappedColumns = visualColumnsOf(visual, columns)
+
+  const mapMode =
+    visual.type === "map" ? mapModeOf(visual, mappedColumns) : undefined
+  const spec = specForVisual(mapMode ? { ...visual, mapMode } : visual)
+
+  const book: OrderBookConfig | undefined =
+    visual.type === "orderBook"
+      ? (visual.book ?? {
+          side: columns.find((c) => c.name === "side")?.name,
+          total: columns.find((c) => c.name === "total")?.name,
+        })
+      : undefined
+  const editable: VisualConfig = {
+    ...visual,
+    ...(mapMode && { mapMode }),
+    source: main,
+    ...(Object.keys(mappedColumns).length ? { columns: mappedColumns } : {}),
+    ...(book ? { book } : {}),
+  }
 
   const setColumns = (patch: Partial<VisualColumns>) => {
-    const next: VisualColumns = { ...visual.columns, ...patch }
+    const next: VisualColumns = { ...mappedColumns, ...patch }
     for (const key of Object.keys(next) as (keyof VisualColumns)[])
       if (next[key] === undefined) delete next[key]
-    const updated: VisualConfig = { ...visual, columns: next }
+    const updated: VisualConfig = { ...editable, columns: next }
     if (Object.keys(next).length === 0) delete updated.columns
     onChange(updated)
   }
@@ -171,116 +119,343 @@ export const ComponentSettings: React.FC<Props> = ({
     key: K,
     value: VisualConfig[K] | undefined,
   ) => {
-    const next = { ...visual }
+    const next = { ...editable }
     if (value === undefined) delete next[key]
     else next[key] = value
     onChange(next)
   }
 
   const roleOptions = (role: RoleSpec) => {
-    const current = visual.columns?.[role.role]
+    const current = mappedColumns[role.role]
     const fitting = columns.filter((c) => accepts(role.accepts, c.type))
+    const choices = fitting.map((c) => ({ label: c.name, value: c.name }))
+    if (visual.type === "volumeProfile" && !role.optional) return choices
     const options = [
-      {
-        label:
-          role.optional && role.fallback === "None"
-            ? "None"
-            : `Default: ${role.fallback}`,
-        value: "",
-      },
-      ...fitting.map((c) => ({ label: c.name, value: c.name })),
+      { label: role.optional ? "None" : "Choose column", value: "" },
+      ...choices,
     ]
     if (current && !fitting.some((c) => c.name === current))
       options.push({ label: `${current} (not in the result)`, value: current })
     return options
   }
 
-  const states = useMemo(() => {
-    if (!spec.options.includes("severity")) return []
-    const read = readStateSegments(visual, statements[0] ?? null)
-    return typeof read === "string" ? [] : read.states.slice(0, MAX_STATES)
-  }, [spec, visual, statements])
-
-  const setSeverity = (state: string, level: string) => {
-    const next = { ...visual.severity }
-    if (level === "") delete next[state]
-    else next[state] = level as StateSeverity
-    set("severity", Object.keys(next).length > 0 ? next : undefined)
-  }
-
-  const levels = visual.columns?.path ?? []
+  const levels = mappedColumns.path ?? []
   const pathOptions = columns
     .filter((c) => accepts("categorical", c.type))
     .map((c) => ({ label: c.name, value: c.name }))
 
+  const sideList = React.useId()
+  const sideName = book?.side
+  const sideValues = useMemo(() => {
+    const result = statements[main]
+    const index = sideName
+      ? (result?.columns.findIndex((c) => c.name === sideName) ?? -1)
+      : -1
+    const values = new Set<string>()
+    if (result && index >= 0)
+      for (const row of result.rows) {
+        if (row[index] != null) values.add(String(row[index]))
+        if (values.size === 50) break
+      }
+    return [...values]
+  }, [statements, main, sideName])
+  const updateBook = (patch: Partial<OrderBookConfig>) =>
+    onChange({ ...editable, book: { ...book!, ...patch } })
+  const field = (
+    label: string,
+    value: string | undefined,
+    options: string[],
+    fallback: string,
+    change: (name: string | undefined) => void,
+  ) => (
+    <Field as="div" key={label}>
+      <FieldLabel>{label}</FieldLabel>
+      <SettingsSelect
+        ariaLabel={label}
+        name={label}
+        value={value ?? ""}
+        onValueChange={(v) => change(v || undefined)}
+        options={[
+          { label: fallback, value: "" },
+          ...options.map((v) => ({ label: v, value: v })),
+          ...(value && !options.includes(value)
+            ? [{ label: `${value} (missing)`, value }]
+            : []),
+        ]}
+      />
+    </Field>
+  )
+  const renderRole = (role: RoleSpec) => (
+    <Field as="div" key={role.role}>
+      {mapMode === "countries" && role.role === "region" ? (
+        <CountryFieldHeader>
+          <FieldLabel>{role.label}</FieldLabel>
+          <CountryDirectory />
+        </CountryFieldHeader>
+      ) : (
+        <FieldLabel>{role.label}</FieldLabel>
+      )}
+      <SettingsSelect
+        name={`role-${role.role}`}
+        placeholder="Choose column"
+        ariaLabel={role.label}
+        value={mappedColumns[role.role] ?? ""}
+        onValueChange={(name) => setColumns({ [role.role]: name || undefined })}
+        options={roleOptions(role)}
+      />
+      {mapMode === "countries" && role.role === "region" && (
+        <CountryFieldHelp
+          result={statements[main]}
+          column={mappedColumns.region}
+        />
+      )}
+    </Field>
+  )
   return (
     <>
-      <FieldGroup>
+      <SourceSelect
+        queries={queries}
+        label="Source"
+        value={main}
+        onChange={(source) => set("source", source)}
+      />
+      {visual.type === "footprint" && (
         <Field as="div">
-          <FieldLabel>Component</FieldLabel>
+          <FieldLabel>Query returns</FieldLabel>
           <SettingsSelect
-            name="component-type"
-            ariaLabel="Component"
-            value={visual.type}
-            onValueChange={(type) => onChange({ type: type as VisualType })}
-            options={VISUAL_CATALOG.map((s) => ({
-              label: s.label,
-              value: s.type,
-            }))}
+            name="footprint-input"
+            ariaLabel="Query returns"
+            value={footprintInput}
+            options={[
+              { value: "trades", label: "Individual trades" },
+              { value: "levels", label: "Aggregated price levels" },
+            ]}
+            onValueChange={(mode) => {
+              if (mode === footprintInput) return
+              const { time, price } = mappedColumns
+              onChange({
+                type: "footprint",
+                source: main,
+                columns: { time, price },
+                ...(mode === "trades" && { footprintTrades: {} }),
+              })
+            }}
           />
         </Field>
+      )}
+      {visual.type === "stat" && (
+        <Field as="div">
+          <FieldLabel>Tiles</FieldLabel>
+          <SettingsSelect
+            name="stat-mode"
+            ariaLabel="Tiles"
+            value={series ? "series" : "rows"}
+            options={[
+              { value: "series", label: "One per series" },
+              { value: "rows", label: "One per row" },
+            ]}
+            onValueChange={(mode) => {
+              const shared: VisualColumns = {}
+              if (mappedColumns.value) shared.value = mappedColumns.value
+              if (mappedColumns.label) shared.label = mappedColumns.label
+              const next = { ...editable, columns: shared }
+              if (mode === "series") {
+                next.statSeries = { calculation: "latest" }
+                const { time } = visualColumnsOf(
+                  { type: "stat", statSeries: next.statSeries },
+                  columns,
+                )
+                if (time) shared.time = time
+              } else {
+                delete next.statSeries
+              }
+              onChange(next)
+            }}
+          />
+        </Field>
+      )}
+      {mapMode && (
+        <Field as="div">
+          <FieldLabel>Show</FieldLabel>
+          <SettingsSelect
+            name="map-mode"
+            ariaLabel="Show"
+            value={mapMode}
+            options={[
+              { value: "countries", label: "Countries" },
+              { value: "points", label: "Points" },
+            ]}
+            onValueChange={(value) => {
+              if (value !== "countries" && value !== "points") return
+              if (value === mapMode) return
+              const next = { type: visual.type, mapMode: value } as const
+              const mapped = visualColumnsOf(next, columns)
+              onChange({ ...editable, ...next, columns: mapped })
+            }}
+          />
+        </Field>
+      )}
+      {spec.shape && (
         <Shape color="contentSecondary" size="xs">
           {spec.shape}
         </Shape>
-      </FieldGroup>
-
-      <FieldGroup>
-        <SectionTitle>Columns</SectionTitle>
+      )}
+      {book && (
+        <SettingsSection>
+          <SectionTitle>Book sides</SectionTitle>
+          {field(
+            "Side column",
+            sideName,
+            columns.map((c) => c.name),
+            "Choose column",
+            (side) => updateBook({ side }),
+          )}
+          <datalist id={sideList}>
+            {sideValues.map((value) => (
+              <option key={value} value={value} />
+            ))}
+          </datalist>
+          {(["askValue", "bidValue"] as const).map((key) => (
+            <Field key={key}>
+              <FieldLabel>
+                {key === "askValue" ? "Ask side value" : "Bid side value"}
+              </FieldLabel>
+              <Input
+                list={sideList}
+                value={book[key] ?? (key === "askValue" ? "sell" : "buy")}
+                onChange={(e) => updateBook({ [key]: e.target.value })}
+              />
+            </Field>
+          ))}
+        </SettingsSection>
+      )}
+      {hasStateMappings(visual.type) &&
+        spec.roles
+          .filter((role) => role.role === "time" || role.role === "end")
+          .map(renderRole)}
+      <SettingsSection>
+        <SectionTitle>{spec.columnsTitle}</SectionTitle>
         {columns.length === 0 && (
           <Text color="contentSecondary" size="xs">
             Run the cell to choose from its columns.
           </Text>
         )}
         {spec.path && (
+          <HierarchyGroups
+            key={main}
+            levels={levels}
+            options={pathOptions}
+            onChange={(path) =>
+              setColumns({ path: path.length ? path : undefined })
+            }
+          />
+        )}
+        {spec.roles
+          .filter(
+            (role) =>
+              !spec.details?.roles.includes(role.role) &&
+              !(
+                hasStateMappings(visual.type) &&
+                (role.role === "time" || role.role === "end")
+              ),
+          )
+          .map((role) =>
+            visual.type === "volumeProfile" && role.role === "price" ? (
+              <React.Fragment key="price">
+                {renderRole(role)}
+                <Field>
+                  <FieldLabel>Price interval</FieldLabel>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={visual.priceInterval ?? ""}
+                    placeholder="Exact prices"
+                    onChange={(event) =>
+                      set("priceInterval", parseNumber(event.target.value))
+                    }
+                  />
+                </Field>
+              </React.Fragment>
+            ) : (
+              renderRole(role)
+            ),
+          )}
+        {trades && (
+          <Row>
+            {(["buyValue", "sellValue"] as const).map((key) => (
+              <Field key={key}>
+                <FieldLabel>
+                  {key === "buyValue" ? "Buy side value" : "Sell side value"}
+                </FieldLabel>
+                <Input
+                  value={trades[key] ?? (key === "buyValue" ? "buy" : "sell")}
+                  onChange={(e) =>
+                    set("footprintTrades", { ...trades, [key]: e.target.value })
+                  }
+                />
+              </Field>
+            ))}
+          </Row>
+        )}
+        {spec.path && mappedColumns.change && (
+          <Text color="contentSecondary" size="xs">
+            Set colors for {mappedColumns.change} in Formats.
+          </Text>
+        )}
+        {book &&
+          field(
+            "Total",
+            book.total,
+            columns
+              .filter((c) => accepts("numeric", c.type))
+              .map((c) => c.name),
+            "None",
+            (total) => updateBook({ total }),
+          )}
+        {series && (
           <Field as="div">
-            <FieldLabel>Levels (in column order)</FieldLabel>
-            <SettingsSearchableSelect
-              ariaLabel="Levels"
-              options={pathOptions}
-              value={summarizePicked(levels, pathOptions)}
-              selectedValues={levels}
-              allowCreate={false}
-              onSelect={(name) => {
-                const path = togglePicked(levels, name, columns)
-                setColumns({ path: path.length > 0 ? path : undefined })
+            <FieldLabel>Calculation</FieldLabel>
+            <SettingsSelect
+              name="stat-calculation"
+              ariaLabel="Calculation"
+              value={series.calculation}
+              options={STAT_CALCULATIONS.map((value) => ({
+                value,
+                label: {
+                  latest: "Latest",
+                  mean: "Mean",
+                  min: "Minimum",
+                  max: "Maximum",
+                }[value],
+              }))}
+              onValueChange={(value) => {
+                if (isStatCalculation(value))
+                  set("statSeries", { ...series, calculation: value })
               }}
-              onReset={() => setColumns({ path: undefined })}
-              placeholder="Default: every text column"
-              searchPlaceholder="Column name"
-              emptyLabel="No text columns"
-              noMatchLabel="No columns matched"
-              dataHookBase="component-levels"
             />
           </Field>
         )}
-        {spec.roles.map((role) => (
-          <Field as="div" key={role.role}>
-            <FieldLabel>{role.label}</FieldLabel>
-            <SettingsSelect
-              name={`role-${role.role}`}
-              ariaLabel={role.label}
-              value={visual.columns?.[role.role] ?? ""}
-              onValueChange={(name) =>
-                setColumns({ [role.role]: name || undefined })
-              }
-              options={roleOptions(role)}
-            />
-          </Field>
-        ))}
-      </FieldGroup>
+      </SettingsSection>
 
+      {hasStateMappings(visual.type) && (
+        <StateMappingSettings
+          uptime={visual.type === "uptime"}
+          mappings={visual.stateMappings ?? []}
+          onChange={(entries) =>
+            set("stateMappings", entries.length ? entries : undefined)
+          }
+        />
+      )}
+      {spec.details && (
+        <SettingsSection>
+          <SectionTitle>{spec.details.title}</SectionTitle>
+          {spec.roles
+            .filter((role) => spec.details?.roles.includes(role.role))
+            .map(renderRole)}
+        </SettingsSection>
+      )}
       {spec.options.includes("range") && (
-        <FieldGroup>
+        <SettingsSection>
           <SectionTitle>Scale</SectionTitle>
           <Row>
             <Field>
@@ -307,97 +482,132 @@ export const ComponentSettings: React.FC<Props> = ({
           {visual.min !== undefined &&
             visual.max !== undefined &&
             visual.min >= visual.max && (
-              <ScaleError role="alert">
+              <FieldError role="alert">
                 The minimum must be below the maximum.
-              </ScaleError>
+              </FieldError>
             )}
-        </FieldGroup>
+        </SettingsSection>
       )}
 
-      {spec.options.includes("sparkline") && (
-        <Field as="div">
-          <FieldLabel>Sparkline</FieldLabel>
-          <SettingsSelect
-            name="component-sparkline"
-            ariaLabel="Sparkline"
-            value={
-              visual.sparklineQuery === undefined
-                ? ""
-                : String(visual.sparklineQuery)
-            }
-            onValueChange={(v) =>
-              set("sparklineQuery", v === "" ? undefined : Number(v))
-            }
-            options={[
-              {
-                label: "Default: statement 2, when there is one",
-                value: "",
-              },
-              ...statements.slice(1).map((_, i) => ({
-                label: `Statement ${i + 2}`,
-                value: String(i + 1),
-              })),
-            ]}
-          />
-          <Shape color="contentSecondary" size="xs">
-            Rows of time and value, plus a label column matching the tiles.
-          </Shape>
-        </Field>
+      {trades && (
+        <SettingsSection>
+          <SectionTitle>Bars</SectionTitle>
+          <Field>
+            <FieldLabel>Bar interval (seconds)</FieldLabel>
+            <Input
+              type="number"
+              min="1"
+              step="1"
+              placeholder="300"
+              value={trades.barSeconds ?? ""}
+              onChange={(e) =>
+                set("footprintTrades", {
+                  ...trades,
+                  barSeconds: parseNumber(e.target.value),
+                })
+              }
+            />
+          </Field>
+          <Field>
+            <FieldLabel>Price interval</FieldLabel>
+            <Input
+              type="number"
+              step="any"
+              placeholder="Exact prices"
+              value={visual.priceInterval ?? ""}
+              onChange={(e) =>
+                set("priceInterval", parseNumber(e.target.value))
+              }
+            />
+          </Field>
+          <CheckboxRow>
+            <Checkbox
+              checked={trades.showCandle !== false}
+              onChange={(e) =>
+                set("footprintTrades", {
+                  ...trades,
+                  showCandle: e.target.checked,
+                })
+              }
+            />
+            Show candle
+          </CheckboxRow>
+        </SettingsSection>
       )}
+      {visual.type === "footprint" &&
+        !trades &&
+        CANDLE_ROLES.some((role) => mappedColumns[role]) && (
+          <SettingsSection>
+            <SectionTitle>Candles (optional)</SectionTitle>
+            {CANDLE_ROLES.map((role) =>
+              field(
+                role[0].toUpperCase() + role.slice(1),
+                mappedColumns[role],
+                columns
+                  .filter((c) => accepts("numeric", c.type))
+                  .map((c) => c.name),
+                "None",
+                (name) => setColumns({ [role]: name }),
+              ),
+            )}
+          </SettingsSection>
+        )}
 
+      {visual.type === "volumeProfile" && (
+        <SettingsSection>
+          <SectionTitle>Display</SectionTitle>
+          <CheckboxRow>
+            <Checkbox
+              checked={visual.highlightHighest !== false}
+              onChange={(e) => set("highlightHighest", e.target.checked)}
+            />
+            Highlight highest-volume bar
+          </CheckboxRow>
+        </SettingsSection>
+      )}
       {spec.options.includes("animateDigits") && (
-        <CheckboxRow>
-          <Checkbox
-            checked={visual.animateDigits === true}
-            onChange={(event) => set("animateDigits", event.target.checked)}
-          />
-          {visual.type === "orderBook"
-            ? "Animate mid-price digits"
-            : "Animate value digits"}
-        </CheckboxRow>
-      )}
-
-      {spec.options.includes("buckets") && (
-        <BucketsField
-          value={visual.buckets}
-          onChange={(buckets) => set("buckets", buckets)}
-        />
-      )}
-
-      {spec.options.includes("severity") && (
-        <FieldGroup>
-          <SectionTitle>What each state means</SectionTitle>
-          <Shape color="contentSecondary" size="xs">
-            Uptime counts every state except bad ones. States are read from
-            their names unless you set them here.
-          </Shape>
-          {states.length === 0 && (
-            <Text color="contentSecondary" size="xs">
-              No states in the result yet.
-            </Text>
+        <SettingsSection>
+          <SectionTitle>Display</SectionTitle>
+          {series && (
+            <>
+              <CheckboxRow>
+                <Checkbox
+                  checked={series.showSparkline !== false}
+                  onChange={(event) =>
+                    set("statSeries", {
+                      ...series,
+                      showSparkline: event.target.checked,
+                    })
+                  }
+                />
+                Show sparkline
+              </CheckboxRow>
+              <CheckboxRow>
+                <Checkbox
+                  checked={series.showChange === true}
+                  onChange={(event) =>
+                    set("statSeries", {
+                      ...series,
+                      showChange: event.target.checked,
+                    })
+                  }
+                />
+                Show percentage change
+              </CheckboxRow>
+            </>
           )}
-          {states.map((state) => (
-            <StateRow key={state}>
-              <span title={state}>{state}</span>
-              <SettingsSelect
-                name={`severity-${state}`}
-                ariaLabel={`Meaning of ${state}`}
-                value={visual.severity?.[state] ?? ""}
-                onValueChange={(level) => setSeverity(state, level)}
-                options={[
-                  {
-                    label: `Auto: ${SEVERITY_LABELS[severityOf(state)]}`,
-                    value: "",
-                  },
-                  ...STATE_SEVERITIES.map((s) => ({
-                    label: SEVERITY_LABELS[s],
-                    value: s,
-                  })),
-                ]}
+          {spec.options.includes("animateDigits") && (
+            <CheckboxRow>
+              <Checkbox
+                checked={visual.animateDigits === true}
+                onChange={(event) => set("animateDigits", event.target.checked)}
               />
-            </StateRow>
-          ))}
-        </FieldGroup>
+              {visual.type === "orderBook"
+                ? "Animate mid-price digits"
+                : "Animate value digits"}
+            </CheckboxRow>
+          )}
+        </SettingsSection>
       )}
     </>
   )

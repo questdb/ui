@@ -18,6 +18,9 @@ export type HighlightHue = keyof typeof highlightHueTokens
 export type HighlightColorToken = (typeof highlightHueTokens)[HighlightHue]
 
 export const highlightHues = Object.keys(highlightHueTokens) as HighlightHue[]
+export const isHighlightHue = (value: unknown): value is HighlightHue =>
+  typeof value === "string" && Object.hasOwn(highlightHueTokens, value)
+
 export const highlightColorTokens = highlightHues.map(
   (hue) => highlightHueTokens[hue],
 )

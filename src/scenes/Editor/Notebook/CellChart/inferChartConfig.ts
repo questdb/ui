@@ -122,14 +122,31 @@ export const inferChartConfig = (
   const groups = groupColumns(columns)
   const hints = parseQueryHints(query)
 
-  const capSeries = (cols: ColumnDefinition[]): string[] =>
-    cols.slice(0, MAX_DEFAULT_SERIES).map((c) => c.name)
+  const axis = (candidates: ColumnDefinition[], names: string[]) =>
+    uniqueColumn(candidates) ??
+    uniqueColumn(
+      candidates.filter((column) => names.includes(column.name.toLowerCase())),
+    )
+  const time = axis(groups.temporal, ["ts", "timestamp", "time"])
+  const category = axis(groups.categorical, [
+    "x",
+    "category",
+    "symbol",
+    "bucket",
+  ])
+  const numericX = axis(groups.numeric, ["x"])
+  const capSeries = (cols: ColumnDefinition[]): string[] => {
+    const names = cols.map((column) => column.name)
+    return names.length > MAX_DEFAULT_SERIES
+      ? names.sort().slice(0, MAX_DEFAULT_SERIES)
+      : names
+  }
 
-  if (groups.temporal.length > 0 && groups.numeric.length >= 4) {
+  if (time && groups.numeric.length >= 4) {
     const ohlc = findOhlc(groups.numeric)
     if (ohlc) {
       return {
-        xColumn: groups.temporal[0].name,
+        xColumn: time.name,
         chart: {
           type: "candlestick",
           yColumns: [ohlc.open, ohlc.high, ohlc.low, ohlc.close],
@@ -139,12 +156,8 @@ export const inferChartConfig = (
     }
   }
 
-  if (
-    groups.temporal.length > 0 &&
-    groups.categorical.length > 0 &&
-    groups.numeric.length > 0
-  ) {
-    const catCol = groups.categorical[0]
+  if (time && category && groups.numeric.length > 0) {
+    const catCol = category
     const catIdx = columns.findIndex((c) => c.name === catCol.name)
     if (
       catIdx >= 0 &&
@@ -152,7 +165,7 @@ export const inferChartConfig = (
         MAX_AUTO_PARTITION_CARDINALITY
     ) {
       return {
-        xColumn: groups.temporal[0].name,
+        xColumn: time.name,
         chart: {
           type: "line",
           yColumns: capSeries(groups.numeric),
@@ -162,51 +175,55 @@ export const inferChartConfig = (
     }
   }
 
-  if (groups.temporal.length > 0 && groups.numeric.length > 0) {
+  if (time && groups.numeric.length > 0) {
     return {
-      xColumn: groups.temporal[0].name,
+      xColumn: time.name,
       chart: { type: "line", yColumns: capSeries(groups.numeric) },
     }
   }
 
-  if (
-    hints.hasLatest &&
-    groups.categorical.length > 0 &&
-    groups.numeric.length > 0
-  ) {
+  if (hints.hasLatest && category && groups.numeric.length > 0) {
     return {
-      xColumn: groups.categorical[0].name,
+      xColumn: category.name,
       chart: { type: "bar", yColumns: capSeries(groups.numeric) },
     }
   }
 
-  if (groups.categorical.length > 0 && groups.numeric.length === 1) {
-    const xIdx = columns.findIndex((c) => c.name === groups.categorical[0].name)
+  if (category && groups.numeric.length === 1) {
+    const xIdx = columns.findIndex((c) => c.name === category.name)
     if (xIdx >= 0 && distinctCount(dataset, xIdx) < PIE_THRESHOLD) {
       return {
-        xColumn: groups.categorical[0].name,
+        xColumn: category.name,
         chart: { type: "pie", yColumns: [groups.numeric[0].name] },
       }
     }
   }
 
-  if (groups.categorical.length > 0 && groups.numeric.length > 0) {
+  if (category && groups.numeric.length > 0) {
     return {
-      xColumn: groups.categorical[0].name,
+      xColumn: category.name,
       chart: { type: "bar", yColumns: capSeries(groups.numeric) },
     }
   }
 
   if (groups.numeric.length >= 2 && groups.temporal.length === 0) {
     return {
-      xColumn: groups.numeric[0].name,
-      chart: { type: "scatter", yColumns: capSeries(groups.numeric.slice(1)) },
+      xColumn: numericX?.name ?? null,
+      chart: {
+        type: "scatter",
+        yColumns: capSeries(groups.numeric.filter((col) => col !== numericX)),
+      },
     }
   }
 
-  const x = columns[0]?.name ?? null
-  const ys = columns.slice(1, 1 + MAX_DEFAULT_SERIES).map((c) => c.name)
-  return { xColumn: x, chart: { type: "bar", yColumns: ys } }
+  const x = time ?? category ?? numericX ?? uniqueColumn(columns)
+  return {
+    xColumn: x?.name ?? null,
+    chart: {
+      type: "bar",
+      yColumns: x ? capSeries(columns.filter((column) => column !== x)) : [],
+    },
+  }
 }
 
 export const availableChartTypes = (
@@ -250,8 +267,8 @@ export const availableChartTypes = (
 
 const LOWER = /(^|_)(lo|low|lower|min|floor|bottom|p0?1|p0?5|p10)($|_)/i
 const UPPER = /(^|_)(hi|high|upper|max|ceil|top|p90|p95|p99)($|_)/i
-const START = /(^|_)(start|begin|from|since|opened?|s)($|_)/i
-const END = /(^|_)(end|finish|to|until|closed?|e)($|_)/i
+const START = /(^|_)(start(?:ed)?|begin|from|since|opened?|s)($|_)/i
+const END = /(^|_)(end(?:ed)?|finish(?:ed)?|to|until|closed?|e)($|_)/i
 const BOX: [keyof BoxColumns, RegExp][] = [
   ["min", /(^|_)(min|lo|low|p0)($|_)/i],
   ["q1", /(^|_)(q1|p25|lower_quartile)($|_)/i],
@@ -260,8 +277,11 @@ const BOX: [keyof BoxColumns, RegExp][] = [
   ["max", /(^|_)(max|hi|high|p100)($|_)/i],
 ]
 
+const uniqueColumn = (columns: ColumnDefinition[]) =>
+  columns.length === 1 ? columns[0] : undefined
+
 const named = (columns: ColumnDefinition[], pattern: RegExp) =>
-  columns.find((c) => pattern.test(c.name))?.name
+  uniqueColumn(columns.filter((c) => pattern.test(c.name)))?.name
 
 const pair = (
   columns: ColumnDefinition[],
@@ -275,7 +295,14 @@ const pair = (
     second,
   )
   if (a && b) return [a, b]
-  return [columns[0].name, columns[1].name]
+  // A lower percentile also identifies its matching upper bound (p05 / p95).
+  if (a && /^p\d+$/i.test(a)) {
+    const upper = columns.find(
+      (column) => column.name.toLowerCase() === `p${100 - Number(a.slice(1))}`,
+    )
+    if (upper && second.test(upper.name)) return [a, upper.name]
+  }
+  return undefined
 }
 
 /**
@@ -292,8 +319,13 @@ export const guessRoleColumns = (
   const groups = groupColumns(rest)
   switch (type) {
     case "heatmap": {
-      const y = groups.categorical[0] ?? groups.temporal[0] ?? groups.numeric[0]
-      const value = groups.numeric.find((c) => c.name !== y?.name)
+      const y =
+        uniqueColumn(groups.categorical) ??
+        uniqueColumn(groups.temporal) ??
+        uniqueColumn(groups.numeric.filter((c) => /^(y|bucket)$/.test(c.name)))
+      const value = uniqueColumn(
+        groups.numeric.filter((c) => c.name !== y?.name),
+      )
       return y && value ? { y: y.name, value: value.name } : undefined
     }
     case "band": {
@@ -302,7 +334,9 @@ export const guessRoleColumns = (
     }
     case "rangeBar": {
       const found =
-        pair(groups.temporal, START, END) ?? pair(groups.numeric, LOWER, UPPER)
+        pair(groups.temporal, START, END) ??
+        pair(groups.numeric, START, END) ??
+        pair(groups.numeric, LOWER, UPPER)
       return found ? { start: found[0], end: found[1] } : undefined
     }
     case "boxplot": {
@@ -312,8 +346,16 @@ export const guessRoleColumns = (
         const [min, q1, median, q3, max] = byName as string[]
         return { min, q1, median, q3, max }
       }
-      const [min, q1, median, q3, max] = groups.numeric.map((c) => c.name)
-      return { min, q1, median, q3, max }
+      return undefined
     }
   }
+}
+
+export const eventColumnsOf = (
+  columns: ColumnDefinition[],
+): NonNullable<QueryChart["events"]> => {
+  const groups = groupColumns(columns)
+  const time = uniqueColumn(groups.temporal)?.name
+  const label = uniqueColumn([...groups.categorical, ...groups.other])?.name
+  return { ...(time ? { time } : {}), ...(label ? { label } : {}) }
 }

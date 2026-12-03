@@ -117,6 +117,14 @@ export const sumOf = (values: Numeric[]): Decimal =>
     { unscaled: BigInt(0), scale: 0 },
   )
 
+/** Lower endpoint of the zero-aligned interval containing value. */
+export const floorToInterval = (value: Decimal, interval: Decimal): Decimal => {
+  const [price, width] = alignedUnscaled(value, interval)
+  let index = price / width
+  if (price % width < BigInt(0)) index -= BigInt(1)
+  return { unscaled: index * interval.unscaled, scale: interval.scale }
+}
+
 export const midpointOf = (a: Numeric, b: Numeric): Decimal => {
   const [left, right, scale] = alignedUnscaled(toDecimal(a), toDecimal(b))
   const sum = left + right

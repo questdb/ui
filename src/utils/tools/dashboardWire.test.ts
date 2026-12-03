@@ -1,3 +1,4 @@
+import { sanitizeVisualConfig } from "../../store/notebookFormat"
 import { describe, expect, it } from "vitest"
 import {
   WireError,
@@ -16,13 +17,127 @@ describe("dashboard wire", () => {
         columns: { price: "px", size: null, path: null },
         min: null,
         max: null,
-        sparkline_query: null,
       },
       "visual",
     )
 
     // Then
     expect(visual).toEqual({ type: "orderBook", columns: { price: "px" } })
+  })
+
+  it("round-trips footprint trades through import and the agent wire", () => {
+    const visual = {
+      type: "footprint" as const,
+      source: 0,
+      columns: { time: "stamp", price: "p", value: "qty", group: "direction" },
+      footprintTrades: {
+        barSeconds: 30,
+        buyValue: "B",
+        sellValue: "S",
+        showCandle: false,
+      },
+      priceInterval: 0.25,
+    }
+    expect(sanitizeVisualConfig(visual)).toEqual(visual)
+    expect(parseVisual(visualToWire(visual), "visual")).toEqual(visual)
+    expect(() =>
+      parseVisual(
+        { type: "footprint", footprint_trades: { bar_seconds: 0 } },
+        "visual",
+      ),
+    ).toThrow(/Bar interval/)
+    expect(() =>
+      parseVisual(
+        {
+          type: "footprint",
+          footprint_trades: { buy_value: "s", sell_value: "s" },
+        },
+        "visual",
+      ),
+    ).toThrow(/two different/)
+  })
+
+  it("round-trips single-source order book and sparkline mappings", () => {
+    // Given explicit part mappings produced by a notebook
+    const book = {
+      type: "orderBook" as const,
+      source: 2,
+      book: { side: "direction", askValue: "S", bidValue: "B", total: "depth" },
+    }
+    const tiles = {
+      type: "stat" as const,
+      source: 1,
+      columns: { sparkline: "history" },
+    }
+    // When the agent reads and reapplies the configurations
+    const series = {
+      type: "stat" as const,
+      source: 0,
+      columns: { value: "reading", time: "ts", label: "station" },
+      statSeries: {
+        calculation: "mean" as const,
+        showChange: true,
+        showSparkline: false,
+      },
+    }
+    expect(sanitizeVisualConfig(series)).toEqual(series)
+    const timeline = {
+      type: "stateTimeline" as const,
+      stateMappings: [
+        { value: "in-transit", color: "blue" as const, label: "In transit" },
+        { value: "future", label: "Expected" },
+      ],
+    }
+    expect(sanitizeVisualConfig(timeline)).toEqual(timeline)
+    const uptime = {
+      type: "uptime" as const,
+      stateMappings: [
+        {
+          value: "0",
+          countsAs: "down" as const,
+          label: "Unavailable",
+          color: "amber" as const,
+        },
+      ],
+    }
+    expect(sanitizeVisualConfig(uptime)).toEqual(uptime)
+    const map = {
+      type: "map" as const,
+      mapMode: "points" as const,
+      columns: { lat: "north", lon: "east" },
+    }
+    expect(sanitizeVisualConfig(map)).toEqual(map)
+    const profile = {
+      type: "volumeProfile" as const,
+      source: 0,
+      columns: { price: "px", value: "qty", group: "side" },
+      priceInterval: 0.1,
+      highlightHighest: false,
+    }
+    expect(sanitizeVisualConfig(profile)).toEqual(profile)
+    for (const config of [
+      book,
+      tiles,
+      series,
+      timeline,
+      uptime,
+      map,
+      profile,
+    ]) {
+      // Then the selected statement and the role mappings survive
+      expect(parseVisual(visualToWire(config), "visual")).toEqual(config)
+    }
+  })
+
+  it("rejects a partial or duplicate candle mapping from an agent", () => {
+    for (const columns of [
+      { open: "o" },
+      { open: "o", high: "h", low: "l", close: "o" },
+    ]) {
+      expect(() =>
+        parseVisual({ type: "footprint", columns }, "visual"),
+      ).toThrow(/four distinct OHLC columns/)
+    }
   })
 
   it.each([true, false, null])("round-trips digit animation %s", (enabled) => {
@@ -36,7 +151,7 @@ describe("dashboard wire", () => {
     expect(visualToWire(visual).animate_digits).toBe(enabled)
   })
 
-  it("parses uptime buckets and state severities", () => {
+  it("converts older explicit severity choices to uptime mappings", () => {
     // Given / When
     const visual = parseVisual(
       {
@@ -50,8 +165,7 @@ describe("dashboard wire", () => {
     // Then
     expect(visual).toEqual({
       type: "uptime",
-      buckets: 30,
-      severity: { charging: "warning" },
+      stateMappings: [{ value: "charging", countsAs: "up", color: "amber" }],
     })
     expect(() =>
       parseVisual(

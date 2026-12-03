@@ -233,18 +233,19 @@ const DESKS = statement(
     ["credit", 4, 10],
   ],
 )
-const ASKS = statement(
-  "select price, size from asks",
+const BOOK = statement(
+  "select price, size, side from book",
   [
     ["price", "DOUBLE"],
     ["size", "DOUBLE"],
+    ["side", "SYMBOL"],
   ],
   [
-    [101, 2],
-    [102, 3],
+    [101, 2, "sell"],
+    [102, 3, "sell"],
+    [99, 4, "buy"],
   ],
 )
-const BIDS = { ...ASKS, query: "select price, size from bids", rows: [[99, 4]] }
 const STATES = statement(
   "select ts, robot, state from robots",
   [
@@ -407,8 +408,7 @@ const presetCase = (
   capped,
 })
 
-// A missing y column leaves nothing to draw; missing OHLC or role columns
-// fall back to the columns their names or kinds suggest.
+// An explicitly bound column must still be present in the result.
 const PRESETS: Record<ChartType, DrawCase> = {
   line: presetCase("line", "refused"),
   area: presetCase("area", "refused"),
@@ -419,11 +419,11 @@ const PRESETS: Record<ChartType, DrawCase> = {
   scatter: presetCase("scatter", "refused"),
   // A pie shows shares of the whole: refused from a row-capped result.
   pie: presetCase("pie", "refused", "refused"),
-  candlestick: presetCase("candlestick", "drawn"),
-  heatmap: presetCase("heatmap", "drawn"),
-  band: presetCase("band", "drawn"),
-  rangeBar: presetCase("rangeBar", "drawn"),
-  boxplot: presetCase("boxplot", "drawn"),
+  candlestick: presetCase("candlestick", "refused"),
+  heatmap: presetCase("heatmap", "refused"),
+  band: presetCase("band", "refused"),
+  rangeBar: presetCase("rangeBar", "refused"),
+  boxplot: presetCase("boxplot", "refused"),
   // Events mark the time axis of the series drawn next to them.
   events: {
     config: {
@@ -487,18 +487,18 @@ const visualCase = (
 const flow = { from: "src", to: "dst", value: "qty" }
 const path = { path: ["region", "desk"], value: "pnl" }
 const VISUALS: Record<VisualType, DrawCase> = {
-  stat: visualCase({ type: "stat" }, [DESKS], { value: "nope" }),
-  gauge: visualCase({ type: "gauge" }, [DESKS], { value: "nope" }),
-  bullet: visualCase({ type: "bullet" }, [DESKS], { value: "nope" }),
-  // Each side reports for itself: a failed ask query leaves the bids drawn.
-  orderBook: visualCase(
-    { type: "orderBook" },
-    [ASKS, BIDS],
-    {
-      price: "nope",
-    },
-    { firstFails: "drawn" },
+  stat: visualCase(
+    { type: "stat", columns: { label: "desk", value: "pnl" } },
+    [DESKS],
+    { value: "nope" },
   ),
+  gauge: visualCase(
+    { type: "gauge", columns: { label: "desk", value: "pnl" } },
+    [DESKS],
+    { value: "nope" },
+  ),
+  bullet: visualCase({ type: "bullet" }, [DESKS], { value: "nope" }),
+  orderBook: visualCase({ type: "orderBook" }, [BOOK], { price: "nope" }),
   uptime: visualCase({ type: "uptime" }, [STATES], { lane: "nope" }),
   stateTimeline: visualCase({ type: "stateTimeline" }, [STATES], {
     lane: "nope",
@@ -522,9 +522,13 @@ const VISUALS: Record<VisualType, DrawCase> = {
   liquidityHeatmap: visualCase({ type: "liquidityHeatmap" }, [CELLS], {
     time: "nope",
   }),
-  volumeProfile: visualCase({ type: "volumeProfile" }, [LEVELS], {
-    price: "nope",
-  }),
+  volumeProfile: visualCase(
+    { type: "volumeProfile", columns: { price: "price", value: "buy" } },
+    [LEVELS],
+    {
+      price: "nope",
+    },
+  ),
   footprint: visualCase(
     {
       type: "footprint",
@@ -936,7 +940,6 @@ describe("the draw-outcome contract", () => {
 
     it.each([
       ["a preset chart's events statement", PRESETS.events, [MAIN, EVENTS]],
-      ["a stat visual's sparkline statement", VISUALS.stat, [DESKS, MAIN]],
       [
         "a custom option's second dataset",
         CUSTOM["dataset-bound bars"],
@@ -965,9 +968,9 @@ describe("the draw-outcome contract", () => {
       },
     )
 
-    it("leaves an order book's failed side to its own report", () => {
-      // Given an order book whose bid query failed
-      const statements = [ASKS, BIDS]
+    it("ignores an unrelated failed statement when drawing a book", () => {
+      // Given an order book and an unrelated failed query
+      const statements = [BOOK, MAIN]
       Object.assign(engine, { sql: sqlOf(statements) })
       renderComponent(
         ui(
@@ -975,14 +978,12 @@ describe("the draw-outcome contract", () => {
         ),
       )
 
-      // Then the failure is reported once, by the side, not as left out
+      // Then both book sides draw from the successful query
       const messages = getRenderReport(BUFFER_ID, CELL_ID)?.problems.map(
         (p) => p.message,
       )
       expect(messages).not.toContain(LEFT_OUT)
-      expect(messages?.some((m) => m.includes("table does not exist"))).toBe(
-        true,
-      )
+      expect(messages).toEqual([])
     })
   })
 })

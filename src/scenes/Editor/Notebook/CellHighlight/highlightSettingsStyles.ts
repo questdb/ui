@@ -9,6 +9,7 @@ import type { HighlightColorToken } from "../../../../components/ResultGrid/high
 import {
   Field,
   SETTINGS_CONTROL_HEIGHT,
+  SectionTitle as SettingsSectionTitle,
 } from "../CellChart/chartSettingsStyles"
 const CONTROL_FONT_SIZE = "1.2rem"
 const SWATCH_SIZE = "2rem"
@@ -19,13 +20,11 @@ export const SectionHeader = styled.div`
   align-items: baseline;
   justify-content: space-between;
   gap: 0.4rem 0.8rem;
-  margin-bottom: 0.8rem;
+  margin-bottom: 0.4rem;
 `
 
-export const SectionTitle = styled.span`
-  font-size: 1.3rem;
-  font-weight: 600;
-  color: ${({ theme }) => theme.color.contentPrimary};
+export const SectionTitle = styled(SettingsSectionTitle)`
+  margin: 0;
 `
 
 export const SectionHint = styled.span`
@@ -206,19 +205,8 @@ export const AddRow = styled.div`
   margin-top: 0.8rem;
 `
 
-export const FieldError = styled.span`
-  font-size: 1.1rem;
-  color: ${({ theme }) => theme.color.statusDanger};
-`
-
 export const RuleAlert = styled.span`
   display: inline-flex;
   align-items: center;
-  color: ${({ theme }) => theme.color.statusDanger};
-`
-
-export const ValidationSummary = styled.span`
-  align-self: center;
-  font-size: 1.2rem;
   color: ${({ theme }) => theme.color.statusDanger};
 `

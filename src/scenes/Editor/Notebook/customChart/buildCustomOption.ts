@@ -178,8 +178,8 @@ const bindRows = (
     report(path, `Statement ${query} has no rows (or does not exist).`)
     return []
   }
-  const col = (name: string | undefined, role: string, fallback?: number) => {
-    const i = columnIndex(rows, name, fallback)
+  const col = (name: string | undefined, role: string) => {
+    const i = columnIndex(rows, name)
     if (i < 0)
       report(
         path,
@@ -197,9 +197,15 @@ const bindRows = (
         : row[i]
   switch (spec.shape ?? "tuples") {
     case "tuples": {
-      const idx = (spec.columns ?? rows.columns.map((c) => c.name)).map((n) =>
-        col(n, "column"),
-      )
+      if (!spec.columns?.length) {
+        report(
+          path,
+          "Choose the result columns for each tuple in columns.",
+          "error",
+        )
+        return []
+      }
+      const idx = spec.columns.map((n) => col(n, "column"))
       // A tuple is drawn from its row's first column, its x.
       return rows.rows.map((row, r) =>
         pickedValue(
@@ -211,19 +217,19 @@ const bindRows = (
     }
     case "column": {
       // A column's value names nothing: it is drawn from no column.
-      const i = col(spec.column, "column", 0)
+      const i = col(spec.column, "column")
       return rows.rows.map((row, r) => pickedValue(cell(row, i), r))
     }
     case "value": {
-      const i = col(spec.column, "column", 0)
+      const i = col(spec.column, "column")
       return i < 0 || rows.rows.length === 0
         ? null
         : chartNumber(rows.rows[0][i])
     }
     case "items": {
-      const nameIdx = col(spec.name, "name", 0)
+      const nameIdx = col(spec.name, "name")
       const values = Array.isArray(spec.value) ? spec.value : [spec.value]
-      const valueIdx = values.map((v, k) => col(v, "value", k + 1))
+      const valueIdx = values.map((v) => col(v, "value"))
       // An item is drawn from its row's name.
       return rows.rows.map((row, r) =>
         picked(
@@ -248,11 +254,13 @@ const bindRows = (
         )
         return []
       }
-      const pathIdx = (spec.path ?? [rows.columns[0]?.name]).map((n) =>
-        col(n, "path"),
-      )
-      const valueIdx = col(spec.value as string | undefined, "value", -1)
+      const pathIdx = (spec.path ?? []).map((n) => col(n, "path"))
+      const valueIdx = col(spec.value as string | undefined, "value")
       const colorIdx = spec.color !== undefined ? col(spec.color, "color") : -1
+      if (!pathIdx.length) {
+        report(path, "Choose the hierarchy columns in path.", "error")
+        return []
+      }
       if (pathIdx.some((i) => i < 0) || valueIdx < 0) return []
       const tree = treeFromPath(rows, pathIdx, valueIdx, colorIdx)
       // `colorValue` becomes the second value so a visualMap can colour by
@@ -313,13 +321,16 @@ const bindRows = (
         )
         return []
       }
-      const fromIdx = col(spec.source, "source", 0)
-      const toIdx = col(spec.target, "target", 1)
+      const fromIdx = col(spec.source, "source")
+      const toIdx = col(spec.target, "target")
       const valueIdx =
-        spec.value !== undefined
-          ? col(spec.value as string, "value")
-          : columnIndex(rows, undefined, 2)
-      if (fromIdx < 0 || toIdx < 0) return []
+        spec.value !== undefined ? col(spec.value as string, "value") : -1
+      if (
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        (spec.value !== undefined && valueIdx < 0)
+      )
+        return []
       // A link is drawn from its row but no column; a node from the rows it
       // is the source (else the target) of, by that column.
       return spec.shape === "links"

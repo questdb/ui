@@ -1,3 +1,4 @@
+import { visualColumnsOf } from "./visualCatalog"
 import React, { useMemo, useRef } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import styled, { keyframes, useTheme } from "styled-components"
@@ -12,7 +13,6 @@ import {
 import { withAlpha } from "../../../../theme"
 import {
   columnIndex,
-  firstColumnOf,
   toLabel,
   toNumber,
   type StatementRows,
@@ -208,8 +208,6 @@ const statusOf = (tone: Tone | undefined) =>
     ? STATUS[tone]
     : undefined
 
-const TARGET_NAMES = ["target", "limit", "budget", "max"]
-
 export type BulletRows = {
   rows: StatementRows
   valueIdx: number
@@ -224,21 +222,10 @@ export const bulletRows = (
 ): BulletRows | { error: string } => {
   if (!rows || rows.rows.length === 0)
     return { error: "The query returned no rows." }
-  const c = visual.columns ?? {}
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : firstColumnOf(rows, "numeric")
-  const targetIdx =
-    c.target !== undefined
-      ? columnIndex(rows, c.target)
-      : rows.columns.findIndex((x) =>
-          TARGET_NAMES.includes(x.name.toLowerCase()),
-        )
-  const labelIdx =
-    c.label !== undefined
-      ? columnIndex(rows, c.label)
-      : firstColumnOf(rows, "categorical")
+  const c = visualColumnsOf(visual, rows.columns)
+  const valueIdx = columnIndex(rows, c.value)
+  const targetIdx = columnIndex(rows, c.target)
+  const labelIdx = columnIndex(rows, c.label)
   if (valueIdx < 0)
     return {
       error: `value: column not found. Columns: ${rows.columns.map((x) => x.name).join(", ")}.`,

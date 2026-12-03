@@ -1,3 +1,5 @@
+import { applyChartGuides } from "../CellChart/chartGuides"
+import type { ChartReference } from "../CellChart/chartTypes"
 import type { EChartsOption } from "echarts"
 import type { ColorShape } from "../../../../types/styled"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
@@ -11,11 +13,10 @@ import {
   drawnOutcome,
   notDrawn,
   queryFailed,
-  withLeftOutStatements,
   type DrawOutcome,
 } from "../drawOutcome"
 import type { StatementRows } from "./statementRows"
-import { incompleteResultProblem } from "./visualCatalog"
+import { visualColumnsOf, incompleteResultProblem } from "./visualCatalog"
 import {
   chordOption,
   footprintOption,
@@ -64,16 +65,6 @@ const UNCLICKABLE_VISUALS: ReadonlySet<VisualConfig["type"]> = new Set([
   "planTree",
 ])
 
-// The statements a visual's clickable items are drawn from: the first, and
-// the bids of an order book or the price line of a liquidity heatmap.
-const clickedStatements = (
-  type: VisualConfig["type"],
-  statements: (StatementRows | null)[],
-) =>
-  type === "orderBook" || type === "liquidityHeatmap"
-    ? statements.slice(0, 2)
-    : statements.slice(0, 1)
-
 /** What a visual's pane draws once it is drawn. */
 export type VisualRead =
   | { kind: "echarts"; option: EChartsOption }
@@ -83,9 +74,13 @@ export type VisualRead =
   | { kind: "planTree"; tree: PlanNode[] }
   | { kind: "orderBook"; read: OrderBookRead }
 
-export type VisualDraw = { outcome: DrawOutcome; read: VisualRead | null }
+export type VisualDraw = {
+  outcome: DrawOutcome
+  read: VisualRead | null
+}
 
 export type VisualDrawInput = {
+  references?: ChartReference[]
   visual: VisualConfig
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
@@ -102,28 +97,34 @@ const error = (message: string): RenderProblem => ({
   severity: "error",
 })
 
-// An order book reports each side: a side's failure or problem shows in its
-// half of the ladder while the other side draws.
+// An empty side is valid when the selected result has levels for the other side.
 const orderBookDraw = (
-  { visual, statements, statementErrors }: VisualDrawInput,
+  { visual, statements }: VisualDrawInput,
   drawn: DrawOutcome["drawn"],
 ): VisualDraw => {
-  const read = orderBookRead(statements, visual.columns)
-  const report = orderBookDrawn(read, statements.length, statementErrors)
+  const read = orderBookRead(
+    statements,
+    visual.columns,
+    visual.book,
+    visual.source,
+  )
+  const report = orderBookDrawn(read)
   const problems = report.problems
   if (read.asks.levels.length + read.bids.levels.length > 0)
     return {
       outcome: drawnOutcome({ ...drawn, ...report.drawn }, problems),
       read: { kind: "orderBook", read },
     }
-  // Nothing on either side: a failed side, then a side that cannot be read,
-  // then no rows.
-  const failed = problems.find((p) => / query failed: /.test(p.message))
-  const lead = failed ?? problems.find((p) => p.severity === "error")
-  if (!lead)
-    return { outcome: notDrawn("empty", NO_ROWS, { drawn }), read: null }
+  const lead = problems.find((p) => p.severity === "error")
+  if (!lead) {
+    const unmatched = statements[visual.source ?? 0]?.rows.length
+    const message = unmatched
+      ? "No matching price levels. Check the side values and price and size columns."
+      : NO_ROWS
+    return { outcome: notDrawn("empty", message, { drawn }), read: null }
+  }
   return {
-    outcome: notDrawn(failed ? "failed" : "refused", lead.message, {
+    outcome: notDrawn("refused", lead.message, {
       drawn,
       first: lead,
       rest: problems.filter((p) => p !== lead),
@@ -137,7 +138,7 @@ const readVisual = (
   drawn: DrawOutcome["drawn"],
 ): VisualDraw => {
   const { visual, statements, colors, formats } = input
-  const rows = statements[0] ?? null
+  const rows = statements[visual.source ?? 0] ?? null
   const builder = ECHARTS_VISUALS[visual.type]
   if (builder) {
     const build = builder({ visual, statements, colors, formats })
@@ -152,9 +153,22 @@ const readVisual = (
         read: null,
       }
     }
+    const problems = [...build.problems]
+    const option =
+      build.option.xAxis && build.option.yAxis
+        ? applyChartGuides(
+            build.option,
+            input.references,
+            statements,
+            colors,
+            false,
+            (message) => problems.push({ message, severity: "warning" }),
+            visual.type === "footprint",
+          )
+        : build.option
     return {
-      outcome: drawnOutcome({ ...drawn, ...build.drawn }, build.problems),
-      read: { kind: "echarts", option: build.option },
+      outcome: drawnOutcome({ ...drawn, ...build.drawn }, problems),
+      read: { kind: "echarts", option },
     }
   }
   switch (visual.type) {
@@ -206,7 +220,6 @@ const readVisual = (
             lanes: read.lanes.length,
             states: read.states.length,
             segments: read.segments.length,
-            buckets: visual.buckets ?? 90,
           },
           [],
         ),
@@ -237,36 +250,42 @@ const readVisual = (
   }
 }
 
-/**
- * What a visual shows from its statements, and what its pane draws. Every
- * visual but the order book (which reports each side) draws from the first
- * statement, so that statement's failure is the visual's failure, not "no
- * rows"; a visual that needs every row is not drawn from a row-capped result.
- */
+/** Read a built-in visualization from its selected statement. */
 export const visualDraw = (input: VisualDrawInput): VisualDraw => {
-  const drawn = drawVisual(input)
-  // Statement 0 is the visual's own (its failure is the visual's); the order
-  // book reports each side itself.
-  return {
-    ...drawn,
-    outcome: withLeftOutStatements(
-      drawn.outcome,
-      input.statementErrors,
-      (index) => index === 0 || input.visual.type === "orderBook",
-    ),
-  }
-}
-
-const drawVisual = (input: VisualDrawInput): VisualDraw => {
   const { visual, statements, statementErrors, mapStatus, clickColumn } = input
   const typed = { type: visual.type }
-  const primaryError =
-    visual.type === "orderBook" ? null : (statementErrors?.[0] ?? null)
+  const primaryError = statementErrors?.[visual.source ?? 0] ?? null
   if (primaryError !== null)
     return {
       outcome: notDrawn("failed", queryFailed(primaryError), { drawn: typed }),
       read: null,
     }
+  const main = statements[visual.source ?? 0]
+  if (visual.source !== undefined && !main)
+    return {
+      outcome: notDrawn("refused", `Q${visual.source + 1} has no result.`, {
+        drawn: typed,
+      }),
+      read: null,
+    }
+  if (main && visual.type !== "orderBook" && visual.columns) {
+    const active =
+      visual.type === "map"
+        ? visualColumnsOf(visual, main.columns)
+        : visual.columns
+    const missing = Object.values(active)
+      .flat()
+      .filter((name) => !main.columns.some((c) => c.name === name))
+    if (missing.length && visual.source !== undefined)
+      return {
+        outcome: notDrawn(
+          "refused",
+          `Q${(visual.source ?? 0) + 1} is missing column ${missing.join(", ")}.`,
+          { drawn: typed },
+        ),
+        read: null,
+      }
+  }
   const incomplete = incompleteResultProblem(visual, statements)
   let draw: VisualDraw
   if (incomplete) {
@@ -286,7 +305,7 @@ const drawVisual = (input: VisualDrawInput): VisualDraw => {
     }
   } else if (visual.type === "orderBook") {
     draw = orderBookDraw(input, typed)
-  } else if (!statements[0] || statements[0].rows.length === 0) {
+  } else if (!statements[visual.source ?? 0]?.rows.length) {
     draw = { outcome: notDrawn("empty", NO_ROWS, { drawn: typed }), read: null }
   } else {
     draw = readVisual(input, typed)
@@ -294,10 +313,7 @@ const drawVisual = (input: VisualDrawInput): VisualDraw => {
   // A click bound to a column no statement returns writes nothing.
   const clickProblem = UNCLICKABLE_VISUALS.has(visual.type)
     ? undefined
-    : boundColumnProblem(
-        clickColumn,
-        clickedStatements(visual.type, statements),
-      )
+    : boundColumnProblem(clickColumn, [main ?? null])
   if (!clickProblem || incomplete || draw.outcome.status === "failed")
     return draw
   const problems = [...draw.outcome.problems, error(clickProblem)]

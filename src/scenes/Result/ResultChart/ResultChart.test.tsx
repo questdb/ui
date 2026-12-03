@@ -152,7 +152,9 @@ describe("result chart settings", () => {
       await screen.findByRole("menuitemradio", { name: "cohort" }),
     )
     await userEvent.click(
-      screen.getByRole("checkbox", { name: /Stack to 100%/ }),
+      screen.getByRole("checkbox", {
+        name: "Stack series as percentages of the total at each point",
+      }),
     )
     await userEvent.click(screen.getByRole("button", { name: "Apply" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(

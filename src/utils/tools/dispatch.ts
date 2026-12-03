@@ -1070,14 +1070,16 @@ export const dispatchTool = async (
           x_column,
           queries,
           right_axis,
+          single_query,
           horizontal,
-          thresholds,
+          references,
         } =
           (input as {
             buffer_id: number
             cell_id: string
             x_column?: string | null
             queries?: (ToolQueryChart | null)[] | null
+            single_query?: number | null
             right_axis?: ToolRightAxis | null
           } & ToolChartOptions) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
@@ -1093,9 +1095,21 @@ export const dispatchTool = async (
           patch.visual = undefined
           patch.custom = undefined
         }
+        if (single_query != null) {
+          if (!Number.isSafeInteger(single_query) || single_query < -1)
+            return validationResult(
+              "single_query must be a statement index or -1 for overlays.",
+            )
+          patch.singleQuery = single_query === -1 ? undefined : single_query
+        } else if (queries?.length === 0) patch.singleQuery = undefined
         if (right_axis !== undefined && right_axis !== null)
           patch.rightAxis = mapRightAxis(right_axis)
-        Object.assign(patch, mapChartOptions({ horizontal, thresholds }))
+        try {
+          Object.assign(patch, mapChartOptions({ horizontal, references }))
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
+        }
         if (
           patch.queries?.some(
             (q) => q != null && q.type === "candlestick" && !q.ohlc,

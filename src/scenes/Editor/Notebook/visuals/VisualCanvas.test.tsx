@@ -33,7 +33,7 @@ describe("VisualCanvas", () => {
     isFocused: true,
   }
 
-  it("uses the readable positive text color for the Light uptime summary and lane", () => {
+  it("shows the raw state in readable Light text and prompts for an uptime mapping", () => {
     renderComponent(
       <ThemeProvider theme={lightTheme}>
         <VisualCanvas
@@ -56,15 +56,17 @@ describe("VisualCanvas", () => {
       </ThemeProvider>,
     )
     const expected = document.createElement("span")
-    expected.style.color = lightTheme.color.dataPositive
-    for (const label of ["All operational", "Up"]) {
-      expect(getComputedStyle(screen.getByText(label)).color).toBe(
-        expected.style.color,
-      )
-    }
+    expected.style.color = lightTheme.color.contentPrimary
+    expect(getComputedStyle(screen.getByText("up")).color).toBe(
+      expected.style.color,
+    )
+    expect(screen.getByText("— uptime")).toBeVisible()
+    expect(
+      screen.getByText("Map a state to Up or Down to calculate uptime."),
+    ).toBeVisible()
   })
 
-  it("distinguishes Neutral uptime buckets from Good ones without counting downtime", () => {
+  it("uses mapped colors and labels while excluding maintenance from the percentage", () => {
     const { container } = renderComponent(
       <ThemeProvider theme={lightTheme}>
         <VisualCanvas
@@ -72,8 +74,15 @@ describe("VisualCanvas", () => {
           visual={{
             type: "uptime",
             columns: { end: "end_time" },
-            buckets: 10,
-            severity: { up: "good", maintenance: "neutral" },
+            stateMappings: [
+              { value: "up", color: "green", countsAs: "up" },
+              {
+                value: "maintenance",
+                label: "Planned work",
+                color: "blue",
+                countsAs: "exclude",
+              },
+            ],
           }}
           statements={[
             {
@@ -100,12 +109,12 @@ describe("VisualCanvas", () => {
     const bars = container.querySelectorAll(
       '[data-hook="uptime-bars"] [data-lane-index="0"] i',
     )
-    expect(bars).toHaveLength(10)
+    expect(bars).toHaveLength(90)
     expect(getComputedStyle(bars[0]).backgroundColor).not.toBe(
-      getComputedStyle(bars[9]).backgroundColor,
+      getComputedStyle(bars[89]).backgroundColor,
     )
     expect(screen.getByText("100 % uptime")).toBeVisible()
-    expect(screen.getByText("1 neutral")).toBeVisible()
+    expect(screen.getByText("Planned work")).toBeVisible()
     expect(screen.queryByText("All operational")).not.toBeInTheDocument()
   })
 
@@ -465,7 +474,11 @@ describe("VisualCanvas", () => {
         const { unmount } = renderComponent(
           <VisualCanvas
             {...defaults}
-            visual={{ type }}
+            visual={
+              type === "volumeProfile"
+                ? { type, columns: { price: "price", value: "buy" } }
+                : { type }
+            }
             statements={[statement]}
           />,
         )
@@ -656,12 +669,13 @@ describe("VisualCanvas", () => {
     ])
   })
 
-  it("keeps bids visible but distinguishes a failed ask query from an empty ask result", () => {
+  it("shows a failed book query and distinguishes it from a result with only bids", () => {
     const columns = [
       { name: "price", type: "DOUBLE" },
       { name: "size", type: "DOUBLE" },
+      { name: "side", type: "SYMBOL" },
     ]
-    const bids = { columns, rows: [[99, 10]] }
+    const bids = { columns, rows: [[99, 10, "buy"]] }
     const { rerender } = renderComponent(
       <VisualCanvas
         {...defaults}
@@ -670,20 +684,19 @@ describe("VisualCanvas", () => {
         statementErrors={["Query cancelled", null]}
       />,
     )
-    expect(screen.getByRole("alert")).toHaveTextContent("Ask query failed")
-    expect(screen.getByText("99")).toBeVisible()
     expect(getRenderReport(bufferId, cellId)?.problems[0]?.message).toContain(
-      "Ask query failed",
+      "Query cancelled",
     )
+    expect(screen.queryByText("99")).toBeNull()
     rerender(
       <VisualCanvas
         {...defaults}
         visual={{ type: "orderBook" }}
-        statements={[{ columns, rows: [] }, bids]}
+        statements={[bids]}
       />,
     )
     expect(screen.getByText("No asks")).toBeVisible()
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.getByText("99")).toBeVisible()
   })
 
   it("keeps an explicit missing Order book total distinct from size and zero", () => {
@@ -698,13 +711,13 @@ describe("VisualCanvas", () => {
         formats={{ total: { kind: "number", decimals: 0 } }}
         statements={[
           {
-            columns,
+            columns: [...columns, { name: "side", type: "SYMBOL" }],
             rows: [
-              [101, 7, "9007199254740993"],
-              [102, 11, null],
+              [101, 7, "9007199254740993", "sell"],
+              [102, 11, null, "sell"],
+              [99, 5, 0, "buy"],
             ],
           },
-          { columns, rows: [[99, 5, 0]] },
         ]}
       />,
     )
@@ -729,36 +742,25 @@ describe("VisualCanvas", () => {
     })
   })
 
-  it("reports an incompatible bid schema without hiding valid asks", () => {
-    // Given both queries succeeded, but only asks returned the bound size alias
-    const price = { name: "price", type: "DOUBLE" }
+  it("reports a missing side column instead of taking bids from another query", () => {
+    const columns = [
+      { name: "price", type: "DOUBLE" },
+      { name: "size", type: "DOUBLE" },
+    ]
     renderComponent(
       <VisualCanvas
         {...defaults}
-        visual={{ type: "orderBook", columns: { size: "size" } }}
+        visual={{ type: "orderBook" }}
         statements={[
-          {
-            columns: [price, { name: "size", type: "DOUBLE" }],
-            rows: [[101, 20]],
-          },
-          {
-            columns: [price, { name: "volume", type: "DOUBLE" }],
-            rows: [[99, 10]],
-          },
+          { columns, rows: [[101, 20]] },
+          { columns, rows: [[99, 10]] },
         ]}
       />,
     )
-
-    // Then the dashboard does not confuse that side with an empty market
-    expect(screen.getByText("101")).toBeVisible()
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Bids: missing size column binding.",
+    expect(screen.queryByText("101")).toBeNull()
+    expect(getRenderReport(bufferId, cellId)?.problems[0]?.message).toContain(
+      "Choose a side column",
     )
-    expect(screen.queryByText("No bids")).not.toBeInTheDocument()
-    expect(getRenderReport(bufferId, cellId)?.problems).toContainEqual({
-      message: "Bids: missing size column binding.",
-      severity: "error",
-    })
   })
 
   it("writes the bound order-book column from the clicked side", async () => {
@@ -773,8 +775,13 @@ describe("VisualCanvas", () => {
           columns: { price: "price", size: "size" },
         }}
         statements={[
-          { columns: [price, size], rows: [[101, 20]] },
-          { columns: [size, price], rows: [[30, 99]] },
+          {
+            columns: [price, size, { name: "side", type: "SYMBOL" }],
+            rows: [
+              [101, 20, "sell"],
+              [99, 30, "buy"],
+            ],
+          },
         ]}
         interactions={{ click: { variable: "amount", column: "size" } }}
         setVariables={setVariables}
@@ -816,8 +823,13 @@ describe("VisualCanvas", () => {
           {...defaults}
           visual={{ type: "orderBook" }}
           statements={[
-            { columns, rows: [[price, 2]] },
-            { columns, rows: [["1", 3]] },
+            {
+              columns: [...columns, { name: "side", type: "SYMBOL" }],
+              rows: [
+                [price, 2, "sell"],
+                ["1", 3, "buy"],
+              ],
+            },
           ]}
           interactions={{ click: { variable: "px" } }}
           setVariables={setVariables}

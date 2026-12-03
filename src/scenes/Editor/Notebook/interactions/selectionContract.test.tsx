@@ -61,7 +61,7 @@ vi.hoisted(() => {
 // Rows as QuestDB sends them: a NULL lane, LONG ids past 2^53 and DECIMAL
 // prices as text, timestamps as ISO text. `v` tells the rows apart.
 const at = (hour: number) => `2026-01-01T0${hour}:00:00.000000Z`
-const fixture: StatementRows = {
+const fixture = {
   columns: [
     { name: "ts", type: "TIMESTAMP" },
     { name: "lane", type: "SYMBOL" },
@@ -80,14 +80,18 @@ const fixture: StatementRows = {
     [at(2), "b", "x", "up", "9007199254740997", "3.00", 3, 13, 12, 22],
     [at(3), "a", "z", "up", "9007199254740999", "4.75", 4, 14, 13, 23],
   ],
-}
+} satisfies StatementRows
 const col = (name: string) => fixture.columns.findIndex((c) => c.name === name)
 const V = col("v")
 
 // The fixture without its coordinates, for a map of regions.
 const withoutGeo: StatementRows = {
   columns: fixture.columns.filter((c) => c.name !== "lat" && c.name !== "lon"),
-  rows: fixture.rows.map((row) => row.slice(0, col("lat"))),
+  rows: fixture.rows.map((row, index) => {
+    const copy = row.slice(0, col("lat"))
+    copy[col("lane")] = ["DE", null, "TUR", "US"][index]
+    return copy
+  }),
 }
 
 /** Rows (by index) of a statement that match. */
@@ -445,7 +449,11 @@ const VISUALS: Record<VisualType, Case | typeof NOT_CLICKABLE> = {
   orderBook: htmlCase(
     (onSelect) => (
       <OrderBook
-        read={orderBookRead([fixture, fixture], { price: "px", size: "v" })}
+        read={orderBookRead(
+          [fixture],
+          { price: "px", size: "v" },
+          { side: "state", askValue: "up", bidValue: "down" },
+        )}
         formats={{}}
         pickLiteral={anything}
         onSelect={onSelect}
@@ -453,18 +461,18 @@ const VISUALS: Record<VisualType, Case | typeof NOT_CLICKABLE> = {
     ),
     // A level is named by its side and size, its row's v.
     (level) => {
-      const [, side, size] =
+      const [, , size] =
         /^(Ask|Bid) .*, size (\d+)/.exec(
           level.getAttribute("aria-label") ?? "",
         ) ?? []
       return {
-        statement: side === "Ask" ? 0 : 1,
+        statement: 0,
         rows: rowsWithV(Number(size)),
         drawn: "px",
       }
     },
     '[data-hook^="order-book-"][aria-label]',
-    [fixture, fixture],
+    [fixture],
   ),
   stateTimeline: echartsVisual(
     stateTimelineOption,
@@ -530,19 +538,18 @@ const VISUALS: Record<VisualType, Case | typeof NOT_CLICKABLE> = {
     liquidityHeatmapOption,
     {
       type: "liquidityHeatmap",
-      columns: { time: "ts", price: "v", value: "w" },
+      columns: { time: "ts", price: "v", value: "w", line: "px" },
     },
-    // A cell, and a point of the line (the second statement), at its row's
-    // time.
-    (item, series) => {
+    // A cell and a line point both pick the mapped time in their row.
+    (item) => {
       const time = (valueOf(item) as number[])[0]
       return {
-        statement: series.type === "line" ? 1 : 0,
+        statement: 0,
         rows: rowsWhere(fixture, (row) => toTime(row[0]) === time),
         drawn: "ts",
       }
     },
-    [fixture, fixture],
+    [fixture],
   ),
   volumeProfile: echartsVisual(
     volumeProfileOption,

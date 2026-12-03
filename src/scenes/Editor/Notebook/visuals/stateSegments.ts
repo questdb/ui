@@ -1,7 +1,9 @@
-import type { VisualConfig } from "../CellChart/chartTypes"
+import { tokenOfHue } from "../../../../components/ResultGrid/highlight/types"
+import type { ColorShape } from "../../../../types/styled"
+import { visualColumnsOf } from "./visualCatalog"
+import type { StateMapping, VisualConfig } from "../CellChart/chartTypes"
 import {
   columnIndex,
-  firstColumnOf,
   toLabel,
   toTime,
   type StatementRows,
@@ -13,7 +15,13 @@ import {
 // the range, which runs one sampling step (the median gap between a lane's
 // rows) past the newest row, so the newest sample counts.
 
-export type Severity = "good" | "neutral" | "warning" | "bad"
+export const stateColor = (
+  mapping: StateMapping | undefined,
+  colors: ColorShape,
+) =>
+  mapping?.color ? colors[tokenOfHue(mapping.color)] : colors.contentPrimary
+
+export type StateMappings = ReadonlyMap<string, StateMapping>
 
 // A lane's state from start to end.
 export type Span = {
@@ -39,33 +47,6 @@ export type StateSegments = {
   to: number
 }
 
-const GOOD_STATE =
-  /^(ok|up|active|running|healthy|on|true|online|moving|operational)$/
-const WARN_STATE =
-  /^(warn|warning|degraded|paused|lagging|pending|charging|maintenance|partial)$/
-const BAD_STATE =
-  /^(error|down|failed|fault|suspended|critical|false|offline|outage)$/
-
-export const SEVERITY_RANK: Record<Severity, number> = {
-  good: 0,
-  neutral: 1,
-  warning: 2,
-  bad: 3,
-}
-
-export const severityOf = (
-  state: string,
-  overrides?: Record<string, Severity>,
-): Severity => {
-  const set = overrides?.[state]
-  if (set) return set
-  const lower = state.toLowerCase()
-  if (GOOD_STATE.test(lower)) return "good"
-  if (WARN_STATE.test(lower)) return "warning"
-  if (BAD_STATE.test(lower)) return "bad"
-  return "neutral"
-}
-
 export const naturalOrder = (a: string, b: string) =>
   a.localeCompare(b, undefined, { numeric: true })
 
@@ -74,31 +55,22 @@ export const readStateSegments = (
   rows: StatementRows | null,
 ): StateSegments | string => {
   if (!rows || rows.rows.length === 0) return "The query returned no rows."
-  const c = visual.columns ?? {}
+  const c = visualColumnsOf(visual, rows.columns)
   const names = () => rows.columns.map((x) => x.name).join(", ")
-  const timeIdx =
-    c.time !== undefined
-      ? columnIndex(rows, c.time)
-      : firstColumnOf(rows, "temporal")
+  const timeIdx = columnIndex(rows, c.time)
   const endIdx = c.end !== undefined ? columnIndex(rows, c.end) : -1
-  const laneIdx =
-    c.lane !== undefined
-      ? columnIndex(rows, c.lane)
-      : firstColumnOf(rows, "categorical")
-  const stateIdx =
-    c.state !== undefined
-      ? columnIndex(rows, c.state)
-      : rows.columns.findIndex(
-          (_, i) => i !== timeIdx && i !== laneIdx && i !== endIdx,
-        )
+  const laneIdx = columnIndex(rows, c.lane)
+  const stateIdx = columnIndex(rows, c.state)
   for (const [idx, role, set] of [
     [timeIdx, "time", c.time],
     [laneIdx, "lane", c.lane],
     [stateIdx, "state", c.state],
     [endIdx, "end", c.end],
   ] as const) {
-    if (idx < 0 && (role !== "end" || set !== undefined))
-      return `${role}: column ${JSON.stringify(set ?? `(default ${role})`)} not found. Columns: ${names()}.`
+    if (idx < 0 && (set !== undefined || (role !== "end" && role !== "lane")))
+      return !set
+        ? `Choose a column for ${role}.`
+        : `${role}: column ${JSON.stringify(set)} not found. Columns: ${names()}.`
   }
 
   const laneRows = new Map<string, number[]>()
@@ -106,7 +78,8 @@ export const readStateSegments = (
   rows.rows.forEach((row, index) => {
     const start = toTime(row[timeIdx])
     if (start === null) return
-    const lane = toLabel(row[laneIdx])
+    const lane =
+      laneIdx < 0 ? rows.columns[stateIdx].name : toLabel(row[laneIdx])
     const read = laneRows.get(lane)
     if (read) read.push(index)
     else laneRows.set(lane, [index])
@@ -141,7 +114,7 @@ export const readStateSegments = (
     lanes: [...byLane.keys()].sort(naturalOrder),
     states: [...new Set(segments.map((s) => s.state))],
     segments,
-    laneColumn: laneIdx,
+    laneColumn: laneIdx < 0 ? stateIdx : laneIdx,
     laneRows,
     from,
     to,
@@ -219,24 +192,30 @@ export const bucketLanes = (
   return out
 }
 
-/** The worst severity with any time in the bucket, or null for no data. */
-export const bucketSeverity = (
+/** An outage takes priority. Within the same priority, duration wins. */
+export const bucketState = (
   bucket: Bucket,
-  overrides?: Record<string, Severity>,
-): Severity | null => {
-  let worst: Severity | null = null
+  mappings: StateMappings,
+): string | null => {
+  let selected: string | null = null
+  let longest = 0
+  let hasOutage = false
   for (const [state, ms] of bucket.time) {
     if (ms <= 0) continue
-    const s = severityOf(state, overrides)
-    if (worst === null || SEVERITY_RANK[s] > SEVERITY_RANK[worst]) worst = s
+    const outage = mappings.get(state)?.countsAs === "down"
+    if ((outage && !hasOutage) || (outage === hasOutage && ms > longest)) {
+      selected = state
+      longest = ms
+      hasOutage = outage
+    }
   }
-  return worst
+  return selected
 }
 
-/** Share of distinct covered time with no bad state, by lane. */
+/** Union of classified intervals, with downtime winning any overlap. */
 export const uptimeByLane = (
   segments: Span[],
-  overrides?: Record<string, Severity>,
+  mappings: StateMappings,
 ): Map<string, number> => {
   const totals = new Map<
     string,
@@ -245,7 +224,8 @@ export const uptimeByLane = (
   for (const { lane, state, start, end } of [...segments].sort(
     (a, b) => a.start - b.start,
   )) {
-    if (end <= start) continue
+    const countsAs = mappings.get(state)?.countsAs
+    if (end <= start || (countsAs !== "up" && countsAs !== "down")) continue
     const total = totals.get(lane) ?? {
       covered: 0,
       coveredTo: -Infinity,
@@ -254,13 +234,16 @@ export const uptimeByLane = (
     }
     total.covered += Math.max(0, end - Math.max(start, total.coveredTo))
     total.coveredTo = Math.max(end, total.coveredTo)
-    if (severityOf(state, overrides) === "bad") {
+    if (countsAs === "down") {
       total.down += Math.max(0, end - Math.max(start, total.downTo))
       total.downTo = Math.max(end, total.downTo)
     }
     totals.set(lane, total)
   }
   return new Map(
-    [...totals].map(([lane, { covered, down }]) => [lane, 1 - down / covered]),
+    [...totals].map(([lane, { covered, down }]) => [
+      lane,
+      (covered - down) / covered,
+    ]),
   )
 }

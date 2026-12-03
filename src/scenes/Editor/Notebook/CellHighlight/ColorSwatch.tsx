@@ -8,16 +8,32 @@ import {
 } from "../../../../components/ResultGrid/highlight"
 import { SwatchButton } from "./highlightSettingsStyles"
 
+const defaultToken = "contentPrimary"
+const tokensWithDefault = [defaultToken, ...highlightColorTokens] as const
+
 type Props = {
-  value: HighlightColorToken
+  value?: HighlightColorToken
+  onDefault?: () => void
+  savedColour?: string
   label: string
   onChange: (token: HighlightColorToken) => void
 }
 
-export const ColorSwatch: React.FC<Props> = ({ value, label, onChange }) => {
+export const ColorSwatch: React.FC<Props> = ({
+  value,
+  label,
+  onChange,
+  onDefault,
+  savedColour,
+}) => {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
 
+  const colourName = value
+    ? hueOfToken(value)
+    : savedColour
+      ? "Saved colour"
+      : "Default color"
   return (
     <Popover
       open={open}
@@ -26,18 +42,27 @@ export const ColorSwatch: React.FC<Props> = ({ value, label, onChange }) => {
       trigger={
         <SwatchButton
           type="button"
-          aria-label={`${label}: ${hueOfToken(value)}`}
-          title={`${label}: ${hueOfToken(value)}`}
-          $color={theme.color[value]}
+          aria-label={`${label}: ${colourName}`}
+          title={`${label}: ${colourName}`}
+          $color={
+            value
+              ? theme.color[value]
+              : (savedColour ?? theme.color.contentPrimary)
+          }
         />
       }
     >
       <ColorPalette
-        tokens={highlightColorTokens}
-        labelFor={hueOfToken}
-        selectedToken={value}
+        tokens={onDefault ? tokensWithDefault : highlightColorTokens}
+        labelFor={(token) =>
+          token === defaultToken ? "Default color" : hueOfToken(token)
+        }
+        selectedToken={
+          value ?? (onDefault && !savedColour ? defaultToken : undefined)
+        }
         onSelect={(token) => {
-          onChange(token)
+          if (token === defaultToken) onDefault?.()
+          else onChange(token)
           setOpen(false)
         }}
       />

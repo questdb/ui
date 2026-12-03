@@ -63,9 +63,10 @@ export type { HighlightConfigWire }
 export type ChartConfigWire = {
   x_column: string | null
   queries: (ChartQueryWire | null)[]
+  single_query?: number
   right_axis?: { name?: string; min?: number; max?: number }
   horizontal?: boolean
-  thresholds?: "lines" | "bands"
+  references?: ChartConfig["references"]
   visual?: ReturnType<typeof visualToWire>
   // The custom ECharts option, as the JSON text set_cell_custom_chart takes.
   custom_option_json?: string
@@ -171,9 +172,10 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
           ...(q.scatter ? { scatter: q.scatter } : {}),
         },
   ),
+  ...(cfg.singleQuery !== undefined ? { single_query: cfg.singleQuery } : {}),
   ...(cfg.rightAxis ? { right_axis: cfg.rightAxis } : {}),
   ...(cfg.horizontal ? { horizontal: true } : {}),
-  ...(cfg.thresholds ? { thresholds: cfg.thresholds } : {}),
+  ...(cfg.references?.length ? { references: cfg.references } : {}),
   ...(cfg.visual ? { visual: visualToWire(cfg.visual) } : {}),
   ...(cfg.custom
     ? { custom_option_json: JSON.stringify(cfg.custom.option) }

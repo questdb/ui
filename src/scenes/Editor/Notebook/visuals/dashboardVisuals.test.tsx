@@ -19,7 +19,32 @@ const literalOf =
   (statements: StatementRows[], column?: string) => (pick: Pick) =>
     pickLiteral(pick, column, statements)
 
+const bookRows = (
+  columns: StatementRows["columns"],
+  asks: StatementRows["rows"],
+  bids: StatementRows["rows"],
+): StatementRows => ({
+  columns: [...columns, { name: "side", type: "SYMBOL" }],
+  rows: [
+    ...asks.map((row) => [...row, "sell"]),
+    ...bids.map((row) => [...row, "buy"]),
+  ],
+})
+
 describe("dashboard visuals", () => {
+  it("reads named book columns in either order and refuses anonymous columns", () => {
+    const columns = [
+      { name: "size", type: "LONG" },
+      { name: "price", type: "DOUBLE" },
+    ]
+    const read = orderBookRead([bookRows(columns, [[4, 101]], [])])
+    expect(read.asks.levels).toMatchObject([{ price: 101, size: 4 }])
+    const unknown = columns.map((col, i) => ({ ...col, name: String(i) }))
+    expect(
+      orderBookRead([bookRows(unknown, [[4, 101]], [])]).asks.levels,
+    ).toEqual([])
+  })
+
   it("shows the current notebook selection and supports keyboard selection", async () => {
     // Given stat tiles bound to the notebook's symbol variable
     const statements: StatementRows[] = [
@@ -84,7 +109,10 @@ describe("dashboard visuals", () => {
       <StatTiles
         visual={{ type: "stat" }}
         formats={{}}
-        read={statTiles({ type: "stat" }, statements)}
+        read={statTiles(
+          { type: "stat", columns: { value: "pnl", label: "desk" } },
+          statements,
+        )}
         pickLiteral={literalOf(statements, "id")}
         onSelect={vi.fn()}
         selectedValue="42"
@@ -109,8 +137,7 @@ describe("dashboard visuals", () => {
     ]
     const onSelect = vi.fn()
     const statements = [
-      { columns, rows: [["9007199254740993", 2]] },
-      { columns, rows: [["9007199254740992", 10]] },
+      bookRows(columns, [["9007199254740993", 2]], [["9007199254740992", 10]]),
     ]
     const { container } = renderComponent(
       <OrderBook
@@ -138,6 +165,149 @@ describe("dashboard visuals", () => {
     expect(literalOf(statements)(pick)).toBe("9007199254740993")
   })
 
+  it("sorts a shared source by mapped side and retains original rows for clicks", () => {
+    // Given a partial Q2 with nonstandard names, column order and interleaved sides
+    const rows: StatementRows = {
+      columns: [
+        { name: "qty", type: "INT" },
+        { name: "direction", type: "SYMBOL" },
+        { name: "quote", type: "LONG" },
+      ],
+      rows: [
+        [3, "S", "9007199254740997"],
+        [4, "B", "9007199254740992"],
+        [5, "S", "9007199254740995"],
+        [6, "B", "9007199254740993"],
+      ],
+      partial: true,
+    }
+    // When the same query supplies both sides
+    const read = orderBookRead(
+      [null, rows],
+      { price: "quote", size: "qty" },
+      { side: "direction", askValue: "S", bidValue: "B" },
+      1,
+    )
+    // Then best prices compare exactly and each level still points to its SQL row
+    expect(read.partial).toBe(true)
+    expect(read.asks.levels.map((l) => l.rawPrice)).toEqual([
+      "9007199254740995",
+      "9007199254740997",
+    ])
+    expect(read.bids.levels.map((l) => l.rawPrice)).toEqual([
+      "9007199254740993",
+      "9007199254740992",
+    ])
+    expect(read.asks.levels[0].pick).toEqual({
+      statement: 1,
+      rows: [2],
+      column: 2,
+    })
+    expect(read.bids.levels[0].pick).toEqual({
+      statement: 1,
+      rows: [3],
+      column: 2,
+    })
+  })
+
+  it("ignores bids in another query and keeps picks tied to the selected result", () => {
+    const cols = [
+      { name: "price", type: "DOUBLE" },
+      { name: "size", type: "INT" },
+    ]
+    const selected = bookRows(cols, [[102, 5]], [])
+    const read = orderBookRead(
+      [bookRows(cols, [], [[101, 3]]), null, selected],
+      undefined,
+      undefined,
+      2,
+    )
+    expect(read.asks.levels[0].pick).toEqual({
+      statement: 2,
+      rows: [0],
+      column: 0,
+    })
+    expect(read.bids.levels).toEqual([])
+    expect(orderBookDrawn(read).problems).toEqual([])
+  })
+
+  it("reads a tile and its ordered sparkline array from the selected source", () => {
+    // Given Q1 history in reverse time order and Q3 current value
+    const history = {
+      columns: [
+        { name: "ignore", type: "INT" },
+        { name: "symbol", type: "SYMBOL" },
+        { name: "v", type: "DOUBLE" },
+        { name: "ts", type: "TIMESTAMP" },
+      ],
+      rows: [
+        [92, "X", 8, "2026-04-02"],
+        [91, "X", 4, "2026-04-01"],
+      ],
+    }
+    const main = {
+      columns: [
+        { name: "label", type: "SYMBOL" },
+        { name: "latest", type: "DOUBLE" },
+        { name: "history", type: "ARRAY" },
+      ],
+      rows: [["X", 12, [4, 8]]],
+    }
+    // When the tile and its history are mapped by name
+    const read = statTiles(
+      {
+        type: "stat",
+        columns: { label: "label", value: "latest", sparkline: "history" },
+        source: 2,
+      },
+      [history, null, main],
+    )
+    // Then the line matches the tile label and its click reads the current value's source
+    expect(read.tiles[0]).toMatchObject({
+      value: 12,
+      label: "X",
+      spark: [4, 8],
+      pick: { statement: 2, rows: [0], column: 0 },
+    })
+  })
+
+  it.each([0, 1])("warns while order book source %i is partial", (source) => {
+    // Given one result with both sides and an unrelated statement
+    const columns = [
+      { name: "price", type: "DOUBLE" },
+      { name: "size", type: "INT" },
+    ]
+    const book = (partialSource: number) => {
+      const statements = [0, 1, 2].map((_, i) => ({
+        ...bookRows(columns, [[102, 4]], [[100, 4]]),
+        ...(i === partialSource ? { partial: true as const } : {}),
+      }))
+      return (
+        <OrderBook
+          formats={{}}
+          read={orderBookRead(statements, undefined, undefined, source)}
+        />
+      )
+    }
+
+    // When the console has received only part of a side
+    const { rerender } = renderComponent(book(source))
+
+    // Then the quotes remain visible with an explanation of their scope
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Partial data. Best bid, best ask and spread are based on the rows received.",
+    )
+    expect(screen.getByText("102")).toBeVisible()
+    expect(screen.getByText("100")).toBeVisible()
+    expect(screen.getByText(/^Spread/).querySelector("b")).toHaveTextContent(
+      /^2$/,
+    )
+
+    // When both sides refresh in full, even if an unrelated query is partial
+    rerender(book(2))
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
   it("renders the exact size of a LONG without compact formatting", () => {
     const columns = [
       { name: "price", type: "DOUBLE" },
@@ -147,8 +317,11 @@ describe("dashboard visuals", () => {
       <OrderBook
         formats={{ size: { decimals: 0 } }}
         read={orderBookRead([
-          { columns, rows: [[102, "9007199254740993"]] },
-          { columns, rows: [[100, "9007199254740992"]] },
+          bookRows(
+            columns,
+            [[102, "9007199254740993"]],
+            [[100, "9007199254740992"]],
+          ),
         ])}
       />,
     )
@@ -168,8 +341,7 @@ describe("dashboard visuals", () => {
         queriesKey={queriesKey}
         formats={{ price: { kind: "price", decimals: 2 } }}
         read={orderBookRead([
-          { columns, rows: [[mid + 1, 2]] },
-          { columns, rows: [[mid - 1, 10]] },
+          bookRows(columns, [[mid + 1, 2]], [[mid - 1, 10]]),
         ])}
       />
     )
@@ -236,10 +408,7 @@ describe("dashboard visuals", () => {
     const book = (asks: [number, number][]) => (
       <OrderBook
         formats={{}}
-        read={orderBookRead([
-          { columns, rows: asks },
-          { columns, rows: [[99, 10]] },
-        ])}
+        read={orderBookRead([bookRows(columns, asks, [[99, 10]])])}
       />
     )
     const errors = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -288,22 +457,22 @@ describe("dashboard visuals", () => {
     const book = (size: number) => (
       <OrderBook
         formats={{}}
-        read={orderBookRead([
-          { columns, rows: [[101, size]] },
-          { columns, rows: [[99, 10]] },
-        ])}
+        read={orderBookRead([bookRows(columns, [[101, size]], [[99, 10]])])}
       />
     )
     const { container, rerender } = renderComponent(book(2))
     const ask = container.querySelector('[data-hook="order-book-ask"]')
-    const bar = ask?.querySelector("i")
+    const bar = container.querySelector('[data-hook="order-book-ask-depth"]')
     expect(bar).toHaveStyle({ width: "20%" })
 
     // When the size changes at the same price
     rerender(book(4))
 
     // Then the same bar receives the new width instead of remounting to flash
-    expect(container.querySelector('[data-hook="order-book-ask"] i')).toBe(bar)
+    expect(container.querySelector('[data-hook="order-book-ask"]')).toBe(ask)
+    expect(container.querySelector('[data-hook="order-book-ask-depth"]')).toBe(
+      bar,
+    )
     expect(bar).toHaveStyle({ width: "40%" })
   })
   it.each([
@@ -317,10 +486,7 @@ describe("dashboard visuals", () => {
         { name: "price", type: "DOUBLE" },
         { name: "size", type: "DOUBLE" },
       ]
-      const statements = [
-        { columns, rows: [[101, 1]] },
-        { columns, rows: [[99, 1]] },
-      ]
+      const statements = [bookRows(columns, [[101, 1]], [[99, 1]])]
       const { container } = renderComponent(
         <OrderBook
           formats={{}}
@@ -368,10 +534,7 @@ describe("dashboard visuals", () => {
       { name: "price", type: "DOUBLE" },
       { name: "size", type: "DOUBLE" },
     ]
-    const statements = [
-      { columns, rows: [[100, 2]] },
-      { columns, rows: [[100, 2]] },
-    ]
+    const statements = [bookRows(columns, [[100, 2]], [[100, 2]])]
     renderComponent(
       <OrderBook
         formats={{}}
@@ -399,10 +562,7 @@ describe("dashboard visuals", () => {
     renderComponent(
       <OrderBook
         formats={{}}
-        read={orderBookRead([
-          { columns, rows: [[101, 1]] },
-          { columns, rows: [[99, 1]] },
-        ])}
+        read={orderBookRead([bookRows(columns, [[101, 1]], [[99, 1]])])}
       />,
     )
     const bar = screen.getByText("Spread", { exact: false }).parentElement
@@ -437,11 +597,11 @@ describe("dashboard visuals", () => {
     ]
     const depth = MAX_ORDER_BOOK_LEVELS + 300
     const statements = [
-      {
+      bookRows(
         columns,
-        rows: Array.from({ length: depth }, (_, i) => [101 + i, 1]),
-      },
-      { columns, rows: Array.from({ length: 3 }, (_, i) => [99 - i, 1]) },
+        Array.from({ length: depth }, (_, i) => [101 + i, 1]),
+        Array.from({ length: 3 }, (_, i) => [99 - i, 1]),
+      ),
     ]
     const { container } = renderComponent(
       <OrderBook formats={{}} read={orderBookRead(statements)} />,
@@ -456,9 +616,7 @@ describe("dashboard visuals", () => {
     ).toHaveLength(3)
     const notice = `Showing the first ${MAX_ORDER_BOOK_LEVELS} of ${depth} asks.`
     expect(screen.getByText(notice)).toBeVisible()
-    expect(
-      orderBookDrawn(orderBookRead(statements), statements.length),
-    ).toMatchObject({
+    expect(orderBookDrawn(orderBookRead(statements))).toMatchObject({
       drawn: { asks: MAX_ORDER_BOOK_LEVELS, bids: 3 },
       problems: [{ message: notice, severity: "warning" }],
     })

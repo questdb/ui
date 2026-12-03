@@ -1,3 +1,4 @@
+import { parseReference } from "../Notebook/CellChart/chartReferences"
 import {
   Buffer,
   defaultEditorViewState,
@@ -20,7 +21,6 @@ import type {
 import {
   CHART_TYPES,
   PIE_SHAPES,
-  THRESHOLD_MARKS,
   type ChartConfig,
   type QueryChart,
 } from "../Notebook/CellChart/chartTypes"
@@ -48,6 +48,7 @@ import {
   sanitizeGridMode,
   sanitizeInteractions,
   sanitizeVisualConfig,
+  isSourceIndex,
 } from "../../../store/notebookFormat"
 import { sanitizeColumnFormats } from "../../../utils/formats/columnFormat"
 import {
@@ -283,11 +284,16 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
       return next
     }),
   }
+  if (isSourceIndex(obj.singleQuery)) config.singleQuery = obj.singleQuery
   if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
     config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
   if (obj.horizontal === true) config.horizontal = true
-  if ((THRESHOLD_MARKS as readonly unknown[]).includes(obj.thresholds))
-    config.thresholds = obj.thresholds as ChartConfig["thresholds"]
+  if (Array.isArray(obj.references)) {
+    const refs = obj.references
+      .map(parseReference)
+      .filter((r) => typeof r !== "string")
+    if (refs.length) config.references = refs
+  }
   const visual = sanitizeVisualConfig(obj.visual)
   if (visual) config.visual = visual
   const custom = sanitizeCustomChart(obj.custom)

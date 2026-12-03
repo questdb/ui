@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../../test/component"
+import { darkTheme } from "../../../../theme"
 import React, { useState } from "react"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -41,7 +42,10 @@ vi.mock("@monaco-editor/react", () => ({
 // The custom option editor loads with the chart code; load it up front so
 // the tests that open it do not wait on ECharts inside a findBy timeout.
 beforeAll(async () => {
-  await import("./CustomOptionSettings")
+  await Promise.all([
+    import("./CustomOptionSettings"),
+    import("./GuideSettings"),
+  ])
 })
 
 const columns = [
@@ -127,7 +131,647 @@ const openDrawer = async () => {
   return screen.findByRole("dialog", { name: "Chart settings" })
 }
 
+const customLabel = "Custom chart (ECharts JSON)"
+
+const chooseVisualization = async (drawer: HTMLElement, name: string) => {
+  await userEvent.click(
+    within(drawer).getByRole("button", { name: /^Chart type:/ }),
+  )
+  await userEvent.click(screen.getByRole("menuitemradio", { name }))
+}
+
 describe("draw settings drawer", () => {
+  it("keeps the shared axis above the query tabs and guides on their own tab", async () => {
+    // Given two compatible query results in a line chart
+    const second = {
+      ...tabs[0],
+      index: 1,
+      label: "Q2",
+      query: "SELECT ts, price FROM quotes",
+    }
+    renderComponent(
+      <Fixture
+        saved={{
+          chartConfig: {
+            ...effective,
+            queries: [...effective.queries, ...effective.queries],
+          },
+        }}
+        tabsOverride={[tabs[0], second]}
+        onSave={vi.fn()}
+      />,
+    )
+    const drawer = await openDrawer()
+    const controls = within(drawer)
+    const q2 = controls.getByRole("tab", { name: "Query 2" })
+    expect(controls.getByText(tabs[0].query)).toBeVisible()
+    await userEvent.click(q2)
+    expect(
+      controls.getByRole("button", { name: "Reset all settings" }),
+    ).toBeVisible()
+    const sql = controls.getByText(second.query)
+    expect(sql).toBeVisible()
+    expect(controls.queryByText(tabs[0].query)).toBeNull()
+    // Then the shared field stays before the tabs, and the series before chart-wide settings.
+    const axis = controls.getByRole("button", { name: /^X-axis:/ })
+    const series = controls.getByRole("heading", { name: "Series settings" })
+    const references = controls.getByRole("tab", { name: "Guides" })
+    for (const [first, next] of [
+      [axis, q2],
+      [q2, sql],
+      [sql, series],
+    ])
+      expect(
+        first.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    expect(
+      controls.getByRole("button", { name: "Copy to clipboard" }),
+    ).toBeInTheDocument()
+    await userEvent.click(references)
+    expect(
+      await controls.findByRole("button", { name: "Add guide" }),
+    ).toBeVisible()
+  })
+
+  it("saves an entered timestamp as UTC on the plotted time axis", async () => {
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture saved={{ chartConfig: effective }} onSave={onSave} />,
+    )
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+    await userEvent.click(
+      await drawer.findByRole("button", { name: "Add guide" }),
+    )
+    const value = drawer.getByLabelText("Value (UTC)")
+    expect(value).toHaveAttribute("type", "datetime-local")
+    fireEvent.change(value, { target: { value: "2026-06-25T17:42" } })
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    const [guide] = savedOf(onSave).chartConfig.references ?? []
+    expect(guide).toMatchObject({ axis: "x", kind: "time", type: "line" })
+    expect(Date.parse(String(guide.value))).toBe(Date.UTC(2026, 5, 25, 17, 42))
+  })
+  it("adds a band independently of formatted columns", async () => {
+    const chart: ChartConfig = {
+      ...effective,
+      queries: [{ type: "line", yColumns: ["price", "volume"] }],
+    }
+    const tab = {
+      ...tabs[0],
+      columns: [...columns, { name: "volume", type: "LONG" }],
+    }
+    const thresholds = [{ value: 10, tone: "warning" as const }]
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{
+          chartConfig: chart,
+          formats: { price: { thresholds }, volume: { thresholds } },
+        }}
+        effectiveOverride={chart}
+        tabsOverride={[tab]}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    const choose = async (control: RegExp, option: string) => {
+      await userEvent.click(drawer.getByRole("button", { name: control }))
+      await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
+    }
+    await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+    await userEvent.click(
+      await drawer.findByRole("button", { name: "Add guide" }),
+    )
+    await choose(/^Axis:/, "Y (number)")
+    await choose(/^Shape:/, "Band")
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    const error = drawer.getByText(/Set both band bounds/)
+    expect(error).toBeVisible()
+    expect(error).toHaveStyle({ color: darkTheme.color.statusDanger })
+    await userEvent.type(drawer.getByRole("spinbutton", { name: "From" }), "85")
+    await choose(/^To bound:/, "Axis edge")
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Guide colour: Default color" }),
+    )
+    await userEvent.click(screen.getByRole("button", { name: "teal" }))
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Guide colour: teal" }),
+    )
+    expect(screen.getByRole("button", { name: "teal" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    await userEvent.click(screen.getByRole("button", { name: "Default color" }))
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Guide colour: Default color" }),
+    )
+    await userEvent.click(screen.getByRole("button", { name: "blue" }))
+    await userEvent.click(drawer.getByRole("button", { name: "Add guide" }))
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Remove guide 2" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.references).toEqual([
+      {
+        type: "band",
+        axis: "left",
+        kind: "number",
+        from: 85,
+        to: null,
+        color: "blue",
+      },
+    ])
+  })
+
+  it("keeps a paused right-axis reference editable and reassigns it only on request", async () => {
+    const chart: ChartConfig = {
+      ...effective,
+      references: [{ type: "line", value: 4, axis: "right" }],
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        effectiveOverride={chart}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+    expect(await drawer.findByText(/Right axis unavailable/)).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: /^Axis:/ }))
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Y (number)" }),
+    )
+    expect(drawer.queryByText(/Right axis unavailable/)).toBeNull()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.references).toEqual([
+      { type: "line", value: 4, axis: "left", kind: "number" },
+    ])
+  })
+
+  it.each(["stat", "gauge", "bullet", "treemap", "sunburst", "line"] as const)(
+    "offers value colouring only for a mapped %s value and preserves existing rules",
+    async (type) => {
+      const chart: ChartConfig =
+        type === "line"
+          ? effective
+          : {
+              ...effective,
+              visual: {
+                type,
+                source: 0,
+                columns:
+                  type === "treemap" || type === "sunburst"
+                    ? { path: ["symbol"], value: "other", change: "price" }
+                    : { value: "price" },
+              },
+            }
+      const formats = { price: { signTone: true }, other: { signTone: true } }
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: chart, formats }}
+          effectiveOverride={chart}
+          onSave={onSave}
+          statementsOverride={[
+            {
+              columns: [...columns, { name: "other", type: "DOUBLE" }],
+              rows: [],
+            },
+          ]}
+        />,
+      )
+      const drawer = within(await openDrawer())
+      await userEvent.click(drawer.getByRole("tab", { name: "Formats" }))
+      for (const column of ["price", "other"]) {
+        await userEvent.click(
+          drawer.getByRole("button", { name: new RegExp("^" + column) }),
+        )
+        expect(
+          drawer.getByRole("button", {
+            name: new RegExp("^" + column + ": show as"),
+          }),
+        ).toBeVisible()
+        expect(
+          !!drawer.queryByRole("button", {
+            name: new RegExp("^" + column + ": colour"),
+          }),
+        ).toBe(column === "price" && type !== "line")
+      }
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+      expect(savedOf(onSave).formats).toEqual(formats)
+    },
+  )
+
+  it.each([
+    ["treemap", "Sunburst", "sunburst"],
+    ["sunburst", "Treemap", "treemap"],
+  ] as const)(
+    "keeps the source, levels, size and color when switching from %s to %s",
+    async (from, label, to) => {
+      const columns = [
+        { name: "country", type: "SYMBOL" },
+        { name: "city", type: "SYMBOL" },
+        { name: "population", type: "LONG" },
+        { name: "temperature", type: "DOUBLE" },
+      ]
+      const visual = {
+        type: from,
+        source: 1,
+        columns: {
+          path: ["country", "city"],
+          value: "population",
+          change: "temperature",
+        },
+      }
+      const chart = { ...effective, visual }
+      const formats = { temperature: { signTone: true } }
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: chart, formats }}
+          effectiveOverride={chart}
+          onSave={onSave}
+          tabsOverride={[tabs[0], { ...tabs[0], index: 1, columns }]}
+          statementsOverride={[statements[0], { columns, rows: [] }]}
+        />,
+      )
+      const drawer = await openDrawer()
+      await chooseVisualization(drawer, label)
+      expect(
+        within(drawer).getByRole("button", { name: "Subgroup: city" }),
+      ).toBeVisible()
+      await userEvent.click(
+        within(drawer).getByRole("button", { name: "Save" }),
+      )
+      await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+      expect(savedOf(onSave).chartConfig.visual).toEqual({
+        ...visual,
+        type: to,
+      })
+      expect(savedOf(onSave).formats).toEqual(formats)
+    },
+  )
+
+  it("edits treemap groups one column at a time and saves their order", async () => {
+    // Given a dashboard with an existing group
+    const onSave = vi.fn()
+    const chart: ChartConfig = {
+      ...effective,
+      visual: {
+        type: "treemap",
+        source: 0,
+        columns: { path: ["region"], value: "price" },
+      },
+    }
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        onSave={onSave}
+        statementsOverride={[
+          {
+            columns: [
+              ...columns,
+              { name: "region", type: "SYMBOL" },
+              { name: "city", type: "SYMBOL" },
+            ],
+            rows: [],
+          },
+        ]}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    expect(drawer.getByRole("button", { name: "Group: region" })).toBeVisible()
+    // An empty row can be dismissed without changing the group.
+    await userEvent.click(
+      drawer.getByRole("button", { name: "+ Add subgroup" }),
+    )
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Remove subgroup 1" }),
+    )
+    expect(
+      drawer.queryByRole("button", { name: "Subgroup: Choose column" }),
+    ).toBeNull()
+    // When adding two subgroups and removing the middle level
+    for (const column of ["city", "symbol"]) {
+      await userEvent.click(
+        drawer.getByRole("button", { name: "+ Add subgroup" }),
+      )
+      expect(screen.queryByRole("menu")).toBeNull()
+      const picker = drawer.getByRole("button", {
+        name: "Subgroup: Choose column",
+      })
+      expect(picker).toHaveFocus()
+      await userEvent.click(picker)
+      expect(screen.queryByRole("menuitemradio", { name: "region" })).toBeNull()
+      await userEvent.click(screen.getByRole("menuitemradio", { name: column }))
+    }
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Remove subgroup 1" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    // Then the remaining order and size column survive
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.visual?.columns).toEqual({
+      path: ["region", "symbol"],
+      value: "price",
+    })
+  })
+
+  it("edits the shared right axis only on the first included query assigned to it", async () => {
+    const right = { ...effective.queries[0]!, axis: "right" as const }
+    const chart = {
+      ...effective,
+      queries: [effective.queries[0], right, right],
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        effectiveOverride={chart}
+        tabsOverride={[0, 1, 2].map((index) => ({
+          ...tabs[0],
+          index,
+          label: `Q${index + 1}`,
+        }))}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    const rightAxis = () =>
+      drawer.queryByRole("heading", { name: "Right axis" })
+    const selectQuery = (name: string) =>
+      userEvent.click(drawer.getByRole("tab", { name }))
+    expect(rightAxis()).toBeNull()
+    await selectQuery("Query 2")
+    expect(rightAxis()).toBeVisible()
+    fireEvent.change(drawer.getByRole("spinbutton", { name: "Maximum" }), {
+      target: { value: "75" },
+    })
+    await selectQuery("Query 3")
+    expect(rightAxis()).toBeNull()
+    await selectQuery("Query 2")
+    await userEvent.click(
+      drawer.getByRole("checkbox", { name: "Include in chart" }),
+    )
+    expect(rightAxis()).toBeNull()
+    await selectQuery("Query 3")
+    expect(drawer.getByRole("spinbutton", { name: "Maximum" })).toHaveValue(75)
+    await userEvent.click(drawer.getByRole("button", { name: "Y-axis: Right" }))
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Left" }))
+    expect(rightAxis()).toBeNull()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.rightAxis).toEqual({ max: 75 })
+  })
+
+  it.each(["uptime", "stateTimeline"] as const)(
+    "shows the optional state end time immediately after the state start time in %s",
+    async (type) => {
+      renderComponent(
+        <Fixture
+          saved={{
+            chartConfig: { ...effective, visual: { type } },
+          }}
+          onSave={vi.fn()}
+        />,
+      )
+      const drawer = within(await openDrawer())
+      const buttons = drawer.getAllByRole("button")
+      const timestamp = drawer.getByRole("button", {
+        name: /^State start time:/,
+      })
+      const end = drawer.getByRole("button", {
+        name: /^State end time \(optional\):/,
+      })
+      expect(end).toBeVisible()
+      expect(buttons[buttons.indexOf(timestamp) + 1]).toBe(end)
+    },
+  )
+
+  it("saves a typed timeline state that has never appeared", async () => {
+    const onSave = vi.fn()
+    const { rerender } = renderComponent(
+      <Fixture
+        saved={{
+          chartConfig: { ...effective, visual: { type: "stateTimeline" } },
+        }}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("button", { name: /Add mapping/ }))
+    const value = drawer.getByRole("textbox", { name: "State value" })
+    expect(value).not.toHaveAttribute("list")
+    const label = drawer.getByRole("textbox", { name: "Label" })
+    const color = drawer.getByRole("button", {
+      name: "State color: Default color",
+    })
+    expect(
+      label.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      value.compareDocumentPosition(color) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    fireEvent.change(value, { target: { value: "future" } })
+    await userEvent.click(
+      drawer.getByRole("button", { name: "State color: Default color" }),
+    )
+    const defaultColor = screen.getByRole("button", {
+      name: "Default color",
+      pressed: true,
+    })
+    expect(defaultColor.previousElementSibling).toBeNull()
+    expect(defaultColor.nextElementSibling).toBe(
+      screen.getByRole("button", { name: "red" }),
+    )
+    await userEvent.click(screen.getByRole("button", { name: "purple" }))
+    fireEvent.change(drawer.getByRole("textbox", { name: "Label" }), {
+      target: { value: "Coming soon" },
+    })
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.visual?.stateMappings).toEqual([
+      { value: "future", color: "purple", label: "Coming soon" },
+    ])
+    rerender(<Fixture key="reopened" saved={savedOf(onSave)} onSave={onSave} />)
+    const reopened = within(await openDrawer())
+    expect(reopened.getByRole("textbox", { name: "State value" })).toHaveValue(
+      "future",
+    )
+    expect(reopened.getByRole("textbox", { name: "Label" })).toHaveValue(
+      "Coming soon",
+    )
+    expect(
+      reopened.getByRole("button", { name: "State color: purple" }),
+    ).toBeVisible()
+  })
+
+  it("defines the book sides before mapping price, size and total", async () => {
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: { ...effective, visual: { type: "orderBook" } } }}
+        onSave={vi.fn()}
+      />,
+    )
+    const drawer = await openDrawer()
+    const sections = within(drawer).getAllByRole("heading", { level: 4 })
+    expect(sections.map((heading) => heading.textContent)).toEqual([
+      "Book sides",
+      "Price levels",
+      "Display",
+    ])
+    const bookSides = within(sections[0].closest("section")!)
+    expect(
+      bookSides.getByRole("button", { name: /^Side column:/ }),
+    ).toBeVisible()
+    expect(bookSides.getByLabelText("Ask side value")).toBeVisible()
+    expect(bookSides.getByLabelText("Bid side value")).toBeVisible()
+    expect(
+      within(sections[1].closest("section")!).getByRole("button", {
+        name: /^Total:/,
+      }),
+    ).toBeVisible()
+  })
+
+  it.each([
+    ["stat", "Tile", ["Label", "Value"]],
+    ["gauge", "Metric", ["Label", "Value"]],
+    ["bullet", "Measure and target", ["Label", "Value", "Target"]],
+    ["uptime", "State transitions", ["Split into rows by", "State"]],
+    ["stateTimeline", "State transitions", ["Split into rows by", "State"]],
+  ] as const)(
+    "places identity before measurement for %s",
+    async (type, heading, labels) => {
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: { ...effective, visual: { type } } }}
+          onSave={vi.fn()}
+        />,
+      )
+      const drawer = within(await openDrawer())
+      const section = drawer
+        .getByRole("heading", { name: heading })
+        .closest("section")!
+      const fields = within(section).getAllByRole("button")
+      expect(
+        fields.map((field) => field.getAttribute("aria-label")?.split(":")[0]),
+      ).toEqual(labels)
+    },
+  )
+
+  it("looks up countries outside the result and saves an explicit points view", async () => {
+    // Given an old map with country values, only one of which exists in the atlas
+    const chart = {
+      ...effective,
+      visual: {
+        type: "map" as const,
+        source: 0,
+        columns: { region: "country", value: "price" },
+      },
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        onSave={onSave}
+        statementsOverride={[
+          {
+            columns: [{ name: "country", type: "SYMBOL" }, ...columns],
+            rows: [["DE"], ["EMEA"]],
+          },
+        ]}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    expect(
+      drawer.getByRole("button", { name: "Show: Countries" }),
+    ).toBeVisible()
+    expect(drawer.getByRole("status").textContent).toContain(
+      "1 of 2 distinct values",
+    )
+    // When searching the directory for a country absent from the result
+    await userEvent.click(
+      drawer.getByRole("button", { name: "View supported countries" }),
+    )
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search by country name or code" }),
+      "TUR",
+    )
+    expect(
+      within(screen.getByRole("table")).getByRole("cell", { name: "TUR" }),
+    ).toBeVisible()
+    await userEvent.keyboard("{Escape}")
+    // Then switching to points offers exactly its four mappings and persists the mode
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Show: Countries" }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Points" }))
+    for (const role of [
+      "Latitude",
+      "Longitude",
+      "Label (optional)",
+      "Size by (optional)",
+    ]) {
+      expect(
+        drawer.getByRole("button", {
+          name: (name) => name.startsWith(role + ":"),
+        }),
+      ).toBeVisible()
+    }
+    expect(drawer.queryByRole("button", { name: /^Country:/ })).toBeNull()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(savedOf(onSave).chartConfig.visual?.mapMode).toBe("points"),
+    )
+  })
+
+  it("puts scatter grouping before point styling with the single query below the axis and reset last", async () => {
+    const scatter: ChartConfig = {
+      ...effective,
+      queries: [{ type: "scatter", yColumns: ["price"] }],
+    }
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: scatter }}
+        effectiveOverride={scatter}
+        onSave={vi.fn()}
+      />,
+    )
+    const controls = within(await openDrawer())
+    const axis = controls.getByRole("button", { name: /^X-axis:/ })
+    const sql = controls.getByText(tabs[0].query)
+    expect(sql).toBeVisible()
+    const grouping = controls.getByRole("button", { name: /^Partition by:/ })
+    const series = controls.getByRole("button", { name: /^Series:/ })
+    expect(
+      grouping.compareDocumentPosition(series) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    const points = controls.getByRole("button", { name: /^Point size column:/ })
+    const reset = controls.getByRole("button", {
+      name: "Reset all settings",
+    })
+    expect(
+      axis.compareDocumentPosition(sql) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      sql.compareDocumentPosition(grouping) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      grouping.compareDocumentPosition(points) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      points.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it.each(["bullet", "planTree"] as const)(
     "does not offer interactions for %s, and keeps saved ones it was not asked to change",
     async (type) => {
@@ -176,9 +820,8 @@ describe("draw settings drawer", () => {
     const drawer = await openDrawer()
 
     // When the user draws it as bullet bars
-    fireEvent.click(within(drawer).getByRole("button", { name: "Component" }))
     await userEvent.click(
-      within(drawer).getByRole("button", { name: /^Component:/ }),
+      within(drawer).getByRole("button", { name: /^Chart type:/ }),
     )
     await userEvent.click(
       screen.getByRole("menuitemradio", { name: /^Bullet bars/ }),
@@ -188,7 +831,14 @@ describe("draw settings drawer", () => {
     // Then the clicks go with the chart
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave.mock.calls[0]?.[0]).toEqual({
-      chartConfig: { ...effective, visual: { type: "bullet" } },
+      chartConfig: {
+        ...effective,
+        visual: {
+          type: "bullet",
+          source: 0,
+          columns: { label: "symbol", value: "price" },
+        },
+      },
     })
   })
 
@@ -270,9 +920,7 @@ describe("draw settings drawer", () => {
     )
     await userEvent.click(screen.getByRole("button", { name: "Open settings" }))
     const drawer = await screen.findByRole("dialog", { name: "Chart settings" })
-    await userEvent.click(
-      within(drawer).getByRole("button", { name: "Component" }),
-    )
+    await chooseVisualization(drawer, customLabel)
     await userEvent.click(
       screen.getByRole("button", { name: "Open chart types" }),
     )
@@ -288,8 +936,10 @@ describe("draw settings drawer", () => {
     await waitFor(() => expect(foreground).not.toBeInTheDocument())
     expect(drawer).toBeVisible()
     expect(
-      within(drawer).getByRole("button", { name: "Component" }),
-    ).toHaveAttribute("aria-pressed", "true")
+      within(drawer).getByRole("button", {
+        name: `Chart type: ${customLabel}`,
+      }),
+    ).toBeVisible()
   })
 
   it("keeps a component when the drawer saves without changes", async () => {
@@ -305,8 +955,8 @@ describe("draw settings drawer", () => {
 
     // When
     expect(
-      within(drawer).getByRole("button", { name: "Component" }),
-    ).toHaveAttribute("aria-pressed", "true")
+      within(drawer).getByRole("button", { name: "Chart type: Gauge" }),
+    ).toBeVisible()
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
 
     // Then
@@ -319,6 +969,170 @@ describe("draw settings drawer", () => {
     )
   })
 
+  it.each(["Individual trades", "Aggregated price levels"])(
+    "preserves the footprint settings when reselecting %s",
+    async (mode) => {
+      const onSave = vi.fn()
+      const trades = mode === "Individual trades"
+      const visual = {
+        type: "footprint" as const,
+        source: 0,
+        columns: {
+          time: "ts",
+          price: "price",
+          ...(trades
+            ? { value: "qty", group: "side" }
+            : { buy: "bought", sell: "sold" }),
+        },
+        ...(trades && {
+          priceInterval: 0.25,
+          footprintTrades: {
+            barSeconds: 60,
+            buyValue: "B",
+            sellValue: "S",
+            showCandle: false,
+          },
+        }),
+      }
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: { ...effective, visual } }}
+          onSave={onSave}
+          statementsOverride={[
+            {
+              columns: [
+                ...columns,
+                ...["qty", "bought", "sold"].map((name) => ({
+                  name,
+                  type: "LONG",
+                })),
+                { name: "side", type: "SYMBOL" },
+              ],
+              rows: [],
+            },
+          ]}
+        />,
+      )
+      const ui = within(await openDrawer())
+      if (trades)
+        fireEvent.change(
+          ui.getByRole("spinbutton", { name: "Bar interval (seconds)" }),
+          { target: { value: "90" } },
+        )
+      await userEvent.click(
+        ui.getByRole("button", { name: `Query returns: ${mode}` }),
+      )
+      await userEvent.click(screen.getByRole("menuitemradio", { name: mode }))
+      fireEvent.click(ui.getByRole("button", { name: "Save" }))
+      expect(savedOf(onSave).chartConfig.visual).toEqual(
+        trades
+          ? {
+              ...visual,
+              footprintTrades: { ...visual.footprintTrades, barSeconds: 90 },
+            }
+          : visual,
+      )
+    },
+  )
+
+  it("offers trades first and switches to aggregated price levels without candle inputs", async () => {
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture saved={{ chartConfig: effective }} onSave={onSave} />,
+    )
+    const drawer = await openDrawer()
+    await chooseVisualization(drawer, "Footprint")
+    const ui = within(drawer)
+    expect(ui.getByRole("checkbox", { name: "Show candle" })).toBeChecked()
+    expect(
+      ui.getByRole("button", { name: "Trade time: Choose column" }),
+    ).toBeVisible()
+    const interval = ui.getByRole("spinbutton", {
+      name: "Bar interval (seconds)",
+    })
+    fireEvent.change(interval, { target: { value: "0" } })
+    fireEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(ui.getByRole("alert")).toHaveTextContent("positive whole number")
+    await userEvent.click(
+      ui.getByRole("button", { name: "Query returns: Individual trades" }),
+    )
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Aggregated price levels" }),
+    )
+    expect(
+      ui.getByRole("button", { name: "Bar time: Choose column" }),
+    ).toBeVisible()
+    expect(ui.queryByRole("checkbox", { name: "Show candle" })).toBeNull()
+    expect(ui.queryByRole("button", { name: /^Open:/ })).toBeNull()
+    fireEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(savedOf(onSave).chartConfig.visual?.footprintTrades).toBeUndefined()
+  })
+
+  it("configures a trade volume profile and validates its price interval on Save", async () => {
+    // Given raw trades without pre-aggregated volume columns
+    const onSave = vi.fn()
+    const trades = {
+      columns: [
+        { name: "alice", type: "DECIMAL(12,2)" },
+        { name: "bob", type: "LONG" },
+        { name: "symbol", type: "SYMBOL" },
+      ],
+      rows: [],
+    }
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: effective }}
+        onSave={onSave}
+        statementsOverride={[trades]}
+      />,
+    )
+    const drawer = await openDrawer()
+    await chooseVisualization(drawer, "Volume profile")
+    const ui = within(drawer)
+    for (const [role, name] of [
+      ["Price", "alice"],
+      ["Volume", "bob"],
+    ]) {
+      await userEvent.click(
+        ui.getByRole("button", { name: role + ": Choose column" }),
+      )
+      expect(
+        screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+      ).toEqual(["alice", "bob"])
+      await userEvent.click(screen.getByRole("menuitemradio", { name }))
+    }
+    await userEvent.click(ui.getByRole("button", { name: "Split by: None" }))
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "symbol" }))
+    const interval = ui.getByRole("spinbutton", { name: "Price interval" })
+    // When the width is invalid
+    fireEvent.change(interval, { target: { value: "0" } })
+    fireEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(ui.getByRole("alert")).toHaveTextContent(
+      "Price interval must be greater than zero.",
+    )
+    expect(onSave).not.toHaveBeenCalled()
+    // Then a positive interval and explicit display preference can be saved
+    fireEvent.change(interval, { target: { value: "0.1" } })
+    fireEvent.click(
+      ui.getByRole("checkbox", { name: "Highlight highest-volume bar" }),
+    )
+    fireEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(onSave.mock.calls[0]).toMatchObject([
+      {
+        chartConfig: {
+          visual: {
+            type: "volumeProfile",
+            source: 0,
+            priceInterval: 0.1,
+            highlightHighest: false,
+            columns: { price: "alice", value: "bob", group: "symbol" },
+          },
+        },
+      },
+      [],
+    ])
+  })
+
   it("draws a preset as a component", async () => {
     // Given a preset line chart
     const onSave = vi.fn()
@@ -328,18 +1142,91 @@ describe("draw settings drawer", () => {
     const drawer = await openDrawer()
 
     // When the user switches to a component and picks the value column
-    fireEvent.click(within(drawer).getByRole("button", { name: "Component" }))
-    expect(within(drawer).getByText(/One tile per row/)).toBeVisible()
+    await userEvent.click(
+      within(drawer).getByRole("button", { name: /^Chart type:/ }),
+    )
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Stat tiles" }),
+    )
+    const settings = within(drawer)
+    const tile = settings
+      .getByRole("heading", { name: "Tile" })
+      .closest("section")!
+    expect(
+      within(tile)
+        .getAllByRole("button")
+        .map((field) => field.getAttribute("aria-label")?.split(":")[0]),
+    ).toEqual(["Split into tiles by", "Value", "Time", "Calculation"])
+    expect(
+      settings.getByRole("button", { name: "Tiles: One per series" }),
+    ).toBeVisible()
+    await userEvent.click(
+      settings.getByRole("button", { name: /^Split into tiles by:/ }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "symbol" }))
+    await userEvent.click(
+      settings.getByRole("button", { name: "Calculation: Latest" }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Mean" }))
+    await userEvent.click(
+      settings.getByRole("checkbox", { name: "Show percentage change" }),
+    )
+    expect(settings.queryByText("Caption")).toBeNull()
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
 
     // Then stat tiles are saved, the preset kept underneath
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(onSave).toHaveBeenCalledWith(
       {
-        chartConfig: { ...effective, visual: { type: "stat" } },
+        chartConfig: {
+          ...effective,
+          visual: {
+            type: "stat",
+            source: 0,
+            columns: { label: "symbol", value: "price", time: "ts" },
+            statSeries: { calculation: "mean", showChange: true },
+          },
+        },
       },
       [],
     )
+  })
+
+  it("switches a saved row summary to a single series with no split or time column", async () => {
+    const onSave = vi.fn()
+    const onlyValue = { name: "price", type: "DOUBLE" }
+    renderComponent(
+      <Fixture
+        saved={{
+          chartConfig: {
+            ...effective,
+            visual: {
+              type: "stat",
+              source: 0,
+              columns: { value: "price", change: "delta" },
+            },
+          },
+        }}
+        statementsOverride={[{ columns: [onlyValue], rows: [[1], [2]] }]}
+        tabsOverride={[{ ...tabs[0], columns: [onlyValue] }]}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Tiles: One per row" }),
+    )
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "One per series" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.visual).toStrictEqual({
+      type: "stat",
+      source: 0,
+      columns: { value: "price" },
+      statSeries: { calculation: "latest" },
+    })
   })
 
   it("explains that Custom tooltips and axes use the authored option", async () => {
@@ -348,9 +1235,7 @@ describe("draw settings drawer", () => {
     )
     await userEvent.click(screen.getByRole("button", { name: "Open settings" }))
     const drawer = await screen.findByRole("dialog", { name: "Chart settings" })
-    await userEvent.click(
-      within(drawer).getByRole("button", { name: "Custom" }),
-    )
+    await chooseVisualization(drawer, customLabel)
     await userEvent.click(within(drawer).getByRole("tab", { name: "Formats" }))
     expect(
       within(drawer).getByText(
@@ -362,7 +1247,7 @@ describe("draw settings drawer", () => {
     ).toBeNull()
   })
 
-  it("starts a custom option from the chart and refuses to save broken JSON", async () => {
+  it("opens a custom example and refuses to save broken JSON", async () => {
     // Given
     const onSave = vi.fn()
     renderComponent(
@@ -371,10 +1256,10 @@ describe("draw settings drawer", () => {
     const drawer = await openDrawer()
 
     // When the user switches to a custom option
-    fireEvent.click(within(drawer).getByRole("button", { name: "Custom" }))
+    await chooseVisualization(drawer, customLabel)
     const editor = await within(drawer).findByLabelText("ECharts option")
 
-    // Then it starts from the current chart
+    // Then the example references the first SQL dataset
     expect((editor as HTMLTextAreaElement).value).toContain('"datasetId": "q0"')
 
     // When the JSON is broken
@@ -397,6 +1282,58 @@ describe("draw settings drawer", () => {
       },
       [],
     )
+  })
+
+  it("restores the order book source and mappings after visiting Custom", async () => {
+    const onSave = vi.fn()
+    const saved: DrawSettings = {
+      chartConfig: {
+        ...effective,
+        visual: {
+          type: "orderBook",
+          source: 1,
+          columns: { price: "quote", size: "qty" },
+          book: {
+            side: "direction",
+            askValue: "S",
+            bidValue: "B",
+          },
+        },
+      },
+    }
+    renderComponent(<Fixture saved={saved} onSave={onSave} />)
+    const drawer = await openDrawer()
+    await chooseVisualization(drawer, customLabel)
+    await chooseVisualization(drawer, "Order book")
+    await userEvent.click(within(drawer).getByRole("button", { name: "Save" }))
+    expect(onSave).toHaveBeenCalledWith(saved, [])
+  })
+
+  it("keeps a custom draft across selections and replaces the saved option only on Save", async () => {
+    const onSave = vi.fn()
+    const option = { series: [{ type: "pie" }] }
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: { ...effective, custom: { option } } }}
+        onSave={onSave}
+      />,
+    )
+    const drawer = await openDrawer()
+    const ui = within(drawer)
+    const editor = await ui.findByLabelText("ECharts option")
+    expect(editor).toHaveValue(JSON.stringify(option, null, 2))
+    fireEvent.change(editor, { target: { value: "" } })
+    await chooseVisualization(drawer, "Line")
+    expect(
+      ui.getByText("Saving Line will replace your custom configuration."),
+    ).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+    await chooseVisualization(drawer, customLabel)
+    expect(await ui.findByLabelText("ECharts option")).toHaveValue("")
+    expect(ui.queryByText(/will replace your custom/)).toBeNull()
+    await chooseVisualization(drawer, "Line")
+    await userEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(onSave).toHaveBeenCalledWith({ chartConfig: effective }, [])
   })
 
   it("lists what the sanitizer will change in a custom option", async () => {
@@ -456,65 +1393,94 @@ describe("draw settings drawer", () => {
 
     // When the user picks the state column and marks "stuck" as bad
     await userEvent.click(
+      within(drawer).getByRole("button", { name: /^Split into rows by:/ }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "robot" }))
+    await userEvent.click(
       within(drawer).getByRole("button", { name: /^State:/ }),
     )
     await userEvent.click(screen.getByRole("menuitemradio", { name: "mode" }))
     await userEvent.click(
-      within(drawer).getByRole("button", { name: /^Meaning of stuck:/ }),
+      within(drawer).getByRole("button", { name: /Add mapping/ }),
     )
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Bad" }))
+    fireEvent.change(
+      within(drawer).getByRole("textbox", { name: "State value" }),
+      { target: { value: "stuck" } },
+    )
+    await userEvent.click(
+      within(drawer).getByRole("button", { name: "Counts as: Exclude" }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Down" }))
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
 
     // Then
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(savedOf(onSave).chartConfig.visual).toEqual({
       type: "uptime",
-      columns: { state: "mode" },
-      severity: { stuck: "bad" },
+      source: 0,
+      columns: { time: "ts", lane: "robot", state: "mode" },
+      stateMappings: [{ value: "stuck", countsAs: "down" }],
     })
   })
 
-  it("offers events for a later statement with a timestamp", async () => {
-    // Given a chart over two statements
+  it("maps a guide to Q2 by column name and leaves its series inferred", async () => {
     const onSave = vi.fn()
-    const twoTabs: QueryTab[] = [
-      ...tabs,
-      {
-        ...tabs[0],
-        index: 1,
-        label: "Q2",
-        query: "SELECT ts, note FROM deploys",
-      },
-    ]
     renderComponent(
       <Fixture
         saved={{ chartConfig: effective }}
-        tabsOverride={twoTabs}
         onSave={onSave}
+        tabsOverride={[
+          tabs[0],
+          {
+            ...tabs[0],
+            index: 1,
+            label: "Q2",
+            query: "SELECT ts, note\nFROM deploys WHERE success",
+          },
+        ]}
+        statementsOverride={[
+          statements[0],
+          {
+            columns: [columns[0], { name: "note", type: "STRING" }],
+            rows: [["2026-01-01", "deploy"]],
+          },
+        ]}
       />,
     )
-    const drawer = await openDrawer()
-
-    // When the user makes the second statement mark events
-    await userEvent.click(within(drawer).getByRole("tab", { name: "Q2" }))
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
     await userEvent.click(
-      within(drawer).getByRole("button", { name: /^Chart type:/ }),
+      await drawer.findByRole("button", { name: "Add guide" }),
     )
-    await userEvent.click(
-      screen.getByRole("menuitemradio", { name: /Events \(markers/ }),
+    const choose = async (name: RegExp, value: RegExp) => {
+      await userEvent.click(drawer.getByRole("button", { name }))
+      await userEvent.click(screen.getByRole("menuitemradio", { name: value }))
+    }
+    await choose(/^Source:/, /Query result/)
+    await choose(
+      /^Query:/,
+      /^Query 2 \(SELECT ts, note FROM deploys W\.\.\.\)$/,
     )
-
-    // Then its column pickers show, and the type is saved
-    expect(
-      within(drawer).getByRole("button", { name: /^Events time column:/ }),
-    ).toBeVisible()
-    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
+    await choose(/^Value:/, /^ts$/)
+    await choose(/^Label:/, /From column/)
+    await choose(/^Label column/, /^note$/)
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
-    expect(savedOf(onSave).chartConfig.queries[1]).toMatchObject({
-      type: "events",
+    expect(savedOf(onSave).chartConfig).toEqual({
+      ...effective,
+      queries: [...effective.queries, null],
+      references: [
+        {
+          type: "line",
+          axis: "x",
+          kind: "time",
+          source: 1,
+          value: "ts",
+          labelColumn: "note",
+        },
+      ],
     })
   })
-
   it("lets keyboard users leave the JSON editor and move on", async () => {
     // Given the custom option editor has focus
     renderComponent(
@@ -793,7 +1759,7 @@ describe("draw settings drawer", () => {
     expect(saved?.partitionByColumn).toBeUndefined()
   })
 
-  it("saves 100% stacking, and says where thresholds come from", async () => {
+  it("offers references on a 100% stacked area", async () => {
     // Given a line chart without format thresholds
     const onSave = vi.fn()
     renderComponent(
@@ -807,12 +1773,13 @@ describe("draw settings drawer", () => {
     )
     await userEvent.click(screen.getByRole("menuitemradio", { name: "Area" }))
     await userEvent.click(
-      within(drawer).getByRole("checkbox", { name: /Stack to 100%/ }),
+      within(drawer).getByRole("checkbox", {
+        name: "Stack series as percentages of the total at each point",
+      }),
     )
 
-    // Then thresholds point to Formats, bars are not offered to lie down,
-    // and the stacking saves
-    expect(within(drawer).getByText(/add them under Formats/)).toBeVisible()
+    // Percentages can be marked on the measure axis.
+    expect(within(drawer).getByRole("tab", { name: "Guides" })).toBeVisible()
     expect(
       within(drawer).queryByRole("checkbox", { name: /Horizontal bars/ }),
     ).toBeNull()

@@ -526,3 +526,45 @@ describe("resolveDraw events", () => {
     expect(off.chart.events).toBeUndefined()
   })
 })
+
+it("draws a standalone Q3 without compacting duplicate or empty query results", () => {
+  // Given two identical SQL statements with one empty result and an unrelated Q2
+  const queries = ["select x", "select y", "select x"]
+  const columns = [
+    { name: "label", type: "SYMBOL" },
+    { name: "v", type: "INT" },
+  ]
+  const frame = toChartResult(
+    {
+      results: queries.map((query, i) => ({
+        type: "dql" as const,
+        query,
+        columns,
+        dataset: i === 0 ? [] : [["item", i]],
+        count: i === 0 ? 0 : 1,
+      })),
+      activeResultIndex: 0,
+      timestamp: 0,
+    },
+    queries,
+  )
+  if (frame.kind !== "settled") throw new Error("expected settled frame")
+  // When Q3 alone supplies a pie
+  const config: ChartConfig = {
+    singleQuery: 2,
+    xColumn: "label",
+    queries: [null, null, { type: "pie", yColumns: ["v"] }],
+  }
+  const resolved = resolveDraw(queries, frame.results, config)
+  // Then Q2 is excluded and Q3's slices retain their original source
+  expect(
+    resolved.renderQueries.map((q) => [q.index, q.type, q.dataset]),
+  ).toEqual([[2, "pie", [["item", 2]]]])
+  expect(
+    resolveDraw(
+      queries,
+      frame.results.filter((r) => r.statementIndex !== 2),
+      config,
+    ).renderQueries,
+  ).toEqual([])
+})

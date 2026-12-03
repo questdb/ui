@@ -1,9 +1,22 @@
+import {
+  aggregateFootprintTrades,
+  type FootprintLevel,
+} from "./footprintTrades"
+import { CANDLE_ROLES, footprintTradeProblem } from "../CellChart/chartTypes"
+import {
+  COUNTRY_FORMAT,
+  countryMatchMessage,
+  matchCountryValues,
+} from "./mapCountries"
+import { mapModeOf, visualColumnsOf } from "./visualCatalog"
 import type { CustomSeriesRenderItem, EChartsOption } from "echarts"
+import { pickReadableTextColor } from "../../../../utils/readableTextColor"
 import { escapeHtml } from "../../../../utils/escapeHtml"
 import type { ColorShape } from "../../../../types/styled"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { echarts } from "../CellChart/echartsSetup"
-import { classifyColumn } from "../CellChart/inferChartConfig"
+import { CHART_FONT } from "../CellChart/questdbTheme"
+import { getWidth } from "zrender/lib/contain/text.js"
 import { withAlpha } from "../../../../theme"
 import {
   formatValue,
@@ -12,7 +25,8 @@ import {
   toneOf,
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
-import { SEVERITY_RANK, readStateSegments, severityOf } from "./stateSegments"
+import { volumeLevels } from "./volumeLevels"
+import { naturalOrder, readStateSegments, stateColor } from "./stateSegments"
 import {
   MAX_SANKEY_LINKS,
   SANKEY_LINK_LIMIT_MESSAGE,
@@ -21,13 +35,14 @@ import { pickOf, type Pick as MarkPick } from "../interactions/selection"
 import {
   asNumeric,
   compareValues,
+  comparableText,
+  toDecimal,
   sumOf,
   type Decimal,
 } from "../../../../components/ResultGrid/highlight/comparable"
 import type { CellValue } from "../../../../components/ResultGrid/types"
 import {
   columnIndex,
-  firstColumnOf,
   linksFrom,
   nodesFrom,
   toLabel,
@@ -41,8 +56,7 @@ import { maxOf, minOf } from "../../../../utils/values"
 
 // Visuals drawn with ECharts: each builds an option from the cell's statements,
 // in the console's style, and reports what it drew or what it could not find.
-// Columns map by role; every role falls back to a column by position or kind,
-// so a query that returns the documented column order needs no mapping.
+// Column roles are resolved to result names before reading rows.
 // Clickable items carry the statement rows they are drawn from (a `pick`,
 // see selection.ts).
 
@@ -89,7 +103,9 @@ const need = (
 ): string | null =>
   index >= 0
     ? null
-    : `${role}: column ${name ? JSON.stringify(name) : "(by position)"} not found. Columns: ${columnNames(rows)}.`
+    : name
+      ? `${role}: column ${JSON.stringify(name)} not found. Columns: ${columnNames(rows)}.`
+      : `Choose a column for ${role}.`
 
 // ── Gauge ─────────────────────────────────────────────────────────────────
 
@@ -99,15 +115,13 @@ export const gaugeOption = ({
   colors,
   formats,
 }: VisualContext): VisualBuild => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return missing("The query returned no rows.")
-  const valueColumn = visual.columns?.value
-  const valueIdx =
-    valueColumn === undefined
-      ? firstColumnOf(rows, "numeric")
-      : columnIndex(rows, valueColumn)
-  const err = need(rows, valueIdx, "value", visual.columns?.value)
+  const c = visualColumnsOf(visual, rows.columns)
+  const valueColumn = c.value
+  const valueIdx = columnIndex(rows, valueColumn)
+  const err = need(rows, valueIdx, "value", c.value)
   if (err) return missing(err)
   const valueName = rows.columns[valueIdx].name
   const format = formats[valueName]
@@ -117,7 +131,7 @@ export const gaugeOption = ({
     return missing(
       `No numeric value for ${JSON.stringify(valueName)} in the first row.`,
     )
-  const labelIdx = columnIndex(rows, visual.columns?.label)
+  const labelIdx = columnIndex(rows, c.label)
   const min = visual.min ?? 0
   const max =
     visual.max ?? (format?.kind === "percent" ? 1 : Math.max(100, value))
@@ -127,7 +141,7 @@ export const gaugeOption = ({
   const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
   const valueColor = tone ? toneColor(tone, colors) : colors.chartSeries1
-  // Threshold zones: a thin outer ring, quiet below the value's own colour.
+  // Keep threshold bands on the track, visible along the inner edge of the fill.
   const bands = thresholdBands(format, min, max)
   const zones: [number, string][] =
     bands.length > 0
@@ -138,71 +152,47 @@ export const gaugeOption = ({
       : [[1, colors.dataGrid]]
   const label = labelIdx >= 0 ? toLabel(rows.rows[0][labelIdx]) : valueName
   // The reading is drawn from the first row: named by its label column.
-  const datum = { value: clamped, name: label, pick: pickOf(0, [0], labelIdx) }
-  const plain = format ? { ...format, prefix: "", suffix: "" } : undefined
-  const common = {
-    type: "gauge" as const,
-    min,
-    max,
-    startAngle: 220,
-    endAngle: -40,
-    center: ["50%", "56%"],
-    splitNumber: 1,
-    axisTick: { show: false },
-    splitLine: { show: false },
+  const datum = {
+    value: clamped,
+    name: label,
+    pick: pickOf(visual.source ?? 0, [0], labelIdx),
   }
+  const plain = format ? { ...format, prefix: "", suffix: "" } : undefined
+  const valueText = formatValue(rawValue, format)
   return {
     option: {
+      graphic: [min, max].map((bound) => ({
+        type: "text" as const,
+        silent: true,
+        style: {
+          text: formatValue(bound, plain),
+          fill: colors.contentSecondary,
+        },
+      })),
       series: [
         {
-          // The zones, as a thin ring outside the track.
-          ...common,
-          radius: "94%",
-          axisLine: { lineStyle: { width: 3, color: zones } },
-          axisLabel: { show: false },
-          pointer: { show: false },
-          progress: { show: false },
-          detail: { show: false },
-          title: { show: false },
-          data: [{ value: clamped }],
-          silent: true,
-        },
-        {
-          ...common,
-          radius: "86%",
-          axisLine: {
-            roundCap: true,
-            lineStyle: { width: 14, color: [[1, colors.dataGrid]] },
-          },
+          type: "gauge",
+          min,
+          max,
+          startAngle: 180,
+          endAngle: 0,
+          axisLine: { roundCap: true, lineStyle: { width: 18, color: zones } },
           progress: {
             show: true,
             roundCap: true,
-            width: 14,
+            width: bands.length ? 14 : 18,
             itemStyle: { color: valueColor },
           },
           pointer: { show: false },
           anchor: { show: false },
-          // Only the ends are labelled.
-          axisLabel: {
-            distance: -34,
-            color: colors.contentSecondary,
-            fontSize: 12,
-            formatter: (v: number) =>
-              v === min || v === max ? formatValue(v, plain) : "",
-          },
-          title: {
-            show: labelIdx >= 0,
-            offsetCenter: [0, "34%"],
-            color: colors.contentSecondary,
-            fontSize: 13,
-          },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: { show: false },
+          title: { show: labelIdx >= 0, color: colors.contentSecondary },
           detail: {
-            offsetCenter: [0, "2%"],
-            valueAnimation: true,
-            fontSize: 30,
             fontWeight: 600,
             color: colors.contentPrimary,
-            formatter: () => formatValue(rawValue, format),
+            formatter: () => valueText,
           },
           data: [datum],
         },
@@ -265,38 +255,15 @@ export const stateTimelineOption = ({
   statements,
   colors,
 }: VisualContext): VisualBuild => {
-  const read = readStateSegments(visual, statements[0])
+  const read = readStateSegments(visual, statements[visual.source ?? 0])
   if (typeof read === "string") return missing(read)
   const { lanes, segments: segs } = read
-  const severity = (state: string) =>
-    SEVERITY_RANK[severityOf(state, visual.severity)]
-  // Good states first, then the rest, then warnings, then failures, so the
-  // legend reads in order of severity.
-  const states = [...read.states].sort(
-    (a, b) => severity(a) - severity(b) || a.localeCompare(b),
+  const states = [...read.states].sort(naturalOrder)
+  const mappings = new Map(
+    visual.stateMappings?.map((entry) => [entry.value, entry]),
   )
-  const neutral = [
-    colors.chartSeries1,
-    colors.chartSeries4,
-    colors.chartSeries3,
-    colors.chartSeries6,
-    colors.chartSeries5,
-  ]
-  let nextNeutral = 0
-  const stateColors = new Map(
-    states.map((state) => {
-      const level = severity(state)
-      const color =
-        level === 0
-          ? colors.chartUp
-          : level === 2
-            ? colors.statusWarning
-            : level === 3
-              ? colors.chartDown
-              : neutral[nextNeutral++ % neutral.length]
-      return [state, color]
-    }),
-  )
+  const colorFor = (state: string) => stateColor(mappings.get(state), colors)
+  const labelFor = (state: string) => mappings.get(state)?.label || state
   const laneIndex = new Map(lanes.map((lane, index) => [lane, index]))
   const stateIndex = new Map(states.map((state, index) => [state, index]))
   type Item = { value: number[]; pick: MarkPick }
@@ -308,7 +275,7 @@ export const stateTimelineOption = ({
     // A segment is drawn from its row, in its lane.
     seriesData[state].push({
       value: [segment.start, segment.end, lane, state],
-      pick: pickOf(0, [segment.row], read.laneColumn),
+      pick: pickOf(visual.source ?? 0, [segment.row], read.laneColumn),
     })
   }
   const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16)
@@ -320,7 +287,7 @@ export const stateTimelineOption = ({
           const v = (p as { value: [number, number, number, number] }).value
           const s = states[v[3]]
           const minutes = Math.round((v[1] - v[0]) / 60000)
-          return `${escapeHtml(lanes[v[2]] ?? "")}<br/><b>${escapeHtml(s)}</b><br/>${clock(v[0])}–${clock(v[1])} · ${minutes} min`
+          return `${escapeHtml(lanes[v[2]] ?? "")}<br/><b>${escapeHtml(labelFor(s))}</b><br/>${clock(v[0])}–${clock(v[1])} · ${minutes} min`
         },
       },
       grid: { left: 12, right: 24, top: 12, bottom: 36, containLabel: true },
@@ -334,13 +301,13 @@ export const stateTimelineOption = ({
         splitLine: { show: false },
         splitArea: { show: true },
       },
-      legend: { bottom: 0, data: states },
+      legend: { bottom: 0, data: states, formatter: labelFor },
       series: states.map((state, index) => ({
         type: "custom",
         name: state,
         renderItem: STATE_TIMELINE,
         encode: { x: [0, 1], y: 2 },
-        itemStyle: { color: stateColors.get(state) },
+        itemStyle: { color: colorFor(state) },
         data: seriesData[index],
       })) as EChartsOption["series"],
     },
@@ -358,22 +325,19 @@ export const stateTimelineOption = ({
 const hierarchy = (
   ctx: VisualContext,
 ): { tree: TreeNode[]; valueName: string; colorName?: string } | string => {
-  const rows = ctx.statements[0]
+  const rows = ctx.statements[ctx.visual.source ?? 0]
   if (!rows || rows.rows.length === 0) return "The query returned no rows."
-  const c = ctx.visual.columns ?? {}
-  const pathIdx = c.path
-    ? c.path.map((p) => columnIndex(rows, p))
-    : rows.columns.flatMap((col, i) =>
-        classifyColumn(col) === "categorical" ? [i] : [],
-      )
+  const c = visualColumnsOf(ctx.visual, rows.columns)
+  const pathIdx = (c.path ?? []).map((name) => columnIndex(rows, name))
   if (pathIdx.length === 0 || pathIdx.some((i) => i < 0))
-    return `path: columns ${JSON.stringify(c.path ?? [])} not found. Columns: ${columnNames(rows)}.`
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : firstColumnOf(rows, "numeric")
+    return !c.path?.length
+      ? "Choose the hierarchy levels."
+      : `path: columns ${JSON.stringify(c.path ?? [])} not found. Columns: ${columnNames(rows)}.`
+  const valueIdx = columnIndex(rows, c.value)
   if (valueIdx < 0)
-    return `value: column ${JSON.stringify(c.value)} not found. Columns: ${columnNames(rows)}.`
+    return !c.value
+      ? "Choose a value column."
+      : `value: column ${JSON.stringify(c.value)} not found. Columns: ${columnNames(rows)}.`
   const colorIdx = c.change !== undefined ? columnIndex(rows, c.change) : -1
   return {
     tree: treeFromPath(rows, pathIdx, valueIdx, colorIdx),
@@ -383,83 +347,107 @@ const hierarchy = (
 }
 
 // A node is drawn from the rows under it, by its level's path column.
-const withColorValues = (nodes: TreeNode[]): unknown[] =>
-  nodes.map((n) => ({
-    name: n.name,
-    value: n.colorValue !== undefined ? [n.value, n.colorValue] : n.value,
-    pick: pickOf(0, n.rows, n.column),
-    ...(n.children ? { children: withColorValues(n.children) } : {}),
-  }))
+const hierarchyData = (
+  nodes: TreeNode[],
+  source: number,
+  styleNode: (
+    node: TreeNode,
+    index: number,
+  ) => {
+    itemStyle?: { color: string }
+    label?: {
+      color?: string
+      rich?: { name: { width: number }; value: { width: number } }
+    }
+  },
+  parentGroup?: number,
+): unknown[] =>
+  nodes.map((node, index) => {
+    return {
+      name: node.name,
+      value:
+        node.colorValue !== undefined
+          ? [node.value, node.colorValue]
+          : node.value,
+      pick: pickOf(source, node.rows, node.column),
+      ...styleNode(node, parentGroup ?? index),
+      ...(node.children && {
+        children: hierarchyData(
+          node.children,
+          source,
+          styleNode,
+          parentGroup ?? index,
+        ),
+      }),
+    }
+  })
 
-const divergingVisualMap = (colors: ColorShape, values: number[]) => {
-  const extent = Math.max(maxOf(values.map(Math.abs)), 1e-9)
-  return {
-    show: false,
-    dimension: 1,
-    min: -extent,
-    max: extent,
-    inRange: {
-      color: [
-        withAlpha(colors.chartDown, 0.8),
-        withAlpha(colors.chartDown, 0.35),
-        colors.surfaceRaised,
-        withAlpha(colors.chartUp, 0.35),
-        withAlpha(colors.chartUp, 0.8),
-      ],
-    },
-  }
-}
-
-const colorValues = (nodes: TreeNode[]): number[] =>
-  nodes.flatMap((n) => [
-    ...(n.colorValue !== undefined ? [n.colorValue] : []),
-    ...colorValues(n.children ?? []),
-  ])
-
-export const treemapOption = (ctx: VisualContext): VisualBuild => {
+const hierarchyView = (ctx: VisualContext) => {
   const h = hierarchy(ctx)
-  if (typeof h === "string") return missing(h)
+  if (typeof h === "string") return h
   const { colors, formats } = ctx
   const valueFormat = formats[h.valueName] ?? { compact: true }
-  const colorFormat = h.colorName
-    ? (formats[h.colorName] ?? { kind: "percent" as const, decimals: 1 })
-    : undefined
-  const changes = colorValues(h.tree)
-  const diverging = changes.length > 0
-  const grouped = h.tree.some((n) => n.children && n.children.length > 0)
-  const esc = escapeHtml
-  // Without a change column, each group takes a palette colour and its tiles
-  // shade by size.
-  const data = withColorValues(h.tree).map((node, i) =>
-    diverging
-      ? node
-      : {
-          ...(node as object),
-          itemStyle: { color: withAlpha(palette(colors)[i % 8], 0.72) },
-        },
-  )
-  return {
-    option: {
-      tooltip: {
-        formatter: (p: unknown) => {
-          const { name, value, treePathInfo } = p as {
-            name: string
-            value: number | number[]
-            treePathInfo?: { name: string }[]
-          }
-          const [v, c] = Array.isArray(value) ? value : [value, undefined]
-          const path = (treePathInfo ?? [])
-            .map((t) => t.name)
-            .filter(Boolean)
-            .join(" › ")
-          return `<b>${esc(path || name)}</b><br/>${esc(formatValue(v, valueFormat))}${
-            c !== undefined && colorFormat
-              ? ` · ${esc(formatValue(c, colorFormat))}`
-              : ""
-          }`
+  const colorFormat = h.colorName ? formats[h.colorName] : undefined
+  const groupColors = palette(colors)
+  const hueFor = (node: TreeNode, group: number) => {
+    const tone = toneOf(node.colorValue, colorFormat)
+    return tone
+      ? toneColor(tone, colors)
+      : groupColors[group % groupColors.length]
+  }
+  const tooltip = {
+    formatter: (p: unknown) => {
+      const { name, value, treePathInfo } = p as {
+        name: string
+        value: number | number[]
+        treePathInfo?: { name: string }[]
+      }
+      const [v, c] = Array.isArray(value) ? value : [value, undefined]
+      const path = (treePathInfo ?? [])
+        .map((t) => t.name)
+        .filter(Boolean)
+        .join(" › ")
+      return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(formatValue(v, valueFormat))}${
+        c !== undefined &&
+        h.colorName &&
+        (h.colorName !== h.valueName || c !== v)
+          ? `<br/>${escapeHtml(h.colorName)}: ${escapeHtml(formatValue(c, colorFormat))}`
+          : ""
+      }`
+    },
+  }
+  return { tree: h.tree, valueFormat, hueFor, tooltip }
+}
+
+export const treemapOption = (ctx: VisualContext): VisualBuild => {
+  const h = hierarchyView(ctx)
+  if (typeof h === "string") return missing(h)
+  const { colors } = ctx
+  const { valueFormat } = h
+  const grouped = h.tree.some((n) => n.children?.length)
+  const data = hierarchyData(h.tree, ctx.visual.source ?? 0, (node, index) => {
+    const itemStyle = { color: withAlpha(h.hueFor(node, index), 0.2) }
+    if (node.children) return { itemStyle }
+
+    // Fixed token widths make ECharts omit a line that would lose digits or
+    // units. Requiring the name to fit also prevents an unidentified value.
+    const nameWidth = Math.ceil(getWidth(node.name, `600 13px ${CHART_FONT}`))
+    const valueWidth = Math.ceil(
+      getWidth(formatValue(node.value, valueFormat), `400 12px ${CHART_FONT}`),
+    )
+    return {
+      itemStyle,
+      label: {
+        rich: {
+          name: { width: nameWidth },
+          value: { width: Math.max(nameWidth, valueWidth) },
         },
       },
-      ...(diverging ? { visualMap: divergingVisualMap(colors, changes) } : {}),
+    }
+  })
+  return {
+    option: {
+      tooltip: h.tooltip,
       series: [
         {
           type: "treemap",
@@ -475,83 +463,53 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
             show: true,
             position: "insideTopLeft",
             padding: [6, 8],
+            overflow: "truncate",
             textBorderWidth: 0,
             formatter: (p: unknown) => {
               const { name, value } = p as {
                 name: string
                 value: number | number[]
               }
-              const [v, c] = Array.isArray(value) ? value : [value, undefined]
-              const second =
-                c !== undefined && colorFormat
-                  ? formatValue(c, { ...colorFormat, signTone: false })
-                  : formatValue(v, valueFormat)
-              return `{name|${name}}\n{value|${second}}`
+              const size = Array.isArray(value) ? value[0] : value
+              return `{name|${name}}\n{value|${formatValue(size, valueFormat)}}`
             },
-            // Palette fills are too light for primary text in the dark
-            // theme; a surface halo keeps labels legible on every tile.
+            // ECharts fits these lines in order to the padded tile as it resizes.
             rich: {
               name: {
-                fontSize: 12,
+                fontSize: 13,
                 fontWeight: 600,
                 color: colors.contentPrimary,
-                lineHeight: 16,
-                textBorderColor: colors.surfaceInset,
-                textBorderWidth: 3,
+                lineHeight: 18,
+                textBorderWidth: 0,
               },
               value: {
-                fontSize: 11,
-                color: colors.contentPrimary,
-                lineHeight: 14,
-                textBorderColor: colors.surfaceInset,
-                textBorderWidth: 3,
+                fontSize: 12,
+                fontWeight: 400,
+                color: colors.contentSecondary,
+                lineHeight: 16,
+                textBorderWidth: 0,
               },
             },
           },
           upperLabel: {
             show: grouped,
             formatter: "{b}",
-            height: 20,
+            height: 24,
             padding: [0, 8],
             color: colors.contentSecondary,
-            fontSize: 11,
-            fontWeight: 600,
+            fontSize: 12,
+            fontWeight: 500,
+            textBorderWidth: 0,
           },
           itemStyle: {
             borderColor: colors.surfaceInset,
             borderWidth: 0,
-            gapWidth: 2,
-            borderRadius: 4,
+            gapWidth: 1,
+            borderRadius: 2,
           },
           levels: grouped
-            ? [
-                {
-                  itemStyle: {
-                    borderColor: colors.surfaceInset,
-                    borderWidth: 3,
-                    gapWidth: 3,
-                    borderRadius: 4,
-                  },
-                },
-                {
-                  itemStyle: {
-                    borderColor: colors.surfaceRaised,
-                    borderWidth: 0,
-                    gapWidth: 2,
-                    borderRadius: 4,
-                  },
-                  ...(diverging
-                    ? {}
-                    : { colorAlpha: [0.35, 0.8], colorMappingBy: "value" }),
-                },
-                { itemStyle: { gapWidth: 2, borderRadius: 4 } },
-              ]
+            ? [{ upperLabel: { show: false }, itemStyle: { gapWidth: 4 } }]
             : [],
-          ...(diverging
-            ? { visualDimension: 1 }
-            : grouped
-              ? {}
-              : { colorMappingBy: "index" }),
           data,
         },
       ] as EChartsOption["series"],
@@ -562,26 +520,34 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
 }
 
 export const sunburstOption = (ctx: VisualContext): VisualBuild => {
-  const h = hierarchy(ctx)
+  const h = hierarchyView(ctx)
   if (typeof h === "string") return missing(h)
-  const { colors, formats } = ctx
-  const changes = colorValues(h.tree)
-  const valueFormat = formats[h.valueName]
+  const { colors } = ctx
+  const styles = new Map<
+    string,
+    { itemStyle: { color: string }; label: { color: string } }
+  >()
+  const data = hierarchyData(h.tree, ctx.visual.source ?? 0, (node, group) => {
+    const hue = h.hueFor(node, group)
+    let style = styles.get(hue)
+    if (!style) {
+      const fill = echarts.color.lerp(0.2, [colors.surfaceInset, hue])
+      style = {
+        itemStyle: { color: fill },
+        label: {
+          color: pickReadableTextColor(fill, [
+            colors.contentPrimary,
+            colors.surfaceInset,
+          ]),
+        },
+      }
+      styles.set(hue, style)
+    }
+    return style
+  })
   return {
     option: {
-      tooltip: {
-        formatter: (p: unknown) => {
-          const { name, value } = p as {
-            name: string
-            value: number | number[]
-          }
-          const v = Array.isArray(value) ? value[0] : value
-          return `${escapeHtml(name)}<br/>${escapeHtml(formatValue(v, valueFormat))}`
-        },
-      },
-      ...(changes.length > 0
-        ? { visualMap: divergingVisualMap(colors, changes) }
-        : {}),
+      tooltip: h.tooltip,
       series: [
         {
           type: "sunburst",
@@ -590,14 +556,12 @@ export const sunburstOption = (ctx: VisualContext): VisualBuild => {
           nodeClick: false,
           itemStyle: { borderColor: colors.surfaceInset, borderWidth: 1.5 },
           label: {
-            color: colors.contentPrimary,
-            backgroundColor: colors.surfaceInset,
-            padding: [1, 3],
-            borderRadius: 2,
+            textBorderWidth: 0,
             fontSize: 11,
             minAngle: 8,
           },
-          data: withColorValues(h.tree),
+          labelLayout: { hideOverlap: true },
+          data,
         },
       ] as EChartsOption["series"],
     },
@@ -609,15 +573,12 @@ export const sunburstOption = (ctx: VisualContext): VisualBuild => {
 // ── Graph, Sankey and chord ──────────────────────────────────────────────
 
 const edges = (ctx: VisualContext) => {
-  const rows = ctx.statements[0]
+  const rows = ctx.statements[ctx.visual.source ?? 0]
   if (!rows || rows.rows.length === 0) return "The query returned no rows."
-  const c = ctx.visual.columns ?? {}
-  const fromIdx = columnIndex(rows, c.from, 0)
-  const toIdx = columnIndex(rows, c.to, 1)
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : columnIndex(rows, undefined, 2)
+  const c = visualColumnsOf(ctx.visual, rows.columns)
+  const fromIdx = columnIndex(rows, c.from)
+  const toIdx = columnIndex(rows, c.to)
+  const valueIdx = columnIndex(rows, c.value)
   const err =
     need(rows, fromIdx, "from", c.from) ??
     need(rows, toIdx, "to", c.to) ??
@@ -628,12 +589,12 @@ const edges = (ctx: VisualContext) => {
   const links = linksFrom(rows, fromIdx, toIdx, valueIdx).map(
     (link, index) => ({
       ...link,
-      pick: pickOf(0, [index]),
+      pick: pickOf(ctx.visual.source ?? 0, [index]),
     }),
   )
   return {
     links,
-    nodes: nodesFrom(rows, 0, fromIdx, toIdx),
+    nodes: nodesFrom(rows, ctx.visual.source ?? 0, fromIdx, toIdx),
     valueName: valueIdx >= 0 ? rows.columns[valueIdx].name : undefined,
   }
 }
@@ -819,131 +780,39 @@ export const chordOption = (ctx: VisualContext): VisualBuild => {
 
 // ── Map ──────────────────────────────────────────────────────────────────
 
-type Bounds = [[number, number], [number, number]]
-
-const boundsOf = (points: [number, number][], pad: number): Bounds | null => {
-  if (points.length === 0) return null
-  let minLon = Infinity
-  let maxLon = -Infinity
-  let minLat = Infinity
-  let maxLat = -Infinity
-  for (const [lon, lat] of points) {
-    minLon = Math.min(minLon, lon)
-    maxLon = Math.max(maxLon, lon)
-    minLat = Math.min(minLat, lat)
-    maxLat = Math.max(maxLat, lat)
-  }
-  // A view that spans most of the world is the world.
-  if (maxLon - minLon > 250) return null
-  const dLon = Math.max((maxLon - minLon) * pad, 4)
-  const dLat = Math.max((maxLat - minLat) * pad, 3)
-  return [
-    [Math.max(minLon - dLon, -180), Math.min(maxLat + dLat, 85)],
-    [Math.min(maxLon + dLon, 180), Math.max(minLat - dLat, -60)],
-  ]
-}
-
-type WorldMap = {
-  geoJSON?: {
-    features?: {
-      properties?: { name?: string }
-      geometry?: { coordinates?: unknown }
-    }[]
-  }
-}
-
-/** The corners of the named countries on the world map, once it is loaded. */
-const regionBounds = (names: Set<string>): Bounds | null => {
-  const map = echarts.getMap("world") as WorldMap | undefined
-  const points: [number, number][] = []
-  const collect = (node: unknown) => {
-    if (!Array.isArray(node)) return
-    if (
-      node.length >= 2 &&
-      typeof node[0] === "number" &&
-      typeof node[1] === "number"
-    ) {
-      points.push([node[0], node[1]])
-      return
-    }
-    for (const child of node) collect(child)
-  }
-  for (const feature of map?.geoJSON?.features ?? []) {
-    if (names.has(feature.properties?.name ?? ""))
-      collect(feature.geometry?.coordinates)
-  }
-  if (points.length === 0) return null
-  // Trim the outer 3% on each side, so remote islands do not stretch the view.
-  const lons = points.map((p) => p[0]).sort((a, b) => a - b)
-  const lats = points.map((p) => p[1]).sort((a, b) => a - b)
-  const at = (list: number[], q: number) =>
-    list[Math.floor(q * (list.length - 1))]
-  return boundsOf(
-    [
-      [at(lons, 0.03), at(lats, 0.03)],
-      [at(lons, 0.97), at(lats, 0.97)],
-    ],
-    0.08,
-  )
-}
-
 export const mapOption = ({
   visual,
   statements,
   colors,
   formats,
 }: VisualContext): VisualBuild => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return missing("The query returned no rows.")
-  const c = visual.columns ?? {}
-  const latIdx = columnIndex(
-    rows,
-    c.lat ?? (rows.columns.some((x) => x.name === "lat") ? "lat" : undefined),
-  )
-  const lonIdx = columnIndex(
-    rows,
-    c.lon ?? (rows.columns.some((x) => x.name === "lon") ? "lon" : undefined),
-  )
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : firstColumnOf(rows, "numeric", [latIdx, lonIdx])
-  const labelIdx =
-    c.label !== undefined
-      ? columnIndex(rows, c.label)
-      : firstColumnOf(rows, "categorical")
+  const c = visualColumnsOf(visual, rows.columns)
+  const latIdx = columnIndex(rows, c.lat)
+  const lonIdx = columnIndex(rows, c.lon)
+  const valueIdx = columnIndex(rows, c.value)
+  const labelIdx = columnIndex(rows, c.label)
   const format =
     valueIdx >= 0 ? formats[rows.columns[valueIdx].name] : undefined
   const geo = {
     map: "world",
     roam: true,
-    zoom: 1.15,
-    itemStyle: {
-      areaColor: colors.surfaceRaised,
-      borderColor: colors.borderDefault,
-      borderWidth: 0.6,
-    },
     emphasis: {
-      itemStyle: { areaColor: colors.interactionHover },
       label: { show: false },
     },
     label: { show: false },
   }
-  if (latIdx >= 0 && lonIdx >= 0) {
-    const bounds = boundsOf(
-      rows.rows.flatMap((r) => {
-        const lon = toNumber(r[lonIdx])
-        const lat = toNumber(r[latIdx])
-        return lon === null || lat === null
-          ? []
-          : [[lon, lat] as [number, number]]
-      }),
-      0.15,
-    )
+  if (mapModeOf(visual, c) === "points") {
+    const err =
+      need(rows, latIdx, "Latitude", c.lat) ??
+      need(rows, lonIdx, "Longitude", c.lon)
+    if (err) return missing(err)
+
     // A NULL value stays missing: it is not a reading of 0.
     const values = rows.rows.map((r) =>
-      valueIdx >= 0 ? toNumber(r[valueIdx]) : 1,
+      valueIdx >= 0 ? toNumber(r[valueIdx]) : null,
     )
     // Sizes scale with magnitude, so the scale is the largest magnitude: a
     // negative value must not be measured against a positive (or no) maximum.
@@ -953,15 +822,17 @@ export const mapOption = ({
     )
     return {
       option: {
+        backgroundColor: colors.chartMapWater,
         tooltip: {
           formatter: (p: unknown) => {
             const { name, value } = p as { name: string; value: number[] }
-            return `${escapeHtml(name)}<br/>${escapeHtml(formatValue(value[2], format))}`
+            const title = name || `${value[1]}, ${value[0]}`
+            return valueIdx >= 0
+              ? `${escapeHtml(title)}<br/>${escapeHtml(formatValue(value[2], format))}`
+              : escapeHtml(title)
           },
         },
-        geo: (bounds
-          ? { ...geo, zoom: 1, boundingCoords: bounds }
-          : geo) as EChartsOption["geo"],
+        geo,
         series: [
           {
             type: "effectScatter",
@@ -969,16 +840,24 @@ export const mapOption = ({
             showEffectOn: "emphasis",
             rippleEffect: { scale: 2.5, brushType: "stroke" },
             itemStyle: { color: colors.contentAccent },
-            symbolSize: (v: (number | null)[]) =>
-              v[2] === null ? 6 : 6 + 18 * Math.sqrt(Math.abs(v[2]) / max),
+            symbolSize:
+              valueIdx < 0
+                ? 10
+                : (v: (number | null)[]) =>
+                    v[2] === null
+                      ? 6
+                      : 6 + 18 * Math.sqrt(Math.abs(v[2]) / max),
             data: rows.rows.map((r, i) => ({
               name: labelIdx >= 0 ? toLabel(r[labelIdx]) : "",
               // A point is drawn from its row, named by its label column;
               // without one an unbound click selects nothing.
-              pick: pickOf(0, [i], labelIdx),
-              value: [toNumber(r[lonIdx]), toNumber(r[latIdx]), values[i]],
+              pick: pickOf(visual.source ?? 0, [i], labelIdx),
+              value:
+                valueIdx < 0
+                  ? [toNumber(r[lonIdx]), toNumber(r[latIdx])]
+                  : [toNumber(r[lonIdx]), toNumber(r[latIdx]), values[i]],
               // A point with no value is drawn hollow, unlike a real 0.
-              ...(values[i] === null
+              ...(valueIdx >= 0 && values[i] === null
                 ? {
                     itemStyle: {
                       color: "transparent",
@@ -995,29 +874,45 @@ export const mapOption = ({
       problems: [],
     }
   }
-  const regionIdx =
-    c.region !== undefined
-      ? columnIndex(rows, c.region)
-      : firstColumnOf(rows, "categorical")
+  const regionIdx = columnIndex(rows, c.region)
   const err =
-    need(rows, regionIdx, "region", c.region) ??
-    need(rows, valueIdx, "value", c.value)
-  if (err)
+    need(rows, regionIdx, "Country", c.region) ??
+    need(rows, valueIdx, "Color by", c.value)
+  if (err) return missing(err)
+  const matches = matchCountryValues(rows.rows, regionIdx)
+  if (!matches.matched)
     return missing(
-      `${err} A map needs region and value columns, or lat and lon columns.`,
+      `No countries matched “${rows.columns[regionIdx].name}”. ${COUNTRY_FORMAT}`,
     )
-  // A region is drawn from its row's region.
-  const data = rows.rows.map((r, i) => ({
-    name: toLabel(r[regionIdx]),
-    value: toNumber(r[valueIdx]),
-    pick: pickOf(0, [i], regionIdx),
+  // ECharts sums rows for a region. Resolve aliases first so the scale and
+  // interactions use exactly the same country totals as the drawing.
+  const regions = new Map<
+    string,
+    { value: number | null; rowIndices: number[] }
+  >()
+  rows.rows.forEach((row, index) => {
+    const name = matches.byValue.get(row[regionIdx])
+    if (!name) return
+    const value = toNumber(row[valueIdx])
+    const region = regions.get(name)
+    if (region) {
+      if (value !== null) region.value = (region.value ?? 0) + value
+      region.rowIndices.push(index)
+    } else {
+      regions.set(name, { value, rowIndices: [index] })
+    }
+  })
+  const data = Array.from(regions, ([name, { value, rowIndices }]) => ({
+    name,
+    value,
+    pick: pickOf(visual.source ?? 0, rowIndices, regionIdx),
   }))
-  const bounds = regionBounds(new Set(data.map((d) => d.name)))
   // The colour scale spans the real values: a NULL region is not a 0.
   const known = data.flatMap((d) => (d.value === null ? [] : [d.value]))
   const values = known.length > 0 ? known : [0]
   return {
     option: {
+      backgroundColor: colors.chartMapWater,
       tooltip: {
         trigger: "item",
         valueFormatter: (v: unknown) => formatValue(v, format),
@@ -1034,24 +929,21 @@ export const mapOption = ({
         // The lowest value is tinted: plain surface is how a country with
         // no data (or a NULL value) is drawn.
         inRange: {
-          color: [
-            withAlpha(colors.chartSeries1, 0.3),
-            colors.chartSeries1,
-            colors.contentAccent,
-          ],
+          color: [colors.chartMapLow, colors.contentAccent],
         },
       },
       series: [
         {
           type: "map",
           ...geo,
-          ...(bounds ? { zoom: 1, boundingCoords: bounds } : {}),
           data,
         },
       ] as EChartsOption["series"],
     },
-    drawn: { regions: data.length },
-    problems: [],
+    drawn: { regions: regions.size },
+    problems: matches.unmatched.length
+      ? [{ message: countryMatchMessage(matches), severity: "warning" }]
+      : [],
   }
 }
 
@@ -1118,22 +1010,13 @@ export const liquidityHeatmapOption = ({
   colors,
   formats,
 }: VisualContext): VisualBuild => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return missing("The query returned no rows.")
-  const c = visual.columns ?? {}
-  const timeIdx =
-    c.time !== undefined
-      ? columnIndex(rows, c.time)
-      : firstColumnOf(rows, "temporal")
-  const priceIdx =
-    c.price !== undefined
-      ? columnIndex(rows, c.price)
-      : firstColumnOf(rows, "numeric")
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : firstColumnOf(rows, "numeric", [priceIdx])
+  const c = visualColumnsOf(visual, rows.columns)
+  const timeIdx = columnIndex(rows, c.time)
+  const priceIdx = columnIndex(rows, c.price)
+  const valueIdx = columnIndex(rows, c.value)
   const err =
     need(rows, timeIdx, "time", c.time) ??
     need(rows, priceIdx, "price", c.price) ??
@@ -1167,19 +1050,30 @@ export const liquidityHeatmapOption = ({
       // is drawn at.
       data: cells.map(({ value, index }) => ({
         value,
-        pick: pickOf(0, [index], timeIdx),
+        pick: pickOf(visual.source ?? 0, [index], timeIdx),
       })),
       progressive: 0,
     },
   ]
-  const line = statements[1]
-  if (line && line.rows.length > 0) {
-    const lt = firstColumnOf(line, "temporal")
-    const lv = firstColumnOf(line, "numeric")
-    if (lt >= 0 && lv >= 0) {
+  const lineIdx = columnIndex(rows, c.line)
+  if (lineIdx >= 0) {
+    const byTime = new Map<
+      number,
+      { value: [number, number]; pick: MarkPick }
+    >()
+    rows.rows.forEach((row, i) => {
+      const t = toTime(row[timeIdx])
+      const price = toNumber(row[lineIdx])
+      if (t !== null && price !== null)
+        byTime.set(t, {
+          value: [t, price],
+          pick: pickOf(visual.source ?? 0, [i], timeIdx),
+        })
+    })
+    if (byTime.size) {
       series.push({
         type: "line",
-        name: line.columns[lv].name,
+        name: rows.columns[lineIdx].name,
         showSymbol: false,
         z: 5,
         // A surface halo keeps the line readable over the brightest cells.
@@ -1191,10 +1085,9 @@ export const liquidityHeatmapOption = ({
         },
         itemStyle: { color: colors.contentPrimary },
         // A point of the line is drawn from its row's time.
-        data: line.rows.map((r, i) => ({
-          value: [toTime(r[lt]), toNumber(r[lv])],
-          pick: pickOf(1, [i], lt),
-        })),
+        data: Array.from(byTime.values()).sort(
+          (a, b) => a.value[0] - b.value[0],
+        ),
       })
     }
   }
@@ -1250,94 +1143,72 @@ export const volumeProfileOption = ({
   colors,
   formats,
 }: VisualContext): VisualBuild => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return missing("The query returned no rows.")
-  const c = visual.columns ?? {}
-  const priceIdx = columnIndex(rows, c.price, 0)
-  const buyIdx =
-    c.buy !== undefined
-      ? columnIndex(rows, c.buy)
-      : c.value !== undefined
-        ? -1
-        : columnIndex(rows, undefined, 1)
-  const sellIdx =
-    c.sell !== undefined
-      ? columnIndex(rows, c.sell)
-      : c.value !== undefined
-        ? -1
-        : columnIndex(rows, undefined, 2)
-  const valueIdx = c.value !== undefined ? columnIndex(rows, c.value) : -1
+  const c = visualColumnsOf(visual, rows.columns)
+  const priceIdx = columnIndex(rows, c.price)
+  const volumeIndex = columnIndex(rows, c.value)
+  const splitIndex = columnIndex(rows, c.group)
   const err =
-    need(rows, priceIdx, "price", c.price) ??
-    (c.value !== undefined
-      ? need(rows, valueIdx, "value", c.value)
-      : (need(rows, buyIdx, "buy", c.buy) ??
-        (c.sell === undefined ? null : need(rows, sellIdx, "sell", c.sell))))
+    need(rows, priceIdx, "Price", c.price) ??
+    need(rows, volumeIndex, "Volume", c.value) ??
+    (c.group ? need(rows, splitIndex, "Split by", c.group) : null)
   if (err) return missing(err)
-  // The rows' indexes, highest price first.
-  const order = rows.rows
-    .map((_, i) => i)
-    .sort(
-      (a, b) =>
-        (toNumber(rows.rows[b][priceIdx]) ?? 0) -
-        (toNumber(rows.rows[a][priceIdx]) ?? 0),
-    )
-  const sorted = order.map((i) => rows.rows[i])
-  const priceName = rows.columns[priceIdx].name
-  const priceFormat = formats[priceName] ?? {
+  if (
+    visual.priceInterval !== undefined &&
+    !(Number.isFinite(visual.priceInterval) && visual.priceInterval > 0)
+  )
+    return missing("Price interval must be greater than zero.")
+  const interval =
+    visual.priceInterval === undefined
+      ? undefined
+      : toDecimal(visual.priceInterval)
+  const { levels, groups } = volumeLevels(
+    rows,
+    priceIdx,
+    volumeIndex,
+    splitIndex,
+    interval,
+  )
+  if (!levels.length) return missing("No numeric prices to plot.")
+  const priceFormat = formats[rows.columns[priceIdx].name] ?? {
     kind: "number" as const,
   }
-  const prices = sorted.map((r) => formatValue(r[priceIdx], priceFormat))
-  const total = sorted.map((r) => {
-    if (valueIdx >= 0) return toNumber(r[valueIdx])
-    const buy = toNumber(r[buyIdx])
-    const sell = sellIdx >= 0 ? toNumber(r[sellIdx]) : null
-    return buy === null && sell === null ? null : (buy ?? 0) + (sell ?? 0)
+  const prices = levels.map(({ labelValue, lower }) => {
+    const start = formatValue(labelValue, priceFormat)
+    if (!interval) return start
+    const upper = comparableText(sumOf([lower, interval]))
+    const end = formatValue(upper, priceFormat)
+    return start === end ? `${labelValue}–${upper}` : `${start}–${end}`
   })
-  // Pick the winner on exact totals (LONG and DECIMAL volumes arrive as
-  // text) even though ECharts needs floating-point values to lay out bars.
-  const indices = (valueIdx >= 0 ? [valueIdx] : [buyIdx, sellIdx]).filter(
-    (i) => i >= 0,
-  )
-  const poc = busiestIndex(sorted.map((row) => exactTotalOf(row, indices)))
-  // A bar is drawn from its row's price, not its formatted label.
-  const item = (value: number | null, index: number) => ({
-    value,
-    pick: pickOf(0, [order[index]], priceIdx),
+  const poc = busiestIndex(levels.map((level) => level.total))
+  const highlighted = visual.highlightHighest !== false ? poc : -1
+  type BarItem = {
+    value: number | null | [number | null, number]
+    pick: MarkPick
+  }
+  const dataByGroup = new Map(groups.map((group) => [group, [] as BarItem[]]))
+  levels.forEach((level, index) => {
+    for (const [group, segment] of level.segments) {
+      const value =
+        segment.volume === null ? null : Number(comparableText(segment.volume))
+      dataByGroup.get(group)!.push({
+        value: splitIndex >= 0 ? [value, index] : value,
+        pick: pickOf(visual.source ?? 0, segment.rows, priceIdx),
+      })
+    }
   })
-  const series =
-    valueIdx >= 0
-      ? [
-          {
-            type: "bar",
-            name: rows.columns[valueIdx].name,
-            data: total.map((value, index) => item(value, index)),
-            itemStyle: { color: colors.chartSeries1 },
-            barCategoryGap: "12%",
-          },
-        ]
-      : [
-          {
-            type: "bar",
-            name: rows.columns[buyIdx].name,
-            stack: "v",
-            data: sorted.map((r, i) => item(toNumber(r[buyIdx]), i)),
-            itemStyle: { color: colors.dataPositive, opacity: 0.85 },
-            barCategoryGap: "12%",
-          },
-          ...(sellIdx >= 0
-            ? [
-                {
-                  type: "bar",
-                  name: rows.columns[sellIdx].name,
-                  stack: "v",
-                  data: sorted.map((r, i) => item(toNumber(r[sellIdx]), i)),
-                  itemStyle: { color: colors.dataNegative, opacity: 0.85 },
-                },
-              ]
-            : []),
-        ]
+  const tones = palette(colors)
+  const series = groups.map((group, index) => ({
+    type: "bar",
+    name: group ?? "(NULL)",
+    ...(groups.length > 1 && { stack: "volume" }),
+    ...(splitIndex >= 0 && { encode: { x: 0, y: 1, tooltip: [0] } }),
+    itemStyle: { color: tones[index % tones.length] },
+    barCategoryGap: "12%",
+    data: dataByGroup.get(group)!,
+  }))
   return {
     option: {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
@@ -1357,20 +1228,24 @@ export const volumeProfileOption = ({
         inverse: true,
         axisTick: { show: false },
         axisLabel: {
-          formatter: (v: string, i: number) => (i === poc ? `{poc|${v}}` : v),
+          formatter: (v: string, i: number) =>
+            i === highlighted ? `{poc|${v}}` : v,
           rich: { poc: { color: colors.statusWarning, fontWeight: "bold" } },
         },
       },
       series: series.map((s, i) =>
-        poc >= 0 && i === series.length - 1
+        highlighted >= 0 && i === series.length - 1
           ? {
               ...s,
               markLine: {
                 symbol: "none",
-                silent: true,
+                tooltip: {
+                  trigger: "item",
+                  formatter: "Point of control · Highest total volume",
+                },
                 lineStyle: { color: colors.statusWarning, type: "dashed" },
                 label: {
-                  formatter: "POC",
+                  formatter: "Point of control",
                   color: colors.statusWarning,
                   position: "insideEndTop",
                 },
@@ -1380,15 +1255,14 @@ export const volumeProfileOption = ({
           : s,
       ) as EChartsOption["series"],
     },
-    drawn: { levels: sorted.length, pointOfControl: prices[poc] ?? "" },
+    drawn: { levels: levels.length, pointOfControl: prices[poc] ?? "" },
     problems: [],
   }
 }
 
 // ── Footprint ─────────────────────────────────────────────────────────────
 
-// A bar's candle, drawn on the left of its footprint levels: wick from low
-// to high, body from open to close.
+// The candle occupies the gutter between the sell and buy columns.
 const FOOTPRINT_CANDLE = "qdbFootprintCandle"
 
 const footprintCandleRenderItem: CustomSeriesRenderItem = (params, api) => {
@@ -1405,8 +1279,8 @@ const footprintCandleRenderItem: CustomSeriesRenderItem = (params, api) => {
   const close = api.value(4) as number
   const left = api.coord([t, open])[0]
   const width = api.coord([t + (payload.dt ?? 0), open])[0] - left
-  const x = left + width * 0.13
-  const body = Math.max(2, Math.min(width * 0.12, 10))
+  const x = left + width / 2
+  const body = Math.min(width * 0.12, 10)
   const yOpen = api.coord([t, open])[1]
   const yClose = api.coord([t, close])[1]
   const color = (close >= open ? payload.up : payload.down) ?? "currentColor"
@@ -1451,44 +1325,76 @@ export const footprintOption = ({
   colors,
   formats,
 }: VisualContext): VisualBuild => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return missing("The query returned no rows.")
-  const c = visual.columns ?? {}
-  const timeIdx =
-    c.time !== undefined
-      ? columnIndex(rows, c.time)
-      : firstColumnOf(rows, "temporal")
-  const priceIdx =
-    c.price !== undefined
-      ? columnIndex(rows, c.price)
-      : firstColumnOf(rows, "numeric")
-  const buyIdx =
-    c.buy !== undefined
-      ? columnIndex(rows, c.buy)
-      : firstColumnOf(rows, "numeric", [priceIdx])
-  const sellIdx =
-    c.sell !== undefined
-      ? columnIndex(rows, c.sell)
-      : firstColumnOf(rows, "numeric", [priceIdx, buyIdx])
+  const c = visualColumnsOf(visual, rows.columns)
+  const timeIdx = columnIndex(rows, c.time)
+  const priceIdx = columnIndex(rows, c.price)
+  const trades = visual.footprintTrades
+  const buyIdx = columnIndex(rows, trades ? c.value : c.buy)
+  const sellIdx = trades ? buyIdx : columnIndex(rows, c.sell)
+  const sideIdx = columnIndex(rows, c.group)
   const err =
     need(rows, timeIdx, "time", c.time) ??
     need(rows, priceIdx, "price", c.price) ??
-    need(rows, buyIdx, "buy", c.buy) ??
-    need(rows, sellIdx, "sell", c.sell)
+    (trades
+      ? (need(rows, buyIdx, "quantity", c.value) ??
+        need(rows, sideIdx, "side", c.group) ??
+        footprintTradeProblem(trades))
+      : (need(rows, buyIdx, "buy", c.buy) ??
+        need(rows, sellIdx, "sell", c.sell)))
   if (err) return missing(err)
-
-  const levels = rows.rows.flatMap((row, index) => {
-    const time = toTime(row[timeIdx])
-    const price = toNumber(row[priceIdx])
-    const buy = toNumber(row[buyIdx])
-    const sell = toNumber(row[sellIdx])
-    if (time === null || price === null || (buy === null && sell === null))
-      return []
-    // A side with no volume reported stays unknown (not 0): its level is
-    // neither imbalanced nor counted as one-sided.
-    return [{ time, price, buy, sell, row, index }]
-  })
+  let levels: FootprintLevel[]
+  let candles: number[][]
+  const interval = trades ? visual.priceInterval : undefined
+  if (trades) {
+    if (interval !== undefined && !(Number.isFinite(interval) && interval > 0))
+      return missing("Price interval must be greater than zero.")
+    const built = aggregateFootprintTrades(
+      rows,
+      { time: timeIdx, price: priceIdx, quantity: buyIdx, side: sideIdx },
+      trades,
+      interval,
+    )
+    if ("error" in built) return missing(built.error)
+    levels = built.levels
+    candles = built.candles
+  } else {
+    levels = rows.rows.flatMap((row, index) => {
+      const time = toTime(row[timeIdx])
+      const price = toNumber(row[priceIdx])
+      const buy = toNumber(row[buyIdx])
+      const sell = toNumber(row[sellIdx])
+      if (time === null || price === null || (buy === null && sell === null))
+        return []
+      return [
+        {
+          time,
+          price,
+          buy,
+          sell,
+          buyText: row[buyIdx],
+          sellText: row[sellIdx],
+          total: exactTotalOf(row, [buyIdx, sellIdx]),
+          indices: [index],
+        },
+      ]
+    })
+    // Preserve candles explicitly mapped in older price-level configurations.
+    const ohlc = CANDLE_ROLES.map((role) => columnIndex(rows, c[role]))
+    const candleByTime = new Map<number, number[]>()
+    if (new Set(ohlc).size === 4 && !ohlc.includes(-1)) {
+      for (const row of rows.rows) {
+        const time = toTime(row[timeIdx])
+        const values = ohlc.map((i) => toNumber(row[i]))
+        if (time !== null && values.every((v): v is number => v !== null))
+          candleByTime.set(time, [time, ...values])
+      }
+    }
+    candles = [...candleByTime.values()]
+  }
+  candles.sort((a, b) => a[0] - b[0])
   if (levels.length === 0)
     return missing("No drawable footprint levels were returned.")
 
@@ -1502,46 +1408,33 @@ export const footprintOption = ({
   })
   const pocs = new Set<number>()
   for (const bar of levelsOf.values()) {
-    const best = busiestIndex(
-      bar.map((i) => exactTotalOf(levels[i].row, [buyIdx, sellIdx])),
-    )
+    const best = busiestIndex(bar.map((i) => levels[i].total))
     if (best >= 0) pocs.add(bar[best])
   }
   const times = [...levelsOf.keys()]
   const prices = levels.map((l) => l.price)
   // One bar or one level has no spacing to read: a minute, a price unit.
-  const dt = times.length > 1 ? smallestStep(times) : 60_000
-  const step = new Set(prices).size > 1 ? smallestStep(prices) : 1
-
-  const candleRows = statements[1]
-  const ct = candleRows ? firstColumnOf(candleRows, "temporal") : -1
-  const ohlc: number[] = []
-  if (candleRows && ct >= 0)
-    for (const skip of [0, 1, 2, 3]) {
-      const i = firstColumnOf(candleRows, "numeric", ohlc)
-      if (i < 0 || skip !== ohlc.length) break
-      ohlc.push(i)
-    }
-  const candles =
-    candleRows && ohlc.length === 4
-      ? candleRows.rows.flatMap((r) => {
-          const t = toTime(r[ct])
-          const v = ohlc.map((i) => toNumber(r[i]))
-          return t === null || v.some((n) => n === null)
-            ? []
-            : [[t, ...(v as number[])]]
-        })
-      : []
-
+  const dt = trades
+    ? (trades.barSeconds ?? 300) * 1000
+    : times.length > 1
+      ? smallestStep(times)
+      : 60_000
+  const step = interval ?? (new Set(prices).size > 1 ? smallestStep(prices) : 1)
   const priceName = rows.columns[priceIdx].name
   const priceFormat = formats[priceName] ?? { kind: "number" as const }
   const buyFormat = formats[rows.columns[buyIdx].name]
   const sellFormat = formats[rows.columns[sellIdx].name]
   const tip = (level: (typeof levels)[number]) =>
     [
-      timeText(level.row[timeIdx]),
-      `${formatValue(level.price, priceFormat)} – ${formatValue(level.price + step, priceFormat)}`,
-      `${rows.columns[sellIdx].name} ${formatValue(level.row[sellIdx], sellFormat)} · ${rows.columns[buyIdx].name} ${formatValue(level.row[buyIdx], buyFormat)}`,
+      timeText(
+        trades
+          ? new Date(level.time).toISOString()
+          : rows.rows[level.indices[0]][timeIdx],
+      ),
+      interval
+        ? `${formatValue(level.price, priceFormat)} ≤ price < ${formatValue(level.price + interval, priceFormat)}`
+        : formatValue(level.price, priceFormat),
+      `${trades ? "Sell" : rows.columns[sellIdx].name} ${formatValue(level.sellText, sellFormat)} · ${trades ? "Buy" : rows.columns[buyIdx].name} ${formatValue(level.buyText, buyFormat)}`,
     ]
       .map(escapeHtml)
       .join("<br/>")
@@ -1558,10 +1451,14 @@ export const footprintOption = ({
       sell: 2,
       buy: 3,
       poc: 4,
-      inset: candles.length > 0 ? 0.26 : 0.04,
-      color: withAlpha(colors.chartUp, 0.45),
-      color0: withAlpha(colors.chartDown, 0.45),
-      borderColor: colors.statusWarning,
+      hasCandle: candles.length > 0,
+      centerPrice: interval === undefined,
+      maxVolume: levels.reduce(
+        (max, l) => Math.max(max, l.sell ?? 0, l.buy ?? 0),
+        0,
+      ),
+      color: colors.chartUp,
+      color0: colors.chartDown,
       label: { color: colors.contentPrimary },
     },
     // A level is drawn from its row's price.
@@ -1574,12 +1471,18 @@ export const footprintOption = ({
         pocs.has(i) ? 1 : 0,
       ],
       tip: tip(level),
-      pick: pickOf(0, [level.index], priceIdx),
+      pick: pickOf(visual.source ?? 0, level.indices, priceIdx),
     })),
     progressive: 0,
   }
-  const lows = [minOf(prices), ...candles.map((candle) => candle[3])]
-  const highs = [maxOf(prices) + step, ...candles.map((candle) => candle[2])]
+  const lows = [
+    minOf(prices) - (interval ? 0 : step / 2),
+    ...candles.map((candle) => candle[3]),
+  ]
+  const highs = [
+    maxOf(prices) + (interval ?? step / 2),
+    ...candles.map((candle) => candle[2]),
+  ]
   const series: unknown[] = [cells]
   if (candles.length > 0)
     series.push({

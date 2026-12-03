@@ -1,9 +1,11 @@
+import { visualColumnsOf } from "./visualCatalog"
 import React, { useMemo } from "react"
 import styled, { useTheme } from "styled-components"
 import { RollingNumber } from "./RollingNumber"
 import { Check } from "@phosphor-icons/react"
 import { ButtonBase } from "../../../../components/Button"
 import { pickOf, type Pick } from "../interactions/selection"
+import { minOf, maxOf } from "../../../../utils/values"
 import { sparklineSample } from "../../../../utils/sparklineSample"
 import {
   formatValue,
@@ -14,28 +16,21 @@ import {
 } from "../../../../utils/formats/columnFormat"
 import {
   columnIndex,
-  firstColumnOf,
   toLabel,
   toNumber,
   toTime,
   type StatementRows,
 } from "./statementRows"
-import type { VisualConfig } from "../CellChart/chartTypes"
-
-// Key numbers: one tile per row of the first statement, each with its label,
-// value, change and a sparkline. The value takes its column's format and
-// threshold colour; the change is a fraction (0.012 = +1.2%) coloured by sign.
-// The sparkline comes from another statement (time, value[, label]): rows whose
-// label matches the tile's, or all rows when there is no label column.
+import type { StatSeries, VisualConfig } from "../CellChart/chartTypes"
 
 type Tile = {
   label: string
-  // A tile is drawn from its row, named by its label column.
   pick: Pick
   caption: string | null
   value: unknown
   change: number | null
   spark: number[]
+  times?: number[]
 }
 
 const Grid = styled.div<{ $count: number; $compact: boolean }>`
@@ -152,25 +147,44 @@ const Spark = styled.svg`
 
 const sparklineGeometryCache = new WeakMap<number[], string>()
 
-export const sparklineGeometry = (values: number[]): string => {
+export const sparklineGeometry = (
+  values: number[],
+  times?: number[],
+): string => {
   const cached = sparklineGeometryCache.get(values)
-  if (cached !== undefined) return cached
+  if (!times && cached !== undefined) return cached
   const sample = sparklineSample(values)
   if (!sample) return ""
   const { indexes, scale, min, span } = sample
+  const duration = times ? times[times.length - 1] - times[0] : 0
+  const x = (i: number) =>
+    times && duration > 0
+      ? (times[i] - times[0]) / duration
+      : i / (values.length - 1)
   const points = indexes
     .map(
       (i) =>
-        `${(i / (values.length - 1)) * 100},${28 - ((values[i] / scale - min / scale) / span) * 26}`,
+        `${x(i) * 100},${28 - ((values[i] / scale - min / scale) / span) * 26}`,
     )
     .join(" ")
-  sparklineGeometryCache.set(values, points)
+  if (!times) sparklineGeometryCache.set(values, points)
   return points
 }
 
-const Sparkline = ({ values, color }: { values: number[]; color: string }) => {
+const Sparkline = ({
+  values,
+  times,
+  color,
+}: {
+  values: number[]
+  times?: number[]
+  color: string
+}) => {
   const id = useMemo(() => `spark-${Math.random().toString(36).slice(2)}`, [])
-  const points = sparklineGeometry(values)
+  const points = useMemo(
+    () => sparklineGeometry(values, times),
+    [values, times],
+  )
   if (!points) return null
   return (
     <Spark viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden>
@@ -194,10 +208,7 @@ const Sparkline = ({ values, color }: { values: number[]; color: string }) => {
 
 const MAX_STAT_TILES = 24
 
-const statTileLimitNotice = (
-  statements: (StatementRows | null)[],
-): string | undefined => {
-  const count = statements[0]?.rows.length ?? 0
+const statTileLimitNotice = (count: number): string | undefined => {
   return count > MAX_STAT_TILES
     ? `Showing ${MAX_STAT_TILES} of ${count.toLocaleString("en-US")} tiles.`
     : undefined
@@ -217,97 +228,169 @@ export type StatTilesRead = {
   limitNotice?: string
 }
 
+type Reading = { row: number; value: number; time: number; nanos: number }
+
+function seriesTiles(
+  rows: StatementRows,
+  options: StatSeries,
+  source: number,
+  valueIdx: number,
+  groupIdx: number,
+  timeIdx: number,
+): StatTilesRead {
+  const valueName = rows.columns[valueIdx].name
+  const groups = new Map<string | null, Reading[] | null>()
+  rows.rows.forEach((row, index) => {
+    const value = toNumber(row[valueIdx])
+    const rawTime = row[timeIdx]
+    const time = timeIdx < 0 ? index : toTime(rawTime)
+    if (value === null || time === null || !Number.isFinite(time)) return
+    // Date.parse truncates QuestDB's microsecond and nanosecond timestamps.
+    const digits =
+      typeof rawTime === "string" ? rawTime.match(/\.(\d+)/)?.[1] : undefined
+    const nanos = digits ? Number(digits.slice(3, 9).padEnd(6, "0")) : 0
+    const group =
+      groupIdx < 0
+        ? valueName
+        : row[groupIdx] == null
+          ? null
+          : toLabel(row[groupIdx])
+    let readings = groups.get(group)
+    if (readings === undefined) {
+      // Count omitted stations, but retain samples only for visible tiles.
+      readings = groups.size < MAX_STAT_TILES ? [] : null
+      groups.set(group, readings)
+    }
+    readings?.push({ row: index, value, time, nanos })
+  })
+  const tiles: Tile[] = []
+  for (const [group, readings] of groups) {
+    if (!readings) break
+    if (timeIdx >= 0)
+      readings.sort((a, b) => a.time - b.time || a.nanos - b.nanos)
+    const first = readings[0],
+      last = readings[readings.length - 1]
+    const values = readings.map((r) => r.value)
+    let value: unknown = rows.rows[last.row][valueIdx]
+    switch (options.calculation) {
+      case "mean":
+        value = values.reduce((sum, n) => sum + n / values.length, 0)
+        break
+      case "min":
+        value = minOf(values)
+        break
+      case "max":
+        value = maxOf(values)
+        break
+    }
+    const change =
+      options.showChange && readings.length > 1 && first.value !== 0
+        ? (last.value - first.value) / first.value
+        : null
+    tiles.push({
+      label: group ?? "(null)",
+      value,
+      caption: null,
+      change: change !== null && Number.isFinite(change) ? change : null,
+      spark: options.showSparkline === false ? [] : values,
+      ...(options.showSparkline !== false &&
+        timeIdx >= 0 && {
+          times: readings.map(
+            (r) => r.time - first.time + (r.nanos - first.nanos) / 1e6,
+          ),
+        }),
+      pick: pickOf(
+        source,
+        readings.map((r) => r.row),
+        groupIdx,
+      ),
+    })
+  }
+  return {
+    tiles,
+    valueName,
+    limitNotice: statTileLimitNotice(groups.size),
+    problems: tiles.length
+      ? []
+      : ["No numeric readings to display. Check the value and time columns."],
+  }
+}
+
 /** The tiles a stat visual draws from its statements, read once. */
 export const statTiles = (
   visual: VisualConfig,
   statements: (StatementRows | null)[],
 ): StatTilesRead => {
-  const rows = statements[0]
+  const rows = statements[visual.source ?? 0]
   if (!rows || rows.rows.length === 0)
     return {
       tiles: [],
       valueName: null,
       problems: ["The query returned no rows."],
     }
-  const c = visual.columns ?? {}
-  const valueIdx =
-    c.value !== undefined
-      ? columnIndex(rows, c.value)
-      : firstColumnOf(rows, "numeric")
-  const labelIdx =
-    c.label !== undefined
-      ? columnIndex(rows, c.label)
-      : firstColumnOf(rows, "categorical")
+  const c = visualColumnsOf(visual, rows.columns)
+  const valueIdx = columnIndex(rows, c.value)
+  const labelIdx = columnIndex(rows, c.label)
   const captionIdx = columnIndex(rows, c.caption)
-  const changeIdx = columnIndex(
-    rows,
-    c.change ??
-      (rows.columns.some((x) => x.name === "change") ? "change" : undefined),
-  )
-  const problems: string[] = []
+  const changeIdx = columnIndex(rows, c.change)
   if (valueIdx < 0)
     return {
       tiles: [],
       valueName: null,
       problems: [
-        `value: column ${JSON.stringify(c.value ?? "(first numeric)")} not found. Columns: ${rows.columns.map((x) => x.name).join(", ")}.`,
+        c.value === undefined
+          ? "Choose a value column."
+          : `value: column ${JSON.stringify(c.value)} not found. Columns: ${rows.columns.map((x) => x.name).join(", ")}.`,
       ],
     }
 
-  const sparkRows = statements[visual.sparklineQuery ?? 1] ?? undefined
-  const sparks = new Map<string, number[]>()
-  const labelName = rows.columns[labelIdx]?.name
-  const namedKey = sparkRows ? columnIndex(sparkRows, labelName) : -1
-  const k =
-    namedKey >= 0
-      ? namedKey
-      : sparkRows
-        ? firstColumnOf(sparkRows, "categorical")
-        : -1
-  if (sparkRows && sparkRows.rows.length > 0) {
-    const t = firstColumnOf(sparkRows, "temporal")
-    const v =
-      columnIndex(sparkRows, rows.columns[valueIdx].name) >= 0
-        ? columnIndex(sparkRows, rows.columns[valueIdx].name)
-        : firstColumnOf(sparkRows, "numeric")
-    if (v < 0)
-      problems.push("sparkline: the sparkline statement has no numeric column.")
-    else {
-      const sorted =
-        t >= 0
-          ? [...sparkRows.rows].sort(
-              (a, b) => (toTime(a[t]) ?? 0) - (toTime(b[t]) ?? 0),
-            )
-          : sparkRows.rows
-      for (const row of sorted) {
-        const key = k >= 0 ? toLabel(row[k]) : ""
-        const n = toNumber(row[v])
-        if (n === null) continue
-        const history = sparks.get(key)
-        if (history) history.push(n)
-        else sparks.set(key, [n])
-      }
+  if (visual.statSeries) {
+    const timeIdx = columnIndex(rows, c.time)
+    for (const [name, index] of [
+      [c.time, timeIdx],
+      [c.label, labelIdx],
+    ] as const) {
+      if (name !== undefined && index < 0)
+        return {
+          tiles: [],
+          valueName: null,
+          problems: [
+            `Column ${JSON.stringify(name)} is missing from the result.`,
+          ],
+        }
     }
+    return seriesTiles(
+      rows,
+      visual.statSeries,
+      visual.source ?? 0,
+      valueIdx,
+      labelIdx,
+      timeIdx,
+    )
   }
 
+  const historyIndex = columnIndex(rows, c.sparkline)
   const tiles = rows.rows.slice(0, MAX_STAT_TILES).map((row, index) => {
     const label =
       labelIdx >= 0 ? toLabel(row[labelIdx]) : rows.columns[valueIdx].name
+    const history = row[historyIndex]
     return {
       label,
-      pick: pickOf(0, [index], labelIdx),
+      pick: pickOf(visual.source ?? 0, [index], labelIdx),
       caption: captionIdx >= 0 ? toLabel(row[captionIdx]) : null,
       value: row[valueIdx],
       change: changeIdx >= 0 ? toNumber(row[changeIdx]) : null,
-      spark: sparks.get(k >= 0 && labelIdx >= 0 ? label : "") ?? [],
+      spark: Array.isArray(history)
+        ? history.map(toNumber).filter((n): n is number => n !== null)
+        : [],
     }
   })
-  const limitNotice = statTileLimitNotice(statements)
+  const limitNotice = statTileLimitNotice(rows.rows.length)
   return {
     tiles,
     valueName: rows.columns[valueIdx].name,
     changeName: rows.columns[changeIdx]?.name,
-    problems,
+    problems: [],
     ...(limitNotice ? { limitNotice } : {}),
   }
 }
@@ -379,7 +462,11 @@ export const StatTiles = ({
               onClick={activate}
               data-hook="stat-tile"
             >
-              <Sparkline values={tile.spark} color={sparkColor} />
+              <Sparkline
+                values={tile.spark}
+                times={tile.times}
+                color={sparkColor}
+              />
               <Label title={tile.label}>
                 <span>{tile.label}</span>
                 {selected && <Check size={12} weight="bold" aria-hidden />}

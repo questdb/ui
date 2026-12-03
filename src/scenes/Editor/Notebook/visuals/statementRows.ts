@@ -5,7 +5,6 @@ import {
   resultMatchesQueries,
 } from "../DrawCanvas/drawCanvasUtils"
 import { hasPendingResult } from "../statementIdentity"
-import { classifyColumn } from "../CellChart/inferChartConfig"
 import { pickOf, type Pick } from "../interactions/selection"
 import { toFiniteNumber } from "../../../../utils/values"
 
@@ -16,7 +15,7 @@ import { toFiniteNumber } from "../../../../utils/values"
 
 export type StatementRows = {
   columns: QueryExecResult["columns"]
-  rows: QueryExecResult["dataset"]
+  rows: (QueryExecResult["dataset"][number][number] | unknown[])[][]
   partial?: true
 }
 
@@ -50,30 +49,11 @@ export const statementResultsOf = (
 
 export type ShapeProblem = { path: string; message: string }
 
-/**
- * The index of a column: by name when given, else the `fallback`-th column
- * (negative counts from the end), else -1.
- */
+/** Resolve a selected SQL column by its name in the current result. */
 export const columnIndex = (
   rows: StatementRows,
   name: string | undefined,
-  fallback?: number,
-): number => {
-  if (name !== undefined) return rows.columns.findIndex((c) => c.name === name)
-  if (fallback === undefined) return -1
-  const i = fallback < 0 ? rows.columns.length + fallback : fallback
-  return i >= 0 && i < rows.columns.length ? i : -1
-}
-
-/** The first column of a role: temporal, numeric or categorical. */
-export const firstColumnOf = (
-  rows: StatementRows,
-  role: "temporal" | "numeric" | "categorical",
-  skip: number[] = [],
-): number =>
-  rows.columns.findIndex(
-    (c, i) => !skip.includes(i) && classifyColumn(c) === role,
-  )
+): number => rows.columns.findIndex((column) => column.name === name)
 
 /** A number to draw: numbers, numeric text and bigints, and booleans as 1/0. */
 export const toNumber = (value: unknown): number | null =>

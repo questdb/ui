@@ -16,6 +16,22 @@ const legacyView = (isViewMaximized?: boolean): NotebookViewState =>
     ],
   }) as unknown as NotebookViewState
 
+it("keeps the total column of a saved single-source book when reopening the notebook", () => {
+  const view = legacyView()
+  const visual = {
+    type: "orderBook" as const,
+    source: 1,
+    columns: { price: "p", size: "s" },
+    book: { mode: "sides", side: "direction", askTotal: "depth" },
+  }
+  view.cells[0].chartConfig = { xColumn: null, queries: [], visual }
+  const reopened = migratePersistedNotebookView(view).cells[0]
+  expect(reopened.chartConfig?.visual).toEqual({
+    ...visual,
+    book: { side: "direction", total: "depth" },
+  })
+})
+
 describe("migratePersistedNotebookView preferred view", () => {
   it.each([
     [true, "result"],

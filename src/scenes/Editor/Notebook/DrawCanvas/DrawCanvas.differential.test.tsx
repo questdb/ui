@@ -13,7 +13,6 @@ import {
   CHART_TYPES,
   PIE_SHAPES,
   ROLE_FIELD,
-  THRESHOLD_MARKS,
   isRoleChartType,
   type ChartConfig,
   type ChartType,
@@ -180,11 +179,15 @@ type Edit = (config: ChartConfig, query: QueryChart) => void
 // One entry per field of the preset settings. A field added to ChartConfig,
 // QueryChart or DrawSettings does not compile until it has its variations.
 const CHART_VARIATIONS = {
+  singleQuery: [(c) => void (c.singleQuery = 0)],
   xColumn: [(c) => void (c.xColumn = "side")],
   queries: [], // the query fields below
   rightAxis: [(c) => void (c.rightAxis = { name: "Right", min: 0, max: 400 })],
   horizontal: [(c) => void (c.horizontal = true)],
-  thresholds: THRESHOLD_MARKS.map((mode) => (c) => void (c.thresholds = mode)),
+  references: [
+    (c) => void (c.references = [{ type: "line", value: 20 }]),
+    (c) => void (c.references = [{ type: "band", to: 12, axis: "right" }]),
+  ],
   visual: [], // VISUAL_PAIRS
   custom: [], // CUSTOM_PAIRS
 } satisfies Record<keyof ChartConfig, Edit[]>
@@ -292,15 +295,15 @@ const TYPE_PAIRS: Pair[] = DRAWN_TYPES.flatMap((type, i) => {
 // A few options together, then others: changes that land in one save.
 const COMBINED_PAIRS: Pair[] = [
   [
-    "thresholds off and events on in one save",
-    preset("line", (c) => void (c.thresholds = "bands")),
+    "references off and events on in one save",
+    preset("line", (c) => void (c.references = [{ type: "band", from: 12 }])),
     preset("line", (c) => void (c.queries[1] = eventsQuery(true))),
   ],
   [
-    "lines thresholds to bands with a second column",
-    preset("line", (c) => void (c.thresholds = "lines")),
+    "reference lines to bands with a second column",
+    preset("line", (c) => void (c.references = [{ type: "line", value: 16 }])),
     preset("line", (c, q) => {
-      c.thresholds = "bands"
+      c.references = [{ type: "band", from: 12 }]
       q.yColumns = ["price", "size"]
     }),
   ],
@@ -471,8 +474,11 @@ const VISUAL_PAIRS: Pair[] = (
   [
     [
       "gauge bounds",
-      visualOf({ type: "gauge", min: 0, max: 400 }, MAIN),
-      visualOf({ type: "gauge" }, MAIN),
+      visualOf(
+        { type: "gauge", columns: { value: "price" }, min: 0, max: 400 },
+        MAIN,
+      ),
+      visualOf({ type: "gauge", columns: { value: "price" } }, MAIN),
     ],
     [
       "treemap to sunburst",
@@ -495,10 +501,13 @@ const VISUAL_PAIRS: Pair[] = (
       visualOf({ type: "map" }, REGIONS),
     ],
     [
-      "state severities",
+      "state mappings",
       visualOf({ type: "stateTimeline" }, STATES),
       visualOf(
-        { type: "stateTimeline", severity: { idle: "warning", up: "bad" } },
+        {
+          type: "stateTimeline",
+          stateMappings: [{ value: "idle", color: "amber", label: "Waiting" }],
+        },
         STATES,
       ),
     ],
@@ -571,11 +580,11 @@ const KIND_PAIRS: Pair[] = [
   [
     "custom -> visual",
     customOf(CUSTOM_BASE),
-    visualOf({ type: "gauge" }, MAIN),
+    visualOf({ type: "gauge", columns: { value: "price" } }, MAIN),
   ],
   [
     "visual -> preset",
-    visualOf({ type: "gauge" }, MAIN),
+    visualOf({ type: "gauge", columns: { value: "price" } }, MAIN),
     { ...preset("line"), statements: [MAIN] },
   ],
 ]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { darkColors, lightColors } from "../../../../theme"
+import { darkColors, lightColors, withAlpha } from "../../../../theme"
 import {
   chordOption,
   footprintOption,
@@ -13,6 +13,11 @@ import {
   treemapOption,
   volumeProfileOption,
 } from "./visualOptions"
+import * as echarts from "echarts"
+import { fitLayout } from "../CellChart/fitLayout"
+import { ensureMaps } from "../customChart/maps"
+import { createQuestdbTheme } from "../CellChart/questdbTheme"
+import { fitGauge } from "./fitGauge"
 import { sparklineGeometry, statTiles } from "./StatTiles"
 import { bulletRows } from "./Bullets"
 import { interactionEvents } from "../interactions/chartInteractions"
@@ -68,11 +73,11 @@ it("reads the bound gauge click value from its first row, not its reading or lab
   })
 
   // When the non-silent progress series is clicked
-  const [{ silent }, { data }] = series(option)
+  const [{ data }] = series(option)
   const datum = (data as { value: number }[])[0]
 
   // Then the interaction uses the raw bound column
-  expect(silent).toBe(true)
+  expect(series(option)).toHaveLength(1)
   expect(datum.value).toBe(50)
   expect(clickWrites(statements, "station", datum)).toBe("'east'")
   // And with no label column an unbound click names nothing to write
@@ -214,10 +219,19 @@ describe("stateTimelineOption", () => {
     expect(html).toContain("&lt;b&gt;up")
   })
 
-  it("orders lanes naturally and states by severity, coloured by meaning", () => {
+  it("orders lanes naturally and uses exact mappings for legend, tooltip and color", () => {
     // Given
     const ctx = {
-      visual: { type: "stateTimeline" as const },
+      visual: {
+        type: "stateTimeline" as const,
+        stateMappings: [
+          {
+            value: "charging",
+            color: "purple" as const,
+            label: "Battery <charging>",
+          },
+        ],
+      },
       statements: [states],
       colors: lightColors,
       formats: {},
@@ -231,20 +245,20 @@ describe("stateTimelineOption", () => {
     expect(yAxis.data).toEqual(["R-1", "R-2", "R-10"])
     const stateSeries = series(option)
     expect(stateSeries.map((s) => s.name)).toEqual([
-      "moving",
-      "picking",
       "charging",
       "error",
+      "moving",
+      "picking",
     ])
     expect(
       stateSeries.map((s) =>
         (s.data as { value: number[] }[])[0].value.slice(2),
       ),
     ).toEqual([
-      [0, 0],
-      [0, 1],
-      [1, 2],
-      [2, 3],
+      [1, 0],
+      [2, 1],
+      [0, 2],
+      [0, 3],
     ])
     const colorOf = (name: string) =>
       (
@@ -252,9 +266,19 @@ describe("stateTimelineOption", () => {
           itemStyle: { color: string }
         }
       ).itemStyle.color
-    expect(colorOf("moving")).toBe(lightColors.chartUp)
-    expect(colorOf("charging")).toBe(lightColors.statusWarning)
-    expect(colorOf("error")).toBe(lightColors.chartDown)
+    expect(colorOf("charging")).toBe(lightColors.dataSeries6)
+    for (const state of ["moving", "error", "picking"]) {
+      expect(colorOf(state)).toBe(lightColors.contentPrimary)
+    }
+    const chart = option as {
+      legend: { formatter: (value: string) => string }
+      tooltip: { formatter: (p: unknown) => string }
+    }
+    expect(chart.legend.formatter("charging")).toBe("Battery <charging>")
+    expect(chart.legend.formatter("moving")).toBe("moving")
+    expect(chart.tooltip.formatter({ value: [0, 60000, 1, 0] })).toContain(
+      "Battery &lt;charging&gt;",
+    )
   })
 })
 
@@ -288,9 +312,8 @@ it("sets an unbound liquidity heatmap click to the cell's time, not epoch ms", (
 })
 
 it("draws a liquidity heatmap's price line with a surface halo", () => {
-  // Given a liquidity heatmap with a price line, in the dark theme
   const built = liquidityHeatmapOption({
-    visual: { type: "liquidityHeatmap" },
+    visual: { type: "liquidityHeatmap", columns: { line: "mid" } },
     colors: darkColors,
     formats: {},
     statements: [
@@ -299,15 +322,9 @@ it("draws a liquidity heatmap's price line with a surface halo", () => {
           ["ts", "TIMESTAMP"],
           ["price", "DOUBLE"],
           ["size", "DOUBLE"],
-        ],
-        [["2026-01-01T00:00:00Z", 100, 5]],
-      ),
-      rows(
-        [
-          ["ts", "TIMESTAMP"],
           ["mid", "DOUBLE"],
         ],
-        [["2026-01-01T00:00:00Z", 100]],
+        [["2026-01-01T00:00:00Z", 100, 5, 100]],
       ),
     ],
   })
@@ -399,90 +416,304 @@ it("reports a liquidity heatmap with no drawable cells", () => {
   expect(result.problems[0]?.message).toContain("No drawable liquidity")
 })
 
-it("drops point-map bounds for a global frame", () => {
-  const build = (points: number[][]) =>
-    mapOption({
-      visual: { type: "map" },
+it.each(["countries", "points"] as const)(
+  "centers the whole world in wide and tall panels for localized %s data",
+  async (mapMode) => {
+    // Given a result containing only US data
+    await ensureMaps(["world"])
+    const countries = mapMode === "countries"
+    const { option } = mapOption({
+      visual: { type: "map", mapMode },
       formats: {},
       colors: lightColors,
       statements: [
+        countries
+          ? rows(
+              [
+                ["country", "SYMBOL"],
+                ["value", "INT"],
+              ],
+              [["US", 10]],
+            )
+          : rows(
+              [
+                ["lat", "DOUBLE"],
+                ["lon", "DOUBLE"],
+              ],
+              [
+                [37, -122],
+                [38, -120],
+              ],
+            ),
+      ],
+    })
+    const chart = echarts.init(null, undefined, {
+      renderer: "svg",
+      ssr: true,
+      width: 960,
+      height: 260,
+    })
+    try {
+      // When the same map is drawn, then resized to a portrait panel
+      for (const size of [
+        { width: 960, height: 260 },
+        { width: 280, height: 520 },
+      ]) {
+        chart.resize(size)
+        chart.setOption(fitLayout(option!, size), { notMerge: true })
+        const finder = countries ? { seriesIndex: 0 } : { geoIndex: 0 }
+        const [west, north] = chart.convertToPixel(finder, [-180, 83.6])
+        const [east, south] = chart.convertToPixel(finder, [180, -90])
+        // Then the atlas fits the plot, centered above the country color scale.
+        const top = 16
+        const bottom = size.height - (countries ? 40 : 16)
+        expect(west).toBeGreaterThanOrEqual(23)
+        expect(east).toBeLessThanOrEqual(size.width - 23)
+        expect(north).toBeGreaterThanOrEqual(top - 1)
+        expect(south).toBeLessThanOrEqual(bottom + 1)
+        expect(Math.abs((west + east) / 2 - size.width / 2)).toBeLessThan(1)
+        expect(Math.abs((north + south) / 2 - (top + bottom) / 2)).toBeLessThan(
+          1,
+        )
+        expect(Math.min(west - 24, north - top)).toBeLessThan(1)
+      }
+    } finally {
+      chart.dispose()
+    }
+  },
+)
+
+it.each([lightColors, darkColors])(
+  "colors treemap leaves by the selected column format and keeps size on the tile",
+  (colors) => {
+    // Given two readings for the same city, with the latest temperature exactly at the threshold
+    const { option } = treemapOption({
+      visual: {
+        type: "treemap",
+        columns: {
+          path: ["country", "city"],
+          value: "population",
+          change: "temperature",
+        },
+      },
+      colors,
+      formats: {
+        population: { suffix: " people" },
+        temperature: {
+          baseTone: "info",
+          thresholds: [{ value: 30, tone: "warning" }],
+          suffix: " °C",
+        },
+      },
+      statements: [
         rows(
           [
-            ["lat", "DOUBLE"],
-            ["lon", "DOUBLE"],
+            ["country", "SYMBOL"],
+            ["city", "SYMBOL"],
+            ["population", "INT"],
+            ["temperature", "INT"],
           ],
-          points,
+          [
+            ["TR", "A", 10, 20],
+            ["TR", "A", 20, 30],
+            ["TR", "B", 40, 28],
+          ],
         ),
       ],
-    }).option
-  expect(
-    build([
-      [37, -122],
-      [38, -120],
-    ])?.geo,
-  ).toHaveProperty("boundingCoords.0.0", -126)
-  expect(
-    build([
-      [37, -122],
-      [35, 139],
-    ])?.geo,
-  ).not.toHaveProperty("boundingCoords")
-})
+    })
+    // When the same leaves are drawn, labelled and hovered
+    const [tree] = series(option)
+    const [{ children }] = tree.data as {
+      children: {
+        name: string
+        value: number[]
+        itemStyle: { color: string }
+      }[]
+    }[]
+    const [a, b] = children
+    const label = tree.label as { formatter: (p: typeof a) => string }
+    const tooltip = (
+      option as unknown as { tooltip: { formatter: (p: typeof a) => string } }
+    ).tooltip
+    // Then size is summed and the color is evaluated separately, using the last numeric reading
+    expect(a.itemStyle.color).toBe(withAlpha(colors.statusWarning, 0.2))
+    expect(b.itemStyle.color).toBe(withAlpha(colors.statusInfo, 0.2))
+    expect(label.formatter(a)).toBe("{name|A}\n{value|30 people}")
+    expect(tooltip.formatter(a)).toContain("30 °C")
+    expect(tooltip.formatter(a)).toContain("30 people")
+  },
+)
 
-it("outlines Dark Treemap labels with the chart surface on palette tiles", () => {
+it.each([darkColors, lightColors])(
+  "uses an unoutlined name and quieter value on tinted treemap tiles",
+  (colors) => {
+    const { option } = treemapOption({
+      visual: { type: "treemap" },
+      formats: {},
+      colors,
+      statements: [
+        rows(
+          [
+            ["market", "SYMBOL"],
+            ["volume", "INT"],
+          ],
+          [
+            ["Alpha", 10],
+            ["Beta", 10],
+          ],
+        ),
+      ],
+    })
+    const { rich } = series(option)[0].label as {
+      rich: Record<"name" | "value", Record<string, unknown>>
+    }
+    expect(rich.name).toMatchObject({
+      fontSize: 13,
+      fontWeight: 600,
+      color: colors.contentPrimary,
+    })
+    expect(rich.value).toMatchObject({
+      fontSize: 12,
+      fontWeight: 400,
+      color: colors.contentSecondary,
+    })
+    for (const style of [rich.name, rich.value])
+      expect(style.textBorderWidth ?? 0).toBe(0)
+  },
+)
+
+it("drops the value before the name as treemap tiles shrink", () => {
+  // Given a single city, so resizing the stage directly controls the tile
   const { option } = treemapOption({
-    visual: { type: "treemap" },
-    formats: {},
+    visual: { type: "treemap", columns: { path: ["city"], value: "people" } },
+    formats: { people: { suffix: " people" } },
     colors: darkColors,
     statements: [
       rows(
         [
-          ["market", "SYMBOL"],
-          ["volume", "INT"],
+          ["city", "SYMBOL"],
+          ["people", "INT"],
         ],
-        [
-          ["Alpha", 10],
-          ["Beta", 10],
-        ],
+        [["Ankara", 75]],
       ),
     ],
   })
-  const { rich } = series(option)[0].label as {
-    rich: Record<"name" | "value", Record<string, unknown>>
-  }
-  for (const style of [rich.name, rich.value]) {
-    expect(style).toMatchObject({
-      color: darkColors.contentPrimary,
-      textBorderColor: darkColors.surfaceInset,
-      textBorderWidth: 3,
-    })
-    expect(style.opacity).toBeUndefined()
+  const chart = echarts.init(null, undefined, {
+    renderer: "svg",
+    ssr: true,
+    width: 180,
+    height: 80,
+  })
+  try {
+    chart.setOption({ ...option, animation: false })
+    // When each smaller tile fits one fewer line, hover data remains intact
+    expect(chart.renderToSVGString()).toContain(">75 people<")
+    chart.resize({ width: 180, height: 38 })
+    expect(chart.renderToSVGString()).toContain(">Ankara<")
+    expect(chart.renderToSVGString()).not.toContain(">75 people<")
+    chart.resize({ width: 27, height: 80 })
+    expect(chart.renderToSVGString()).not.toMatch(/<text\b/)
+    chart.resize({ width: 180, height: 18 })
+    expect(chart.renderToSVGString()).not.toContain(">Ankara<")
+  } finally {
+    chart.dispose()
   }
 })
 
-it("gives Sunburst labels a theme surface independent of the sector fill", () => {
-  const { option } = sunburstOption({
-    visual: { type: "sunburst" },
-    formats: {},
-    colors: lightColors,
-    statements: [
-      rows(
-        [
-          ["market", "SYMBOL"],
-          ["volume", "INT"],
-        ],
-        [
-          ["Alpha", 10],
-          ["Beta", 10],
-        ],
-      ),
-    ],
-  })
-  expect(series(option)[0].label).toMatchObject({
-    color: lightColors.contentPrimary,
-    backgroundColor: lightColors.surfaceInset,
-  })
-})
+it.each([lightColors, darkColors])(
+  "draws readable Sunburst labels directly on the group and formatted sector fills",
+  (colors) => {
+    const { option } = sunburstOption({
+      visual: {
+        type: "sunburst",
+        columns: {
+          path: ["market", "desk"],
+          value: "volume",
+          change: "temperature",
+        },
+      },
+      colors,
+      formats: {
+        temperature: {
+          thresholds: [{ value: 30, tone: "warning" }],
+          suffix: " °C",
+        },
+      },
+      statements: [
+        rows(
+          [
+            ["market", "SYMBOL"],
+            ["desk", "SYMBOL"],
+            ["volume", "INT"],
+            ["temperature", "INT"],
+          ],
+          [
+            ["Europe", "West", 50, 20],
+            ["Europe", "East", 50, 30],
+            ["Europe", "Tiny", 1, 0],
+          ],
+        ),
+      ],
+    })
+    const [chart] = series(option)
+    const [group] = chart.data as {
+      itemStyle: { color: string }
+      label: { color: string }
+      children: {
+        name: string
+        value: number[]
+        itemStyle: { color: string }
+        label: { color: string }
+      }[]
+    }[]
+    const [west, east] = group.children
+    expect(group.itemStyle.color).toBe(west.itemStyle.color)
+    expect(east.itemStyle.color).toBe(
+      echarts.color.lerp(0.2, [colors.surfaceInset, colors.statusWarning]),
+    )
+    const luminance = (color: string) => {
+      const [r, g, b] = echarts.color
+        .parse(color)
+        .slice(0, 3)
+        .map((c) => c / 255)
+        .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    for (const node of [group, ...group.children]) {
+      const ink = luminance(node.label.color),
+        fill = luminance(node.itemStyle.color)
+      expect(
+        (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05),
+      ).toBeGreaterThanOrEqual(4.5)
+      expect(node.label).not.toHaveProperty("backgroundColor")
+    }
+    expect(chart.label).not.toHaveProperty("backgroundColor")
+    expect(chart.label).toMatchObject({ textBorderWidth: 0 })
+    const rendered = echarts.init(null, undefined, {
+      renderer: "svg",
+      ssr: true,
+      width: 420,
+      height: 420,
+    })
+    try {
+      rendered.setOption({ ...option, animation: false })
+      const svg = rendered.renderToSVGString()
+      expect(svg).toContain(">West<")
+      expect(svg).not.toContain(">Tiny<")
+    } finally {
+      rendered.dispose()
+    }
+    const tooltip = (
+      option as unknown as { tooltip: { formatter: (data: unknown) => string } }
+    ).tooltip
+    expect(
+      tooltip.formatter({
+        ...east,
+        treePathInfo: [{ name: "Europe" }, { name: "East" }],
+      }),
+    ).toContain("Europe › East</b><br/>50<br/>temperature: 30 °C")
+  },
+)
 
 it("sizes World map points by magnitude when every value is negative", () => {
   const { option } = mapOption({
@@ -517,6 +748,94 @@ it("sizes World map points by magnitude when every value is negative", () => {
   }
 })
 
+it("reevaluates country matches on refresh and excludes unknown rows from the scale", () => {
+  // Given an explicit country map with coordinate columns also present
+  const draw = (names: string[]) =>
+    mapOption({
+      visual: {
+        type: "map",
+        mapMode: "countries",
+        source: 0,
+        columns: { region: "country", value: "rain", lat: "lat", lon: "lon" },
+      },
+      colors: darkColors,
+      formats: {},
+      statements: [
+        rows(
+          [
+            ["country", "SYMBOL"],
+            ["rain", "INT"],
+            ["lat", "DOUBLE"],
+            ["lon", "DOUBLE"],
+          ],
+          names.map((name, i) => [name, i + 1, 0, 0]),
+        ),
+      ],
+    })
+  // When a refresh introduces an unmatched region, only drawable values enter the scale
+  expect(draw(["DE"]).problems).toEqual([])
+  const partial = draw(["TUR", "DEU", "EMEA", "EMEA"])
+  expect(partial.option?.visualMap).toMatchObject({ min: 1, max: 2 })
+  expect(series(partial.option)[0].data).toMatchObject([
+    { name: "Turkey" },
+    { name: "Germany" },
+  ])
+  expect(partial.problems[0].severity).toBe("warning")
+  expect(partial.problems[0].message).toContain("1 of 3 distinct values")
+  const aliases = draw(["TR", "Turkey", "DE", "Türkiye"])
+  expect(aliases.option?.visualMap).toMatchObject({ min: 3, max: 7 })
+  expect(series(aliases.option)[0].data).toMatchObject([
+    { name: "Turkey", value: 7 },
+    { name: "Germany", value: 3 },
+  ])
+  // Then a completely unmatched result explains how to correct the selected column
+  const unmatched = draw(["EMEA"])
+  expect(unmatched.option).toBeNull()
+  expect(unmatched.problems).toHaveLength(1)
+  expect(unmatched.problems[0].message).toContain(
+    "No countries matched “country”",
+  )
+  expect(draw(["France"]).problems).toEqual([])
+})
+
+it("keeps an incomplete point mapping in points mode and shows only real tooltip values", () => {
+  // Given a point map over a result that could also draw a country map
+  const draw = (lon?: string) =>
+    mapOption({
+      visual: {
+        type: "map",
+        mapMode: "points",
+        source: 0,
+        columns: { lat: "latitude", lon, label: "name", region: "country" },
+      },
+      colors: darkColors,
+      formats: {},
+      statements: [
+        rows(
+          [
+            ["latitude", "DOUBLE"],
+            ["longitude", "DOUBLE"],
+            ["name", "SYMBOL"],
+            ["country", "SYMBOL"],
+          ],
+          [[10, 20, "Station", "DE"]],
+        ),
+      ],
+    })
+  // When longitude is missing
+  expect(draw().problems[0].message).toContain("Longitude")
+  // Then completing the mapping draws a fixed-size point with its label alone
+  const { option } = draw("longitude")
+  expect(series(option)[0]).toMatchObject({
+    symbolSize: 10,
+    data: [{ value: [20, 10] }],
+  })
+  const tooltip = option?.tooltip as { formatter: (p: unknown) => string }
+  expect(tooltip.formatter({ name: "Station", value: [20, 10] })).toBe(
+    "Station",
+  )
+})
+
 it("scales a World map's region colours over its real values, not NULL as 0", () => {
   const { option } = mapOption({
     visual: { type: "map" },
@@ -539,8 +858,7 @@ it("scales a World map's region colours over its real values, not NULL as 0", ()
   // Then the scale runs from the lowest to the highest reported value
   expect(option?.visualMap).toMatchObject({ min: 40, max: 50 })
   // And the lowest value is not drawn like a country with no data
-  const [map] = series(option)
-  const noData = (map.itemStyle as { areaColor: string }).areaColor
+  const noData = createQuestdbTheme(lightColors).map.itemStyle.areaColor
   const ramp = (option?.visualMap as { inRange: { color: string[] } }).inRange
     .color
   expect(ramp[0]).not.toBe(noData)
@@ -767,10 +1085,72 @@ it("keeps the mapped point’s exact selection field separate from its coordinat
 
 describe("volumeProfileOption", () => {
   const common = { colors: lightColors, formats: {} }
+  it("sums trades by price interval and split, including decimal boundaries and negative prices", () => {
+    const visual = {
+      type: "volumeProfile" as const,
+      source: 0,
+      priceInterval: 0.1,
+      columns: { price: "px", value: "qty", group: "side" },
+    }
+    const statements = [
+      rows(
+        [
+          ["px", "DOUBLE"],
+          ["qty", "DOUBLE"],
+          ["side", "SYMBOL"],
+        ],
+        [
+          [100.01, 7, "B"],
+          [100.04, 8, "S"],
+          [100.1, 10, "B"],
+          [-0.01, 3, "S"],
+          [100.04, 2, "S"],
+          [null, 99, "B"],
+        ],
+      ),
+    ]
+    const result = volumeProfileOption({ ...common, visual, statements })
+    expect(result.drawn).toMatchObject({
+      levels: 3,
+      pointOfControl: "100.0–100.1",
+    })
+    expect(result.option?.yAxis).toMatchObject({
+      data: ["100.1–100.2", "100.0–100.1", "-0.1–0.0"],
+    })
+    expect(result.option?.series).toMatchObject([
+      { name: "B", data: [{ value: [10, 0] }, { value: [7, 1] }] },
+      {
+        name: "S",
+        data: [{ value: [10, 1], pick: { rows: [1, 4] } }, { value: [3, 2] }],
+      },
+    ])
+    // Without an interval, repeated raw prices still share one bar.
+    const exact = volumeProfileOption({
+      ...common,
+      statements,
+      visual: {
+        ...visual,
+        priceInterval: undefined,
+        highlightHighest: false,
+        columns: { price: "px", value: "qty" },
+      },
+    })
+    expect(exact.drawn.levels).toBe(4)
+    expect(series(exact.option)[0].data).toMatchObject([
+      { value: 10 },
+      { value: 10 },
+      { value: 7 },
+      { value: 3 },
+    ])
+    expect(series(exact.option)[0]).not.toHaveProperty("markLine")
+  })
   it("anchors POC to the winning bar, not a rounded display label", () => {
     const result = volumeProfileOption({
       ...common,
-      visual: { type: "volumeProfile", columns: { value: "volume" } },
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", value: "volume" },
+      },
       formats: { price: { decimals: 0 } },
       statements: [
         rows(
@@ -793,7 +1173,10 @@ describe("volumeProfileOption", () => {
   it("does not mark a point of control for two absent volumes", () => {
     const rendered = volumeProfileOption({
       ...common,
-      visual: { type: "volumeProfile", columns: { value: "volume" } },
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", value: "volume" },
+      },
       statements: [
         {
           columns: [
@@ -814,16 +1197,19 @@ describe("volumeProfileOption", () => {
     const series = rendered.option?.series as unknown[] | undefined
     expect(series?.[0]).not.toHaveProperty("markLine")
   })
-  it("reports a missing configured sell column instead of changing the point of control", () => {
+  it("requires a selected Volume even when the result and previous mappings have buy and sell", () => {
     const result = volumeProfileOption({
       ...common,
-      visual: { type: "volumeProfile", columns: { sell: "sell" } },
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", buy: "buy", sell: "sell" },
+      },
       statements: [
         rows(
           [
             ["price", "INT"],
             ["buy", "INT"],
-            ["sales", "INT"],
+            ["sell", "INT"],
           ],
           [
             [10, 4, 20],
@@ -833,33 +1219,33 @@ describe("volumeProfileOption", () => {
       ],
     })
     expect(result.option).toBeNull()
-    expect(result.problems[0]?.message).toContain('column "sell" not found')
+    expect(result.problems[0]?.message).toBe("Choose a column for Volume.")
   })
-  it.each([{ value: "volume" }, { buy: "volume" }])(
-    "ranks exact LONG volumes for point of control (%j)",
-    (columns) => {
-      const result = volumeProfileOption({
-        ...common,
-        visual: { type: "volumeProfile", columns },
-        statements: [
-          rows(
-            [
-              ["price", "INT"],
-              ["volume", "LONG"],
-            ],
-            [
-              [101, "9007199254740992"],
-              [100, "9007199254740993"],
-            ],
-          ),
-        ],
-      })
-      expect(result.drawn.pointOfControl).toBe("100")
-      expect(result.option?.series).toMatchObject([
-        { markLine: { data: [{ yAxis: 1 }] } },
-      ])
-    },
-  )
+  it("ranks exact LONG volumes for point of control", () => {
+    const result = volumeProfileOption({
+      ...common,
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", value: "volume" },
+      },
+      statements: [
+        rows(
+          [
+            ["price", "INT"],
+            ["volume", "LONG"],
+          ],
+          [
+            [101, "9007199254740992"],
+            [100, "9007199254740993"],
+          ],
+        ),
+      ],
+    })
+    expect(result.drawn.pointOfControl).toBe("100")
+    expect(result.option?.series).toMatchObject([
+      { markLine: { data: [{ yAxis: 1 }] } },
+    ])
+  })
   it("keeps raw price metadata in split and single volume bars", () => {
     const statements = [
       rows(
@@ -867,43 +1253,39 @@ describe("volumeProfileOption", () => {
           ["price", "INT"],
           ["buy", "INT"],
           ["sell", "INT"],
+          ["side", "SYMBOL"],
         ],
         [
-          [10, 4, 20],
-          [11, 5, 0],
+          [10, 4, 20, "A"],
+          [11, 5, 0, "B"],
         ],
       ),
     ]
     const split = volumeProfileOption({
       ...common,
-      visual: { type: "volumeProfile" },
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", value: "buy", group: "side" },
+      },
       statements,
     })
-    expect(split.drawn.pointOfControl).toBe("10")
-    // Bars run from the highest price, each drawn from its own row
+    expect(split.drawn.pointOfControl).toBe("11")
     const atPrice = (row: number) => ({
       pick: { statement: 0, rows: [row], column: 0 },
     })
     expect(split.option?.series).toMatchObject([
-      {
-        data: [
-          { value: 5, ...atPrice(1) },
-          { value: 4, ...atPrice(0) },
-        ],
-      },
-      {
-        data: [
-          { value: 0, ...atPrice(1) },
-          { value: 20, ...atPrice(0) },
-        ],
-      },
+      { name: "A", data: [{ value: [4, 1], ...atPrice(0) }] },
+      { name: "B", data: [{ value: [5, 0], ...atPrice(1) }] },
     ])
-    const [buys] = split.option?.series as { data: unknown[] }[]
-    expect(clickWrites(statements, "price", buys.data[0])).toBe("11")
-    expect(clickWrites(statements, "sell", buys.data[0])).toBe("0")
+    const [, second] = split.option?.series as { data: unknown[] }[]
+    expect(clickWrites(statements, "price", second.data[0])).toBe("11")
+    expect(clickWrites(statements, "sell", second.data[0])).toBe("0")
     const single = volumeProfileOption({
       ...common,
-      visual: { type: "volumeProfile", columns: { value: "buy" } },
+      visual: {
+        type: "volumeProfile",
+        columns: { price: "price", value: "buy" },
+      },
       statements,
     })
     expect(single.option?.series).toMatchObject([
@@ -934,7 +1316,10 @@ describe("volumeProfileOption", () => {
       const built = volumeProfileOption({
         colors: lightColors,
         formats: format ? { price: format } : {},
-        visual: { type: "volumeProfile", columns: { value: "volume" } },
+        visual: {
+          type: "volumeProfile",
+          columns: { price: "price", value: "volume" },
+        },
         statements,
       })
       const [bars] = built.option?.series as { data: unknown[] }[]
@@ -1033,9 +1418,9 @@ describe("sankeyOption", () => {
 })
 
 describe("gaugeOption", () => {
-  it("infers a parameterized QuestDB DECIMAL before a later integer", () => {
+  it("reads a named parameterized QuestDB DECIMAL alongside an integer", () => {
     const rendered = gaugeOption({
-      visual: { type: "gauge" },
+      visual: { type: "gauge", columns: { value: "reading" } },
       colors: lightColors,
       formats: {},
       statements: [
@@ -1066,7 +1451,7 @@ describe("gaugeOption", () => {
     const series = rendered.option?.series as
       | { detail: { formatter?: () => string } }[]
       | undefined
-    expect(series?.[1].detail.formatter?.()).toBe("9,007,199,254,740,993")
+    expect(series?.[0].detail.formatter?.()).toBe("9,007,199,254,740,993")
   })
   it("does not substitute another metric when the configured column disappears", () => {
     const result = gaugeOption({
@@ -1111,15 +1496,138 @@ describe("gaugeOption", () => {
     })
 
     // Then
-    const progress = series(option).find(
-      (s) => (s.progress as { show?: boolean } | undefined)?.show,
-    ) as { data: { value: number }[]; detail: { fontSize: number } }
-    expect(progress.data[0].value).toBe(300)
-    expect(progress.detail.fontSize).toBeGreaterThanOrEqual(24)
+    for (const size of [
+      { width: 240, height: 160 },
+      { width: 900, height: 520 },
+    ]) {
+      const fitted = fitGauge(option!, size)
+      const [progress] = series(fitted) as unknown as {
+        center: number[]
+        data: { value: number }[]
+        detail: { fontSize: number }
+        title: { fontSize: number }
+        progress: { width: number }
+      }[]
+      expect(progress.data[0].value).toBe(300)
+      expect(progress.detail.fontSize).toBeGreaterThanOrEqual(
+        size.width > 240 ? 40 : 26,
+      )
+      const labels = fitted.graphic as {
+        style: { text: string; fontSize: number }
+        top: number
+      }[]
+      expect(labels.map((l) => l.style.text)).toEqual(["0", "1000"])
+      expect(labels.map((l) => l.style.fontSize)).toEqual([
+        progress.title.fontSize,
+        progress.title.fontSize,
+      ])
+      expect(progress.detail.fontSize).toBeLessThanOrEqual(48)
+      expect(progress.progress.width).toBeLessThanOrEqual(15)
+      expect(
+        labels.every(
+          (l) =>
+            l.top > progress.center[1] + progress.progress.width / 2 &&
+            l.top < size.height,
+        ),
+      ).toBe(true)
+    }
   })
 })
 
 describe("statTiles", () => {
+  const weather = rows(
+    [
+      ["time", "TIMESTAMP_NS"],
+      ["station", "SYMBOL"],
+      ["reading", "DOUBLE"],
+    ],
+    [
+      ["2026-05-03T00:00:00.000000002Z", "North", 14],
+      ["2026-05-01", "South", 20],
+      ["2026-05-03T00:00:00.000000001Z", "North", 15],
+      ["2026-05-01", "North", 12],
+      ["2026-05-02", "South", 18],
+      ["2026-05-04", "North", null],
+    ],
+  )
+  const columns = { time: "time", value: "reading", label: "station" }
+  it.each([
+    ["latest", 14],
+    ["mean", 41 / 3],
+    ["min", 12],
+    ["max", 15],
+  ] as const)(
+    "calculates %s per station from ordinary rows, retaining chronological history and source rows",
+    (calculation, expected) => {
+      const { tiles } = statTiles(
+        {
+          type: "stat",
+          columns,
+          statSeries: { calculation, showChange: true },
+        },
+        [weather],
+      )
+      expect(tiles).toHaveLength(2)
+      expect(tiles[0].value).toBeCloseTo(expected)
+      expect(tiles[0]).toMatchObject({
+        label: "North",
+        spark: [12, 15, 14],
+        change: 2 / 12,
+        pick: { statement: 0, rows: [3, 2, 0], column: 1 },
+      })
+      expect(tiles[1]).toMatchObject({
+        label: "South",
+        spark: [20, 18],
+        change: -0.1,
+      })
+    },
+  )
+  it("draws one unsplit tile, uses query order without time, and omits undefined changes", () => {
+    const data = rows([["reading", "DOUBLE"]], [[0], [4], [2]])
+    const visual = {
+      type: "stat" as const,
+      source: 0,
+      columns: { value: "reading" },
+      statSeries: {
+        calculation: "latest" as const,
+        showChange: true,
+        showSparkline: false,
+      },
+    }
+    expect(statTiles(visual, [data]).tiles).toMatchObject([
+      { label: "reading", value: 2, spark: [], change: null },
+    ])
+    expect(
+      statTiles(visual, [{ ...data, rows: [[5]] }]).tiles[0].change,
+    ).toBeNull()
+    expect(statTiles({ ...visual, columns }, [data]).problems[0]).toMatch(
+      /missing/,
+    )
+  })
+  it("caps tiles after grouping and includes later readings of displayed stations", () => {
+    const data = rows(
+      [
+        ["station", "SYMBOL"],
+        ["reading", "DOUBLE"],
+      ],
+      [...Array.from({ length: 25 }, (_, i) => [String(i), 1]), ["0", 9]],
+    )
+    const result = statTiles(
+      {
+        type: "stat",
+        columns: { label: "station", value: "reading" },
+        statSeries: { calculation: "latest" },
+      },
+      [data],
+    )
+    expect(result.tiles).toHaveLength(24)
+    expect(result.tiles[0]).toMatchObject({ value: 9, spark: [1, 9] })
+    expect(result.limitNotice).toContain("24 of 25")
+    expect(
+      sparklineGeometry([1, 2, 3], [0, 2, 10]).split(" ")[1].split(",")[0],
+    ).toBe("20")
+  })
+
   it("bounds sparkline geometry while retaining endpoints and spikes", () => {
     const values = Array.from({ length: 9_600 }, () => 0)
     values[2_345] = -50
@@ -1134,76 +1642,31 @@ describe("statTiles", () => {
     expect(points.find((p) => p.endsWith(",2"))).toBeDefined()
   })
 
-  it("uses unlabeled history for every tile only when the history has no label column", () => {
+  it("keeps each history array with its own tile, including identical labels and absent history", () => {
     const summary = rows(
       [
         ["site", "SYMBOL"],
         ["value", "LONG"],
+        ["history", "ARRAY"],
       ],
       [
-        ["East", 2],
-        ["West", 5],
-      ],
-    )
-    const labeled = rows(
-      [
-        ["site", "SYMBOL"],
-        ["value", "LONG"],
-      ],
-      [
-        ["East", 1],
-        ["East", 2],
-        [null, 7],
-        [null, 9],
-      ],
-    )
-    const common = rows([["value", "LONG"]], [[7], [9]])
-    const visual = { type: "stat" } as const
-
-    expect(
-      statTiles(visual, [summary, labeled]).tiles.map((tile) => tile.spark),
-    ).toEqual([[1, 2], []])
-    expect(
-      statTiles(visual, [summary, common]).tiles.map((tile) => tile.spark),
-    ).toEqual([
-      [7, 9],
-      [7, 9],
-    ])
-  })
-
-  it("groups sparkline history by the configured label, not the first category", () => {
-    const summary = rows(
-      [
-        ["region", "SYMBOL"],
-        ["value", "LONG"],
-      ],
-      [
-        ["East", 2],
-        ["West", 5],
-      ],
-    )
-    const history = rows(
-      [
-        ["replica", "SYMBOL"],
-        ["region", "SYMBOL"],
-        ["value", "LONG"],
-      ],
-      [
-        ["West", "East", 1],
-        ["West", "East", 2],
-        ["East", "West", 9],
-        ["East", "West", 5],
+        ["East", 2, [1, 2]],
+        ["East", 5, [9, 5]],
+        ["West", 7, null],
       ],
     )
     expect(
-      statTiles({ type: "stat", columns: { label: "region" } }, [
+      statTiles(
+        { type: "stat", columns: { label: "site", sparkline: "history" } },
+        [summary],
+      ).tiles.map((t) => t.spark),
+    ).toEqual([[1, 2], [9, 5], []])
+    expect(
+      statTiles({ type: "stat", columns: { label: "site" } }, [
         summary,
-        history,
-      ]).tiles.map((tile) => tile.spark),
-    ).toEqual([
-      [1, 2],
-      [9, 5],
-    ])
+        summary,
+      ]).tiles.map((t) => t.spark),
+    ).toEqual([[], [], []])
   })
 
   it("reads a caption column under each value", () => {
@@ -1417,7 +1880,138 @@ describe("footprintOption", () => {
     data: { value: number[]; tip: string }[]
   }
 
-  it("outlines each bar's busiest level and spans the last bar", () => {
+  it("builds volume bands and chronological candles from the same individual trades", () => {
+    const trades = rows(
+      [
+        ["t", "TIMESTAMP_NS"],
+        ["p", "DOUBLE"],
+        ["q", "LONG"],
+        ["direction", "SYMBOL"],
+      ],
+      [
+        ["2026-05-01T10:00:00.000000002Z", 100.04, 7, "A"],
+        ["2026-05-01T10:00:00.000000001Z", 100.01, 3, "B"],
+        ["2026-05-01T10:04:59.999999999Z", 100.1, 1, "B"],
+        ["2026-05-01T10:05:00.000000000Z", 99.99, 2, "A"],
+      ],
+    )
+    const visual = {
+      type: "footprint" as const,
+      source: 0,
+      columns: { time: "t", price: "p", value: "q", group: "direction" },
+      priceInterval: 0.1,
+      footprintTrades: { sellValue: "A", buyValue: "B" },
+    }
+    const input = {
+      visual,
+      statements: [trades],
+      colors: lightColors,
+      formats: {},
+    }
+    const result = footprintOption(input)
+    const [levels, candles] = series(result.option)
+    const t = Date.parse("2026-05-01T10:00Z")
+    expect(candles.data).toEqual([
+      [t, 100.01, 100.1, 100.01, 100.1],
+      [t + 300000, 99.99, 99.99, 99.99, 99.99],
+    ])
+    expect(levels.data).toMatchObject([
+      { value: [t, 100, 7, 3, 1], pick: { rows: [0, 1] } },
+      { value: [t, 100.1, 0, 1, 0] },
+      { value: [t + 300000, 99.9, 2, 0, 1] },
+    ])
+    expect(levels.itemPayload).toMatchObject({
+      centerPrice: false,
+      step: 0.1,
+      dt: 300000,
+    })
+    expect(
+      footprintOption({
+        ...input,
+        visual: {
+          ...visual,
+          footprintTrades: { ...visual.footprintTrades, showCandle: false },
+        },
+      }).option?.series,
+    ).toHaveLength(1)
+    const mismatch = footprintOption({
+      ...input,
+      visual: { ...visual, footprintTrades: { buyValue: "B" } },
+    })
+    expect(mismatch.option).toBeNull()
+    expect(mismatch.problems[0].message).toContain('unmapped side ("A")')
+  })
+
+  it("maps shuffled OHLC columns from the same source and keeps one candle per time", () => {
+    const main = {
+      columns: [
+        ...levels.columns,
+        ...["c", "l", "h", "o"].map((name) => ({ name, type: "DOUBLE" })),
+      ],
+      rows: levels.rows.map((row) => [...row, 105, 90, 110, 100]),
+    }
+    const built = footprintOption({
+      visual: {
+        type: "footprint",
+        source: 2,
+        columns: {
+          time: "ts",
+          price: "lvl",
+          buy: "buy",
+          sell: "sell",
+          open: "o",
+          close: "c",
+          high: "h",
+          low: "l",
+        },
+      },
+      statements: [levels, null, main],
+      colors: lightColors,
+      formats: {},
+    })
+    const [cells, overlay] = series(built.option)
+    expect((cells.data as unknown[])[0]).toMatchObject({
+      pick: { statement: 2, rows: [0], column: 1 },
+    })
+    expect(overlay.data).toEqual(
+      ["10:00", "10:15"].map((t) => [
+        Date.parse("2026-01-01T" + t + ":00Z"),
+        100,
+        110,
+        90,
+        105,
+      ]),
+    )
+  })
+
+  it("takes the last available price per time and picks its row in the selected result", () => {
+    const main = {
+      columns: [...levels.columns, { name: "px", type: "DOUBLE" }],
+      rows: levels.rows.map((row, i) => [...row, [104, 105, 107, null][i]]),
+    }
+    const built = liquidityHeatmapOption({
+      visual: {
+        type: "liquidityHeatmap",
+        source: 2,
+        columns: { time: "ts", price: "lvl", value: "buy", line: "px" },
+      },
+      statements: [levels, null, main],
+      colors: lightColors,
+      formats: {},
+    })
+    expect(series(built.option)[1].data).toEqual([
+      {
+        value: [Date.parse("2026-01-01T10:00:00Z"), 105],
+        pick: { statement: 2, rows: [1], column: 0 },
+      },
+      {
+        value: [Date.parse("2026-01-01T10:15:00Z"), 107],
+        pick: { statement: 2, rows: [2], column: 0 },
+      },
+    ])
+  })
+
+  it("flags each bar's busiest level and spans the last bar", () => {
     // Given two 15-minute bars of $25 levels
     // When
     const result = footprintOption({
@@ -1450,11 +2044,11 @@ describe("footprintOption", () => {
       min: t0,
       max: t0 + 30 * 60_000,
     })
-    expect(result.option?.yAxis).toMatchObject({ min: 100, max: 175 })
+    expect(result.option?.yAxis).toMatchObject({ min: 87.5, max: 162.5 })
     expect(cells.data[1].tip).toContain("2026-01-01 10:00")
   })
 
-  it("draws each bar's candle beside its levels from statement 1", () => {
+  it("draws each bar's candle between the sell and buy columns at the same bar time", () => {
     // Given the bars' open, high, low and close as a second statement
     const candles = rows(
       [
@@ -1472,8 +2066,19 @@ describe("footprintOption", () => {
 
     // When
     const result = footprintOption({
-      visual: { type: "footprint" },
-      statements: [levels, candles],
+      visual: {
+        type: "footprint",
+        columns: { open: "open", high: "high", low: "low", close: "close" },
+      },
+      statements: [
+        {
+          columns: [...levels.columns, ...candles.columns.slice(1)],
+          rows: levels.rows.map((row, i) => [
+            ...row,
+            ...candles.rows[Math.floor(i / 2)].slice(1),
+          ]),
+        },
+      ],
       colors: lightColors,
       formats: {},
     })
@@ -1483,9 +2088,9 @@ describe("footprintOption", () => {
     const [cells, candle] = result.option?.series as (Cells & {
       data: number[][]
     })[]
-    expect(cells.itemPayload.inset).toBeGreaterThan(0.2)
+    expect(cells.itemPayload.hasCandle).toBe(true)
     expect(candle.data).toHaveLength(2)
-    expect(result.option?.yAxis).toMatchObject({ min: 90, max: 175 })
+    expect(result.option?.yAxis).toMatchObject({ min: 87.5, max: 162.5 })
   })
 
   it("selects the clicked level's price", () => {

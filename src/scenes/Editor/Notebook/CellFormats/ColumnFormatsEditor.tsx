@@ -35,6 +35,7 @@ type Props = {
   // A value per column from the result, for previews.
   samples: Record<string, unknown>
   // Grid only: offer bars, meters and sparklines in cells.
+  colourColumn?: string
   cellVisuals: boolean
   // Open this column's format, adding it when it has none (the grid
   // header's "Format column"). Reported back once done, so it happens once
@@ -50,6 +51,7 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
   columns,
   samples,
   cellVisuals,
+  colourColumn,
   focusColumn,
   onFocusHandled,
 }) => {
@@ -154,12 +156,17 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
       {entries.length > 0 && (
         <ExpandableSettingsList aria-label="Column formats">
           {entries.map(([column, format]) => {
+            const showColour =
+              (cellVisuals || colourColumn === column) &&
+              columns.some(
+                (c) => c.name === column && formatTargetOf(c.type) === "number",
+              )
             const open = expanded === column
             return (
               <ExpandableSettingsItem
                 key={column}
                 title={column}
-                details={summarise(format)}
+                details={summarise(format, showColour, cellVisuals)}
                 expanded={open}
                 toggleRef={toggleRefOf(column)}
                 onToggle={() => setExpanded(open ? null : column)}
@@ -179,6 +186,7 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
                   onChange={(next) => setFormat(column, next)}
                   sample={samples[column]}
                   cellVisuals={cellVisuals}
+                  showColour={showColour}
                   target={targetOf(column)}
                 />
               </ExpandableSettingsItem>

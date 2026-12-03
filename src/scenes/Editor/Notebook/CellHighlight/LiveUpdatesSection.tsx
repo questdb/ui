@@ -2,7 +2,10 @@ import React from "react"
 import styled from "styled-components"
 import { WarningIcon } from "@phosphor-icons/react"
 import type { GridMode } from "../../../../store/notebook"
-import { FieldGroup, SettingsSelect } from "../CellChart/chartSettingsStyles"
+import {
+  SettingsSection,
+  SettingsSelect,
+} from "../CellChart/chartSettingsStyles"
 import {
   SectionHeader,
   SectionHint,
@@ -70,7 +73,7 @@ export const LiveUpdatesSection: React.FC<Props> = ({
   )
   const current = LIVE_MODES.find((m) => m.mode === mode) ?? LIVE_MODES[0]
   return (
-    <FieldGroup>
+    <SettingsSection>
       <SectionHeader>
         <SectionTitle>Live updates</SectionTitle>
         <SectionHint>when the cell refreshes</SectionHint>
@@ -97,6 +100,6 @@ export const LiveUpdatesSection: React.FC<Props> = ({
             : `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in the result, so rows show as returned. Choose columns the query returns.`}
         </StatusLine>
       )}
-    </FieldGroup>
+    </SettingsSection>
   )
 }

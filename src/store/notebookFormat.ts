@@ -6,6 +6,10 @@ import type {
   NotebookViewState,
 } from "./notebook"
 import {
+  isStatCalculation,
+  mappingsFromSeverity,
+  hasStateMappings,
+  isUptimeClass,
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type CustomChartConfig,
@@ -14,6 +18,7 @@ import {
   type VisualColumns,
   type VisualConfig,
 } from "../scenes/Editor/Notebook/CellChart/chartTypes"
+import { isHighlightHue } from "../components/ResultGrid/highlight/types"
 import { isRecord } from "../utils/values"
 
 // The notebook format version, and the steps that bring an older state up to
@@ -83,6 +88,12 @@ const ROLE_KEYS: (keyof VisualColumns)[] = [
   "value",
   "label",
   "caption",
+  "sparkline",
+  "line",
+  "open",
+  "high",
+  "low",
+  "close",
   "change",
   "target",
   "time",
@@ -94,12 +105,16 @@ const ROLE_KEYS: (keyof VisualColumns)[] = [
   "lat",
   "lon",
   "region",
+  "group",
   "price",
   "size",
   "buy",
   "sell",
   "text",
 ]
+
+export const isSourceIndex = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 
 export const sanitizeVisualConfig = (
   value: unknown,
@@ -108,6 +123,60 @@ export const sanitizeVisualConfig = (
   if (!(VISUAL_TYPES as readonly unknown[]).includes(value.type))
     return undefined
   const visual: VisualConfig = { type: value.type as VisualConfig["type"] }
+  if (
+    visual.type === "stat" &&
+    isRecord(value.statSeries) &&
+    isStatCalculation(value.statSeries.calculation)
+  ) {
+    const { calculation, showSparkline, showChange } = value.statSeries
+    visual.statSeries = {
+      calculation,
+      ...(typeof showSparkline === "boolean" && { showSparkline }),
+      ...(typeof showChange === "boolean" && { showChange }),
+    }
+  }
+  if (
+    visual.type === "map" &&
+    (value.mapMode === "points" || value.mapMode === "countries")
+  )
+    visual.mapMode = value.mapMode
+  if (visual.type === "footprint" && isRecord(value.footprintTrades)) {
+    const { barSeconds, buyValue, sellValue, showCandle } =
+      value.footprintTrades
+    visual.footprintTrades = {
+      ...(typeof barSeconds === "number" && { barSeconds }),
+      ...(typeof buyValue === "string" && { buyValue }),
+      ...(typeof sellValue === "string" && { sellValue }),
+      ...(typeof showCandle === "boolean" && { showCandle }),
+    }
+  }
+  if (visual.type === "volumeProfile" || visual.footprintTrades) {
+    if (
+      typeof value.priceInterval === "number" &&
+      Number.isFinite(value.priceInterval) &&
+      value.priceInterval > 0
+    )
+      visual.priceInterval = value.priceInterval
+    if (
+      visual.type === "volumeProfile" &&
+      typeof value.highlightHighest === "boolean"
+    )
+      visual.highlightHighest = value.highlightHighest
+  }
+  if (isSourceIndex(value.source)) visual.source = value.source
+  if (isRecord(value.book)) {
+    const book: NonNullable<VisualConfig["book"]> = {}
+    for (const key of ["side", "askValue", "bidValue", "total"] as const) {
+      if (isColumnName(value.book[key])) book[key] = value.book[key]
+    }
+    if (
+      !book.total &&
+      value.book.mode === "sides" &&
+      isColumnName(value.book.askTotal)
+    )
+      book.total = value.book.askTotal
+    visual.book = book
+  }
   if (isRecord(value.columns)) {
     const columns: VisualColumns = {}
     for (const key of ROLE_KEYS) {
@@ -125,27 +194,44 @@ export const sanitizeVisualConfig = (
     visual.min = value.min
   if (typeof value.max === "number" && Number.isFinite(value.max))
     visual.max = value.max
-  if (
-    typeof value.sparklineQuery === "number" &&
-    Number.isInteger(value.sparklineQuery) &&
-    value.sparklineQuery >= 0
-  )
-    visual.sparklineQuery = value.sparklineQuery
   if (typeof value.animateDigits === "boolean")
     visual.animateDigits = value.animateDigits
+  if (hasStateMappings(visual.type) && Array.isArray(value.stateMappings)) {
+    const seen = new Set<string>()
+    const mappings = value.stateMappings.flatMap((entry) => {
+      if (
+        !isRecord(entry) ||
+        typeof entry.value !== "string" ||
+        !entry.value ||
+        seen.has(entry.value)
+      )
+        return []
+      seen.add(entry.value)
+      return [
+        {
+          value: entry.value,
+          ...(visual.type === "uptime" &&
+            isUptimeClass(entry.countsAs) && { countsAs: entry.countsAs }),
+          ...(isHighlightHue(entry.color) && { color: entry.color }),
+          ...(typeof entry.label === "string" &&
+            entry.label && { label: entry.label }),
+        },
+      ]
+    })
+    if (mappings.length) visual.stateMappings = mappings
+  }
   if (
-    typeof value.buckets === "number" &&
-    Number.isInteger(value.buckets) &&
-    value.buckets >= 1
-  )
-    visual.buckets = Math.min(Math.max(value.buckets, 10), 365)
-  if (isRecord(value.severity)) {
+    hasStateMappings(visual.type) &&
+    !Array.isArray(value.stateMappings) &&
+    isRecord(value.severity)
+  ) {
     const severity = Object.fromEntries(
       Object.entries(value.severity).filter(([, level]) =>
         (STATE_SEVERITIES as readonly unknown[]).includes(level),
       ),
     ) as Record<string, StateSeverity>
-    if (Object.keys(severity).length > 0) visual.severity = severity
+    if (Object.keys(severity).length > 0)
+      visual.stateMappings = mappingsFromSeverity(severity, visual.type)
   }
   return visual
 }

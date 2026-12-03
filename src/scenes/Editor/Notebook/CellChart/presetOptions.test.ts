@@ -3,7 +3,6 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { lightColors } from "../../../../theme"
 import {
   buildEchartsOption,
-  thresholdSource,
   withZoomDensity,
   type ResolvedQuery,
 } from "./buildEchartsOption"
@@ -152,7 +151,7 @@ describe("preset options", () => {
       ["2026-01-01T01:00:00.000000Z", 75],
     ])
     expect(gas.stack).toBe(wind.stack)
-    expect(first(option.yAxis)).toMatchObject({ min: 0, max: 100 })
+    expect(first(option.yAxis)).toMatchObject({ dataMin: 0, dataMax: 100 })
     const tooltip = gas.tooltip as { valueFormatter: (v: unknown) => string }
     expect(tooltip.valueFormatter(75)).toBe("75.0%")
   })
@@ -292,9 +291,10 @@ describe("preset options", () => {
       percentStack: true,
     })
     expect(
-      seriesOf(buildEchartsOption({ xColumn: "ts" }, [heatmap, capped]))[0]
-        .type,
-    ).toBe("heatmap")
+      seriesOf(buildEchartsOption({ xColumn: "ts" }, [heatmap, capped])).map(
+        (series) => series.name,
+      ),
+    ).toEqual(["amount"])
   })
 
   it("gives linked timestamp Scatter a time pointer without changing item tooltips", () => {
@@ -437,7 +437,7 @@ describe("preset options", () => {
       return chart.getOption() as { yAxis: Loose[]; series: Loose[] }
     }
     try {
-      expect(render(true).yAxis[0]).toMatchObject({ min: 0, max: 100 })
+      expect(render(true).yAxis[0]).toMatchObject({ dataMin: 0, dataMax: 100 })
       const formatted = render(false, true)
       expect((formatted.yAxis[0].axisLabel as Loose).formatter).toBeTypeOf(
         "function",
@@ -448,8 +448,8 @@ describe("preset options", () => {
 
       // When these settings are cleared, then the live chart uses its defaults
       const cleared = render(false)
-      expect(cleared.yAxis[0].min).not.toBe(0)
-      expect(cleared.yAxis[0].max).not.toBe(100)
+      expect(cleared.yAxis[0].dataMin).not.toBe(0)
+      expect(cleared.yAxis[0].dataMax).not.toBe(100)
       expect((cleared.yAxis[0].axisLabel as Loose).formatter).toBeUndefined()
       expect(
         (cleared.series[0].tooltip as Loose | undefined)?.valueFormatter,
@@ -605,94 +605,83 @@ describe("preset options", () => {
     expect(html).not.toContain("12000 ms")
   })
 
-  it("draws a format's thresholds as lines or bands, and keeps them in view", () => {
-    // Given CPU with warning and breach thresholds
-    const cpu = query({
-      columns: [col("ts", "TIMESTAMP"), col("cpu", "DOUBLE")],
-      dataset: [
-        ["2026-01-01T00:00:00.000000Z", 40],
-        ["2026-01-01T01:00:00.000000Z", 60],
-      ],
-      xColumn: "ts",
-      yColumns: ["cpu"],
-    })
-    const context = {
-      colors: lightColors,
-      formats: {
-        cpu: {
-          suffix: "%",
-          baseTone: "positive" as const,
-          thresholds: [
-            { value: 70, tone: "warning" as const },
-            { value: 85, tone: "negative" as const },
+  it("draws lines and open bands together, with bounds and orientation taken from the measure axis", () => {
+    for (const horizontal of [true, false]) {
+      const option = buildEchartsOption(
+        {
+          xColumn: "venue",
+          horizontal,
+          references: [
+            { type: "line", value: 70, label: "Target", color: "warning" },
+            { type: "band", from: 85, color: "negative" },
+            { type: "band", to: 20 },
           ],
         },
-      },
+        [venues],
+        { colors: lightColors },
+      )
+      const marks = seriesOf(option).find((s) => s.id === "chart-references-0")
+      const axis = horizontal ? "xAxis" : "yAxis"
+      expect(first(option[axis])).toMatchObject({ dataMin: 20, dataMax: 85 })
+      expect(marks?.markLine).toMatchObject({
+        data: [{ [axis]: 70, lineStyle: { color: lightColors.statusWarning } }],
+      })
+      expect(marks?.markArea).toMatchObject({
+        data: [
+          [
+            {
+              coord: horizontal ? [85, -Infinity] : [-Infinity, 85],
+              itemStyle: { color: lightColors.chartDown },
+            },
+            { coord: [Infinity, Infinity] },
+          ],
+          [
+            { coord: [-Infinity, -Infinity] },
+            { coord: horizontal ? [20, Infinity] : [Infinity, 20] },
+          ],
+        ],
+      })
+      const chart = echarts.init(null, undefined, {
+        renderer: "svg",
+        ssr: true,
+        width: 640,
+        height: 360,
+      })
+      try {
+        chart.setOption(option)
+        expect(chart.renderToSVGString()).toContain("Target")
+        chart.setOption(buildEchartsOption({ xColumn: "venue" }, [venues]), {
+          notMerge: true,
+        })
+        expect(chart.renderToSVGString()).not.toContain("Target")
+      } finally {
+        chart.dispose()
+      }
     }
-
-    // When
-    const lines = buildEchartsOption(
-      { xColumn: "ts", thresholds: "lines" },
-      [cpu],
-      context,
-    )
-    const bands = buildEchartsOption(
-      { xColumn: "ts", thresholds: "bands" },
-      [cpu],
-      context,
-    )
-
-    // Then
-    const marks = seriesOf(lines).find((s) => s.name === "Thresholds")
-    expect(
-      (marks?.markLine as { data: Loose[] }).data.map((d) => d.yAxis),
-    ).toEqual([70, 85])
-    expect(first(lines.yAxis)).toMatchObject({ dataMin: 70, dataMax: 85 })
-    expect((lines.legend as { data: string[] }).data).toEqual(["cpu"])
-    const areas = seriesOf(bands).find((s) => s.name === "Thresholds")
-      ?.markArea as { data: [Loose, Loose][] }
-    expect(areas.data.map(([from]) => from.itemStyle)).toEqual([
-      { color: lightColors.chartUp, opacity: 0.1 },
-      { color: lightColors.statusWarning, opacity: 0.1 },
-      { color: lightColors.chartDown, opacity: 0.1 },
-    ])
   })
 
-  it("replaces threshold markers when changing modes on the same chart", () => {
-    // Given a mounted chart with one threshold line
-    const context = {
-      formats: {
-        volume: { thresholds: [{ value: 20, tone: "warning" as const }] },
-      },
+  it("pauses a right-axis reference until a right-axis series is present", () => {
+    const config = {
+      xColumn: "venue",
+      rightAxis: { max: 130 },
+      references: [
+        { type: "line" as const, axis: "right" as const, value: 120 },
+      ],
     }
-    const build = (thresholds: "lines" | "bands") =>
-      buildEchartsOption({ xColumn: "venue", thresholds }, [venues], context)
-    const chart = echarts.init(null, undefined, {
-      renderer: "svg",
-      ssr: true,
-      width: 640,
-      height: 360,
+    const right = { ...venues, index: 1, axis: "right" as const }
+    const paused = buildEchartsOption(config, [venues])
+    expect(seriesOf(paused)).toHaveLength(1)
+    const option = buildEchartsOption(config, [venues, right])
+    expect(seriesOf(option)).toContainEqual(
+      expect.objectContaining({ id: "chart-references-1", yAxisIndex: 1 }),
+    )
+    expect((option.yAxis as Loose[])[1]).toMatchObject({
+      max: 130,
+      dataMax: 120,
     })
-    const marks = () =>
-      seriesOf(chart.getOption()).find((s) => s.name === "Thresholds")
-    try {
-      chart.setOption(build("lines"))
-      expect(marks()?.markLine).toMatchObject({ data: [{ yAxis: 20 }] })
-
-      // When ChartRenderer redraws the same chart (a full replace)
-      chart.setOption(build("bands"), { notMerge: true })
-
-      // Then the bands replace the lines, and vice versa
-      expect(marks()?.markLine).toBeUndefined()
-      expect((marks()?.markArea as { data: unknown[] }).data).toHaveLength(2)
-      chart.setOption(build("lines"), { notMerge: true })
-      expect(marks()?.markArea).toBeUndefined()
-    } finally {
-      chart.dispose()
-    }
   })
 
-  it("clears bounds when Events replaces a threshold helper on a mounted axis", () => {
+  it("clears bounds when Events replaces a reference line on a mounted axis", () => {
     const series = query({
       columns: [col("ts", "TIMESTAMP"), col("volume", "DOUBLE")],
       dataset: [
@@ -729,7 +718,7 @@ describe("preset options", () => {
     try {
       chart.setOption(
         buildEchartsOption(
-          { xColumn: "ts", thresholds: "lines" },
+          { xColumn: "ts", references: [{ type: "line", value: 1000 }] },
           [series],
           context,
         ),
@@ -760,14 +749,14 @@ describe("preset options", () => {
     }
   })
 
-  it("builds threshold bands for 160,000 points without spreading them as arguments", () => {
+  it("builds reference bands for 160,000 points without spreading them as arguments", () => {
     const names = Array.from({ length: 16 }, (_, i) => `metric${i}`)
     const dataset = Array.from({ length: 10_000 }, (_, i) => [
       i,
       ...names.map((_, j) => i + j),
     ])
     const option = buildEchartsOption(
-      { xColumn: "axis", thresholds: "bands" },
+      { xColumn: "axis", references: [{ type: "band", to: 100 }] },
       [
         query({
           columns: [
@@ -785,32 +774,12 @@ describe("preset options", () => {
       },
     )
     expect(
-      seriesOf(option).find((series) => series.name === "Thresholds"),
+      seriesOf(option).find((series) => series.id === "chart-references-0"),
     ).toHaveProperty("markArea")
   })
 
-  it("takes thresholds only from values on the left axis", () => {
-    // Given a 100% stacked area and a right-axis line whose formats have thresholds
-    const formats = {
-      share: { thresholds: [{ value: 50, tone: "warning" as const }] },
-      rsi: { thresholds: [{ value: 70, tone: "warning" as const }] },
-      cpu: { thresholds: [{ value: 80, tone: "negative" as const }] },
-    }
-    const stacked = query({
-      type: "area",
-      percentStack: true,
-      yColumns: ["share"],
-    })
-    const right = query({ yColumns: ["rsi"], axis: "right" })
-    const left = query({ yColumns: ["cpu"] })
-
-    // When / Then
-    expect(thresholdSource([stacked, right], formats)).toBeUndefined()
-    expect(thresholdSource([stacked, right, left], formats)?.column).toBe("cpu")
-  })
-
   it("drops options a chart no longer offers when saving", () => {
-    // Given a laid-down chart that became a pie, with thresholds
+    // Given a laid-down chart that became a pie, with references
     const tab = {
       index: 0,
       label: "Q1",
@@ -826,7 +795,7 @@ describe("preset options", () => {
       {
         xColumn: "venue",
         horizontal: true,
-        thresholds: "lines",
+        references: [{ type: "line", value: 25 }],
         queries: [{ type: "pie", yColumns: ["volume"] }],
       },
       [tab],
@@ -834,7 +803,7 @@ describe("preset options", () => {
 
     // Then
     expect(saved.horizontal).toBeUndefined()
-    expect(saved.thresholds).toBeUndefined()
+    expect(saved.references).toEqual([{ type: "line", value: 25 }])
   })
 
   it("offers options by the queries the chart draws", () => {
@@ -848,9 +817,6 @@ describe("preset options", () => {
       compatible,
       inferredChart: { type: "bar" as const, yColumns: ["volume"] },
     })
-    const formats = {
-      volume: { thresholds: [{ value: 1, tone: "warning" as const }] },
-    }
 
     // When
     const barsAndLeftOut = chartOptionsOffered(
@@ -862,7 +828,6 @@ describe("preset options", () => {
         ],
       },
       [tab(0, true), tab(1, false)],
-      formats,
     )
     const pieAndLine = chartOptionsOffered(
       {
@@ -873,16 +838,13 @@ describe("preset options", () => {
         ],
       },
       [tab(0, true), tab(1, true)],
-      formats,
     )
 
     // Then the left-out line does not stop the bars lying down, and a pie
-    // next to a line is left out, so the line's thresholds are offered
+    // next to a line is left out, so the line can show references
     expect(barsAndLeftOut.lieDown).toBe(true)
     expect(pieAndLine).toMatchObject({
       lieDown: false,
-      thresholds: true,
-      thresholdColumn: "volume",
     })
   })
 
@@ -920,32 +882,33 @@ describe("preset options", () => {
       yColumns: ["y"],
       scatter: { size: "n" },
     })
-    expect(mapChartOptions({ horizontal: true, thresholds: "bands" })).toEqual({
-      horizontal: true,
-      thresholds: "bands",
-    })
-    // null leaves a switch alone; false and "off" clear it
-    expect(mapChartOptions({ horizontal: null, thresholds: null })).toEqual({})
-    expect(mapChartOptions({ horizontal: false, thresholds: "off" })).toEqual({
+    expect(
+      mapChartOptions({
+        horizontal: true,
+        references: [{ type: "band", from: 20, to: null }],
+      }),
+    ).toEqual({ horizontal: true, references: [{ type: "band", from: 20 }] })
+    expect(mapChartOptions({ horizontal: null, references: null })).toEqual({})
+    expect(mapChartOptions({ horizontal: false, references: [] })).toEqual({
       horizontal: undefined,
-      thresholds: undefined,
+      references: undefined,
     })
     expect(
       toChartConfigWire({
         xColumn: "x",
         horizontal: true,
-        thresholds: "lines",
+        references: [{ type: "line", value: 25 }],
         queries: [{ type: "pie", yColumns: ["v"], pieShape: "halfDonut" }],
       }),
     ).toMatchObject({
       horizontal: true,
-      thresholds: "lines",
+      references: [{ type: "line", value: 25 }],
       queries: [{ pie_shape: "halfDonut" }],
     })
   })
 
   it("reports options that cannot apply", () => {
-    // Given a line chart asked to lie down and to draw thresholds it lacks
+    // Given a line chart asked to lie down and to draw on an unavailable right axis
     const columns = [col("ts", "TIMESTAMP"), col("n", "LONG")]
     const result = {
       query: "a",
@@ -957,7 +920,9 @@ describe("preset options", () => {
     const config = {
       xColumn: "ts",
       horizontal: true,
-      thresholds: "lines" as const,
+      references: [
+        { type: "line" as const, value: 42, axis: "right" as const },
+      ],
       queries: [{ type: "line" as const, yColumns: ["n"] }],
     }
 
@@ -965,13 +930,11 @@ describe("preset options", () => {
     const problems = drawProblems(
       resolveDraw(["a"], [result] as never, config),
       config,
-      {},
     )
 
     // Then
     expect(problems.map((p) => p.message)).toEqual([
       expect.stringMatching(/^horizontal is ignored: .*Q1 is line/) as string,
-      expect.stringMatching(/^thresholds draws nothing/) as string,
     ])
   })
 })

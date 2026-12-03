@@ -1159,7 +1159,25 @@ describe("sanitizeBuffer", () => {
               chartConfig: {
                 xColumn: "ts",
                 horizontal: true,
-                thresholds: "bands",
+                references: [
+                  { type: "line", value: 20 },
+                  {
+                    type: "band",
+                    axis: "x",
+                    kind: "category",
+                    from: "P2",
+                    to: "P1",
+                  },
+                  {
+                    type: "band",
+                    axis: "x",
+                    kind: "time",
+                    source: 1,
+                    from: "start",
+                    to: null,
+                    labelColumn: "release",
+                  },
+                ],
                 queries: [
                   {
                     type: "pie",
@@ -1195,7 +1213,19 @@ describe("sanitizeBuffer", () => {
       expect(result.notebookViewState?.cells[0].chartConfig).toEqual({
         xColumn: "ts",
         horizontal: true,
-        thresholds: "bands",
+        references: [
+          { type: "line", value: 20 },
+          { type: "band", axis: "x", kind: "category", from: "P2", to: "P1" },
+          {
+            type: "band",
+            axis: "x",
+            kind: "time",
+            source: 1,
+            from: "start",
+            to: null,
+            labelColumn: "release",
+          },
+        ],
         queries: [
           {
             type: "pie",

@@ -60,7 +60,7 @@ const Copy = styled.span`
 `
 
 const Title = styled.span`
-  font-size: 1.3rem;
+  font-size: 1.4rem;
   font-weight: 600;
   color: ${({ theme }) => theme.color.contentPrimary};
 `
@@ -75,7 +75,8 @@ const Details = styled.span`
 `
 
 const Body = styled.div`
-  padding: 0.4rem 1.2rem 1.2rem;
+  border-top: 1px solid ${({ theme }) => theme.color.borderDefault};
+  padding: 1.4rem 1.2rem 1.2rem;
 `
 
 type Props = {

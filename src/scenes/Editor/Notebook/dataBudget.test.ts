@@ -14,6 +14,7 @@ import {
 } from "./CellChart/buildEchartsOption"
 import { prepareCustomOption } from "./customChart/prepareCustomOption"
 import { visualDraw } from "./visuals/visualOutcome"
+import { mapCountryCodes } from "./visuals/mapCountryCodes"
 import type { StatementRows } from "./visuals/statementRows"
 
 // A data-size budget for every drawing that turns rows into something drawn:
@@ -630,26 +631,32 @@ const flowVisual = (
 const VISUAL_CASES: Record<VisualType, Case[]> = {
   stat: [
     {
-      name: "stat: n/2 tiles and an n/2 point sparkline",
+      name: "stat: tiles with per-row history arrays",
       rows: (n, rand) => [
         statement(
           [
             ["v", "DOUBLE"],
             ["label", "STRING"],
             ["change", "DOUBLE"],
+            ["history", "ARRAY"],
           ],
-          times(n / 2, (i) => [num(rand), `tile ${i}`, rand() - 0.5]),
-        ),
-        statement(
-          [
-            ["ts", "TIMESTAMP"],
-            ["v", "DOUBLE"],
-          ],
-          times(n / 2, (i) => [ts(i), num(rand)]),
+          times(n / 2, (i) => [
+            num(rand),
+            `tile ${i}`,
+            rand() - 0.5,
+            [num(rand), num(rand)],
+          ]),
         ),
       ],
-      draw: visual({ type: "stat", sparklineQuery: 1 }),
-      // today 1 a row + 220: 24 tiles at most, the sparkline a point a row
+      draw: visual({
+        type: "stat",
+        columns: {
+          value: "v",
+          label: "label",
+          change: "change",
+          sparkline: "history",
+        },
+      }),
       budget: [2, 500],
     },
   ],
@@ -699,15 +706,13 @@ const VISUAL_CASES: Record<VisualType, Case[]> = {
           [
             ["price", "DOUBLE"],
             ["size", "DOUBLE"],
+            ["side", "SYMBOL"],
           ],
-          times(n / 2, (i) => [1000 + i / 100, num(rand)]),
-        ),
-        statement(
-          [
-            ["price", "DOUBLE"],
-            ["size", "DOUBLE"],
-          ],
-          times(n / 2, (i) => [999 - i / 100, num(rand)]),
+          times(n, (i) =>
+            i % 2 === 0
+              ? [1000 + i / 100, num(rand), "sell"]
+              : [999 - i / 100, num(rand), "buy"],
+          ),
         ),
       ],
       draw: visual({ type: "orderBook" }),
@@ -788,18 +793,20 @@ const VISUAL_CASES: Record<VisualType, Case[]> = {
       budget: [21, 100],
     },
     {
-      name: "map: a region per row",
+      name: "map: every supported country and a distinct unmapped region per extra row",
       rows: (n, rand) => [
         statement(
           [
             ["region", "STRING"],
             ["v", "DOUBLE"],
           ],
-          times(n, (i) => [`region ${i}`, num(rand)]),
+          times(n, (i) => [
+            mapCountryCodes[i]?.[0] ?? `region ${i}`,
+            num(rand),
+          ]),
         ),
       ],
       draw: visual({ type: "map" }),
-      // today 7 a row + 29
       budget: [12, 100],
     },
   ],
@@ -844,7 +851,10 @@ const VISUAL_CASES: Record<VisualType, Case[]> = {
           times(n, (i) => [1000 + i / 100, num(rand), num(rand)]),
         ),
       ],
-      draw: visual({ type: "volumeProfile" }),
+      draw: visual({
+        type: "volumeProfile",
+        columns: { price: "price", value: "buy" },
+      }),
       // today 14 a row + 41
       budget: [24, 100],
     },

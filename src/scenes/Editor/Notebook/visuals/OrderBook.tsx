@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react"
 import styled, { css } from "styled-components"
+import { WarningIcon } from "@phosphor-icons/react"
 import {
   formatValue,
   type ColumnFormat,
@@ -15,16 +16,12 @@ import {
 } from "../../../../components/ResultGrid/highlight/comparable"
 import { withAlpha } from "../../../../theme"
 import { columnIndex, toNumber, type StatementRows } from "./statementRows"
-import type { VisualColumns } from "../CellChart/chartTypes"
+import type { VisualColumns, OrderBookConfig } from "../CellChart/chartTypes"
 import { RollingNumber } from "./RollingNumber"
 import { pickOf, type Pick } from "../interactions/selection"
 import { maxOf } from "../../../../utils/values"
 
-// An order book ladder: asks above, bids below, the mid price between them.
-// The query does the work: statement 1 returns the asks and statement 2 the
-// bids, each best level first, with price and size as the first two columns
-// (or the columns named in the visual). A third column, when present, is the
-// displayed as supplied and can also size the depth bars.
+// Keep each price level's original row for interactions when sorting the ladder.
 
 type Level = {
   price: Numeric
@@ -32,19 +29,20 @@ type Level = {
   size: number
   rawSize: string | number
   total: number | string | null
-  // A level is drawn from its row of its side's statement, by its price.
+  // A level is drawn from its original result row, by its price.
   pick: Pick
 }
 
-type Side = { levels: Level[]; totalName?: string; problem?: string }
+type Side = { levels: Level[] }
 
-/** Both sides of a book, read once from its statements. */
 export type OrderBookRead = {
   asks: Side
   bids: Side
-  // The price and size columns, by role or position, for their formats.
+  partial: boolean
   priceName?: string
   sizeName?: string
+  totalName?: string
+  problem?: string
 }
 
 // A ladder lists the levels nearest the spread; deeper levels of an unlimited
@@ -57,53 +55,6 @@ const levelLimitNotice = (side: Side, name: "asks" | "bids") =>
   side.levels.length > MAX_ORDER_BOOK_LEVELS
     ? `Showing the first ${MAX_ORDER_BOOK_LEVELS.toLocaleString()} of ${side.levels.length.toLocaleString()} ${name}.`
     : undefined
-
-const readSide = (
-  rows: StatementRows | null,
-  statement: number,
-  columns: VisualColumns | undefined,
-): Side => {
-  if (!rows) return { levels: [] }
-  const priceIdx = columnIndex(rows, columns?.price, 0)
-  const sizeIdx = columnIndex(rows, columns?.size, 1)
-  const totalIdx = rows.columns.findIndex(
-    (_, i) => i !== priceIdx && i !== sizeIdx,
-  )
-  if (priceIdx < 0 || sizeIdx < 0) {
-    const roles = [priceIdx < 0 && "price", sizeIdx < 0 && "size"]
-      .filter(Boolean)
-      .join(" and ")
-    return { levels: [], problem: `missing ${roles} column binding.` }
-  }
-  const levels = rows.rows.flatMap((row, index) => {
-    const rawPrice = row[priceIdx]
-    if (typeof rawPrice !== "string" && typeof rawPrice !== "number") return []
-    const price = asNumeric(rawPrice)
-    const rawSize = row[sizeIdx]
-    if (typeof rawSize !== "string" && typeof rawSize !== "number") return []
-    const size = toNumber(rawSize)
-    if (price === null || size === null) return []
-    const total = totalIdx >= 0 ? row[totalIdx] : null
-    return [
-      {
-        price,
-        rawPrice,
-        size,
-        rawSize,
-        pick: pickOf(statement, [index], priceIdx),
-        total:
-          typeof total === "number" || typeof total === "string" ? total : null,
-      },
-    ]
-  })
-  return {
-    levels,
-    totalName: totalIdx >= 0 ? rows.columns[totalIdx].name : undefined,
-    ...(levels.length === 0 && rows.rows.length > 0
-      ? { problem: "no rows with valid price and size." }
-      : {}),
-  }
-}
 
 const Root = styled.div`
   display: flex;
@@ -139,11 +90,25 @@ const Head = styled.div<{ $cols: number }>`
 `
 
 const Ladder = styled.div`
+  --mid-height: 3.6rem;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+`
+
+const SideRows = styled.div`
+  --level-height: 2.2rem;
+  position: relative;
+  min-height: calc((100% - var(--mid-height)) / 2);
+
+  &:first-child {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
 `
 
 const Row = styled.div<{
@@ -153,7 +118,7 @@ const Row = styled.div<{
 }>`
   ${Grid}
   position: relative;
-  height: 2.2rem;
+  height: var(--level-height);
   cursor: ${({ $clickable }) => ($clickable ? "pointer" : "default")};
   width: 100%;
   border: 0;
@@ -192,20 +157,29 @@ const Row = styled.div<{
   }
 `
 
-const Depth = styled.i<{ $side: "ask" | "bid" }>`
+const DepthBars = styled.div<{ $side: "ask" | "bid" }>`
   position: absolute;
-  top: 1px;
-  bottom: 1px;
-  left: 0;
+  z-index: 1;
+  inset-inline: 0;
+  ${({ $side }) => ($side === "ask" ? "bottom: 0" : "top: 0")};
+  display: flex;
+  flex-direction: ${({ $side }) =>
+    $side === "ask" ? "column-reverse" : "column"};
+  pointer-events: none;
+`
+
+const Depth = styled.i<{ $side: "ask" | "bid" }>`
+  height: var(--level-height);
+  box-sizing: border-box;
+  border-block: 1px solid transparent;
   background: ${({ $side, theme }) =>
     withAlpha(
       $side === "ask" ? theme.color.chartDown : theme.color.chartUp,
       0.13,
     )};
-  transition: width 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-
-  @media (prefers-reduced-motion: reduce) {
-    transition: none;
+  background-clip: padding-box;
+  @media (prefers-reduced-motion: no-preference) {
+    transition: width 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 `
 
@@ -218,7 +192,7 @@ const Mid = styled.div`
   align-items: baseline;
   justify-content: space-between;
   gap: 1.2rem;
-  height: 3.6rem;
+  height: var(--mid-height);
   padding: 0 1.2rem;
   align-items: center;
   background: ${({ theme }) => theme.color.surfaceInset};
@@ -254,27 +228,101 @@ const Empty = styled.div`
   color: ${({ theme }) => theme.color.contentMuted};
 `
 
-/** The asks (statement 1) and bids (statement 2) a ladder draws. */
+const partialNotice =
+  "Partial data. Best bid, best ask and spread are based on the rows received."
+
+const PartialNotice = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.4rem 1.2rem;
+  font-size: 1.2rem;
+  color: ${({ theme }) => theme.color.contentSecondary};
+
+  svg {
+    flex-shrink: 0;
+    color: ${({ theme }) => theme.color.statusWarning};
+  }
+`
+
+/** Split one statement by its side column, preserving the original row indices for clicks. */
 export const orderBookRead = (
   statements: (StatementRows | null)[],
   columns?: VisualColumns,
+  book?: OrderBookConfig,
+  source = 0,
 ): OrderBookRead => {
-  const name = (i: number, role: "price" | "size") => {
-    const rows = statements[0] ?? statements[1]
-    return rows?.columns[columnIndex(rows, columns?.[role], i)]?.name
+  const rows = statements[source]
+  const read: OrderBookRead = {
+    asks: { levels: [] },
+    bids: { levels: [] },
+    partial: !!rows?.partial,
   }
-  return {
-    asks: readSide(statements[0], 0, columns),
-    bids: readSide(statements[1], 1, columns),
-    priceName: name(0, "price"),
-    sizeName: name(1, "size"),
+  if (!rows) return { ...read, problem: `Q${source + 1} has no result.` }
+  if (!rows.rows.length) return read
+  const sideIdx = columnIndex(rows, book ? book.side : "side")
+  if (sideIdx < 0) return { ...read, problem: "Choose a side column." }
+  const askValue = book?.askValue ?? "sell"
+  const bidValue = book?.bidValue ?? "buy"
+  if (!askValue || !bidValue || askValue === bidValue)
+    return {
+      ...read,
+      problem: "Choose two different, non-empty side values for asks and bids.",
+    }
+  const priceIdx = columnIndex(
+    rows,
+    columns?.price ?? (book ? undefined : "price"),
+  )
+  const sizeIdx = columnIndex(
+    rows,
+    columns?.size ?? (book ? undefined : "size"),
+  )
+  if (priceIdx < 0 || sizeIdx < 0) {
+    const roles = [priceIdx < 0 && "price", sizeIdx < 0 && "size"]
+      .filter(Boolean)
+      .join(" and ")
+    return { ...read, problem: `Choose a column for ${roles}.` }
   }
+  const totalIdx = columnIndex(rows, book ? book.total : "total")
+  if (book?.total && totalIdx < 0)
+    return { ...read, problem: `Missing total column "${book.total}".` }
+  read.priceName = rows.columns[priceIdx].name
+  read.sizeName = rows.columns[sizeIdx].name
+  read.totalName = rows.columns[totalIdx]?.name
+  rows.rows.forEach((row, index) => {
+    if (row[sideIdx] == null) return
+    const side = String(row[sideIdx])
+    if (side !== askValue && side !== bidValue) return
+    const rawPrice = row[priceIdx]
+    const rawSize = row[sizeIdx]
+    if (
+      (typeof rawPrice !== "string" && typeof rawPrice !== "number") ||
+      (typeof rawSize !== "string" && typeof rawSize !== "number")
+    )
+      return
+    const price = asNumeric(rawPrice)
+    const size = toNumber(rawSize)
+    if (price === null || size === null) return
+    const total = row[totalIdx]
+    const target = side === askValue ? read.asks : read.bids
+    target.levels.push({
+      price,
+      rawPrice,
+      size,
+      rawSize,
+      pick: pickOf(source, [index], priceIdx),
+      total:
+        typeof total === "number" || typeof total === "string" ? total : null,
+    })
+  })
+  read.asks.levels.sort((a, b) => compareValues(a.price, b.price))
+  read.bids.levels.sort((a, b) => compareValues(b.price, a.price))
+  return read
 }
 
 type Props = {
   // Both sides, read by the visual's outcome (visualOutcome.ts).
   read: OrderBookRead
-  statementErrors?: (string | null)[]
   formats: ColumnFormats
   animateDigits?: boolean
   queriesKey?: string
@@ -286,17 +334,16 @@ type Props = {
 
 export const OrderBook = ({
   read,
-  statementErrors,
   formats,
   animateDigits = false,
   queriesKey,
   pickLiteral,
   onSelect,
 }: Props) => {
-  const { asks, bids, priceName, sizeName } = read
+  const { asks, bids, priceName, sizeName, totalName } = read
   const ladderRef = useRef<HTMLDivElement | null>(null)
   const midRef = useRef<HTMLDivElement | null>(null)
-  const centred = useRef(false)
+  const asksRef = useRef<HTMLDivElement | null>(null)
 
   const priceFormat: ColumnFormat = (priceName && formats[priceName]) || {
     kind: "number",
@@ -304,7 +351,6 @@ export const OrderBook = ({
   const sizeFormat: ColumnFormat = (sizeName && formats[sizeName]) || {
     compact: true,
   }
-  const totalName = asks.totalName ?? bids.totalName
   const totalFormat = (totalName && formats[totalName]) || sizeFormat
   const cols = totalName ? 3 : 2
   const depthOf = (l: Level) => toNumber(l.total) ?? l.size
@@ -330,16 +376,47 @@ export const OrderBook = ({
   const midText = mid === null ? "—" : comparableText(mid)
   const midNumber = Number(midText)
 
-  // Start with the mid price in the middle of the ladder.
   useLayoutEffect(() => {
     const ladder = ladderRef.current
     const midRow = midRef.current
-    if (centred.current || !ladder || !midRow) return
-    if (asks.levels.length === 0 && bids.levels.length === 0) return
-    ladder.scrollTop =
-      midRow.offsetTop - ladder.clientHeight / 2 + midRow.clientHeight / 2
-    centred.current = true
-  }, [asks, bids])
+    const askRows = asksRef.current
+    if (!ladder || !midRow || !askRows) return
+
+    // The sticky mid row can already be pinned to an edge. Its natural
+    // position in the ladder is the end of the asks.
+    const centre = () =>
+      Math.max(
+        0,
+        askRows.offsetHeight - (ladder.clientHeight - midRow.offsetHeight) / 2,
+      )
+    let following = true
+    let lastCentre = 0
+    const followSpread = () => {
+      if (!following || !ladder.clientHeight) return
+      ladder.scrollTop = centre()
+      lastCentre = ladder.scrollTop
+    }
+    const onScroll = () => {
+      // A shrinking book can clamp our last scroll position before resize
+      // observers run. Only scrolling away from the spread pauses following.
+      const clamped = Math.min(
+        lastCentre,
+        ladder.scrollHeight - ladder.clientHeight,
+      )
+      if (Math.abs(ladder.scrollTop - centre()) <= 1) following = true
+      else if (Math.abs(ladder.scrollTop - clamped) > 1) following = false
+    }
+    followSpread()
+    const observer = new ResizeObserver(followSpread)
+    observer.observe(ladder)
+    observer.observe(askRows)
+    observer.observe(midRow)
+    ladder.addEventListener("scroll", onScroll)
+    return () => {
+      observer.disconnect()
+      ladder.removeEventListener("scroll", onScroll)
+    }
+  }, [queriesKey])
 
   // The mid bar sticks to the ladder edge a keyboard user scrolls towards, so
   // focus scrolling can land a level under it: move that level past the bar.
@@ -393,10 +470,6 @@ export const OrderBook = ({
         onClick={activate}
         data-hook={`order-book-${side}`}
       >
-        <Depth
-          $side={side}
-          style={{ width: `${(depthOf(level) / maxDepth) * 100}%` }}
-        />
         <span>{price}</span>
         <span>{size}</span>
         {total !== undefined && <span>{total}</span>}
@@ -404,26 +477,50 @@ export const OrderBook = ({
     )
   }
 
+  // Quotes can move between ranks. Keep each bar at its distance from the
+  // spread while the clickable rows above it keep their price identity.
+  const depthBars = (levels: Level[], side: "ask" | "bid") => (
+    <DepthBars key={queriesKey} $side={side} aria-hidden="true">
+      {levels.map((level, rank) => {
+        const width = `${(depthOf(level) / maxDepth) * 100}%`
+        return (
+          <Depth
+            // eslint-disable-next-line react/no-array-index-key -- distance from the spread identifies the bar
+            key={rank}
+            data-hook={`order-book-${side}-depth`}
+            $side={side}
+            style={{ width, maxWidth: width }}
+          />
+        )
+      })}
+    </DepthBars>
+  )
+
   return (
     <Root data-hook="order-book">
+      {read.partial && (
+        <PartialNotice role="status">
+          <WarningIcon size={15} aria-hidden="true" />
+          {partialNotice}
+        </PartialNotice>
+      )}
       <Head $cols={cols}>
         <span>Price</span>
         <span>Size</span>
         {cols === 3 && <span>Total</span>}
       </Head>
       <Ladder ref={ladderRef} onFocus={revealFocusedLevel}>
-        {statementErrors?.[0] ? (
-          <Empty role="alert">Ask query failed: {statementErrors[0]}</Empty>
-        ) : asks.problem ? (
-          <Empty role="alert">Asks: {asks.problem}</Empty>
-        ) : asks.levels.length === 0 ? (
-          <Empty>No asks</Empty>
-        ) : (
-          <>
-            {asksNotice && <Empty>{asksNotice}</Empty>}
-            {[...shownAsks].reverse().map((l) => row(l, "ask"))}
-          </>
-        )}
+        <SideRows ref={asksRef}>
+          {depthBars(shownAsks, "ask")}
+          {asks.levels.length === 0 ? (
+            <Empty>No asks</Empty>
+          ) : (
+            <>
+              {asksNotice && <Empty>{asksNotice}</Empty>}
+              {[...shownAsks].reverse().map((l) => row(l, "ask"))}
+            </>
+          )}
+        </SideRows>
         <Mid ref={midRef}>
           <MidPrice data-hook="order-book-mid-price">
             <RollingNumber
@@ -442,88 +539,43 @@ export const OrderBook = ({
               : ""}
           </SpreadText>
         </Mid>
-        {statementErrors?.[1] ? (
-          <Empty role="alert">Bid query failed: {statementErrors[1]}</Empty>
-        ) : bids.problem ? (
-          <Empty role="alert">Bids: {bids.problem}</Empty>
-        ) : bids.levels.length === 0 ? (
-          <Empty>No bids</Empty>
-        ) : (
-          <>
-            {shownBids.map((l) => row(l, "bid"))}
-            {bidsNotice && <Empty>{bidsNotice}</Empty>}
-          </>
-        )}
+        <SideRows>
+          {depthBars(shownBids, "bid")}
+          {bids.levels.length === 0 ? (
+            <Empty>No bids</Empty>
+          ) : (
+            <>
+              {shownBids.map((l) => row(l, "bid"))}
+              {bidsNotice && <Empty>{bidsNotice}</Empty>}
+            </>
+          )}
+        </SideRows>
       </Ladder>
     </Root>
   )
 }
 
 /** What a ladder drew from its read, and each side's problems. */
-export const orderBookDrawn = (
-  { asks, bids }: OrderBookRead,
-  statementCount: number,
-  statementErrors?: (string | null)[],
-) => {
+export const orderBookDrawn = ({
+  asks,
+  bids,
+  partial,
+  problem,
+}: OrderBookRead) => {
   return {
     drawn: {
       asks: shownLevels(asks).length,
       bids: shownLevels(bids).length,
     },
     problems: [
-      ...[levelLimitNotice(asks, "asks"), levelLimitNotice(bids, "bids")]
+      ...[
+        partial ? partialNotice : undefined,
+        levelLimitNotice(asks, "asks"),
+        levelLimitNotice(bids, "bids"),
+      ]
         .filter((notice): notice is string => notice !== undefined)
         .map((message) => ({ message, severity: "warning" as const })),
-      ...(["Ask", "Bid"] as const).flatMap((side, index) => {
-        const error = statementErrors?.[index]
-        return error
-          ? [
-              {
-                message: `${side} query failed: ${error}`,
-                severity: "error" as const,
-              },
-            ]
-          : []
-      }),
-      ...(statementCount < 2
-        ? [
-            {
-              message:
-                "An order book needs two statements: asks first, then bids.",
-              severity: "error" as const,
-            },
-          ]
-        : []),
-      ...([asks, bids] as const).flatMap(({ problem }, index) =>
-        problem && !statementErrors?.[index]
-          ? [
-              {
-                message: `${index === 0 ? "Asks" : "Bids"}: ${problem}`,
-                severity: "error" as const,
-              },
-            ]
-          : [],
-      ),
-      ...(asks.levels.length > 1 &&
-      compareValues(asks.levels[0].price, asks.levels[1].price) > 0
-        ? [
-            {
-              message:
-                "Asks should come best (lowest price) first: add ORDER BY price.",
-              severity: "warning" as const,
-            },
-          ]
-        : []),
-      ...(bids.levels.length > 1 &&
-      compareValues(bids.levels[0].price, bids.levels[1].price) < 0
-        ? [
-            {
-              message:
-                "Bids should come best (highest price) first: add ORDER BY price DESC.",
-              severity: "warning" as const,
-            },
-          ]
-        : []),
+      ...(problem ? [{ message: problem, severity: "error" as const }] : []),
     ],
   }
 }

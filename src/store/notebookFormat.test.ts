@@ -84,7 +84,40 @@ describe("sanitizers", () => {
       type: "uptime",
       severity: { [state]: "bad" },
     })
-    expect(visual?.severity?.[state]).toBe("bad")
+    expect(visual?.stateMappings).toEqual([
+      { value: state, countsAs: "down", color: "red" },
+    ])
+  })
+
+  it("keeps single-result book mappings from older exports and drops per-part sources", () => {
+    // Given older exports for each book layout and a tile with a second query
+    const visual = {
+      type: "orderBook",
+      source: 2,
+      columns: { price: "px", size: "qty" },
+    }
+    // When importing, only mappings that still apply to the whole result survive
+    expect(
+      sanitizeVisualConfig({
+        ...visual,
+        book: { mode: "sides", side: "direction", askTotal: "depth" },
+      }),
+    ).toEqual({ ...visual, book: { side: "direction", total: "depth" } })
+    expect(
+      sanitizeVisualConfig({
+        ...visual,
+        book: { mode: "separate", bidQuery: 1, askTotal: "ask_qty" },
+      }),
+    ).toEqual({ ...visual, book: {} })
+    // Then the tile uses its primary query without silently reading Q2 for a sparkline
+    expect(
+      sanitizeVisualConfig({
+        type: "stat",
+        source: 0,
+        overlayQuery: 1,
+        overlayColumns: { value: "v" },
+      }),
+    ).toEqual({ type: "stat", source: 0 })
   })
 
   it("keeps a visual's known roles and drops unknown types", () => {
@@ -110,8 +143,7 @@ describe("sanitizers", () => {
       }),
     ).toEqual({
       type: "uptime",
-      buckets: 365,
-      severity: { charging: "warning" },
+      stateMappings: [{ value: "charging", countsAs: "up", color: "amber" }],
     })
   })
 

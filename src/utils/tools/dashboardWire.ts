@@ -1,3 +1,4 @@
+import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
 import {
   CELL_VISUALS,
   FORMAT_KINDS,
@@ -9,6 +10,12 @@ import {
   type ColumnFormats,
 } from "../formats/columnFormat"
 import {
+  footprintMappingProblem,
+  isStatCalculation,
+  mappingsFromSeverity,
+  hasStateMappings,
+  isUptimeClass,
+  stateMappingProblem,
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type EventColumns,
@@ -22,7 +29,11 @@ import type {
   GridMode,
   NotebookCell,
 } from "../../store/notebook"
-import { copyPlainOption, isVariableName } from "../../store/notebookFormat"
+import {
+  copyPlainOption,
+  isSourceIndex,
+  isVariableName,
+} from "../../store/notebookFormat"
 
 // Snake-case shapes of the dashboard features on the agent tools, and their
 // mapping to and from the notebook's camelCase model. Shared by the per-cell
@@ -45,9 +56,37 @@ export type VisualWire = {
   columns?: VisualColumnsWire | null
   min?: number | null
   max?: number | null
-  sparkline_query?: number | null
+  source?: number | null
+  order_book?: {
+    side?: string | null
+    ask_value?: string | null
+    bid_value?: string | null
+    total?: string | null
+  } | null
+  footprint_trades?: {
+    bar_seconds?: number | null
+    buy_value?: string | null
+    sell_value?: string | null
+    show_candle?: boolean | null
+  } | null
+  price_interval?: number | null
+  highlight_highest?: boolean | null
+  map_mode?: string | null
+  stat_series?: {
+    calculation: string
+    show_sparkline?: boolean | null
+    show_change?: boolean | null
+  } | null
   animate_digits?: boolean | null
   buckets?: number | null
+  state_mappings?:
+    | {
+        value: string
+        color?: string | null
+        label?: string | null
+        counts_as?: string | null
+      }[]
+    | null
   severity?: { state: string; level: string }[] | null
 }
 
@@ -55,6 +94,82 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
   if (!(VISUAL_TYPES as readonly string[]).includes(wire.type))
     fail(`${at}.type must be one of ${VISUAL_TYPES.join(", ")}.`)
   const visual: VisualConfig = { type: wire.type as VisualConfig["type"] }
+  if (wire.footprint_trades != null) {
+    const { bar_seconds, buy_value, sell_value, show_candle } =
+      wire.footprint_trades
+    if (
+      visual.type !== "footprint" ||
+      typeof wire.footprint_trades !== "object" ||
+      Array.isArray(wire.footprint_trades) ||
+      (buy_value != null && typeof buy_value !== "string") ||
+      (sell_value != null && typeof sell_value !== "string") ||
+      (show_candle != null && typeof show_candle !== "boolean")
+    )
+      fail(`${at}.footprint_trades requires Footprint trade settings.`)
+    visual.footprintTrades = {
+      ...(bar_seconds != null && { barSeconds: bar_seconds }),
+      ...(buy_value != null && { buyValue: buy_value }),
+      ...(sell_value != null && { sellValue: sell_value }),
+      ...(show_candle != null && { showCandle: show_candle }),
+    }
+  }
+  if (wire.price_interval != null) {
+    if (
+      (visual.type !== "volumeProfile" && !visual.footprintTrades) ||
+      !Number.isFinite(wire.price_interval) ||
+      wire.price_interval <= 0
+    )
+      fail(
+        `${at}.price_interval requires Volume profile or individual Footprint trades and a positive interval.`,
+      )
+    visual.priceInterval = wire.price_interval
+  }
+  if (wire.highlight_highest != null) {
+    if (
+      visual.type !== "volumeProfile" ||
+      typeof wire.highlight_highest !== "boolean"
+    )
+      fail(`${at}.highlight_highest requires a Volume profile and a boolean.`)
+    visual.highlightHighest = wire.highlight_highest
+  }
+  if (wire.map_mode != null) {
+    if (
+      visual.type !== "map" ||
+      (wire.map_mode !== "countries" && wire.map_mode !== "points")
+    )
+      throw new WireError(
+        `${at}.map_mode requires World map and must be countries or points.`,
+      )
+    visual.mapMode = wire.map_mode
+  }
+  if (wire.stat_series) {
+    const { calculation, show_change, show_sparkline } = wire.stat_series
+    if (visual.type !== "stat" || !isStatCalculation(calculation))
+      throw new WireError(
+        `${at}.stat_series requires Stat tiles and a valid calculation.`,
+      )
+    visual.statSeries = {
+      calculation,
+      ...(typeof show_change === "boolean" && { showChange: show_change }),
+      ...(typeof show_sparkline === "boolean" && {
+        showSparkline: show_sparkline,
+      }),
+    }
+  }
+  if (wire.source != null) {
+    if (!isSourceIndex(wire.source))
+      fail(`${at}.source must be a statement index (0-based).`)
+    visual.source = wire.source
+  }
+  if (wire.order_book) {
+    const { side, ask_value, bid_value, total } = wire.order_book
+    visual.book = {
+      ...(side && { side }),
+      ...(ask_value && { askValue: ask_value }),
+      ...(bid_value && { bidValue: bid_value }),
+      ...(total && { total }),
+    }
+  }
   if (wire.columns) {
     const columns: VisualColumns = {}
     for (const [key, value] of Object.entries(wire.columns)) {
@@ -77,24 +192,38 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
     wire.min >= wire.max
   )
     fail(`${at}: min must be below max.`)
-  if (typeof wire.sparkline_query === "number") {
-    if (!Number.isInteger(wire.sparkline_query) || wire.sparkline_query < 0)
-      fail(`${at}.sparkline_query must be a statement index (0-based).`)
-    visual.sparklineQuery = wire.sparkline_query
-  }
   if (typeof wire.animate_digits === "boolean")
     visual.animateDigits = wire.animate_digits
-  if (typeof wire.buckets === "number") {
-    if (
-      !Number.isInteger(wire.buckets) ||
-      wire.buckets < 10 ||
-      wire.buckets > 365
-    )
-      fail(`${at}.buckets must be a whole number from 10 to 365.`)
-    visual.buckets = wire.buckets
+  if (wire.state_mappings != null) {
+    if (!hasStateMappings(visual.type) || !Array.isArray(wire.state_mappings))
+      fail(
+        `${at}.state_mappings requires a State timeline or Uptime chart and an array.`,
+      )
+    const mappings = wire.state_mappings.map((item) => {
+      if (
+        !item ||
+        typeof item.value !== "string" ||
+        (item.counts_as != null &&
+          (visual.type !== "uptime" || !isUptimeClass(item.counts_as))) ||
+        (item.color != null && !isHighlightHue(item.color)) ||
+        (item.label != null && typeof item.label !== "string")
+      )
+        throw new WireError(
+          `${at}.state_mappings contains an invalid value, color, label or uptime classification.`,
+        )
+      return {
+        value: item.value,
+        ...(item.counts_as && { countsAs: item.counts_as }),
+        ...(item.color && { color: item.color }),
+        ...(item.label && { label: item.label }),
+      }
+    })
+    const problem = stateMappingProblem(mappings)
+    if (problem) fail(`${at}: ${problem}`)
+    if (mappings.length) visual.stateMappings = mappings
   }
   if (Array.isArray(wire.severity) && wire.severity.length > 0) {
-    const severity: Record<string, StateSeverity> = {}
+    const severity = Object.create(null) as Record<string, StateSeverity>
     wire.severity.forEach((item, i) => {
       if (
         typeof item?.state !== "string" ||
@@ -105,25 +234,63 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
         )
       severity[item.state] = item.level as StateSeverity
     })
-    visual.severity = severity
+    if (hasStateMappings(visual.type) && wire.state_mappings == null)
+      visual.stateMappings = mappingsFromSeverity(severity, visual.type)
   }
+  const footprintError = footprintMappingProblem(visual)
+  if (footprintError) fail(`${at}: ${footprintError}`)
   return visual
 }
 
 export const visualToWire = (visual: VisualConfig) => ({
   type: visual.type,
+  ...(visual.source !== undefined ? { source: visual.source } : {}),
+  ...(visual.book
+    ? {
+        order_book: {
+          side: visual.book.side,
+          ask_value: visual.book.askValue,
+          bid_value: visual.book.bidValue,
+          total: visual.book.total,
+        },
+      }
+    : {}),
   columns: visual.columns ?? null,
   min: visual.min ?? null,
   max: visual.max ?? null,
-  sparkline_query: visual.sparklineQuery ?? null,
+  ...(visual.footprintTrades && {
+    footprint_trades: {
+      bar_seconds: visual.footprintTrades.barSeconds ?? null,
+      buy_value: visual.footprintTrades.buyValue ?? null,
+      sell_value: visual.footprintTrades.sellValue ?? null,
+      show_candle: visual.footprintTrades.showCandle ?? null,
+    },
+  }),
+  ...(visual.priceInterval !== undefined && {
+    price_interval: visual.priceInterval,
+  }),
+  ...(visual.highlightHighest !== undefined && {
+    highlight_highest: visual.highlightHighest,
+  }),
+  ...(visual.mapMode && { map_mode: visual.mapMode }),
+  ...(visual.statSeries && {
+    stat_series: {
+      calculation: visual.statSeries.calculation,
+      show_sparkline: visual.statSeries.showSparkline ?? null,
+      show_change: visual.statSeries.showChange ?? null,
+    },
+  }),
   animate_digits: visual.animateDigits ?? null,
-  buckets: visual.buckets ?? null,
-  severity: visual.severity
-    ? Object.entries(visual.severity).map(([state, level]) => ({
-        state,
-        level,
-      }))
-    : null,
+  ...(visual.stateMappings && {
+    state_mappings: visual.stateMappings.map(
+      ({ value, color, label, countsAs }) => ({
+        value,
+        counts_as: countsAs ?? null,
+        color: color ?? null,
+        label: label ?? null,
+      }),
+    ),
+  }),
 })
 
 // ── Custom ECharts options ────────────────────────────────────────────────

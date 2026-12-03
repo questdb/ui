@@ -56,6 +56,7 @@ import {
   ScatterJitter,
 } from "echarts/features"
 import { CanvasRenderer } from "echarts/renderers"
+import { lum } from "zrender/lib/tool/color.js"
 import type { CustomSeriesRenderItem } from "echarts"
 import lineRange from "@echarts-x/custom-line-range"
 import stage from "@echarts-x/custom-stage"
@@ -292,13 +293,8 @@ export const areaRangeRenderItem: CustomSeriesRenderItem = (params, api) => {
 
 echarts.registerCustomSeries("areaRange", areaRangeRenderItem)
 
-// Order-flow footprint: one cell per (bar, price level) with the volume sold
-// and bought there, written "sell × buy". A level where one side outweighs
-// the other `ratio` times (3 by default) is filled with `color` (buyers) or
-// `color0` (sellers); the bar's point of control (`poc` is 1) is outlined in
-// `borderColor`. x is the bar: a category, or a time with `dt` the bar's
-// length in ms; y is the level's lower price and `step` its height. `buy`,
-// `sell` and `poc` name (or index) the dimensions to read.
+// Each bar has a sell column on the left and a buy column on the right.
+// Custom charts can supply dt for time bars or use a category band.
 type FootprintPayload = {
   step?: number
   dt?: number
@@ -306,8 +302,9 @@ type FootprintPayload = {
   sell?: string | number
   poc?: string | number
   ratio?: number
-  // The share of the bar kept free on its left, for a candle beside it.
-  inset?: number
+  hasCandle?: boolean
+  centerPrice?: boolean
+  maxVolume?: number
   color?: string
   color0?: string
   borderColor?: string
@@ -319,9 +316,7 @@ const volumeText = (v: number): string => {
   if (a === 0) return "0"
   if (a >= 1e6) return `${(v / 1e6).toFixed(1)}M`
   if (a >= 1e4) return `${(v / 1e3).toFixed(1)}K`
-  if (a >= 100) return v.toFixed(0)
-  if (a >= 10) return v.toFixed(1)
-  return v.toFixed(2)
+  return String(Number(v.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)))
 }
 
 // A volume, or null when the side reported none (NULL).
@@ -354,60 +349,76 @@ export const footprintRenderItem: CustomSeriesRenderItem = (params, api) => {
     right = center + band / 2
   }
   const width = right - left
-  const cellLeft = left + width * (payload.inset ?? 0.04)
-  const cellRight = right - width * 0.04
-  const top = api.coord([x, level + step])[1]
-  const bottom = api.coord([x, level])[1]
-  const height = bottom - top
-  const ratio = payload.ratio ?? 3
-  // An imbalance needs both sides: a level missing one is not one-sided.
-  const fill =
-    buy !== null &&
-    sell !== null &&
-    buy > 0 &&
-    buy >= ratio * sell &&
-    payload.color
-      ? payload.color
-      : buy !== null &&
-          sell !== null &&
-          sell > 0 &&
-          sell >= ratio * buy &&
-          payload.color0
-        ? payload.color0
-        : (api.visual("color") as string)
-  const side = (v: number | null) => (v === null ? "–" : volumeText(v))
-  const text = `${side(sell)} × ${side(buy)}`
-  const cellWidth = Math.max(cellRight - cellLeft, 1)
-  const fontSize = Math.min(11, Math.max(8, height * 0.7))
-  // Text that does not fit is left out; the tooltip has the values.
-  const fits = height >= 10 && text.length * fontSize * 0.6 <= cellWidth - 4
-  return {
-    type: "rect",
-    shape: {
-      x: cellLeft,
-      y: top + 0.5,
-      width: cellWidth,
-      height: Math.max(height - 1, 1),
-      r: 1,
-    },
-    style: {
-      fill,
-      ...(poc
-        ? {
-            stroke: payload.borderColor ?? payload.label?.color,
-            lineWidth: 1.5,
-          }
-        : {}),
-    },
-    textContent: {
-      type: "text",
-      style: {
-        text: fits ? text : "",
-        fontSize,
-        ...(payload.label?.color ? { fill: payload.label.color } : {}),
+  const center = (left + right) / 2
+  const margin = width * 0.05
+  const halfGap = payload.hasCandle
+    ? Math.min(width * 0.1, 8)
+    : Math.min(width * 0.02, 2)
+  const sideWidth = Math.max(0, width / 2 - halfGap - margin)
+  const lower = payload.centerPrice ? level - step / 2 : level
+  const top = api.coord([x, lower + step])[1]
+  const height = api.coord([x, lower])[1] - top
+  const fontSize = Math.min(12, Math.max(8, height * 0.65))
+  const neutral = api.visual("color") as string
+  const ink = payload.label?.color
+  // Thicken light-on-dark bold digits even when the canvas font has no heavier face.
+  const reinforceBold = ink !== undefined && lum(ink, 0) > 0.5
+  const side = (
+    x: number,
+    volume: number | null,
+    opposite: number | null,
+    color?: string,
+  ) => {
+    const text = volume === null ? "–" : volumeText(volume)
+    const fits = height >= 10 && text.length * fontSize * 0.65 <= sideWidth - 4
+    const dominant =
+      volume !== null &&
+      volume > 0 &&
+      opposite !== null &&
+      volume >= (payload.ratio ?? 3) * opposite
+    const strength =
+      volume !== null && payload.maxVolume && payload.maxVolume > 0
+        ? Math.min(1, Math.max(0, volume / payload.maxVolume))
+        : 0
+    return {
+      type: "rect" as const,
+      shape: {
+        x,
+        y: top + 0.5,
+        width: sideWidth,
+        height: Math.max(0, height - 1),
       },
-    },
-    textConfig: { position: "inside" },
+      style: {
+        fill: color && (strength > 0 || dominant) ? color : neutral,
+        fillOpacity: strength > 0 ? 0.12 + 0.5 * strength : 1,
+        ...(poc
+          ? {
+              stroke:
+                payload.borderColor ?? color ?? payload.label?.color ?? neutral,
+              lineWidth: 1,
+            }
+          : {}),
+      },
+      textContent: {
+        type: "text" as const,
+        style: {
+          text: fits ? text : "",
+          fontSize,
+          fontWeight: dominant ? ("bold" as const) : ("normal" as const),
+          ...(ink && { fill: ink }),
+          ...(dominant &&
+            reinforceBold && { stroke: ink, lineWidth: fontSize * 0.06 }),
+        },
+      },
+      textConfig: { position: "inside" as const },
+    }
+  }
+  return {
+    type: "group",
+    children: [
+      side(left + margin, sell, buy, payload.color0),
+      side(center + halfGap, buy, sell, payload.color),
+    ],
   }
 }
 

@@ -9,10 +9,10 @@ import {
 } from "../../../../components/ResultGrid/highlight"
 import { ColorSwatch } from "./ColorSwatch"
 import { FieldGroup, FieldLabel } from "../CellChart/chartSettingsStyles"
+import { FieldError } from "../settingsDrawer/validationStyles"
 import {
   AddRow,
   CompactInput,
-  FieldError,
   StepActionSlot,
   StepLabel,
   StepLine,

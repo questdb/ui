@@ -144,6 +144,11 @@ export type ColorShape = {
   chartSeries6: string
   chartSeries7: string
   chartSeries8: string
+  chartMapWater: string
+  chartMapLand: string
+  chartMapBorder: string
+  chartMapHover: string
+  chartMapLow: string
   dataPositive: string
   dataNegative: string
   chartUp: string

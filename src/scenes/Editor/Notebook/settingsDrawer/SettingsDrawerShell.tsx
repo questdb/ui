@@ -106,7 +106,7 @@ const Header = styled.div`
 
 const Title = styled.h3`
   margin: 0;
-  font-size: 1.4rem;
+  font-size: 1.6rem;
   font-weight: 600;
   color: ${({ theme }) => theme.color.contentPrimary};
   outline: none;

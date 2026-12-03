@@ -5,14 +5,14 @@ import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { StatementRows } from "./statementRows"
 
-const counter = vi.hoisted(() => ({ bucketSeverity: 0 }))
+const counter = vi.hoisted(() => ({ bucketState: 0 }))
 vi.mock("./stateSegments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./stateSegments")>()
   return {
     ...actual,
-    bucketSeverity: (...args: Parameters<typeof actual.bucketSeverity>) => {
-      counter.bucketSeverity++
-      return actual.bucketSeverity(...args)
+    bucketState: (...args: Parameters<typeof actual.bucketState>) => {
+      counter.bucketState++
+      return actual.bucketState(...args)
     },
   }
 })
@@ -21,7 +21,7 @@ import { UptimeBars } from "./UptimeBars"
 import { readStateSegments } from "./stateSegments"
 
 const T0 = Date.parse("2024-01-01T00:00:00Z")
-const VISUAL = { type: "uptime" as const, buckets: 90 }
+const VISUAL = { type: "uptime" as const }
 
 // The segments of `lanes` lanes, read as the visual's outcome reads them.
 const segments = (lanes: number) => {
@@ -49,9 +49,9 @@ it("redraws only the lanes whose hovered bar changed", () => {
   expect(lanes).toHaveLength(5)
   const barsPerLane = lanes[0].querySelectorAll("i").length
   const enter = (lane: number, bar: number) => {
-    const before = counter.bucketSeverity
+    const before = counter.bucketState
     fireEvent.mouseOver(lanes[lane].querySelectorAll("i")[bar])
-    return counter.bucketSeverity - before
+    return counter.bucketState - before
   }
   // Moving within a lane redraws that lane's bars only.
   expect(enter(0, 10)).toBe(barsPerLane)

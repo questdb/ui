@@ -53,7 +53,12 @@ type Props = {
   // the renderer then adds no zoom controls.
   zoomable?: boolean
   /** Lay the option out for the panel's size (custom options, visuals). */
-  fit?: boolean
+  fit?:
+    | boolean
+    | ((
+        option: EChartsOption,
+        size: { width: number; height: number },
+      ) => EChartsOption)
   // ECharts events (click, brushEnd, …).
   events?: Record<string, ChartEventHandler>
   // Called with the live instance after it mounts, and with null on unmount.
@@ -114,7 +119,10 @@ export const ChartRenderer = ({
   const optionToDraw = useMemo(() => {
     const zoomed =
       !zoomable || density === null ? option : withZoomDensity(option, density)
-    return fit && size ? fitLayout(zoomed, size) : zoomed
+    if (!fit || !size) return zoomed
+    return typeof fit === "function"
+      ? fit(zoomed, size)
+      : fitLayout(zoomed, size)
   }, [option, density, zoomable, fit, size])
   const optionToDrawRef = useRef(optionToDraw)
   const measureSize = useCallback(
@@ -152,6 +160,7 @@ export const ChartRenderer = ({
   const roamResets = useSyncExternalStore(subscribeRoam, () =>
     scope ? chartRoamResets(scope) : 0,
   )
+  const lastRoamReset = useRef(roamResets)
   // The option drawn: the chart's option with the zoom windows and legend
   // selection the store holds. Read when the option changes or a new instance
   // mounts; changes in between reach the instance through its zoom binding.
@@ -265,12 +274,17 @@ export const ChartRenderer = ({
   useLayoutEffect(() => {
     optionToDrawRef.current = optionToDraw
     drawnRef.current = drawn
+    const resetRoam = lastRoamReset.current !== roamResets
+    lastRoamReset.current = roamResets
     const instance = instanceRef.current
     if (!instance || instance.isDisposed()) return
+    // Roaming moves the live chart without changing the wrapper's option.
+    // Reset must apply the fitted view even if the wrapper skipped its update.
+    if (resetRoam) instance.setOption(drawn.option, { notMerge: true })
     if (scope) setChartZoomAxes(scope, zoomAxes)
     bindingRef.current?.drew(drawn.states)
     onDrawRef.current?.(instance)
-  }, [drawn, optionToDraw, scope, zoomAxes])
+  }, [drawn, optionToDraw, scope, zoomAxes, roamResets])
 
   // Capture-phase wheel listener must intercept BEFORE ECharts' inner
   // listeners so the page scrolls instead of ECharts preventDefaulting.

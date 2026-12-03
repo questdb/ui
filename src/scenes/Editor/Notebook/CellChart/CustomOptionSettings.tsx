@@ -1,9 +1,14 @@
 import React, { useMemo } from "react"
 import styled, { useTheme } from "styled-components"
 import { QuestionIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react"
-import { Button, IconButton, Text, Tooltip } from "../../../../components"
+import { IconButton, Text, Tooltip } from "../../../../components"
 import { useToggletip } from "../../../../components/Tooltip/useToggletip"
-import { Field, FieldGroup, FieldLabel } from "./chartSettingsStyles"
+import {
+  FieldGroup,
+  FieldLabel,
+  SectionTitle,
+  SettingsSection,
+} from "./chartSettingsStyles"
 import { CodeEditorField } from "./CodeEditorField"
 import { parseCustomJson } from "./drawSettings"
 import type { StatementRows } from "../visuals/statementRows"
@@ -49,7 +54,8 @@ const Problem = styled.li<{ $error: boolean }>`
   gap: 0.6rem;
   font-size: 1.2rem;
   line-height: 1.4;
-  color: ${({ theme }) => theme.color.contentPrimary};
+  color: ${({ theme, $error }) =>
+    $error ? theme.color.statusDanger : theme.color.contentPrimary};
 
   svg {
     margin-top: 0.15rem;
@@ -60,15 +66,9 @@ const Problem = styled.li<{ $error: boolean }>`
   code {
     font-family: ${({ theme }) => theme.fontMonospace};
     font-size: 1.1rem;
-    color: ${({ theme }) => theme.color.contentSecondary};
+    color: ${({ theme, $error }) =>
+      $error ? "inherit" : theme.color.contentSecondary};
   }
-`
-
-const HeaderRow = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.8rem;
 `
 
 const TitleGroup = styled.span`
@@ -92,18 +92,15 @@ const JsonSpecHelp = () => {
       content={
         <Help>
           <span>
-            <strong>Data:</strong> SQL statements become datasets{" "}
-            <code>q0</code>, <code>q1</code>, and so on. Bind a series with{" "}
-            <code>datasetId</code> and map its columns with <code>encode</code>.
+            The console supplies the query results. In <code>series</code>,{" "}
+            <code>&quot;datasetId&quot;: &quot;q0&quot;</code> uses the first
+            query. Use <code>q1</code> for the second.
           </span>
           <span>
-            <strong>Style:</strong> Use theme tones such as{" "}
-            <code>$series1</code> or <code>$positive:0.3</code>. The console
-            fits the layout, so skip padding.
-          </span>
-          <span>
-            <strong>Start from a chart:</strong> Replace with the chart uses the
-            first query&apos;s chart. Undo in the editor with ⌘Z or Ctrl+Z.
+            In <code>encode</code>, set <code>x</code> and <code>y</code> to
+            column names from that query. For example, a query returning
+            <code>ts</code> and <code>price</code> can use{" "}
+            <code>{'{"x": "ts", "y": "price"}'}</code>.
           </span>
         </Help>
       }
@@ -119,7 +116,6 @@ type Props = {
   json: string
   statements: (StatementRows | null)[]
   onChange: (json: string) => void
-  onStartFromChart: () => void
 }
 
 /** An ECharts option written as JSON, with what will happen to it. */
@@ -127,7 +123,6 @@ export const CustomOptionSettings: React.FC<Props> = ({
   json,
   statements,
   onChange,
-  onStartFromChart,
 }) => {
   const theme = useTheme()
   const parsed = useMemo(() => parseCustomJson(json), [json])
@@ -148,20 +143,10 @@ export const CustomOptionSettings: React.FC<Props> = ({
   return (
     <>
       <FieldGroup>
-        <HeaderRow>
-          <TitleGroup>
-            <FieldLabel>JSON spec</FieldLabel>
-            <JsonSpecHelp />
-          </TitleGroup>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onStartFromChart}
-          >
-            Replace with the chart
-          </Button>
-        </HeaderRow>
+        <TitleGroup>
+          <FieldLabel>JSON spec</FieldLabel>
+          <JsonSpecHelp />
+        </TitleGroup>
         <CodeEditorField
           value={json}
           onChange={onChange}
@@ -171,8 +156,8 @@ export const CustomOptionSettings: React.FC<Props> = ({
         />
       </FieldGroup>
 
-      <Field as="div">
-        <FieldLabel>Check</FieldLabel>
+      <SettingsSection>
+        <SectionTitle>Check</SectionTitle>
         {!parsed.ok ? (
           <Problems>
             <Problem $error>
@@ -204,7 +189,7 @@ export const CustomOptionSettings: React.FC<Props> = ({
             ))}
           </Problems>
         )}
-      </Field>
+      </SettingsSection>
     </>
   )
 }

@@ -8,19 +8,10 @@ export { MAP_NAMES, type MapName } from "./mapNames"
 let worldLoad: Promise<void> | null = null
 
 const loadWorld = async () => {
-  const [{ feature }, topology] = await Promise.all([
-    import("topojson-client"),
-    import("world-atlas/countries-110m.json"),
-  ])
-  const topo = (topology as { default?: unknown }).default ?? topology
-  const geo = feature(
-    topo as Parameters<typeof feature>[0],
-    (topo as { objects: { countries: Parameters<typeof feature>[1] } }).objects
-      .countries,
-  )
+  const { worldMapGeometry } = await import("./worldMapGeometry")
   echarts.registerMap(
     "world",
-    geo as unknown as Parameters<typeof echarts.registerMap>[1],
+    worldMapGeometry() as unknown as Parameters<typeof echarts.registerMap>[1],
   )
 }
 

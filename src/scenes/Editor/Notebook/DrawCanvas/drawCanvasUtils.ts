@@ -4,17 +4,16 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { hasPendingResult } from "../statementIdentity"
 import { normalizeQueryText } from "../../Monaco/utils"
 import type { RenderProblem } from "../renderReports"
-import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import {
   ROLE_COLUMNS,
   ROLE_FIELD,
   isRoleChartType,
+  type ColumnRole,
   type ChartConfig,
   type QueryChart,
 } from "../CellChart/chartTypes"
 import {
   drawsAlone,
-  thresholdSource,
   sharesProblem,
   type ChartGlobals,
   type ResolvedEvents,
@@ -25,17 +24,20 @@ import {
   findOhlc,
   groupColumns,
   guessRoleColumns,
+  eventColumnsOf,
   inferChartConfig,
 } from "../CellChart/inferChartConfig"
 
+// Preserve SQL positions across filtering, including repeated identical statements.
+type ChartStatementResult = QueryExecResult & { statementIndex?: number }
+
 // Keep only DQL results that actually returned rows. The chart can't render
 // empty datasets, and non-DQL results (error/ddl/dml) have no columns.
-export const successResults = (
-  results: (QueryExecResult | null)[],
-): QueryExecResult[] =>
+export const successResults = <T extends QueryExecResult>(
+  results: (T | null)[],
+): T[] =>
   results.filter(
-    (r): r is QueryExecResult =>
-      r !== null && r.type === "dql" && r.dataset.length > 0,
+    (r): r is T => r !== null && r.type === "dql" && r.dataset.length > 0,
   )
 
 // Rehydrate a persisted snapshot entry into the QueryExecResult shape DrawCanvas
@@ -95,7 +97,7 @@ export type ChartResult =
   | { kind: "pending" }
   | {
       kind: "settled"
-      results: QueryExecResult[]
+      results: ChartStatementResult[]
       hadError: boolean
     }
 
@@ -108,7 +110,12 @@ export const toChartResult = (
   if (hasPendingResult(result)) return { kind: "pending" }
   return {
     kind: "settled",
-    results: successResults(result.results.map(toExecResult)),
+    results: successResults(
+      result.results.map((r, statementIndex) => ({
+        ...toExecResult(r),
+        statementIndex,
+      })),
+    ),
     hadError: result.results.some((r) => r.type === "error"),
   }
 }
@@ -182,10 +189,13 @@ export type DrawResolution = {
   tabs: QueryTab[] // one per successful query — for the drawer tab strip
 }
 
-const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
+export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
   const col = name != null ? columns.find((c) => c.name === name) : undefined
   return col ? classifyColumn(col) : "other"
 }
+
+export const sharesXAxis = (anchor: ColumnRole, role: ColumnRole): boolean =>
+  (anchor === "temporal" || anchor === "categorical") && role === anchor
 
 const resolveOhlc = (
   qc: QueryChart,
@@ -199,14 +209,14 @@ const resolveOhlc = (
     names.has(o.low) &&
     names.has(o.close)
 
-  if (qc.ohlc && allPresent(qc.ohlc)) return qc.ohlc
+  if (qc.ohlc) return allPresent(qc.ohlc) ? qc.ohlc : undefined
 
   return findOhlc(groupColumns(columns).numeric)
 }
 
 /**
  * The columns a heatmap, band, range bar or boxplot reads: the saved ones
- * while the result has them, else guessed from names and kinds.
+ * when configured, otherwise the unambiguous names and kinds.
  */
 export const resolveRoles = (
   qc: QueryChart,
@@ -214,10 +224,13 @@ export const resolveRoles = (
   xColumn: string | null,
 ): Record<string, string> | undefined => {
   if (!isRoleChartType(qc.type)) return undefined
-  const names = new Set(columns.map((c) => c.name))
   const saved = qc[ROLE_FIELD[qc.type]] as Record<string, string> | undefined
-  const roles = ROLE_COLUMNS[qc.type].map(([role]) => role)
-  if (saved && roles.every((role) => names.has(saved[role]))) return saved
+  if (saved)
+    return ROLE_COLUMNS[qc.type].every(([role]) =>
+      columns.some((col) => col.name === saved[role]),
+    )
+      ? saved
+      : undefined
   return guessRoleColumns(qc.type, columns, xColumn) as
     | Record<string, string>
     | undefined
@@ -252,18 +265,42 @@ const dropPartitionOnX = (
   return rest
 }
 
+// A mapped statement contributes only guides until the user configures its
+// series. With no other series candidate, the first statement supplies both.
+export function isGuideOnly(
+  config: ChartConfig | undefined,
+  index: number,
+  count: number,
+): boolean {
+  const sources = config?.references
+  if (
+    !sources?.some((ref) => ref.source === index) ||
+    config?.singleQuery === index
+  )
+    return false
+  const saved = config?.queries[index]
+  if (saved) return saved.enabled === false
+  if (index !== 0) return true
+  return Array.from({ length: count - 1 }, (_, i) => i + 1).some((i) => {
+    const q = config?.queries[i]
+    return q
+      ? q.enabled !== false && q.type !== "events"
+      : !sources.some((ref) => ref.source === i)
+  })
+}
+
 // Resolves the cell's queries into everything the chart + drawer need: matches
 // each successful result to its statement (stable index, tolerant of failures),
 // merges saved config with per-query inference, picks the anchor x-axis, and
 // flags x-incompatible queries. Pure so it can be memoized and tested.
 export const resolveDraw = (
   statements: string[],
-  results: QueryExecResult[],
+  results: ChartStatementResult[],
   config: ChartConfig | undefined,
 ): DrawResolution => {
   const used = new Set<number>()
   const items = results.map((r) => {
-    let idx = statements.indexOf(r.query)
+    let idx = r.statementIndex ?? statements.indexOf(r.query)
     if (idx >= 0 && used.has(idx)) {
       idx = statements.findIndex((s, i) => s === r.query && !used.has(i))
     }
@@ -274,7 +311,10 @@ export const resolveDraw = (
       idx,
       r,
       inferred,
-      qc: pruneQuery(saved ?? inferred.chart, r.columns),
+      qc:
+        idx === config?.singleQuery && saved
+          ? saved
+          : pruneQuery(saved ?? inferred.chart, r.columns),
     }
   })
 
@@ -286,34 +326,32 @@ export const resolveDraw = (
     index: it.idx,
     columns: it.r.columns,
     dataset: it.r.dataset,
-    columnsRole: it.qc.events ?? {},
+    columnsRole: it.qc.events ?? eventColumnsOf(it.r.columns),
   }))
 
-  const anchor = seriesItems[0]
-  // Drop a stale x-axis (a removed column) by falling back to inference.
+  const single = config?.singleQuery
+  const guideOnly = (idx: number) => isGuideOnly(config, idx, statements.length)
+  const anchor =
+    single === undefined
+      ? seriesItems.find((it) => !guideOnly(it.idx))
+      : seriesItems.find((it) => it.idx === single)
   const savedX = config?.xColumn
-  const anchorX: string | null =
-    savedX != null &&
-    anchor != null &&
-    anchor.r.columns.some((c) => c.name === savedX)
-      ? savedX
-      : (anchor?.inferred.xColumn ?? null)
+  const anchorX = savedX ?? anchor?.inferred.xColumn ?? null
   const anchorRole = anchor ? xRoleOf(anchor.r.columns, anchorX) : "other"
-  const canCombine = anchorRole === "temporal" || anchorRole === "categorical"
 
-  const placedItems = seriesItems.map((it, i) => {
-    const ownX = i === 0 ? anchorX : it.inferred.xColumn
+  const placedItems = seriesItems.map((it) => {
+    const ownX = it === anchor ? anchorX : it.inferred.xColumn
     return { ...it, ownX, qc: dropPartitionOnX(it.qc, ownX) }
   })
 
   const tabs: QueryTab[] = []
   const renderQueries: ResolvedQuery[] = []
-  placedItems.forEach((it, i) => {
-    const isAnchor = i === 0
+  placedItems.forEach((it) => {
+    const isAnchor = it.idx === anchor?.idx
     const { ownX } = it
     const role = xRoleOf(it.r.columns, ownX)
-    const compatible = isAnchor || (canCombine && role === anchorRole)
-    const enabled = isAnchor ? true : (it.qc.enabled ?? true)
+    const compatible = isAnchor || sharesXAxis(anchorRole, role)
+    const enabled = !guideOnly(it.idx) && (isAnchor || it.qc.enabled !== false)
     if (it.idx >= 0) {
       tabs.push({
         index: it.idx,
@@ -325,7 +363,8 @@ export const resolveDraw = (
         inferredChart: it.inferred.chart,
       })
     }
-    if (!compatible || !enabled) return
+    if ((single !== undefined && single !== it.idx) || !compatible || !enabled)
+      return
     renderQueries.push({
       index: it.idx,
       columns: it.r.columns,
@@ -363,14 +402,24 @@ export const resolveDraw = (
   // statement that ran, else the saved override, else `null` for unresolved statements.
   const denseQueries: (QueryChart | null)[] = statements.map((_stmt, i) => {
     const eventItem = eventItems.find((x) => x.idx === i)
-    if (eventItem) return { ...eventItem.qc }
+    if (eventItem)
+      return {
+        ...eventItem.qc,
+        events: eventItem.qc.events ?? eventColumnsOf(eventItem.r.columns),
+      }
     const it = placedItems.find((x) => x.idx === i)
     if (it) {
-      const qc: QueryChart = { ...it.qc }
+      const qc: QueryChart = {
+        ...it.qc,
+        ...(guideOnly(i) ? { enabled: false } : {}),
+      }
       const oh = resolveOhlc(qc, it.r.columns)
       if (oh) qc.ohlc = oh
       // The drawer shows the columns the chart uses, guessed ones included.
-      const roles = resolveRoles(qc, it.r.columns, it.ownX)
+      const roles =
+        isRoleChartType(qc.type) && qc[ROLE_FIELD[qc.type]]
+          ? qc[ROLE_FIELD[qc.type]]
+          : resolveRoles(qc, it.r.columns, it.ownX)
       if (roles && isRoleChartType(qc.type))
         Object.assign(qc, { [ROLE_FIELD[qc.type]]: roles })
       return qc
@@ -378,20 +427,42 @@ export const resolveDraw = (
     return config?.queries[i] ?? null
   })
 
+  if (
+    single !== undefined &&
+    single >= denseQueries.length &&
+    config?.queries[single]
+  ) {
+    // Keep an explicit source editable when its SQL has been removed.
+    return {
+      chart: { xColumn: savedX ?? null },
+      renderQueries: [],
+      effectiveConfig: { ...config },
+      tabs,
+    }
+  }
   return {
     chart: {
       xColumn: anchorX,
       rightAxis: config?.rightAxis,
       horizontal: config?.horizontal,
-      thresholds: config?.thresholds,
-      ...(events.length > 0 ? { events } : {}),
+      references: config?.references,
+      ...(config?.references?.some((r) => r.source !== undefined)
+        ? {
+            guideSources: statements.map((_, i) => {
+              const it = items.find((it) => it.idx === i)
+              return it ? { columns: it.r.columns, rows: it.r.dataset } : null
+            }),
+          }
+        : {}),
+      ...(single === undefined && events.length > 0 ? { events } : {}),
     },
     renderQueries,
     effectiveConfig: {
+      ...(single !== undefined ? { singleQuery: single } : {}),
       xColumn: anchorX,
       rightAxis: config?.rightAxis,
       ...(config?.horizontal ? { horizontal: true } : {}),
-      ...(config?.thresholds ? { thresholds: config.thresholds } : {}),
+      ...(config?.references ? { references: config.references } : {}),
       queries: denseQueries,
     },
     tabs,
@@ -406,17 +477,30 @@ export const resolveDraw = (
 export const drawProblems = (
   resolution: DrawResolution,
   config: ChartConfig | undefined,
-  formats: ColumnFormats = {},
 ): RenderProblem[] => {
   const problems: RenderProblem[] = resolution.tabs
-    .filter((t) => !t.compatible)
+    .filter(
+      (t) =>
+        config?.singleQuery === undefined &&
+        !t.compatible &&
+        !(
+          config?.references?.some((ref) => ref.source === t.index) &&
+          resolution.effectiveConfig.queries[t.index]?.enabled === false
+        ),
+    )
     .map((t) => ({
       message: `${t.label} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
       severity: "warning" as const,
     }))
   ;(config?.queries ?? []).forEach((q, index) => {
     const tab = resolution.tabs.find((t) => t.index === index)
-    if (!q || !tab || q.enabled === false) return
+    if (
+      !q ||
+      !tab ||
+      q.enabled === false ||
+      (config?.singleQuery !== undefined && config.singleQuery !== index)
+    )
+      return
     const names = new Set(tab.columns.map((c) => c.name))
     // Heatmaps, box plots and range bars read their own columns, not y.
     const readsY = !isRoleChartType(q.type) || q.type === "band"
@@ -439,24 +523,15 @@ export const drawProblems = (
     const missing = Object.values(saved ?? {}).filter((c) => !names.has(c))
     const drawn = resolution.renderQueries.find((r) => r.index === index)
     if (!drawn) return
-    if (!drawn.roles)
+    if (!drawn.roles) {
+      const detail = missing.length
+        ? `Missing ${missing.map((name) => JSON.stringify(name)).join(", ")}.`
+        : `Choose columns for ${ROLE_COLUMNS[q.type].map(([role]) => role).join(", ")}.`
       problems.push({
-        message: `${tab.label}: no columns for the ${q.type} chart (${ROLE_COLUMNS[
-          q.type
-        ]
-          .map(([role]) => role)
-          .join(", ")}); nothing was drawn.`,
+        message: `${tab.label}: ${detail} Cannot draw ${q.type}.`,
         severity: "error",
       })
-    else if (missing.length > 0)
-      problems.push({
-        message: `${tab.label}: ${missing.map((c) => `"${c}"`).join(", ")} not in the result; drew ${Object.entries(
-          drawn.roles,
-        )
-          .map(([role, c]) => `${role}=${c}`)
-          .join(", ")} instead.`,
-        severity: "warning",
-      })
+    }
   })
   const drawnQueries = resolution.renderQueries
   const stackProblem = sharesProblem(drawnQueries)
@@ -469,12 +544,6 @@ export const drawProblems = (
       message: `horizontal is ignored: it lays down bars only, and ${notBars
         .map((q) => `Q${q.index + 1} is ${q.type}`)
         .join(", ")}.`,
-      severity: "warning",
-    })
-  if (config?.thresholds && !thresholdSource(drawnQueries, formats))
-    problems.push({
-      message:
-        "thresholds draws nothing: no column drawn on the left axis (in values, not percent_stack shares) has format thresholds (set_cell_formats).",
       severity: "warning",
     })
   // Types on axes of their own draw alone: the first query decides.

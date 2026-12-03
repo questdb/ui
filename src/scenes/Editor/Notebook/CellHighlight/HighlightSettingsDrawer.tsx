@@ -19,7 +19,7 @@ import {
   SettingsDrawerShell,
   type SettingsDismissMethod,
 } from "../settingsDrawer/SettingsDrawerShell"
-import { FieldGroup } from "../CellChart/chartSettingsStyles"
+import { SettingsSection } from "../CellChart/chartSettingsStyles"
 import { ExpandableSettingsList } from "../settingsDrawer/ExpandableSettingsItem"
 import { IdentitySection } from "./IdentitySection"
 import { LiveUpdatesSection } from "./LiveUpdatesSection"
@@ -47,12 +47,12 @@ import {
   type HighlightDraft,
   type DraftRule,
 } from "./ruleDraft"
+import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import {
   AddRow,
   SectionHeader,
   SectionHint,
   SectionTitle,
-  ValidationSummary,
 } from "./highlightSettingsStyles"
 import {
   validateIdentity,
@@ -538,7 +538,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
             onChange={(next) => updateDraft({ gridMode: next })}
           />
 
-          <FieldGroup>
+          <SettingsSection>
             <SectionHeader>
               <SectionTitle>
                 {draft.rules.length}{" "}
@@ -593,7 +593,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
                 + Add rule
               </Button>
             </AddRow>
-          </FieldGroup>
+          </SettingsSection>
         </>
       )}
     </SettingsDrawerShell>
