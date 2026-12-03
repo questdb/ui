@@ -19,6 +19,8 @@ import type { CellRunOutcome } from "../utils/notebooks/runCellsAfterApply"
 import { useEditorBusy } from "./useEditorBusy"
 import { useReadyInBackgroundToast } from "./useReadyInBackgroundToast"
 
+const VALIDATION_FAILED = "validation_failed"
+
 // Why a first run did not fill its cell, or null when it ran or was only
 // interrupted (the dashboard was opened or closed, or the session ended
 // mid-run). A result the browser's storage could not hold leaves the cell
@@ -42,11 +44,30 @@ const firstRunFailure = (outcome: CellRunOutcome): string | null => {
   if (summary.success) return null
   if (summary.denied !== undefined)
     return summary.deniedCode === "classify_failed"
-      ? "validation_failed"
+      ? VALIDATION_FAILED
       : "permission_denied"
   if (summary.skipped !== undefined) return "write_blocked"
   if (summary.cancelled !== undefined || summary.unverified) return null
   return "query_error"
+}
+
+const firstRunFailureMessage = (failures: { reason: string }[]) => {
+  const count = failures.length
+  const cell = count === 1 ? "cell" : "cells"
+  const status = `${count} monitoring ${cell} could not run.`
+  const validationFailures = failures.filter(
+    ({ reason }) => reason === VALIDATION_FAILED,
+  ).length
+
+  // Validation blocks the query before the cell can record an error.
+  if (validationFailures === count)
+    return `${status} Check your connection to QuestDB, then run the affected ${cell} again in the notebook.`
+
+  // Other failures may or may not have left a diagnostic in the cell.
+  const review = `${status} Review the affected ${cell} in the notebook for any errors.`
+  return validationFailures > 0
+    ? `${review} For cells that could not be validated, check your connection to QuestDB and run them again.`
+    : review
 }
 
 // One open at a time, shared by every instance: the drawer's action unmounts
@@ -136,12 +157,7 @@ export const useMonitoringDashboard = () => {
           mode: "grid",
         }),
       )
-      if (failures.length > 0)
-        toast.error(
-          failures.length === 1
-            ? "1 monitoring cell could not run. Check its error in the notebook."
-            : `${failures.length} monitoring cells could not run. Check their errors in the notebook.`,
-        )
+      if (failures.length > 0) toast.error(firstRunFailureMessage(failures))
       stage = "activate"
       if (!isCurrentTarget()) {
         trackFailure("target_changed")

@@ -354,31 +354,63 @@ describe("monitoring telemetry", () => {
         mode: "grid",
       })),
     )
-    expect(mocks.error).toHaveBeenCalledWith(
-      "5 monitoring cells could not run. Check their errors in the notebook.",
-    )
+    expect(mocks.error.mock.calls).toEqual([
+      [
+        "5 monitoring cells could not run. Review the affected cells in the notebook for any errors. For cells that could not be validated, check your connection to QuestDB and run them again.",
+      ],
+    ])
     expect(mocks.editor.setActiveBuffer).toHaveBeenCalledTimes(1)
   })
 
-  it("words the toast in the singular for one failed cell", async () => {
-    mocks.openDashboard.mockReset().mockResolvedValue({
-      buffer,
-      outcome: "created",
-      runs: [
-        {
-          cellId: "broken",
-          summary: { success: false, queryCount: 1, results: [] },
-        },
+  it.each([
+    {
+      label: "one SQL error",
+      summaries: [
+        { success: false, queryCount: 1, results: ["ERROR: SQL error"] },
       ],
-    } satisfies MonitoringOpenResult)
-    const hook = mount()
-    await act(async () => {
-      await hook().open(request, () => true)
-    })
-    expect(mocks.error).toHaveBeenCalledWith(
-      "1 monitoring cell could not run. Check its error in the notebook.",
-    )
-  })
+      toast:
+        "1 monitoring cell could not run. Review the affected cell in the notebook for any errors.",
+    },
+    {
+      label: "a skipped write",
+      summaries: [
+        { success: false, queryCount: 0, results: [], skipped: "write" },
+      ],
+      toast:
+        "1 monitoring cell could not run. Review the affected cell in the notebook for any errors.",
+    },
+    {
+      label: "two validation failures",
+      summaries: Array.from({ length: 2 }, () => ({
+        success: false,
+        queryCount: 0,
+        results: [],
+        denied: denyReasonFailClosedClassify("execution", "network down"),
+        deniedCode: "classify_failed" as const,
+      })),
+      toast:
+        "2 monitoring cells could not run. Check your connection to QuestDB, then run the affected cells again in the notebook.",
+    },
+  ])(
+    "reports $label without assuming the cell has an error",
+    async ({ summaries, toast }) => {
+      // Given a dashboard whose initial runs failed
+      mocks.openDashboard.mockReset().mockResolvedValue({
+        buffer,
+        outcome: "created",
+        runs: summaries.map((summary, i) => ({ cellId: `cell-${i}`, summary })),
+      } satisfies MonitoringOpenResult)
+      const hook = mount()
+
+      // When the user creates it
+      await act(async () => {
+        await hook().open(request, () => true)
+      })
+
+      // Then the count and next step are given in a single toast
+      expect(mocks.error.mock.calls).toEqual([[toast]])
+    },
+  )
 
   it("reports a dashboard closed during its first runs once, without a toast", async () => {
     mocks.openDashboard.mockReset().mockResolvedValue({
