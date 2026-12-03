@@ -2,6 +2,7 @@ import "../../test/stubBrowserGlobals"
 import { describe, it, expect, beforeEach } from "vitest"
 
 import {
+  buildSnapshot,
   formatDigest,
   formatNotebookContextPrefix,
   formatSnapshot,
@@ -11,6 +12,7 @@ import {
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { __resetNotebookControllerForTests } from "../notebooks/notebookController"
 import { __resetNotebookBufferQueuesForTests } from "../notebooks/notebookBufferQueue"
+import { bufferStore } from "../../store/buffers"
 import { db } from "../../store/db"
 import type { NotebookCell } from "../../store/notebook"
 import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
@@ -78,6 +80,34 @@ describe("summarizeCells", () => {
     // Then run mode is derived only while the snapshot may still exist
     expect(missingMode).toBe(null)
     expect(unrequestedMode).toBe("run")
+  })
+})
+
+describe("buildSnapshot", () => {
+  it("reports saved fullscreen for an open background notebook", async () => {
+    // Given two open notebooks, with fullscreen saved only on the inactive one
+    const activeId = await db.buffers.add({
+      label: "Editor",
+      value: "",
+      position: 0,
+      notebookViewState: { cells: [] },
+    })
+    const backgroundId = await db.buffers.add({
+      label: "Dashboard",
+      value: "",
+      position: 1,
+      notebookViewState: { cells: [], fullscreen: true },
+    })
+    await bufferStore.setActiveId(activeId)
+    expect((await bufferStore.getActiveId())?.value).toBe(activeId)
+
+    // When the agent snapshots each notebook by ID
+    const active = await buildSnapshot(activeId)
+    const background = await buildSnapshot(backgroundId)
+
+    // Then fullscreen describes the requested notebook, not the visible tab
+    expect(active).toMatchObject({ status: "ok", fullscreen: false })
+    expect(background).toMatchObject({ status: "ok", fullscreen: true })
   })
 })
 
