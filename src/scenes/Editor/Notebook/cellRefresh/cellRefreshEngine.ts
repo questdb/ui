@@ -1004,13 +1004,15 @@ export class CellRefreshEngine {
     }
     const current = this.getDeps().getCellResult(entry.cellId)
     const chartResult = toChartResult(current, queries)
-    // A matching successful frame can be empty, as when it came from the
-    // editor grid. It should settle without immediately executing again.
+    // A transferred chart shows the captured editor result, even if empty.
+    // An ordinary Run → Draw with no rows should fetch on first draw.
     if (
       chartResult.kind === "settled" &&
       (chartResult.results.length > 0 ||
         settledKey === queriesKey ||
-        current?.results.every((result) => result.type === "dql"))
+        current?.results.every(
+          (result) => result.type === "dql" && result.capturedForChart === true,
+        ))
     ) {
       this.setState(entry, { settledKey: queriesKey })
       this.deriveChartSlotErrors(entry)

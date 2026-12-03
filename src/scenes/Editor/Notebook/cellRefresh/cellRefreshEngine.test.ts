@@ -28,6 +28,7 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
 } from "../../../../utils/questdb/requestLimiter"
 import { clearStatementClassCache } from "../../../../utils/tools/permissions"
+import { createTransferCells } from "../../../../utils/notebooks/notebookTransfer"
 import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
 import { buildStatementSlotViews } from "../result-table/statementSlotView"
 import { toChartResult } from "../DrawCanvas/drawCanvasUtils"
@@ -1086,6 +1087,70 @@ describe("CellRefreshEngine", () => {
       expect(deps.setCellResult).not.toHaveBeenCalled()
       const state = engine.getState("c1")
       expect(state?.settledKey).toBe(state?.queriesKey)
+    })
+
+    it("fetches newly available rows when opening a chart after an empty notebook run", async () => {
+      // Given an ordinary cell with a successful zero-row Run result
+      const sql = "select x, y from readings"
+      const chart = drawCell("c1", sql, false)
+      cellResults.set(chart.id, {
+        ...dqlCellResult(sql),
+        results: [{ ...dqlResult(sql), type: "dql", dataset: [], count: 0 }],
+      })
+      syncOnScreen([{ ...chart, mode: undefined }])
+      await flushAsync()
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+
+      // When rows become available and the user opens the chart for the same SQL
+      const rows = [
+        [1, 12],
+        [2, 24],
+      ]
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        dataset: rows,
+        count: 2,
+      })
+      syncOnScreen([chart])
+      await flushAsync()
+
+      // Then Draw issues one fresh read and settles on the new rows
+      expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+      expect(deps.executeSingle).toHaveBeenCalledWith(
+        sql,
+        expect.any(AbortSignal),
+        10_000,
+        { background: true },
+      )
+      expect(toChartResult(cellResults.get(chart.id), [sql])).toMatchObject({
+        kind: "settled",
+        results: [{ dataset: rows }],
+      })
+      expect(engine.getState(chart.id)?.settledKey).toBe(sql)
+    })
+
+    it("keeps a captured empty editor result when transferred directly as a chart", async () => {
+      // Given an editor result captured by the Chart in notebook action
+      const sql = "select x, y from readings"
+      const [chart] = createTransferCells([
+        {
+          sql,
+          mode: "draw",
+          result: { ...dqlResult(sql), type: "dql", dataset: [], count: 0 },
+        },
+      ])
+      harness.beginLoadOnRequest()
+
+      // When the new notebook hydrates the captured result
+      const captured = chart.result!
+      syncOnScreen([{ ...chart, result: undefined }])
+      harness.settleLoad(chart.id, captured)
+      await flushAsync()
+
+      // Then it shows that empty result without rerunning the editor query
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+      expect(cellResults.get(chart.id)).toBe(captured)
+      expect(engine.getState(chart.id)?.settledKey).toBe(sql)
     })
 
     it("fetches when the result holds running leftovers from an aborted run", async () => {

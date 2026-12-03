@@ -107,7 +107,7 @@ export const createTransferCells = (
       ...(result
         ? {
             result: {
-              results: [result],
+              results: [draw ? { ...result, capturedForChart: true } : result],
               activeResultIndex: 0,
               timestamp: result.fetchedAt ?? Date.now(),
             },
