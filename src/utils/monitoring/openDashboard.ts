@@ -3,21 +3,17 @@ import {
   MAX_BUFFER_NAME_LENGTH,
   type Buffer,
 } from "../../store/buffers"
-import type { EditorContext } from "../../providers/EditorProvider"
-import {
-  isMonitoringDashboard,
-  monitoringTargetKey,
-  monitoringTemplateId,
-} from "./identity"
+import type { AddOrReuseBuffer } from "../../providers/EditorProvider"
+import { findOpenExampleCopy } from "../examples/findOpenExampleCopy"
+import { monitoringTargetKey, monitoringTemplateId } from "./identity"
 import type { MonitoringTarget, MonitoringRefreshSchedule } from "./types"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { SessionEndedError } from "../../modules/OAuth2/session"
-import type { NotebookCell } from "../../store/notebook"
 import {
   cellsToRunAfterApply,
   type CellRunOutcome,
 } from "../notebooks/runCellsAfterApply"
-import { runCellsRetryingOpened } from "../notebooks/runCellsRetryingOpened"
+import { runConsoleCells } from "../notebooks/runConsoleCells"
 
 export type MonitoringRequest = {
   target: MonitoringTarget
@@ -35,19 +31,21 @@ export type MonitoringOpenResult = {
 
 const requests = new Map<string, Promise<MonitoringOpenResult | undefined>>()
 
-// Web Locks also serialize separate browser tabs
-// sharing this IndexedDB; the fresh lookup inside the lock is authoritative.
-// Like an example dashboard, only an open, unedited dashboard is reused. An
-// edited or archived one has left the template (`templateId` is gone) and is
-// the user's notebook, so the button then creates a fresh dashboard.
-// A created dashboard is filled the way apply_notebook_state fills an agent's
-// notebook: the state is committed, then its run-mode cells run before the
-// caller activates it. Charts draw themselves once it is shown.
+// Web Locks also serialize separate browser tabs sharing this IndexedDB
+// where the console runs in a secure context. Like an example dashboard, only
+// an open, unedited dashboard of the same template version and table is
+// reused (findOpenExampleCopy, the rule addOrReuseBuffer applies inside its
+// store transaction). An edited or archived one has left the template
+// (`templateId` is gone) and is the user's notebook, so the button then
+// creates a fresh dashboard.
+// A created dashboard is filled like an example dashboard: the tab is added,
+// then its grid cells run as the console's automatic run (runConsoleCells)
+// before the caller activates it. Charts draw themselves once it is shown.
 // `onProgress` fires once this call creates a dashboard, so a caller never
 // shows progress for just activating an open one.
 export const openMonitoringDashboard = (
   request: MonitoringRequest,
-  addBuffer: EditorContext["addBuffer"],
+  addOrReuseBuffer: AddOrReuseBuffer,
   onProgress?: () => void,
 ): Promise<MonitoringOpenResult | undefined> => {
   const key = monitoringTargetKey(request.target)
@@ -60,37 +58,20 @@ export const openMonitoringDashboard = (
   const requireSession = () => {
     if (!session.isCurrent()) throw new SessionEndedError()
   }
-  // A tab closed meanwhile fails its runs as deleted or archived, which is not
-  // reported.
-  const firstRuns = (
-    bufferId: number,
-    toRun: NotebookCell[],
-  ): Promise<CellRunOutcome[]> =>
-    runCellsRetryingOpened(
-      bufferId,
-      toRun.map((cell) => ({ cellId: cell.id, sql: cell.value })),
-      abort.signal,
-      { kind: "autoRun", initiator: "user" },
-    )
   const open = async (): Promise<MonitoringOpenResult | undefined> => {
     requireSession()
-    const buffers = await bufferStore.getAll()
-    requireSession()
     const templateId = monitoringTemplateId(request.target.kind)
-    const existing = buffers.find(
-      (buffer) =>
-        buffer.id !== undefined &&
-        buffer.notebookViewState &&
-        isMonitoringDashboard(buffer) &&
-        buffer.templateId === templateId &&
-        !buffer.archived &&
-        !buffer.isTemporary &&
-        // The lock key ignores case, but the dashboard SQL matches the name
-        // exactly: a table re-created under another case needs its own.
-        buffer.monitoring?.target.name === request.target.name,
+    // Read before building, so that activating an open dashboard shows no
+    // progress and loads no templates. The lock key ignores case, but the
+    // dashboard SQL matches the name exactly: a table re-created under
+    // another case needs its own.
+    const existing = findOpenExampleCopy(
+      await bufferStore.getAll(),
+      templateId,
+      request.target,
     )
-    if (existing) return { buffer: existing, outcome: "reused" }
     requireSession()
+    if (existing) return { buffer: existing, outcome: "reused" }
     onProgress?.()
     // The templates are a separate chunk, loaded only to create a dashboard.
     const { buildMonitoringDashboard } = await import("./dashboard")
@@ -104,7 +85,7 @@ export const openMonitoringDashboard = (
       0,
       MAX_BUFFER_NAME_LENGTH,
     )
-    const buffer = await addBuffer(
+    const added = await addOrReuseBuffer(
       {
         label,
         notebookViewState,
@@ -114,10 +95,22 @@ export const openMonitoringDashboard = (
       { activate: false, signal: abort.signal },
     )
     requireSession()
-    if (buffer?.id === undefined) return undefined
-    const runs = await firstRuns(
-      buffer.id,
-      cellsToRunAfterApply(buffer.notebookViewState?.cells ?? []),
+    const bufferId = added?.buffer.id
+    if (added === undefined || bufferId === undefined) return undefined
+    const { buffer } = added
+    // Another console tab added this table's dashboard meanwhile, without a
+    // Web Lock to wait on: that tab runs its cells.
+    if (added.reused) return { buffer, outcome: "reused" }
+    // The console's automatic run: a cell whose result was dropped because
+    // the tab was opened, left or switched away from mid-run runs once more,
+    // as nothing else would run it (its auto-refresh only starts once the
+    // cell has a result). The caller reports the cells left without one.
+    const runs = await runConsoleCells(
+      bufferId,
+      cellsToRunAfterApply(buffer.notebookViewState?.cells ?? []).map(
+        (cell) => cell.id,
+      ),
+      abort.signal,
     )
     return { buffer, outcome: "created", runs }
   }

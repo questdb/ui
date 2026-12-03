@@ -553,8 +553,19 @@ Cypress.Commands.add("selectRange", (startPos, endPos) => {
 })
 
 Cypress.Commands.add("createNotebook", () => {
-  cy.get(".chrome-tabs .new-tab-button").click()
-  cy.getByDataHook("new-tab-notebook").click()
+  // The checks below also pass on a notebook that is already open, so first
+  // wait for the new tab to become the active one
+  cy.get(".chrome-tab[active]")
+    .invoke("attr", "data-tab-id")
+    .then((previousTabId) => {
+      cy.get(".chrome-tabs .new-tab-button").click()
+      cy.getByDataHook("new-tab-notebook").click()
+      cy.get(".chrome-tab[active]").should(
+        "not.have.attr",
+        "data-tab-id",
+        previousTabId,
+      )
+    })
   cy.getByDataHook("notebook-toolbar").should("be.visible")
   cy.getByDataHook("cell-editor-shimmer").should("not.exist")
   cy.getByDataHook("cell-grid-shimmer").should("not.exist")
@@ -910,6 +921,42 @@ Cypress.Commands.add("getEditorTabs", () => {
 
 Cypress.Commands.add("getEditorTabByTitle", (title) => {
   return cy.get(`.chrome-tab[data-tab-title="${title}"]`)
+})
+
+// Right after a load the editor is first laid out over the side panel and
+// then beside it, and its tabs take their widths a frame or two later. A drag
+// measured in between misses its target. Waits until the tab bar is beside
+// the open side panel (`panelHook`: "schema-tree" or "tabs-panel") and the
+// tab titled `title` has kept its place for five animation frames.
+Cypress.Commands.add("waitForTabBarLayout", (title, panelHook) => {
+  cy.get(".chrome-tabs-ready").should("be.visible")
+  cy.getByDataHook(panelHook).should(($panel) => {
+    const tabBar = $panel[0].ownerDocument.querySelector(".chrome-tabs")
+    expect(tabBar.getBoundingClientRect().left).to.be.at.least(
+      $panel[0].getBoundingClientRect().right,
+    )
+  })
+  cy.window().then(
+    (win) =>
+      new Cypress.Promise((resolve) => {
+        let previous = null
+        let stableFrames = 0
+        const check = () => {
+          const rect = JSON.stringify(
+            win.document
+              .querySelector(
+                `.chrome-tab[data-tab-title="${title}"] .chrome-tab-drag-handle`,
+              )
+              .getBoundingClientRect(),
+          )
+          stableFrames = rect === previous ? stableFrames + 1 : 0
+          previous = rect
+          if (stableFrames === 5) resolve()
+          else win.requestAnimationFrame(check)
+        }
+        check()
+      }),
+  )
 })
 
 Cypress.Commands.add("openSearchPanel", () => {

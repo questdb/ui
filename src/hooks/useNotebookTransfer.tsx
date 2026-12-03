@@ -1,7 +1,8 @@
 import { useEffect, useReducer } from "react"
 import { toast } from "../components"
-import { useEditor } from "../providers/EditorProvider"
+import { MAX_TABS, useEditor } from "../providers/EditorProvider"
 import { bufferStore, MAX_BUFFER_NAME_LENGTH } from "../store/buffers"
+import { runAllTabLimitMessage } from "../utils/buffers/tabLimit"
 import { buildPersistPayload } from "../scenes/Editor/Notebook/notebookUtils"
 import { partsOf } from "../utils/notebooks/notebookDexieView"
 import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapshot"
@@ -24,9 +25,16 @@ import { authSessionState } from "../modules/OAuth2/authSessionState"
 import { SessionEndedError } from "../modules/OAuth2/session"
 import { NotebookToolError } from "../utils/notebooks/notebookToolError"
 import { notebookFailureReason } from "../utils/notebooks/notebookFailureReason"
+import {
+  movedToAnotherTab,
+  type ReadyInBackgroundCause,
+} from "../utils/notebooks/readyInBackground"
 import { useEditorBusy } from "./useEditorBusy"
+import { useReadyInBackgroundToast } from "./useReadyInBackgroundToast"
 
-// Transfers always create a new notebook next to the source tab.
+// Transfers create a new notebook next to the source tab. A Run all reuses the
+// notebook an earlier Run all of the same script from the same tab created
+// (runAllScript).
 export type NotebookTransferRequest = {
   queries: TransferQuery[]
   source: NotebookTransferSource
@@ -36,8 +44,16 @@ export type NotebookTransferRequest = {
   label?: string
   monitor?: boolean
   compare?: boolean
+  // An extra condition for bringing the notebook to the front, checked with
+  // the transfer's own: the tab active when the transfer started is still
+  // active, and no editor work would be aborted.
   canActivate?: () => boolean
   runBatch?: Omit<NotebookBatch, "cells">
+  // The exact text of the script a Run all runs, with sourceBufferId and
+  // runBatch. The new notebook keeps both; while the notebook an earlier Run
+  // all of this text from that tab created is open and unchanged, the batch
+  // runs there instead, and its own cells run.
+  runAllScript?: string
 }
 
 // One transfer at a time, shared by every instance: "Convert to notebook"
@@ -51,8 +67,10 @@ const setTransferBusy = (busy: boolean) => {
 }
 
 export const useNotebookTransfer = () => {
-  const { addBuffer, buffers, setActiveBuffer } = useEditor()
+  const { addOrReuseBuffer, buffers, setActiveBuffer, getActiveBufferId } =
+    useEditor()
   const isEditorBusy = useEditorBusy()
+  const showReadyInBackground = useReadyInBackgroundToast()
   const [, rerender] = useReducer((count: number) => count + 1, 0)
   const busy = transferBusy
   useEffect(() => {
@@ -67,6 +85,10 @@ export const useNotebookTransfer = () => {
   const transfer = async (request: NotebookTransferRequest): Promise<void> => {
     if (transferBusy) return
     setTransferBusy(true)
+    // The user's tab at the click. The notebook comes to the front only while
+    // that tab is still active; after a switch it stays in the background,
+    // unless the user switched to the new notebook itself.
+    const startedOnBufferId = getActiveBufferId()
     const session = authSessionState.capture()
     const abort = new AbortController()
     const unsubscribe = authSessionState.onEnd(() => abort.abort())
@@ -95,31 +117,45 @@ export const useNotebookTransfer = () => {
       const label = (
         request.label ?? `${sourceBuffer?.label ?? "Query"} – notebook`
       ).slice(0, MAX_BUFFER_NAME_LENGTH)
+      const runAllSource =
+        request.runAllScript !== undefined &&
+        request.runBatch !== undefined &&
+        request.sourceBufferId !== undefined
+          ? { bufferId: request.sourceBufferId, script: request.runAllScript }
+          : undefined
       stage = "create"
-      const created = await addBuffer(
+      const added = await addOrReuseBuffer(
         {
           label,
           notebookViewState: buildPersistPayload(partsOf(view)),
+          ...(runAllSource ? { runAllSource } : {}),
         },
         {
           activate: false,
           afterBufferId: sourceBuffer?.id,
           signal: abort.signal,
+          ...(runAllSource
+            ? { tabLimitMessage: runAllTabLimitMessage(MAX_TABS) }
+            : {}),
         },
       )
-      if (created?.id === undefined) {
+      if (added?.buffer.id === undefined) {
         trackFailure("tab_limit")
         return
       }
       requireSession()
-      const bufferId = created.id
+      const bufferId = added.buffer.id
+      // An earlier Run all's notebook: its stored cells run, and nothing of
+      // the new view is written to it.
+      const reused = added.reused
       notebookId = bufferId
-      void trackEvent(ConsoleEvent.NOTEBOOK_CREATE, {
-        source: request.source,
-        notebookId: bufferId,
-      })
+      if (!reused)
+        void trackEvent(ConsoleEvent.NOTEBOOK_CREATE, {
+          source: request.source,
+          notebookId: bufferId,
+        })
       const savedAt = Date.now()
-      const snapshots = view.cells.flatMap((cell) =>
+      const snapshots = (reused ? [] : view.cells).flatMap((cell) =>
         cell.result
           ? [
               {
@@ -165,16 +201,30 @@ export const useNotebookTransfer = () => {
           "The destination notebook is no longer open.",
         )
       // A script or query started while the results were saved would be
-      // aborted by switching away from the editor. The notebook stays in the
-      // tab bar instead.
-      const canActivate = () =>
-        session.isCurrent() &&
-        !isEditorBusy() &&
-        (request.canActivate?.() ?? true)
+      // aborted by switching away from the editor, and a user who moved to
+      // another tab keeps it. The notebook stays in the tab bar instead. A
+      // user who already opened the notebook gets its batch there.
+      let tabChanged = false
+      const canActivate = () => {
+        tabChanged = movedToAnotherTab(
+          getActiveBufferId(),
+          startedOnBufferId,
+          bufferId,
+        )
+        return (
+          session.isCurrent() &&
+          !isEditorBusy() &&
+          !tabChanged &&
+          (request.canActivate?.() ?? true)
+        )
+      }
+      const batchCells = reused
+        ? (current.notebookViewState?.cells ?? [])
+        : view.cells
       const notebookBatch = request.runBatch
         ? {
             ...request.runBatch,
-            cells: view.cells.map(({ id, value }) => ({ id, sql: value })),
+            cells: batchCells.map(({ id, value }) => ({ id, sql: value })),
           }
         : undefined
       if (
@@ -186,14 +236,19 @@ export const useNotebookTransfer = () => {
         }))
       ) {
         if (!session.isCurrent()) return
-        trackFailure("editor_running")
+        const cause: ReadyInBackgroundCause = tabChanged
+          ? "tab_changed"
+          : "editor_running"
+        trackFailure(cause)
         if (notebookBatch) {
-          toast.info(`${current.label} was created. Its queries haven’t run.`)
+          toast.info(
+            reused
+              ? `The queries haven’t run in ${current.label}.`
+              : `${current.label} was created. Its queries haven’t run.`,
+          )
           return
         }
-        toast.info(
-          `${current.label} is ready. Open its tab once the editor finishes running.`,
-        )
+        showReadyInBackground(bufferId, current.label)
         return
       }
       requireSession()

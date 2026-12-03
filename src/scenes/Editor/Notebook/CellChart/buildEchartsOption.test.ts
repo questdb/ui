@@ -1,10 +1,48 @@
 import { describe, it, expect } from "vitest"
+import { SVGRenderer } from "echarts/renderers"
+import { darkTheme } from "../../../../theme"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   buildEchartsOption,
   type ChartGlobals,
   type ResolvedQuery,
 } from "./buildEchartsOption"
+import { echarts } from "./echartsSetup"
+import { createQuestdbTheme } from "./questdbTheme"
+
+echarts.use([SVGRenderer])
+
+// A server-side ECharts instance with the console's dark chart theme.
+const renderChart = () =>
+  echarts.init(null, createQuestdbTheme(darkTheme.color), {
+    renderer: "svg",
+    ssr: true,
+    width: 800,
+    height: 300,
+  })
+
+// The part of ECharts' model (not public API) that holds drawn elements.
+type ChartModelAccess = {
+  getModel: () => {
+    getSeriesByIndex: (index: number) => {
+      getData: () => {
+        count: () => number
+        getItemGraphicEl: (index: number) => unknown
+      }
+    }
+  }
+}
+
+// The point symbols the first series draws.
+const pointSymbolCount = (chart: ReturnType<typeof renderChart>): number => {
+  const data = (chart as unknown as ChartModelAccess)
+    .getModel()
+    .getSeriesByIndex(0)
+    .getData()
+  let count = 0
+  for (let i = 0; i < data.count(); i++) if (data.getItemGraphicEl(i)) count++
+  return count
+}
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
 
@@ -445,13 +483,118 @@ describe("buildEchartsOption — sparse line series", () => {
     },
   )
 
-  it("keeps a line with two or more values symbol-free", () => {
-    const line = series([
-      ["2026-01-01T00:00:00Z", 184],
-      ["2026-01-01T01:00:00Z", null],
-      ["2026-01-01T02:00:00Z", 248],
+  // ChartRenderer merges each option into the previous one (notMerge false),
+  // so a series that grows past one value must turn its symbols off again
+  // instead of leaving the keys out.
+  it.each([
+    { type: "line", restingSymbol: "circle" },
+    { type: "stepLine", restingSymbol: "circle" },
+    { type: "area", restingSymbol: "none" },
+    { type: "stepArea", restingSymbol: "none" },
+  ])(
+    "switches the symbols of a $type series as it grows and shrinks",
+    ({ type, restingSymbol }) => {
+      // Given a series with one value, then three (one NULL), then one again
+      const one = [["2026-01-01T00:00:00Z", 184]]
+      const several = [
+        ["2026-01-01T00:00:00Z", 184],
+        ["2026-01-01T01:00:00Z", null],
+        ["2026-01-01T02:00:00Z", 248],
+      ]
+
+      // When each is drawn
+      const symbols = [one, several, one].map((dataset) => {
+        const s = series(dataset, type)
+        return { showSymbol: s.showSymbol, symbol: s.symbol }
+      })
+
+      // Then only the single value shows its point; otherwise the symbols are
+      // hidden as in the theme
+      expect(symbols).toEqual([
+        { showSymbol: true, symbol: "circle" },
+        { showSymbol: false, symbol: restingSymbol },
+        { showSymbol: true, symbol: "circle" },
+      ])
+    },
+  )
+
+  it("switches the symbols of each partition series as it grows", () => {
+    // Given a partitioned line where host b has one value, then two
+    const partitioned = (dataset: (string | number | null)[][]) =>
+      seriesList(
+        buildEchartsOption(chart, [
+          resolved({
+            columns: [...columns, col("host", "SYMBOL")],
+            dataset,
+            xColumn: "ts",
+            yColumns: ["ms"],
+            partitionByColumn: "host",
+          }),
+        ]).series,
+      ).map((s) => ({
+        name: s.name,
+        showSymbol: s.showSymbol,
+        symbol: s.symbol,
+      }))
+    const before = partitioned([
+      ["2026-01-01T00:00:00Z", 1, "a"],
+      ["2026-01-01T01:00:00Z", 2, "a"],
+      ["2026-01-01T00:00:00Z", 3, "b"],
     ])
-    expect(line.showSymbol).toBeUndefined()
+
+    // When host b grows to two values
+    const after = partitioned([
+      ["2026-01-01T00:00:00Z", 1, "a"],
+      ["2026-01-01T01:00:00Z", 2, "a"],
+      ["2026-01-01T00:00:00Z", 3, "b"],
+      ["2026-01-01T01:00:00Z", 4, "b"],
+    ])
+
+    // Then each series states its symbols, and b's point goes away
+    expect(before).toEqual([
+      { name: "a", showSymbol: false, symbol: "circle" },
+      { name: "b", showSymbol: true, symbol: "circle" },
+    ])
+    expect(after).toEqual([
+      { name: "a", showSymbol: false, symbol: "circle" },
+      { name: "b", showSymbol: false, symbol: "circle" },
+    ])
+  })
+
+  it("draws the same points after a merge as a fresh chart", () => {
+    // Given a real ECharts chart with the console theme, updated the way
+    // ChartRenderer updates it (setOption with notMerge false)
+    const option = (dataset: (string | number | null)[][]) =>
+      buildEchartsOption(chart, [
+        resolved({ columns, dataset, xColumn: "ts", yColumns: ["ms"] }),
+      ])
+    const one = [["2026-01-01T00:00:00Z", 184]]
+    const three = [
+      ["2026-01-01T00:00:00Z", 184],
+      ["2026-01-01T01:00:00Z", 200],
+      ["2026-01-01T02:00:00Z", 248],
+    ]
+    const merged = renderChart()
+
+    // When the series grows from one value to three, then back to one
+    const drawnPoints: number[] = []
+    for (const dataset of [one, three, one]) {
+      merged.setOption(option(dataset), { notMerge: false })
+      drawnPoints.push(pointSymbolCount(merged))
+    }
+
+    // Then it draws the points a fresh chart of each result draws: the single
+    // value's point, none for the line, the single point again
+    const freshPoints = [one, three, one].map((dataset) => {
+      const fresh = renderChart()
+      fresh.setOption(option(dataset))
+      const count = pointSymbolCount(fresh)
+      fresh.dispose()
+      return count
+    })
+    expect(freshPoints).toEqual([1, 0, 1])
+    expect(drawnPoints).toEqual(freshPoints)
+    merged.dispose()
   })
 
   it("does not add symbols to bars", () => {

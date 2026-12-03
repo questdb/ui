@@ -4,8 +4,9 @@ import type {
   ExampleDashboard,
 } from "../../providers/SettingsProvider/types"
 import { isFreshWorkspace } from "./isFreshWorkspace"
+import { findOpenExampleCopy } from "./findOpenExampleCopy"
 import { hasExampleDashboards } from "./hasExampleDashboards"
-import { exampleTemplateIdOf } from "./exampleIdentity"
+import { tabLimitReachedMessage } from "../buffers/tabLimit"
 
 const TEMPLATE_PARAM = "templateId"
 const FULLSCREEN_PARAM = "fullscreen"
@@ -112,17 +113,12 @@ export const planExampleStartup = (
   }
   const { linkedExample, fetchExample } = link
   if (linkedExample) {
-    const open = buffers.find(
-      (buffer) =>
-        exampleTemplateIdOf(buffer) === linkedExample.id &&
-        !buffer.archived &&
-        !buffer.isTemporary,
-    )
+    const open = findOpenExampleCopy(buffers, linkedExample.id)
     if (open) return { kind: "reuse", buffer: open, example: linkedExample }
     if (buffers.length >= maxTabs) {
       return {
         kind: "stored",
-        error: `Tab limit reached (${maxTabs}). Delete closed tabs from the Tabs panel to free up space.`,
+        error: tabLimitReachedMessage(maxTabs),
         markAutoOpened: false,
       }
     }

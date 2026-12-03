@@ -24,7 +24,43 @@
 
 import { MAX_COLUMN_WIDTH_BOUNDS } from "../../components/ResultGrid/dimensions"
 import type { MaxColumnWidth } from "../../components/ResultGrid/types"
-import type { RunWithSelectionMode } from "./types"
+import { getValue } from "../../utils/localStorage"
+import { StoreKey } from "../../utils/localStorage/types"
+import {
+  LeftPanelType,
+  type LeftPanelState,
+  type RunWithSelectionMode,
+} from "./types"
+
+export const DEFAULT_LEFT_PANEL_WIDTH = 350
+
+const isLeftPanelType = (value: unknown): value is LeftPanelType =>
+  Object.values<unknown>(LeftPanelType).includes(value)
+
+// The user's stored left-panel choice: the panel they showed, or null after
+// they hid it, and its width. Anything else, including an unknown panel from
+// another version, is no choice at all, so the defaults apply.
+export const parseLeftPanelState = (value: string): LeftPanelState | null => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== "object" || parsed === null) return null
+  const { type, width } = parsed as Record<string, unknown>
+  if (type !== null && !isLeftPanelType(type)) return null
+  return {
+    type,
+    width:
+      typeof width === "number" && Number.isFinite(width) && width > 0
+        ? width
+        : DEFAULT_LEFT_PANEL_WIDTH,
+  }
+}
+
+export const readStoredLeftPanelState = (): LeftPanelState | null =>
+  parseLeftPanelState(getValue(StoreKey.LEFT_PANEL_STATE))
 
 export const parseBoolean = (value: string, defaultValue: boolean): boolean =>
   value ? value === "true" : defaultValue

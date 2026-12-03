@@ -1,6 +1,5 @@
 import React, { useMemo, useRef } from "react"
 import type { AutoRefresh, NotebookCell } from "../../../../store/notebook"
-import { useNotebookState } from "../NotebookProvider"
 import {
   SPLIT_HANDLE_PX,
   computeCellHeights,
@@ -34,7 +33,6 @@ const PreviewCellInner = ({
   isMaximized,
   isRunning,
 }: Props) => {
-  const { batchRun } = useNotebookState()
   const headerRef = useRef<HTMLDivElement>(null)
   const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
   const contentMode = useCellContentMode(cell.id)
@@ -51,8 +49,6 @@ const PreviewCellInner = ({
   const spotlightEditorRatio =
     cell.spotlightEditorRatio ?? topHeight / (topHeight + bottomHeight)
   const autoRefresh = resolveAutoRefresh(cell.autoRefresh, autoRefreshDefault)
-  const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
-  const queued = batchRun !== null && batchIndex > batchRun.index
 
   return (
     <CellWrapper
@@ -99,7 +95,6 @@ const PreviewCellInner = ({
             cell={cell}
             contentMode={contentMode}
             expectingResult={expectingResult}
-            queued={queued}
             isFocused={false}
             isRunning={isRunning}
             refreshIntervalMs={autoRefreshIntervalMs(autoRefresh)}

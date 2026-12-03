@@ -20,7 +20,8 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
+  retainedResultStatus?: string
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -39,6 +40,7 @@ export const InlineResultTable: React.FC<Props> = ({
   cellId,
   isRunning,
   onReRun,
+  retainedResultStatus,
   onYieldFocus,
   viewportStore,
   highlightConfig,
@@ -51,10 +53,13 @@ export const InlineResultTable: React.FC<Props> = ({
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
   const showsTabs = !previewing && slots.length > 1
-  // Above a grid, Preview keeps the status line only to report a failed
+  // Above a grid, Preview keeps only a retained batch status or failed
   // refresh; without a grid the status line is the result itself.
   const showsStatus =
-    !previewing || !hasGrid || activeSlot.refreshError !== undefined
+    !previewing ||
+    !hasGrid ||
+    retainedResultStatus !== undefined ||
+    activeSlot.refreshError !== undefined
 
   // A run or an error takes the grid away; the drawer session it carried must
   // not bring the drawer back when a later result mounts a grid again.
@@ -86,6 +91,7 @@ export const InlineResultTable: React.FC<Props> = ({
           cellId={cellId}
           key={`status-${activeSlot.key}`}
           slot={activeSlot}
+          retainedResultStatus={retainedResultStatus}
           onCancelQuery={onCancelQuery}
         />
       )}

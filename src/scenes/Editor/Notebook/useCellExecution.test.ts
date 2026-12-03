@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { trackNotebookExecution } from "../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import { createElement } from "react"
-import { act, create } from "react-test-renderer"
-import { describe, expect, it, vi } from "vitest"
+import { act, render, type RenderResult } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
 import {
@@ -13,6 +14,11 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
   statementRequestLimiter,
 } from "../../../utils/questdb/requestLimiter"
+import {
+  __resetNotebookControllerForTests,
+  noteAgentSwitchedAway,
+  noteNotebookRemoval,
+} from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import {
   abortCellRunsOnUnmount,
@@ -73,23 +79,29 @@ describe("useCellExecution at session end", () => {
         }).runCell
         return null
       }
-      const renderer = create(createElement(Harness))
-      const run = runCell("c1")
-      await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
+      const { unmount } = render(createElement(Harness))
+      let run!: ReturnType<typeof runCell>
+      await act(async () => {
+        run = runCell("c1")
+        await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
+      })
       expect(updateCell).toHaveBeenCalledOnce()
 
       // When logout ends the session before React unmounts the notebook, and
       // the aborted request settles
       act(() => authSessionState.endSession())
-      finish({
-        type: "error",
-        query: sql,
-        columns: [],
-        dataset: [],
-        count: 0,
-        error: SESSION_ENDED_MESSAGE,
-        sessionEnded: true,
-        requestNotSent,
+      await act(async () => {
+        finish({
+          type: "error",
+          query: sql,
+          columns: [],
+          dataset: [],
+          count: 0,
+          error: SESSION_ENDED_MESSAGE,
+          sessionEnded: true,
+          requestNotSent,
+        })
+        await run
       })
 
       // Then the run is superseded: the last good result and run history stay
@@ -99,7 +111,103 @@ describe("useCellExecution at session end", () => {
       })
       expect(updateCell).toHaveBeenCalledOnce()
       expect(persistCellSnapshot).not.toHaveBeenCalled()
-      act(() => renderer.unmount())
+      unmount()
+    },
+  )
+})
+
+describe("useCellExecution when its notebook goes away", () => {
+  // How a notebook's runs end for good, and how the runs report it.
+  const ENDINGS = [
+    {
+      ending: "the user leaves the notebook",
+      end: (view: RenderResult) => view.unmount(),
+      cancelled: "notebook_left",
+    },
+    {
+      ending: "its tab is deleted",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_deleted")
+        view.unmount()
+      },
+      cancelled: "notebook_deleted",
+    },
+    {
+      ending: "its tab is closed into the history",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_archived")
+        view.unmount()
+      },
+      cancelled: "notebook_archived",
+    },
+    {
+      ending: "an agent switches to another tab",
+      end: (view: RenderResult) => {
+        noteAgentSwitchedAway(1)
+        view.unmount()
+      },
+      cancelled: "agent_switched",
+    },
+    {
+      ending: "the session ends",
+      end: () => authSessionState.endSession(),
+      cancelled: "cancelled",
+    },
+  ] as const
+
+  beforeEach(() => __resetNotebookControllerForTests())
+
+  it.each(ENDINGS)(
+    "reports a run still checking its SQL as not started when $ending",
+    async ({ end, cancelled }) => {
+      // Given an automatic run of a cell whose SQL the server is still checking
+      const sql = "select 1"
+      const cellsRef = {
+        current: [{ id: "c1", position: 0, value: sql }] as NotebookCell[],
+      }
+      const validateWithGlobals = vi.fn(
+        (_sql: string, signal?: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            )
+          }),
+      )
+      const executeSingle = vi.fn()
+      let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+      const Harness = () => {
+        runCell = useCellExecution({
+          bufferId: 1,
+          cellsRef,
+          executeSingle,
+          validateWithGlobals,
+          updateCellResult: vi.fn(),
+          updateCell: vi.fn(),
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        }).runCell
+        return null
+      }
+      const view = render(createElement(Harness))
+      const run = runCell("c1", undefined, undefined, true, {
+        kind: "autoRun",
+        initiator: "user",
+      })
+      await vi.waitFor(() => expect(validateWithGlobals).toHaveBeenCalledOnce())
+
+      // When the notebook's runs end this way
+      act(() => end(view))
+
+      // Then the run sent nothing and names why it stopped
+      await expect(run).resolves.toEqual({
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled,
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+      view.unmount()
     },
   )
 })
@@ -249,7 +357,7 @@ describe("per-result refresh telemetry", () => {
         })
         return null
       }
-      const renderer = create(createElement(Harness))
+      const { unmount } = render(createElement(Harness))
       try {
         let promise!: Promise<{ committed: boolean; ok: boolean }>
         await act(async () => {
@@ -281,7 +389,7 @@ describe("per-result refresh telemetry", () => {
           JSON.stringify(vi.mocked(trackNotebookExecution).mock.calls),
         ).not.toContain("private")
       } finally {
-        act(() => renderer.unmount())
+        unmount()
       }
     },
   )

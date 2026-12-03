@@ -1,6 +1,8 @@
 import type { ColorShape } from "../../../../types"
 
 export const CHART_TOOLTIP_CLASS = "qdb-chart-tooltip"
+// The symbol of a line series' points; the theme hides them by default.
+export const LINE_SYMBOL = "circle"
 
 export const createQuestdbTheme = (colors: ColorShape) => {
   const seriesPalette = [
@@ -68,7 +70,7 @@ export const createQuestdbTheme = (colors: ColorShape) => {
       itemStyle: { borderWidth: 0 },
       lineStyle: { width: 1.5 },
       showSymbol: false,
-      symbol: "circle",
+      symbol: LINE_SYMBOL,
       symbolSize: 6,
       smooth: false,
       textStyle: { fontSize: 12 },

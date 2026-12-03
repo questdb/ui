@@ -6,16 +6,24 @@ import type { MonitoringKind, MonitoringTarget } from "./types"
 
 const TEMPLATE_PREFIX = "monitoring:"
 
-// A dashboard's `templateId` names its template, not its table: it is sent
-// with template telemetry, which carries no table names. The table is in
-// `Buffer.monitoring`.
+// The version of the dashboards' structure: their cells, layout, variables
+// and SQL. Bump it in the release that changes what a created dashboard
+// holds. An open, unedited dashboard of another version (or of an id without
+// a version, `monitoring:{kind}`, from before versions) is then not reused:
+// the button creates one with the new structure next to it.
+export const MONITORING_TEMPLATE_VERSION = 1
+
+// A dashboard's `templateId` names its template and that template's version,
+// never its table: it is sent with template telemetry, which carries no table
+// names. The table is in `Buffer.monitoring`.
 export const monitoringTemplateId = (kind: MonitoringKind): string =>
-  `${TEMPLATE_PREFIX}${kind}`
+  `${TEMPLATE_PREFIX}${kind}:v${MONITORING_TEMPLATE_VERSION}`
 
 export const isMonitoringTemplateId = (templateId: string | undefined) =>
   templateId !== undefined && templateId.startsWith(TEMPLATE_PREFIX)
 
-// An open, unedited dashboard: it still has its template's id.
+// An open, unedited dashboard, of any version: it still has its template's
+// id.
 export const isMonitoringDashboard = (buffer: Buffer): boolean =>
   isMonitoringTemplateId(buffer.templateId) && buffer.monitoring !== undefined
 

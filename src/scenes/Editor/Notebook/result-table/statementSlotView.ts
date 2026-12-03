@@ -28,6 +28,15 @@ export type StatementSlotView = {
   timings: Timings | undefined
 }
 
+// A manual round always shows progress. A background poll keeps a slot's
+// settled status (rows, or the last refresh error) steady; a slot with
+// nothing settled to show waits for the poll instead of reading "Not run".
+export const showsRefreshProgress = (slot: StatementSlotView): boolean =>
+  slot.refreshing === "manual" ||
+  (slot.refreshing === "background" &&
+    slot.result === null &&
+    slot.refreshError === undefined)
+
 const resultFetchedAt = (result: SingleQueryResult | null) =>
   result !== null && "fetchedAt" in result ? result.fetchedAt : undefined
 

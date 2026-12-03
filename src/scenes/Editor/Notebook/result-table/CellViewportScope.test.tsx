@@ -77,7 +77,6 @@ const EditCell = () => (
     cell={cell}
     contentMode="full"
     expectingResult
-    queued={false}
     isFocused={false}
     isRunning={false}
     refreshIntervalMs={undefined}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { clamp } from "../../utils/clamp"
 import { closestSlotIndex } from "./tabLayout"
 
@@ -27,7 +28,7 @@ type Callbacks = {
 
 type Options = Layout &
   Callbacks & {
-    containerRef: React.RefObject<HTMLElement>
+    containerRef: React.RefObject<HTMLElement | null>
     // Changes when the reorderable tabs change. A drag in progress is
     // cancelled then: its indices no longer match the tabs.
     tabsKey: string
@@ -47,7 +48,7 @@ class TabDragSession {
   private scrollFrame: number | null = null
 
   constructor(
-    private readonly containerRef: React.RefObject<HTMLElement>,
+    private readonly containerRef: React.RefObject<HTMLElement | null>,
     private readonly getLayout: () => Layout,
     private readonly getCallbacks: () => Callbacks,
     private readonly publish: (drag: TabDragState | null) => void,
@@ -148,7 +149,10 @@ class TabDragSession {
       lastReorderableIndex,
     )
     this.drag = { ...current, toIndex, x: absoluteX }
-    this.publish(this.drag)
+    // Render the tab at the pointer before onDragMove measures it and before
+    // the next frame. React would otherwise schedule a pointermove update for
+    // later: the tab trails the pointer and the glass stays one move behind.
+    flushSync(() => this.publish(this.drag))
     this.getCallbacks().onDragMove()
   }
 

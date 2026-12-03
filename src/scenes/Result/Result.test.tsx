@@ -17,6 +17,7 @@ import { questClient } from "../../utils/questdb/queryClient"
 import { questExecution } from "../../utils/questdb/queryExecution"
 import rootReducer from "../../store/reducers"
 import queryActions from "../../store/Query/actions"
+import { NotificationType } from "../../store/Query/types"
 import { Type } from "../../utils/questdb/types"
 import Result from "./index"
 import { eventBus } from "../../modules/EventBus"
@@ -40,8 +41,7 @@ const renders = vi.hoisted(() => ({ result: 0 }))
 const chart = vi.hoisted(() => ({
   onTransferChange: undefined as ((value: unknown) => void) | undefined,
 }))
-// ResultChart is mounted whenever quick-vis is off, so its renders count
-// Result's.
+// ResultChart is always mounted, so its renders count Result's.
 vi.mock("./ResultChart", () => ({
   ResultChart: ({
     onTransferChange,
@@ -54,7 +54,6 @@ vi.mock("./ResultChart", () => ({
   },
 }))
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
-vi.mock("../../js/console/quick-vis", () => ({ quickVis: () => () => {} }))
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", storage)
@@ -287,6 +286,66 @@ describe("result toolbar notebook action", () => {
     expect(tooltip()).toBeNull()
   })
 
+  it.each([
+    {
+      repeated: false,
+      label: "Add query to notebook",
+      compactLabel: "Add query",
+    },
+    {
+      repeated: true,
+      label: "Auto-refresh in a notebook",
+      compactLabel: "Auto-refresh",
+    },
+  ])(
+    "keeps the grid action independent of the editor error: $label",
+    ({ repeated, label, compactLabel }) => {
+      // Given a successful query whose grid remains visible after another fails
+      const resize = observeToolbar()
+      const store = mountResult()
+      const successful = "select x from long_sequence(10)"
+      act(() => {
+        if (repeated) {
+          store.dispatch(queryActions.recordQueryExecution(successful))
+          store.dispatch(queryActions.recordQueryExecution(successful))
+        }
+        store.dispatch(queryActions.setResult(resultFor(successful), 1))
+        store.dispatch(
+          queryActions.addNotification(
+            {
+              query: "select invalid@0-14",
+              type: NotificationType.ERROR,
+              content: "Invalid column: invalid",
+            },
+            1,
+          ),
+        )
+      })
+
+      // When the user sees the toolbar at full, compact and icon widths
+      resize(850)
+      const action = screen.getByRole("button", { name: label })
+
+      // Then the ordinary label and breakpoints apply even during the error
+      expect(action).toHaveTextContent(label)
+      resize(700)
+      expect(action.textContent).toBe(compactLabel)
+      resize(600)
+      expect(action.textContent).toBe("")
+      act(() => action.focus())
+      expect(screen.getByRole("tooltip")).toHaveTextContent(label)
+
+      // Clearing the active editor error without changing the displayed grid
+      // keeps the label and current toolbar density unchanged.
+      resize(850)
+      act(() => {
+        store.dispatch(queryActions.setActiveNotification(null))
+      })
+      expect(action).toHaveAccessibleName(label)
+      expect(action).toHaveTextContent(label)
+    },
+  )
+
   it("keeps the auto-refresh action distinct from Re-run when only icons fit", () => {
     const resize = observeToolbar()
     const store = mountResult()
@@ -351,27 +410,6 @@ describe("result notebook actions", () => {
 
     const current = store.getState().query.result
     act(() => chart.onTransferChange?.({ ...frame, seed: current }))
-    expect(action("result-add-notebook")).toBeEnabled()
-  })
-
-  // Legacy quick-vis has no chart config to save, so it offers no action.
-  it("offers no chart action in legacy quick-vis, but keeps the grid one", () => {
-    storage.setItem("feature.quickVis", "true")
-    const chartStore = mountResult("chart")
-    act(() => {
-      chartStore.dispatch(
-        queryActions.setResult(resultFor("select x from long_sequence(10)"), 1),
-      )
-    })
-    expect(action("result-add-notebook")).not.toBeInTheDocument()
-    cleanup()
-
-    const gridStore = mountResult("grid")
-    act(() => {
-      gridStore.dispatch(
-        queryActions.setResult(resultFor("select x from long_sequence(10)"), 1),
-      )
-    })
     expect(action("result-add-notebook")).toBeEnabled()
   })
 

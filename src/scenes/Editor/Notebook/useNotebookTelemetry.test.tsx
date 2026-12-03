@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import React from "react"
-import { act, create } from "react-test-renderer"
+import { act, render } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { useNotebookTelemetry } from "./useNotebookTelemetry"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
@@ -15,10 +16,10 @@ describe("notebook event identity", () => {
       emit = useNotebookTelemetry(cell)
       return null
     }
-    const renderer = create(<View cell="old-cell" />)
+    const renderer = render(<View cell="old-cell" />)
     const oldCallback = emit
     owner.id = 9
-    act(() => renderer.update(<View cell="new-cell" />))
+    act(() => renderer.rerender(<View cell="new-cell" />))
     await oldCallback(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_SAVE, {
       chartType: "line",
     })

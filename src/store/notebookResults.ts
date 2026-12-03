@@ -149,46 +149,39 @@ export const pinNotebookSnapshots = (bufferId: number): (() => void) => {
   }
 }
 
+// Results of a tab that no longer exists are dropped, pinned or not, and never
+// take a recency slot. The order of writes cannot prevent them: a mounted
+// notebook saves its held frame on unmount, after its tab and results are
+// deleted, and that row carries the newest savedAt. Tab ids are read in the
+// same transaction, so a tab stored before its first results is never taken
+// for a deleted one.
 export const pruneToRecentNotebooks = async (
   keep: number = MAX_PERSISTED_PASSIVE_NOTEBOOKS,
 ): Promise<void> => {
   try {
-    const bufferIds = await db.notebook_results.orderBy("bufferId").uniqueKeys()
-    if (bufferIds.length <= keep) return
-    await db.transaction("rw", db.buffers, db.notebook_results, async () => {
-      // Snapshots of a deleted notebook take no slot: a late write from its
-      // unmounting provider (a chart frame flushed on teardown) can land after
-      // the delete, and nothing else would ever remove it.
-      const existing = new Set<unknown>(
-        await db.buffers.toCollection().primaryKeys(),
-      )
-      const orphans = new Set(
-        (bufferIds as number[]).filter(
-          (bufferId) => !existing.has(bufferId) && !pinCounts.has(bufferId),
-        ),
-      )
-      if (orphans.size > 0)
-        await db.notebook_results
-          .where("bufferId")
-          .anyOf([...orphans])
-          .delete()
+    await db.transaction("rw", db.notebook_results, db.buffers, async () => {
       const latestByBuffer = new Map<number, number>()
       await db.notebook_results
         .orderBy("savedAt")
         .eachKey((savedAt, { primaryKey }) => {
           // Ascending key order: the last write per buffer is its latest savedAt.
           const [bufferId] = primaryKey
-          if (!orphans.has(bufferId))
-            latestByBuffer.set(bufferId, savedAt as number)
+          latestByBuffer.set(bufferId, savedAt as number)
         })
-      if (latestByBuffer.size <= keep) return
+      const tabIds = new Set(await db.buffers.toCollection().primaryKeys())
+      const deletedTabs = Array.from(latestByBuffer.keys()).filter(
+        (bufferId) => !tabIds.has(bufferId),
+      )
       const staleBuffers = Array.from(latestByBuffer.entries())
-        .filter(([bufferId]) => !pinCounts.has(bufferId))
+        .filter(
+          ([bufferId]) => tabIds.has(bufferId) && !pinCounts.has(bufferId),
+        )
         .sort((a, b) => b[1] - a[1]) // newest first
         .slice(keep) // everything past the `keep` newest passive
         .map(([bufferId]) => bufferId)
-      if (staleBuffers.length === 0) return
-      await db.notebook_results.where("bufferId").anyOf(staleBuffers).delete()
+      const removed = [...deletedTabs, ...staleBuffers]
+      if (removed.length === 0) return
+      await db.notebook_results.where("bufferId").anyOf(removed).delete()
     })
   } catch (error) {
     console.warn("Failed to prune notebook result snapshots", error)

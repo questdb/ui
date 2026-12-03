@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useLayoutEffect } from "react"
 import { useDispatch } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -9,20 +9,16 @@ import Result from "../Result"
 import Schema from "../Schema"
 import { ScreenSize, useScreenSize } from "../../hooks"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
+import { readStoredLeftPanelState } from "../../providers/LocalStorageProvider/utils"
 import { StoreKey } from "../../utils/localStorage/types"
-import { getValue } from "../../utils/localStorage"
 import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { useSelector } from "react-redux"
 import { actions, selectors } from "../../store"
+import type { StoreShape } from "../../store/types"
 import { Sidebar } from "../../components/Sidebar"
 import { Navigation } from "../../components/Sidebar/navigation"
 import { Database2, FileSearch } from "../../components/icons"
-import {
-  CardsThreeIcon,
-  ChartLineIcon,
-  GridNineIcon,
-} from "@phosphor-icons/react"
-import { ResultViewMode } from "./types"
+import { CardsThreeIcon, GridNineIcon } from "@phosphor-icons/react"
 import { SIDEBAR_ICON_SIZE } from "../../consts"
 import { PrimaryToggleButton } from "../../components"
 import { Import } from "./import"
@@ -36,6 +32,11 @@ import { LeftPanelType } from "../../providers/LocalStorageProvider/types"
 import { AIStatusIndicator } from "../../components/AIStatusIndicator"
 import { ConsoleChrome, useFullscreen } from "../Layout/fullscreen"
 import { useActiveBufferSummary } from "../../providers/EditorProvider"
+import { useNotebookTransfer } from "../../hooks/useNotebookTransfer"
+import { ChartInNotebookButton } from "./ChartInNotebookButton"
+import { Type } from "../../utils/questdb"
+import { toTransferResult } from "../../utils/notebooks/notebookTransfer"
+import { NotificationType } from "../../store/Query/types"
 
 const Root = styled.div`
   display: flex;
@@ -98,23 +99,6 @@ const Wrapper = styled.div`
   border-right: 1px solid ${({ theme }) => theme.color.borderSubtle};
 `
 
-const viewModes: {
-  icon: React.ReactNode
-  mode: ResultViewMode
-  tooltipText: string
-}[] = [
-  {
-    icon: <GridNineIcon size={SIDEBAR_ICON_SIZE} />,
-    mode: "grid",
-    tooltipText: "Grid",
-  },
-  {
-    icon: <ChartLineIcon size={SIDEBAR_ICON_SIZE} />,
-    mode: "chart",
-    tooltipText: "Chart",
-  },
-]
-
 const Console = () => {
   const fullscreen = useFullscreen()
   const dispatch = useDispatch()
@@ -124,6 +108,7 @@ const Console = () => {
     updateSettings,
     leftPanelState,
     updateLeftPanelState,
+    applyDefaultLeftPanelState,
     aiChatPanelWidth,
     updateAiChatPanelWidth,
   } = useLocalStorage()
@@ -132,7 +117,29 @@ const Console = () => {
   const activeBottomPanel = useSelector(selectors.console.getActiveBottomPanel)
   const { consoleConfig } = useSettings()
   const resultSource = useSelector(selectors.query.getResultSource)
+  // A failed query can leave the preceding grid visible.
+  const queryErrorActive = useSelector(
+    (state: StoreShape) =>
+      selectors.query.getActiveNotification(state)?.type ===
+      NotificationType.ERROR,
+  )
   const activeBufferSummary = useActiveBufferSummary()
+  const { transfer, busy: transferBusy } = useNotebookTransfer()
+  const resultPanelActive = activeBottomPanel === "result"
+  const openChartInNotebook = () => {
+    if (queryErrorActive || result?.type !== Type.DQL || !resultSource) return
+    void transfer({
+      queries: [
+        {
+          sql: result.query,
+          result: toTransferResult(result, resultSource.fetchedAt),
+          mode: "draw",
+        },
+      ],
+      source: "result_chart",
+      sourceBufferId: resultSource.bufferId,
+    })
+  }
   // A notebook uses the full workspace, so the SQL editor's result stays
   // mounted but hidden for the return trip. A result produced while the
   // notebook is active (e.g. an AI chat run) belongs to it and is shown.
@@ -146,20 +153,18 @@ const Console = () => {
   const isTabsPanelOpen = leftPanelState.type === LeftPanelType.TABS
 
   // Showcase deployments (console-configuration.json ships example dashboards)
-  // open the Tabs panel on the first visit, so the examples are the first thing
-  // a visitor sees. Once the user has toggled any panel, their choice wins. A
-  // link that opens a dashboard in Fullscreen shows only the dashboard.
+  // open the Tabs panel, so the examples are the first thing a visitor sees,
+  // until a left-panel choice is stored (a narrow window's hide is one); a
+  // stored choice always wins. The default is not stored: it is not the
+  // user's choice.
   const showcase = hasExampleDashboards(consoleConfig)
-  useEffect(() => {
-    if (!showcase || fullscreen || getValue(StoreKey.LEFT_PANEL_STATE) !== "")
-      return
-    if (leftPanelState.type !== LeftPanelType.TABS) {
-      updateLeftPanelState({
-        type: LeftPanelType.TABS,
-        width: leftPanelState.width,
-      })
-    }
-  }, [showcase])
+  useLayoutEffect(() => {
+    if (!showcase || fullscreen || readStoredLeftPanelState() !== null) return
+    applyDefaultLeftPanelState({
+      type: LeftPanelType.TABS,
+      width: leftPanelState.width,
+    })
+  }, [showcase, fullscreen])
 
   const toggleTabsPanel = () => {
     if (!isTabsPanelOpen) {
@@ -171,7 +176,6 @@ const Console = () => {
     })
   }
 
-  const [resultViewMode, setResultViewMode] = useState<ResultViewMode>("grid")
   const resultRef = React.useRef<HTMLDivElement>(null)
   const importRef = React.useRef<HTMLDivElement>(null)
   const horizontalSplitterRef = React.useRef<AllotmentHandle>(null)
@@ -196,7 +200,7 @@ const Console = () => {
   // Import). It applies when its tab is shown again. The first render applies
   // too, so a console mounted on a notebook tab (e.g. after signing in again)
   // corrects a panel left by the previous session.
-  const appliedResultRef = React.useRef<{ result: typeof result }>()
+  const appliedResultRef = React.useRef<{ result: typeof result }>(undefined)
   const mountResultRef = React.useRef(result)
   useEffect(() => {
     const applied = appliedResultRef.current
@@ -231,9 +235,10 @@ const Console = () => {
     if (shrankInto(ScreenSize.LG) || shrankInto(ScreenSize.SM)) {
       dispatch(actions.console.closeSidebar())
     }
+    // Stored like the user's own close: a wider window or a later visit
+    // shows no panel, and the showcase default no longer applies.
     if (shrankInto(ScreenSize.MD) || shrankInto(ScreenSize.SM)) {
       updateLeftPanelState({ type: null, width: leftPanelState.width })
-      setSearchPanelOpen(false)
     }
   }, [screenSize])
 
@@ -327,45 +332,39 @@ const Console = () => {
                     </Navigation>
                   </Tooltip>
                   <SidebarSpacer />
-                  {result &&
-                    !hideResult &&
-                    viewModes.map(({ icon, mode, tooltipText }) => (
-                      <Tooltip
-                        key={mode}
-                        placement="right"
-                        content={tooltipText}
-                      >
+                  {result && !hideResult && (
+                    <>
+                      <Tooltip placement="right" content="Grid">
                         <Navigation
-                          aria-label={`${tooltipText} result panel`}
-                          aria-pressed={
-                            activeBottomPanel === "result" &&
-                            resultViewMode === mode
-                          }
-                          data-hook={`${mode}-panel-button`}
+                          aria-label="Grid result panel"
+                          aria-pressed={resultPanelActive}
+                          data-hook="grid-panel-button"
                           direction="left"
                           onClick={() => {
-                            const isActive =
-                              activeBottomPanel === "result" &&
-                              resultViewMode === mode
                             void trackEvent(ConsoleEvent.PANEL_BOTTOM_SWITCH, {
-                              panel: isActive ? "zeroState" : mode,
+                              panel: resultPanelActive ? "zeroState" : "grid",
                             })
                             dispatch(
                               actions.console.setActiveBottomPanel(
-                                isActive ? "zeroState" : "result",
+                                resultPanelActive ? "zeroState" : "result",
                               ),
                             )
-                            setResultViewMode(mode)
                           }}
-                          selected={
-                            activeBottomPanel === "result" &&
-                            resultViewMode === mode
-                          }
+                          selected={resultPanelActive}
                         >
-                          {icon}
+                          <GridNineIcon size={SIDEBAR_ICON_SIZE} />
                         </Navigation>
                       </Tooltip>
-                    ))}
+                      {result.type === Type.DQL &&
+                        resultSource &&
+                        !queryErrorActive && (
+                          <ChartInNotebookButton
+                            busy={transferBusy}
+                            onOpen={openChartInNotebook}
+                          />
+                        )}
+                    </>
+                  )}
                   <Tooltip
                     placement="right"
                     content={
@@ -465,7 +464,7 @@ const Console = () => {
                     <Tab ref={resultRef}>
                       {result && (
                         <Result
-                          viewMode={resultViewMode}
+                          viewMode="grid"
                           canRerun={activeBufferSummary.canRerunResult}
                         />
                       )}

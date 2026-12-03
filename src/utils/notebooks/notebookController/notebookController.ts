@@ -16,6 +16,7 @@ import type {
 } from "../../../scenes/Editor/Notebook/cellSizing"
 import {
   type CellRunOutcome,
+  AGENT_OPENING_WAYS,
   CELL_CHANGED_BEFORE_RUN_NOTE,
   CELL_CHANGED_MID_RUN_NOTE,
   summarizeCellResults,
@@ -55,6 +56,7 @@ import {
 } from "../notebookHeadlessRun"
 import type { RunCellGate, RunDenialCode } from "../../tools/permissions"
 import type { NotebookTransitionResult } from "./notebookTransitions"
+import { getMountEpoch, mountOpenerSince } from "./bufferOwnership"
 
 // The two NotebookController implementations, side by side. Both expose the same
 // tiny interface — `mutate` runs a transition, `readView` reads the document,
@@ -76,15 +78,26 @@ export type RunCellSummary = {
   deniedCode?: RunDenialCode
   skipped?: string
   // A run whose result was not recorded because the notebook changed under
-  // it: the user opened it ("mounted"), or edited it or the cell.
-  interruption?: "mounted" | "user_changed" | "cell_changed"
+  // it: the user opened it ("mounted"), the agent's own tab tool opened it
+  // ("agent_opened": activate_tab or activate_notebook, or archive_tab or
+  // delete_tab of the active tab), or the user edited it or the cell.
+  interruption?: "mounted" | "agent_opened" | "user_changed" | "cell_changed"
+  // A background run whose result could not be recorded: the browser's
+  // storage is full.
+  storageFull?: true
 }
+
+// `initiator: "user"` marks an edit the console makes for the user (a query
+// added to a notebook): like a run with that initiator, it is not reported as
+// an agent change. Agent edits leave it unset.
+type NotebookMutateOptions = { initiator?: "user" }
 
 // Runs a transition against the bound document and resolves its result. A
 // transition's typed throw (unknown_cell, last_cell, …) surfaces as a rejection,
 // identically on both routes.
 export type NotebookMutate = <T>(
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
+  options?: NotebookMutateOptions,
 ) => Promise<T>
 
 // For the transitions that size a result pane: they also receive the cell
@@ -301,6 +314,7 @@ export const createNotebookController = (
         return {
           ...summarizeCellResults(undefined),
           unverified: true,
+          interruption: "cell_changed",
           note: CELL_CHANGED_BEFORE_RUN_NOTE,
         }
       }
@@ -336,10 +350,20 @@ export const createNotebookController = (
         return cancelledBeforeLaunchSummary(cancelled)
       }
       if (superseded || cellChanged || resultCleared) {
+        // Every run the runner did not record names why: a newer run or a
+        // cleared result when nothing aborted it, or its changed SQL.
+        const cause =
+          cancelled ??
+          (superseded
+            ? "superseded"
+            : resultCleared
+              ? "result_cleared"
+              : undefined)
         return {
           ...summarizeCellResults(undefined),
           unverified: true,
-          ...(cancelled !== undefined ? { cancelled } : {}),
+          ...(cause !== undefined ? { cancelled: cause } : {}),
+          ...(cellChanged ? { interruption: "cell_changed" as const } : {}),
           note: notStarted
             ? CELL_CHANGED_BEFORE_RUN_NOTE
             : resultCleared
@@ -397,19 +421,25 @@ export const createDexieNotebookController = (
   // means the seed is queued ahead of this write and won't see it — the mounted
   // provider would then persist over it. If the claim lands after this write is
   // enqueued, the seed is ordered behind it and the write survives, so we allow
-  // it. Checked before enqueue to keep that ordering decisive.
+  // it. Checked before enqueue to keep that ordering decisive. The error
+  // names who opened the notebook: the one whose session holds it now.
   const requireUnclaimed = (): void => {
     if (deps.isBufferClaimed()) {
+      const opened =
+        mountOpenerSince(bufferId, getMountEpoch(bufferId)) === "agent"
+          ? `The agent opened notebook ${bufferId} (${AGENT_OPENING_WAYS})`
+          : `The user opened notebook ${bufferId}`
       throw new NotebookToolError(
         "mounted_mid_edit",
-        `The user opened notebook ${bufferId} while this edit was in flight; ` +
-          "nothing was changed. Call get_notebook_state to re-sync, then retry.",
+        `${opened} while this edit was in flight; nothing was changed. ` +
+          "Call get_notebook_state to re-sync, then retry.",
       )
     }
   }
 
   const runMutation = async <T>(
     produce: (parts: ViewParts) => Promise<NotebookTransitionResult<T>>,
+    { initiator }: NotebookMutateOptions = {},
   ): Promise<T> => {
     requireActive()
     requireUnclaimed()
@@ -474,11 +504,13 @@ export const createDexieNotebookController = (
         }
       },
     )
-    emitAgentEdit({ bufferId, cellId: touchedCellId })
+    if (initiator !== "user") {
+      emitAgentEdit({ bufferId, cellId: touchedCellId })
+    }
     return result
   }
-  const mutate: NotebookMutate = (transition) =>
-    runMutation((parts) => Promise.resolve(transition(parts)))
+  const mutate: NotebookMutate = (transition, options) =>
+    runMutation((parts) => Promise.resolve(transition(parts)), options)
   const mutateWithResultStatus: NotebookMutateWithResultStatus = (transition) =>
     runMutation(async (parts) =>
       transition(parts, await loadPassiveResultStatusReader(bufferId)),

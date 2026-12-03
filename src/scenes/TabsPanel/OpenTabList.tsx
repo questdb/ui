@@ -7,7 +7,8 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { TabRow, type LeadingVisibility } from "./TabRow"
 import { BufferIcon } from "./bufferIcon"
-import { RowActions } from "./rowActions"
+import { getTabRowActions } from "./rowActions"
+import { DeleteTabDialog } from "./DeleteTabDialog"
 import { useRowDrag, type RowDragState } from "./useRowDrag"
 import { isOwnActivationKey } from "./keyboard"
 import { useRowActions } from "./useRowActions"
@@ -95,7 +96,6 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
   }
 
   const moveByKeyboard = async (buffer: Buffer, delta: -1 | 1) => {
-    if (!reorderable) return
     const fromIndex = rows.findIndex((b) => b.id === buffer.id)
     const toIndex = fromIndex + delta
     if (toIndex < 0 || toIndex >= rows.length) return
@@ -105,11 +105,10 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
   }
 
   return (
-    <div ref={listRef} role="list" data-hook="tabs-panel-open-list">
+    <div ref={listRef} data-hook="tabs-panel-open-list">
       {rows.map((buffer, index) => (
         <RowSlot
           key={buffer.id}
-          role="listitem"
           data-hook="tabs-panel-open-row"
           style={slotStyleFor(drag, buffer.id as number, index)}
           $sorting={drag !== null}
@@ -134,27 +133,31 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
                 event.preventDefault()
                 void setActiveBuffer(buffer)
               }
-              if (event.altKey && event.key === "ArrowUp") {
+              if (reorderable && event.altKey && event.key === "ArrowUp") {
                 event.preventDefault()
                 void moveByKeyboard(buffer, -1)
               }
-              if (event.altKey && event.key === "ArrowDown") {
+              if (reorderable && event.altKey && event.key === "ArrowDown") {
                 event.preventDefault()
                 void moveByKeyboard(buffer, 1)
               }
             }}
             leading={
               reorderable && (
-                <DragHandle>
+                <DragHandle
+                  data-hook="tabs-panel-open-drag-handle"
+                  title="Drag to reorder tabs"
+                >
                   <DotsSixVerticalIcon size={14} weight="bold" />
                 </DragHandle>
               )
             }
             leadingVisibility={handleVisibilityFor(drag, buffer.id as number)}
-            actions={<RowActions buffer={buffer} actions={rowActions} />}
+            actions={getTabRowActions(buffer, rowActions)}
           />
         </RowSlot>
       ))}
+      <DeleteTabDialog {...rowActions.deleteDialog} />
     </div>
   )
 }

@@ -6,16 +6,14 @@ import React, {
   useRef,
 } from "react"
 import { useLocalStorage } from "../LocalStorageProvider"
-import { LeftPanelType, LeftPanelState } from "../LocalStorageProvider/types"
-import { getValue, setValue } from "../../utils/localStorage"
+import { LeftPanelType } from "../LocalStorageProvider/types"
 import { SearchPanelRef } from "../../scenes/Search/SearchPanel"
-import { StoreKey } from "../../utils/localStorage/types"
 
 export type SearchState = {
   isSearchPanelOpen: boolean
   setSearchPanelOpen: (open: boolean) => void
   toggleSearchPanel: () => void
-  searchPanelRef: React.RefObject<SearchPanelRef>
+  searchPanelRef: React.RefObject<SearchPanelRef | null>
 }
 
 const defaultValues: SearchState = {
@@ -27,7 +25,9 @@ const defaultValues: SearchState = {
 
 const SearchContext = createContext<SearchState>(defaultValues)
 
-export const SearchProvider: React.FC = ({ children }) => {
+export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
   const { leftPanelState, updateLeftPanelState } = useLocalStorage()
   const isSearchPanelOpen = leftPanelState.type === LeftPanelType.SEARCH
   const searchPanelRef = useRef<SearchPanelRef>(null)
@@ -49,30 +49,12 @@ export const SearchProvider: React.FC = ({ children }) => {
     [leftPanelState.width, updateLeftPanelState],
   )
 
-  const toggleSearchPanel = useCallback(() => {
-    const getCurrentState = (): LeftPanelState => {
-      const stored = getValue(StoreKey.LEFT_PANEL_STATE)
-      if (stored) {
-        try {
-          return JSON.parse(stored) as LeftPanelState
-        } catch (e) {
-          return { type: null, width: 350 }
-        }
-      }
-      return { type: null, width: 350 }
-    }
-
-    const currentState = getCurrentState()
-    const isCurrentlyOpen = currentState.type === LeftPanelType.SEARCH
-
-    const newState: LeftPanelState = {
-      type: isCurrentlyOpen ? null : LeftPanelType.SEARCH,
-      width: currentState.width,
-    }
-
-    setValue(StoreKey.LEFT_PANEL_STATE, JSON.stringify(newState))
-    updateLeftPanelState(newState)
-  }, [updateLeftPanelState])
+  // From the panel on screen: the showcase default or another console window
+  // can leave a different panel stored.
+  const toggleSearchPanel = useCallback(
+    () => setSearchPanelOpen(!isSearchPanelOpen),
+    [isSearchPanelOpen, setSearchPanelOpen],
+  )
 
   const handleGlobalSearch = useCallback(
     (event: KeyboardEvent) => {

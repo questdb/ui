@@ -3,6 +3,7 @@ import type { ChartZoomDensity } from "./chartDensity"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ChartConfig, ChartType, SeriesAxis } from "./chartTypes"
 import { MAX_PARTITION_SERIES, classifyColumn } from "./inferChartConfig"
+import { LINE_SYMBOL } from "./questdbTheme"
 
 type Dataset = (boolean | string | number | null)[][]
 
@@ -84,11 +85,10 @@ const resolveSeriesRenderSpec = (type: ChartType) => {
       ? "line"
       : "bar"
   const lineExtras: Record<string, unknown> = {}
-  if (isArea) {
-    lineExtras.areaStyle = {}
-    lineExtras.symbol = "none"
-  }
+  if (isArea) lineExtras.areaStyle = {}
   if (isStep) lineExtras.step = "end"
+  // Areas show no point, not even on hover.
+  const restingSymbol = isArea ? "none" : LINE_SYMBOL
   // Scatter/bar use `large` for big point/bar sets; lines downsample with LTTB.
   const perfExtras: {
     sampling?: "lttb"
@@ -99,7 +99,7 @@ const resolveSeriesRenderSpec = (type: ChartType) => {
     : isScatter
       ? { large: true, animation: false }
       : { large: true }
-  return { seriesType, lineExtras, perfExtras, isStacked }
+  return { seriesType, lineExtras, restingSymbol, perfExtras, isStacked }
 }
 
 const alignValuesToCategoryUnion = (
@@ -128,25 +128,29 @@ const alignRowsToCategoryUnion = (
 
 // The theme hides line symbols and a line needs two points to draw a
 // segment, so a series with fewer than two values (a single sampled bucket)
-// would draw nothing. Show its points instead.
-const sparseLineExtras = (
+// would draw nothing. Show its points instead. Both keys are always set:
+// chart updates merge into the prior option, so an omitted key would keep
+// the points of an earlier sparse result on screen.
+const lineSymbolExtras = (
   seriesType: "line" | "bar" | "scatter",
+  restingSymbol: string,
   data: unknown[],
 ): Record<string, unknown> => {
   if (seriesType !== "line") return {}
   let values = 0
   for (const point of data) {
     const y = Array.isArray(point) ? (point as unknown[])[1] : point
-    if (y !== null && y !== undefined && ++values >= 2) return {}
+    if (y !== null && y !== undefined && ++values >= 2)
+      return { showSymbol: false, symbol: restingSymbol }
   }
-  return { showSymbol: true, symbol: "circle" }
+  return { showSymbol: true, symbol: LINE_SYMBOL }
 }
 
 const buildCartesianSeries = (
   q: ResolvedQuery,
   ctx: SeriesContext,
 ): Series[] => {
-  const { seriesType, lineExtras, perfExtras, isStacked } =
+  const { seriesType, lineExtras, restingSymbol, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type)
   const yAxisIndex = q.axis === "right" ? 1 : 0
   const idx = buildColumnIndexMap(q.columns)
@@ -203,7 +207,7 @@ const buildCartesianSeries = (
           yAxisIndex,
           data,
           ...lineExtras,
-          ...sparseLineExtras(seriesType, data),
+          ...lineSymbolExtras(seriesType, restingSymbol, data),
           ...perfExtras,
           ...(stack ? { stack } : {}),
         })
@@ -232,7 +236,7 @@ const buildCartesianSeries = (
       yAxisIndex,
       data,
       ...lineExtras,
-      ...sparseLineExtras(seriesType, data),
+      ...lineSymbolExtras(seriesType, restingSymbol, data),
       ...perfExtras,
       ...(stack ? { stack } : {}),
     })

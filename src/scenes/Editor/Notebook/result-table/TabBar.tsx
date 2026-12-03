@@ -4,7 +4,10 @@ import { ArrowClockwiseIcon, MinusIcon, Queue } from "@phosphor-icons/react"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { LoadingIconSvg } from "../../Monaco/icons"
-import type { StatementSlotView } from "./statementSlotView"
+import {
+  showsRefreshProgress,
+  type StatementSlotView,
+} from "./statementSlotView"
 import {
   CancelledIcon,
   Tab,
@@ -21,10 +24,11 @@ const truncateQuery = (query: string, maxLen = 30): string => {
     : oneLine
 }
 
-// Keep the last status visible during polling. Manual runs and refreshes
-// still show progress, and a failed refresh shows its error icon.
+// Keep the last status visible during polling. Manual runs and refreshes,
+// and polls of a slot with no status yet, show progress; a failed refresh
+// shows its error icon.
 const SlotIcon: React.FC<{ slot: StatementSlotView }> = ({ slot }) => {
-  if (slot.refreshing === "manual" || slot.result?.type === "running") {
+  if (showsRefreshProgress(slot) || slot.result?.type === "running") {
     return (
       <TabSpinner data-hook="result-tab-loading">
         <LoadingIconSvg />

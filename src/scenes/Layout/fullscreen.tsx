@@ -34,9 +34,9 @@ const ChromeBox = styled.div`
   }
 `
 
-export const ConsoleChrome: React.FC = ({ children }) => (
-  <ChromeBox hidden={useFullscreen()}>{children}</ChromeBox>
-)
+export const ConsoleChrome: React.FC<React.PropsWithChildren> = ({
+  children,
+}) => <ChromeBox hidden={useFullscreen()}>{children}</ChromeBox>
 
 // A docked panel can only show with the console chrome, so opening one ends
 // Fullscreen. Panels that were open before Fullscreen started stay hidden.
@@ -57,7 +57,9 @@ const useExitOnOpenedPanel = (fullscreen: boolean, exit: () => void) => {
   }, [sidebarType, leftPanelType, fullscreen, exit])
 }
 
-export const FullscreenProvider: React.FC = ({ children }) => {
+export const FullscreenProvider: React.FC<React.PropsWithChildren> = ({
+  children,
+}) => {
   const { activeBuffer, buffers } = useEditor()
   const notebook = buffers.find((buffer) => buffer.id === activeBuffer.id)
   const notebookId = notebook?.id

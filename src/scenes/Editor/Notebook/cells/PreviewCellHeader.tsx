@@ -136,7 +136,7 @@ const ResetZoomButton = ({ cellId }: { cellId: string }) => {
 
 const CopySqlButton = ({ sql }: { sql: string }) => {
   const [copied, setCopied] = useState(false)
-  const resetTimerRef = useRef<number>()
+  const resetTimerRef = useRef<number | undefined>(undefined)
 
   const copy = () => {
     void copyToClipboard(sql)
@@ -204,7 +204,7 @@ type Props = {
   showsSql: boolean
   isMaximized: boolean
   isRunning: boolean
-  headerRef: RefObject<HTMLDivElement>
+  headerRef: RefObject<HTMLDivElement | null>
 }
 
 export const PreviewCellHeader = ({

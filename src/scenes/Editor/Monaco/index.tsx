@@ -67,6 +67,7 @@ import {
   normalizeQueryText,
   QueryKey,
   createQueryKey,
+  createDetachedQueryKey,
   parseQueryKey,
   createQueryKeyFromRequest,
   InflightQuery,
@@ -295,8 +296,8 @@ const MonacoEditor = ({
   editorContextRef.current = editorContext
   const { executionRefs, cleanupExecutionRefs } = editorContext
   const {
-    tabsDisabled,
     setTabsDisabled,
+    getTabsDisabled,
     editorRef,
     monacoRef,
     activeBuffer,
@@ -322,7 +323,6 @@ const MonacoEditor = ({
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [scriptConfirmationOpen, setScriptConfirmationOpen] = useState(false)
   const scriptConfirmationOpenRef = useRef(false)
-  const tabsDisabledRef = useRef(false)
   const [shareLinkConfirmation, setShareLinkConfirmation] =
     useState<SharedSqlConfirmation | null>(null)
   const shareLinkRunRef = useRef<(() => void) | null>(null)
@@ -344,7 +344,7 @@ const MonacoEditor = ({
   const pendingQueryRequestRef = useRef<{
     request: Request
     resultSource?: { bufferId?: number }
-  }>()
+  }>(undefined)
   const queriesToRunRef = useRef<Request[]>([])
   const scriptStopRef = useRef(false)
   const stopAfterFailureRef = useRef(true)
@@ -354,6 +354,7 @@ const MonacoEditor = ({
   const requestRef = useRef(request)
   const inflightQueryRef = useRef<InflightQuery | null>(null)
   const runSeqRef = useRef(0)
+  const settledRunCountRef = useRef(0)
   const queryNotificationsRef = useRef(queryNotifications)
   const activeNotificationRef = useRef(activeNotification)
   const canUseAIRef = useRef(canUseAI)
@@ -388,11 +389,14 @@ const MonacoEditor = ({
   const cleanupActionsRef = useRef<(() => void)[]>([])
 
   // A running script keeps the editor locked: its per-query glyphs and
-  // markers are keyed by line, so edits mid-run would shift them.
+  // markers are keyed by line, so edits mid-run would shift them. So does a
+  // shared link's run while its queries are checked: it locks the tabs too.
+  // The lock is read live: a tab switch can render after it was set.
   const syncReadOnly = (editor: editor.IStandaloneCodeEditor) => {
     editor.updateOptions({
       readOnly:
         isRunningScriptRef.current ||
+        getTabsDisabled() ||
         activeBufferRef.current.isTemporary === true,
     })
   }
@@ -622,10 +626,12 @@ const MonacoEditor = ({
     return queriesToRun
   }
 
+  // A run plan binds the editor's model to the live active tab: a switch
+  // swaps the model before React renders it and before activeBufferRef follows.
   const createScriptRunPlan = (
     runAll: boolean,
     queries?: readonly Request[],
-    bufferId = activeBufferRef.current.id,
+    bufferId = editorContextRef.current.getActiveBufferId(),
   ): ScriptRunPlan | undefined => {
     const model = editorRef.current?.getModel()
     if (!model || bufferId === undefined) return
@@ -640,7 +646,7 @@ const MonacoEditor = ({
   }
 
   const isCurrentScriptRunPlan = (plan: ScriptRunPlan) =>
-    activeBufferRef.current.id === plan.bufferId &&
+    editorContextRef.current.getActiveBufferId() === plan.bufferId &&
     editorRef.current?.getModel() === plan.model &&
     plan.model.getVersionId() === plan.modelVersionId
 
@@ -774,6 +780,8 @@ const MonacoEditor = ({
         runBatch: {
           stopAfterFailure: plan.runAll && plan.stopAfterFailure === true,
         },
+        // The model is still the plan's version (isCurrentScriptRunPlan).
+        ...(plan.runAll ? { runAllScript: plan.model.getValue() } : {}),
       })
       return
     }
@@ -881,9 +889,12 @@ const MonacoEditor = ({
     )
     lineMarkingDecorationIdsRef.current = newLineMarkingIds
     if (
-      !["scroll", "script", "query-notifications-sync"].includes(
-        source ?? "",
-      ) &&
+      ![
+        "scroll",
+        "script",
+        "query-notifications-sync",
+        "run-finished",
+      ].includes(source ?? "") &&
       !isRunningScriptRef.current
     ) {
       updateQueryNotification(
@@ -1141,7 +1152,7 @@ const MonacoEditor = ({
         },
         deleteBuffer: (id: number) => editorContextRef.current.deleteBuffer(id),
         addBuffer: () => {
-          if (tabsDisabledRef.current) return
+          if (editorContextRef.current.getTabsDisabled()) return
           void editorContextRef.current.addBuffer()
         },
       }),
@@ -1161,11 +1172,20 @@ const MonacoEditor = ({
         window.clearTimeout(cursorChangeTimeoutRef.current)
       }
 
+      const settledRunCountAtMove = settledRunCountRef.current
       cursorChangeTimeoutRef.current = window.setTimeout(() => {
         syncQueriesToRun(editor, runWithSelectionModeRef.current)
 
         if (monacoRef.current && editorRef.current) {
-          applyLineMarkings(monaco, editor, e.source)
+          // A run that settled after this move has just shown its
+          // notification; the earlier move must not replace it.
+          applyLineMarkings(
+            monaco,
+            editor,
+            settledRunCountRef.current === settledRunCountAtMove
+              ? e.source
+              : "run-finished",
+          )
         }
         cursorChangeTimeoutRef.current = null
       }, 50)
@@ -1820,12 +1840,7 @@ const MonacoEditor = ({
     if (!editor || !monaco) return
     const runPlan = scriptRunPlanRef.current
     scriptRunPlanRef.current = undefined
-    if (
-      !runPlan ||
-      activeBufferRef.current.id !== runPlan.bufferId ||
-      editor.getModel() !== runPlan.model ||
-      runPlan.model.getVersionId() !== runPlan.modelVersionId
-    ) {
+    if (!runPlan || !isCurrentScriptRunPlan(runPlan)) {
       toast.error(
         "The editor changed before the queries could run. Run them again.",
       )
@@ -1902,7 +1917,6 @@ const MonacoEditor = ({
           lastResult.fetchedAt,
         ),
       )
-      eventBus.publish(EventType.MSG_QUERY_DATASET, lastResult.result)
     }
 
     const querySchemaMessageTypes = [
@@ -2027,17 +2041,27 @@ const MonacoEditor = ({
   }, [activeNotification])
 
   useEffect(() => {
-    tabsDisabledRef.current = tabsDisabled
-  }, [tabsDisabled])
-
-  useEffect(() => {
     const gridNotificationKeySuffix = `@${LINE_NUMBER_HARD_LIMIT + 1}-${LINE_NUMBER_HARD_LIMIT + 1}`
+    const previous = queryNotificationsRef.current
     queryNotificationsRef.current = queryNotifications
+    // Grid and script notifications share a key outside the editor's lines;
+    // only a change to a query's own notification moves its glyph. React
+    // batches a script's final dispatches into one render, so the active
+    // notification cannot tell them apart.
+    const editorNotificationChanged = Object.keys({
+      ...previous,
+      ...queryNotifications,
+    }).some(
+      (queryKey) =>
+        !queryKey.endsWith(gridNotificationKeySuffix) &&
+        previous?.[queryKey as QueryKey] !==
+          queryNotifications?.[queryKey as QueryKey],
+    )
     if (
       monacoRef.current &&
       editorRef.current &&
       !contentJustChangedRef.current &&
-      !activeNotification?.query.endsWith(gridNotificationKeySuffix)
+      editorNotificationChanged
     ) {
       applyGlyphsAndLineMarkings(
         monacoRef.current,
@@ -2093,19 +2117,26 @@ const MonacoEditor = ({
       const isRunningExplain = running === RunningType.EXPLAIN
 
       const targetBufferId = activeBufferRef.current.id as number
+      // The active editor owns the execution guard; the tab that produced
+      // the displayed grid owns the refresh result and query log entries.
+      const outputBufferId = captured?.resultSource
+        ? captured.resultSource.bufferId
+        : targetBufferId
 
       if (request?.query) {
         const parentQuery = request.query
         const runStartOffset = getQueryStartOffset(editor, request)
         const runModelVersionId = editor.getModel()?.getVersionId() ?? null
-        const parentQueryKey = createQueryKey(parentQuery, runStartOffset)
+        // A refresh of another tab's result has no position in this editor.
+        const anchoredToEditor = outputBufferId === targetBufferId
+        const parentQueryKey = anchoredToEditor
+          ? createQueryKey(parentQuery, runStartOffset)
+          : createDetachedQueryKey(parentQuery)
         const runSeq = ++runSeqRef.current
         const isCurrentRun = () => runSeqRef.current === runSeq
-        inflightQueryRef.current = createInflightQuery(
-          targetBufferId,
-          parentQuery,
-          runStartOffset,
-        )
+        inflightQueryRef.current = anchoredToEditor
+          ? createInflightQuery(targetBufferId, parentQuery, runStartOffset)
+          : null
         questExecution.markActive(targetBufferId, parentQueryKey, () => {
           if (editorQueryIdRef.current !== null) {
             quest.abort(editorQueryIdRef.current)
@@ -2156,7 +2187,7 @@ const MonacoEditor = ({
                   ),
                   sideContent: <QueryInNotification query={queryToRun} />,
                 },
-                targetBufferId,
+                outputBufferId,
               ),
             )
           }
@@ -2169,6 +2200,7 @@ const MonacoEditor = ({
           if (!isCurrentRun()) {
             return { inflightQuery: null, currentQueryKey: parentQueryKey }
           }
+          settledRunCountRef.current += 1
           if (notificationTimeoutRef.current) {
             window.clearTimeout(notificationTimeoutRef.current)
             notificationTimeoutRef.current = null
@@ -2238,14 +2270,7 @@ const MonacoEditor = ({
             if (result.type === QuestDB.Type.DQL && !isRunningExplain) {
               dispatch(actions.query.recordQueryExecution(result.query))
             }
-            dispatch(
-              actions.query.setResult(
-                result,
-                captured?.resultSource
-                  ? captured.resultSource.bufferId
-                  : targetBufferId,
-              ),
-            )
+            dispatch(actions.query.setResult(result, outputBufferId))
 
             if (
               result.type === QuestDB.Type.DDL ||
@@ -2258,7 +2283,7 @@ const MonacoEditor = ({
                     isExplain: isRunningExplain,
                     content: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2281,7 +2306,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.NOTICE,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2303,10 +2328,9 @@ const MonacoEditor = ({
                     ),
                     sideContent: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
-              eventBus.publish(EventType.MSG_QUERY_DATASET, result)
             }
           })
           .catch((error: ErrorResult) => {
@@ -2332,7 +2356,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               return
@@ -2429,7 +2453,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
             }
@@ -2483,7 +2507,13 @@ const MonacoEditor = ({
   useEffect(() => {
     requestRef.current = request
     if (monacoRef?.current && editorRef?.current) {
-      applyGlyphsAndLineMarkings(monacoRef.current, editorRef.current)
+      // A finished run keeps the notification it has just added, even when
+      // the cursor has left its query; React commits both in one render.
+      applyGlyphsAndLineMarkings(
+        monacoRef.current,
+        editorRef.current,
+        request ? undefined : "run-finished",
+      )
     }
   }, [request])
 
@@ -2722,7 +2752,9 @@ const MonacoEditor = ({
               <Text color="contentPrimary">
                 {isPendingSelectionRun
                   ? `You are about to run ${pendingScriptRunRef.current?.queries?.length ?? 0} selected queries. This action may modify or delete your data permanently.`
-                  : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
+                  : hasMultipleStatements
+                    ? "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently."
+                    : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
               </Text>
               {!isPendingSelectionRun && (
                 <Box gap="1rem" margin="1.6rem 0">

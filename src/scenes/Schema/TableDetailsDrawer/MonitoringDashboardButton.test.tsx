@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest"
-import React from "react"
 import { act } from "@testing-library/react"
-import { useLocalStorage } from "../../../providers/LocalStorageProvider"
 import type { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
+import type { MonitoringTarget } from "../../../utils/monitoring/types"
 import { actions, selectors } from "../../../store"
+import { RunningType } from "../../../store/Query/types"
 import { StoreKey } from "../../../utils/localStorage/types"
-import {
-  LeftPanelType,
-  type LeftPanelState,
-} from "../../../providers/LocalStorageProvider/types"
+import { LeftPanelType } from "../../../providers/LocalStorageProvider/types"
 import {
   catalog,
   click,
@@ -24,16 +21,19 @@ const opener = vi.hoisted(() => ({
     Promise<void>
   >(),
   busy: false,
-  unavailable: false,
+  inFlightTarget: undefined as MonitoringTarget | undefined,
 }))
 vi.mock("../../../hooks/useMonitoringDashboard", () => ({
   useMonitoringDashboard: () => opener,
 }))
 
 describe("drawer monitoring dashboard action", () => {
+  // Opening a dashboard leaves the left panel as the user set it: only the
+  // user, or a narrow window, hides it.
   it.each(["table", "matview"] as const)(
-    "opens the selected %s, closes the left panel and keeps the drawer open",
+    "opens the selected %s, keeping the left panel and the drawer open",
     async (kind) => {
+      // Given the drawer of a %s next to the Data sources panel
       const server = catalog()
       if (kind === "matview") {
         Object.assign(server.matViews[0], {
@@ -42,19 +42,25 @@ describe("drawer monitoring dashboard action", () => {
           timer_interval_unit: "HOUR",
         })
       }
-      opener.open.mockClear()
-      localStorage.setItem(
-        StoreKey.LEFT_PANEL_STATE,
-        JSON.stringify({ type: LeftPanelType.DATASOURCES, width: 420 }),
-      )
+      opener.open.mockClear().mockResolvedValue()
+      const panel = { type: LeftPanelType.DATASOURCES, width: 420 }
+      localStorage.setItem(StoreKey.LEFT_PANEL_STATE, JSON.stringify(panel))
       const name = kind === "table" ? "trades" : "trades_mv"
       const store = await mountDrawer(name, kind)
       expect(hook("monitoring-dashboard")).toBeVisible()
       expect(hook("monitoring-dashboard")).toHaveTextContent(
         "Create monitoring dashboard",
       )
+
+      // When the user creates its dashboard and it opens
       await click("monitoring-dashboard")
-      const [request, isCurrent, onOpened] = opener.open.mock.calls[0]
+      await act(() => opener.open.mock.results[0].value as Promise<void>)
+
+      // Then the open asks for that target only, and the drawer and the
+      // stored left panel stay as they were
+      expect(opener.open).toHaveBeenCalledTimes(1)
+      const [request, isCurrent, ...rest] = opener.open.mock.calls[0]
+      expect(rest).toEqual([])
       expect(request.target).toMatchObject({ kind, name })
       if (kind === "matview")
         expect(request.refreshSchedule).toMatchObject({
@@ -63,60 +69,14 @@ describe("drawer monitoring dashboard action", () => {
           timer_interval_unit: "HOUR",
         })
       expect(isCurrent()).toBe(true)
-      act(() => {
-        onOpened()
-      })
       expect(selectors.console.getActiveSidebar(store.getState())?.type).toBe(
         "tableDetails",
       )
       expect(
         JSON.parse(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)!),
-      ).toEqual({ type: null, width: 420 })
+      ).toEqual(panel)
     },
   )
-
-  it.each([LeftPanelType.SEARCH, null])(
-    "handles left panel state %s without opening or closing the drawer",
-    async (type) => {
-      catalog()
-      opener.open.mockClear()
-      localStorage.setItem(
-        StoreKey.LEFT_PANEL_STATE,
-        JSON.stringify({ type, width: 380 }),
-      )
-      const store = await mountDrawer()
-      await click("monitoring-dashboard")
-      act(() => opener.open.mock.calls[0][2]())
-      expect(
-        JSON.parse(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)!),
-      ).toEqual({ type: null, width: 380 })
-      expect(selectors.console.getActiveSidebar(store.getState())?.type).toBe(
-        "tableDetails",
-      )
-    },
-  )
-
-  it("closes the left panel as it is when the dashboard opens, not as it was at the click", async () => {
-    catalog()
-    opener.open.mockClear()
-    localStorage.setItem(
-      StoreKey.LEFT_PANEL_STATE,
-      JSON.stringify({ type: LeftPanelType.DATASOURCES, width: 420 }),
-    )
-    let setLeftPanel!: (state: LeftPanelState) => void
-    const Probe = () => {
-      setLeftPanel = useLocalStorage().updateLeftPanelState
-      return null
-    }
-    await mountDrawer("trades", "table", "disabled", <Probe />)
-    await click("monitoring-dashboard")
-    // The user resizes the panel while the first queries run.
-    act(() => setLeftPanel({ type: LeftPanelType.DATASOURCES, width: 600 }))
-    act(() => opener.open.mock.calls[0][2]())
-    expect(
-      JSON.parse(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)!),
-    ).toEqual({ type: null, width: 600 })
-  })
 
   // The startup telemetry config read runs once. If it failed, the setting is
   // unknown: the dashboard says so instead of taking it for disabled.
@@ -177,36 +137,72 @@ describe("drawer monitoring dashboard action", () => {
     },
   )
 
+  // Both locks keep the button focusable (aria-disabled): an opening keeps
+  // the focus of the user who pressed it, and a busy editor's reason is read
+  // from the button's tooltip.
   it.each([
-    [{ busy: true, unavailable: false }, "true"],
-    [{ busy: false, unavailable: true }, "false"],
-  ])(
-    "locks the action for %o and reports aria-busy=%s",
-    async (state, ariaBusy) => {
+    { state: "a dashboard is opening", busy: true, running: RunningType.NONE },
+    {
+      state: "the editor runs a query",
+      busy: false,
+      running: RunningType.QUERY,
+    },
+  ])("locks the action while $state", async ({ busy, running }) => {
+    catalog()
+    opener.open.mockClear()
+    opener.busy = busy
+    opener.inFlightTarget = busy ? { kind: "table", name: "trades" } : undefined
+    try {
+      const store = await mountDrawer()
+      act(() => {
+        store.dispatch(actions.query.toggleRunning(running))
+      })
+      expect(hook("monitoring-dashboard")).not.toBeDisabled()
+      expect(hook("monitoring-dashboard")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      )
+      expect(hook("monitoring-dashboard")).toHaveAttribute(
+        "aria-busy",
+        String(busy),
+      )
+      // Only an opening dashboard shows progress.
+      expect(queryHook("monitoring-dashboard-progress") !== null).toBe(busy)
+      await click("monitoring-dashboard")
+      expect(opener.open).not.toHaveBeenCalled()
+    } finally {
+      opener.busy = false
+      opener.inFlightTarget = undefined
+    }
+  })
+
+  it.each([false, true])(
+    "disables another table's action without showing progress (creation started: %s)",
+    async (busy) => {
+      // Given an open for trades while the user is on another table
       catalog()
-      Object.assign(opener, state)
+      opener.open.mockClear()
+      opener.inFlightTarget = { kind: "table", name: "trades" }
+      opener.busy = busy
       try {
-        await mountDrawer()
-        // Busy is locked with aria-disabled; unavailable is natively disabled.
-        if (state.busy) {
-          expect(hook("monitoring-dashboard")).not.toBeDisabled()
-          expect(hook("monitoring-dashboard")).toHaveAttribute(
-            "aria-disabled",
-            "true",
-          )
-        } else {
-          expect(hook("monitoring-dashboard")).toBeDisabled()
-        }
+        await mountDrawer("other", "table")
+
+        // When the user sees and clicks the other table's action
+        await click("monitoring-dashboard")
+
+        // Then the action is disabled and never shows the first table's spinner
+        expect(hook("monitoring-dashboard")).toBeDisabled()
         expect(hook("monitoring-dashboard")).toHaveAttribute(
           "aria-busy",
-          ariaBusy,
+          "false",
         )
-        // Only an opening dashboard shows progress.
-        expect(queryHook("monitoring-dashboard-progress") !== null).toBe(
-          state.busy,
-        )
+        expect(
+          queryHook("monitoring-dashboard-progress"),
+        ).not.toBeInTheDocument()
+        expect(opener.open).not.toHaveBeenCalled()
       } finally {
-        Object.assign(opener, { busy: false, unavailable: false })
+        opener.busy = false
+        opener.inFlightTarget = undefined
       }
     },
   )

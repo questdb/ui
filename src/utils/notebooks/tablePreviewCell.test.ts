@@ -68,4 +68,30 @@ describe("buildTablePreviewCell", () => {
     expect(cell.name).toBe("Latest rows of trades")
     expect(cell.highlightConfig).toBeUndefined()
   })
+
+  it.each([
+    {
+      table: "trades",
+      designatedTimestamp: "timestamp",
+      sql: "SELECT * FROM trades ORDER BY timestamp DESC",
+      title: "Latest rows of trades",
+    },
+    {
+      table: "plain_t",
+      designatedTimestamp: undefined,
+      sql: "SELECT * FROM plain_t",
+      title: "Rows of plain_t",
+    },
+  ])(
+    "titles the cell for the order its SQL reads in ($sql)",
+    ({ table, designatedTimestamp, sql, title }) => {
+      // Given a table with or without a designated timestamp
+      // When the Query action builds its cell
+      const cell = buildTablePreviewCell(table, designatedTimestamp)
+
+      // Then only a newest-first query is titled as the latest rows
+      expect(cell.value).toBe(sql)
+      expect(cell.name).toBe(title)
+    },
+  )
 })

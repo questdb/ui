@@ -1,15 +1,22 @@
-import type { NotebookToolErrorCode } from "./notebookToolError"
+import {
+  NotebookToolError,
+  type NotebookToolErrorCode,
+} from "./notebookToolError"
 import type { ToolExecutionContext } from "../ai/shared"
 
 // Agent-facing recovery texts shared by the in-app dispatcher and the MCP
 // gate — the deny message doubles as the instruction that unblocks the tool.
 
+// Both the console agent and MCP clients receive these hints. A tool one of
+// them lacks (bridge 0.5.0 lacks restore_tab and delete_tab; the console agent
+// lacks get_workspace_state) is named "if you have it", next to a way without
+// it.
 export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
   switch (code) {
     case "archived":
-      return "Notebook is archived. Offer create_notebook, or ask the user to unarchive."
+      return "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry."
     case "deleted":
-      return "The tab no longer exists. Re-read <workspace> (or call get_workspace_state) to pick a valid buffer_id, or call create_notebook to start fresh."
+      return "The tab no longer exists. Re-read <workspace> (call get_workspace_state if you have it) to pick a valid buffer_id, or call create_notebook to start fresh."
     case "unknown_buffer":
       return "The buffer id is unknown. Call create_notebook or confirm the id from <notebook_context>."
     case "not_a_notebook":
@@ -25,11 +32,11 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
     case "last_tab":
       return "This is the only open tab and cannot be closed or deleted. Call create_notebook first, then retry."
     case "tab_limit":
-      return "The tab limit is reached. Tell the user and offer to delete closed tabs (archived: true in <workspace>). Call delete_tab only for tabs the user explicitly agrees to remove, then retry."
+      return "The tab limit is reached. Tell the user and offer to delete closed tabs (archived: true in <workspace>). Delete only the tabs the user explicitly agrees to remove: call delete_tab if you have it, otherwise ask them to delete those tabs from the Tabs panel. Then retry."
     case "last_cell":
       return "A notebook must keep at least one cell. Use update_cell to clear or replace it instead of deleting the last cell."
     case "mounted_mid_edit":
-      return "The user opened the notebook while this edit was in flight. Call get_notebook_state to re-sync, then retry."
+      return "The notebook was opened while this edit was in flight. Call get_notebook_state to re-sync, then retry."
     case "cell_limit":
       return "The notebook is at its cell limit. Delete a cell first, or restructure with apply_notebook_state."
     case "cell_too_large":
@@ -37,7 +44,7 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
     case "persist_failed":
       return "The change is applied in the open notebook but was not saved to local storage. Tell the user to free up space (clear old query history or notebooks). Call get_notebook_state to re-sync; do not repeat the change."
     case "validation":
-      return "Correct the invalid notebook field and retry."
+      return "Fix the request as the message describes, then retry."
     default:
       return "Notebook tool failed."
   }
@@ -54,6 +61,24 @@ const STALE_RETRY_GUIDANCE =
   "get_cell (get_full_content: true) first so the user's edits survive."
 
 type NotebookErrorResult = { content: string; is_error: true }
+
+// What the agent receives for a NotebookToolError, on both surfaces.
+export const notebookToolErrorResult = (
+  error: NotebookToolError,
+): NotebookErrorResult => ({
+  is_error: true,
+  content: JSON.stringify({
+    error_code: error.code,
+    message:
+      error.code === "validation"
+        ? `VALIDATION_ERROR: ${error.message}`
+        : error.message,
+    hint: notebookErrorHint(error.code),
+  }),
+})
+
+export const validationErrorResult = (message: string): NotebookErrorResult =>
+  notebookToolErrorResult(new NotebookToolError("validation", message))
 
 const errorResult = (
   error_code: string,

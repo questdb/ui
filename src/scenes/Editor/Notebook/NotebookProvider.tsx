@@ -8,9 +8,12 @@ import React, {
   useRef,
   useState,
 } from "react"
+import { useDispatch } from "react-redux"
 import { toast } from "../../../components/Toast"
+import { Text } from "../../../components"
+import { actions as storeActions } from "../../../store"
+import { NotificationType } from "../../../store/Query/types"
 import type { MutableRefObject } from "react"
-import { unstable_batchedUpdates } from "react-dom"
 import {
   discardTransferSnapshot,
   hasTransferSnapshot,
@@ -69,6 +72,7 @@ import {
   releaseCellResultPatch,
 } from "./cellSizing"
 import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
   statementKeysFor,
@@ -100,6 +104,7 @@ import {
 } from "../../../store/notebookResults"
 import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
+import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
 import { createValidateWithGlobals } from "./declareUtils"
 import {
@@ -137,7 +142,8 @@ import { formatScriptRunSummary } from "../QueryResult"
 
 type BatchProgress = {
   cellIds: readonly string[]
-  index: number
+  // -1 queues every cell before execution; null means the cells run in parallel.
+  index: number | null
   label?: string
   stopping: boolean
 }
@@ -283,6 +289,10 @@ const createNotebookQueryKey = (
   runId: number,
 ): QueryKey => `notebook:${bufferId}:${cellId}:run-${runId}@0-0` as QueryKey
 
+// The query log entry of the notebook's script runs, one key per notebook.
+const createBatchSummaryQueryKey = (bufferId: number): QueryKey =>
+  `notebook:${bufferId}:script-summary@0-0` as QueryKey
+
 const createNotebookScopeKey = (bufferId: number, cellId: string): string =>
   `notebook:${bufferId}:${cellId}`
 
@@ -302,9 +312,17 @@ export const NotebookProvider: React.FC<{
   initialState: NotebookViewState
   bufferId: number
   preview?: boolean
+  children: React.ReactNode
 }> = ({ initialState, bufferId, preview = false, children }) => {
-  const { updateBuffer, takeNotebookBatch, setTabsDisabled } = useEditor()
+  const {
+    updateBuffer,
+    takeNotebookBatch,
+    notebookBatchQueued,
+    setTabsDisabled,
+    runImportedNotebookCells,
+  } = useEditor()
   const { quest, questExecution } = useContext(QuestContext)
+  const dispatch = useDispatch()
   const batchExecutionRef = useRef<{
     controller: AbortController
     cellIds: ReadonlySet<string>
@@ -396,6 +414,10 @@ export const NotebookProvider: React.FC<{
   })
 
   const { hydrateCells, cellsRef } = store
+  // Use the current persistence callback without restarting a running batch
+  // when the editor provides a new updateBuffer.
+  const updateCellsRef = useRef(store.updateCells)
+  updateCellsRef.current = store.updateCells
 
   useEffect(() => {
     const unpin = pinNotebookSnapshots(bufferId)
@@ -605,14 +627,12 @@ export const NotebookProvider: React.FC<{
           clearSettingsDrawerSessions(cell.id)
         }
       }
-      unstable_batchedUpdates(() => {
-        store.hydrateCells(() => parts.cells)
-        setSettingsState(parts.settings)
-        setMaximizedCellIdState(parts.maximizedCellId)
-        setFocusedCellState(parts.focusedCellId)
-        setNotebookModeState(parts.notebookMode)
-        setFullscreenState(parts.fullscreen)
-      })
+      store.hydrateCells(() => parts.cells)
+      setSettingsState(parts.settings)
+      setMaximizedCellIdState(parts.maximizedCellId)
+      setFocusedCellState(parts.focusedCellId)
+      setNotebookModeState(parts.notebookMode)
+      setFullscreenState(parts.fullscreen)
       const persisted = persistImmediately(parts.cells, true)
       // A deleted cell's in-flight run is discarded, not cancelled: superseding
       // it makes a late completion report the deletion instead of a cleared
@@ -868,6 +888,16 @@ export const NotebookProvider: React.FC<{
     [execution, questExecution, store],
   )
 
+  // Only the batch's own signal can authorize a run of an owned cell.
+  const isBatchOwned = useCallback((cellId: string, signal?: AbortSignal) => {
+    const batch = batchExecutionRef.current
+    return (
+      batch !== null &&
+      batch.cellIds.has(cellId) &&
+      batch.controller.signal !== signal
+    )
+  }, [])
+
   const runCell = useCallback(
     async (
       cellId: string,
@@ -875,24 +905,18 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
-    ) => {
-      const batch = batchExecutionRef.current
-      if (batch?.cellIds.has(cellId) && batch.controller.signal !== signal)
-        return { ok: false, superseded: false, notStarted: true }
+    ): Promise<CellRunOutcome> => {
+      if (isBatchOwned(cellId, signal))
+        return {
+          ok: false,
+          superseded: false,
+          notStarted: true,
+          cancelled: "script_running",
+        }
 
       const runId = ++notebookRunIdRef.current
       const queryKey = createNotebookQueryKey(bufferId, cellId, runId)
       const scopeKey = createNotebookScopeKey(bufferId, cellId)
-      // An automatic run the console starts for the user (e.g. a dashboard's
-      // first run) never replaces a run of the cell already going, the user's
-      // or an agent's.
-      if (
-        gate?.kind === "autoRun" &&
-        gate.initiator === "user" &&
-        (questExecution.getActive(scopeKey) ||
-          questExecution.getPending(scopeKey))
-      )
-        return { ok: false, superseded: true }
 
       const session = authSessionState.capture()
       const startedAt = performance.now()
@@ -916,41 +940,35 @@ export const NotebookProvider: React.FC<{
           track(dismissed ? "cancelled" : notebookRunOutcome(outcome))
           resolve(outcome)
         }
-        const execute = () => {
-          void runCellNow(
-            cellId,
-            queryKey,
-            scopeKey,
-            sql,
-            signal,
-            expectFullValue,
-            gate,
-          ).then(finish, (error: unknown) => {
-            track("error")
-            reject(error)
-          })
-        }
-        const request = () =>
-          questExecution.requestExecution({
+        requestCellRun(
+          questExecution,
+          {
             abort: (reason) => cancelCell(cellId, runCancelReasonOf(reason)),
             bufferId,
-            execute,
+            execute: () => {
+              void runCellNow(
+                cellId,
+                queryKey,
+                scopeKey,
+                sql,
+                signal,
+                expectFullValue,
+                gate,
+              ).then(finish, (error: unknown) => {
+                track("error")
+                reject(error)
+              })
+            },
             onDismiss: () => finish({ ok: false, superseded: false }, true),
             queryKey,
             scopeKey,
-          })
-
-        if (signal) {
-          questExecution.dismissPending(scopeKey)
-          questExecution.abortActiveByScope(scopeKey, "superseded")
-          request()
-          return
-        }
-
-        request()
+          },
+          signal,
+          gate,
+        )
       })
     },
-    [bufferId, cancelCell, questExecution, runCellNow],
+    [bufferId, cancelCell, isBatchOwned, questExecution, runCellNow],
   )
 
   const stopBatchRun = () => {
@@ -1072,6 +1090,7 @@ export const NotebookProvider: React.FC<{
     runCell,
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
+      if (isBatchOwned(cellId)) return Promise.resolve(false)
       // A per-tab rerun is a manual run: it cancels the refresh round, and
       // any COMMIT clears that statement's refresh error — a committed error
       // result is newer than the stale refresh failure it replaces.
@@ -1124,6 +1143,9 @@ export const NotebookProvider: React.FC<{
     applyTransition: applyTransitionPersisted,
   }
 
+  // Takes a batch queued before the notebook mounted, or one queued while it
+  // is on screen. A batch is never queued for the open notebook while a
+  // script holds the tabs, so this never stops a running batch.
   useEffect(() => {
     if (preview) return
     const plan = takeNotebookBatch(bufferId)
@@ -1148,7 +1170,7 @@ export const NotebookProvider: React.FC<{
       once: true,
     })
 
-    const setProgress = (label?: string, index = -1) =>
+    const setProgress = (label?: string, index: number | null = -1) =>
       setBatchRun({ cellIds, index, label, stopping: false })
 
     const runOne = async (
@@ -1183,6 +1205,8 @@ export const NotebookProvider: React.FC<{
 
     const run = async () => {
       let sequentialStartedAt: number | null = null
+      let nextCellIndex = 0
+      let unvisitedMessage = "Not run: the batch stopped."
       let successfulQueries = 0
       let failedQueries = 0
       try {
@@ -1230,7 +1254,7 @@ export const NotebookProvider: React.FC<{
           })
           if (!requiresConfirmation) {
             let remaining = plan.cells.length
-            setProgress(`Running ${remaining} queries`)
+            setProgress(`Running ${remaining} queries`, null)
             const outcomes = await Promise.allSettled(
               plan.cells.map(async (cell) => {
                 try {
@@ -1261,6 +1285,7 @@ export const NotebookProvider: React.FC<{
                       remaining === 1
                         ? "Running 1 query"
                         : `Running ${remaining} queries`,
+                      null,
                     )
                   }
                 }
@@ -1277,6 +1302,7 @@ export const NotebookProvider: React.FC<{
         sequentialStartedAt = Date.now()
         for (const [index, cell] of plan.cells.entries()) {
           if (signal.aborted) break
+          nextCellIndex = index + 1
           setProgress(
             `${successfulQueries + failedQueries}/${cellIds.length} queries completed`,
             index,
@@ -1286,7 +1312,10 @@ export const NotebookProvider: React.FC<{
           if (!outcome?.result) continue
           if (outcome.ok) successfulQueries++
           else failedQueries++
-          if (!outcome.ok && plan.stopAfterFailure) break
+          if (!outcome.ok && plan.stopAfterFailure) {
+            unvisitedMessage = "Skipped: a previous query failed."
+            break
+          }
         }
       } catch (error) {
         if (!signal.aborted)
@@ -1297,18 +1326,52 @@ export const NotebookProvider: React.FC<{
           )
       } finally {
         unsubscribe()
-        batchExecutionRef.current = null
+        if (batchExecutionRef.current === batch)
+          batchExecutionRef.current = null
         if (mounted) {
+          if (sequentialStartedAt !== null && nextCellIndex < cellIds.length) {
+            const unvisited = new Map(
+              plan.cells.slice(nextCellIndex).map(({ id, sql }) => [id, sql]),
+            )
+            // Stamp the run history, not the snapshot. The older rows remain
+            // available, and the diagnosis survives hydration or tab changes.
+            updateCellsRef.current((cells) =>
+              cells.map((cell) =>
+                unvisited.get(cell.id) === cell.value && cell.mode !== "draw"
+                  ? {
+                      ...cell,
+                      lastRunStatus: "cancelled",
+                      lastRunError: unvisitedMessage,
+                    }
+                  : cell,
+              ),
+            )
+          }
           setTabsDisabled(false)
           setBatchRun(null)
           setSharedConfirmation(null)
           if (sequentialStartedAt !== null) {
-            setBatchSummary(
-              formatScriptRunSummary(
-                (Date.now() - sequentialStartedAt) * 1e6,
-                successfulQueries,
-                failedQueries,
-                successfulQueries + failedQueries === cellIds.length,
+            const completed =
+              successfulQueries + failedQueries === cellIds.length
+            const summary = formatScriptRunSummary(
+              (Date.now() - sequentialStartedAt) * 1e6,
+              successfulQueries,
+              failedQueries,
+              completed,
+            )
+            setBatchSummary(summary)
+            // The notebook shows the summary briefly; the query log keeps
+            // it, as it keeps an editor script's.
+            dispatch(
+              storeActions.query.addNotification(
+                {
+                  query: createBatchSummaryQueryKey(bufferId),
+                  content: <Text color="contentPrimary">{summary}</Text>,
+                  type: completed
+                    ? NotificationType.SUCCESS
+                    : NotificationType.ERROR,
+                },
+                bufferId,
               ),
             )
           }
@@ -1326,11 +1389,13 @@ export const NotebookProvider: React.FC<{
   }, [
     bufferId,
     cellsRef,
+    dispatch,
     persistInterruptedRun,
     preview,
     quest,
     setTabsDisabled,
     takeNotebookBatch,
+    notebookBatchQueued,
     warnPersistFailure,
   ])
 
@@ -1391,6 +1456,8 @@ export const NotebookProvider: React.FC<{
     registerController(controller)
     return () => unregisterController(bufferId)
   }, [bufferId, preview])
+
+  useImportRunsOnOpen(bufferId, preview, runImportedNotebookCells)
 
   return (
     <NotebookBufferIdContext.Provider value={bufferId}>

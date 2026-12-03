@@ -283,20 +283,35 @@ describe("run all queries in tab", () => {
     cy.intercept({ ...notebookExecution, middleware: true }, (req) => {
       requests.push(req.query.query)
     })
-    cy.clickRunScript()
+    cy.getEditor().should("be.visible")
+    cy.getByDataHook("button-run-query-dropdown").click()
+    cy.getByDataHook("button-run-script").click()
+    cy.getByRoleAttribute("dialog").should(
+      "contain",
+      "You are about to run all queries of this tab in a notebook.",
+    )
+    cy.getByDataHook("run-all-queries-confirm").click()
 
     notebookCell(5).should("contain", "table does not exist")
-    notebookCell(6).should("contain", "Not run")
+    notebookCell(6).scrollIntoView()
+    notebookCell(6).should("contain", "Skipped: a previous query failed.")
     cy.wrap(requests).should("deep.eq", statements.slice(0, 6))
+    cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
 
+    // When the same script runs again from its tab
     cy.getEditorTabByTitle("SQL").find(".chrome-tab-drag-handle").click()
     cy.then(() => {
       requests.length = 0
     })
     cy.clickRunScript(true)
+
+    // Then it runs in the notebook of the first run: no tab is added
     notebookCell(5).should("contain", "table does not exist")
+    notebookCell(6).scrollIntoView()
     notebookCell(6).find('[data-hook="grid-row"]').should("contain", "4")
     cy.wrap(requests).should("deep.eq", statements)
+    cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
+    cy.getEditorTabs().should("have.length", 2)
   })
 })
 
@@ -370,6 +385,78 @@ describe("&query URL param", () => {
     cy.getGridRow(0).should("contain", "1")
   })
 
+  // A single shared statement stays in the SQL editor: the editor stays
+  // read-only, with the tabs locked, until the server has classified it.
+  it("keeps the editor read-only while a shared write statement is checked", () => {
+    // Given
+    const tableName = "share_link_a3"
+    cy.execAdminQuery(`DROP TABLE IF EXISTS ${tableName}`)
+    cy.execAdminQuery(`CREATE TABLE ${tableName} (val INT)`)
+    cy.execAdminQuery(`INSERT INTO ${tableName} VALUES (1)`)
+    const validationReleases = []
+    cy.intercept(
+      "/api/v1/sql/validate*",
+      (req) =>
+        new Cypress.Promise((resolve) => {
+          validationReleases.push(() => {
+            req.reply({ body: { queryType: "UPDATE" } })
+            resolve()
+          })
+        }),
+    )
+    const requests = []
+    cy.intercept({ ...editorExecution, middleware: true }, (req) => {
+      if (req.query.query.includes(tableName)) requests.push(req.query.query)
+    })
+    const query = `UPDATE ${tableName} SET val=999`
+
+    // When
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      {
+        url: `${baseUrl}?query=${encodeURIComponent(query)}&executeQuery=true`,
+      },
+    )
+
+    // Then
+    cy.getEditorTabByTitle("Shared Query").should("have.attr", "active")
+    cy.getByDataHook("editor-tabs-disabled").should("be.visible")
+    cy.window().then((win) => {
+      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
+        true,
+      )
+    })
+    cy.getByDataHook("success-notification").should("not.exist")
+
+    // When
+    cy.wrap(null).should(() =>
+      expect(validationReleases.length).to.be.greaterThan(0),
+    )
+    cy.then(() => validationReleases.forEach((release) => release()))
+    cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
+    cy.wrap(requests).should("have.length", 0)
+
+    // Then
+    cy.getByDataHook("editor-tabs").should("be.visible")
+    cy.window().then((win) => {
+      expect(win.monaco.editor.getEditors()[0].getRawOptions().readOnly).to.eq(
+        false,
+      )
+    })
+
+    // When
+    cy.getByDataHook("share-link-confirmation-confirm").click()
+
+    // Then
+    cy.getByDataHook("success-notification").should("contain", query)
+    cy.execAdminQuery(`SELECT val FROM ${tableName}`)
+      .its("body.dataset")
+      .should("deep.eq", [[999]])
+    cy.wrap(requests).should("deep.eq", [query])
+    cy.execAdminQuery(`DROP TABLE ${tableName}`)
+  })
+
   it("asks before executing shared DML with SELECT in the notebook", () => {
     // Given
     const tableName = "share_link_a1"
@@ -411,9 +498,7 @@ describe("&query URL param", () => {
     )
 
     // When
-    cy.wrap(null).should(() =>
-      expect(validationReleases.length).to.be.greaterThan(0),
-    )
+    cy.wrap(null).should(() => expect(validationReleases).to.have.length(2))
     cy.then(() => validationReleases.forEach((release) => release()))
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
@@ -473,9 +558,7 @@ describe("&query URL param", () => {
     )
 
     // When
-    cy.wrap(null).should(() =>
-      expect(validationReleases.length).to.be.greaterThan(0),
-    )
+    cy.wrap(null).should(() => expect(validationReleases).to.have.length(2))
     cy.then(() => validationReleases.forEach((release) => release()))
     cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
     cy.wrap(requests).should("have.length", 0)
@@ -2391,6 +2474,11 @@ describe("editor browser interactions", () => {
 
     // And no success glyph is drawn for the edited query
     cy.get(".glyph-run-icon.success").should("not.exist")
+
+    // And the result stays in the log once the edited query is validated,
+    // after the cursor moves made before the result have been handled
+    cy.getErrorMarker().should("be.visible")
+    cy.getByDataHook("success-notification").should("contain", "select 1")
   })
   it("keeps the cursor where the user types when the query fails after an edit", () => {
     // Given a running query that will fail
@@ -2709,7 +2797,7 @@ describe("editor browser interactions", () => {
 })
 
 const dragTabOnto = (source, target) => {
-  cy.get(".chrome-tabs-ready").should("be.visible")
+  cy.waitForTabBarLayout(target, "schema-tree")
   cy.get(getTabDragHandleByTitle(source)).click(10, 10)
   cy.getEditorTabByTitle(source).should("have.attr", "active")
   cy.get(getTabDragHandleByTitle(target)).then(($target) => {

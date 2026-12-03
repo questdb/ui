@@ -28,11 +28,8 @@ import {
 import { migrateBuffer, getCurrentDbVersion } from "../../../store/migrations"
 import { importInto, peakImportFile } from "dexie-export-import"
 import { exportBuffers } from "./exportTabs"
-import {
-  cellsShowingResults,
-  importHoldNote,
-  planImportRuns,
-} from "../../../utils/notebooks/importRunPlan"
+import { cellsShowingResults } from "../../../utils/notebooks/importRunPlan"
+import { requestImportedNotebookRuns } from "../../../utils/notebooks/importRunRequests"
 import { createValidateWithGlobals } from "../Notebook/declareUtils"
 import { ImportSummaryDialog, SkippedTab } from "./ImportSummaryDialog"
 import { ClearHistoryDialog } from "../ClearHistoryDialog"
@@ -58,8 +55,10 @@ import {
   sortOpenBuffers,
 } from "../../../utils/buffers/tabOrder"
 import { acceptRowActionClick } from "../../../utils/buffers/rowActionClickGuard"
+import { importTabLimitMessage } from "../../../utils/buffers/tabLimit"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
+import { useSelectTab } from "../../../hooks/useSelectTab"
 
 const Root = styled(Box).attrs({
   align: "center",
@@ -143,6 +142,10 @@ const NewTabAnchor = styled(DropdownMenu.Trigger)`
   pointer-events: none;
 `
 
+// How the import tells the user what it wrote: the summary dialog when tabs
+// were skipped (it is the only list of them), otherwise a toast.
+export type ImportConfirmation = "summary" | "imported" | "nothing"
+
 const mapTabIconToType = (buffer: Buffer) => {
   if (buffer.notebookViewState) {
     return "chrome-tab-favicon--notebook"
@@ -160,7 +163,6 @@ export const Tabs = () => {
   const {
     activeBuffer,
     buffers,
-    setActiveBuffer,
     addBuffer,
     updateBuffer,
     deleteBuffer,
@@ -172,6 +174,7 @@ export const Tabs = () => {
     runImportedNotebookCells,
   } = useEditor()
   const { quest } = useContext(QuestContext)
+  const selectTab = useSelectTab()
   const [tabsVisible, setTabsVisible] = useState(false)
   const userLocale = useMemo(fetchUserLocale, [])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -243,7 +246,11 @@ export const Tabs = () => {
 
           if (existingTabCount + importTabCount > MAX_TABS) {
             toast.error(
-              `Cannot import: importing ${importTabCount} tab${importTabCount === 1 ? "" : "s"} would exceed the ${MAX_TABS} tab limit (${existingTabCount} existing). Please clear history before importing.`,
+              importTabLimitMessage({
+                importTabCount,
+                existingTabCount,
+                maxTabs: MAX_TABS,
+              }),
             )
             return
           }
@@ -382,51 +389,51 @@ export const Tabs = () => {
           await db.buffers.bulkDelete(idsToDelete)
         }
 
+        // The import is confirmed as soon as its tabs are written, with no
+        // request to the server before it.
+        const confirmation: ImportConfirmation =
+          skipped.length > 0
+            ? "summary"
+            : importedCount > 0
+              ? "imported"
+              : "nothing"
+        const confirm: Record<ImportConfirmation, () => void> = {
+          summary: () => {
+            setImportedCount(importedCount)
+            setSkippedTabs(skipped)
+            setImportSummaryOpen(true)
+          },
+          imported: () => {
+            toast.success(
+              `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.`,
+            )
+          },
+          nothing: () => {
+            toast.info("All tabs already exist. Nothing imported.")
+          },
+        }
+        confirm[confirmation]()
+
         // Give imported notebooks back the results they were showing: each
-        // read-only cell runs again; cells with DDL/DML, or that could not be
-        // checked, are held and noted.
-        const runs: Array<{ bufferId: number; cellIds: string[] }> = []
-        let heldCount = 0
-        let uncheckedCount = 0
-        for (const b of allBuffersAfterImport) {
-          if (b.id === undefined || existingIds.has(b.id)) continue
-          if (idsToDelete.includes(b.id) || b.archived || !b.notebookViewState)
-            continue
-          const candidates = resultCellsByKey.get(createBufferContentKey(b))
-          if (!candidates) continue
-          const { variables } = b.notebookViewState.settings ?? {}
-          const plan = await planImportRuns(
-            b.notebookViewState.cells,
-            candidates,
+        // read-only cell runs again once the user opens its notebook; cells
+        // with DDL/DML, or that could not be checked, are held. Telling them
+        // apart takes the server's check of each cell, after the
+        // confirmation.
+        const addedTabs = allBuffersAfterImport.filter(
+          (b) =>
+            b.id !== undefined &&
+            !existingIds.has(b.id) &&
+            !idsToDelete.includes(b.id),
+        )
+        void requestImportedNotebookRuns(addedTabs, {
+          candidatesOf: (tab) =>
+            resultCellsByKey.get(createBufferContentKey(tab)),
+          validateFor: (variables) =>
             createValidateWithGlobals(quest, () => variables),
-          )
-          heldCount += plan.held.length
-          uncheckedCount += plan.unchecked.length
-          if (plan.run.length > 0)
-            runs.push({ bufferId: b.id, cellIds: plan.run })
-        }
-        const holdNote = importHoldNote({
-          held: heldCount,
-          unchecked: uncheckedCount,
+          run: runImportedNotebookCells,
+        }).catch((error) => {
+          console.error("Could not plan the imported notebooks' runs:", error)
         })
-
-        // Show dialog only if there are skipped tabs, otherwise show toast
-        if (skipped.length > 0) {
-          setImportedCount(importedCount)
-          setSkippedTabs(skipped)
-          setImportSummaryOpen(true)
-          if (holdNote) toast.info(holdNote)
-        } else if (importedCount > 0) {
-          toast.success(
-            `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.${holdNote ? ` ${holdNote}` : ""}`,
-          )
-        } else {
-          toast.info("All tabs already exist. Nothing imported.")
-        }
-
-        for (const { bufferId, cellIds } of runs) {
-          void runImportedNotebookCells(bufferId, cellIds)
-        }
       } catch (err) {
         console.error("Import error:", err)
         if (err instanceof Error) {
@@ -448,12 +455,7 @@ export const Tabs = () => {
 
   const closedBuffers = sortClosedBuffers(buffers)
 
-  const active = async (id: string) => {
-    const activeBuffer = buffers.find((buffer) => buffer.id === parseInt(id))
-    if (activeBuffer) {
-      await setActiveBuffer(activeBuffer)
-    }
-  }
+  const active = (id: string) => selectTab(parseInt(id))
 
   const close = (id: string) => closeBuffer(parseInt(id))
 

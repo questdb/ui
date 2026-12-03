@@ -5,6 +5,11 @@ import {
   type NotebookTransferRequest,
 } from "../../hooks/useNotebookTransfer"
 import {
+  EDITOR_BUSY_HINT,
+  useEditorBusy,
+  useEditorBusyState,
+} from "../../hooks/useEditorBusy"
+import {
   NotebookActionIcon,
   ResultToolbarAction,
   type ResultActionDensity,
@@ -17,6 +22,9 @@ export const NotebookTransferActions: React.FC<{
   showMonitor: boolean
 }> = ({ request, chart, density, showMonitor }) => {
   const { transfer, busy } = useNotebookTransfer()
+  // A transfer would switch tabs and abort the editor's work.
+  const editorBusy = useEditorBusyState()
+  const isEditorBusy = useEditorBusy()
   const label = showMonitor
     ? "Auto-refresh in a notebook"
     : chart
@@ -39,11 +47,13 @@ export const NotebookTransferActions: React.FC<{
       }
       disabled={!request}
       busy={busy}
+      unavailable={editorBusy}
+      description={editorBusy ? EDITOR_BUSY_HINT : undefined}
       data-hook={
         showMonitor ? "result-auto-refresh-notebook" : "result-add-notebook"
       }
       onClick={() => {
-        if (!request || busy) return
+        if (!request || busy || isEditorBusy()) return
         void transfer({
           ...request,
           monitor: showMonitor,

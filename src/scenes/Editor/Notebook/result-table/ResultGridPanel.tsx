@@ -11,6 +11,7 @@ import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import {
   loadNotebookColumnLayout,
+  registerNotebookColumnSizingFlush,
   saveNotebookColumnLayout,
   removeNotebookColumnLayout,
 } from "../notebookColumnLayoutStore"
@@ -48,7 +49,7 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -135,6 +136,10 @@ const ResultGridPanelInner: React.FC<Props> = ({
     columnLayout?.pinnedColumns?.length ?? 0,
   )
   const gridRef = useRef<ResultGridHandle | null>(null)
+  const registerColumnSizingFlush = useCallback(
+    (flush: () => void) => registerNotebookColumnSizingFlush(bufferId, flush),
+    [bufferId],
+  )
   const dataSource = useMemo(
     () => inMemoryDataSource(data.columns, data.dataset, data.timestamp ?? -1),
     [data.columns, data.dataset, data.timestamp],
@@ -203,7 +208,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
           isFrozen={pinnedCount > 0}
           hasSelection={hasSelection}
           isRunning={isRunning}
-          onReRun={() => onReRun(statementKey)}
+          onReRun={onReRun && (() => onReRun(statementKey))}
         />
       )}
       <ResultGrid
@@ -219,6 +224,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         isFocused={previewing || isFocused}
         lockColumnLayout={previewing}
         initialColumnSizing={columnLayout?.columnSizing}
+        registerColumnSizingFlush={registerColumnSizingFlush}
         initialColumnOrder={columnLayout?.columnOrder}
         initialPinnedColumns={columnLayout?.pinnedColumns}
         initialViewport={viewport ?? undefined}

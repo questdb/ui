@@ -9,6 +9,10 @@ import {
   useNotebookState,
 } from "./NotebookProvider"
 import { useCellResultHydrationEngine } from "./resultHydration/CellResultHydrationContext"
+// NotebookProvider adds its script run summary to the query log.
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"
@@ -93,31 +97,33 @@ const Probe = () => {
 }
 const mountNotebook = () =>
   renderComponent(
-    <QuestContext.Provider
-      value={{
-        quest: questClient,
-        questExecution: new QueryExecutionManager(),
-        buildVersion: { type: "oss", version: "test" },
-        commitHash: "test",
-      }}
-    >
-      <NotebookProvider
-        bufferId={42}
-        initialState={{
-          focusedCellId: "c1",
-          cells: [
-            {
-              id: "c1",
-              position: 0,
-              value: "select 1",
-              lastRunStatus: "success",
-            },
-          ],
+    <Provider store={createStore(rootReducer)}>
+      <QuestContext.Provider
+        value={{
+          quest: questClient,
+          questExecution: new QueryExecutionManager(),
+          buildVersion: { type: "oss", version: "test" },
+          commitHash: "test",
         }}
       >
-        <Probe />
-      </NotebookProvider>
-    </QuestContext.Provider>,
+        <NotebookProvider
+          bufferId={42}
+          initialState={{
+            focusedCellId: "c1",
+            cells: [
+              {
+                id: "c1",
+                position: 0,
+                value: "select 1",
+                lastRunStatus: "success",
+              },
+            ],
+          }}
+        >
+          <Probe />
+        </NotebookProvider>
+      </QuestContext.Provider>
+    </Provider>,
   )
 
 describe("NotebookProvider transferred results", () => {

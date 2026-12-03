@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { getHook, findHook, requestUrl } from "../../../src/test/component"
+import { findHook, getHook, requestUrl } from "../../../src/test/component"
 import { act, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { TEST_BRIDGE_TOKEN } from "../../e2e/utils/mcpFakeWebSocket"
-import { connect, mountBridge, win } from "./bridgeHarness"
+import { connect, mountBridge, win } from "./support/bridgeHarness"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),

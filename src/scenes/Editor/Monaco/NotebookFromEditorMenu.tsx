@@ -1,18 +1,19 @@
 import React, { useMemo } from "react"
 import { ArrowBendUpRightIcon, NotebookIcon } from "@phosphor-icons/react"
-import { useSelector } from "react-redux"
 import styled from "styled-components"
 import { Button, DropdownMenu } from "../../../components"
 import { TOOLBAR_CONTROL_HEIGHT } from "../../../components/Button"
 import { useEditor } from "../../../providers/EditorProvider"
-import { selectors } from "../../../store"
 import { BufferType, bufferTypeOf } from "../../../store/buffers"
-import { RunningType } from "../../../store/Query/types"
 import {
   exceedsCellLineLimit,
   MAX_NOTEBOOK_CELLS,
 } from "../../../store/notebook"
-import { useEditorBusy } from "../../../hooks/useEditorBusy"
+import {
+  EDITOR_BUSY_HINT,
+  useEditorBusy,
+  useEditorBusyState,
+} from "../../../hooks/useEditorBusy"
 import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
 import { ScreenSize, useScreenSize } from "../../../hooks/useScreenSize"
 import { splitEditorScript } from "../../../utils/notebooks/notebookTransfer"
@@ -21,14 +22,17 @@ import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
 const label = "Convert to notebook"
 
 const useNotebookConversion = (enabled: boolean, minimumStatements = 1) => {
-  const { activeBuffer, editorRef, tabsDisabled } = useEditor()
+  const { activeBuffer, editorRef } = useEditor()
   const { transfer, busy } = useNotebookTransfer()
-  const running = useSelector(selectors.query.getRunning)
+  // A conversion would switch tabs and abort the editor's work.
+  const editorBusy = useEditorBusyState()
   const isEditorBusy = useEditorBusy()
+  // A closed-tab preview (isTemporary) is read-only: no convert control.
   const canConvert =
     enabled &&
     bufferTypeOf(activeBuffer) === BufferType.SQL &&
-    !activeBuffer.isPreviewBuffer
+    !activeBuffer.isPreviewBuffer &&
+    !activeBuffer.isTemporary
   const script = canConvert
     ? (editorRef.current?.getValue() ?? activeBuffer.value)
     : ""
@@ -45,8 +49,11 @@ const useNotebookConversion = (enabled: boolean, minimumStatements = 1) => {
     return { selected, canCreate, description }
   }, [minimumStatements, script])
   if (!prepared) return null
-  const disabled =
-    busy || !prepared.canCreate || tabsDisabled || running !== RunningType.NONE
+  const disabled = busy || !prepared.canCreate || editorBusy
+  // A query too large for a cell keeps the conversion unavailable after the
+  // editor's work ends, so its reason comes first.
+  const description =
+    prepared.canCreate && editorBusy ? EDITOR_BUSY_HINT : prepared.description
   const convert = () => {
     if (disabled || isEditorBusy()) return
     const latestScript = editorRef.current?.getValue() ?? activeBuffer.value
@@ -65,7 +72,7 @@ const useNotebookConversion = (enabled: boolean, minimumStatements = 1) => {
       sourceBufferId: activeBuffer.id,
     })
   }
-  return { convert, disabled, busy, description: prepared.description }
+  return { convert, disabled, busy, description }
 }
 
 const ButtonSlot = styled.span`

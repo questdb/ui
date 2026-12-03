@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { clamp } from "../../utils/clamp"
 
 const DRAG_THRESHOLD_PX = 4
@@ -14,7 +15,7 @@ export type RowDragState = {
 }
 
 type Options = {
-  listRef: React.RefObject<HTMLElement>
+  listRef: React.RefObject<HTMLElement | null>
   // Changes when the rows change. A drag in progress is cancelled then: its
   // indices no longer match the rows.
   rowsKey: string
@@ -97,7 +98,10 @@ export const useRowDrag = ({
         rowHeight,
       }
       dragRef.current = next
-      setDrag(next)
+      // Render the row at the pointer before the next frame. React would
+      // otherwise schedule a pointermove update for later, and the row
+      // trails the pointer.
+      flushSync(() => setDrag(next))
     }
 
     const autoScrollTick = () => {
@@ -159,12 +163,21 @@ export const useRowDrag = ({
     }
     const handlePointerUp = (event: PointerEvent) => end(event, true)
     const handlePointerCancel = (event: PointerEvent) => end(event, false)
+    // The click a drop produces follows its pointerup with no press between.
+    // A new press anywhere means that click went elsewhere (a release outside
+    // the rows), so it must not swallow the next row click. Capture phase:
+    // the press may start no drag, or its target may stop propagation.
+    const handlePointerDown = () => {
+      droppedRef.current = false
+    }
 
+    document.addEventListener("pointerdown", handlePointerDown, true)
     document.addEventListener("pointermove", handlePointerMove)
     document.addEventListener("pointerup", handlePointerUp)
     document.addEventListener("pointercancel", handlePointerCancel)
     return () => {
       stopAutoScroll()
+      document.removeEventListener("pointerdown", handlePointerDown, true)
       document.removeEventListener("pointermove", handlePointerMove)
       document.removeEventListener("pointerup", handlePointerUp)
       document.removeEventListener("pointercancel", handlePointerCancel)

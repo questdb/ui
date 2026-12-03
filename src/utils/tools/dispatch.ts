@@ -22,7 +22,10 @@ import {
   isNotebookMode,
 } from "../../store/notebook"
 import {
+  BufferType,
   MAX_BUFFER_NAME_LENGTH,
+  bufferStore,
+  bufferTypeOf,
   exceedsBufferNameLimit,
 } from "../../store/buffers"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -73,10 +76,12 @@ import {
 import { loadCellSnapshot } from "../../store/notebookResults"
 import {
   invalidBufferIdResult,
-  notebookErrorHint,
+  notebookToolErrorResult,
   notFetchedNotebookResult,
   staleNotebookResult,
+  validationErrorResult,
 } from "../notebooks/notebookToolMessages"
+import { toolArgumentsError } from "./toolArguments"
 import { captureReadSeq } from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
@@ -204,17 +209,7 @@ const routeNotebookTool = async <T>(
       return staleNotebookResult(toolContext)
     }
     if (e instanceof NotebookToolError) {
-      return {
-        is_error: true,
-        content: JSON.stringify({
-          error_code: e.code,
-          message:
-            e.code === "validation"
-              ? `VALIDATION_ERROR: ${e.message}`
-              : e.message,
-          hint: notebookErrorHint(e.code),
-        }),
-      }
+      return notebookToolErrorResult(e)
     }
     const message = e instanceof Error ? e.message : String(e)
     return {
@@ -241,12 +236,7 @@ const dispatchRunQuery = async (
   const { sql, limit } =
     (input as { sql?: string; limit?: number | null }) || {}
   if (typeof sql !== "string" || sql.trim().length === 0) {
-    return {
-      content: JSON.stringify({
-        error: "sql parameter is required and must be a non-empty string.",
-      }),
-      is_error: true,
-    }
+    return validationErrorResult("sql must be a non-empty SQL statement.")
   }
   const decision = await classifyAndCheckSqlForRunQuery(sql, perms, validateSql)
   if (!decision.granted) {
@@ -345,15 +335,17 @@ export const dispatchTool = async (
         return staleNotebookResult(toolContext)
     }
   }
+  // Every handler below reads its arguments as its schema declares them.
+  const argumentsError = toolArgumentsError(toolName, input)
+  if (argumentsError) {
+    return notebookToolErrorResult(argumentsError)
+  }
   try {
     switch (toolName) {
       case "suggest_query": {
         const query = (input as { query: string })?.query
         if (!query) {
-          return {
-            content: "Error: query parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("query must be a non-empty string.")
         }
         if (toolContext) {
           toolContext.suggestedSQL = query
@@ -400,10 +392,7 @@ export const dispatchTool = async (
           }
         }
         if (!tableName) {
-          return {
-            content: "Error: table_name parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("table_name must be a non-empty string.")
         }
         setStatus(AIOperationStatus.InvestigatingTable, {
           name: tableName,
@@ -425,10 +414,7 @@ export const dispatchTool = async (
           }
         }
         if (!tableName) {
-          return {
-            content: "Error: table_name parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("table_name must be a non-empty string.")
         }
         setStatus(AIOperationStatus.InvestigatingTable, {
           name: tableName,
@@ -446,10 +432,7 @@ export const dispatchTool = async (
         setStatus(AIOperationStatus.ValidatingQuery)
         const query = (input as { query: string })?.query
         if (!query) {
-          return {
-            content: "Error: query parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("query must be a non-empty string.")
         }
         const result = await modelToolsClient.validateQuery(query)
         const content = {
@@ -468,10 +451,9 @@ export const dispatchTool = async (
         const { category, items } =
           (input as { category: string; items: string[] }) || {}
         if (!category || !items || !Array.isArray(items)) {
-          return {
-            content: "Error: category and items parameters are required",
-            is_error: true,
-          }
+          return validationErrorResult(
+            "category and items are required: a documentation category and an array of item names.",
+          )
         }
         const parsedItems = parseDocItems(items)
 
@@ -490,13 +472,9 @@ export const dispatchTool = async (
       case "create_notebook": {
         const { label } = (input as { label?: string }) || {}
         if (typeof label === "string" && exceedsBufferNameLimit(label)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: label must be at most ${MAX_BUFFER_NAME_LENGTH} characters.`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `label must be at most ${MAX_BUFFER_NAME_LENGTH} characters.`,
+          )
         }
         setStatus(AIOperationStatus.BuildingNotebook, { label })
         return routeNotebookTool(async () => {
@@ -551,6 +529,25 @@ export const dispatchTool = async (
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.ClosingTab)
         return routeNotebookTool(() => modelToolsClient.archiveTab(buffer_id))
+      }
+      // Retired for archive_tab (RETIRED_MCP_TOOL_REPLACEMENTS); the bridge at
+      // EXPECTED_MCP_VERSION still offers it to close a notebook tab.
+      case "delete_notebook": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.ClosingTab)
+        return routeNotebookTool(async () => {
+          const buffer =
+            typeof buffer_id === "number"
+              ? await bufferStore.getById(buffer_id)
+              : undefined
+          if (buffer && bufferTypeOf(buffer) !== BufferType.NOTEBOOK) {
+            throw new NotebookToolError(
+              "not_a_notebook",
+              `Buffer ${buffer_id} is not a notebook.`,
+            )
+          }
+          await modelToolsClient.archiveTab(buffer_id)
+        })
       }
       case "restore_tab": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
@@ -1010,14 +1007,9 @@ export const dispatchTool = async (
             (q) => q != null && q.type === "candlestick" && !q.ohlc,
           )
         ) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            "a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
+          )
         }
         // A non-null queries array REPLACES every per-query config
         if (patch.queries && patch.queries.length > 0) {
@@ -1025,17 +1017,13 @@ export const dispatchTool = async (
           if (cellSql !== null) {
             const statementCount = getQueriesFromText(cellSql).length
             if (statementCount > 0 && patch.queries.length !== statementCount) {
-              return {
-                content: JSON.stringify({
-                  error_code: "validation",
-                  message: `VALIDATION_ERROR: queries has ${patch.queries.length} ${
-                    patch.queries.length === 1 ? "entry" : "entries"
-                  } but the cell has ${statementCount} \`;\`-split statement${
-                    statementCount === 1 ? "" : "s"
-                  }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
-                }),
-                is_error: true,
-              }
+              return validationErrorResult(
+                `queries has ${patch.queries.length} ${
+                  patch.queries.length === 1 ? "entry" : "entries"
+                } but the cell has ${statementCount} \`;\`-split statement${
+                  statementCount === 1 ? "" : "s"
+                }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
+              )
             }
           }
         }
@@ -1102,13 +1090,9 @@ export const dispatchTool = async (
             name?: string | null
           }) || {}
         if (typeof name === "string" && exceedsCellNameLimit(name)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: name must be at most ${MAX_CELL_NAME_LENGTH} characters.`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `name must be at most ${MAX_CELL_NAME_LENGTH} characters.`,
+          )
         }
         setStatus(AIOperationStatus.UpdatingCell, { cellId: cell_id })
         return routeNotebookTool(() =>
@@ -1130,13 +1114,9 @@ export const dispatchTool = async (
             value: unknown
           }) || {}
         if (value !== null && !isAutoRefresh(value)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: value must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `value must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+          )
         }
         // Markdown cells hold prose and never run, so an interval on them is
         // meaningless — mirrors run_cell's markdown refusal.
@@ -1144,14 +1124,9 @@ export const dispatchTool = async (
           (c) => c.id === cell_id,
         )
         if (autoRefreshCell?.type === "markdown") {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: markdown cells are never executed, so auto-refresh does not apply to them.",
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            "markdown cells are never executed, so auto-refresh does not apply to them.",
+          )
         }
         setStatus(AIOperationStatus.ConfiguringAutoRefresh, { cellId: cell_id })
         return routeNotebookTool(() =>
@@ -1175,13 +1150,9 @@ export const dispatchTool = async (
             reset_cell_overrides?: boolean
           }) || {}
         if (!isAutoRefresh(value)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: value must be true, false, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `value must be true, false, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+          )
         }
         setStatus(AIOperationStatus.ConfiguringAutoRefresh)
         return routeNotebookTool(() =>
@@ -1267,6 +1238,11 @@ export const dispatchTool = async (
         return { content: `Unknown tool: ${toolName}`, is_error: true }
     }
   } catch (error) {
+    // A handler that reads the notebook before routeNotebookTool (run_cell,
+    // set_cell_autorefresh, apply_notebook_state…) throws its typed errors here.
+    if (error instanceof NotebookToolError) {
+      return notebookToolErrorResult(error)
+    }
     return {
       content: `Tool execution error: ${error instanceof Error ? error.message : "Unknown error"}`,
       is_error: true,

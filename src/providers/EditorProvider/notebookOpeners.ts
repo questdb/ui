@@ -3,7 +3,7 @@ import type { Buffer } from "../../store/buffers"
 import { bufferStore } from "../../store/buffers"
 import { createCell, type NotebookCell } from "../../store/notebook"
 import type { ExampleDashboard } from "../SettingsProvider/types"
-import type { EditorContext } from "./index"
+import type { AddOrReuseBuffer, EditorContext } from "./index"
 import { toast } from "../../components/Toast"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
@@ -12,8 +12,8 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
 import { resolveAutoRefresh } from "../../scenes/Editor/Notebook/notebookUtils"
 import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
-import { exampleTemplateIdOf } from "../../utils/examples/exampleIdentity"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
+import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
 import { appendCellToNotebook } from "../../utils/notebooks/appendCellToNotebook"
 import { emitUserAction } from "../../utils/notebooks/notebookAIBridge"
 import {
@@ -21,7 +21,10 @@ import {
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { NotebookToolError } from "../../utils/notebooks/notebookToolError"
-import { runCellsRetryingOpened } from "../../utils/notebooks/runCellsRetryingOpened"
+import {
+  consoleRunVerdict,
+  runConsoleCells,
+} from "../../utils/notebooks/runConsoleCells"
 import {
   buildTablePreviewCell,
   TABLE_PREVIEW_AUTO_REFRESH,
@@ -60,13 +63,6 @@ const cellsNotRunMessage = (count: number) =>
     ? "1 cell could not be run automatically. Run it from the notebook."
     : `${count} cells could not be run automatically. Run them from the notebook.`
 
-const isCellGone = (error: unknown) =>
-  error instanceof NotebookToolError && error.code === "unknown_cell"
-
-const isNotebookGone = (error: unknown) =>
-  error instanceof NotebookToolError &&
-  (error.code === "archived" || error.code === "deleted")
-
 // Parks an edit reveal for the cell; the notebook and its editor drain it
 // once mounted, so the cursor lands in the cell even on a cold mount.
 export const revealCellForEditing = (bufferId: number, cellId: string) => {
@@ -81,30 +77,24 @@ export const revealCellForEditing = (bufferId: number, cellId: string) => {
   eventBus.publish(EventType.NOTEBOOK_REVEAL_CELL)
 }
 
-// Runs cells side by side through the auto-run gate, which classifies each
-// cell before it launches, so a write statement never runs unattended. A cell
-// that fails or is refused does not hold up the others, and the user is told
-// how many did not run. A cell deleted or a notebook closed meanwhile is not
-// reported.
+// Runs cells through the console's automatic run (runConsoleCells: all at
+// once, writes skipped, a dropped result run once more), then tells the user
+// once how many cells were left without a run. A cell or notebook removed
+// meanwhile is not reported.
 export const runCellsAutomatically = async (
   bufferId: number,
   cellIds: string[],
 ) => {
-  const runs = await runCellsRetryingOpened(
-    bufferId,
-    cellIds.map((cellId) => ({ cellId })),
-    undefined,
-    { kind: "autoRun", initiator: "user" },
-  )
-  let notRun = 0
-  for (const run of runs) {
-    if ("summary" in run) {
-      if (run.summary.denied !== undefined) notRun += 1
-    } else if (!isNotebookGone(run.error) && !isCellGone(run.error)) {
-      console.error("Could not run a cell automatically:", run.error)
-      notRun += 1
+  const outcomes = await runConsoleCells(bufferId, cellIds)
+  // A cell whose result was dropped again on its second run is left without
+  // one too.
+  const notRun = outcomes.filter((outcome) => {
+    if (consoleRunVerdict(outcome) === "settled") return false
+    if ("error" in outcome) {
+      console.error("Could not run a cell automatically:", outcome.error)
     }
-  }
+    return true
+  }).length
   if (notRun > 0) toast.error(cellsNotRunMessage(notRun))
 }
 
@@ -145,14 +135,23 @@ const addCellOrFallBack = async (
   }
 }
 
+// The user's latest request to open an example, and the tab that was active
+// when they made it.
+export type ExampleRequest = {
+  exampleId: string
+  activeBufferId: Buffer["id"]
+}
+
 type NotebookOpenerDependencies = {
   buffers: Buffer[]
   temporaryBufferId: number | null
-  tabsDisabled: boolean
+  getTabsDisabled: EditorContext["getTabsDisabled"]
   activeBufferRef: MutableRefObject<Buffer>
   addBuffer: EditorContext["addBuffer"]
+  addOrReuseBuffer: AddOrReuseBuffer
   setActiveBuffer: EditorContext["setActiveBuffer"]
   exampleRequests: Map<string, Promise<void>>
+  lastExampleRequestRef: MutableRefObject<ExampleRequest | null>
   tableNotebookRequests: Map<string, Promise<void>>
   setOpeningExampleIds: Dispatch<SetStateAction<string[]>>
 }
@@ -162,11 +161,13 @@ type NotebookOpenerDependencies = {
 export const createNotebookOpeners = ({
   buffers,
   temporaryBufferId,
-  tabsDisabled,
+  getTabsDisabled,
   activeBufferRef,
   addBuffer,
+  addOrReuseBuffer,
   setActiveBuffer,
   exampleRequests,
+  lastExampleRequestRef,
   tableNotebookRequests,
   setOpeningExampleIds,
 }: NotebookOpenerDependencies) => {
@@ -194,10 +195,7 @@ export const createNotebookOpeners = ({
   }
 
   const openExampleDashboardNow = async (example: ExampleDashboard) => {
-    const open = buffers.find(
-      (b) =>
-        exampleTemplateIdOf(b) === example.id && !b.archived && !b.isTemporary,
-    )
+    const open = findOpenExampleCopy(buffers, example.id)
     void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
       id: example.id,
       source: "manual",
@@ -207,22 +205,29 @@ export const createNotebookOpeners = ({
       await setActiveBuffer(open)
       return
     }
-    const activeAtRequest = activeBufferRef.current.id
     try {
       const { notebookViewState } = await fetchExampleDashboard(example.path)
-      // A user who moved to another tab while the file loaded stays there;
-      // the example opens in the background.
-      const created = await addBuffer(
+      // A user who asked for another example, or moved to another tab, after
+      // their last request for this one gets that; this example opens in the
+      // background. A copy another console tab opened meanwhile is used
+      // instead of adding a second one.
+      const request = lastExampleRequestRef.current
+      const added = await addOrReuseBuffer(
         { label: example.title, notebookViewState, templateId: example.id },
-        { activate: activeBufferRef.current.id === activeAtRequest },
+        {
+          activate:
+            request?.exampleId === example.id &&
+            request.activeBufferId === activeBufferRef.current.id,
+        },
       )
-      if (created?.id !== undefined) {
+      if (added?.buffer.id !== undefined) {
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
           source: "manual",
           outcome: "success",
         })
-        void runNotebookAutomatically(created.id)
+        // The console tab that added the copy runs its cells.
+        if (!added.reused) void runNotebookAutomatically(added.buffer.id)
       }
     } catch (error) {
       console.error(error)
@@ -237,10 +242,15 @@ export const createNotebookOpeners = ({
 
   // A second activation while the file is still being fetched joins the first
   // one instead of creating another copy; the row shows a spinner meanwhile.
+  // Every activation, a joining one too, is recorded as the latest request.
   const openExampleDashboard: EditorContext["openExampleDashboard"] = (
     example,
-  ) =>
-    singleFlight(exampleRequests, example.id, async () => {
+  ) => {
+    lastExampleRequestRef.current = {
+      exampleId: example.id,
+      activeBufferId: activeBufferRef.current.id,
+    }
+    return singleFlight(exampleRequests, example.id, async () => {
       setOpeningExampleIds((ids) => [...ids, example.id])
       try {
         await openExampleDashboardNow(example)
@@ -248,6 +258,7 @@ export const createNotebookOpeners = ({
         setOpeningExampleIds((ids) => ids.filter((id) => id !== example.id))
       }
     })
+  }
 
   const openTableNotebookNow = async ({
     name,
@@ -283,6 +294,11 @@ export const createNotebookOpeners = ({
       await createTableNotebook()
       return
     }
+    // A script that started since the click locks the tabs: the notebook
+    // then stays behind the running tab.
+    const showTableNotebook = async (target: Buffer) => {
+      if (!getTabsDisabled()) await setActiveBuffer(target)
+    }
     const sql = cell.value.trim()
     const isQueryCell = (c: NotebookCell) =>
       c.type !== "markdown" && c.value.trim() === sql
@@ -299,7 +315,7 @@ export const createNotebookOpeners = ({
     if (withCellIndex !== -1) {
       const target = candidates[withCellIndex]
       const existing = views[withCellIndex].cells.find(isQueryCell)
-      await setActiveBuffer(target)
+      await showTableNotebook(target)
       if (existing) revealCellForEditing(target.id as number, existing.id)
       return
     }
@@ -325,23 +341,19 @@ export const createNotebookOpeners = ({
     )
     if (cellId === undefined) return
     emitUserAction({ kind: "user_added_cell", bufferId, cellId })
-    await setActiveBuffer(target)
+    await showTableNotebook(target)
     revealCellForEditing(bufferId, cellId)
-    try {
-      await withBoundNotebook(bufferId, (controller) =>
-        controller.runCell(cellId),
-      )
-    } catch (error) {
-      console.error("Could not run the table query:", error)
-    }
+    await runCellsAutomatically(bufferId, [cellId])
   }
 
   // Schema tree "Query": a notebook named after the table with a cell reading
-  // its newest rows, refreshing on Auto. A notebook with that name is reused: the
-  // cell holding this query is focused, or, without one, the cell is appended
-  // and run. A user notebook that happens to share the name keeps its cells.
+  // its rows (newest first when it has a designated timestamp), refreshing on
+  // Auto. A notebook with that name is reused: the cell holding this query is
+  // focused, or, without one, the cell is appended and run. A user notebook
+  // that happens to share the name keeps its cells.
   const openTableNotebook: EditorContext["openTableNotebook"] = (table) => {
-    if (tabsDisabled) return Promise.resolve()
+    // Read live: a script may have started since this render.
+    if (getTabsDisabled()) return Promise.resolve()
     return singleFlight(tableNotebookRequests, table.name, () =>
       openTableNotebookNow(table),
     )

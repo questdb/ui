@@ -16,6 +16,8 @@ import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
 import { buildMonitoringDashboard } from "../../../src/utils/monitoring/dashboard"
 import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
+import { markTemplateColumnsCustomized } from "../../../src/store/templateColumns"
+import { readdirSync, readFileSync } from "node:fs"
 
 vi.mock("../../../src/providers/AIConversationProvider", () => ({
   useAIConversationActions: () => ({ openNotebookChat: () => {} }),
@@ -254,4 +256,136 @@ describe("UI notebook lifecycle telemetry", () => {
     })
     expect((await db.buffers.get(41))?.archived).not.toBe(true)
   })
+})
+
+// Every console event whose payload carries a template id, by module, in
+// source order. NOTEBOOK_EXAMPLE_LOAD sends a configured example's id;
+// NOTEBOOK_EXAMPLE_COPY and NOTEBOOK_EXAMPLE_PERSONALIZE send a stored tab's
+// `templateId`, which for a monitoring dashboard names its kind and template
+// version, never its table. A new event sending a template id fails here
+// until it is listed and, if it reads a stored tab's, covered below.
+const TEMPLATE_ID_EVENTS: Record<string, string[]> = {
+  "src/providers/EditorProvider/index.tsx": [
+    "NOTEBOOK_EXAMPLE_LOAD",
+    "NOTEBOOK_EXAMPLE_LOAD",
+    "NOTEBOOK_EXAMPLE_LOAD",
+    "NOTEBOOK_EXAMPLE_COPY",
+  ],
+  "src/providers/EditorProvider/notebookOpeners.ts": [
+    "NOTEBOOK_EXAMPLE_LOAD",
+    "NOTEBOOK_EXAMPLE_LOAD",
+  ],
+  "src/store/buffers.ts": ["NOTEBOOK_EXAMPLE_PERSONALIZE"],
+  "src/store/templateColumns.ts": ["NOTEBOOK_EXAMPLE_PERSONALIZE"],
+}
+
+describe("template telemetry of a monitoring dashboard", () => {
+  it("lists every event that sends a template id", () => {
+    // Given every source module
+    const modules = readdirSync("src", { encoding: "utf8", recursive: true })
+      .map((path) => `src/${path}`)
+      .filter((path) => /\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path))
+
+    // When the events whose payload names a template id are listed
+    const events = Object.fromEntries(
+      modules.flatMap((path) => {
+        const sent = [
+          ...readFileSync(path, "utf8").matchAll(
+            /trackEvent\(\s*ConsoleEvent\.(\w+),\s*\{([^}]*)\}/g,
+          ),
+        ]
+          .filter(([, , payload]) => /\btemplateId\b/.test(payload))
+          .map(([, event]) => event)
+        return sent.length > 0 ? [[path, sent]] : []
+      }),
+    )
+
+    // Then they are exactly the cataloged ones
+    expect(events).toEqual(TEMPLATE_ID_EVENTS)
+  })
+
+  const TABLE = "desk_secret_trades"
+  const seedSecretDashboard = () =>
+    db.buffers.update(41, {
+      label: `${TABLE} · monitoring`,
+      notebookViewState: buildMonitoringDashboard({
+        name: TABLE,
+        kind: "table",
+        telemetryEnabled: false,
+      }),
+      templateId: monitoringTemplateId("table"),
+      monitoring: { target: { kind: "table", name: TABLE } },
+    })
+
+  // Each way a stored dashboard's template id is sent, and the event's
+  // payload.
+  const SENDS: Array<{
+    action: string
+    event: ConsoleEvent
+    run: () => Promise<void>
+    payload: Record<string, unknown>
+  }> = [
+    {
+      action: "a duplicate",
+      event: ConsoleEvent.NOTEBOOK_EXAMPLE_COPY,
+      run: () =>
+        userEvent.click(
+          screen.getByRole("button", { name: "Duplicate notebook" }),
+        ),
+      payload: {},
+    },
+    {
+      action: "a rename",
+      event: ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE,
+      run: async () => {
+        await bufferStore.update(41, { label: "My investigation" })
+      },
+      payload: { reason: "rename" },
+    },
+    {
+      action: "a content edit",
+      event: ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE,
+      run: async () => {
+        const view = (await db.buffers.get(41))!.notebookViewState!
+        await bufferStore.update(41, {
+          notebookViewState: {
+            ...view,
+            cells: view.cells.map((cell, index) =>
+              index === 0 ? { ...cell, value: "select 42" } : cell,
+            ),
+          },
+        })
+      },
+      payload: { reason: "content" },
+    },
+    {
+      action: "a column arrangement",
+      event: ConsoleEvent.NOTEBOOK_EXAMPLE_PERSONALIZE,
+      run: () => markTemplateColumnsCustomized(41),
+      payload: { reason: "columns" },
+    },
+  ]
+
+  it.each(SENDS)(
+    "sends the template id without the table name on $action",
+    async ({ event, run, payload }) => {
+      // Given an unedited dashboard of a table on screen
+      await seedSecretDashboard()
+      await mount()
+
+      // When the user acts on it
+      await act(run)
+
+      // Then the event names the dashboard's template and version only, and
+      // no event carries the table name
+      await waitFor(() => expect(events(event)).toHaveLength(1))
+      expect(events(event)[0][1]).toEqual({
+        templateId: monitoringTemplateId("table"),
+        ...payload,
+      })
+      expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toContain(
+        TABLE,
+      )
+    },
+  )
 })

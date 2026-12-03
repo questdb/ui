@@ -91,6 +91,8 @@ export type DqlQueryResult = {
   timestamp?: number
   timings?: Timings
   notice?: string
+  // An editor result captured specifically to draw in a new notebook.
+  capturedForChart?: true
   // When the rows were fetched. Every constructor stamps it; hydration folds
   // it once into results persisted before it existed.
   fetchedAt?: number

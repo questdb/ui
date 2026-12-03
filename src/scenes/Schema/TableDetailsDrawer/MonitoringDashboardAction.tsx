@@ -1,8 +1,11 @@
-import React, { useRef } from "react"
+import React from "react"
 import { useSelector } from "react-redux"
 import { selectors } from "../../../store"
-import { useLocalStorage } from "../../../providers/LocalStorageProvider"
 import { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
+import {
+  EDITOR_BUSY_HINT,
+  useEditorBusyState,
+} from "../../../hooks/useEditorBusy"
 import type {
   MonitoringKind,
   MonitoringRefreshSchedule,
@@ -24,16 +27,16 @@ export const MonitoringDashboardAction = ({
   tablesUnavailable: boolean
   isCurrentTarget: (name: string, kind: MonitoringKind) => boolean
 }) => {
-  const monitoringDashboard = useMonitoringDashboard()
+  const { open, busy, inFlightTarget } = useMonitoringDashboard()
+  const isOwnTarget =
+    inFlightTarget?.kind === kind && inFlightTarget.name === name
+  const anotherTargetOpening = inFlightTarget !== undefined && !isOwnTarget
+  // Opening the dashboard would switch tabs and abort the editor's work.
+  const editorBusy = useEditorBusyState()
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
-  const { leftPanelState, updateLeftPanelState } = useLocalStorage()
-  // Read when a dashboard finishes opening, which can be seconds after the
-  // click: the user may have resized, opened or closed the panel meanwhile.
-  const leftPanelStateRef = useRef(leftPanelState)
-  leftPanelStateRef.current = leftPanelState
 
-  const open = () =>
-    void monitoringDashboard.open(
+  const openDashboard = () =>
+    void open(
       {
         target: { kind, name },
         // The startup read of the telemetry config may have failed: then the
@@ -43,19 +46,16 @@ export const MonitoringDashboardAction = ({
         refreshSchedule,
       },
       () => isCurrentTarget(name, kind),
-      () => {
-        const current = leftPanelStateRef.current
-        if (current.type !== null) {
-          updateLeftPanelState({ type: null, width: current.width })
-        }
-      },
     )
 
   return (
     <MonitoringDashboardButton
-      busy={monitoringDashboard.busy}
-      disabled={monitoringDashboard.unavailable || tablesUnavailable}
-      onClick={open}
+      busy={busy && isOwnTarget}
+      disabled={tablesUnavailable || anotherTargetOpening}
+      unavailableReason={
+        editorBusy && !anotherTargetOpening ? EDITOR_BUSY_HINT : undefined
+      }
+      onClick={openDashboard}
     />
   )
 }

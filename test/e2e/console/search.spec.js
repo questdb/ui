@@ -577,4 +577,53 @@ describe("search while a script runs", () => {
     cy.getByDataHook("button-cancel-script").should("not.exist")
     readOnly().should("eq", false)
   })
+
+  it("refuses another tab's match while a notebook runs the script", () => {
+    // Given a two-statement script running in its notebook, with its first
+    // statement held in flight
+    loadSearchConsole([
+      { label: "Script A", value: "select 1 as first;\nselect 2 as second;" },
+      { label: "Tab B", value: "select 'needle' as b;" },
+    ])
+    let release
+    cy.intercept("GET", "**/exec*", (request) => {
+      const query = new URL(request.url).searchParams.get("query")
+      if (query?.toLowerCase() !== "select 1 as first") return
+      return new Promise((resolve) => {
+        release = () => {
+          request.reply({
+            query,
+            columns: [{ name: "first", type: "INT" }],
+            dataset: [[1]],
+            count: 1,
+          })
+          resolve()
+        }
+      })
+    })
+    cy.getEditorTabByTitle("Script A").find(".chrome-tab-drag-handle").click()
+    cy.clickRunScript()
+    cy.wrap(null).should(() => expect(release).to.be.a("function"))
+    cy.getByDataHook("editor-tabs-disabled").should("exist")
+
+    // When the user clicks the match in Tab B in Search
+    cy.openSearchPanel()
+    cy.searchFor("needle")
+    cy.getSearchResults().should("have.length", 1).first().click()
+
+    // Then the notebook stays on screen and the user is told why
+    cy.contains("A script is running. Open the tab once it finishes.").should(
+      "be.visible",
+    )
+    cy.getEditorTabByTitle("Script A – notebook").should("have.attr", "active")
+
+    // And the script runs its second statement once the first one ends
+    cy.then(() => release())
+    cy.getByDataHook("editor-tabs").should("exist")
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
+    cy.getEditorTabByTitle("Script A – notebook").should("have.attr", "active")
+  })
 })

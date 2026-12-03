@@ -16,6 +16,9 @@ import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../src/store"
 import { Dexie } from "dexie"
+import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
+import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
 
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: () => {}, init: () => new Promise(() => {}) },
@@ -106,7 +109,7 @@ describe("active buffer summary", () => {
 
 it("keeps the SQL editor active when a script starts during a monitoring tab handoff", async () => {
   await db.buffers.update(2, {
-    templateId: "monitoring:table",
+    templateId: monitoringTemplateId("table"),
     monitoring: { target: { kind: "table", name: "trades" } },
   })
 
@@ -135,12 +138,10 @@ it("keeps the SQL editor active when a script starts during a monitoring tab han
       }),
   )
   let opening!: Promise<void>
-  const onOpened = vi.fn()
   act(() => {
     opening = monitor.open(
       { target: { kind: "table", name: "trades" }, telemetryEnabled: false },
       () => true,
-      onOpened,
     )
   })
   await waitFor(() => expect(read).toHaveBeenCalledOnce())
@@ -150,7 +151,11 @@ it("keeps the SQL editor active when a script starts during a monitoring tab han
     await opening
   })
   expect(editor.activeBuffer.id).toBe(1)
-  expect(onOpened).not.toHaveBeenCalled()
+  expect(trackEvent).not.toHaveBeenCalledWith(
+    ConsoleEvent.MONITORING_DASHBOARD_OPEN,
+    expect.anything(),
+  )
+  expect(await db.buffers.count()).toBe(2)
   expect((await bufferStore.getActiveId())?.value).toBe(1)
   read.mockRestore()
 })

@@ -26,6 +26,7 @@ import { RefreshRate } from "../scenes/Editor/Metrics/utils"
 import { db } from "./db"
 import { Dexie } from "dexie"
 import { examplePersonalizationReason } from "../utils/examples/examplePersonalization"
+import { endsRunAllLink } from "../utils/notebooks/runAllNotebook"
 import { trackEvent } from "../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../modules/ConsoleEventTracker/events"
 import type { editor } from "monaco-editor"
@@ -85,6 +86,12 @@ export type PreviewContentCode = {
 
 export type PreviewContent = PreviewContentDiff | PreviewContentCode
 
+// The editor tab and the exact script text a Run all ran.
+export type RunAllSource = {
+  bufferId: number
+  script: string
+}
+
 /**
  * Buffer schema - used for tab persistence.
  * Import validation: See validateBufferSchema()
@@ -108,6 +115,11 @@ export type Buffer = {
   // created as a table's monitoring dashboard, so a second open of the same
   // one activates the open tab instead of creating another copy.
   templateId?: string
+  // Set on a notebook a Run all of a script created, so a later Run all of
+  // the same text from the same tab runs in it instead of adding another
+  // (findRunAllNotebook). Removed when the notebook is closed, renamed or
+  // edited (endsRunAllLink, in bufferStore.update).
+  runAllSource?: RunAllSource
 }
 
 export const MAX_BUFFER_NAME_LENGTH = 100
@@ -163,6 +175,7 @@ export const makeBuffer = ({
   isPreviewBuffer,
   previewContent,
   templateId,
+  runAllSource,
 }: {
   label: string
   value?: string
@@ -177,6 +190,7 @@ export const makeBuffer = ({
   isPreviewBuffer?: boolean
   previewContent?: PreviewContent
   templateId?: string
+  runAllSource?: RunAllSource
 }): Omit<Buffer, "id"> => ({
   label,
   value: value ?? "",
@@ -194,6 +208,7 @@ export const makeBuffer = ({
   isPreviewBuffer,
   previewContent,
   templateId,
+  runAllSource,
 })
 
 export const makeFallbackBuffer = (bufferType: BufferType): Buffer => {
@@ -257,7 +272,7 @@ export const bufferStore = {
   update: async (id: number, buffer: Partial<Buffer>) => {
     // The comparison and detachment share a transaction. Both live edits and
     // headless MCP edits use this path, and concurrent writes cannot report
-    // the same first customization twice.
+    // the same first customization twice. A Run all link ends the same way.
     const { count, templateId, reason } = await db.transaction(
       "rw",
       db.buffers,
@@ -267,6 +282,9 @@ export const bufferStore = {
         const count = await db.buffers.update(id, {
           ...buffer,
           ...(reason ? { templateId: undefined } : {}),
+          ...(before && endsRunAllLink(before, buffer)
+            ? { runAllSource: undefined }
+            : {}),
         })
         return { count, templateId: before?.templateId, reason }
       },
