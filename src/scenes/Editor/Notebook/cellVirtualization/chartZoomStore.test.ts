@@ -84,6 +84,31 @@ describe("chartZoomStore", () => {
     expect(chartZoomState(c2, "x0")).toEqual({ mode: "default" })
   })
 
+  it.each([undefined, { crosshair: "line" as const, zoom: false }])(
+    "keeps existing windows but gives new charts their own default after unlinking (%j)",
+    (settings) => {
+      // Given two known time charts, one locally reset after a linked zoom
+      setChartSync(BUFFER, { crosshair: "off", zoom: true })
+      setChartZoomAxes(c1, TIME)
+      setChartZoomAxes(c2, TIME)
+      setLinkedZoom(BUFFER, pinned(20, 60))
+      resetChartZoom(c1, { localOnly: true })
+
+      // When linking ends and another time chart opens
+      setChartSync(BUFFER, settings)
+      const fresh = { bufferId: BUFFER, cellId: "new" }
+      setChartZoomAxes(fresh, TIME)
+
+      // Then existing charts keep their windows and the new one starts at its default
+      expect(chartZoomState(c1, "x0")).toEqual({ mode: "default" })
+      expect(chartZoomState(c2, "x0")).toEqual(pinned(20, 60))
+      expect(chartZoomState(fresh, "x0")).toEqual({ mode: "default" })
+      setChartZoom(c2, "x0", pinned(30, 50))
+      expect(chartZoomState(c1, "x0")).toEqual({ mode: "default" })
+      expect(chartZoomState(fresh, "x0")).toEqual({ mode: "default" })
+    },
+  )
+
   it("drops a time window once its axis holds other units", () => {
     setChartZoomAxes(c1, TIME)
     setChartZoom(c1, "x0", pinned(1767225799800, 1767226399200))

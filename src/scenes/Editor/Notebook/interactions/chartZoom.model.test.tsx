@@ -13,6 +13,7 @@ import {
   chartZoomState,
   clearNotebookChartZooms,
   resetChartZoom,
+  setChartSync,
 } from "../cellVirtualization/chartZoomStore"
 import {
   instanceIn,
@@ -156,6 +157,9 @@ const App = ({ world }: { world: World }) => {
   notebook.chartSync = world.linked
     ? { crosshair: "off", zoom: true }
     : undefined
+  React.useLayoutEffect(() => {
+    setChartSync(BUFFER_ID, notebook.chartSync)
+  }, [world.linked])
   const shown = world.maximized
     ? [world.maximized]
     : CELL_IDS.filter((id) => world.mounted[id])

@@ -2,7 +2,10 @@ import { notebookLegendKeys } from "./seriesColors"
 import type { EChartsOption, EChartsType } from "echarts"
 import {
   chartZoomState,
+  chartSyncOf,
   chartLegendSelected,
+  chartLegendPages,
+  setChartLegendPage,
   setChartLegendSelected,
   setChartRoam,
   type ChartRoam,
@@ -11,7 +14,6 @@ import {
   subscribeChartZoom,
   type ZoomScope,
 } from "../cellVirtualization/chartZoomStore"
-import { chartSyncOf } from "../interactions/chartSync"
 import {
   isTimeChart,
   zoomControls,
@@ -57,6 +59,31 @@ const LEGEND_EVENTS = [
 ]
 
 const ROAM_EVENTS = ["georoam", "graphroam", "treeroam"]
+
+// ECharts resolves the actual legend items, including implicit series names
+// and the slice names of a pie chart.
+type ScrollLegend = {
+  id: string
+  get(key: "scrollDataIndex"): number
+  getData(): unknown[]
+}
+
+type LegendTarget = { legendId?: string; legendIndex?: number }
+
+const scrollLegends = (instance: EChartsType, target?: LegendTarget) =>
+  (
+    instance as unknown as {
+      getModel(): {
+        findComponents(query: {
+          mainType: "legend"
+          subType: "scroll"
+          query?: LegendTarget
+        }): ScrollLegend[]
+      }
+    }
+  )
+    .getModel()
+    .findComponents({ mainType: "legend", subType: "scroll", query: target })
 
 export type ChartZoomBinding = {
   /** The chart was drawn with these states written into its option. */
@@ -161,6 +188,30 @@ export const bindChartZoom = (
     )
   }
 
+  const onLegendScroll = (payload: unknown) => {
+    const event = payload as LegendTarget & { batch?: LegendTarget[] }
+    for (const target of event.batch ?? [event]) {
+      for (const legend of scrollLegends(instance, target))
+        setChartLegendPage(scope, legend.id, legend.get("scrollDataIndex"))
+    }
+  }
+
+  const restoreLegendPages = () => {
+    const pages = chartLegendPages(scope)
+    if (!pages || instance.isDisposed()) return
+    const batch = []
+    for (const legend of scrollLegends(instance)) {
+      const page = pages.get(legend.id)
+      if (page === undefined) continue
+      const index = Math.max(0, Math.min(page, legend.getData().length - 1))
+      if (index !== page) setChartLegendPage(scope, legend.id, index)
+      if (index !== legend.get("scrollDataIndex"))
+        batch.push({ legendId: legend.id, scrollDataIndex: index })
+    }
+    if (batch.length)
+      instance.dispatchAction({ type: "legendScroll", batch }, { silent: true })
+  }
+
   // Pans and zooms of roaming maps and graphs: kept as the chart reports
   // them, so a redraw (which replaces the whole option) puts them back.
   const onRoam = () => {
@@ -184,6 +235,7 @@ export const bindChartZoom = (
   }
 
   instance.on("datazoom", onZoom)
+  instance.on("legendscroll", onLegendScroll)
   for (const name of LEGEND_EVENTS) instance.on(name, onLegend)
   for (const name of ROAM_EVENTS) instance.on(name, onRoam)
   const unsubscribe = subscribeChartZoom(scope, apply)
@@ -194,11 +246,13 @@ export const bindChartZoom = (
       states.forEach((state, key) => shown.set(key, state))
       // The store may have moved on while the option was being drawn.
       apply()
+      restoreLegendPages()
     },
     dispose() {
       unsubscribe()
       if (instance.isDisposed()) return
       instance.off("datazoom", onZoom)
+      instance.off("legendscroll", onLegendScroll)
       for (const name of LEGEND_EVENTS) instance.off(name, onLegend)
       for (const name of ROAM_EVENTS) instance.off(name, onRoam)
     },

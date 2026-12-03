@@ -1,17 +1,16 @@
 import type { EChartsType } from "echarts"
-import type { ChartSync } from "../../../../store/notebook"
+import { chartSyncOf } from "../cellVirtualization/chartZoomStore"
 import { isTimeChart } from "../CellChart/liveZoom"
+export { chartSyncOf, setChartSync } from "../cellVirtualization/chartZoomStore"
 
 // Links a notebook's time charts: moving over one shows the same time on the
 // others (a crosshair, optionally with their tooltips). Charts join by
 // notebook; each chart registers its live instance and leaves on unmount.
-// Zooming them together goes through the zoom store (chartZoomStore), which
-// reads the notebook's setting here.
+// The zoom store holds the notebook's setting and any linked interval.
 
 type Member = { instance: EChartsType; off: () => void }
 
 const groups = new Map<number, Set<Member>>()
-const settings = new Map<number, ChartSync>()
 // Set while this module drives charts, so their events are not echoed back.
 let driving = false
 
@@ -39,7 +38,7 @@ const drive = (fn: () => void) => {
 }
 
 const showTime = (bufferId: number, source: EChartsType, value: number) => {
-  const sync = settings.get(bufferId)
+  const sync = chartSyncOf(bufferId)
   if (!sync || sync.crosshair === "off") return
   drive(() => {
     for (const { instance } of others(bufferId, source)) {
@@ -75,15 +74,6 @@ const hideTime = (bufferId: number, source: EChartsType) => {
   })
 }
 
-export const setChartSync = (bufferId: number, sync: ChartSync | undefined) => {
-  if (sync) settings.set(bufferId, sync)
-  else settings.delete(bufferId)
-}
-
-/** The notebook's chart linking setting, as its canvases last reported it. */
-export const chartSyncOf = (bufferId: number): ChartSync | undefined =>
-  settings.get(bufferId)
-
 /** Adds a chart to its notebook's group; returns the function that removes it. */
 export const joinChartSync = (
   bufferId: number,
@@ -96,7 +86,7 @@ export const joinChartSync = (
     hideTime(bufferId, instance)
   }
   const onPointer = (event: unknown) => {
-    const sync = settings.get(bufferId)
+    const sync = chartSyncOf(bufferId)
     if (driving || !sync || sync.crosshair === "off" || !isTimeChart(instance))
       return
     const info = (
@@ -113,7 +103,7 @@ export const joinChartSync = (
     }
   }
   const onOut = () => {
-    const sync = settings.get(bufferId)
+    const sync = chartSyncOf(bufferId)
     if (!driving && sync && sync.crosshair !== "off" && isTimeChart(instance))
       clearPointer()
   }

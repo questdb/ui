@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { darkTheme, lightTheme } from "../../../../theme"
 import { ChartRenderer } from "./ChartRenderer"
+import { instanceIn } from "../DrawCanvas/chartTestHarness"
 import { echarts } from "./echartsSetup"
 import {
   chartZoomed,
@@ -349,6 +350,64 @@ it("keeps series hidden in the legend across refreshes and a theme change", asyn
     ).toBe(6)
     expect(hidden()).toBe(true)
   })
+  clearChartZoom(scope)
+})
+
+it("keeps each scrolling legend on its page and clamps it to the refreshed data", async () => {
+  // Given a chart with one legend for all series and a second for a subset
+  setChartSize()
+  const scope = { bufferId: 61, cellId: "legend-pages" }
+  const names = Array.from({ length: 20 }, (_, i) => `Metric ${i + 1}`)
+  const view = (count: number, reading: number) => (
+    <ChartRenderer
+      option={{
+        legend: [
+          { type: "scroll", width: 90 },
+          { id: "subset", type: "scroll", width: 90, data: names.slice(0, 5) },
+        ],
+        xAxis: { type: "value" },
+        yAxis: { type: "value" },
+        series: names.slice(0, count).map((name) => ({
+          name,
+          type: "line",
+          data: [[0, reading]],
+        })),
+      }}
+      zoomScope={scope}
+      animate={false}
+      height={400}
+    />
+  )
+  const { container, rerender } = renderComponent(view(20, 1))
+  const options = () =>
+    instanceIn(container)?.getOption() as
+      | {
+          legend: { scrollDataIndex: number }[]
+          series: { data: number[][] }[]
+        }
+      | undefined
+  await waitFor(() => expect(options()?.series).toHaveLength(20))
+  act(() => {
+    instanceIn(container)!.dispatchAction({
+      type: "legendScroll",
+      batch: [
+        { legendIndex: 0, scrollDataIndex: 9 },
+        { legendId: "subset", scrollDataIndex: 3 },
+      ],
+    })
+  })
+  const pages = () => options()?.legend.map((legend) => legend.scrollDataIndex)
+  expect(pages()).toEqual([9, 3])
+
+  // When the values refresh, then both legends retain their own first visible item
+  rerender(view(20, 5))
+  await waitFor(() => expect(options()?.series[0].data).toEqual([[0, 5]]))
+  expect(pages()).toEqual([9, 3])
+
+  // When a page no longer exists, then it shows the last remaining item
+  rerender(view(6, 7))
+  await waitFor(() => expect(options()?.series).toHaveLength(6))
+  expect(pages()).toEqual([5, 3])
   clearChartZoom(scope)
 })
 

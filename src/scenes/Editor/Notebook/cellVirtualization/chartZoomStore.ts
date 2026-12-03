@@ -1,4 +1,4 @@
-import { chartSyncOf } from "../interactions/chartSync"
+import type { ChartSync } from "../../../../store/notebook"
 import {
   DEFAULT_ZOOM,
   LINKED_AXIS,
@@ -29,6 +29,7 @@ type CellZoom = {
   axes?: ZoomAxes
   // Series the user hid in the legend.
   legend?: Record<string, boolean>
+  legendPages?: Map<string, number>
   // Where the user panned and zoomed a roaming map or graph, by component
   // ("series.0", "geo.0").
   roam?: ChartRoam
@@ -40,6 +41,7 @@ export type ChartRoam = Record<string, { center?: unknown; zoom?: unknown }>
 
 const cells = new Map<string, CellZoom>()
 const linked = new Map<number, Stamped>()
+const syncSettings = new Map<number, ChartSync>()
 const listeners = new Map<string, Set<() => void>>()
 let seq = 0
 
@@ -126,6 +128,24 @@ export const setLinkedZoom = (bufferId: number, state: ZoomState) => {
   notifyBuffer(bufferId)
 }
 
+export const chartSyncOf = (bufferId: number) => syncSettings.get(bufferId)
+
+export const setChartSync = (bufferId: number, sync: ChartSync | undefined) => {
+  if (sync) syncSettings.set(bufferId, sync)
+  else syncSettings.delete(bufferId)
+  const shared = linked.get(bufferId)
+  if (sync?.zoom || !shared) return
+
+  // An offscreen cell keeps the same window when it remounts. A cell first
+  // drawn after unlinking has no window to inherit.
+  for (const [key, cell] of cells) {
+    if (!inBuffer(key, bufferId) || !cell.axes?.time) continue
+    const local = cell.own.get(LINKED_AXIS)
+    if (!local || local.seq < shared.seq) cell.own.set(LINKED_AXIS, shared)
+  }
+  linked.delete(bufferId)
+}
+
 /**
  * Puts every control of the chart back on its option's window. Reset zoom
  * also resets the linked window when the chart is a linked time chart; an
@@ -187,6 +207,19 @@ export const setChartLegendSelected = (
   cellOf(scope).legend = { ...selected }
 }
 
+export const chartLegendPages = (scope: ZoomScope) =>
+  cells.get(keyOf(scope))?.legendPages
+
+export const setChartLegendPage = (
+  scope: ZoomScope,
+  id: string,
+  index: number,
+) => {
+  const cell = cellOf(scope)
+  cell.legendPages ??= new Map()
+  cell.legendPages.set(id, index)
+}
+
 /** Where the user panned and zoomed the chart's roaming maps and graphs. */
 export const chartRoam = (scope: ZoomScope): ChartRoam | undefined =>
   cells.get(keyOf(scope))?.roam
@@ -219,6 +252,7 @@ export const clearChartZoom = (scope: ZoomScope) => {
 
 /** Forgets every chart of a closed notebook, and its linked window. */
 export const clearNotebookChartZooms = (bufferId: number) => {
+  syncSettings.delete(bufferId)
   linked.delete(bufferId)
   for (const key of [...cells.keys()])
     if (inBuffer(key, bufferId)) cells.delete(key)

@@ -11,6 +11,7 @@ import {
   chartZoomed,
   clearNotebookChartZooms,
   resetChartZoom,
+  setChartSync,
 } from "../cellVirtualization/chartZoomStore"
 import { DrawCanvas } from "./index"
 
@@ -95,6 +96,7 @@ const percent = (instance: EChartsType) =>
 
 const mount = async () => {
   setChartSize()
+  setChartSync(909, { crosshair: "off", zoom: true })
   const { container } = renderComponent(
     <>
       <div style={{ height: 400 }}>

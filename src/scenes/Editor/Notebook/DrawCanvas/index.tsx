@@ -46,7 +46,7 @@ import {
   preloadChartCode,
 } from "../CellChart/lazyCharts"
 import { armBrush, interactionEvents } from "../interactions/chartInteractions"
-import { joinChartSync, setChartSync } from "../interactions/chartSync"
+import { joinChartSync } from "../interactions/chartSync"
 import { fetchOutcome, useReportOutcome } from "../drawOutcome"
 import { DrawOutcomePane, VisuallyHiddenStatus } from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
@@ -282,10 +282,6 @@ export const DrawCanvas: React.FC<Props> = ({
     ],
   )
   const live = !animatesAt(refreshIntervalMs)
-
-  useEffect(() => {
-    setChartSync(bufferId, settings.chartSync)
-  }, [bufferId, settings.chartSync])
 
   // Clicks read the rows of the latest settled statements, the ones the chart
   // shows; the handlers stay the same across refreshes, so the chart does not
