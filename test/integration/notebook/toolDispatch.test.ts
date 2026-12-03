@@ -2861,7 +2861,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
 
     // Then the call fails and the notebook stays in Edit
     expect(res.is_error).toBe(true)
-    expect(res.content).toMatch(/Invalid mode/)
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: mode must be one of "edit", "preview"; got "present".',
+    })
     expect(state.parts.notebookMode).toBe("edit")
   })
 

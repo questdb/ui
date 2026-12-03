@@ -147,6 +147,14 @@ const mountHealthGrid = async () => {
     dataset: [[12]],
     count: 1,
   })
+  // Monitoring now opens in read-only Preview. Exercise the same grid and
+  // resize flush after switching to Edit, where resizing is allowed.
+  expect(
+    screen.queryByRole("separator", { name: "Resize column Rows" }),
+  ).not.toBeInTheDocument()
+  act(() => actions.setNotebookMode("edit"))
+  await enqueueBufferTask(DASHBOARD, () => Promise.resolve())
+  expect((await stored())?.templateId).toBe(monitoringTemplateId("table"))
   const resizer = await screen.findByRole("separator", {
     name: "Resize column Rows",
   })

@@ -1,6 +1,7 @@
 import type { NotebookViewState } from "../../../store/notebook"
 import { enqueueBufferTask } from "../notebookBufferQueue"
 import { readNotebookView } from "../notebookDexieView"
+import { setFullscreenTransition } from "./notebookTransitions"
 import { getAgentQuest, getBufferActionSeq } from "../notebookAIBridge"
 import {
   createDexieNotebookController,
@@ -57,6 +58,12 @@ export const withBoundNotebook = async <T>(
     ),
   )
 }
+
+// Console chrome and startup links may change presentation, not notebook content.
+export const setNotebookFullscreen = (bufferId: number, enabled: boolean) =>
+  withBoundNotebook(bufferId, (controller) =>
+    controller.mutate((parts) => setFullscreenTransition(parts, enabled)),
+  )
 
 // Skips activation entirely — a read-only lookup must never move the user's tab.
 // Mounted → the live controller is authoritative. Unmounted → a queued Dexie

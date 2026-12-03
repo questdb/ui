@@ -14,10 +14,7 @@ import { useEscapeLayer } from "../../hooks/useEscapeLayer"
 import { EscapePriority } from "../../utils/escapeKey"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import {
-  setFullscreenTransition,
-  withBoundNotebook,
-} from "../../utils/notebooks/notebookController"
+import { setNotebookFullscreen } from "../../utils/notebooks/notebookController"
 
 type ExitTrigger = "escape" | "panel"
 
@@ -77,9 +74,7 @@ export const FullscreenProvider: React.FC<React.PropsWithChildren> = ({
         fullscreen: false,
         trigger,
       })
-      void withBoundNotebook(notebookId, (controller) =>
-        controller.mutate((parts) => setFullscreenTransition(parts, false)),
-      ).catch(() => undefined)
+      void setNotebookFullscreen(notebookId, false).catch(() => undefined)
     },
     [notebookId],
   )

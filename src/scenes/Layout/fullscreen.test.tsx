@@ -38,9 +38,8 @@ vi.mock("../../providers/LocalStorageProvider", () => ({
 }))
 // Ending Fullscreen stores the flag on the notebook, as the controller does.
 vi.mock("../../utils/notebooks/notebookController", () => ({
-  setFullscreenTransition: vi.fn(),
-  withBoundNotebook: vi.fn(() => {
-    workspace.setFullscreen(false)
+  setNotebookFullscreen: vi.fn((_bufferId: number, enabled: boolean) => {
+    workspace.setFullscreen(enabled)
     return Promise.resolve()
   }),
 }))

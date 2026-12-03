@@ -126,8 +126,9 @@ describe("opening a monitoring dashboard", () => {
     expect(runner.run).toHaveBeenCalledTimes(1)
     const [bufferId, cells, signal, gate] = runner.run.mock.calls[0]
     expect(bufferId).toBe(created?.buffer.id)
-    // runConsoleCells: no signal of its own, the user's auto-run gate.
-    expect(signal).toBeUndefined()
+    // Monitoring passes its session's cancellation to the shared runner.
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
     expect(gate).toEqual({ kind: "autoRun", initiator: "user" })
     // Grid SQL cells only: charts draw themselves, markdown is prose.
     const view = created!.buffer.notebookViewState!

@@ -2,6 +2,9 @@
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import { renderComponent } from "../../../test/component"
 import {
   NotebookProvider,
@@ -48,22 +51,24 @@ const mountNotebook = (
   { closedTab = false } = {},
 ) =>
   renderComponent(
-    <QuestContext.Provider
-      value={{
-        quest: questClient,
-        questExecution: new QueryExecutionManager(),
-        buildVersion: { type: "oss", version: "test" },
-        commitHash: "test",
-      }}
-    >
-      <NotebookProvider
-        bufferId={42}
-        initialState={initialState}
-        preview={closedTab}
+    <Provider store={createStore(rootReducer)}>
+      <QuestContext.Provider
+        value={{
+          quest: questClient,
+          questExecution: new QueryExecutionManager(),
+          buildVersion: { type: "oss", version: "test" },
+          commitHash: "test",
+        }}
       >
-        <Probe />
-      </NotebookProvider>
-    </QuestContext.Provider>,
+        <NotebookProvider
+          bufferId={42}
+          initialState={initialState}
+          preview={closedTab}
+        >
+          <Probe />
+        </NotebookProvider>
+      </QuestContext.Provider>
+    </Provider>,
   )
 
 const lastStoredView = (): NotebookViewState | undefined => {

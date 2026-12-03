@@ -111,8 +111,7 @@ import {
   noteNotebookOpening,
   noteNotebookRemoval,
   releaseArchivedBuffer,
-  setFullscreenTransition,
-  withBoundNotebook,
+  setNotebookFullscreen,
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { enqueueBufferTask } from "../../utils/notebooks/notebookBufferQueue"
@@ -1018,9 +1017,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       void bufferStore.setActiveId(open.id as number)
       if (exampleLink.fullscreen) {
         trackFullscreenLink(open.id as number)
-        void withBoundNotebook(open.id as number, (controller) =>
-          controller.mutate((parts) => setFullscreenTransition(parts, true)),
-        ).catch(() => undefined)
+        void setNotebookFullscreen(open.id as number, true).catch(
+          () => undefined,
+        )
       }
       void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
         id: startup.example.id,
@@ -1076,11 +1075,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         if (exampleLink.fullscreen) {
           trackFullscreenLink(id)
           if (reused) {
-            await withBoundNotebook(id, (controller) =>
-              controller.mutate((parts) =>
-                setFullscreenTransition(parts, true),
-              ),
-            )
+            await setNotebookFullscreen(id, true)
           }
         }
         await bufferStore.setActiveId(id)
