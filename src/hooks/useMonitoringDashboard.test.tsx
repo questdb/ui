@@ -58,6 +58,8 @@ vi.mock("../components/Toast", () => ({
   toast: { error: mocks.error, info: mocks.info },
 }))
 
+const READY_TOAST = "Monitoring dashboard for trades is ready. [View]"
+
 const request: MonitoringRequest = {
   target: { kind: "table", name: "trades" },
   telemetryEnabled: true,
@@ -536,7 +538,7 @@ describe("monitoring telemetry", () => {
         expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
         expect(openEvents()).toBe(0)
         // One ready toast whatever the cause; telemetry keeps the cause.
-        expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
+        expect(infoToasts()).toEqual([READY_TOAST])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
           expect.objectContaining({
@@ -626,7 +628,7 @@ describe("monitoring dashboard activation after its first runs", () => {
       if (activated) {
         expect(mocks.info).not.toHaveBeenCalled()
       } else {
-        expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
+        expect(infoToasts()).toEqual([READY_TOAST])
         expect(trackEvent).toHaveBeenCalledWith(
           ConsoleEvent.MONITORING_DASHBOARD_FAILED,
           {
@@ -665,14 +667,50 @@ describe("monitoring dashboard activation after its first runs", () => {
 })
 
 describe("ready dashboard toast", () => {
-  // Why the dashboard stayed in the background: the user moved to another
-  // tab, or the editor became busy, during its first runs.
+  // Why the dashboard stayed in the background during its first runs.
   const CAUSES = [
     { cause: "moved to another tab", leave: () => (mocks.activeBufferId = 9) },
     { cause: "ran a query", leave: () => (mocks.editorQueryRunning = true) },
+    { cause: "closed table details", leave: () => {}, closesDrawer: true },
   ]
   // What View finds when the user clicks it, and what it does: what a click
   // on the tab in the tab bar does.
+  it.each([
+    { state: "is already active", activeId: buffer.id, stored: buffer },
+    { state: "was deleted", activeId: 5, stored: undefined },
+    {
+      state: "was archived",
+      activeId: 5,
+      stored: { ...buffer, archived: true },
+    },
+  ])(
+    "does not announce a dashboard that $state after the drawer closes",
+    async ({ activeId, stored }) => {
+      // Given a dashboard whose first runs have not finished yet
+      const opening = deferred<MonitoringOpenResult>()
+      mocks.openDashboard.mockReset().mockReturnValueOnce(opening.promise)
+      const hook = mount()
+      let drawerOpen = true
+      let pending!: Promise<void>
+      act(() => {
+        pending = hook().open(request, () => drawerOpen)
+      })
+
+      // When the drawer closes and the opening finishes
+      drawerOpen = false
+      mocks.activeBufferId = activeId
+      mocks.getById.mockResolvedValue(stored)
+      await act(async () => {
+        opening.resolve({ buffer, outcome: "created" })
+        await pending
+      })
+
+      // Then there is no redundant or unusable View action
+      expect(mocks.info).not.toHaveBeenCalled()
+      expect(mocks.editor.setActiveBuffer).not.toHaveBeenCalled()
+    },
+  )
+
   const VIEWS = [
     {
       view: "an open dashboard",
@@ -708,16 +746,18 @@ describe("ready dashboard toast", () => {
     CAUSES.flatMap((cause) => VIEWS.map((view) => ({ ...cause, ...view }))),
   )(
     "View on $view after the user $cause switches: $switched",
-    async ({ leave, stored, locked, switched, notice }) => {
+    async ({ leave, closesDrawer, stored, locked, switched, notice }) => {
       // Given a dashboard left in the background, with its ready toast
       const opening = deferred<MonitoringOpenResult>()
       mocks.openDashboard.mockReset().mockReturnValueOnce(opening.promise)
       const hook = mount()
       let pending!: Promise<void>
+      let drawerOpen = true
       act(() => {
-        pending = hook().open(request, () => true)
+        pending = hook().open(request, () => drawerOpen)
       })
       leave()
+      if (closesDrawer) drawerOpen = false
       await act(async () => {
         opening.resolve({ buffer, outcome: "created" })
         await pending
@@ -727,7 +767,7 @@ describe("ready dashboard toast", () => {
         buffer,
         expect.anything(),
       )
-      expect(infoToasts()).toEqual(["trades · monitoring is ready. [View]"])
+      expect(infoToasts()).toEqual([READY_TOAST])
       const [[toastContent]] = mocks.info.mock.calls
       mocks.info.mockClear()
       mocks.editor.setActiveBuffer.mockReset().mockResolvedValue(true)

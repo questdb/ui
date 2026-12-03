@@ -162,10 +162,6 @@ export const useMonitoringDashboard = () => {
       )
       if (failures.length > 0) toast.error(firstRunFailureMessage(failures))
       stage = "activate"
-      if (!isCurrentTarget()) {
-        trackFailure("target_changed")
-        return
-      }
       const current = await bufferStore.getById(buffer.id)
       if (!session.isCurrent()) return
       if (!current || current.archived) {
@@ -193,15 +189,18 @@ export const useMonitoringDashboard = () => {
         !(await setActiveBuffer(current, { canActivate }))
       ) {
         if (!session.isCurrent()) return
-        if (targetChanged) {
-          trackFailure("target_changed")
-          return
-        }
-        const cause: ReadyInBackgroundCause = tabChanged
-          ? "tab_changed"
-          : "editor_running"
+        const cause: ReadyInBackgroundCause | "target_changed" = targetChanged
+          ? "target_changed"
+          : tabChanged
+            ? "tab_changed"
+            : "editor_running"
         trackFailure(cause)
-        showReadyInBackground(buffer.id, current.label)
+        if (getActiveBufferId() !== buffer.id) {
+          showReadyInBackground(
+            buffer.id,
+            `Monitoring dashboard for ${request.target.name}`,
+          )
+        }
         return
       }
       if (!session.isCurrent()) return
