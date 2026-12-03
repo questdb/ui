@@ -92,12 +92,12 @@ const Main = styled.div`
 
 const Layout = () => {
   return (
-    <SearchProvider>
-      <EditorProvider>
-        <AIConversationProvider>
-          <AIStatusProvider>
-            <MCPBridgeProvider>
-              <FullscreenProvider>
+    <EditorProvider>
+      <AIConversationProvider>
+        <AIStatusProvider>
+          <MCPBridgeProvider>
+            <FullscreenProvider>
+              <SearchProvider>
                 <ConsoleChrome>
                   <TopBar />
                   <Warnings />
@@ -128,12 +128,12 @@ const Layout = () => {
                   <Footer />
                 </ConsoleChrome>
                 <NotebookOnboardingModal />
-              </FullscreenProvider>
-            </MCPBridgeProvider>
-          </AIStatusProvider>
-        </AIConversationProvider>
-      </EditorProvider>
-    </SearchProvider>
+              </SearchProvider>
+            </FullscreenProvider>
+          </MCPBridgeProvider>
+        </AIStatusProvider>
+      </AIConversationProvider>
+    </EditorProvider>
   )
 }
 

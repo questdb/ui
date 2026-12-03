@@ -19,8 +19,13 @@ import { setNotebookFullscreen } from "../../utils/notebooks/notebookController"
 type ExitTrigger = "escape" | "panel"
 
 const FullscreenContext = createContext(false)
+const RevealSelectedPanelContext = createContext<(() => void) | undefined>(
+  undefined,
+)
 
 export const useFullscreen = () => useContext(FullscreenContext)
+export const useRevealSelectedPanel = () =>
+  useContext(RevealSelectedPanelContext)
 
 // Hidden, not unmounted: the console chrome keeps its state for the return.
 const ChromeBox = styled.div`
@@ -86,14 +91,16 @@ export const FullscreenProvider: React.FC<React.PropsWithChildren> = ({
       return true
     },
   })
-  useExitOnOpenedPanel(
-    fullscreen,
-    useCallback(() => exit("panel"), [exit]),
-  )
+  const exitForPanel = useCallback(() => exit("panel"), [exit])
+  useExitOnOpenedPanel(fullscreen, exitForPanel)
 
   return (
     <FullscreenContext.Provider value={fullscreen}>
-      {children}
+      <RevealSelectedPanelContext.Provider
+        value={fullscreen ? exitForPanel : undefined}
+      >
+        {children}
+      </RevealSelectedPanelContext.Provider>
     </FullscreenContext.Provider>
   )
 }

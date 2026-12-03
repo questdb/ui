@@ -12,13 +12,18 @@ import { useEscapeLayer } from "../../hooks/useEscapeLayer"
 import { EscapePriority } from "../../utils/escapeKey"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { Button } from "../../components/Button"
+import { LocalStorageProvider } from "../../providers/LocalStorageProvider"
+import { LeftPanelType } from "../../providers/LocalStorageProvider/types"
+import { SearchProvider, useSearch } from "../../providers/SearchProvider"
+import { SearchPanel } from "../Search/SearchPanel"
+import { StoreKey } from "../../utils/localStorage/types"
 import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 // The active notebook's stored Fullscreen flag, which the fixture owns.
 const workspace = vi.hoisted(() => ({
   fullscreen: false,
   setFullscreen: (_next: boolean) => undefined as void,
-  leftPanelType: null as string | null,
 }))
 vi.mock("../../providers/EditorProvider", () => ({
   useEditor: () => ({
@@ -29,11 +34,6 @@ vi.mock("../../providers/EditorProvider", () => ({
         notebookViewState: { cells: [], fullscreen: workspace.fullscreen },
       },
     ],
-  }),
-}))
-vi.mock("../../providers/LocalStorageProvider", () => ({
-  useLocalStorage: () => ({
-    leftPanelState: { type: workspace.leftPanelType, width: 300 },
   }),
 }))
 // Ending Fullscreen stores the flag on the notebook, as the controller does.
@@ -64,14 +64,30 @@ const EscapeLayer = ({
   return <span data-active={active}>{label}</span>
 }
 
-const Fixture = ({ layers = false }: { layers?: boolean }) => {
-  const [fullscreen, setFullscreen] = useState(true)
+const SearchPane = () => {
+  const { isSearchPanelOpen, searchPanelRef } = useSearch()
+  return <SearchPanel open={isSearchPanelOpen} ref={searchPanelRef} />
+}
+
+const Fixture = ({
+  layers = false,
+  startInFullscreen = true,
+  children,
+}: React.PropsWithChildren<{
+  layers?: boolean
+  startInFullscreen?: boolean
+}>) => {
+  const [fullscreen, setFullscreen] = useState(startInFullscreen)
   workspace.fullscreen = fullscreen
   workspace.setFullscreen = setFullscreen
   return (
     <FullscreenProvider>
       <ConsoleChrome>
         <span>Console chrome</span>
+        {!startInFullscreen && (
+          <Button onClick={() => setFullscreen(true)}>Fullscreen</Button>
+        )}
+        {children}
       </ConsoleChrome>
       {layers && (
         <>
@@ -86,11 +102,13 @@ const Fixture = ({ layers = false }: { layers?: boolean }) => {
   )
 }
 
-const mount = (layers = false) => {
+const mount = (props?: React.ComponentProps<typeof Fixture>) => {
   const store = createStore(rootReducer)
   const view = renderComponent(
     <Provider store={store}>
-      <Fixture layers={layers} />
+      <LocalStorageProvider>
+        <Fixture {...props} />
+      </LocalStorageProvider>
     </Provider>,
   )
   return { store, view }
@@ -109,7 +127,6 @@ const fullscreenEvents = () =>
 
 beforeEach(() => {
   vi.clearAllMocks()
-  workspace.leftPanelType = null
 })
 
 describe("notebook Fullscreen", () => {
@@ -133,7 +150,7 @@ describe("notebook Fullscreen", () => {
 
   it("ends after a focused cell and before a side panel on Escape", async () => {
     // Given a focused cell and a side panel around a notebook in Fullscreen
-    mount(true)
+    mount({ layers: true })
 
     // When the user presses Escape
     await userEvent.keyboard("{Escape}")
@@ -156,6 +173,50 @@ describe("notebook Fullscreen", () => {
     // Then the side panel closes
     expect(layerActive("Side panel")).toBe(false)
   })
+
+  it.each([...Object.values(LeftPanelType), null])(
+    "reveals Search with one shortcut when the selected panel is %s",
+    async (type) => {
+      // Given the selected panel stays saved and hidden on entering Fullscreen
+      const width = 420
+      const selectedPanel = JSON.stringify({ type, width })
+      localStorage.setItem(StoreKey.LEFT_PANEL_STATE, selectedPanel)
+      mount({
+        startInFullscreen: false,
+        children: (
+          <SearchProvider>
+            <SearchPane />
+          </SearchProvider>
+        ),
+      })
+      await userEvent.click(screen.getByRole("button", { name: "Fullscreen" }))
+      expect(chromeHidden()).toBe(true)
+      expect(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)).toBe(
+        selectedPanel,
+      )
+      expect(
+        screen.queryByRole("textbox", { name: "Search in tabs" }),
+      ).not.toBeInTheDocument()
+
+      // When the user invokes the Search shortcut
+      await userEvent.keyboard("{Control>}{Shift>}F{/Shift}{/Control}")
+
+      // Then Fullscreen ends once and Search is visible, including when
+      // it was already the selected panel.
+      expect(
+        screen.getByRole("textbox", { name: "Search in tabs" }),
+      ).toBeVisible()
+      expect(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)).toBe(
+        JSON.stringify({ type: LeftPanelType.SEARCH, width }),
+      )
+      expect(fullscreenEvents()).toEqual([
+        [
+          ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE,
+          { notebookId: 1, fullscreen: false, trigger: "panel" },
+        ],
+      ])
+    },
+  )
 
   it("ends when a docked panel opens", () => {
     // Given a notebook in Fullscreen

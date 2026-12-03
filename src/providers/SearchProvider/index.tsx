@@ -7,7 +7,8 @@ import React, {
 } from "react"
 import { useLocalStorage } from "../LocalStorageProvider"
 import { LeftPanelType } from "../LocalStorageProvider/types"
-import { SearchPanelRef } from "../../scenes/Search/SearchPanel"
+import type { SearchPanelRef } from "../../scenes/Search/SearchPanel"
+import { useRevealSelectedPanel } from "../../scenes/Layout/fullscreen"
 
 export type SearchState = {
   isSearchPanelOpen: boolean
@@ -30,6 +31,7 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { leftPanelState, updateLeftPanelState } = useLocalStorage()
   const isSearchPanelOpen = leftPanelState.type === LeftPanelType.SEARCH
+  const revealSelectedPanel = useRevealSelectedPanel()
   const searchPanelRef = useRef<SearchPanelRef>(null)
 
   const setSearchPanelOpen = useCallback(
@@ -39,6 +41,9 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
           type: LeftPanelType.SEARCH,
           width: leftPanelState.width,
         })
+        // A changed selection already ends Fullscreen. Reselecting Search
+        // needs an explicit request to reveal it.
+        if (isSearchPanelOpen) revealSelectedPanel?.()
       } else {
         updateLeftPanelState({
           type: null,
@@ -46,7 +51,12 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
         })
       }
     },
-    [leftPanelState.width, updateLeftPanelState],
+    [
+      isSearchPanelOpen,
+      leftPanelState.width,
+      revealSelectedPanel,
+      updateLeftPanelState,
+    ],
   )
 
   // From the panel on screen: the showcase default or another console window
