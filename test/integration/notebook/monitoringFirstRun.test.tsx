@@ -46,7 +46,7 @@ const DashboardAction = () => {
   )
 }
 
-it("offers a manual retry when validation failed before a cell could record an error", async () => {
+it("directs users to Edit and Run cell after a validation failure in Preview", async () => {
   // Given an idle editor and a one-off connection failure validating the
   // live health query, with subsequent requests succeeding.
   await db.buffers.clear()
@@ -102,11 +102,12 @@ it("offers a manual retry when validation failed before a cell could record an e
     await waitFor(() => expect(activeTab).toHaveTextContent(label))
 
     // Then the health cell has no diagnostic to inspect. The dashboard's one
-    // toast directs the user to reconnect and run it, and telemetry still
-    // records the validation failure, without the SQL or transport error.
+    // toast directs the user to reconnect and leave Preview to run the cell.
+    // Telemetry still records the failure without the SQL or transport error.
     const dashboard = (await db.buffers.toArray()).find(
       (buffer) => buffer.label === label,
     )!
+    expect(dashboard.notebookViewState?.notebookMode).toBe("preview")
     const cell = dashboard.notebookViewState!.cells.find(
       ({ name }) => name === panel,
     )!
@@ -127,7 +128,7 @@ it("offers a manual retry when validation failed before a cell could record an e
       },
     )
     expect(screen.getByRole("alert").textContent).toBe(
-      "1 monitoring cell could not run. Check your connection to QuestDB, then run the affected cell again in the notebook.",
+      "1 monitoring cell could not run. Check your connection to QuestDB, then use Edit → Run cell in the notebook to retry.",
     )
   } finally {
     vi.unstubAllGlobals()
