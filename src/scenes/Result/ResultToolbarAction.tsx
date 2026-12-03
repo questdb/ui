@@ -8,17 +8,14 @@ export type ResultActionDensity = "full" | "compact" | "icon"
 // Toolbar content widths in rem, allowing room for a seven-digit row count.
 const MIN_TOOLBAR_WIDTH = {
   grid: { full: 82, compact: 68 },
-  retainedGrid: { full: 100, compact: 80 },
   chart: { full: 52, compact: 48 },
 }
 
 export const resultActionDensity = (
   chart: boolean,
   toolbarWidth: number,
-  retainedGrid = false,
 ): ResultActionDensity => {
-  const { full, compact } =
-    MIN_TOOLBAR_WIDTH[chart ? "chart" : retainedGrid ? "retainedGrid" : "grid"]
+  const { full, compact } = MIN_TOOLBAR_WIDTH[chart ? "chart" : "grid"]
   if (toolbarWidth >= full) return "full"
   return toolbarWidth >= compact ? "compact" : "icon"
 }

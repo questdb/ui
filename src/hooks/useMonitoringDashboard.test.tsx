@@ -184,6 +184,7 @@ describe("monitoring dashboard opening lock", () => {
     })
     act(() => renderer?.unmount())
     const second = mount()
+    expect(second().inFlightTarget).toEqual(request.target)
     expect(second().busy).toBe(true)
     await act(async () => {
       await second().open(request, () => true)
@@ -194,6 +195,7 @@ describe("monitoring dashboard opening lock", () => {
       activation.resolve(true)
       await initial
     })
+    expect(second().inFlightTarget).toBeUndefined()
     expect(second().busy).toBe(false)
     expect(mocks.editor.setActiveBuffer).toHaveBeenCalledTimes(1)
   })

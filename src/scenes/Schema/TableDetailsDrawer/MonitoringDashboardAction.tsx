@@ -27,13 +27,16 @@ export const MonitoringDashboardAction = ({
   tablesUnavailable: boolean
   isCurrentTarget: (name: string, kind: MonitoringKind) => boolean
 }) => {
-  const monitoringDashboard = useMonitoringDashboard()
+  const { open, busy, inFlightTarget } = useMonitoringDashboard()
+  const isOwnTarget =
+    inFlightTarget?.kind === kind && inFlightTarget.name === name
+  const anotherTargetOpening = inFlightTarget !== undefined && !isOwnTarget
   // Opening the dashboard would switch tabs and abort the editor's work.
   const editorBusy = useEditorBusyState()
   const telemetryConfig = useSelector(selectors.telemetry.getConfig)
 
-  const open = () =>
-    void monitoringDashboard.open(
+  const openDashboard = () =>
+    void open(
       {
         target: { kind, name },
         // The startup read of the telemetry config may have failed: then the
@@ -47,10 +50,12 @@ export const MonitoringDashboardAction = ({
 
   return (
     <MonitoringDashboardButton
-      busy={monitoringDashboard.busy}
-      disabled={tablesUnavailable}
-      unavailableReason={editorBusy ? EDITOR_BUSY_HINT : undefined}
-      onClick={open}
+      busy={busy && isOwnTarget}
+      disabled={tablesUnavailable || anotherTargetOpening}
+      unavailableReason={
+        editorBusy && !anotherTargetOpening ? EDITOR_BUSY_HINT : undefined
+      }
+      onClick={openDashboard}
     />
   )
 }

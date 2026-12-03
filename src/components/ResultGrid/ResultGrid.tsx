@@ -730,12 +730,13 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             const delta = e.key === "ArrowRight" ? step : -step
             const previous = header.getSize()
             const next = Math.max(MIN_COLUMN_WIDTH, previous + delta)
+            if (next === previous) return
             const nextSizing = {
               ...table.getState().columnSizing,
               [header.column.id]: next,
             }
             table.setColumnSizing(nextSizing)
-            commitSizingDebounced(nextSizing, next !== previous)
+            commitSizingDebounced(nextSizing)
           }}
           role="separator"
           aria-orientation="vertical"

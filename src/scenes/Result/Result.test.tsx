@@ -289,19 +289,17 @@ describe("result toolbar notebook action", () => {
   it.each([
     {
       repeated: false,
-      label: "Add last successful query to notebook",
-      compactLabel: "Add last result",
-      normalLabel: "Add query to notebook",
+      label: "Add query to notebook",
+      compactLabel: "Add query",
     },
     {
       repeated: true,
-      label: "Auto-refresh last successful query in a notebook",
-      compactLabel: "Auto-refresh last result",
-      normalLabel: "Auto-refresh in a notebook",
+      label: "Auto-refresh in a notebook",
+      compactLabel: "Auto-refresh",
     },
   ])(
-    "identifies the retained query at each toolbar density: $label",
-    ({ repeated, label, compactLabel, normalLabel }) => {
+    "keeps the grid action independent of the editor error: $label",
+    ({ repeated, label, compactLabel }) => {
       // Given a successful query whose grid remains visible after another fails
       const resize = observeToolbar()
       const store = mountResult()
@@ -325,31 +323,26 @@ describe("result toolbar notebook action", () => {
       })
 
       // When the user sees the toolbar at full, compact and icon widths
-      // Then the transfer explains its source in the label or tooltip
+      resize(850)
       const action = screen.getByRole("button", { name: label })
-      resize(1100)
+
+      // Then the ordinary label and breakpoints apply even during the error
       expect(action).toHaveTextContent(label)
-      resize(830)
+      resize(700)
       expect(action.textContent).toBe(compactLabel)
       resize(600)
       expect(action.textContent).toBe("")
       act(() => action.focus())
       expect(screen.getByRole("tooltip")).toHaveTextContent(label)
 
-      // When another query succeeds, the current result needs no qualifier
+      // Clearing the active editor error without changing the displayed grid
+      // keeps the label and current toolbar density unchanged.
+      resize(850)
       act(() => {
-        store.dispatch(queryActions.setResult(resultFor(successful), 1))
-        store.dispatch(
-          queryActions.addNotification(
-            {
-              query: `${successful}@0-${successful.length}`,
-              content: "10 rows",
-            },
-            1,
-          ),
-        )
+        store.dispatch(queryActions.setActiveNotification(null))
       })
-      expect(action).toHaveAccessibleName(normalLabel)
+      expect(action).toHaveAccessibleName(label)
+      expect(action).toHaveTextContent(label)
     },
   )
 

@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { act } from "@testing-library/react"
 import type { useMonitoringDashboard } from "../../../hooks/useMonitoringDashboard"
+import type { MonitoringTarget } from "../../../utils/monitoring/types"
 import { actions, selectors } from "../../../store"
 import { RunningType } from "../../../store/Query/types"
 import { StoreKey } from "../../../utils/localStorage/types"
@@ -20,6 +21,7 @@ const opener = vi.hoisted(() => ({
     Promise<void>
   >(),
   busy: false,
+  inFlightTarget: undefined as MonitoringTarget | undefined,
 }))
 vi.mock("../../../hooks/useMonitoringDashboard", () => ({
   useMonitoringDashboard: () => opener,
@@ -149,6 +151,7 @@ describe("drawer monitoring dashboard action", () => {
     catalog()
     opener.open.mockClear()
     opener.busy = busy
+    opener.inFlightTarget = busy ? { kind: "table", name: "trades" } : undefined
     try {
       const store = await mountDrawer()
       act(() => {
@@ -169,8 +172,40 @@ describe("drawer monitoring dashboard action", () => {
       expect(opener.open).not.toHaveBeenCalled()
     } finally {
       opener.busy = false
+      opener.inFlightTarget = undefined
     }
   })
+
+  it.each([false, true])(
+    "disables another table's action without showing progress (creation started: %s)",
+    async (busy) => {
+      // Given an open for trades while the user is on another table
+      catalog()
+      opener.open.mockClear()
+      opener.inFlightTarget = { kind: "table", name: "trades" }
+      opener.busy = busy
+      try {
+        await mountDrawer("other", "table")
+
+        // When the user sees and clicks the other table's action
+        await click("monitoring-dashboard")
+
+        // Then the action is disabled and never shows the first table's spinner
+        expect(hook("monitoring-dashboard")).toBeDisabled()
+        expect(hook("monitoring-dashboard")).toHaveAttribute(
+          "aria-busy",
+          "false",
+        )
+        expect(
+          queryHook("monitoring-dashboard-progress"),
+        ).not.toBeInTheDocument()
+        expect(opener.open).not.toHaveBeenCalled()
+      } finally {
+        opener.busy = false
+        opener.inFlightTarget = undefined
+      }
+    },
+  )
 
   it("does not close a different target opened while a dashboard was being prepared", async () => {
     catalog()

@@ -73,7 +73,10 @@ const firstRunFailureMessage = (failures: { reason: string }[]) => {
 // One open at a time, shared by every instance: the drawer's action unmounts
 // when the drawer switches to its Details tab, and the action shown again
 // must still see the open in progress (and ignore clicks during it).
-const openState = { inFlight: false, busy: false }
+const openState: {
+  inFlightTarget?: MonitoringRequest["target"]
+  busy: boolean
+} = { busy: false }
 const openListeners = new Set<() => void>()
 const setOpenState = (next: Partial<typeof openState>) => {
   Object.assign(openState, next)
@@ -100,7 +103,7 @@ export const useMonitoringDashboard = () => {
   ) => {
     // The button is disabled while the editor is busy (a script owns the tabs,
     // or a query runs); a click before that renders is ignored too.
-    if (openState.inFlight || isEditorBusy()) return
+    if (openState.inFlightTarget || isEditorBusy()) return
     // The dashboard comes to the front only over the tab on screen at the
     // click: a user (or agent) who has moved to another tab by the end of its
     // first runs stays there, unless that tab is the dashboard itself.
@@ -108,7 +111,7 @@ export const useMonitoringDashboard = () => {
     // Repeated clicks are ignored for the whole open, but the button shows
     // progress only while a new dashboard is created: activating an open one
     // is immediate and must not flash a disabled spinner.
-    setOpenState({ inFlight: true })
+    setOpenState({ inFlightTarget: request.target })
     const session = authSessionState.capture()
     let notebookId: number | undefined
     let stage = "create_or_reuse"
@@ -219,10 +222,14 @@ export const useMonitoringDashboard = () => {
         )
       return
     } finally {
-      setOpenState({ inFlight: false, busy: false })
+      setOpenState({ inFlightTarget: undefined, busy: false })
     }
   }
 
-  // `busy` means a dashboard is opening.
-  return { open, busy: openState.busy }
+  // The lock covers both create and reuse; only a creation shows progress.
+  return {
+    open,
+    busy: openState.busy,
+    inFlightTarget: openState.inFlightTarget,
+  }
 }

@@ -14,7 +14,6 @@ export const useColumnSizing = (
   const pendingRef = useRef<{
     timer: ReturnType<typeof setTimeout>
     commit: () => void
-    widthChanged: boolean
   } | null>(null)
 
   const cancelPendingSizing = useCallback(() => {
@@ -28,7 +27,7 @@ export const useColumnSizing = (
   const flushPendingSizing = useCallback(() => {
     const pending = pendingRef.current
     cancelPendingSizing()
-    if (pending?.widthChanged) pending.commit()
+    pending?.commit()
   }, [cancelPendingSizing])
 
   const wasResizingRef = useRef(isResizingColumn)
@@ -46,8 +45,7 @@ export const useColumnSizing = (
   ])
 
   const commitSizingDebounced = useCallback(
-    (sizing: Record<string, number>, widthChanged: boolean) => {
-      const changed = widthChanged || pendingRef.current?.widthChanged === true
+    (sizing: Record<string, number>) => {
       cancelPendingSizing()
       const commit = () => onColumnSizingCommit?.(sizing)
       pendingRef.current = {
@@ -56,7 +54,6 @@ export const useColumnSizing = (
           commit()
         }, KEYBOARD_RESIZE_COMMIT_DEBOUNCE_MS),
         commit,
-        widthChanged: changed,
       }
     },
     [cancelPendingSizing, onColumnSizingCommit],

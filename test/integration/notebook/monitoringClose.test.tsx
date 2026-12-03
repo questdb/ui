@@ -25,6 +25,8 @@ import type {
   NotebookViewState,
 } from "../../../src/store/notebook"
 import { useSelectTab } from "../../../src/hooks/useSelectTab"
+import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
+import { StoreKey } from "../../../src/utils/localStorage/types"
 import { loadNotebookColumnLayout } from "../../../src/scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { queryKeyFor } from "../../../src/scenes/Editor/Notebook/queryKey"
 import { ResultGridPanel } from "../../../src/scenes/Editor/Notebook/result-table/ResultGridPanel"
@@ -114,9 +116,11 @@ const mount = async (result?: DqlQueryResult) => {
   }
   renderComponent(
     <Provider store={createStore(rootReducer)}>
-      <EditorProvider>
-        <Harness />
-      </EditorProvider>
+      <LocalStorageProvider>
+        <EditorProvider>
+          <Harness />
+        </EditorProvider>
+      </LocalStorageProvider>
     </Provider>,
   )
   await waitFor(() =>
@@ -179,6 +183,7 @@ const holdResizeDebounce = () => {
   })
   return {
     isPending: () => pending !== undefined,
+    getPending: () => pending,
     advance: () => {
       const commit = pending
       pending = undefined
@@ -378,6 +383,44 @@ describe("closing an open monitoring dashboard", () => {
     await waitFor(async () =>
       expect((await stored())?.templateId).toBeUndefined(),
     )
+  })
+
+  it("does not customize a dashboard when a keyboard resize leaves the width unchanged", async () => {
+    // Given a pristine grid column already at the minimum width
+    localStorage.setItem(StoreKey.MAX_COLUMN_WIDTH, "60")
+    const grid = await mountHealthGrid()
+    const timer = holdResizeDebounce()
+    expect(grid.width()).toBe(60)
+
+    // When the user tries to make the column narrower and lets the debounce run
+    fireEvent.keyDown(grid.resizer, { key: "ArrowLeft" })
+    act(() => timer.advance())
+
+    // Then the layout was not saved and close still discards the template
+    expect(grid.width()).toBe(60)
+    expect(grid.savedWidth()).toBeUndefined()
+    await act(async () => editor.closeBuffer(DASHBOARD))
+    expect(await stored()).toBeUndefined()
+  })
+
+  it("does not replace a pending real resize with a no-op resize", async () => {
+    // Given a change back down to the minimum width, still pending
+    localStorage.setItem(StoreKey.MAX_COLUMN_WIDTH, "60")
+    const grid = await mountHealthGrid()
+    const timer = holdResizeDebounce()
+    fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+    fireEvent.keyDown(grid.resizer, { key: "ArrowLeft" })
+
+    // When another narrower keypress cannot move the handle
+    const lastCommit = timer.getPending()
+    fireEvent.keyDown(grid.resizer, { key: "ArrowLeft" })
+
+    // Then the real change keeps its scheduled commit
+    expect(lastCommit).toBeDefined()
+    expect(timer.getPending()).toBe(lastCommit)
+    await act(async () => editor.closeBuffer(DASHBOARD))
+    expect(grid.savedWidth()).toBe(60)
+    expect((await stored())?.archived).toBe(true)
   })
 
   it("still discards an untouched dashboard that is open with a live controller", async () => {
