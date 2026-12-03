@@ -12,7 +12,8 @@ import {
 } from "./support/chatHarness"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { act, waitFor } from "@testing-library/react"
+import { act, fireEvent, waitFor } from "@testing-library/react"
+import Dexie from "dexie"
 import { db } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { useAIConversation } from "../../../src/providers/AIConversationProvider"
@@ -76,7 +77,69 @@ const mountDashboardChat = async () => {
   return { dashboard, conversationId: meta.id }
 }
 
-describe("closing a monitoring dashboard in its first notebook chat", () => {
+describe("the first prompt in a monitoring dashboard chat", () => {
+  it("locks Send before the first save and preserves a second draft", async () => {
+    // Given an empty bound chat and a held first IndexedDB write
+    const answer = gate()
+    const server = chatServer("openai", [
+      async () => {
+        await answer.promise
+        return fixtures.createFinalResponse("openai", "It shows table health.")
+      },
+    ])
+    const { conversationId } = await mountDashboardChat()
+    const write = gate()
+    const put = db.ai_conversation_messages.put.bind(
+      db.ai_conversation_messages,
+    )
+    const save = vi.spyOn(db.ai_conversation_messages, "put")
+    save.mockImplementationOnce((...args) =>
+      Dexie.Promise.resolve(Dexie.waitFor(write.promise)).then(() =>
+        put(...args),
+      ),
+    )
+    const first = "What does this dashboard show?"
+    const second = "Which readings should I watch?"
+
+    try {
+      // When the user submits, then types another draft and presses Enter
+      const input = getByHook("chat-input-textarea")
+      fireEvent.change(input, { target: { value: first } })
+      fireEvent.keyDown(input, { key: "Enter" })
+      expect(getByHook("chat-send-button")).toBeDisabled()
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      expect(input).toHaveValue(first)
+      fireEvent.change(input, { target: { value: second } })
+      fireEvent.keyDown(input, { key: "Enter" })
+
+      // Then the second draft stays put and Stop is not shown before dispatch
+      expect(input).toHaveValue(second)
+      expect(getByHook("chat-send-button")).toBeDisabled()
+      expect(queryByHook("chat-stop-button")).not.toBeInTheDocument()
+      expect(server.requests).toHaveLength(0)
+
+      await write.release()
+      await waitFor(() => expect(server.requests).toHaveLength(1))
+      expect(getByHook("chat-stop-button")).toBeVisible()
+      expect(getByHook("chat-message-user")).toHaveTextContent(first)
+    } finally {
+      await write.release()
+      await answer.release()
+    }
+
+    await waitFor(() => {
+      expect(getByHook("chat-input-textarea")).toHaveValue(second)
+      expect(getByHook("chat-send-button")).toBeEnabled()
+    })
+    expect(server.requests).toHaveLength(1)
+    expect(getAllByHook("chat-message-user")).toHaveLength(1)
+    expect(
+      (await aiConversationStore.getMessages(conversationId))
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual([expect.stringContaining(first)])
+  })
+
   it("keeps the dashboard if the first prompt was sent and the reply is pending", async () => {
     // Given a new bound chat and a provider reply held at the network boundary
     const answer = gate()
@@ -122,6 +185,7 @@ describe("closing a monitoring dashboard in its first notebook chat", () => {
     expect(
       (await aiConversationStore.getMeta(conversationId))?.notebookBufferId,
     ).toBe(dashboard)
+    expect(getByHook("chat-input-textarea")).toHaveValue("")
   })
 
   it("does not send when the first notebook message cannot be stored", async () => {
@@ -135,12 +199,15 @@ describe("closing a monitoring dashboard in its first notebook chat", () => {
     )
 
     // When the user tries to send
-    await sendMessage("What does this dashboard show?")
+    const prompt = "What does this dashboard show?"
+    await sendMessage(prompt)
 
-    // Then the failed write does not start a provider request or count as a sent turn
+    // Then the failed write keeps the draft and does not start a provider request
     await waitFor(() =>
       expect(document.body).toHaveTextContent("Failed to save conversation"),
     )
+    expect(getByHook("chat-input-textarea")).toHaveValue(prompt)
+    expect(getByHook("chat-send-button")).toBeEnabled()
     expect(server.requests).toHaveLength(0)
     expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
     expect(

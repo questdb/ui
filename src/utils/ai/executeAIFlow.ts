@@ -153,6 +153,8 @@ export type AIFlowCallbacks = {
   addMessage: (
     message: Omit<ConversationMessage, "id"> & { id?: string },
   ) => void
+  // Acknowledge the user turn only after any required save and transcript add.
+  onUserMessageAccepted?: () => void
   removeMessages?: (messageIdsToRemove: string[]) => void
   updateMessage: (
     conversationId: string,
@@ -498,6 +500,7 @@ export async function executeAIFlow(
     return { success: false }
   }
   callbacks.addMessage(message)
+  callbacks.onUserMessageAccepted?.()
 
   // Create turn anchor — first assistant message of this turn
   const anchorMessageId = crypto.randomUUID()

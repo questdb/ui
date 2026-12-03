@@ -4,6 +4,7 @@ import React, {
   useContext,
   useCallback,
   useEffect,
+  useState,
 } from "react"
 import type { MutableRefObject } from "react"
 import styled from "styled-components"
@@ -262,6 +263,8 @@ const AIChatWindow: React.FC = () => {
 
   // Ref for ChatInput to programmatically focus
   const chatInputRef = useRef<ChatInputHandle>(null)
+  const sendInFlight = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const hasAutoFocusedRef = useRef(false)
   const notificationTimeoutRef = useRef<number | null>(null)
 
@@ -410,57 +413,69 @@ const AIChatWindow: React.FC = () => {
 
   const handleSendMessage = async (
     userMessage: string,
-    hasUnactionedDiffParam: boolean = false,
+    onUserMessageAccepted: () => void,
   ) => {
-    if (!canUse || !chatWindowState.activeConversationId || !conversation) {
-      return
-    }
-
-    void trackEvent(ConsoleEvent.AI_CHAT_SEND)
-
     const conversationId = chatWindowState.activeConversationId
+    if (
+      !canUse ||
+      !conversationId ||
+      !conversation ||
+      sendInFlight.current ||
+      isBlockingAIStatus(aiStatus)
+    )
+      return
 
-    if (hasUnactionedDiffParam) {
-      void closePreviewBuffer()
+    // Claim Send before loading notebook context or saving the first prompt.
+    // This preparation is not an active AI operation and does not show Stop.
+    sendInFlight.current = true
+    setIsSubmitting(true)
+    try {
+      void trackEvent(ConsoleEvent.AI_CHAT_SEND)
+      if (hasUnactionedDiff) void closePreviewBuffer()
+
+      await executeAIFlow(
+        createChatFlowConfig({
+          conversationId,
+          userMessage,
+          currentSQL,
+          conversationHistory: conversation.messages,
+          isFirstMessage: !conversation.messages.some(
+            (msg) => msg.role === "assistant",
+          ),
+          settings: { model: currentModel, apiKey },
+          aiAssistantSettings,
+          questClient: quest,
+          tables,
+          hasSchemaAccess,
+          abortSignal: abortController?.signal,
+          notebookContext: await buildNotebookFlowContext(conversationId),
+        }),
+        {
+          addMessage,
+          onUserMessageAccepted,
+          removeMessages,
+          updateMessage,
+          setStatus,
+          setIsStreaming,
+          persistMessages,
+          persistFirstNotebookMessage:
+            conversation.notebookBufferId !== undefined &&
+            conversation.messages.length === 0
+              ? persistFirstNotebookMessage
+              : undefined,
+          updateConversationName,
+          bindConversationToNotebook,
+          rotateUserActionDigest,
+          updateMessagesWithCompaction,
+        },
+      )
+    } catch (error) {
+      console.error("Failed to complete chat request", error)
+      toast.error("Could not complete the AI request.")
+    } finally {
+      sendInFlight.current = false
+      setIsSubmitting(false)
     }
-
-    const hasAssistantMessages = conversation.messages.some(
-      (msg) => msg.role === "assistant",
-    )
-
-    void executeAIFlow(
-      createChatFlowConfig({
-        conversationId,
-        userMessage,
-        currentSQL,
-        conversationHistory: conversation.messages,
-        isFirstMessage: !hasAssistantMessages,
-        settings: { model: currentModel, apiKey },
-        aiAssistantSettings,
-        questClient: quest,
-        tables,
-        hasSchemaAccess,
-        abortSignal: abortController?.signal,
-        notebookContext: await buildNotebookFlowContext(conversationId),
-      }),
-      {
-        addMessage,
-        removeMessages,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        persistFirstNotebookMessage:
-          conversation.notebookBufferId !== undefined &&
-          conversation.messages.length === 0
-            ? persistFirstNotebookMessage
-            : undefined,
-        updateConversationName,
-        bindConversationToNotebook,
-        rotateUserActionDigest,
-        updateMessagesWithCompaction,
-      },
-    )
   }
 
   const handleAcceptChange = useCallback(
@@ -1061,9 +1076,8 @@ const AIChatWindow: React.FC = () => {
               )}
               <ChatInput
                 ref={chatInputRef}
-                onSend={(message) =>
-                  handleSendMessage(message, hasUnactionedDiff)
-                }
+                onSend={handleSendMessage}
+                isSubmitting={isSubmitting}
                 disabled={!canUse || isBlockingAIStatus(aiStatus)}
                 placeholder={getPlaceholder()}
                 contextSQL={queryInfo.queryText}
