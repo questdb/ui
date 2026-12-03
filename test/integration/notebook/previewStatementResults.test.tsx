@@ -17,7 +17,7 @@ import { makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import { StoreKey } from "../../../src/utils/localStorage/types"
-import { Type } from "../../../src/utils/questdb/types"
+import { Type, type DatasetType } from "../../../src/utils/questdb/types"
 import { holdServer, ServerConnection } from "./support/openNotebook"
 
 vi.mock("@monaco-editor/react", async (original) => ({
@@ -34,6 +34,8 @@ vi.hoisted(() => {
 
 const READ_A = "SELECT 11 AS n"
 const READ_B = "SELECT 22 AS n"
+const READ_EMPTY = "SELECT x FROM long_sequence(1) WHERE x = 2"
+const READ_CAPPED = "SELECT x FROM long_sequence(2)"
 const CELL_ID = "reads"
 
 beforeEach(async () => {
@@ -77,7 +79,12 @@ const ActiveNotebook = () => {
   return activeBuffer.notebookViewState ? <Notebook /> : null
 }
 
-const mount = async (statements: string[]) => {
+const mount = async (
+  statements: string[],
+  responses: Partial<
+    Record<string, { dataset: DatasetType[]; count: number }>
+  > = {},
+) => {
   const value = statements.join("; ")
   const id = await db.buffers.add(
     makeBuffer({
@@ -99,7 +106,12 @@ const mount = async (statements: string[]) => {
         queryId,
         promise: promise.then((result) =>
           result.type === Type.DQL
-            ? { ...result, dataset: [[sql === READ_A ? 11 : 22]] }
+            ? {
+                ...result,
+                ...(responses[sql] ?? {
+                  dataset: [[sql === READ_A ? 11 : 22]],
+                }),
+              }
             : result,
         ),
       }
@@ -184,6 +196,62 @@ it.each([
         cells: [{ value }],
       })
     })
+    expect(server.queries).toEqual(statements)
+  },
+)
+
+it.each([
+  { name: "a single statement", statements: [READ_EMPTY] },
+  { name: "a multi-statement cell", statements: [READ_CAPPED, READ_EMPTY] },
+])(
+  "shows a settled empty result in Preview for $name",
+  async ({ statements }) => {
+    // Given a successful empty query in Edit, optionally beside a capped result.
+    const { server } = await mount(statements, {
+      [READ_EMPTY]: { dataset: [], count: 0 },
+      [READ_CAPPED]: { dataset: [[1]], count: 2 },
+    })
+    const hasChooser = statements.length > 1
+    const emptyTab = () =>
+      screen.getByRole("tab", { name: /^SELECT x FROM long_sequence\(1\)/ })
+    const populatedTab = () => screen.getByRole("tab", { name: READ_CAPPED })
+    fireEvent.click(screen.getByRole("button", { name: "Run cell" }))
+    await waitFor(() => expect(server.queries).toEqual(statements))
+    await answer(() => statements.forEach((_, i) => server.completeQuery(i)))
+    if (hasChooser) {
+      fireEvent.click(populatedTab())
+      expect(await screen.findByText("(truncated)")).toBeVisible()
+      fireEvent.click(emptyTab())
+    }
+    expect(await screen.findByText(/^0 rows in/)).toBeVisible()
+
+    // When the reader enters Preview with the empty result selected.
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    // Then the grid keeps its headers and presents success without details.
+    expect(screen.getByText("No rows")).toBeVisible()
+    expect(screen.getByRole("status")).toHaveTextContent("No rows")
+    expect(screen.getByRole("columnheader", { name: "x int" })).toBeVisible()
+    expect(screen.queryAllByRole("gridcell")).toHaveLength(0)
+
+    if (hasChooser) {
+      fireEvent.click(populatedTab())
+      expect(populatedTab()).toHaveAttribute("aria-selected", "true")
+      expect(screen.getByRole("gridcell", { name: "1" })).toBeVisible()
+      expect(screen.queryByText("No rows")).not.toBeInTheDocument()
+      expect(screen.queryByText("(truncated)")).not.toBeInTheDocument()
+      fireEvent.click(emptyTab())
+      expect(emptyTab()).toHaveAttribute("aria-selected", "true")
+      expect(screen.getByText("No rows")).toBeVisible()
+      expect(screen.queryAllByRole("gridcell")).toHaveLength(0)
+    }
+    expect(screen.queryByText(/^0 rows in/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Execute:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^\[\d{1,2}:\d{2}:\d{2}/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Stop" }),
+    ).not.toBeInTheDocument()
+    expect(queryHook("loading-notification")).toBeNull()
     expect(server.queries).toEqual(statements)
   },
 )
