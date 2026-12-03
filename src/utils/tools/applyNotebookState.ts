@@ -59,7 +59,10 @@ import {
   notebookErrorHint,
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
-import { captureReadSeq } from "../notebooks/notebookFreshness"
+import {
+  captureReadSeq,
+  NotebookStateChangedError,
+} from "../notebooks/notebookFreshness"
 
 type ToolResult = { content: string; is_error?: boolean }
 
@@ -238,11 +241,13 @@ export const dispatchApplyNotebookState = async (
         grid?: { x: number; y: number; w: number } | null
       }>
     }) || {}
-  setStatus(AIOperationStatus.BuildingNotebook)
   // The MCP freshness gate is checked once before dispatch, but the
   // per-variable/per-cell validation below awaits server round-trips.
-  // Snapshot user edits now and re-check before the destructive commit.
-  const userActionSeqAtStart = captureReadSeq(buffer_id)
+  // Pin this request's baseline and re-check before the destructive commit.
+  const staleBaseline =
+    toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
+    captureReadSeq(buffer_id)
+  setStatus(AIOperationStatus.BuildingNotebook)
   if (!Array.isArray(cells)) {
     return validationErrorResult(
       "cells must be an array of desired cell states.",
@@ -456,9 +461,6 @@ export const dispatchApplyNotebookState = async (
       is_error: true,
     }
   }
-  const staleBaseline =
-    toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
-    userActionSeqAtStart
   if (getBufferActionSeq(buffer_id) !== staleBaseline) {
     return applyStaleNotebookResult(toolContext)
   }
@@ -469,6 +471,11 @@ export const dispatchApplyNotebookState = async (
       buffer_id,
       (ctrl) =>
         ctrl.mutateWithResultStatus((parts, resultStatusOf) => {
+          // Binding the controller or waiting in the buffer queue can yield
+          // after the check above. Check again against the actual mutation.
+          if (getBufferActionSeq(buffer_id) !== staleBaseline) {
+            throw new NotebookStateChangedError()
+          }
           modeBefore = parts.notebookMode
           return applyNotebookStateTransition(
             parts,
@@ -533,6 +540,9 @@ export const dispatchApplyNotebookState = async (
       }),
     }
   } catch (e) {
+    if (e instanceof NotebookStateChangedError) {
+      return applyStaleNotebookResult(toolContext)
+    }
     // Once withBoundNotebook resolved the mutation is durably committed, so an
     // abort during the post-apply read/auto-run must report the state as applied
     // — a generic failure would invite an ambiguous full re-PUT that duplicates

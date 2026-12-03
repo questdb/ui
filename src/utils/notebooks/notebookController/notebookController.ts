@@ -259,6 +259,7 @@ export const createNotebookController = (
     let withSnapshotsCleared: ((cellIds: string[]) => T) | undefined
     const result = await liveActionsRef.current.applyTransition((parts) => {
       const out = run(parts)
+      if (out.parts === parts) return out
       snapshotEdits = sqlEditsOf(parts.cells, out.parts.cells).filter(
         (edit) => !edit.heldResult,
       )
@@ -443,12 +444,14 @@ export const createDexieNotebookController = (
   ): Promise<T> => {
     requireActive()
     requireUnclaimed()
-    const { result, touchedCellId } = await enqueueBufferTask(
+    const { result, touchedCellId, changed } = await enqueueBufferTask(
       bufferId,
       async () => {
         const view = await readNotebookView(bufferId)
-        const out = await produce(partsOf(view))
+        const parts = partsOf(view)
+        const out = await produce(parts)
         requireActive()
+        if (out.parts === parts) return { result: out.result, changed: false }
         const commit = await commitView(bufferId, out.parts)
         if (commit === "deleted") {
           throw notebookGone(bufferId)
@@ -501,10 +504,11 @@ export const createDexieNotebookController = (
             ? out.withSnapshotsCleared(outdatedSnapshots)
             : out.result,
           touchedCellId: out.touchedCellId,
+          changed: true,
         }
       },
     )
-    if (initiator !== "user") {
+    if (changed && initiator !== "user") {
       emitAgentEdit({ bufferId, cellId: touchedCellId })
     }
     return result

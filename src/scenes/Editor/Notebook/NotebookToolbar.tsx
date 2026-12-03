@@ -364,11 +364,12 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   const handleNotebookModeChange = (next: NotebookMode) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
-      mode: next,
-      trigger: "button",
-    })
-    setNotebookMode(next)
+    if (setNotebookMode(next)) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+        mode: next,
+        trigger: "button",
+      })
+    }
   }
 
   const handleFullscreenChange = (next: boolean) => {

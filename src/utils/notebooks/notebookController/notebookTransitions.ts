@@ -74,8 +74,8 @@ import { reconcileCellResultForValue } from "../../../scenes/Editor/Notebook/sta
 //
 // Identity contract: untouched cells keep object identity (the composed
 // notebookUtils helpers guarantee it), and `parts.settings` is returned by
-// reference when unchanged, so shells can `!==` a slice to decide whether to
-// write it.
+// reference when unchanged. Returning the input `parts` itself is a no-op:
+// the shells return its result without persisting or applying side effects.
 
 export type NotebookTransitionResult<T = void> = {
   parts: ViewParts
@@ -550,10 +550,10 @@ export const setCellMaximizedTransition = (
 export const setNotebookModeTransition = (
   parts: ViewParts,
   notebookMode: NotebookMode,
-): NotebookTransitionResult => ({
-  parts: { ...parts, notebookMode },
-  result: undefined,
-})
+): NotebookTransitionResult<boolean> =>
+  notebookMode === parts.notebookMode
+    ? { parts, result: false }
+    : { parts: { ...parts, notebookMode }, result: true }
 
 export const setFullscreenTransition = (
   parts: ViewParts,

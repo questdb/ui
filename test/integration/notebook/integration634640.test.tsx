@@ -24,13 +24,17 @@ import { useSharedNotebookLink } from "../../../src/scenes/Editor/useSharedNoteb
 import { bufferStore, makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
+import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
 import { StoreKey } from "../../../src/utils/localStorage/types"
+import { enqueueBufferTask } from "../../../src/utils/notebooks/notebookBufferQueue"
+import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { cellsShowingResults } from "../../../src/utils/notebooks/importRunPlan"
 import { requestImportedNotebookRuns } from "../../../src/utils/notebooks/importRunRequests"
 import { toTransferResult } from "../../../src/utils/notebooks/notebookTransfer"
 import { runConsoleCells } from "../../../src/utils/notebooks/runConsoleCells"
 import { getController } from "../../../src/utils/notebooks/notebookController"
 import { Type, type QueryRawResult } from "../../../src/utils/questdb/types"
+import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
 import {
   holdServer,
@@ -324,6 +328,91 @@ it("transfers a captured grid, keeps its rows in read-only Preview and reloads w
   await expectRows(notebook, 0, READ_A, [[711], [713]])
   expect(server.queries).toEqual([READ_A])
 })
+
+it.each([
+  { before: "edit", after: "preview", button: "Preview" },
+  { before: "preview", after: "edit", button: "Edit" },
+] as const)(
+  "protects a saved switch to $after from a stale agent apply",
+  async ({ before, after, button }) => {
+    // Given an agent that has read a mounted notebook in its original mode
+    const notebook = await db.buffers.add(
+      makeBuffer({
+        label: "Notes",
+        position: 0,
+        notebookViewState: {
+          notebookMode: before === "preview" ? before : undefined,
+          cells: [
+            { id: "notes", position: 0, type: "markdown", value: "# Original" },
+          ],
+        },
+      }),
+    )
+    await db.editor_settings.add({ key: "activeBufferId", value: notebook })
+    const server = resultServer()
+    mount(server)
+    const modeButton = await screen.findByRole("button", { name: button })
+    const context = { notebookFreshness: createNotebookFreshness() }
+    const client = createModelToolsClient(server.quest)
+    const dispatch = (tool: string, args: object = {}) =>
+      dispatchTool(
+        tool,
+        { buffer_id: notebook, ...args },
+        client,
+        () => undefined,
+        { grantSchemaAccess: true, read: true, write: true },
+        (sql) => server.quest.validateQuery(sql),
+        undefined,
+        context,
+      )
+    const read = async (mode: "edit" | "preview") => {
+      const result = await dispatch("get_notebook_state")
+      expect(result.is_error).toBeFalsy()
+      expect(JSON.parse(result.content)).toMatchObject({ notebook_mode: mode })
+    }
+    await read(before)
+
+    // When the user changes the saved mode, then the agent sends a Markdown
+    // edit carrying the explicit mode from the earlier read
+    await act(async () => {
+      fireEvent.click(modeButton)
+      await enqueueBufferTask(notebook, () => undefined)
+    })
+    expect((await view(notebook)).notebookMode ?? "edit").toBe(after)
+    const apply = () =>
+      dispatch("apply_notebook_state", {
+        notebook_mode: before,
+        cells: [{ id: "notes", value: "# Agent update" }],
+      })
+    const stale = await act(apply)
+
+    // Then neither the Markdown nor the user's mode is overwritten
+    expect(stale.is_error).toBe(true)
+    expect(JSON.parse(stale.content)).toMatchObject({ error_code: "stale" })
+    expect((await view(notebook)).notebookMode ?? "edit").toBe(after)
+    expect((await view(notebook)).cells[0].value).toBe("# Original")
+
+    // A fresh read still lets the agent intentionally change the mode.
+    await read(after)
+    expect((await act(apply)).is_error).toBeFalsy()
+    expect((await view(notebook)).notebookMode ?? "edit").toBe(before)
+    expect((await view(notebook)).cells[0].value).toBe("# Agent update")
+    expect(context.notebookFreshness.assertFresh(notebook)).toBe("fresh")
+    expect(server.queries).toEqual([])
+
+    // A mode request that passes the initial freshness check must still lose
+    // to a user switch while the agent is binding the live controller.
+    const late = await act(async () => {
+      const pending = dispatch("set_notebook_mode", { mode: before })
+      fireEvent.click(screen.getByRole("button", { name: button }))
+      await enqueueBufferTask(notebook, () => undefined)
+      return pending
+    })
+    expect(late.is_error).toBe(true)
+    expect(JSON.parse(late.content)).toMatchObject({ error_code: "stale" })
+    expect((await view(notebook)).notebookMode ?? "edit").toBe(after)
+  },
+)
 
 it("reuses a Run All notebook and keeps its retained frame while Preview and Fullscreen change during the next batch", async () => {
   // Given a completed Run All with two different frames

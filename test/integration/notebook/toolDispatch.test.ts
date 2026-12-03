@@ -12,6 +12,7 @@ import {
   getBufferActionSeq,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
+import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
 import {
   __resetNotebookControllerForTests,
@@ -2844,6 +2845,69 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       ],
     ])
   })
+
+  it.each([
+    { before: "edit", after: "preview" },
+    { before: "preview", after: "edit" },
+  ] as const)(
+    "set_notebook_mode only persists and announces a real background switch to $after",
+    async ({ before, after }) => {
+      // Given an unmounted notebook and an observer of background edits
+      unregisterController(1)
+      await db.buffers.update(1, {
+        notebookViewState: {
+          cells: [cell("notes", "# Notes", { type: "markdown" })],
+          notebookMode: before === "preview" ? before : undefined,
+        },
+      })
+      const client = makeClient()
+      const requestMode = (mode: "edit" | "preview") =>
+        dispatchTool(
+          "set_notebook_mode",
+          { buffer_id: 1, mode },
+          client,
+          noopStatus,
+          ALL_GRANTED,
+          dqlValidator,
+        )
+      const edit = vi.fn()
+      const stop = onAgentEdit(edit)
+      const write = vi.fn()
+      db.buffers.hook("updating", write)
+      vi.mocked(trackEvent).mockClear()
+      try {
+        // When the agent repeats the current mode, then queues two identical
+        // requests for the other mode without waiting for the first to save
+        const same = await requestMode(before)
+        const queued = await Promise.all([
+          requestMode(after),
+          requestMode(after),
+        ])
+
+        // Then all requests succeed but only the real change writes and
+        // informs the unread observer and mode telemetry.
+        expect([same, ...queued]).toEqual([
+          { content: "{}" },
+          { content: "{}" },
+          { content: "{}" },
+        ])
+        expect((await db.buffers.get(1))?.notebookViewState?.notebookMode).toBe(
+          after === "preview" ? "preview" : undefined,
+        )
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(edit.mock.calls).toEqual([[{ bufferId: 1 }]])
+        expect(vi.mocked(trackEvent).mock.calls).toEqual([
+          [
+            ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+            { notebookId: 1, mode: after, trigger: "agent" },
+          ],
+        ])
+      } finally {
+        db.buffers.hook("updating").unsubscribe(write)
+        stop()
+      }
+    },
+  )
 
   it("set_notebook_mode rejects a mode other than edit or preview", async () => {
     // Given a notebook in Edit

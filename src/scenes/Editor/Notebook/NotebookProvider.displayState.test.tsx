@@ -15,6 +15,12 @@ import { QuestContext } from "../../../providers/QuestProvider"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { QueryExecutionManager } from "../../../utils/questdb/queryExecutionManager"
 import type { NotebookViewState } from "../../../store/notebook"
+import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
+import {
+  getController,
+  setNotebookModeTransition,
+} from "../../../utils/notebooks/notebookController"
 
 const editor = vi.hoisted(() => ({ updateBuffer: vi.fn() }))
 
@@ -101,6 +107,27 @@ describe("NotebookProvider display state", () => {
         fullscreen: true,
       }),
     )
+  })
+
+  it("does not save or stale the notebook when either caller repeats its mode", async () => {
+    // Given a mounted notebook already in Preview
+    mountNotebook({ cells, notebookMode: "preview" })
+    const seq = getBufferActionSeq(42)
+    editor.updateBuffer.mockClear()
+
+    // When both the user action and the live agent controller request Preview
+    await act(async () => {
+      actions.setNotebookMode("preview")
+      await getController(42)!.mutate((parts) =>
+        setNotebookModeTransition(parts, "preview"),
+      )
+      await enqueueBufferTask(42, () => undefined)
+    })
+
+    // Then neither request writes or invalidates the agent's read
+    expect(state.notebookMode).toBe("preview")
+    expect(editor.updateBuffer).not.toHaveBeenCalled()
+    expect(getBufferActionSeq(42)).toBe(seq)
   })
 
   it("opens a closed tab in Edit and outside Fullscreen", () => {

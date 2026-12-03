@@ -200,7 +200,7 @@ export type NotebookActions = {
   setCellPaneView: (cellId: string, view: CellPaneView) => void
   setFocusedCell: (cellId: string | null) => void
   setMaximizedCellId: (cellId: string | null) => void
-  setNotebookMode: (notebookMode: NotebookMode) => void
+  setNotebookMode: (notebookMode: NotebookMode) => boolean
   setFullscreen: (fullscreen: boolean) => void
   getCellsSnapshot: () => NotebookCell[]
 }
@@ -235,7 +235,7 @@ const NOOP_ACTIONS: NotebookActions = {
   setCellPaneView: () => undefined,
   setFocusedCell: () => undefined,
   setMaximizedCellId: () => undefined,
-  setNotebookMode: () => undefined,
+  setNotebookMode: () => false,
   setFullscreen: () => undefined,
   getCellsSnapshot: () => [],
 }
@@ -612,8 +612,12 @@ export const NotebookProvider: React.FC<{
       run: (parts: ViewParts) => NotebookTransitionResult<T>,
     ): { result: T; persisted: Promise<void> } => {
       const cellsBefore = store.cellsRef.current
-      const out = run({ ...readDocument(), cells: cellsBefore })
+      const before = { ...readDocument(), cells: cellsBefore }
+      const out = run(before)
       const { parts } = out
+      if (parts === before) {
+        return { result: out.result, persisted: Promise.resolve() }
+      }
       // The replacement grid reads its initial widths during render, before
       // the old grid's unmount cleanup would commit a pending resize.
       if (parts.notebookMode !== notebookModeRef.current) {
@@ -729,8 +733,12 @@ export const NotebookProvider: React.FC<{
 
   const setNotebookMode = useCallback(
     (mode: NotebookMode) =>
-      applyTransition((parts) => setNotebookModeTransition(parts, mode)),
-    [applyTransition],
+      applyTransition((parts) => {
+        const out = setNotebookModeTransition(parts, mode)
+        if (out.result && !preview) signalUserEdit(bufferId)
+        return out
+      }),
+    [applyTransition, bufferId, preview],
   )
 
   const setFullscreen = useCallback(

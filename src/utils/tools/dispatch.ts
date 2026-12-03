@@ -82,7 +82,10 @@ import {
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
 import { toolArgumentsError } from "./toolArguments"
-import { captureReadSeq } from "../notebooks/notebookFreshness"
+import {
+  captureReadSeq,
+  NotebookStateChangedError,
+} from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
@@ -121,7 +124,6 @@ import {
 // Runs a transition on the bound notebook (live or passive) — the one path
 // every mutation takes. The transition validates and throws typed errors
 // identically on both routes.
-class NotebookStateChangedError extends Error {}
 class DuplicateSourceChangedError extends Error {}
 
 const requireUnchangedSince = (
@@ -1202,26 +1204,27 @@ export const dispatchTool = async (
             is_error: true,
           }
         }
+        const baseline =
+          toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
+          captureReadSeq(buffer_id)
         setStatus(AIOperationStatus.ConfiguringLayout)
-        let modeBefore: NotebookMode | undefined
-        const routed = await routeNotebookTool(() =>
-          runTransition(
+        return routeNotebookTool(async () => {
+          const changed = await runTransition(
             buffer_id,
             (parts) => {
-              modeBefore = parts.notebookMode
+              requireUnchangedSince(buffer_id, baseline)
               return setNotebookModeTransition(parts, mode)
             },
             signal,
-          ),
-        )
-        if (!routed.is_error && modeBefore !== mode) {
-          void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
-            notebookId: buffer_id,
-            mode,
-            trigger: "agent",
-          })
-        }
-        return routed
+          )
+          if (changed) {
+            void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+              notebookId: buffer_id,
+              mode,
+              trigger: "agent",
+            })
+          }
+        }, toolContext)
       }
       case "run_query": {
         return dispatchRunQuery(

@@ -14,7 +14,7 @@ const notebook = vi.hoisted(() => ({
   archived: false,
   actions: {
     updateSettings: vi.fn(),
-    setNotebookMode: vi.fn(),
+    setNotebookMode: vi.fn(() => true),
     setFullscreen: vi.fn(),
     stopBatchRun: vi.fn(),
   },
