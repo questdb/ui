@@ -102,7 +102,10 @@ import {
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../store/notebookResults"
-import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
+import {
+  flushNotebookColumnSizing,
+  removeNotebookCellLayouts,
+} from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
@@ -611,6 +614,11 @@ export const NotebookProvider: React.FC<{
       const cellsBefore = store.cellsRef.current
       const out = run({ ...readDocument(), cells: cellsBefore })
       const { parts } = out
+      // The replacement grid reads its initial widths during render, before
+      // the old grid's unmount cleanup would commit a pending resize.
+      if (parts.notebookMode !== notebookModeRef.current) {
+        flushNotebookColumnSizing(bufferId)
+      }
       // Sync refs so a second transition in the same tick composes on top of
       // this one (cells is kept current by the store's setters).
       settingsRef.current = parts.settings
