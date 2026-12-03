@@ -94,7 +94,10 @@ import {
   deleteNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../store/notebookResults"
-import { removeNotebookBufferLayouts } from "../../scenes/Editor/Notebook/notebookColumnLayoutStore"
+import {
+  flushNotebookColumnSizing,
+  removeNotebookBufferLayouts,
+} from "../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import {
@@ -1510,6 +1513,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       const actionSeq = getBufferActionSeq(id)
       let archive = false
       await enqueueBufferRemoval(id, "user", async (_target, snapshot) => {
+        // If the grid is still mounted, flush it now. Already unmounted
+        // grids queued their save at teardown. Check the template after both.
+        flushNotebookColumnSizing(id)
         await enqueueBufferTask(id, async () => {
           let current: Buffer
           try {

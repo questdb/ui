@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 // NotebookProvider adds its script run summary to the query log.
 import { Provider } from "react-redux"
@@ -20,7 +20,15 @@ import {
 import { db } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { makeBuffer } from "../../../src/store/buffers"
-import type { NotebookViewState } from "../../../src/store/notebook"
+import type {
+  DqlQueryResult,
+  NotebookViewState,
+} from "../../../src/store/notebook"
+import { useSelectTab } from "../../../src/hooks/useSelectTab"
+import { loadNotebookColumnLayout } from "../../../src/scenes/Editor/Notebook/notebookColumnLayoutStore"
+import { queryKeyFor } from "../../../src/scenes/Editor/Notebook/queryKey"
+import { ResultGridPanel } from "../../../src/scenes/Editor/Notebook/result-table/ResultGridPanel"
+import { createResultGridViewportStore } from "../../../src/scenes/Editor/Notebook/result-table/resultGridViewportStore"
 import { buildMonitoringDashboard } from "../../../src/utils/monitoring/dashboard"
 import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
 import {
@@ -28,9 +36,15 @@ import {
   getController,
 } from "../../../src/utils/notebooks/notebookController"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
-import { enqueueBufferTask } from "../../../src/utils/notebooks/notebookBufferQueue"
+import {
+  bufferQueueDepth,
+  enqueueBufferTask,
+} from "../../../src/utils/notebooks/notebookBufferQueue"
 import { signalUserEdit } from "../../../src/utils/notebooks/notebookAIBridge"
 
+vi.hoisted(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+})
 vi.mock("@monaco-editor/react", () => ({
   loader: { config: () => {}, init: () => new Promise(() => {}) },
 }))
@@ -59,21 +73,42 @@ const storedPanelValue = async () =>
     ?.value
 // Mounts the dashboard as the console does: a seeded mount claim, then a live
 // NotebookProvider (real persistence, real controller) inside EditorProvider.
-const mount = async () => {
+const mount = async (result?: DqlQueryResult) => {
   const seed = await beginNotebookMount(DASHBOARD)
   if (seed instanceof NotebookToolError) throw seed
   const Actions = () => {
     actions = useNotebookActions()
     return null
   }
+  const viewportStore = createResultGridViewportStore()
+  let select!: ReturnType<typeof useSelectTab>
   const Harness = () => {
     editor = useEditor()
+    select = useSelectTab()
     return (
       <>
         <span data-testid="active">{editor.activeBuffer.id}</span>
-        <NotebookProvider bufferId={DASHBOARD} initialState={seed}>
-          <Actions />
-        </NotebookProvider>
+        {editor.activeBuffer.id === DASHBOARD && (
+          <NotebookProvider bufferId={DASHBOARD} initialState={seed}>
+            <Actions />
+            {result && (
+              <ResultGridPanel
+                data={result}
+                statementKey="health"
+                runToken={1}
+                isFocused={false}
+                bufferId={DASHBOARD}
+                cellId={panelId()}
+                isRunning={false}
+                onYieldFocus={() => {}}
+                viewportStore={viewportStore}
+                highlightConfig={undefined}
+                cellColumns={result.columns}
+                refreshIntervalMs={undefined}
+              />
+            )}
+          </NotebookProvider>
+        )}
       </>
     )
   }
@@ -88,6 +123,68 @@ const mount = async () => {
     expect(screen.getByTestId("active")).toHaveTextContent(String(DASHBOARD)),
   )
   await waitFor(() => expect(getController(DASHBOARD)?.kind).toBe("live"))
+  return () => select(OTHER)
+}
+
+const mountHealthGrid = async () => {
+  // Give the virtualizer a viewport in jsdom; assert rendered sizes, not
+  // physical layout.
+  for (const [key, size] of [
+    ["offsetWidth", 800],
+    ["offsetHeight", 400],
+  ] as const) {
+    vi.spyOn(HTMLElement.prototype, key, "get").mockReturnValue(size)
+  }
+  const query = view.cells.find((cell) => cell.name === PANEL)!.value.trim()
+  const switchTab = await mount({
+    type: "dql",
+    query,
+    columns: [{ name: "Rows", type: "LONG" }],
+    dataset: [[12]],
+    count: 1,
+  })
+  const resizer = await screen.findByRole("separator", {
+    name: "Resize column Rows",
+  })
+  const width = () =>
+    parseFloat(screen.getByRole("columnheader", { name: /Rows/ }).style.width)
+  const savedWidth = () =>
+    loadNotebookColumnLayout(DASHBOARD, panelId(), queryKeyFor(query))
+      ?.columnSizing?.col_0
+  return { switchTab, resizer, width, savedWidth }
+}
+
+const holdResizeDebounce = () => {
+  const set = globalThis.setTimeout.bind(globalThis)
+  const clear = globalThis.clearTimeout.bind(globalThis)
+  const token = {} as ReturnType<typeof setTimeout>
+  let pending: (() => void) | undefined
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(
+    (callback, delay, ...args) => {
+      // Let Dexie and all other effects keep using real timers.
+      if (
+        delay !== 200 ||
+        typeof callback !== "function" ||
+        !new Error().stack?.includes("useColumnSizing.ts")
+      ) {
+        return set(callback, delay, ...args)
+      }
+      pending = () => callback(...args)
+      return token
+    },
+  )
+  vi.spyOn(globalThis, "clearTimeout").mockImplementation((handle) => {
+    if (handle === token) pending = undefined
+    else clear(handle)
+  })
+  return {
+    isPending: () => pending !== undefined,
+    advance: () => {
+      const commit = pending
+      pending = undefined
+      commit?.()
+    },
+  }
 }
 
 beforeEach(async () => {
@@ -205,6 +302,82 @@ describe("closing an open monitoring dashboard", () => {
     } finally {
       lookup.mockRestore()
     }
+  })
+
+  it("flushes the last keyboard resize on tab switch and waits for it before close", async () => {
+    const grid = await mountHealthGrid()
+    const timer = holdResizeDebounce()
+    const initialWidth = grid.width()
+    act(() => grid.resizer.focus())
+    fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+    fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+    expect(grid.width()).toBe(initialWidth + 20)
+    expect(timer.isPending()).toBe(true)
+    expect(grid.savedWidth()).toBeUndefined()
+
+    let finishWrite!: () => void
+    const priorWrite = enqueueBufferTask(
+      DASHBOARD,
+      () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve
+        }),
+    )
+    let closing: Promise<void> | undefined
+    try {
+      await act(async () => grid.switchTab())
+      expect(screen.getByTestId("active")).toHaveTextContent(String(OTHER))
+      expect(timer.isPending()).toBe(false)
+      expect(grid.savedWidth()).toBe(initialWidth + 20)
+      expect((await stored())?.templateId).toBeDefined()
+
+      act(() => {
+        closing = editor.closeBuffer(DASHBOARD)
+      })
+      await waitFor(() => expect(bufferQueueDepth(DASHBOARD)).toBe(3))
+      expect((await stored())?.archived).not.toBe(true)
+    } finally {
+      await act(async () => {
+        finishWrite()
+        await priorWrite
+        await closing
+      })
+    }
+
+    expect((await stored())?.archived).toBe(true)
+    expect((await stored())?.templateId).toBeUndefined()
+    expect(grid.savedWidth()).toBe(initialWidth + 20)
+  })
+
+  it("flushes a pending keyboard resize when closing the active dashboard", async () => {
+    const grid = await mountHealthGrid()
+    const timer = holdResizeDebounce()
+    const initialWidth = grid.width()
+    fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+    expect(timer.isPending()).toBe(true)
+    expect(grid.savedWidth()).toBeUndefined()
+
+    await act(async () => editor.closeBuffer(DASHBOARD))
+
+    expect(timer.isPending()).toBe(false)
+    expect((await stored())?.archived).toBe(true)
+    expect(grid.savedWidth()).toBe(initialWidth + 10)
+  })
+
+  it("commits a keyboard resize after the debounce when the grid stays open", async () => {
+    const grid = await mountHealthGrid()
+    const timer = holdResizeDebounce()
+    const initialWidth = grid.width()
+    fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+    expect(grid.savedWidth()).toBeUndefined()
+
+    act(() => timer.advance())
+
+    expect(screen.getByTestId("active")).toHaveTextContent(String(DASHBOARD))
+    expect(grid.savedWidth()).toBe(initialWidth + 10)
+    await waitFor(async () =>
+      expect((await stored())?.templateId).toBeUndefined(),
+    )
   })
 
   it("still discards an untouched dashboard that is open with a live controller", async () => {

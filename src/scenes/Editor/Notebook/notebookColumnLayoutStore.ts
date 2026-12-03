@@ -2,9 +2,29 @@ import isEqual from "lodash.isequal"
 import type { ColumnLayout } from "../../../components/ResultGrid/types"
 
 import { markTemplateColumnsCustomized } from "../../../store/templateColumns"
+import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
 
 const STORAGE_KEY = "notebook.grid.layout"
 const LRU_MAX = 20
+
+const sizingFlushes = new Map<number, Set<() => void>>()
+
+export const registerNotebookColumnSizingFlush = (
+  bufferId: number,
+  flush: () => void,
+): (() => void) => {
+  const flushes = sizingFlushes.get(bufferId) ?? new Set()
+  flushes.add(flush)
+  sizingFlushes.set(bufferId, flushes)
+  return () => {
+    flushes.delete(flush)
+    if (flushes.size === 0) sizingFlushes.delete(bufferId)
+  }
+}
+
+export const flushNotebookColumnSizing = (bufferId: number): void => {
+  sizingFlushes.get(bufferId)?.forEach((flush) => flush())
+}
 
 type CellLayouts = Record<string, ColumnLayout>
 type BufferLayouts = Record<string, CellLayouts>
@@ -63,8 +83,12 @@ export const saveNotebookColumnLayout = (
     delete cell[keys[i]]
   }
   writeStore(store)
-  if (isCustomLayout(cell[queryKey]) && !isEqual(existing, cell[queryKey]))
-    void markTemplateColumnsCustomized(bufferId).catch(() => undefined)
+  if (isCustomLayout(cell[queryKey]) && !isEqual(existing, cell[queryKey])) {
+    // Close uses this queue before checking whether the template was detached.
+    void enqueueBufferTask(bufferId, () =>
+      markTemplateColumnsCustomized(bufferId),
+    ).catch(() => undefined)
+  }
 }
 
 export const removeNotebookColumnLayout = (

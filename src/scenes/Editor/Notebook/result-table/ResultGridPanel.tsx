@@ -11,6 +11,7 @@ import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import {
   loadNotebookColumnLayout,
+  registerNotebookColumnSizingFlush,
   saveNotebookColumnLayout,
   removeNotebookColumnLayout,
 } from "../notebookColumnLayoutStore"
@@ -134,6 +135,10 @@ const ResultGridPanelInner: React.FC<Props> = ({
     columnLayout?.pinnedColumns?.length ?? 0,
   )
   const gridRef = useRef<ResultGridHandle | null>(null)
+  const registerColumnSizingFlush = useCallback(
+    (flush: () => void) => registerNotebookColumnSizingFlush(bufferId, flush),
+    [bufferId],
+  )
   const dataSource = useMemo(
     () => inMemoryDataSource(data.columns, data.dataset, data.timestamp ?? -1),
     [data.columns, data.dataset, data.timestamp],
@@ -214,6 +219,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
         isFocused={isFocused}
         initialColumnSizing={columnLayout?.columnSizing}
+        registerColumnSizingFlush={registerColumnSizingFlush}
         initialColumnOrder={columnLayout?.columnOrder}
         initialPinnedColumns={columnLayout?.pinnedColumns}
         initialViewport={viewport ?? undefined}
