@@ -14,6 +14,7 @@ import {
 } from "../../components/ResultGrid/highlight/types"
 import {
   sanitizeColumnColors,
+  sanitizeQueryCategoryColors,
   sanitizeRoleColors,
 } from "../../store/notebookFormat"
 import { WireError, parseEvents, type EventsWire } from "./dashboardWire"
@@ -32,6 +33,11 @@ export type ToolQueryChart = {
   heatmap?: { y: string; value: string } | null
   color_scale?: QueryChart["colorScale"] | null
   series_colors?: QueryChart["seriesColors"] | null
+  category_colors?:
+    | (Omit<NonNullable<QueryChart["categoryColors"]>[number], "metric"> & {
+        metric?: string | null
+      })[]
+    | null
   role_colors?: Partial<Record<SeriesColorRole, HighlightHue | null>> | null
   band?: { lower: string; upper: string } | null
   range?: { start: string; end: string } | null
@@ -112,6 +118,17 @@ export const mapQueryChart = (q: ToolQueryChart): QueryChart => {
         "series_colors must give one named color per distinct column.",
       )
     if (colors) out.seriesColors = colors
+  }
+  if (q.category_colors != null) {
+    const colors = sanitizeQueryCategoryColors(q.category_colors)
+    if (
+      !Array.isArray(q.category_colors) ||
+      (colors?.length ?? 0) !== q.category_colors.length
+    )
+      throw new WireError(
+        "category_colors must give one named hue per category and binding. Use a metric only for a partition.",
+      )
+    out.categoryColors = colors
   }
   if (q.role_colors != null) {
     const colors = sanitizeRoleColors(q.role_colors)

@@ -70,6 +70,7 @@ type PresetFieldsProps = {
   timeline?: boolean
   notebook?: boolean
   seriesColorPreviews?: Map<string, string>
+  pieCategoryPreviews?: Map<string, string>
   onScatterColorScalesChange?: (
     scales: ChartConfig["scatterColorScales"],
   ) => void
@@ -87,6 +88,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   telemetry,
   notebook,
   seriesColorPreviews,
+  pieCategoryPreviews,
   timeline,
   onScatterColorScalesChange,
 }) => {
@@ -214,6 +216,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         <QueryControls
           notebook={notebook}
           seriesColorPreviews={seriesColorPreviews}
+          pieCategoryPreviews={pieCategoryPreviews}
           scatterColorScale={
             draft.scatterColorScales?.find(
               ({ column }) => column === query.scatter?.color,

@@ -377,6 +377,7 @@ export const resolveDraw = (
       roles: resolveRoles(it.qc, it.r.columns, ownX),
       ...(it.qc.colorScale && { colorScale: it.qc.colorScale }),
       ...(it.qc.seriesColors && { seriesColors: it.qc.seriesColors }),
+      ...(it.qc.categoryColors && { categoryColors: it.qc.categoryColors }),
       ...(it.qc.roleColors && { roleColors: it.qc.roleColors }),
       percentStack: it.qc.percentStack,
       pieShape: it.qc.pieShape,

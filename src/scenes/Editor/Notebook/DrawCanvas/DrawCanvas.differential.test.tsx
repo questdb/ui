@@ -206,6 +206,14 @@ const QUERY_VARIATIONS = {
     (_, q) => void (q.heatmap = q.heatmap && { y: "side", value: "size" }),
   ],
   colorScale: [(_, q) => void (q.colorScale = "purple")],
+  categoryColors: [
+    (_, q) => {
+      q.partitionByColumn = "side"
+      q.categoryColors = [
+        { column: "side", metric: "price", value: "buy", color: "purple" },
+      ]
+    },
+  ],
   seriesColors: [
     (_, q) => void (q.seriesColors = [{ column: "price", color: "blue" }]),
   ],

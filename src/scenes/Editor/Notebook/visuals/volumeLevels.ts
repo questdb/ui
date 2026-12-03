@@ -11,6 +11,22 @@ import type { CellValue } from "../../../../components/ResultGrid/types"
 import type { StatementRows } from "./statementRows"
 import { toLabel } from "./statementRows"
 
+const NULL_GROUP = "(NULL)"
+const EMPTY_GROUP = "(empty text)"
+
+// Distinct names let ECharts draw and toggle each group independently. Quote
+// the reserved names and any text that might be confused for a quoted name.
+export const volumeGroupName = (value: string | null) => {
+  if (value === null) return NULL_GROUP
+  if (value === "") return EMPTY_GROUP
+  return value === NULL_GROUP || value === EMPTY_GROUP || value.startsWith('"')
+    ? JSON.stringify(value)
+    : value
+}
+
+export const volumeGroupValue = (value: unknown) =>
+  value == null ? null : toLabel(value)
+
 type Segment = { volume: Decimal | null; rows: number[] }
 type Level = {
   lower: Decimal
@@ -52,9 +68,7 @@ export function volumeLevels(
     const group =
       splitIndex < 0
         ? result.columns[volumeIndex].name
-        : row[splitIndex] == null
-          ? null
-          : toLabel(row[splitIndex])
+        : volumeGroupValue(row[splitIndex])
     groups.add(group)
     let segment = level.segments.get(group)
     if (!segment) {

@@ -1,3 +1,4 @@
+import { visualCategoryHues } from "../CellChart/categoryColors"
 import { seriesHue } from "../CellChart/seriesColors"
 import {
   aggregateFootprintTrades,
@@ -16,7 +17,10 @@ import { escapeHtml } from "../../../../utils/escapeHtml"
 import type { ColorShape } from "../../../../types/styled"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { echarts } from "../CellChart/echartsSetup"
-import { CHART_FONT } from "../CellChart/questdbTheme"
+import {
+  chartSeriesPalette as palette,
+  CHART_FONT,
+} from "../CellChart/questdbTheme"
 import { getWidth } from "zrender/lib/contain/text.js"
 import { withAlpha } from "../../../../theme"
 import {
@@ -26,7 +30,7 @@ import {
   toneOf,
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
-import { volumeLevels } from "./volumeLevels"
+import { volumeLevels, volumeGroupName } from "./volumeLevels"
 import { naturalOrder, readStateSegments, stateColor } from "./stateSegments"
 import {
   MAX_SANKEY_LINKS,
@@ -82,17 +86,6 @@ const missing = (message: string): VisualBuild => ({
   drawn: {},
   problems: [{ message, severity: "error" }],
 })
-
-const palette = (colors: ColorShape): string[] => [
-  colors.chartSeries1,
-  colors.chartSeries2,
-  colors.chartSeries3,
-  colors.chartSeries4,
-  colors.chartSeries5,
-  colors.chartSeries6,
-  colors.chartSeries7,
-  colors.chartSeries8,
-]
 
 const columnNames = (rows: StatementRows) =>
   rows.columns.map((c) => c.name).join(", ")
@@ -326,7 +319,14 @@ export const stateTimelineOption = ({
 
 const hierarchy = (
   ctx: VisualContext,
-): { tree: TreeNode[]; valueName: string; colorName?: string } | string => {
+):
+  | {
+      tree: TreeNode[]
+      groupColumn: string
+      valueName: string
+      colorName?: string
+    }
+  | string => {
   const rows = ctx.statements[ctx.visual.source ?? 0]
   if (!rows || rows.rows.length === 0) return "The query returned no rows."
   const c = visualColumnsOf(ctx.visual, rows.columns)
@@ -343,6 +343,7 @@ const hierarchy = (
   const colorIdx = c.change !== undefined ? columnIndex(rows, c.change) : -1
   return {
     tree: treeFromPath(rows, pathIdx, valueIdx, colorIdx),
+    groupColumn: rows.columns[pathIdx[0]].name,
     valueName: rows.columns[valueIdx].name,
     colorName: colorIdx >= 0 ? rows.columns[colorIdx].name : undefined,
   }
@@ -391,11 +392,16 @@ const hierarchyView = (ctx: VisualContext) => {
   const valueFormat = formats[h.valueName] ?? { compact: true }
   const colorFormat = h.colorName ? formats[h.colorName] : undefined
   const groupColors = palette(colors)
+  const pins = visualCategoryHues(ctx.visual.categoryColors, {
+    source: ctx.visual.source ?? 0,
+    column: h.groupColumn,
+  })
+  const hues = h.tree.map(({ name }, index) =>
+    seriesHue(colors, pins.get(name), groupColors[index % groupColors.length]),
+  )
   const hueFor = (node: TreeNode, group: number) => {
     const tone = toneOf(node.colorValue, colorFormat)
-    return tone
-      ? toneColor(tone, colors)
-      : groupColors[group % groupColors.length]
+    return tone ? toneColor(tone, colors) : hues[group]
   }
   const tooltip = {
     formatter: (p: unknown) => {
@@ -594,9 +600,26 @@ const edges = (ctx: VisualContext) => {
       pick: pickOf(ctx.visual.source ?? 0, [index]),
     }),
   )
+  const source = ctx.visual.source ?? 0
+  const pins = visualCategoryHues(ctx.visual.categoryColors, {
+    source,
+    column: rows.columns[fromIdx].name,
+    to: rows.columns[toIdx].name,
+  })
+  const tones = palette(ctx.colors)
+  const nodes = nodesFrom(rows, source, fromIdx, toIdx).map((node, i) => ({
+    ...node,
+    itemStyle: {
+      color: seriesHue(
+        ctx.colors,
+        pins.get(node.name),
+        tones[i % tones.length],
+      ),
+    },
+  }))
   return {
     links,
-    nodes: nodesFrom(rows, ctx.visual.source ?? 0, fromIdx, toIdx),
+    nodes,
     valueName: valueIdx >= 0 ? rows.columns[valueIdx].name : undefined,
   }
 }
@@ -661,11 +684,10 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
           emphasis: { focus: "adjacency", lineStyle: { width: 4 } },
           edgeSymbol: ["none", "arrow"],
           edgeSymbolSize: 6,
-          data: e.nodes.map((n, i) => ({
+          data: e.nodes.map((n) => ({
             ...n,
             symbolSize:
               10 + 26 * Math.sqrt((weight.get(n.name) ?? 0) / maxWeight),
-            itemStyle: { color: palette(colors)[i % 8] },
           })),
           links: e.links.map((l) => ({
             ...l,
@@ -735,10 +757,7 @@ export const sankeyOption = (ctx: VisualContext): VisualBuild => {
           lineStyle: { color: "gradient", opacity: 0.35, curveness: 0.5 },
           itemStyle: { borderWidth: 0 },
           levels: [{ depth: lastDepth, label: { position: "left" } }],
-          data: e.nodes.map((n, i) => ({
-            ...n,
-            itemStyle: { color: palette(colors)[i % 8] },
-          })),
+          data: e.nodes,
           links: e.links,
         },
       ],
@@ -767,10 +786,7 @@ export const chordOption = (ctx: VisualContext): VisualBuild => {
           label: { show: true, color: colors.contentPrimary, fontSize: 11 },
           lineStyle: { color: "gradient", opacity: 0.4 },
           emphasis: { focus: "adjacency" },
-          data: e.nodes.map((n, i) => ({
-            ...n,
-            itemStyle: { color: palette(colors)[i % 8] },
-          })),
+          data: e.nodes,
           links: e.links,
         },
       ],
@@ -1204,12 +1220,29 @@ export const volumeProfileOption = ({
     }
   })
   const tones = palette(colors)
+  const source = visual.source ?? 0
+  const pins =
+    splitIndex >= 0
+      ? visualCategoryHues(visual.categoryColors, {
+          source,
+          column: rows.columns[splitIndex].name,
+        })
+      : undefined
+  const barHue = visual.barColors?.find(
+    (entry) => entry.source === source,
+  )?.color
   const series = groups.map((group, index) => ({
     type: "bar",
-    name: group ?? "(NULL)",
+    name: pins ? volumeGroupName(group) : rows.columns[volumeIndex].name,
     ...(groups.length > 1 && { stack: "volume" }),
     ...(splitIndex >= 0 && { encode: { x: 0, y: 1, tooltip: [0] } }),
-    itemStyle: { color: tones[index % tones.length] },
+    itemStyle: {
+      color: seriesHue(
+        colors,
+        pins ? pins.get(group) : barHue,
+        tones[index % tones.length],
+      ),
+    },
     barCategoryGap: "12%",
     data: dataByGroup.get(group)!,
   }))

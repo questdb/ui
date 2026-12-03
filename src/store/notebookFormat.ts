@@ -23,6 +23,15 @@ import {
   type VisualConfig,
 } from "../scenes/Editor/Notebook/CellChart/chartTypes"
 import { isHighlightHue } from "../components/ResultGrid/highlight/types"
+import {
+  isNodeVisual,
+  queryCategoryKey,
+  visualCategoryKey,
+  type QueryCategoryColor,
+  type VisualCategoryColor,
+  type VolumeBarColor,
+} from "../scenes/Editor/Notebook/CellChart/categoryColors"
+import { isHierarchyVisual } from "../scenes/Editor/Notebook/visuals/visualCatalog"
 import { isRecord } from "../utils/values"
 
 // The notebook format version, and the steps that bring an older state up to
@@ -148,6 +157,71 @@ export const sanitizeRoleColors = (
   return Object.keys(colors).length ? colors : undefined
 }
 
+export const sanitizeQueryCategoryColors = (value: unknown) => {
+  if (!Array.isArray(value)) return
+  const pins = new Map<string, QueryCategoryColor>()
+  for (const pin of value) {
+    if (
+      !isRecord(pin) ||
+      !isColumnName(pin.column) ||
+      (pin.metric != null && !isColumnName(pin.metric)) ||
+      typeof pin.value !== "string" ||
+      !isHighlightHue(pin.color)
+    )
+      continue
+    const { column, metric, value, color } = pin
+    pins.set(
+      JSON.stringify([column, queryCategoryKey(value, metric ?? undefined)]),
+      { column, ...(metric != null && { metric }), value, color },
+    )
+  }
+  return pins.size ? [...pins.values()] : undefined
+}
+
+export const sanitizeVisualCategoryColors = (
+  value: unknown,
+  type: VisualConfig["type"],
+) => {
+  const node = isNodeVisual(type)
+  const split = type === "volumeProfile"
+  if (!Array.isArray(value) || (!node && !split && !isHierarchyVisual(type)))
+    return
+  const pins = new Map<string, VisualCategoryColor>()
+  for (const pin of value) {
+    if (
+      !isRecord(pin) ||
+      !isSourceIndex(pin.source) ||
+      !isColumnName(pin.column) ||
+      (node ? !isColumnName(pin.to) : pin.to != null) ||
+      (typeof pin.value !== "string" && !(split && pin.value === null)) ||
+      !isHighlightHue(pin.color)
+    )
+      continue
+    const entry: VisualCategoryColor = {
+      source: pin.source,
+      column: pin.column,
+      ...(isColumnName(pin.to) && { to: pin.to }),
+      value: pin.value,
+      color: pin.color,
+    }
+    pins.set(JSON.stringify([visualCategoryKey(entry), entry.value]), entry)
+  }
+  return pins.size ? [...pins.values()] : undefined
+}
+
+export const sanitizeVolumeBarColors = (value: unknown) => {
+  if (!Array.isArray(value)) return
+  const colors = new Map<number, VolumeBarColor>()
+  for (const entry of value)
+    if (
+      isRecord(entry) &&
+      isSourceIndex(entry.source) &&
+      isHighlightHue(entry.color)
+    )
+      colors.set(entry.source, { source: entry.source, color: entry.color })
+  return colors.size ? [...colors.values()] : undefined
+}
+
 export const sanitizeVisualConfig = (
   value: unknown,
 ): VisualConfig | undefined => {
@@ -159,6 +233,12 @@ export const sanitizeVisualConfig = (
     visual.colorScale = value.colorScale
   if (visual.type === "map" && isHighlightHue(value.pointColor))
     visual.pointColor = value.pointColor
+  const pins = sanitizeVisualCategoryColors(value.categoryColors, visual.type)
+  if (pins) visual.categoryColors = pins
+  if (visual.type === "volumeProfile") {
+    const bars = sanitizeVolumeBarColors(value.barColors)
+    if (bars) visual.barColors = bars
+  }
   if (
     visual.type === "stat" &&
     isRecord(value.statSeries) &&

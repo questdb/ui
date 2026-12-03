@@ -7,6 +7,14 @@ import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
 import { CountryDirectory, CountryFieldHelp } from "./CountryFieldHelp"
 import { SourceSelect } from "./SourceSelect"
+import { CategoryColorSettings } from "./CategoryColorSettings"
+import {
+  isNodeVisual,
+  visualCategoryColors,
+  visualCategoryKey,
+  type VisualCategoryBinding,
+} from "./categoryColors"
+import { visualCategoryPreviews } from "../visuals/visualCategoryPreviews"
 import { SeriesColorSwatch } from "./SeriesColorSwatch"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import {
@@ -86,7 +94,8 @@ export const ComponentSettings: React.FC<Props> = ({
   const footprintInput = trades ? "trades" : "levels"
   const series = visual.statSeries
   const main = visual.source ?? 0
-  const columns = statements[main]?.columns ?? []
+  const result = statements[main]
+  const columns = result?.columns ?? []
 
   const mappedColumns = visualColumnsOf(visual, columns)
 
@@ -149,6 +158,45 @@ export const ComponentSettings: React.FC<Props> = ({
   }
 
   const levels = mappedColumns.path ?? []
+  const hasColumn = (name: string | undefined) =>
+    columns.some((column) => column.name === name)
+  const { price, value, group, from, to } = mappedColumns
+  const volume =
+    visual.type === "volumeProfile" && hasColumn(price) && hasColumn(value)
+  let categoryBinding: VisualCategoryBinding | undefined
+  if (volume && group && hasColumn(group))
+    categoryBinding = { source: main, column: group }
+  else if (
+    spec.path &&
+    levels.length &&
+    levels.every(hasColumn) &&
+    hasColumn(value)
+  )
+    categoryBinding = { source: main, column: levels[0] }
+  else if (
+    isNodeVisual(visual.type) &&
+    from &&
+    to &&
+    hasColumn(from) &&
+    hasColumn(to)
+  )
+    categoryBinding = { source: main, column: from, to }
+  const binding = categoryBinding
+  const categoryPreviews =
+    result && binding
+      ? visualCategoryPreviews(
+          result,
+          binding,
+          color,
+          volume ? price : undefined,
+        )
+      : undefined
+  const categoryPins = binding
+    ? visualCategoryColors(visual.categoryColors, binding)
+    : []
+  const barColor = (visual.barColors ?? []).find(
+    ({ source }) => source === main,
+  )?.color
   const pathOptions = columns
     .filter((c) => accepts("categorical", c.type))
     .map((c) => ({ label: c.name, value: c.name }))
@@ -481,6 +529,24 @@ export const ComponentSettings: React.FC<Props> = ({
         )}
       </SettingsSection>
 
+      {binding && (
+        <CategoryColorSettings
+          key={visualCategoryKey(binding)}
+          entries={categoryPins}
+          separateNull={volume}
+          defaultColor={(category) =>
+            categoryPreviews?.get(category) ?? color.chartSeries1
+          }
+          onChange={(value, _metric, hue) => {
+            const next = (visual.categoryColors ?? []).filter(
+              (entry) => !categoryPins.includes(entry) || entry.value !== value,
+            )
+            if (hue) next.push({ ...binding, value, color: hue })
+            set("categoryColors", next.length ? next : undefined)
+          }}
+        />
+      )}
+
       {hasStateMappings(visual.type) && (
         <StateMappingSettings
           uptime={visual.type === "uptime"}
@@ -600,6 +666,23 @@ export const ComponentSettings: React.FC<Props> = ({
       {visual.type === "volumeProfile" && (
         <SettingsSection>
           <SectionTitle>Display</SectionTitle>
+          {volume && !group && (
+            <CheckboxRow as="div">
+              <SeriesColorSwatch
+                label="Bar color"
+                defaultColor={color.chartSeries1}
+                value={barColor}
+                onChange={(hue) => {
+                  const next = (visual.barColors ?? []).filter(
+                    ({ source }) => source !== main,
+                  )
+                  if (hue) next.push({ source: main, color: hue })
+                  set("barColors", next.length ? next : undefined)
+                }}
+              />
+              Bar color
+            </CheckboxRow>
+          )}
           <CheckboxRow>
             <Checkbox
               checked={visual.highlightHighest !== false}

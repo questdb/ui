@@ -321,7 +321,7 @@ describe("dispatchTool — dashboard tools", () => {
   })
 
   it.each(["AI", "MCP"] as const)(
-    "round-trips named series and point colors through %s notebook tools",
+    "round-trips named series, point and category colors through %s notebook tools",
     async (route) => {
       // Given two notebook charts with saved UI colors
       const { state } = mountLive(1, [
@@ -335,6 +335,14 @@ describe("dispatchTool — dashboard tools", () => {
                 yColumns: ["price"],
                 seriesColors: [{ column: "price", color: "purple" }],
                 roleColors: { band: "amber" },
+                categoryColors: [
+                  {
+                    column: "station",
+                    metric: "price",
+                    value: "North",
+                    color: "olive",
+                  },
+                ],
               },
               {
                 type: "line",
@@ -350,6 +358,23 @@ describe("dispatchTool — dashboard tools", () => {
             xColumn: null,
             queries: [null],
             visual: { type: "map", mapMode: "countries", pointColor: "pink" },
+          },
+        }),
+        cell("profile", "SELECT 1; SELECT 2", {
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [null, null],
+            visual: {
+              type: "volumeProfile",
+              source: 0,
+              columns: { price: "price", value: "volume", group: "desk" },
+              categoryColors: [
+                { source: 0, column: "desk", value: null, color: "purple" },
+                { source: 0, column: "desk", value: "", color: "orange" },
+              ],
+              barColors: [{ source: 1, color: "olive" }],
+            },
           },
         }),
       ])
@@ -399,11 +424,27 @@ describe("dispatchTool — dashboard tools", () => {
         {
           series_colors: [{ column: "price", color: "purple" }],
           role_colors: { band: "amber" },
+          category_colors: [
+            {
+              column: "station",
+              metric: "price",
+              value: "North",
+              color: "olive",
+            },
+          ],
         },
         { series_colors: [{ column: "price", color: "teal" }] },
       ])
       const priorMap = await chartOf("map")
       expect(priorMap.visual?.point_color).toBe("pink")
+      const priorProfile = await chartOf("profile")
+      expect(priorProfile.visual).toMatchObject({
+        category_colors: [
+          { source: 0, column: "desk", to: null, value: null, color: "purple" },
+          { source: 0, column: "desk", to: null, value: "", color: "orange" },
+        ],
+        bar_colors: [{ source: 1, color: "olive" }],
+      })
 
       // When sending an unrelated patch, and replacing saved hues via the chart and visual tools
       const xAxis = await dispatch("set_cell_chart_config", {
@@ -418,6 +459,7 @@ describe("dispatchTool — dashboard tools", () => {
           {
             ...priorSeries.queries[0],
             series_colors: [],
+            category_colors: null,
             role_colors: { band: null, range: null, box: null },
           },
           {
@@ -428,7 +470,18 @@ describe("dispatchTool — dashboard tools", () => {
       })
       expect(set.is_error, set.content).not.toBe(true)
       expect(cellById(state, "series")?.chartConfig?.queries).toEqual([
-        { type: "band", yColumns: ["price"] },
+        {
+          type: "band",
+          yColumns: ["price"],
+          categoryColors: [
+            {
+              column: "station",
+              metric: "price",
+              value: "North",
+              color: "olive",
+            },
+          ],
+        },
         {
           type: "line",
           yColumns: ["price"],
@@ -447,6 +500,60 @@ describe("dispatchTool — dashboard tools", () => {
       expect(cellById(state, "map")?.chartConfig?.visual?.pointColor).toBe(
         "olive",
       )
+      const clearPartitionPins = await dispatch("set_cell_chart_config", {
+        ...target("series"),
+        queries: [
+          { ...priorSeries.queries[0], category_colors: [] },
+          priorSeries.queries[1],
+        ],
+      })
+      expect(clearPartitionPins.is_error, clearPartitionPins.content).not.toBe(
+        true,
+      )
+      expect((await chartOf("series")).queries[0]).not.toHaveProperty(
+        "category_colors",
+      )
+
+      const duplicate = await dispatch("duplicate_cell", target("profile"))
+      expect(duplicate.is_error, duplicate.content).not.toBe(true)
+      const copyId = parsed(duplicate).cellId as string
+      expect(await chartOf(copyId)).toEqual(priorProfile)
+
+      const unrelatedVisualPatch = await dispatch("set_cell_visual", {
+        ...target("profile"),
+        visual: { type: "volumeProfile", source: 1, highlight_highest: false },
+      })
+      expect(
+        unrelatedVisualPatch.is_error,
+        unrelatedVisualPatch.content,
+      ).not.toBe(true)
+      expect((await chartOf("profile")).visual).toMatchObject({
+        category_colors: priorProfile.visual?.category_colors,
+        bar_colors: priorProfile.visual?.bar_colors,
+        source: 1,
+      })
+      const clearProfilePins = await dispatch("set_cell_visual", {
+        ...target("profile"),
+        visual: { type: "volumeProfile", category_colors: [] },
+      })
+      expect(clearProfilePins.is_error, clearProfilePins.content).not.toBe(true)
+      const updated = await chartOf("profile")
+      expect(updated.visual).not.toHaveProperty("category_colors")
+      expect(updated.visual?.bar_colors).toEqual(
+        priorProfile.visual?.bar_colors,
+      )
+      expect(await chartOf(copyId)).toEqual(priorProfile)
+      const invalidProfile = await dispatch("set_cell_visual", {
+        ...target("profile"),
+        visual: {
+          type: "sankey",
+          category_colors: [
+            { source: 0, column: "desk", value: "One", color: "olive" },
+          ],
+        },
+      })
+      expect(invalidProfile.is_error).toBe(true)
+      expect(invalidProfile.content).toContain("category_colors")
       const invalid = await dispatch("set_cell_chart_config", {
         ...target("series"),
         queries: [
@@ -473,11 +580,18 @@ describe("dispatchTool — dashboard tools", () => {
             preserve_value: true,
             chart_config: priorMap,
           },
+          {
+            id: "profile",
+            mode: "draw",
+            preserve_value: true,
+            chart_config: priorProfile,
+          },
         ],
       })
       expect(applied.is_error, applied.content).not.toBe(true)
       expect(await chartOf("series")).toEqual(priorSeries)
       expect(await chartOf("map")).toEqual(priorMap)
+      expect(await chartOf("profile")).toEqual(priorProfile)
     },
   )
 

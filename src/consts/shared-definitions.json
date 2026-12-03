@@ -711,6 +711,32 @@
                   "required": ["column", "color"]
                 }
               },
+              "category_colors": {
+                "type": ["array", "null"],
+                "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "metric": {
+                      "type": ["string", "null"],
+                      "minLength": 1
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string",
+                      "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                    }
+                  },
+                  "required": ["column", "metric", "value", "color"]
+                }
+              },
               "role_colors": {
                 "type": ["object", "null"],
                 "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
@@ -831,6 +857,7 @@
               "heatmap",
               "color_scale",
               "series_colors",
+              "category_colors",
               "role_colors",
               "band",
               "range",
@@ -1501,6 +1528,55 @@
               "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
               "description": "Named point hue for a World map in Points mode, including outlines for missing sizes. A World map keeps it in Countries mode. Null uses Default."
             },
+            "category_colors": {
+              "type": ["array", "null"],
+              "description": "Category hue pins for Treemap, Sunburst, Graph, Sankey, Chord or split Volume profile. Name the top-level or split column, or give From as column and To as to. Use to null for a group. Only Volume profile distinguishes SQL null from empty text. Source is zero-based. Null preserves pins on a patch; [] clears them.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "column": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "to": {
+                    "type": ["string", "null"],
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": ["string", "null"]
+                  },
+                  "color": {
+                    "type": "string",
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                  }
+                },
+                "required": ["source", "column", "to", "value", "color"]
+              }
+            },
+            "bar_colors": {
+              "type": ["array", "null"],
+              "description": "Named Volume profile bar hues by zero-based statement slot when Split by is unset. Null preserves choices on a patch; [] clears them.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "color": {
+                    "type": "string",
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                  }
+                },
+                "required": ["source", "color"]
+              }
+            },
             "map_mode": {
               "type": ["string", "null"],
               "enum": ["countries", "points", null],
@@ -1544,6 +1620,8 @@
             "map_mode",
             "color_scale",
             "point_color",
+            "category_colors",
+            "bar_colors",
             "stat_series"
           ],
           "description": "The component to draw."
@@ -2130,6 +2208,32 @@
                             "required": ["column", "color"]
                           }
                         },
+                        "category_colors": {
+                          "type": ["array", "null"],
+                          "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "column": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "metric": {
+                                "type": ["string", "null"],
+                                "minLength": 1
+                              },
+                              "value": {
+                                "type": "string"
+                              },
+                              "color": {
+                                "type": "string",
+                                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                              }
+                            },
+                            "required": ["column", "metric", "value", "color"]
+                          }
+                        },
                         "role_colors": {
                           "type": ["object", "null"],
                           "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
@@ -2250,6 +2354,7 @@
                         "heatmap",
                         "color_scale",
                         "series_colors",
+                        "category_colors",
                         "role_colors",
                         "band",
                         "range",
@@ -2537,6 +2642,55 @@
                         "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
                         "description": "Named point hue for a World map in Points mode, including outlines for missing sizes. A World map keeps it in Countries mode. Null uses Default."
                       },
+                      "category_colors": {
+                        "type": ["array", "null"],
+                        "description": "Category hue pins for Treemap, Sunburst, Graph, Sankey, Chord or split Volume profile. Name the top-level or split column, or give From as column and To as to. Use to null for a group. Only Volume profile distinguishes SQL null from empty text. Source is zero-based. Null preserves pins on a patch; [] clears them.",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "source": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "column": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "to": {
+                              "type": ["string", "null"],
+                              "minLength": 1
+                            },
+                            "value": {
+                              "type": ["string", "null"]
+                            },
+                            "color": {
+                              "type": "string",
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                            }
+                          },
+                          "required": ["source", "column", "to", "value", "color"]
+                        }
+                      },
+                      "bar_colors": {
+                        "type": ["array", "null"],
+                        "description": "Named Volume profile bar hues by zero-based statement slot when Split by is unset. Null preserves choices on a patch; [] clears them.",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "source": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "color": {
+                              "type": "string",
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                            }
+                          },
+                          "required": ["source", "color"]
+                        }
+                      },
                       "map_mode": {
                         "type": ["string", "null"],
                         "enum": ["countries", "points", null],
@@ -2584,6 +2738,8 @@
                       "map_mode",
                       "color_scale",
                       "point_color",
+                      "category_colors",
+                      "bar_colors",
                       "stat_series"
                     ],
                     "description": "The component to draw."

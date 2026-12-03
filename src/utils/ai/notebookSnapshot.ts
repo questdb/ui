@@ -56,6 +56,12 @@ type ChartQueryWire = {
   heatmap?: { y: string; value: string }
   color_scale?: QueryChart["colorScale"]
   series_colors?: QueryChart["seriesColors"]
+  category_colors?: (Omit<
+    NonNullable<QueryChart["categoryColors"]>[number],
+    "metric"
+  > & {
+    metric: string | null
+  })[]
   role_colors?: QueryChart["roleColors"]
   band?: { lower: string; upper: string }
   range?: { start: string; end: string }
@@ -174,6 +180,12 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
           ...(q.heatmap ? { heatmap: q.heatmap } : {}),
           ...(isHighlightHue(q.colorScale) && { color_scale: q.colorScale }),
           ...(q.seriesColors?.length && { series_colors: q.seriesColors }),
+          ...(q.categoryColors?.length && {
+            category_colors: q.categoryColors.map((pin) => ({
+              ...pin,
+              metric: pin.metric ?? null,
+            })),
+          }),
           ...(q.roleColors && { role_colors: q.roleColors }),
           ...(q.band ? { band: q.band } : {}),
           ...(q.range ? { range: q.range } : {}),

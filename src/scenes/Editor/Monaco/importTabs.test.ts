@@ -1193,6 +1193,89 @@ describe("sanitizeBuffer", () => {
       expect(saved?.visual).toEqual(chartConfig.visual)
     })
 
+    it("round-trips explicit category text, grouping columns and per-source visual colors", () => {
+      // Given an export with dormant choices and future unsupported hues
+      const bySymbol = [
+        { column: "asset type", value: "", color: "teal" },
+        { column: "asset type", value: "NULL", color: "orange" },
+        {
+          column: "asset type",
+          metric: "amount USD",
+          value: "  BTC  ",
+          color: "purple",
+        },
+      ]
+      const bySource = [
+        { source: 0, column: "asset type", value: "", color: "green" },
+        { source: 1, column: "asset type", value: null, color: "olive" },
+        { source: 1, column: "asset type", value: "(NULL)", color: "amber" },
+      ]
+      const barColors = [{ source: 0, color: "pink" }]
+      const input = {
+        label: "Charts",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "a",
+              position: 0,
+              mode: "draw",
+              value: "SELECT 1; SELECT 2",
+              chartConfig: {
+                xColumn: "asset type",
+                queries: [
+                  {
+                    type: "pie",
+                    yColumns: ["amount USD"],
+                    categoryColors: [
+                      ...bySymbol,
+                      {
+                        column: "asset type",
+                        value: "amount",
+                        color: "future",
+                      },
+                    ],
+                  },
+                  null,
+                ],
+                visual: {
+                  type: "volumeProfile",
+                  source: 0,
+                  columns: { price: "amount USD", value: "volume" },
+                  categoryColors: [
+                    ...bySource,
+                    {
+                      source: -1,
+                      column: "asset type",
+                      value: null,
+                      color: "olive",
+                    },
+                  ],
+                  barColors,
+                },
+              },
+            },
+          ],
+        },
+      }
+
+      // When importing a re-exported notebook
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then explicit text and SQL NULL survive, with future IDs and unusable bindings discarded
+      const saved = second.notebookViewState?.cells[0].chartConfig
+      expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
+      expect(saved?.queries[0]?.categoryColors).toEqual(bySymbol)
+      expect(saved?.visual).toMatchObject({
+        categoryColors: bySource,
+        barColors,
+      })
+    })
+
     it("drops legacy chartConfig (non-array queries) and keeps valid ones", () => {
       const input = {
         label: "Notebook",

@@ -1,6 +1,6 @@
 import { FieldError } from "../settingsDrawer/validationStyles"
 import React from "react"
-import styled from "styled-components"
+import styled, { useTheme } from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
 import {
   DEFAULT_CANDLESTICK_SERIES_NAME,
@@ -39,6 +39,8 @@ import {
 } from "./chartSettingsStyles"
 import { summarizePicked, togglePicked } from "./multiPick"
 import { SeriesColorSwatch } from "./SeriesColorSwatch"
+import { CategoryColorSettings } from "./CategoryColorSettings"
+import { PARTITION_TYPES } from "./categoryColors"
 import { notebookSeriesId } from "./seriesColors"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
@@ -161,16 +163,6 @@ const roleCandidates = (
   if (type === "rangeBar") return [...groups.temporal, ...groups.numeric]
   return groups.numeric
 }
-
-const PARTITION_TYPES: ChartType[] = [
-  "line",
-  "area",
-  "stepLine",
-  "stepArea",
-  "bar",
-  "stackedBar",
-  "scatter",
-]
 
 const OhlcGrid = styled.div`
   display: grid;
@@ -319,6 +311,7 @@ export type QueryControlsProps = {
   typeMode?: "hidden" | "overlay"
   notebook?: boolean
   seriesColorPreviews?: Map<string, string>
+  pieCategoryPreviews?: Map<string, string>
   scatterColorScale?: HighlightHue
   onScatterColorScaleChange?: (
     column: string,
@@ -342,9 +335,11 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   rangeKind,
   notebook,
   seriesColorPreviews,
+  pieCategoryPreviews,
   scatterColorScale,
   onScatterColorScaleChange,
 }) => {
+  const { color: theme } = useTheme()
   const groups = groupColumns(activeTab.columns)
   const nameField = seriesNameField(
     query,
@@ -414,6 +409,33 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
       </SeriesRow>
     )
   }
+
+  const partitioned = PARTITION_TYPES.includes(query.type)
+  const categoryColumn =
+    query.type === "pie"
+      ? xColumn
+      : partitioned
+        ? query.partitionByColumn
+        : undefined
+  const hasColumn = (name: string | null | undefined) =>
+    activeTab.columns.some((column) => column.name === name)
+  const drawnMetrics = selectedSeries.filter(hasColumn)
+  const showCategoryColors =
+    notebook &&
+    showMetricColors &&
+    activeTab.compatible &&
+    (isAnchorTab || query.enabled !== false) &&
+    hasColumn(xColumn) &&
+    hasColumn(categoryColumn) &&
+    drawnMetrics.length > 0
+  const categoryPins =
+    query.categoryColors?.filter(
+      ({ column, metric }) =>
+        column === categoryColumn &&
+        (partitioned
+          ? metric !== undefined && drawnMetrics.includes(metric)
+          : metric === undefined),
+    ) ?? []
 
   const metricSwatches = showMetricColors
     ? selectedSeries.map(metricSwatch).filter((swatch) => swatch !== null)
@@ -725,6 +747,36 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           </Field>
         )}
       </SettingsSection>
+      {showCategoryColors && categoryColumn != null && (
+        <CategoryColorSettings
+          key={JSON.stringify([idx, categoryColumn, partitioned])}
+          entries={categoryPins}
+          metrics={partitioned ? drawnMetrics : undefined}
+          defaultColor={(value, metric) =>
+            (metric === undefined
+              ? pieCategoryPreviews?.get(value ?? "")
+              : seriesColorPreviews?.get(
+                  notebookSeriesId(idx, {
+                    column: metric,
+                    partition: categoryColumn,
+                    group: value ?? "",
+                  }),
+                )) ?? theme.chartSeries1
+          }
+          onChange={(value, metric, color) => {
+            if (value === null) return
+            const next = (query.categoryColors ?? []).filter(
+              (entry) =>
+                entry.column !== categoryColumn ||
+                entry.metric !== metric ||
+                entry.value !== value,
+            )
+            if (color)
+              next.push({ column: categoryColumn, metric, value, color })
+            onUpdateQuery({ categoryColors: next.length ? next : undefined })
+          }}
+        />
+      )}
       {query.type === "scatter" && (
         <SettingsSection>
           <SectionTitle>Point appearance</SectionTitle>

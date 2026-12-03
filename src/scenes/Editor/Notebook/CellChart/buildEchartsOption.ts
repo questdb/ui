@@ -33,6 +33,7 @@ import { maxOf, minOf } from "../../../../utils/values"
 import { colorRamp } from "./colorRamp"
 import { chartSeriesPalette } from "./questdbTheme"
 import { notebookSeriesId, seriesHue } from "./seriesColors"
+import { PARTITION_TYPES, queryCategoryKey } from "./categoryColors"
 
 type Dataset = (boolean | string | number | null)[][]
 
@@ -49,6 +50,7 @@ export type ResolvedQuery = {
   roles?: Record<string, string>
   colorScale?: QueryChart["colorScale"]
   seriesColors?: QueryChart["seriesColors"]
+  categoryColors?: QueryChart["categoryColors"]
   roleColors?: QueryChart["roleColors"]
   percentStack?: boolean
   pieShape?: PieShape
@@ -93,6 +95,7 @@ type Series = Record<string, unknown>
 
 // The y column a series draws, for its format; removed before drawing.
 const Y_COLUMN = "__yColumn"
+const PARTITION_VALUE = "__partitionValue"
 
 type XMode = "time" | "value" | "category"
 
@@ -589,6 +592,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         out.push({
           name: metrics.length > 1 ? `${partVal} · ${yName}` : partVal,
           ...(ctx.notebook && {
+            [PARTITION_VALUE]: partVal,
             id: notebookSeriesId(q.index, {
               column: yName,
               partition: q.partitionByColumn,
@@ -909,16 +913,37 @@ const buildPieChartOption = (
   const yIdx = q.yColumns[0] != null ? idx.get(q.yColumns[0]) : undefined
   if (xIdx === undefined || yIdx === undefined)
     return { tooltip: { trigger: "item", textStyle: chartText } }
-  // A slice is drawn from its row's category.
-  const data = q.dataset.map((row, i) =>
-    withPick(
-      {
-        name: toCategoryLabel(row[xIdx]),
-        value: toNumberOrNull(row[yIdx]) ?? 0,
-      },
-      rowPick(q, context, i, xIdx),
+  const colors = context.notebook ? context.colors : undefined
+  const pins = new Map(
+    q.categoryColors?.flatMap(({ column, metric, value, color }) =>
+      column === q.xColumn && metric === undefined
+        ? [[value, color] as const]
+        : [],
     ),
   )
+  const defaults = colors && pins.size > 0 ? notebookPalette(colors) : undefined
+  // Reserve the palette from the raw slice names in row order. ECharts skips
+  // explicitly colored slices, and uses the raw index for a blank slice name.
+  const data = q.dataset.map((row, i) => {
+    const name = toCategoryLabel(row[xIdx])
+    return withPick(
+      {
+        name,
+        value: toNumberOrNull(row[yIdx]) ?? 0,
+        ...(colors &&
+          defaults && {
+            itemStyle: {
+              color: seriesHue(
+                colors,
+                pins.get(name),
+                defaults(name || String(i)),
+              ),
+            },
+          }),
+      },
+      rowPick(q, context, i, xIdx),
+    )
+  })
   return {
     tooltip: {
       trigger: "item",
@@ -1314,6 +1339,19 @@ const notebookPalette = (colors: ColorShape) => {
   }
 }
 
+export const pieColorPreviews = (q: ResolvedQuery, colors: ColorShape) => {
+  const at = q.columns.findIndex(({ name }) => name === q.xColumn)
+  const previews = new Map<string, string>()
+  if (at < 0) return previews
+  const defaultColor = notebookPalette(colors)
+  q.dataset.forEach((row, index) => {
+    const name = toCategoryLabel(row[at])
+    const hue = defaultColor(name || String(index))
+    if (!previews.has(name)) previews.set(name, hue)
+  })
+  return previews
+}
+
 const applyNotebookSeriesColors = (
   series: Series[],
   q: ResolvedQuery,
@@ -1324,6 +1362,13 @@ const applyNotebookSeriesColors = (
     q.seriesColors?.map(({ column, color }) => [column, color]),
   )
   const partitioned = q.columns.some(({ name }) => name === q.partitionByColumn)
+  const categoryHues = new Map(
+    q.categoryColors?.flatMap(({ column, metric, value, color }) =>
+      column === q.partitionByColumn && metric !== undefined
+        ? [[queryCategoryKey(value, metric), color] as const]
+        : [],
+    ),
+  )
   const scaled =
     q.type === "scatter" &&
     q.columns.some(({ name }) => name === q.scatter?.color)
@@ -1335,9 +1380,18 @@ const applyNotebookSeriesColors = (
         ? q.roleColors?.band
         : s.renderItem === "barRange"
           ? q.roleColors?.range
-          : !partitioned && !scaled
-            ? hues.get(s[Y_COLUMN] as string)
-            : undefined
+          : scaled
+            ? undefined
+            : !partitioned
+              ? hues.get(s[Y_COLUMN] as string)
+              : PARTITION_TYPES.includes(q.type)
+                ? categoryHues.get(
+                    queryCategoryKey(
+                      s[PARTITION_VALUE] as string,
+                      s[Y_COLUMN] as string,
+                    ),
+                  )
+                : undefined
     s.itemStyle = {
       ...(s.itemStyle as object),
       color: seriesHue(colors, hue, defaultColor(s.name)),
@@ -1606,6 +1660,7 @@ const buildPresetOption = (
     const format = s[PERCENT] ? PERCENT_FORMAT : formatOf(s[Y_COLUMN])
     const points = s[POINT_COLUMNS] as PointColumns | undefined
     delete s[Y_COLUMN]
+    delete s[PARTITION_VALUE]
     delete s[PERCENT]
     delete s[POINT_COLUMNS]
     if (points) s.tooltip = { formatter: pointTooltip(points, formats) }
@@ -1708,6 +1763,7 @@ export const seriesColorPreviews = (
     queries.map((q) => ({
       ...q,
       seriesColors: undefined,
+      categoryColors: undefined,
       roleColors: undefined,
       dataset: rowsForPalette(q),
     })),

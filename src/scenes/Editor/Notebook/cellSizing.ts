@@ -1,3 +1,5 @@
+import { isNodeVisual } from "./CellChart/categoryColors"
+import { isHierarchyVisual } from "./visuals/visualCatalog"
 import type {
   AgentCellView,
   CellMode,
@@ -479,6 +481,31 @@ export const mergeCellChartConfig = (
 ): ChartConfig => {
   const base: ChartConfig = cell.chartConfig ?? { xColumn: null, queries: [] }
   const merged = { ...base, ...patch }
+  if (patch.queries) {
+    merged.queries = patch.queries.map((query, slot) => {
+      const pins = base.queries[slot]?.categoryColors
+      return query && pins && !Object.hasOwn(query, "categoryColors")
+        ? { ...query, categoryColors: pins }
+        : query
+    })
+  }
+  const previous = base.visual
+  const visual = patch.visual
+  if (
+    previous &&
+    visual &&
+    (previous.type === visual.type ||
+      (isNodeVisual(previous.type) && isNodeVisual(visual.type)) ||
+      (isHierarchyVisual(previous.type) && isHierarchyVisual(visual.type)))
+  ) {
+    merged.visual = {
+      ...(previous.categoryColors?.length && {
+        categoryColors: previous.categoryColors,
+      }),
+      ...(previous.barColors?.length && { barColors: previous.barColors }),
+      ...visual,
+    }
+  }
   const clearedVisual =
     (base.visual !== undefined && Object.hasOwn(patch, "visual")) ||
     (base.custom !== undefined && Object.hasOwn(patch, "custom"))

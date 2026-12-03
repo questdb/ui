@@ -48,6 +48,7 @@ import {
   sanitizeGridMode,
   sanitizeInteractions,
   sanitizeColumnColors,
+  sanitizeQueryCategoryColors,
   sanitizeRoleColors,
   sanitizeVisualConfig,
   isSourceIndex,
@@ -284,6 +285,7 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
         scatter,
         colorScale,
         seriesColors,
+        categoryColors,
         roleColors,
         ...rest
       } = query
@@ -296,6 +298,8 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
       if (isHighlightHue(colorScale)) next.colorScale = colorScale
       const seriesHues = sanitizeColumnColors(seriesColors)
       if (seriesHues) next.seriesColors = seriesHues
+      const categoryHues = sanitizeQueryCategoryColors(categoryColors)
+      if (categoryHues) next.categoryColors = categoryHues
       const roleHues = sanitizeRoleColors(roleColors)
       if (roleHues) next.roleColors = roleHues
       return next

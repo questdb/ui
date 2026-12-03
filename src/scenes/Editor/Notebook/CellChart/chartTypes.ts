@@ -1,6 +1,12 @@
 import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 import type { Tone } from "../../../../utils/formats/columnFormat"
 
+import type {
+  QueryCategoryColor,
+  VisualCategoryColor,
+  VolumeBarColor,
+} from "./categoryColors"
+
 export const CHART_TYPES = [
   "line",
   "area",
@@ -39,6 +45,7 @@ export type QueryChart = {
   heatmap?: HeatmapColumns
   colorScale?: HighlightHue
   seriesColors?: SeriesColor[]
+  categoryColors?: QueryCategoryColor[]
   roleColors?: Partial<Record<SeriesColorRole, HighlightHue>>
   // type "band": the area between two columns; yColumns draw as lines in it.
   band?: BandColumns
@@ -307,6 +314,8 @@ export type VisualConfig = {
   mapMode?: MapMode
   colorScale?: HighlightHue
   pointColor?: HighlightHue
+  categoryColors?: VisualCategoryColor[]
+  barColors?: VolumeBarColor[]
   stateMappings?: StateMapping[]
   // Present for one tile per series. Row summaries keep their original mappings.
   statSeries?: StatSeries

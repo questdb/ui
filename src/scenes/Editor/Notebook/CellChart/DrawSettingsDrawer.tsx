@@ -47,8 +47,13 @@ import {
 } from "../visuals/visualCatalog"
 import { SourceSelect } from "./SourceSelect"
 import { Field, FieldLabel, SettingsSelect } from "./chartSettingsStyles"
-import { drawsAlone, seriesColorPreviews } from "./buildEchartsOption"
+import {
+  drawsAlone,
+  pieColorPreviews,
+  seriesColorPreviews,
+} from "./buildEchartsOption"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
+import { isNodeVisual } from "./categoryColors"
 import { ComponentSettings } from "./ComponentSettings"
 import { ChartCodeBoundary } from "./lazyCharts"
 import { chartOptionsOffered } from "./chartOptions"
@@ -297,7 +302,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         ? draft.chart
         : { ...draft.chart, singleQuery: single },
     )
-    return seriesColorPreviews(chart, renderQueries, color)
+    const pie = renderQueries.find(({ type }) => type === "pie")
+    return {
+      pie: pie && pieColorPreviews(pie, color),
+      series: seriesColorPreviews(chart, renderQueries, color),
+    }
   }, [
     open,
     section,
@@ -339,6 +348,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     return {
       colorScale: query?.colorScale,
       seriesColors: query?.seriesColors,
+      categoryColors: query?.categoryColors,
       roleColors: query?.roleColors,
     }
   }
@@ -435,8 +445,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       const type = value as VisualType
       if (
         draft.visual &&
-        isHierarchyVisual(draft.visual.type) &&
-        isHierarchyVisual(type)
+        ((isHierarchyVisual(draft.visual.type) && isHierarchyVisual(type)) ||
+          (isNodeVisual(draft.visual.type) && isNodeVisual(type)))
       ) {
         updateDraft({
           ...draft,
@@ -767,7 +777,8 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           {draft.kind === "chart" && (
             <PresetChartFields
               notebook
-              seriesColorPreviews={previews}
+              seriesColorPreviews={previews?.series}
+              pieCategoryPreviews={previews?.pie}
               timeline={timelineSelected}
               tabs={fieldTabs}
               draft={draft.chart}

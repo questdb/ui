@@ -1,3 +1,7 @@
+import {
+  sanitizeVisualCategoryColors,
+  sanitizeVolumeBarColors,
+} from "../../store/notebookFormat"
 import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
 import {
   CELL_VISUALS,
@@ -75,6 +79,12 @@ export type VisualWire = {
   map_mode?: string | null
   color_scale?: VisualConfig["colorScale"] | null
   point_color?: VisualConfig["pointColor"] | null
+  category_colors?:
+    | (Omit<NonNullable<VisualConfig["categoryColors"]>[number], "to"> & {
+        to?: string | null
+      })[]
+    | null
+  bar_colors?: VisualConfig["barColors"] | null
   stat_series?: {
     calculation: string
     show_sparkline?: boolean | null
@@ -113,6 +123,29 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
         `${at}.point_color requires World map and a named color.`,
       )
     visual.pointColor = wire.point_color
+  }
+  if (wire.category_colors != null) {
+    const pins = sanitizeVisualCategoryColors(wire.category_colors, visual.type)
+    if (
+      !Array.isArray(wire.category_colors) ||
+      (pins?.length ?? 0) !== wire.category_colors.length
+    )
+      fail(
+        `${at}.category_colors must give one named hue per category and binding for a hierarchy, node chart or split Volume profile.`,
+      )
+    visual.categoryColors = pins
+  }
+  if (wire.bar_colors != null) {
+    const bars = sanitizeVolumeBarColors(wire.bar_colors)
+    if (
+      !Array.isArray(wire.bar_colors) ||
+      (bars?.length ?? 0) !== wire.bar_colors.length
+    )
+      fail(
+        `${at}.bar_colors must give one named hue per source for Volume profile bars.`,
+      )
+    if (visual.type === "volumeProfile") visual.barColors = bars
+    else if (bars?.length) fail(`${at}.bar_colors requires a Volume profile.`)
   }
   if (wire.footprint_trades != null) {
     const { bar_seconds, buy_value, sell_value, show_candle } =
@@ -295,6 +328,13 @@ export const visualToWire = (visual: VisualConfig) => ({
   ...(visual.mapMode && { map_mode: visual.mapMode }),
   ...(isHighlightHue(visual.colorScale) && { color_scale: visual.colorScale }),
   ...(isHighlightHue(visual.pointColor) && { point_color: visual.pointColor }),
+  ...(visual.categoryColors?.length && {
+    category_colors: visual.categoryColors.map((pin) => ({
+      ...pin,
+      to: pin.to ?? null,
+    })),
+  }),
+  ...(visual.barColors?.length && { bar_colors: visual.barColors }),
   ...(visual.statSeries && {
     stat_series: {
       calculation: visual.statSeries.calculation,

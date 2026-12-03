@@ -159,6 +159,227 @@ const chooseHue = async (
 }
 
 describe("draw settings drawer", () => {
+  it("keeps typed Pie categories in their source slots through Save, Default and Cancel", async () => {
+    // Given two statements with the same category binding and a high-cardinality result
+    const pie: ChartConfig = {
+      xColumn: "symbol",
+      singleQuery: 0,
+      queries: [{ type: "pie", yColumns: ["price"] }, null],
+    }
+    const onSave = vi.fn()
+    const highCardinality = {
+      columns,
+      rows: Array.from({ length: 20000 }, (_, i) => [
+        "2026-01-01T00:00:00Z",
+        "asset-" + i,
+        i,
+      ]),
+    }
+    const Stateful = () => {
+      const [chartConfig, setChartConfig] = useState(pie)
+      return (
+        <Fixture
+          saved={{ chartConfig }}
+          effectiveOverride={chartConfig}
+          tabsOverride={[tabs[0], { ...tabs[0], index: 1 }]}
+          statementsOverride={[highCardinality, statements[0]]}
+          onSave={(next) => {
+            onSave(next)
+            setChartConfig(next.chartConfig)
+          }}
+        />
+      )
+    }
+    renderComponent(<Stateful />)
+    let drawer = within(await openDrawer())
+    const pin = async (hue: string) => {
+      await userEvent.click(drawer.getByRole("button", { name: "Add color" }))
+      const field = drawer.getByRole("textbox", { name: "Category value" })
+      expect(field).toHaveFocus()
+      await userEvent.type(field, "future BTC")
+      await chooseHue(drawer, "New category color: Default", hue)
+    }
+
+    // When adding the same future value in separate statements
+    expect(drawer.getAllByRole("button").length).toBeLessThan(30)
+    await pin("Orange")
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    expect(
+      drawer.queryByRole("button", { name: "Color for future BTC: Orange" }),
+    ).toBeNull()
+    await pin("Purple")
+    await chooseSetting(drawer, /^Source:/, /^Query 1/)
+    expect(
+      drawer.getByRole("button", { name: "Color for future BTC: Orange" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(savedOf(onSave).chartConfig.queries).toMatchObject([
+        {
+          categoryColors: [
+            { column: "symbol", value: "future BTC", color: "orange" },
+          ],
+        },
+        {
+          categoryColors: [
+            { column: "symbol", value: "future BTC", color: "purple" },
+          ],
+        },
+      ]),
+    )
+
+    // Then Default clears only one pin in the draft and cancelling restores it
+    drawer = within(await openDrawer())
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    await chooseHue(drawer, "Color for future BTC: Purple", "Default")
+    expect(
+      drawer.queryByRole("button", { name: "Color for future BTC: Purple" }),
+    ).toBeNull()
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Close chart settings" }),
+    )
+    drawer = within(await openDrawer())
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    expect(
+      drawer.getByRole("button", { name: "Color for future BTC: Purple" }),
+    ).toBeVisible()
+  })
+
+  it("offers a metric only for a multi-metric partition and keeps dormant pins out of the active editor", async () => {
+    // Given a Scatter with two selected Y columns, two grouping fields and an optional numeric scale
+    const available = [
+      ...columns,
+      { name: "station", type: "SYMBOL" },
+      { name: "volume", type: "DOUBLE" },
+    ]
+    const config: ChartConfig = {
+      xColumn: "ts",
+      queries: [
+        {
+          type: "scatter",
+          yColumns: ["price", "volume"],
+          partitionByColumn: "symbol",
+        },
+      ],
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: config }}
+        effectiveOverride={config}
+        tabsOverride={[{ ...tabs[0], columns: available }]}
+        statementsOverride={[
+          {
+            columns: available,
+            rows: [["2026-01-01T00:00:00Z", "BTC", 1, "BTC", 2]],
+          },
+        ]}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When coloring a future partition on only the volume metric
+    await userEvent.click(drawer.getByRole("button", { name: "Add color" }))
+    await userEvent.type(
+      drawer.getByRole("textbox", { name: "Category value" }),
+      "future · North",
+    )
+    await chooseSetting(drawer, /^Metric:/, "volume")
+    await chooseHue(drawer, "New category color: Default", "Purple")
+    const pin = { name: "Color for future · North · volume: Purple" }
+    expect(drawer.getByRole("button", pin)).toBeVisible()
+
+    // Then a different grouping or numeric scale hides the dormant pin and clearing either restores it
+    await chooseSetting(drawer, /^Partition by:/, "station")
+    expect(drawer.queryByRole("button", pin)).toBeNull()
+    await chooseSetting(drawer, /^Partition by:/, "symbol")
+    expect(drawer.getByRole("button", pin)).toBeVisible()
+    await chooseSetting(drawer, /^Point colour column:/, "volume")
+    expect(drawer.queryByRole("button", { name: "Add color" })).toBeNull()
+    await chooseSetting(drawer, /^Point colour column:/, "None")
+    expect(drawer.getByRole("button", pin)).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(savedOf(onSave).chartConfig.queries[0]?.categoryColors).toEqual([
+        {
+          column: "symbol",
+          metric: "volume",
+          value: "future · North",
+          color: "purple",
+        },
+      ]),
+    )
+  })
+
+  it("keeps split Volume profile categories and the plain bar hue scoped to the selected source", async () => {
+    // Given a two-source Volume profile with a plain hue in each source
+    const config: ChartConfig = {
+      ...effective,
+      visual: {
+        type: "volumeProfile",
+        source: 0,
+        columns: { price: "price", value: "price" },
+        barColors: [
+          { source: 0, color: "purple" },
+          { source: 1, color: "orange" },
+        ],
+      },
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: config }}
+        effectiveOverride={config}
+        tabsOverride={[tabs[0], { ...tabs[0], index: 1 }]}
+        statementsOverride={[statements[0], statements[0]]}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+    expect(
+      drawer.getByRole("button", { name: "Bar color: Purple" }),
+    ).toBeVisible()
+
+    // When choosing a separate SQL NULL pin for the split
+    await chooseSetting(drawer, /^Split by:/, "symbol")
+    expect(drawer.queryByRole("button", { name: /^Bar color:/ })).toBeNull()
+    await userEvent.click(drawer.getByRole("button", { name: "Add color" }))
+    expect(drawer.queryByRole("button", { name: /^Metric:/ })).toBeNull()
+    await userEvent.click(drawer.getByRole("checkbox", { name: "SQL NULL" }))
+    await chooseHue(drawer, "New category color: Default", "Teal")
+    expect(
+      drawer.getByRole("button", { name: "Color for SQL NULL: Teal" }),
+    ).toBeVisible()
+
+    // Then moving to a different slot with the same columns does not reuse the pin
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    expect(
+      drawer.queryByRole("button", { name: "Color for SQL NULL: Teal" }),
+    ).toBeNull()
+    await chooseSetting(drawer, /^Split by:/, "None")
+    expect(
+      drawer.getByRole("button", { name: "Bar color: Orange" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Source:/, /^Query 1/)
+    expect(
+      drawer.getByRole("button", { name: "Bar color: Purple" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Split by:/, "symbol")
+    expect(
+      drawer.getByRole("button", { name: "Color for SQL NULL: Teal" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(savedOf(onSave).chartConfig.visual).toMatchObject({
+        categoryColors: [
+          { source: 0, column: "symbol", value: null, color: "teal" },
+        ],
+        barColors: config.visual?.barColors,
+      }),
+    )
+  })
+
   it("keeps a metric hue while partitioned or numerically colored, and supports keyboard reset", async () => {
     // Given a size-only Scatter with a numeric color column available
     const scatter = {
