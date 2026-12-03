@@ -11,7 +11,7 @@ import ReactECharts from "echarts-for-react/lib/core"
 import type { EChartsOption } from "echarts"
 import { createGlobalStyle, useTheme } from "styled-components"
 import { echarts } from "./echartsSetup"
-import { withZoomDensity } from "./buildEchartsOption"
+import { withLegendSelection, withZoomDensity } from "./buildEchartsOption"
 import { chartZoomDensity, type ChartZoomDensity } from "./chartDensity"
 import {
   isZoomed,
@@ -36,6 +36,7 @@ type Props = {
   option: EChartsOption
   height?: number | string
   onZoomChange?: (start: number, end: number, values?: ZoomValues) => void
+  getLegendSelection?: () => Record<string, boolean> | undefined
   onLegendSelect?: (selected: Record<string, boolean>) => void
   animateEntry?: boolean
   animate?: boolean
@@ -113,6 +114,7 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
       option,
       height = "100%",
       onZoomChange,
+      getLegendSelection,
       onLegendSelect,
       animateEntry = true,
       animate = true,
@@ -147,16 +149,30 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
       [option, zoomDensity],
     )
     const key = useMemo(() => structuralKey(optionToDraw), [optionToDraw])
+    const instanceKey = `${theme.mode}:${key}`
     const suppressEntryAnimation =
       !animateEntryRef.current && !firstInstanceDoneRef.current
+    // ECharts owns live legend changes. Read the saved selection when applying
+    // an option, including on theme/structure remounts with unchanged data.
+    // No override means a new chart starts with every series visible.
     const renderOption = useMemo(
-      () => ({
-        ...(suppressEntryAnimation
-          ? { ...optionToDraw, animationDuration: 0 }
-          : optionToDraw),
-        animation: animate,
-      }),
-      [optionToDraw, suppressEntryAnimation, animate],
+      () =>
+        withLegendSelection(
+          {
+            ...optionToDraw,
+            ...(suppressEntryAnimation ? { animationDuration: 0 } : {}),
+            animation: animate,
+          },
+          getLegendSelection?.(),
+        ),
+      [
+        optionToDraw,
+        suppressEntryAnimation,
+        animate,
+        getLegendSelection,
+        instanceKey,
+        chartTheme,
+      ],
     )
     const events = useMemo(() => {
       const handlers: Record<string, (event: unknown) => void> = {}
@@ -362,7 +378,7 @@ export const ChartRenderer = React.forwardRef<ChartRendererHandle, Props>(
         {selectingRange && <HideChartTooltips />}
         {zoomDensity !== null && (
           <ReactECharts
-            key={`${theme.mode}:${key}`}
+            key={instanceKey}
             ref={reactEchartsRef}
             echarts={echarts}
             option={renderOption}

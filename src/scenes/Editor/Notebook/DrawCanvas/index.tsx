@@ -3,10 +3,7 @@ import styled from "styled-components"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
-import {
-  buildEchartsOption,
-  withLegendSelection,
-} from "../CellChart/buildEchartsOption"
+import { buildEchartsOption } from "../CellChart/buildEchartsOption"
 import {
   FULL_ZOOM_WINDOW,
   type ZoomValues,
@@ -234,15 +231,13 @@ export const DrawCanvas: React.FC<Props> = ({
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
-  // The legend is read when the option is built: a refresh keeps what ECharts
-  // shows, and a remount restores it.
   const option = useMemo(
-    () =>
-      withLegendSelection(
-        buildEchartsOption(resolution.chart, resolution.renderQueries),
-        getChartLegend(cell.id),
-      ),
-    [resolution, cell.id],
+    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
+    [resolution],
+  )
+  const getLegendSelection = useCallback(
+    () => getChartLegend(cell.id),
+    [cell.id],
   )
   const handleLegendSelect = useCallback(
     (selected: Record<string, boolean>) => setChartLegend(cell.id, selected),
@@ -330,6 +325,7 @@ export const DrawCanvas: React.FC<Props> = ({
             ref={chartRendererRef}
             option={option}
             onZoomChange={handleZoomChange}
+            getLegendSelection={getLegendSelection}
             onLegendSelect={handleLegendSelect}
             animate={animatesAt(refreshIntervalMs)}
             zoomWindow={zoom}

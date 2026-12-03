@@ -2,6 +2,9 @@
 import React, { useState } from "react"
 import { act, fireEvent, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { EChartsOption, EChartsType } from "echarts"
+import { ThemeProvider } from "styled-components"
+import { darkTheme, lightTheme } from "../../../../theme"
 import { queryHook, renderComponent } from "../../../../test/component"
 import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
@@ -11,6 +14,7 @@ import {
 } from "../cellRefresh/cellRefreshEngine"
 import { CellRefreshProvider } from "../cellRefresh/CellRefreshContext"
 import { createRequestLimiter } from "../../../../utils/questdb/requestLimiter"
+import { clearChartLegends } from "../cellVirtualization/chartLegendStore"
 import { DrawCanvas } from "."
 
 const actions = vi.hoisted(() => ({ updateCell: vi.fn() }))
@@ -27,9 +31,65 @@ vi.mock("../persistCellSnapshot", () => ({
 vi.mock("../../../../store/notebookResults", () => ({
   deleteCellSnapshot: () => Promise.resolve(),
 }))
-vi.mock("../CellChart/ChartRenderer", () => ({
-  ChartRenderer: () => <div data-hook="chart-renderer" />,
-}))
+const chartProbe = vi.hoisted(() => ({ current: null as EChartsType | null }))
+
+// jsdom has no canvas. Swap the browser adapter for real ECharts SSR so
+// legend actions, option merges, and remounts still exercise ECharts.
+vi.mock("echarts-for-react/lib/core", async () => {
+  const { Component } = await import("react")
+  const echarts = await import("echarts")
+  echarts.setPlatformAPI({
+    measureText: (text) => ({ width: String(text).length * 8 }) as TextMetrics,
+  })
+
+  type Props = {
+    option: EChartsOption
+    theme: object
+    onEvents?: Record<string, (event: unknown) => void>
+    onChartReady: (instance: EChartsType) => void
+  }
+
+  class SsrChart extends Component<Props> {
+    private chart?: EChartsType
+
+    getEchartsInstance() {
+      return this.chart
+    }
+
+    componentDidMount() {
+      const { option, theme, onEvents, onChartReady } = this.props
+      const chart = echarts.init(null, theme, {
+        renderer: "svg",
+        ssr: true,
+        width: 800,
+        height: 320,
+      })
+      this.chart = chartProbe.current = chart
+      chart.setOption({ ...option, animation: false })
+      for (const name of Object.keys(onEvents ?? {})) {
+        chart.on(name, (event: unknown) => this.props.onEvents?.[name]?.(event))
+      }
+      onChartReady(chart)
+    }
+
+    componentDidUpdate(previous: Props) {
+      if (previous.option !== this.props.option) {
+        this.chart?.setOption({ ...this.props.option, animation: false })
+      }
+    }
+
+    componentWillUnmount() {
+      this.chart?.dispose()
+      chartProbe.current = null
+    }
+
+    render() {
+      return null
+    }
+  }
+
+  return { default: SsrChart }
+})
 
 const SQL = "select ts, v from t where ts > dateadd('h', -1, now())"
 
@@ -143,4 +203,111 @@ describe("DrawCanvas transferred chart", () => {
     expect(visibleNoData()).toBe(true)
     engine.destroy()
   })
+})
+
+const SERIES_SQL = "select ts, price, volume from trades"
+const chartCell = (price: number): NotebookCell => ({
+  id: "legend-cell",
+  position: 0,
+  value: SERIES_SQL,
+  mode: "draw",
+  chartConfig: {
+    xColumn: "ts",
+    queries: [{ type: "line", yColumns: ["price", "volume"] }],
+  },
+  result: {
+    activeResultIndex: 0,
+    timestamp: price,
+    results: [
+      {
+        type: "dql",
+        query: SERIES_SQL,
+        columns: [
+          { name: "ts", type: "TIMESTAMP" },
+          { name: "price", type: "DOUBLE" },
+          { name: "volume", type: "DOUBLE" },
+        ],
+        dataset: [["2025-01-01T00:00:00.000Z", price, 20]],
+        count: 1,
+      },
+    ],
+  },
+})
+
+const activeChart = () => {
+  if (!chartProbe.current) throw new Error("Expected a mounted chart")
+  return chartProbe.current
+}
+
+const shownSeries = () => {
+  const { legend, series } = activeChart().getOption() as {
+    legend: Array<{ selected: Record<string, boolean> }>
+    series: Array<{ name: string }>
+  }
+  return series
+    .map(({ name }) => name)
+    .filter((name) => legend[0].selected[name] !== false)
+}
+
+const toggleSeries = (name: string) => {
+  act(() => activeChart().dispatchAction({ type: "legendToggleSelect", name }))
+}
+
+describe("DrawCanvas legend", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 320),
+    )
+  })
+
+  afterEach(() => clearChartLegends(["legend-cell"]))
+
+  it.each([
+    { name: "all series shown", hideNext: false, shown: ["price", "volume"] },
+    { name: "a different series hidden", hideNext: true, shown: ["price"] },
+  ])(
+    "keeps the latest legend on theme change: $name",
+    ({ hideNext, shown }) => {
+      const view = (
+        mode: string,
+        theme: typeof darkTheme,
+        cell: NotebookCell,
+      ) => (
+        <ThemeProvider theme={theme}>
+          <DrawCanvas
+            key={mode}
+            cell={cell}
+            refreshIntervalMs={undefined}
+            onConfigChange={() => {}}
+            onRetryUnmountWhileFocused={() => {}}
+          />
+        </ThemeProvider>
+      )
+      const cell = chartCell(10)
+
+      // Given an Edit chart with a hidden series, remounted in Preview
+      const { rerender } = renderComponent(view("edit", darkTheme, cell))
+      expect(shownSeries()).toEqual(["price", "volume"])
+      toggleSeries("price")
+      rerender(view("preview", darkTheme, cell))
+      expect(shownSeries()).toEqual(["volume"])
+      const previewChart = activeChart()
+      const setOption = vi.spyOn(previewChart, "setOption")
+
+      // When the user changes the selection, then switches theme
+      toggleSeries("price")
+      if (hideNext) toggleSeries("volume")
+      expect(shownSeries()).toEqual(shown)
+      expect(setOption).not.toHaveBeenCalled()
+      rerender(view("preview", lightTheme, cell))
+
+      // Then the newly themed chart and subsequent data refresh retain it
+      const themedChart = activeChart()
+      expect(themedChart).not.toBe(previewChart)
+      expect(shownSeries()).toEqual(shown)
+      rerender(view("preview", lightTheme, chartCell(30)))
+      expect(activeChart()).toBe(themedChart)
+      expect(shownSeries()).toEqual(shown)
+    },
+  )
 })
