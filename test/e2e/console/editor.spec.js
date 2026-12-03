@@ -2261,20 +2261,24 @@ describe("editor browser interactions", () => {
     {
       cy.clearEditor()
 
+      const acceptKeyword = (keyword) => {
+        cy.getAutocomplete()
+          .find(".monaco-list-row.focused .label-name")
+          .should("be.visible")
+          .and("have.text", keyword)
+        cy.getEditorContent().should("have.focus").type("{enter}")
+      }
+
       cy.typeQuery("CR")
-      cy.getAutocomplete().should("contain", "CREATE")
-      cy.typeQuery("{enter}")
-      cy.typeQuery("T")
-      cy.getAutocomplete().should("contain", "TABLE")
-      cy.typeQuery("{enter}")
-      cy.getAutocomplete().should("contain", "IF")
-      cy.typeQuery("{enter}")
-      cy.getAutocomplete()
-        .find(".monaco-list-row.focused")
-        .should("have.text", "NOT")
-      cy.typeQuery("{enter}")
-      cy.getAutocomplete().should("contain", "EXISTS")
-      cy.typeQuery("{enter}")
+      acceptKeyword("CREATE")
+      cy.getEditorContent().type("T")
+      for (const keyword of ["TABLE", "IF", "NOT", "EXISTS"]) {
+        acceptKeyword(keyword)
+      }
+      cy.window().should((win) => {
+        const [editor] = win.monaco.editor.getEditors()
+        expect(editor.getValue().trimEnd()).to.equal("CREATE TABLE IF NOT EXISTS")
+      })
       cy.clearEditor()
     }
 
