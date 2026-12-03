@@ -5,10 +5,12 @@ import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
+import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { ColumnFormatsEditor } from "./ColumnFormatsEditor"
+import { formatsToSave } from "./formatSummary"
 import { darkTheme } from "../../../../theme"
 
-const columns = [
+const defaultColumns = [
   { name: "symbol", type: "SYMBOL" },
   { name: "price", type: "DOUBLE" },
   { name: "change", type: "DOUBLE" },
@@ -21,9 +23,13 @@ let latest: ColumnFormats | undefined
 const Editor = ({
   initial,
   focusColumn,
+  columns = defaultColumns,
+  samples = { price: 63012.456, change: -0.0123 },
 }: {
   initial?: ColumnFormats
   focusColumn?: string
+  columns?: ColumnDefinition[]
+  samples?: Record<string, unknown>
 }) => {
   const [formats, setFormats] = useState(initial)
   latest = formats
@@ -32,7 +38,7 @@ const Editor = ({
       formats={formats}
       onChange={setFormats}
       columns={columns}
-      samples={{ price: 63012.456, change: -0.0123 }}
+      samples={samples}
       cellVisuals
       focusColumn={focusColumn}
     />
@@ -64,6 +70,48 @@ describe("column formats editor", () => {
     expect(screen.getByText("$63,012.46")).toBeVisible()
     expect(latest).toEqual({ price: { kind: "price", prefix: "$" } })
   })
+
+  it("previews the raw DOUBLE when returning from Price to default Number", async () => {
+    // Given a whole-valued DOUBLE with an explicit Price format
+    const saved: ColumnFormats = { price: { kind: "price" } }
+    renderComponent(<Editor initial={saved} samples={{ price: 123456 }} />)
+    const preview = within(screen.getByText("Preview").parentElement!)
+    expect(preview.getByText("123,456.00")).toBeVisible()
+
+    // When the user returns to Number with Auto decimals
+    await userEvent.click(
+      screen.getByRole("button", { name: /^price: show as/ }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Number" }))
+
+    // Then Save drops the format and the preview shows the grid's original text
+    expect(formatsToSave(saved, latest)).toBeUndefined()
+    expect(preview.getByText("123456.0")).toBeVisible()
+  })
+
+  it.each([
+    ["INT", 123456, {}, "123456"],
+    ["DOUBLE", 123456, { signTone: true }, "123456.0"],
+    ["DECIMAL(18,2)", "123456.00", { visual: "bar" }, "123456.00"],
+    ["LONG", "9007199254740993", {}, "9007199254740993"],
+    ["DOUBLE", 123456, { kind: "number" }, "123,456"],
+  ] as const)(
+    "previews %s value %s with the saved grid format %o",
+    (type, value, format, expected) => {
+      // Given a result and its saved column format
+      renderComponent(
+        <Editor
+          columns={[{ name: "price", type }]}
+          initial={{ price: format }}
+          samples={{ price: value }}
+        />,
+      )
+
+      // When / Then the preview uses the saved column's representation
+      const preview = within(screen.getByText("Preview").parentElement!)
+      expect(preview.getByText(expected)).toBeVisible()
+    },
+  )
 
   it("colours by thresholds the user adds", async () => {
     // Given a formatted change column

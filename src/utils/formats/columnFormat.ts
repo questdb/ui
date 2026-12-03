@@ -140,8 +140,8 @@ const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
 const formatBytes = (n: number, decimals: number | undefined): string => {
   let value = Math.abs(n)
   let unit = 0
-  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
-    value /= 1024
+  while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
+    value /= 1000
     unit++
   }
   const digits = decimals ?? (unit === 0 ? 0 : 1)

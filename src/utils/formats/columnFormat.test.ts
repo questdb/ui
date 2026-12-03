@@ -37,6 +37,20 @@ describe("formatValue", () => {
     ).toBe("-9,007,199,254,740,993.125")
   })
 
+  it.each([
+    [999, "999 B"],
+    [1_000, "1 KB"],
+    [1_536, "1.536 KB"],
+    [-1_536, "-1.536 KB"],
+    [1_000_000, "1 MB"],
+    [1_000_000_000, "1 GB"],
+    [1_000_000_000_000, "1 TB"],
+    [1_000_000_000_000_000, "1 PB"],
+  ] as const)("displays %s bytes as %s using SI units", (bytes, expected) => {
+    // Given / When / Then
+    expect(formatValue(bytes, { kind: "bytes", decimals: 3 })).toBe(expected)
+  })
+
   it("adds the prefix and suffix around numbers only", () => {
     // Given
     const format = { prefix: "$", suffix: " USD", decimals: 2 }

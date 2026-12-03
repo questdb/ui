@@ -34,10 +34,9 @@ import {
   COLUMN_ID_PREFIX,
   sampleColumnWidths,
   isLeftAligned,
-  formatCellValue,
   formatCellValueForCopy,
   formatColumnType,
-  toSingleLineDisplay,
+  gridCellDisplay,
 } from "./inlineGridUtils"
 import { useGridKeyboardNav } from "./useGridKeyboardNav"
 import {
@@ -86,8 +85,6 @@ import { useTheme } from "styled-components"
 import { SlidersHorizontalIcon } from "@phosphor-icons/react"
 import {
   formatTargetOf,
-  formatsNumbers,
-  formatValue,
   toneColor,
   toneTextColor,
   toneOf,
@@ -170,18 +167,10 @@ const GridCell = React.memo(function GridCell({
     loaded && format?.visual === "sparkline"
       ? sparklinePointsOf(rawValue)
       : undefined
-  const formattedNumber =
-    loaded &&
-    sparklinePoints === undefined &&
-    formatsNumbers(format) &&
-    !Array.isArray(rawValue)
-  const displayValue = !loaded
-    ? ""
-    : sparklinePoints !== undefined
-      ? ""
-      : formattedNumber
-        ? toSingleLineDisplay(formatValue(rawValue, format))
-        : toSingleLineDisplay(formatCellValue(rawValue, col, colWidth))
+  const display =
+    loaded && sparklinePoints === undefined
+      ? gridCellDisplay(rawValue, col, format, colWidth)
+      : undefined
   const tone = loaded ? toneOf(rawValue, format) : undefined
   const toneCss = tone ? toneColor(tone, theme.color) : undefined
   const textTone = toneTextColor(tone, theme.color) ?? toneCss
@@ -254,14 +243,14 @@ const GridCell = React.memo(function GridCell({
       )}
       <CellText
         data-hook="grid-cell-text"
-        data-formatted={formattedNumber ? "true" : undefined}
+        data-formatted={display?.formatted ? "true" : undefined}
         style={{
           textAlign: align,
           ...(textTone ? { color: textTone } : {}),
           ...(format?.visual ? { position: "relative", zIndex: 1 } : {}),
         }}
       >
-        {displayValue}
+        {display?.text}
       </CellText>
       {hasDirectionSlot && (
         <CellDirectionGlyph $direction={direction} aria-hidden>

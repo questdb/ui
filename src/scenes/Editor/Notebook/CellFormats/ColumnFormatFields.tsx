@@ -2,12 +2,15 @@ import React, { useEffect, useRef, useState } from "react"
 import styled, { useTheme } from "styled-components"
 import { TrashIcon } from "@phosphor-icons/react"
 import { Button, Checkbox, Input, Text } from "../../../../components"
+import { gridCellDisplay } from "../../../../components/ResultGrid/inlineGridUtils"
+import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   CELL_VISUALS,
   FORMAT_KINDS,
   MAX_FORMAT_AFFIX,
   MAX_FORMAT_DECIMALS,
   TONES,
+  formatTargetOf,
   formatValue,
   toneColor,
   toneTextColor,
@@ -146,25 +149,24 @@ export const ToneSelect: React.FC<{
 
 type Props = {
   column: string
+  definition: ColumnDefinition | undefined
   format: ColumnFormat
   onChange: (format: ColumnFormat) => void
   // A value of the column from the result, for the preview.
   sample: unknown
   // Grid only: draw a bar, meter or sparkline in the cell.
   cellVisuals: boolean
-  // What the column holds: numbers get every setting, arrays a sparkline.
   showColour: boolean
-  target: "number" | "array"
 }
 
 /** Every setting of one column's format, with a preview. */
 export const ColumnFormatFields: React.FC<Props> = ({
   column,
+  definition,
   format,
   onChange,
   sample,
   cellVisuals,
-  target,
   showColour,
 }) => {
   const theme = useTheme()
@@ -216,6 +218,7 @@ export const ColumnFormatFields: React.FC<Props> = ({
     )
   const tone = showColour ? toneOf(sample, format) : undefined
   const id = (field: string) => `format-${field}-${column}`
+  const target = formatTargetOf(definition?.type ?? "")
 
   if (target === "array")
     return (
@@ -446,7 +449,10 @@ export const ColumnFormatFields: React.FC<Props> = ({
                 : undefined
             }
           >
-            {formatValue(sample, format)}
+            {cellVisuals
+              ? gridCellDisplay(sample, definition, target ? format : undefined)
+                  .text
+              : formatValue(sample, format)}
           </strong>
         )}
       </Preview>

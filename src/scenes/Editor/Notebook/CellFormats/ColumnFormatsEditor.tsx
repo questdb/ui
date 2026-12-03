@@ -147,11 +147,6 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
     toggles.current.get(previewColumn)?.focus()
   }, [previewColumn])
 
-  const targetOf = (column: string) => {
-    const type = columns.find((c) => c.name === column)?.type
-    return type && formatTargetOf(type) === "array" ? "array" : "number"
-  }
-
   // Formats change how numbers read and draw arrays as sparklines (grids).
   const unformatted = columns.filter((c) => {
     if (c.name === temporary || Object.hasOwn(formats ?? {}, c.name))
@@ -178,11 +173,10 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
       {visibleEntries.length > 0 && (
         <ExpandableSettingsList aria-label="Column formats">
           {visibleEntries.map(([column, format]) => {
+            const definition = columns.find((c) => c.name === column)
             const showColour =
               (cellVisuals || colourColumn === column) &&
-              columns.some(
-                (c) => c.name === column && formatTargetOf(c.type) === "number",
-              )
+              formatTargetOf(definition?.type ?? "") === "number"
             const open = expanded === column
             return (
               <ExpandableSettingsItem
@@ -211,7 +205,7 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
                   sample={samples[column]}
                   cellVisuals={cellVisuals}
                   showColour={showColour}
-                  target={targetOf(column)}
+                  definition={definition}
                 />
               </ExpandableSettingsItem>
             )
