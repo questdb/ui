@@ -138,7 +138,8 @@ import { formatScriptRunSummary } from "../QueryResult"
 
 type BatchProgress = {
   cellIds: readonly string[]
-  index: number
+  // -1 queues every cell before execution; null means the cells run in parallel.
+  index: number | null
   label?: string
   stopping: boolean
 }
@@ -1114,7 +1115,7 @@ export const NotebookProvider: React.FC<{
       once: true,
     })
 
-    const setProgress = (label?: string, index = -1) =>
+    const setProgress = (label?: string, index: number | null = -1) =>
       setBatchRun({ cellIds, index, label, stopping: false })
 
     const runOne = async (
@@ -1198,7 +1199,7 @@ export const NotebookProvider: React.FC<{
           })
           if (!requiresConfirmation) {
             let remaining = plan.cells.length
-            setProgress(`Running ${remaining} queries`)
+            setProgress(`Running ${remaining} queries`, null)
             const outcomes = await Promise.allSettled(
               plan.cells.map(async (cell) => {
                 try {
@@ -1229,6 +1230,7 @@ export const NotebookProvider: React.FC<{
                       remaining === 1
                         ? "Running 1 query"
                         : `Running ${remaining} queries`,
+                      null,
                     )
                   }
                 }

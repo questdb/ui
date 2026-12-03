@@ -606,7 +606,10 @@ ${SQL_TWO}`,
         .should("contain.text", "Invalid test query")
       cy.get("[data-notebook-cell]")
         .eq(1)
-        .should("contain.text", stopAfterFailure ? "Not run" : "4 rows")
+        .should(
+          "contain.text",
+          stopAfterFailure ? "Skipped: a previous query failed." : "4 rows",
+        )
       cy.getByDataHook("stop-notebook-batch").should("not.exist")
       if (stopAfterFailure) {
         cy.getByDataHook("notebook-batch-status").should(
@@ -798,6 +801,7 @@ ${SQL_TWO}`,
     cy.get("[data-notebook-cell]")
       .eq(1)
       .should("contain.text", "Invalid column")
+      .and("not.contain.text", "Queued")
     cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
     cy.wrap(null).should(() => {
       expect(executions).to.have.deep.members([first, second])

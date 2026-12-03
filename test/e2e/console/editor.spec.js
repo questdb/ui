@@ -293,7 +293,8 @@ describe("run all queries in tab", () => {
     cy.getByDataHook("run-all-queries-confirm").click()
 
     notebookCell(5).should("contain", "table does not exist")
-    notebookCell(6).should("contain", "Not run")
+    notebookCell(6).scrollIntoView()
+    notebookCell(6).should("contain", "Skipped: a previous query failed.")
     cy.wrap(requests).should("deep.eq", statements.slice(0, 6))
     cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")
 
@@ -306,6 +307,7 @@ describe("run all queries in tab", () => {
 
     // Then it runs in the notebook of the first run: no tab is added
     notebookCell(5).should("contain", "table does not exist")
+    notebookCell(6).scrollIntoView()
     notebookCell(6).find('[data-hook="grid-row"]').should("contain", "4")
     cy.wrap(requests).should("deep.eq", statements)
     cy.getEditorTabByTitle("SQL – notebook").should("have.attr", "active")

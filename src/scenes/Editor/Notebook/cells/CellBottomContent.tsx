@@ -72,7 +72,8 @@ export const CellBottomContent: React.FC<Props> = ({
     useNotebookActions()
   const { batchRun } = useNotebookState()
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
-  const queued = batchRun !== null && batchIndex > batchRun.index
+  const queued =
+    batchRun !== null && batchRun.index !== null && batchIndex > batchRun.index
   const cancellation =
     cell.lastRunStatus === "cancelled" && !isRunning
       ? cell.lastRunError
