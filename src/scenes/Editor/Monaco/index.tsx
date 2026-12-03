@@ -67,6 +67,7 @@ import {
   normalizeQueryText,
   QueryKey,
   createQueryKey,
+  createDetachedQueryKey,
   parseQueryKey,
   createQueryKeyFromRequest,
   InflightQuery,
@@ -2116,19 +2117,26 @@ const MonacoEditor = ({
       const isRunningExplain = running === RunningType.EXPLAIN
 
       const targetBufferId = activeBufferRef.current.id as number
+      // The active editor owns the execution guard; the tab that produced
+      // the displayed grid owns the refresh result and query log entries.
+      const outputBufferId = captured?.resultSource
+        ? captured.resultSource.bufferId
+        : targetBufferId
 
       if (request?.query) {
         const parentQuery = request.query
         const runStartOffset = getQueryStartOffset(editor, request)
         const runModelVersionId = editor.getModel()?.getVersionId() ?? null
-        const parentQueryKey = createQueryKey(parentQuery, runStartOffset)
+        // A refresh of another tab's result has no position in this editor.
+        const anchoredToEditor = outputBufferId === targetBufferId
+        const parentQueryKey = anchoredToEditor
+          ? createQueryKey(parentQuery, runStartOffset)
+          : createDetachedQueryKey(parentQuery)
         const runSeq = ++runSeqRef.current
         const isCurrentRun = () => runSeqRef.current === runSeq
-        inflightQueryRef.current = createInflightQuery(
-          targetBufferId,
-          parentQuery,
-          runStartOffset,
-        )
+        inflightQueryRef.current = anchoredToEditor
+          ? createInflightQuery(targetBufferId, parentQuery, runStartOffset)
+          : null
         questExecution.markActive(targetBufferId, parentQueryKey, () => {
           if (editorQueryIdRef.current !== null) {
             quest.abort(editorQueryIdRef.current)
@@ -2179,7 +2187,7 @@ const MonacoEditor = ({
                   ),
                   sideContent: <QueryInNotification query={queryToRun} />,
                 },
-                targetBufferId,
+                outputBufferId,
               ),
             )
           }
@@ -2262,14 +2270,7 @@ const MonacoEditor = ({
             if (result.type === QuestDB.Type.DQL && !isRunningExplain) {
               dispatch(actions.query.recordQueryExecution(result.query))
             }
-            dispatch(
-              actions.query.setResult(
-                result,
-                captured?.resultSource
-                  ? captured.resultSource.bufferId
-                  : targetBufferId,
-              ),
-            )
+            dispatch(actions.query.setResult(result, outputBufferId))
 
             if (
               result.type === QuestDB.Type.DDL ||
@@ -2282,7 +2283,7 @@ const MonacoEditor = ({
                     isExplain: isRunningExplain,
                     content: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2305,7 +2306,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.NOTICE,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2327,7 +2328,7 @@ const MonacoEditor = ({
                     ),
                     sideContent: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
             }
@@ -2355,7 +2356,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               return
@@ -2452,7 +2453,7 @@ const MonacoEditor = ({
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
             }

@@ -6,8 +6,14 @@ import { createStore } from "redux"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { editor, IPosition, IRange } from "monaco-editor"
 import type { Monaco } from "@monaco-editor/react"
-import { findHook, renderComponent } from "../../../test/component"
+import { findHook, renderComponent, requestUrl } from "../../../test/component"
 import rootReducer from "../../../store/reducers"
+import queryActions from "../../../store/Query/actions"
+import { NotificationType, RunningType } from "../../../store/Query/types"
+import { Type } from "../../../utils/questdb/types"
+import { questExecution } from "../../../utils/questdb/queryExecution"
+import { eventBus } from "../../../modules/EventBus"
+import { EventType } from "../../../modules/EventBus/types"
 import { db } from "../../../store/db"
 import { bufferStore, makeBuffer } from "../../../store/buffers"
 import { LocalStorageProvider } from "../../../providers/LocalStorageProvider"
@@ -185,9 +191,9 @@ const Probe = () => {
   return <div data-hook="editor-ready" />
 }
 
-const renderEditor = () =>
+const renderEditor = (store = createStore(rootReducer)) =>
   renderComponent(
-    <Provider store={createStore(rootReducer)}>
+    <Provider store={store}>
       <LocalStorageProvider>
         <EditorProvider>
           <AIConversationProvider>
@@ -312,6 +318,104 @@ describe("MonacoEditor: run selected queries after a tab switch", () => {
       expect(editorContext.getActiveBufferId()).toBe(notebook.id),
     )
   })
+})
+
+describe("MonacoEditor: refresh a result from another tab", () => {
+  it.each([
+    { outcome: "success", type: NotificationType.SUCCESS, count: 2 },
+    { outcome: "error", type: NotificationType.ERROR, count: 1 },
+  ])(
+    "records $outcome under the displayed result's source tab",
+    async ({ outcome, type, count }) => {
+      // Given a result from the source tab still displayed on a different tab
+      const sourceId = (await db.buffers.toArray())[0].id!
+      const sql = "select x from long_sequence(2)"
+      const selectedId = await db.buffers.add(
+        makeBuffer({ label: "Other", value: "select 99", position: 1 }),
+      )
+      await bufferStore.setActiveId(selectedId)
+      const resultData = { query: sql, columns: [{ name: "x", type: "LONG" }] }
+      const store = createStore(rootReducer)
+      store.dispatch(
+        queryActions.setResult(
+          {
+            ...resultData,
+            type: Type.DQL,
+            dataset: [[1]],
+            count: 1,
+            error: undefined,
+            notice: undefined,
+            timings: {
+              compiler: 0,
+              authentication: 0,
+              count: 0,
+              execute: 0,
+              fetch: 0,
+            },
+          },
+          sourceId,
+        ),
+      )
+      let respond!: (response: Response) => void
+      const execQueries: (string | null)[] = []
+      vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+        const url = requestUrl(input)
+        if (!url.pathname.endsWith("/exec")) {
+          return Promise.resolve(Response.json([]))
+        }
+        execQueries.push(url.searchParams.get("query"))
+        return new Promise<Response>((resolve) => {
+          respond = resolve
+        })
+      })
+      renderEditor(store)
+      await findHook("editor-ready")
+      await vi.waitFor(() => expect(editorActions.length).toBeGreaterThan(0))
+      expect(editorContext.activeBuffer.id).toBe(selectedId)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      const sourceLogTypes = () =>
+        Object.values(
+          store.getState().query.queryNotifications[sourceId] ?? {},
+        ).map(({ latest }) => latest.type)
+
+      // When the grid publishes Re-run, the editor runs that SQL but still
+      // owns the cancellable execution.
+      act(() => {
+        eventBus.publish(EventType.MSG_QUERY_EXEC, {
+          q: sql,
+          sourceBufferId: sourceId,
+        })
+      })
+      expect(execQueries).toEqual([sql])
+      expect(questExecution.getActive()?.bufferId).toBe(selectedId)
+      expect(store.getState().query.running).toBe(RunningType.REFRESH)
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+      expect(sourceLogTypes()).toEqual([NotificationType.LOADING])
+      await act(async () => {
+        respond(
+          outcome === "success"
+            ? Response.json({ ...resultData, dataset: [[1], [2]], count: 2 })
+            : Response.json(
+                { query: sql, error: "Table unavailable", position: 14 },
+                { status: 400 },
+              ),
+        )
+        await Promise.resolve()
+      })
+
+      // Then the refresh outcome is recorded alongside the result's source
+      const { result, resultSource, queryNotifications, running } =
+        store.getState().query
+      expect(result).toMatchObject({ query: sql, count })
+      expect(resultSource?.bufferId).toBe(sourceId)
+      expect(sourceLogTypes()).toEqual([type])
+      expect(queryNotifications[selectedId]).toBeUndefined()
+      expect(running).toBe(RunningType.NONE)
+      expect(questExecution.getActive()).toBeNull()
+    },
+  )
 })
 
 describe("MonacoEditor: Run all of a script", () => {
