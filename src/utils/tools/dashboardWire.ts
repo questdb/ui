@@ -16,6 +16,7 @@ import {
   hasStateMappings,
   isUptimeClass,
   stateMappingProblem,
+  storesVisualColorScale,
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type EventColumns,
@@ -72,6 +73,7 @@ export type VisualWire = {
   price_interval?: number | null
   highlight_highest?: boolean | null
   map_mode?: string | null
+  color_scale?: VisualConfig["colorScale"] | null
   stat_series?: {
     calculation: string
     show_sparkline?: boolean | null
@@ -94,6 +96,16 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
   if (!(VISUAL_TYPES as readonly string[]).includes(wire.type))
     fail(`${at}.type must be one of ${VISUAL_TYPES.join(", ")}.`)
   const visual: VisualConfig = { type: wire.type as VisualConfig["type"] }
+  if (wire.color_scale != null) {
+    if (
+      !storesVisualColorScale(visual.type) ||
+      !isHighlightHue(wire.color_scale)
+    )
+      throw new WireError(
+        `${at}.color_scale requires Liquidity heatmap or World map and a named color.`,
+      )
+    visual.colorScale = wire.color_scale
+  }
   if (wire.footprint_trades != null) {
     const { bar_seconds, buy_value, sell_value, show_candle } =
       wire.footprint_trades
@@ -273,6 +285,7 @@ export const visualToWire = (visual: VisualConfig) => ({
     highlight_highest: visual.highlightHighest,
   }),
   ...(visual.mapMode && { map_mode: visual.mapMode }),
+  ...(isHighlightHue(visual.colorScale) && { color_scale: visual.colorScale }),
   ...(visual.statSeries && {
     stat_series: {
       calculation: visual.statSeries.calculation,

@@ -843,6 +843,7 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
   if (q.name) next.name = q.name
   if (q.events) next.events = q.events
   if (q.heatmap) next.heatmap = q.heatmap
+  if (q.colorScale) next.colorScale = q.colorScale
   if (q.band) next.band = q.band
   if (q.range) next.range = q.range
   if (q.box) next.box = q.box
@@ -863,6 +864,8 @@ const normalizeChartConfig = (
   if (cfg.singleQuery !== undefined) next.singleQuery = cfg.singleQuery
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
   if (cfg.horizontal) next.horizontal = true
+  if (cfg.scatterColorScales?.length)
+    next.scatterColorScales = cfg.scatterColorScales
   if (cfg.references?.length) next.references = cfg.references
   if (cfg.visual) next.visual = cfg.visual
   if (cfg.custom) next.custom = cfg.custom

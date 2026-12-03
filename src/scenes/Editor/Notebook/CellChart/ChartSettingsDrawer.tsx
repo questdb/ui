@@ -69,6 +69,9 @@ type PresetFieldsProps = {
   telemetry?: ChartSettingsTelemetry
   timeline?: boolean
   notebook?: boolean
+  onScatterColorScalesChange?: (
+    scales: ChartConfig["scatterColorScales"],
+  ) => void
 }
 
 /** The preset chart's settings: x-axis, right axis and each query's series. */
@@ -83,6 +86,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   telemetry,
   notebook,
   timeline,
+  onScatterColorScalesChange,
 }) => {
   const anchorTab = tabs.find(
     (tab) =>
@@ -206,6 +210,22 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
 
       {activeTab && query && (
         <QueryControls
+          notebook={notebook}
+          scatterColorScale={
+            draft.scatterColorScales?.find(
+              ({ column }) => column === query.scatter?.color,
+            )?.color
+          }
+          onScatterColorScaleChange={
+            onScatterColorScalesChange &&
+            ((column, color) => {
+              const next = (draft.scatterColorScales ?? []).filter(
+                (saved) => saved.column !== column,
+              )
+              if (color) next.push({ column, color })
+              onScatterColorScalesChange(next.length ? next : undefined)
+            })
+          }
           rangeKind={notebook ? (timeline ? "temporal" : "numeric") : undefined}
           typeMode={
             notebook

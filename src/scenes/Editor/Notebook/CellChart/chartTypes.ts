@@ -37,6 +37,7 @@ export type QueryChart = {
   }
   // type "heatmap": cells of x × y, coloured by value.
   heatmap?: HeatmapColumns
+  colorScale?: HighlightHue
   // type "band": the area between two columns; yColumns draw as lines in it.
   band?: BandColumns
   // type "rangeBar": a bar from start to end per x. With times for start and
@@ -64,6 +65,8 @@ export const PIE_SHAPES = ["pie", "donut", "halfDonut"] as const
 export type PieShape = (typeof PIE_SHAPES)[number]
 
 export type ScatterColumns = { size?: string; color?: string }
+
+export type ScatterColorScale = { column: string; color: HighlightHue }
 
 export type ChartReference = {
   type: "line" | "band"
@@ -145,6 +148,8 @@ export type ChartConfig = {
   // Bars lying along y: the x column runs down the side. Only when every
   // series is a bar, stacked bar or range bar.
   horizontal?: boolean
+  // Scatter series that colour by the same result column share their ramp.
+  scatterColorScales?: ScatterColorScale[]
   references?: ChartReference[]
   // A component (stat tile, order book, gauge, ...) drawn from the cell's
   // statements instead of the preset chart.
@@ -294,6 +299,7 @@ export type VisualConfig = {
   priceInterval?: number
   highlightHighest?: boolean
   mapMode?: MapMode
+  colorScale?: HighlightHue
   stateMappings?: StateMapping[]
   // Present for one tile per series. Row summaries keep their original mappings.
   statSeries?: StatSeries
@@ -305,6 +311,10 @@ export type VisualConfig = {
   max?: number
   animateDigits?: boolean
 }
+
+// A map keeps its countries ramp while it displays points.
+export const storesVisualColorScale = (type: VisualType) =>
+  type === "map" || type === "liquidityHeatmap"
 
 export const CANDLE_ROLES = ["open", "high", "low", "close"] as const
 

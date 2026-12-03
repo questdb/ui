@@ -282,6 +282,12 @@ export const settingsOf = (
       chartConfig.references = draft.chart.references
     else delete chartConfig.references
   }
+  if (draft.chart.scatterColorScales !== draft.savedChart.scatterColorScales) {
+    chartConfig = { ...chartConfig }
+    if (draft.chart.scatterColorScales?.length)
+      chartConfig.scatterColorScales = draft.chart.scatterColorScales
+    else delete chartConfig.scatterColorScales
+  }
   if ((draft.guidesEdited || chartEdited) && chartConfig.references?.length) {
     const references = []
     for (const [i, ref] of chartConfig.references.entries()) {

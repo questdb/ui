@@ -10,11 +10,13 @@ import {
   mappingsFromSeverity,
   hasStateMappings,
   isUptimeClass,
+  storesVisualColorScale,
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type CustomChartConfig,
   type StateSeverity,
   type EventColumns,
+  type ScatterColorScale,
   type VisualColumns,
   type VisualConfig,
 } from "../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -116,6 +118,22 @@ const ROLE_KEYS: (keyof VisualColumns)[] = [
 export const isSourceIndex = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 
+export const sanitizeScatterColorScales = (
+  value: unknown,
+): ScatterColorScale[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const scales = new Map<string, ScatterColorScale>()
+  for (const entry of value) {
+    if (
+      isRecord(entry) &&
+      isColumnName(entry.column) &&
+      isHighlightHue(entry.color)
+    )
+      scales.set(entry.column, { column: entry.column, color: entry.color })
+  }
+  return scales.size ? Array.from(scales.values()) : undefined
+}
+
 export const sanitizeVisualConfig = (
   value: unknown,
 ): VisualConfig | undefined => {
@@ -123,6 +141,8 @@ export const sanitizeVisualConfig = (
   if (!(VISUAL_TYPES as readonly unknown[]).includes(value.type))
     return undefined
   const visual: VisualConfig = { type: value.type as VisualConfig["type"] }
+  if (storesVisualColorScale(visual.type) && isHighlightHue(value.colorScale))
+    visual.colorScale = value.colorScale
   if (
     visual.type === "stat" &&
     isRecord(value.statSeries) &&

@@ -37,6 +37,8 @@ import {
   SettingsSearchableSelect,
 } from "./chartSettingsStyles"
 import { summarizePicked, togglePicked } from "./multiPick"
+import { ColorScaleSelect } from "./ColorScaleSelect"
+import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 
 export const TYPE_LABELS: Record<ChartType, string> = {
   line: "Line",
@@ -154,8 +156,9 @@ const RoleControls: React.FC<{
   query: QueryChart
   groups: ReturnType<typeof groupColumns>
   idx: number
+  notebook?: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
-}> = ({ type, query, groups, idx, onUpdateQuery, rangeKind }) => {
+}> = ({ type, query, groups, idx, onUpdateQuery, rangeKind, notebook }) => {
   const field = ROLE_FIELD[type]
   const current = (query[field] ?? {}) as Record<string, string>
   return (
@@ -200,6 +203,17 @@ const RoleControls: React.FC<{
           </MiniField>
         ))}
       </OhlcGrid>
+      {notebook &&
+        type === "heatmap" &&
+        groups.numeric.some(
+          (column) => column.name === query.heatmap?.value,
+        ) && (
+          <ColorScaleSelect
+            kind="heatmap"
+            value={query.colorScale}
+            onChange={(colorScale) => onUpdateQuery({ colorScale })}
+          />
+        )}
       <Text color="contentSecondary" size="xs" lineHeight="1.3">
         {ROLE_HINTS[type]}
       </Text>
@@ -264,6 +278,12 @@ export type QueryControlsProps = {
   telemetry?: ChartSettingsTelemetry
   rangeKind?: "temporal" | "numeric"
   typeMode?: "hidden" | "overlay"
+  notebook?: boolean
+  scatterColorScale?: HighlightHue
+  onScatterColorScaleChange?: (
+    column: string,
+    value: HighlightHue | undefined,
+  ) => void
 }
 
 export const QueryControls: React.FC<QueryControlsProps> = ({
@@ -280,6 +300,9 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   telemetry,
   typeMode,
   rangeKind,
+  notebook,
+  scatterColorScale,
+  onScatterColorScaleChange,
 }) => {
   const groups = groupColumns(activeTab.columns)
   const nameField = seriesNameField(
@@ -314,6 +337,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   )
   const typeLabel = typeMode === "overlay" ? "Overlay type" : "Chart type"
   const idx = activeTab.index
+  const pointColorColumn = query.scatter?.color
 
   const changeType = (type: ChartType) => {
     const patch = chartTypePatch(type, query, activeTab.columns, xColumn)
@@ -431,6 +455,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         {isRoleChartType(query.type) && (
           <RoleControls
             type={query.type}
+            notebook={notebook}
             rangeKind={rangeKind}
             query={query}
             groups={groups}
@@ -629,6 +654,19 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                 </MiniField>
               ))}
             </OhlcGrid>
+            {onScatterColorScaleChange &&
+              pointColorColumn &&
+              groups.numeric.some(
+                (column) => column.name === pointColorColumn,
+              ) && (
+                <ColorScaleSelect
+                  kind="scatter"
+                  value={scatterColorScale}
+                  onChange={(value) =>
+                    onScatterColorScaleChange(pointColorColumn, value)
+                  }
+                />
+              )}
             <Text color="contentSecondary" size="xs" lineHeight="1.3">
               Bigger points for bigger values; colour runs light to strong.
             </Text>

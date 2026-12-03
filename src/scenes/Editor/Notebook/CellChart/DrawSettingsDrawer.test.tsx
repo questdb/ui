@@ -140,7 +140,248 @@ const chooseVisualization = async (drawer: HTMLElement, name: string) => {
   await userEvent.click(screen.getByRole("menuitemradio", { name }))
 }
 
+const chooseSetting = async (
+  drawer: Pick<typeof screen, "getByRole">,
+  label: RegExp,
+  option: string | RegExp,
+) => {
+  await userEvent.click(drawer.getByRole("button", { name: label }))
+  await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
+}
+
 describe("draw settings drawer", () => {
+  it("keeps each Heatmap source's color scale when switching SQL statements", async () => {
+    // Given two statements for a Heatmap using the first statement
+    const heatmap: ChartConfig = {
+      xColumn: "ts",
+      singleQuery: 0,
+      queries: [
+        {
+          type: "heatmap",
+          yColumns: [],
+          heatmap: { y: "symbol", value: "price" },
+        },
+        null,
+      ],
+    }
+    const onSave = vi.fn()
+    const second = {
+      ...tabs[0],
+      index: 1,
+      query: "SELECT ts, symbol, price FROM quotes",
+    }
+    const Stateful = () => {
+      const [chartConfig, setChartConfig] = useState(heatmap)
+      return (
+        <Fixture
+          saved={{ chartConfig }}
+          effectiveOverride={chartConfig}
+          tabsOverride={[tabs[0], second]}
+          statementsOverride={[statements[0], statements[0]]}
+          onSave={(next) => {
+            onSave(next)
+            setChartConfig(next.chartConfig)
+          }}
+        />
+      )
+    }
+    renderComponent(<Stateful />)
+    let drawer = within(await openDrawer())
+
+    // When the author chooses a different color for each statement
+    await chooseSetting(drawer, /^Color scale: Default$/, "Purple")
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    await chooseSetting(drawer, /^Color scale: Default$/, "Amber")
+    await chooseSetting(drawer, /^Source:/, /^Query 1/)
+
+    // Then returning to the first statement restores its own color, and Save keeps both
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Purple" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(savedOf(onSave).chartConfig.queries).toMatchObject([
+        { colorScale: "purple" },
+        { colorScale: "amber" },
+      ]),
+    )
+    drawer = within(await openDrawer())
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Purple" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Amber" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Color scale: Amber$/, "Default")
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Default" }),
+    ).toBeVisible()
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Close chart settings" }),
+    )
+    drawer = within(await openDrawer())
+    await chooseSetting(drawer, /^Source:/, /^Query 2/)
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Amber" }),
+    ).toBeVisible()
+  })
+
+  it("shares Scatter ramps across queries and keeps them after resetting the mapped column", async () => {
+    // Given two scatter queries with the same mapped color column and a saved dormant ramp
+    const scatter: ChartConfig = {
+      ...effective,
+      queries: [0, 1].map(() => ({
+        type: "scatter",
+        yColumns: ["price"],
+        scatter: { color: "humidity" },
+      })),
+      scatterColorScales: [{ column: "temperature", color: "teal" }],
+    }
+    const available = [
+      ...columns,
+      { name: "humidity", type: "DOUBLE" },
+      { name: "temperature", type: "DOUBLE" },
+    ]
+    const onSave = vi.fn()
+    const Stateful = () => {
+      const [chartConfig, setChartConfig] = useState(scatter)
+      return (
+        <Fixture
+          saved={{ chartConfig }}
+          effectiveOverride={chartConfig}
+          tabsOverride={[0, 1].map((index) => ({
+            ...tabs[0],
+            index,
+            columns: available,
+          }))}
+          onSave={(next) => {
+            onSave(next)
+            setChartConfig(next.chartConfig)
+          }}
+        />
+      )
+    }
+    renderComponent(<Stateful />)
+    let drawer = within(await openDrawer())
+    const trigger = drawer.getByRole("button", { name: "Color scale: Default" })
+
+    // When opening the picker by keyboard and choosing a hue without editing any query
+    trigger.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+    ).toEqual([
+      "Default",
+      "Red",
+      "Teal",
+      "Amber",
+      "Lime",
+      "Orange",
+      "Purple",
+      "Green",
+      "Pink",
+      "Blue",
+      "Olive",
+    ])
+    await userEvent.keyboard("p{Enter}")
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.queries).toBe(scatter.queries)
+
+    // Then reopening shows the saved ramp on both queries
+    drawer = within(await openDrawer())
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Purple" }),
+    ).toBeVisible()
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Reset all settings" }),
+    )
+    expect(drawer.queryByRole("button", { name: /^Color scale:/ })).toBeNull()
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Purple" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Point colour column:/, "None")
+    expect(drawer.queryByRole("button", { name: /^Color scale:/ })).toBeNull()
+    await chooseSetting(drawer, /^Point colour column:/, "humidity")
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Purple" }),
+    ).toBeVisible()
+    await chooseSetting(drawer, /^Color scale:/, "Default")
+    await chooseSetting(drawer, /^Point colour column:/, "temperature")
+    expect(
+      drawer.getByRole("button", { name: "Color scale: Teal" }),
+    ).toBeVisible()
+    onSave.mockClear()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.scatterColorScales).toEqual([
+      { column: "temperature", color: "teal" },
+    ])
+
+    // Selecting Default for the final override removes the saved list.
+    drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    await chooseSetting(drawer, /^Color scale: Teal$/, "Default")
+    onSave.mockClear()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig).not.toHaveProperty("scatterColorScales")
+  })
+
+  it.each([
+    ["liquidityHeatmap", "Value"],
+    ["map", "Color by"],
+  ] as const)(
+    "places the %s ramp after %s and saves Default on reset",
+    async (type, label) => {
+      // Given a visual with a value mapping and a saved scale
+      const chartConfig: ChartConfig = {
+        ...effective,
+        visual: {
+          type,
+          ...(type === "map" && { mapMode: "countries" }),
+          columns: {
+            value: "price",
+            ...(type === "map" && { region: "symbol" }),
+          },
+          colorScale: "purple",
+        },
+      }
+      const onSave = vi.fn()
+      renderComponent(<Fixture saved={{ chartConfig }} onSave={onSave} />)
+      const drawer = within(await openDrawer())
+      const value = drawer.getByRole("button", { name: `${label}: price` })
+      const scale = drawer.getByRole("button", { name: "Color scale: Purple" })
+      expect(
+        value.compareDocumentPosition(scale) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+
+      // When a World map temporarily switches to points or the author picks Default
+      if (type === "map") {
+        await chooseSetting(drawer, /^Show:/, "Points")
+        expect(
+          drawer.queryByRole("button", { name: /^Color scale:/ }),
+        ).toBeNull()
+        await chooseSetting(drawer, /^Show:/, "Countries")
+        await chooseSetting(drawer, /^Color by:/, "price")
+        expect(
+          drawer.getByRole("button", { name: "Color scale: Purple" }),
+        ).toBeVisible()
+      }
+      await chooseSetting(drawer, /^Color scale:/, "Default")
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+      // Then the override is absent and the visual still reads its mapped values
+      await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+      expect(savedOf(onSave).chartConfig.visual).not.toHaveProperty(
+        "colorScale",
+      )
+      expect(savedOf(onSave).chartConfig.visual?.columns?.value).toBe("price")
+    },
+  )
+
   it("keeps the shared axis above the query tabs and guides on their own tab", async () => {
     // Given two compatible query results in a line chart
     const second = {

@@ -6,6 +6,8 @@ import type {
 } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 
 import { parseReference } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
+import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
+import { sanitizeScatterColorScales } from "../../store/notebookFormat"
 import { WireError, parseEvents, type EventsWire } from "./dashboardWire"
 
 // Snake-case shapes the agent tools speak, and their mapping to the internal
@@ -20,6 +22,7 @@ export type ToolQueryChart = {
   name?: string | null
   events?: EventsWire | null
   heatmap?: { y: string; value: string } | null
+  color_scale?: QueryChart["colorScale"] | null
   band?: { lower: string; upper: string } | null
   range?: { start: string; end: string } | null
   box?: {
@@ -37,13 +40,28 @@ export type ToolQueryChart = {
 /** Chart-wide switches, in the agent's words. */
 export type ToolChartOptions = {
   horizontal?: boolean | null
+  scatter_color_scales?: ChartConfig["scatterColorScales"] | null
   references?: unknown
 }
 
-/** Null leaves a chart option unchanged. An empty array clears its references. */
+/** Null leaves a chart option unchanged. An empty array clears that list. */
 export const mapChartOptions = (o: ToolChartOptions) => {
-  const out: Pick<ChartConfig, "horizontal" | "references"> = {}
+  const out: Pick<
+    ChartConfig,
+    "horizontal" | "references" | "scatterColorScales"
+  > = {}
   if (o.horizontal != null) out.horizontal = o.horizontal || undefined
+  if (o.scatter_color_scales != null) {
+    const scales = sanitizeScatterColorScales(o.scatter_color_scales)
+    if (
+      !Array.isArray(o.scatter_color_scales) ||
+      (scales?.length ?? 0) !== o.scatter_color_scales.length
+    )
+      throw new WireError(
+        "scatter_color_scales must give one named color per distinct column.",
+      )
+    out.scatterColorScales = scales
+  }
   if (o.references != null) {
     if (!Array.isArray(o.references))
       throw new WireError("references must be an array.")
@@ -73,6 +91,7 @@ export const mapQueryChart = (q: ToolQueryChart): QueryChart => {
   if (q.name) out.name = q.name
   if (q.events) out.events = parseEvents(q.events)
   if (q.heatmap) out.heatmap = q.heatmap
+  if (isHighlightHue(q.color_scale)) out.colorScale = q.color_scale
   if (q.band) out.band = q.band
   if (q.range) out.range = q.range
   if (q.box) out.box = q.box

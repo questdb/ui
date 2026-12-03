@@ -39,6 +39,7 @@ import {
   mapChartOptions,
   mapQueryChart,
   mapRightAxis,
+  type ToolChartOptions,
   type ToolQueryChart,
   type ToolRightAxis,
 } from "./chartConfigWire"
@@ -254,16 +255,16 @@ export const dispatchApplyNotebookState = async (
         result_height?: number | "auto" | null
         view?: AgentCellView | null
         highlight_config?: HighlightConfigWire | null
-        chart_config?: {
-          x_column?: string | null
-          queries?: (ToolQueryChart | null)[] | null
-          single_query?: number | null
-          right_axis?: ToolRightAxis | null
-          visual?: VisualWire | null
-          custom_option_json?: string | null
-          horizontal?: boolean | null
-          references?: unknown
-        } | null
+        chart_config?:
+          | (ToolChartOptions & {
+              x_column?: string | null
+              queries?: (ToolQueryChart | null)[] | null
+              single_query?: number | null
+              right_axis?: ToolRightAxis | null
+              visual?: VisualWire | null
+              custom_option_json?: string | null
+            })
+          | null
         formats?: FormatWire[] | null
         interactions?: InteractionsWire | null
         grid_mode?: string | null

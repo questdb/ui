@@ -375,6 +375,7 @@ export const resolveDraw = (
       yColumns: it.qc.yColumns ?? [],
       ohlc: resolveOhlc(it.qc, it.r.columns),
       roles: resolveRoles(it.qc, it.r.columns, ownX),
+      ...(it.qc.colorScale && { colorScale: it.qc.colorScale }),
       percentStack: it.qc.percentStack,
       pieShape: it.qc.pieShape,
       scatter: it.qc.scatter,
@@ -445,6 +446,9 @@ export const resolveDraw = (
       xColumn: anchorX,
       rightAxis: config?.rightAxis,
       horizontal: config?.horizontal,
+      ...(config?.scatterColorScales && {
+        scatterColorScales: config.scatterColorScales,
+      }),
       references: config?.references,
       ...(config?.references?.some((r) => r.source !== undefined)
         ? {
@@ -462,6 +466,9 @@ export const resolveDraw = (
       xColumn: anchorX,
       rightAxis: config?.rightAxis,
       ...(config?.horizontal ? { horizontal: true } : {}),
+      ...(config?.scatterColorScales && {
+        scatterColorScales: config.scatterColorScales,
+      }),
       ...(config?.references ? { references: config.references } : {}),
       queries: denseQueries,
     },

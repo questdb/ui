@@ -603,7 +603,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first series query defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). pie/scatter/stackedBar only render as a chart of their own (single-query). Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
+    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first series query defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). Scatter queries mapped to the same color column share one scale. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -686,6 +686,11 @@
               "name": {
                 "type": ["string", "null"],
                 "description": "Legend label for this query."
+              },
+              "color_scale": {
+                "type": ["string", "null"],
+                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
               },
               "heatmap": {
                 "type": ["object", "null"],
@@ -785,6 +790,7 @@
               "enabled",
               "name",
               "heatmap",
+              "color_scale",
               "band",
               "range",
               "box",
@@ -816,6 +822,25 @@
         "horizontal": {
           "type": ["boolean", "null"],
           "description": "Lay bars down: categories down the side, values across (long labels, rankings). Applies only when every drawn query is bar, stackedBar or a numeric rangeBar. Null preserves; false turns it off."
+        },
+        "scatter_color_scales": {
+          "type": ["array", "null"],
+          "description": "One named ramp per Scatter color column. All queries using that column share the ramp. Include dormant choices you want to keep. This list replaces all saved ramps; [] clears them. In this patch, null preserves existing ramps.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string",
+                "description": "Exact result column name. Use each column at most once."
+              },
+              "color": {
+                "type": "string",
+                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+              }
+            },
+            "required": ["column", "color"]
+          }
         },
         "references": {
           "type": ["array", "null"],
@@ -920,6 +945,7 @@
         "queries",
         "right_axis",
         "horizontal",
+        "scatter_color_scales",
         "references",
         "single_query"
       ]
@@ -1424,6 +1450,11 @@
             "highlight_highest": {
               "type": ["boolean", "null"]
             },
+            "color_scale": {
+              "type": ["string", "null"],
+              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+              "description": "Named color scale for Liquidity heatmap or a World map in Countries mode. A World map keeps it while showing Points. Null uses Default."
+            },
             "map_mode": {
               "type": ["string", "null"],
               "enum": ["countries", "points", null],
@@ -1465,6 +1496,7 @@
             "price_interval",
             "highlight_highest",
             "map_mode",
+            "color_scale",
             "stat_series"
           ],
           "description": "The component to draw."
@@ -2027,6 +2059,11 @@
                         "name": {
                           "type": ["string", "null"]
                         },
+                        "color_scale": {
+                          "type": ["string", "null"],
+                          "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                          "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
+                        },
                         "heatmap": {
                           "type": ["object", "null"],
                           "additionalProperties": false,
@@ -2125,6 +2162,7 @@
                         "enabled",
                         "name",
                         "heatmap",
+                        "color_scale",
                         "band",
                         "range",
                         "box",
@@ -2401,6 +2439,11 @@
                       "highlight_highest": {
                         "type": ["boolean", "null"]
                       },
+                      "color_scale": {
+                        "type": ["string", "null"],
+                        "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                        "description": "Named color scale for Liquidity heatmap or a World map in Countries mode. A World map keeps it while showing Points. Null uses Default."
+                      },
                       "map_mode": {
                         "type": ["string", "null"],
                         "enum": ["countries", "points", null],
@@ -2446,6 +2489,7 @@
                       "price_interval",
                       "highlight_highest",
                       "map_mode",
+                      "color_scale",
                       "stat_series"
                     ],
                     "description": "The component to draw."
@@ -2457,6 +2501,25 @@
                   "horizontal": {
                     "type": ["boolean", "null"],
                     "description": "Lay bars down: categories down the side, values across (long labels, rankings). Applies only when every drawn query is bar, stackedBar or a numeric rangeBar. Null = off."
+                  },
+                  "scatter_color_scales": {
+                    "type": ["array", "null"],
+                    "description": "One named ramp per Scatter color column. All queries using that column share the ramp. Include dormant choices you want to keep. This list replaces all saved ramps; [] clears them. In this full replacement, null uses Default for all columns.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "description": "Exact result column name. Use each column at most once."
+                        },
+                        "color": {
+                          "type": "string",
+                          "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                        }
+                      },
+                      "required": ["column", "color"]
+                    }
                   },
                   "references": {
                     "type": ["array", "null"],
@@ -2561,6 +2624,7 @@
                   "visual",
                   "custom_option_json",
                   "horizontal",
+                  "scatter_color_scales",
                   "references",
                   "single_query"
                 ]

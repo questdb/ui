@@ -1,7 +1,6 @@
 import { applyChartGuides, withCategoryNames } from "./chartGuides"
 import type { StatementRows } from "../visuals/statementRows"
 import type { CustomSeriesRenderItem, EChartsOption } from "echarts"
-import { lerp } from "zrender/lib/tool/color.js"
 import type { ChartZoomDensity } from "./chartDensity"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { DEFAULT_CANDLESTICK_SERIES_NAME } from "./chartTypes"
@@ -12,6 +11,7 @@ import type {
   PieShape,
   ScatterColumns,
   SeriesAxis,
+  QueryChart,
 } from "./chartTypes"
 import { MAX_PARTITION_SERIES, classifyColumn } from "./inferChartConfig"
 import type { ColorShape } from "../../../../types/styled"
@@ -30,6 +30,7 @@ import {
   type Pick as MarkPick,
 } from "../interactions/selection"
 import { maxOf, minOf } from "../../../../utils/values"
+import { colorRamp } from "./colorRamp"
 
 type Dataset = (boolean | string | number | null)[][]
 
@@ -44,6 +45,7 @@ export type ResolvedQuery = {
   ohlc?: { open: string; high: string; low: string; close: string }
   // The columns of a heatmap, band, range bar or boxplot, resolved.
   roles?: Record<string, string>
+  colorScale?: QueryChart["colorScale"]
   percentStack?: boolean
   pieShape?: PieShape
   scatter?: ScatterColumns
@@ -63,6 +65,7 @@ export type ChartGlobals = {
   xColumn: string | null
   rightAxis?: ChartConfig["rightAxis"]
   horizontal?: boolean
+  scatterColorScales?: ChartConfig["scatterColorScales"]
   guideSources?: (StatementRows | null)[]
   references?: ChartConfig["references"]
   events?: ResolvedEvents[]
@@ -1059,14 +1062,7 @@ const buildHeatmapOption = (
         ? [format(maxOf(values)), format(minOf(values))]
         : undefined,
       ...(colors
-        ? {
-            inRange: {
-              color: [
-                lerp(0.12, [colors.surfaceInset, colors.chartSeries1]),
-                colors.chartSeries1,
-              ],
-            },
-          }
+        ? { inRange: { color: colorRamp("heatmap", colors, q.colorScale) } }
         : {}),
     },
     series: [
@@ -1551,7 +1547,7 @@ const buildPresetOption = (
     series.length > 0 &&
     queries.every((q) => HORIZONTAL_TYPES.has(q.type))
 
-  const colorScales = colorScalesOf(series, context)
+  const colorScales = colorScalesOf(series, chart.scatterColorScales, context)
 
   const option: EChartsOption = {
     // The server sends UTC and every result grid prints it verbatim, so the
@@ -1576,7 +1572,11 @@ const HORIZONTAL_TYPES = new Set<ChartType>(["bar", "stackedBar", "rangeBar"])
 const PERCENT_FORMAT: ColumnFormat = { decimals: 1, suffix: "%" }
 
 // Different colour measurements need independent scales and formatting.
-const colorScalesOf = (series: Series[], context: ChartContext) => {
+const colorScalesOf = (
+  series: Series[],
+  overrides: ChartConfig["scatterColorScales"],
+  context: ChartContext,
+) => {
   const groups = new Map<
     string,
     { indices: number[]; min: number; max: number }
@@ -1599,6 +1599,7 @@ const colorScalesOf = (series: Series[], context: ChartContext) => {
     } else groups.set(column, { indices: [index], min, max })
   })
   const colors = context.colors
+  const hues = new Map(overrides?.map(({ column, color }) => [column, color]))
   return [...groups].map(([column, { indices, min, max }], index) => {
     const format = context.formats?.[column]
     return {
@@ -1619,14 +1620,7 @@ const colorScalesOf = (series: Series[], context: ChartContext) => {
         `${column}  ${readableValue(min, format)}`,
       ],
       ...(colors
-        ? {
-            inRange: {
-              color: [
-                withAlpha(colors.chartSeries1, 0.25),
-                colors.chartSeries1,
-              ],
-            },
-          }
+        ? { inRange: { color: colorRamp("scatter", colors, hues.get(column)) } }
         : {}),
     }
   })

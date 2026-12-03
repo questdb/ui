@@ -7,6 +7,7 @@ import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
 import { CountryDirectory, CountryFieldHelp } from "./CountryFieldHelp"
 import { SourceSelect } from "./SourceSelect"
+import { ColorScaleSelect } from "./ColorScaleSelect"
 import {
   CANDLE_ROLES,
   hasStateMappings,
@@ -90,6 +91,12 @@ export const ComponentSettings: React.FC<Props> = ({
   const mapMode =
     visual.type === "map" ? mapModeOf(visual, mappedColumns) : undefined
   const spec = specForVisual(mapMode ? { ...visual, mapMode } : visual)
+  const scaleKind =
+    visual.type === "liquidityHeatmap"
+      ? "liquidityHeatmap"
+      : mapMode === "countries"
+        ? "countries"
+        : undefined
 
   const book: OrderBookConfig | undefined =
     visual.type === "orderBook"
@@ -209,6 +216,24 @@ export const ComponentSettings: React.FC<Props> = ({
           column={mappedColumns.region}
         />
       )}
+      {scaleKind &&
+        role.role === "value" &&
+        columns.some(
+          (column) =>
+            column.name === mappedColumns.value &&
+            accepts("numeric", column.type),
+        ) && (
+          <ColorScaleSelect
+            kind={scaleKind}
+            value={visual.colorScale}
+            onChange={(value) => {
+              const next = { ...visual }
+              if (value) next.colorScale = value
+              else delete next.colorScale
+              onChange(next)
+            }}
+          />
+        )}
     </Field>
   )
   return (

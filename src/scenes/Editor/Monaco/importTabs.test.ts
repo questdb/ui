@@ -1114,6 +1114,61 @@ describe("sanitizeBuffer", () => {
       expect(cells?.[2].autoRefresh).toBeUndefined()
     })
 
+    it("imports supported color scales and uses Default for unknown palette IDs", () => {
+      // Given exported chart settings with dormant bindings and a future hue
+      const chartConfig = {
+        xColumn: "ts",
+        singleQuery: 0,
+        queries: [
+          { type: "heatmap", yColumns: [], colorScale: "purple" },
+          { type: "line", yColumns: ["v"], colorScale: "amber" },
+          { type: "heatmap", yColumns: [], colorScale: "future" },
+        ],
+        scatterColorScales: [
+          { column: "__proto__", color: "teal" },
+          { column: "Humidity %", color: "pink" },
+          { column: "future", color: "future" },
+        ],
+        visual: { type: "map", mapMode: "points", colorScale: "olive" },
+      }
+      const exported = JSON.stringify({
+        label: "Charts",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "a",
+              position: 0,
+              mode: "draw",
+              value: "SELECT 1; SELECT 2; SELECT 3",
+              chartConfig,
+            },
+          ],
+        },
+      })
+
+      // When importing and re-exporting the notebook
+      const input = JSON.parse(exported) as Record<string, unknown>
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then the stored choices survive, and unsupported choices alone fall back
+      const saved = second.notebookViewState?.cells[0].chartConfig
+      expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
+      expect(saved?.queries).toEqual([
+        { type: "heatmap", yColumns: [], colorScale: "purple" },
+        { type: "line", yColumns: ["v"], colorScale: "amber" },
+        { type: "heatmap", yColumns: [] },
+      ])
+      expect(saved?.scatterColorScales).toEqual(
+        chartConfig.scatterColorScales.slice(0, 2),
+      )
+      expect(saved?.visual).toEqual(chartConfig.visual)
+    })
+
     it("drops legacy chartConfig (non-array queries) and keeps valid ones", () => {
       const input = {
         label: "Notebook",

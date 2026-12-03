@@ -53,6 +53,7 @@ import {
   type TreeNode,
 } from "./statementRows"
 import { maxOf, minOf } from "../../../../utils/values"
+import { colorRamp } from "../CellChart/colorRamp"
 
 // Visuals drawn with ECharts: each builds an option from the cell's statements,
 // in the console's style, and reports what it drew or what it could not find.
@@ -915,7 +916,9 @@ export const mapOption = ({
       backgroundColor: colors.chartMapWater,
       tooltip: {
         trigger: "item",
-        valueFormatter: (v: unknown) => formatValue(v, format),
+        // The map series aggregates NULL and absent regions to NaN.
+        valueFormatter: (v: unknown) =>
+          formatValue(Number.isNaN(v) ? null : v, format),
       },
       visualMap: {
         min: minOf(values),
@@ -929,7 +932,7 @@ export const mapOption = ({
         // The lowest value is tinted: plain surface is how a country with
         // no data (or a NULL value) is drawn.
         inRange: {
-          color: [colors.chartMapLow, colors.contentAccent],
+          color: colorRamp("countries", colors, visual.colorScale),
         },
       },
       series: [
@@ -1122,12 +1125,7 @@ export const liquidityHeatmapOption = ({
         formatter: (v: unknown) =>
           formatValue(v, valueFormat ?? { compact: true }),
         inRange: {
-          color: [
-            withAlpha(colors.chartSeries1, 0.08),
-            withAlpha(colors.chartSeries1, 0.55),
-            colors.chartSeries1,
-            colors.statusWarning,
-          ],
+          color: colorRamp("liquidityHeatmap", colors, visual.colorScale),
         },
       },
       series: series as EChartsOption["series"],

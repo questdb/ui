@@ -26,7 +26,11 @@ import {
 } from "../../scenes/Editor/Notebook/cellSizing"
 import type { CellResultStatus } from "../../scenes/Editor/Notebook/resultHydration/cellResultHydration"
 import { getCellRunStatus, type RunStatus } from "./runStatus"
-import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import type {
+  ChartConfig,
+  QueryChart,
+} from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
 import { loadPassiveResultStatusReader } from "../notebooks/notebookResultStatus"
 
 import {
@@ -50,6 +54,7 @@ type ChartQueryWire = {
   name?: string
   events?: { time?: string; end?: string; label?: string; tone?: string }
   heatmap?: { y: string; value: string }
+  color_scale?: QueryChart["colorScale"]
   band?: { lower: string; upper: string }
   range?: { start: string; end: string }
   box?: { min: string; q1: string; median: string; q3: string; max: string }
@@ -66,6 +71,7 @@ export type ChartConfigWire = {
   single_query?: number
   right_axis?: { name?: string; min?: number; max?: number }
   horizontal?: boolean
+  scatter_color_scales?: ChartConfig["scatterColorScales"]
   references?: ChartConfig["references"]
   visual?: ReturnType<typeof visualToWire>
   // The custom ECharts option, as the JSON text set_cell_custom_chart takes.
@@ -164,6 +170,7 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
           ...(q.name != null ? { name: q.name } : {}),
           ...(q.events ? { events: q.events } : {}),
           ...(q.heatmap ? { heatmap: q.heatmap } : {}),
+          ...(isHighlightHue(q.colorScale) && { color_scale: q.colorScale }),
           ...(q.band ? { band: q.band } : {}),
           ...(q.range ? { range: q.range } : {}),
           ...(q.box ? { box: q.box } : {}),
@@ -175,6 +182,9 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
   ...(cfg.singleQuery !== undefined ? { single_query: cfg.singleQuery } : {}),
   ...(cfg.rightAxis ? { right_axis: cfg.rightAxis } : {}),
   ...(cfg.horizontal ? { horizontal: true } : {}),
+  ...(cfg.scatterColorScales?.length && {
+    scatter_color_scales: cfg.scatterColorScales,
+  }),
   ...(cfg.references?.length ? { references: cfg.references } : {}),
   ...(cfg.visual ? { visual: visualToWire(cfg.visual) } : {}),
   ...(cfg.custom

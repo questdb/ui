@@ -47,10 +47,12 @@ import {
   sanitizeEventColumns,
   sanitizeGridMode,
   sanitizeInteractions,
+  sanitizeScatterColorScales,
   sanitizeVisualConfig,
   isSourceIndex,
 } from "../../../store/notebookFormat"
 import { sanitizeColumnFormats } from "../../../utils/formats/columnFormat"
+import { isHighlightHue } from "../../../components/ResultGrid/highlight/types"
 import {
   DEFAULT_METRIC_COLOR_TOKEN,
   toMetricColorToken,
@@ -274,13 +276,21 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
       // An unknown type would reach code that looks it up by name.
       if (!(CHART_TYPES as readonly unknown[]).includes(query.type)) return null
       const events = sanitizeEventColumns(query.events)
-      const { events: _raw, percentStack, pieShape, scatter, ...rest } = query
+      const {
+        events: _raw,
+        percentStack,
+        pieShape,
+        scatter,
+        colorScale,
+        ...rest
+      } = query
       const next: QueryChart = events ? { ...rest, events } : rest
       if (percentStack === true) next.percentStack = true
       if ((PIE_SHAPES as readonly unknown[]).includes(pieShape))
         next.pieShape = pieShape
       const points = sanitizeScatterColumns(scatter)
       if (points) next.scatter = points
+      if (isHighlightHue(colorScale)) next.colorScale = colorScale
       return next
     }),
   }
@@ -288,6 +298,8 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
     config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
   if (obj.horizontal === true) config.horizontal = true
+  const scatterColorScales = sanitizeScatterColorScales(obj.scatterColorScales)
+  if (scatterColorScales) config.scatterColorScales = scatterColorScales
   if (Array.isArray(obj.references)) {
     const refs = obj.references
       .map(parseReference)

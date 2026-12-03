@@ -1073,6 +1073,7 @@ export const dispatchTool = async (
           single_query,
           horizontal,
           references,
+          scatter_color_scales,
         } =
           (input as {
             buffer_id: number
@@ -1105,7 +1106,10 @@ export const dispatchTool = async (
         if (right_axis !== undefined && right_axis !== null)
           patch.rightAxis = mapRightAxis(right_axis)
         try {
-          Object.assign(patch, mapChartOptions({ horizontal, references }))
+          Object.assign(
+            patch,
+            mapChartOptions({ horizontal, references, scatter_color_scales }),
+          )
         } catch (e) {
           if (e instanceof WireError) return validationResult(e.message)
           throw e

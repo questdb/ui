@@ -211,6 +211,108 @@ const parsed = (result: { content: string }) =>
   JSON.parse(result.content) as Record<string, unknown>
 
 describe("dispatchTool — dashboard tools", () => {
+  it("round-trips notebook color scales through reads, patches and a full apply", async () => {
+    // Given chart settings saved by the board, including dormant ramps on a point map
+    const scatter = [
+      { column: "humidity", color: "purple" },
+      { column: "__proto__", color: "amber" },
+    ] as const
+    const { state } = mountLive(1, [
+      cell("heatmap", "SELECT 1", {
+        mode: "draw",
+        chartConfig: {
+          xColumn: "ts",
+          queries: [{ type: "heatmap", yColumns: [], colorScale: "purple" }],
+          scatterColorScales: [...scatter],
+        },
+      }),
+      cell("map", "SELECT 2", {
+        mode: "draw",
+        chartConfig: {
+          xColumn: null,
+          queries: [null],
+          visual: { type: "map", mapMode: "points", colorScale: "teal" },
+        },
+      }),
+    ])
+    const target = (id: string) => ({ buffer_id: 1, cell_id: id })
+    const chartOf = async (id: string) =>
+      parsed(await call("get_cell", target(id))).chart_config
+    const preset = await chartOf("heatmap")
+    const map = await chartOf("map")
+    expect(preset).toMatchObject({
+      queries: [{ type: "heatmap", color_scale: "purple" }],
+      scatter_color_scales: scatter,
+    })
+    expect(map).toMatchObject({
+      visual: { type: "map", map_mode: "points", color_scale: "teal" },
+    })
+
+    // When unrelated patches omit the Scatter scales or send null, they survive
+    for (const patch of [
+      { x_column: "bucket" },
+      { scatter_color_scales: null },
+    ]) {
+      const result = await call("set_cell_chart_config", {
+        ...target("heatmap"),
+        ...patch,
+      })
+      expect(result.is_error, result.content).not.toBe(true)
+      expect(await chartOf("heatmap")).toMatchObject({
+        scatter_color_scales: scatter,
+      })
+    }
+    const reject = await call("set_cell_chart_config", {
+      ...target("heatmap"),
+      scatter_color_scales: [
+        { column: "humidity", color: "blue" },
+        { column: "humidity", color: "red" },
+      ],
+    })
+    expect(reject.is_error).toBe(true)
+    expect(await chartOf("heatmap")).toMatchObject({
+      scatter_color_scales: scatter,
+    })
+    const clear = await call("set_cell_chart_config", {
+      ...target("heatmap"),
+      scatter_color_scales: [],
+      queries: [{ type: "heatmap", y_columns: [], color_scale: null }],
+    })
+    expect(clear.is_error, clear.content).not.toBe(true)
+    expect(
+      cellById(state, "heatmap")?.chartConfig?.scatterColorScales,
+    ).toBeUndefined()
+    expect(
+      cellById(state, "heatmap")?.chartConfig?.queries[0]?.colorScale,
+    ).toBeUndefined()
+    const editMap = await call("set_cell_visual", {
+      ...target("map"),
+      visual: { type: "map", map_mode: "countries", color_scale: "olive" },
+    })
+    expect(editMap.is_error, editMap.content).not.toBe(true)
+    expect(cellById(state, "map")?.chartConfig?.visual).toMatchObject({
+      mapMode: "countries",
+      colorScale: "olive",
+    })
+
+    // Then applying the earlier snapshots restores every saved choice and binding
+    const restored = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [
+        {
+          id: "heatmap",
+          mode: "draw",
+          preserve_value: true,
+          chart_config: preset,
+        },
+        { id: "map", mode: "draw", preserve_value: true, chart_config: map },
+      ],
+    })
+    expect(restored.is_error, restored.content).not.toBe(true)
+    expect(await chartOf("heatmap")).toEqual(preset)
+    expect(await chartOf("map")).toEqual(map)
+  })
+
   it("round-trips the inferred chart configuration after clearing a visual", async () => {
     await db.buffers.put({
       id: 2,

@@ -184,6 +184,9 @@ const CHART_VARIATIONS = {
   queries: [], // the query fields below
   rightAxis: [(c) => void (c.rightAxis = { name: "Right", min: 0, max: 400 })],
   horizontal: [(c) => void (c.horizontal = true)],
+  scatterColorScales: [
+    (c) => void (c.scatterColorScales = [{ column: "size", color: "purple" }]),
+  ],
   references: [
     (c) => void (c.references = [{ type: "line", value: 20 }]),
     (c) => void (c.references = [{ type: "band", to: 12, axis: "right" }]),
@@ -202,6 +205,7 @@ const QUERY_VARIATIONS = {
   heatmap: [
     (_, q) => void (q.heatmap = q.heatmap && { y: "side", value: "size" }),
   ],
+  colorScale: [(_, q) => void (q.colorScale = "purple")],
   band: [(_, q) => void (q.band = q.band && { lower: "low", upper: "high" })],
   range: [(_, q) => void (q.range = q.range && { start: "ts", end: "end_ts" })],
   box: [(_, q) => void (q.box = q.box && { ...q.box, median: "price" })],

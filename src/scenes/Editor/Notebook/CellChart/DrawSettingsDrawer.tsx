@@ -294,6 +294,14 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     })
     updateDraft({ ...next, editedSeries: [...edited] })
   }
+  const inferredWithColorScale = (index: number): QueryChart | null => {
+    const inferred = tabAt(index)?.inferredChart
+    const saved = draft.chart.queries[index]
+    // Restore the slot's inferred settings when moving a standalone chart
+    // elsewhere, and keep the slot's hue for when it draws a heatmap again.
+    if (!saved?.colorScale) return inferred ?? null
+    return inferred ? { ...inferred, colorScale: saved.colorScale } : saved
+  }
   const choosePreset = (
     type: ChartType,
     index: number,
@@ -319,6 +327,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const patch = chartTypePatch(type, prev, columns, xColumn)
     const next = patch ? { ...prev, ...patch } : { ...prev }
     delete next.enabled
+    if (forceSingle && index !== standalone) {
+      delete next.colorScale
+      const scale = draft.chart.queries[index]?.colorScale
+      if (scale) next.colorScale = scale
+    }
 
     if (!forceSingle && type === "rangeBar") {
       const group = columns.filter(
@@ -348,9 +361,9 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       standalone !== undefined &&
       standalone < queries.length
     )
-      chart.queries[standalone] = tabAt(standalone)?.inferredChart ?? null
+      chart.queries[standalone] = inferredWithColorScale(standalone)
     if (!alone && index !== anchorIndex && mainQuery && ownType)
-      chart.queries[anchorIndex] = tabAt(anchorIndex)?.inferredChart ?? null
+      chart.queries[anchorIndex] = inferredWithColorScale(anchorIndex)
     telemetry?.onTypeChange?.(prev.type, type)
     setActiveIndex(index)
     updatePreset({
@@ -725,6 +738,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
               onActiveIndexChange={setActiveIndex}
               saveAttempted={saveAttempted}
               telemetry={telemetry}
+              onScatterColorScalesChange={(scales) => {
+                const chart = { ...draft.chart }
+                if (scales) chart.scatterColorScales = scales
+                else delete chart.scatterColorScales
+                updateDraft({ ...draft, chart })
+              }}
             />
           )}
 
