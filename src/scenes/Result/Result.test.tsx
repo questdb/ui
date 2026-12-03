@@ -17,6 +17,7 @@ import { questClient } from "../../utils/questdb/queryClient"
 import { questExecution } from "../../utils/questdb/queryExecution"
 import rootReducer from "../../store/reducers"
 import queryActions from "../../store/Query/actions"
+import { NotificationType } from "../../store/Query/types"
 import { Type } from "../../utils/questdb/types"
 import Result from "./index"
 import { eventBus } from "../../modules/EventBus"
@@ -284,6 +285,73 @@ describe("result toolbar notebook action", () => {
     resize(700)
     expect(tooltip()).toBeNull()
   })
+
+  it.each([
+    {
+      repeated: false,
+      label: "Add last successful query to notebook",
+      compactLabel: "Add last result",
+      normalLabel: "Add query to notebook",
+    },
+    {
+      repeated: true,
+      label: "Auto-refresh last successful query in a notebook",
+      compactLabel: "Auto-refresh last result",
+      normalLabel: "Auto-refresh in a notebook",
+    },
+  ])(
+    "identifies the retained query at each toolbar density: $label",
+    ({ repeated, label, compactLabel, normalLabel }) => {
+      // Given a successful query whose grid remains visible after another fails
+      const resize = observeToolbar()
+      const store = mountResult()
+      const successful = "select x from long_sequence(10)"
+      act(() => {
+        if (repeated) {
+          store.dispatch(queryActions.recordQueryExecution(successful))
+          store.dispatch(queryActions.recordQueryExecution(successful))
+        }
+        store.dispatch(queryActions.setResult(resultFor(successful), 1))
+        store.dispatch(
+          queryActions.addNotification(
+            {
+              query: "select invalid@0-14",
+              type: NotificationType.ERROR,
+              content: "Invalid column: invalid",
+            },
+            1,
+          ),
+        )
+      })
+
+      // When the user sees the toolbar at full, compact and icon widths
+      // Then the transfer explains its source in the label or tooltip
+      const action = screen.getByRole("button", { name: label })
+      resize(1100)
+      expect(action).toHaveTextContent(label)
+      resize(830)
+      expect(action.textContent).toBe(compactLabel)
+      resize(600)
+      expect(action.textContent).toBe("")
+      act(() => action.focus())
+      expect(screen.getByRole("tooltip")).toHaveTextContent(label)
+
+      // When another query succeeds, the current result needs no qualifier
+      act(() => {
+        store.dispatch(queryActions.setResult(resultFor(successful), 1))
+        store.dispatch(
+          queryActions.addNotification(
+            {
+              query: `${successful}@0-${successful.length}`,
+              content: "10 rows",
+            },
+            1,
+          ),
+        )
+      })
+      expect(action).toHaveAccessibleName(normalLabel)
+    },
+  )
 
   it("keeps the auto-refresh action distinct from Re-run when only icons fit", () => {
     const resize = observeToolbar()

@@ -52,6 +52,7 @@ import {
   TOOLBAR_CONTROL_HEIGHT,
 } from "../../components"
 import { actions, selectors } from "../../store"
+import type { StoreShape } from "../../store/types"
 import { color, ErrorResult } from "../../utils"
 import * as QuestDB from "../../utils/questdb"
 import { ResultViewMode } from "scenes/Console/types"
@@ -193,6 +194,17 @@ const Result = ({
   const result = useSelector(selectors.query.getResult)
   const resultSource = useSelector(selectors.query.getResultSource)
   const showMonitor = useSelector(selectors.query.getResultHasRepeatedExecution)
+  // A query error leaves the previous successful grid in place.
+  const queryErrorActive = useSelector(
+    (state: StoreShape) =>
+      selectors.query.getActiveNotification(state)?.type ===
+      NotificationType.ERROR,
+  )
+  const retainedGrid =
+    viewMode === "grid" &&
+    !!resultSource &&
+    result?.type === QuestDB.Type.DQL &&
+    queryErrorActive
   const [chartTransfer, setChartTransfer] = useState<ResultChartTransfer>()
   const running = useSelector(selectors.query.getRunning)
   const { active: activeQueryExecution } = useQueryExecutionState()
@@ -208,7 +220,11 @@ const Result = ({
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 10
     const measure = (width: number) =>
       setActionDensity(
-        resultActionDensity(viewMode === "chart", width / rootFontSize),
+        resultActionDensity(
+          viewMode === "chart",
+          width / rootFontSize,
+          retainedGrid,
+        ),
       )
     // Size the action before the first paint, so it doesn't swap its
     // element when the observer reports.
@@ -223,7 +239,7 @@ const Result = ({
     )
     observer.observe(toolbar)
     return () => observer.disconnect()
-  }, [viewMode])
+  }, [viewMode, retainedGrid])
   const runningRef = useRef(running)
   const [gridFrozenColumns, setGridFrozenColumns] = useState<number>(0)
   const [gridHasSelection, setGridHasSelection] = useState<boolean>(false)
@@ -457,6 +473,7 @@ const Result = ({
           <NotebookTransferActions
             request={transferRequest}
             chart={viewMode === "chart"}
+            retainedGrid={retainedGrid}
             showMonitor={showMonitor}
             density={actionDensity}
           />
