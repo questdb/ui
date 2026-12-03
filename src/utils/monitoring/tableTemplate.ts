@@ -22,7 +22,7 @@ export const tableTemplate = ({
     w: 12,
     height: 86,
     value: `# Table monitoring · ${targetName}
-Live health, ingestion, partitions and downstream views. You can change the chart window (**window_minutes**) in **Variables**.`,
+Live health, ingestion, partitions and downstream views. Use **Edit** → **Variables** to change the chart window (**window_minutes**).`,
   },
   {
     name: "Live table health",

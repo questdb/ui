@@ -28,6 +28,33 @@ describe("monitoring templates", () => {
   })
 
   it.each([
+    ["WAL table", "table", true, "."],
+    [
+      "view with refresh history",
+      "matview",
+      true,
+      " and the incident window (**incident_hours**).",
+    ],
+    ["view without refresh history", "matview", false, "."],
+  ] as const)(
+    "guides users to Edit then Variables in the %s welcome card",
+    (_label, kind, telemetryEnabled, suffix) => {
+      // Given a new dashboard that opens in Preview
+      const view = build(kind, telemetryEnabled)
+      expect(view.notebookMode).toBe("preview")
+
+      // When the user reads the welcome card
+      const [welcome] = view.cells
+
+      // Then it names both steps to change the available time windows
+      expect(welcome.type).toBe("markdown")
+      expect(welcome.value).toContain(
+        `Use **Edit** → **Variables** to change the chart window (**window_minutes**)${suffix}`,
+      )
+    },
+  )
+
+  it.each([
     ["MINUTE", 1, 30],
     ["MINUTE", 10, 60],
     ["HOUR", 1, 360],

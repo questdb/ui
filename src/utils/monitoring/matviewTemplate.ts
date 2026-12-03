@@ -22,9 +22,9 @@ export const matviewTemplate = ({
     height: 86,
     value: hiddenRefreshReason
       ? `# Materialized view monitoring · ${targetName}
-Live health, output and storage. You can change the chart window (**window_minutes**) in **Variables**.`
+Live health, output and storage. Use **Edit** → **Variables** to change the chart window (**window_minutes**).`
       : `# Materialized view monitoring · ${targetName}
-Live health, refresh behavior, output and storage. You can change the chart window (**window_minutes**) and the incident window (**incident_hours**) in **Variables**.`,
+Live health, refresh behavior, output and storage. Use **Edit** → **Variables** to change the chart window (**window_minutes**) and the incident window (**incident_hours**).`,
   },
   {
     name: "Live view health",
