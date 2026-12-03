@@ -161,6 +161,7 @@ export type NotebookState = {
   notebookMode: NotebookMode
   fullscreen: boolean
   runningCellIds: Set<string>
+  firstRunCellIds: Set<string>
   batchRun: BatchProgress | null
   batchSummary: string | null
 }
@@ -181,6 +182,7 @@ export type NotebookActions = {
     expectFullValue?: boolean,
     gate?: RunCellGate,
   ) => Promise<CellRunOutcome>
+  runCellFromEdit: (cellId: string, sql?: string) => Promise<CellRunOutcome>
   validateForDraw: (cellId: string) => Promise<DrawGateOutcome>
   reRunResultAt: (cellId: string, index: number) => Promise<boolean>
   cancelCell: (cellId: string) => void
@@ -219,6 +221,7 @@ const NOOP_ACTIONS: NotebookActions = {
   moveCellDown: () => undefined,
   duplicateCell: () => Promise.resolve(""),
   runCell: () => Promise.resolve({ ok: false, superseded: false }),
+  runCellFromEdit: () => Promise.resolve({ ok: false, superseded: false }),
   validateForDraw: () => Promise.resolve({ granted: false }),
   reRunResultAt: () => Promise.resolve(false),
   cancelCell: () => undefined,
@@ -282,6 +285,7 @@ const EMPTY_STATE: NotebookState = {
   notebookMode: "edit",
   fullscreen: false,
   runningCellIds: new Set(),
+  firstRunCellIds: new Set(),
   batchRun: null,
   batchSummary: null,
 }
@@ -858,6 +862,7 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ) => {
       activeCellQueryKeysRef.current.set(cellId, queryKey)
       // A manual run always wins: cancel the cell's refresh round up front so
@@ -871,6 +876,7 @@ export const NotebookProvider: React.FC<{
           signal,
           expectFullValue,
           gate,
+          fromEdit,
         )
         if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
@@ -921,6 +927,7 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ): Promise<CellRunOutcome> => {
       if (isBatchOwned(cellId, signal))
         return {
@@ -970,6 +977,7 @@ export const NotebookProvider: React.FC<{
                 signal,
                 expectFullValue,
                 gate,
+                fromEdit,
               ).then(finish, (error: unknown) => {
                 track("error")
                 reject(error)
@@ -1104,6 +1112,8 @@ export const NotebookProvider: React.FC<{
     moveCellDown,
     duplicateCell,
     runCell,
+    runCellFromEdit: (cellId, sql) =>
+      runCell(cellId, sql, undefined, false, undefined, true),
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
       if (isBatchOwned(cellId)) return Promise.resolve(false)
@@ -1433,6 +1443,7 @@ export const NotebookProvider: React.FC<{
       notebookMode,
       fullscreen,
       runningCellIds: execution.runningCellIds,
+      firstRunCellIds: execution.firstRunCellIds,
       batchRun,
       batchSummary,
     }),
@@ -1444,6 +1455,7 @@ export const NotebookProvider: React.FC<{
       notebookMode,
       fullscreen,
       execution.runningCellIds,
+      execution.firstRunCellIds,
       batchRun,
       batchSummary,
     ],

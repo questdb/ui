@@ -330,6 +330,65 @@ it("transfers a captured grid, keeps its rows in read-only Preview and reloads w
 })
 
 it.each([
+  { gesture: "Run cell", phase: "query" },
+  { gesture: "Draw", phase: "validation" },
+] as const)(
+  "restores the cell's first-run Stop after Preview during $phase",
+  async ({ gesture, phase }) => {
+    // Given a first query (or Draw's validation) held at the server in Edit
+    const notebook = await db.buffers.add(
+      makeBuffer({
+        label: "Pending first run",
+        position: 0,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: READ_A }],
+        },
+      }),
+    )
+    await db.editor_settings.add({ key: "activeBufferId", value: notebook })
+    const server = resultServer()
+    mount(server, { fullNotebook: true })
+    fireEvent.click(await screen.findByRole("button", { name: gesture }))
+    const requests = phase === "query" ? server.queries : server.validations
+    await waitFor(() => expect(requests).toEqual([READ_A]))
+    expect(button("Stop run")).toBeEnabled()
+    if (phase === "query") expect(button("Stop")).toBeEnabled()
+
+    // When Preview replaces the Edit cell, the work stays in flight without
+    // exposing either manual Stop control in Preview.
+    const switchMode = (name: "Preview" | "Edit") =>
+      act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }))
+        await enqueueBufferTask(notebook, () => undefined)
+      })
+    await switchMode("Preview")
+    expect(button("Stop run")).not.toBeInTheDocument()
+    expect(button("Stop")).not.toBeInTheDocument()
+    expect(server.abortedQueryIds()).toEqual([])
+    await switchMode("Edit")
+
+    // Then the restored cell-level Stop ends that same first run.
+    const stop = screen.getByRole("button", { name: "Stop run" })
+    if (phase === "query") expect(button("Stop")).toBeEnabled()
+    fireEvent.click(stop)
+    await waitFor(() => expect(button("Stop run")).not.toBeInTheDocument())
+    expect(requests).toEqual([READ_A])
+    if (phase === "query") {
+      expect(server.abortedQueryIds()).toEqual(["q1"])
+      await waitFor(async () =>
+        expect((await snapshot(notebook, 0))?.results).toMatchObject([
+          { type: "error", error: "Aborted" },
+        ]),
+      )
+    } else {
+      expect(server.validateQuery.mock.calls[0][1]?.aborted).toBe(true)
+      expect(server.queries).toEqual([])
+      expect(button("Draw")).toHaveAttribute("aria-pressed", "false")
+    }
+  },
+)
+
+it.each([
   { before: "edit", after: "preview", button: "Preview" },
   { before: "preview", after: "edit", button: "Edit" },
 ] as const)(

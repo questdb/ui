@@ -145,7 +145,8 @@ const CellInner: React.FC<Props> = ({
 }) => {
   const { setCellChartConfig, clearCellResult, updateCell, setFocusedCell } =
     useNotebookActions()
-  const { batchRun } = useNotebookState()
+  const { batchRun, firstRunCellIds } = useNotebookState()
+  const isGridLoading = firstRunCellIds.has(cell.id)
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const inBatch = batchIndex !== -1
   const theme = useTheme()
@@ -305,19 +306,14 @@ const CellInner: React.FC<Props> = ({
       editorRef.current?.getContentHeight() ?? null
   }, [editorRef])
 
-  const {
-    runAll,
-    runSingleFromEditor,
-    runSingleFromResult,
-    handleDrawClick,
-    isGridLoading,
-  } = useCellRunActions({
-    cell,
-    isRunning,
-    editorRef,
-    applyHighlight,
-    clearHighlight,
-  })
+  const { runAll, runSingleFromEditor, runSingleFromResult, handleDrawClick } =
+    useCellRunActions({
+      cell,
+      isRunning,
+      editorRef,
+      applyHighlight,
+      clearHighlight,
+    })
 
   // Stop exists for the first run or the first chart fetch only: a refresh
   // keeps its rows or frame on screen and never locks the cell.

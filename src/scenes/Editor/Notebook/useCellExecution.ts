@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Dispatch, MutableRefObject, SetStateAction } from "react"
 import type {
   CellResult,
@@ -106,19 +106,24 @@ export const abortCellRunsOnUnmount = (
   requestControllers.clear()
 }
 
+type RunningCells = Map<string, { firstRun: boolean }>
+
 const clearRunningCell = (
   abortControllersRef: MutableRefObject<Map<string, AbortController[]>>,
   autoFocusRef: MutableRefObject<Map<string, boolean>>,
-  setRunningCellIds: Dispatch<SetStateAction<Set<string>>>,
+  setRunningCells: Dispatch<SetStateAction<RunningCells>>,
   cellId: string,
 ) => {
   abortControllersRef.current.delete(cellId)
   autoFocusRef.current.delete(cellId)
-  setRunningCellIds((prev) => {
-    const next = new Set(prev)
-    next.delete(cellId)
-    return next
-  })
+  setRunningCells((prev) => withoutRunningCell(prev, cellId))
+}
+
+const withoutRunningCell = (prev: RunningCells, cellId: string) => {
+  if (!prev.has(cellId)) return prev
+  const next = new Map(prev)
+  next.delete(cellId)
+  return next
 }
 
 const cancelledExecResult = (query: string): QueryExecResult => ({
@@ -206,7 +211,21 @@ export const useCellExecution = ({
   setScriptSummary,
   onSnapshotPersisted,
 }: Options) => {
-  const [runningCellIds, setRunningCellIds] = useState<Set<string>>(new Set())
+  // First-run presentation follows the execution, not the Edit cell that
+  // started it. The result may already be a running frame when Edit remounts.
+  const [runningCells, setRunningCells] = useState<RunningCells>(
+    () => new Map(),
+  )
+  const { runningCellIds, firstRunCellIds } = useMemo(() => {
+    const firstRunCellIds = new Set<string>()
+    for (const [cellId, { firstRun }] of runningCells) {
+      if (firstRun) firstRunCellIds.add(cellId)
+    }
+    return { runningCellIds: new Set(runningCells.keys()), firstRunCellIds }
+  }, [runningCells])
+  const markRunning = useCallback((cellId: string, firstRun = false) => {
+    setRunningCells((prev) => new Map(prev).set(cellId, { firstRun }))
+  }, [])
 
   const abortControllersRef = useRef<Map<string, AbortController[]>>(new Map())
 
@@ -262,6 +281,7 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      firstRun: boolean,
     ): Promise<CellRunOutcome> => {
       if (queries.length === 0) return { ok: false, superseded: false }
 
@@ -299,7 +319,7 @@ export const useCellExecution = ({
 
       const finalResults = buildInitialScriptResults(queries)
 
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      markRunning(cellId, firstRun)
 
       let successCount = 0
       let failedCount = 0
@@ -421,7 +441,7 @@ export const useCellExecution = ({
           clearRunningCell(
             abortControllersRef,
             autoFocusRef,
-            setRunningCellIds,
+            setRunningCells,
             cellId,
           )
         }
@@ -445,6 +465,7 @@ export const useCellExecution = ({
       setScriptSummary,
       stampRunHistory,
       persistSnapshot,
+      markRunning,
     ],
   )
 
@@ -453,7 +474,11 @@ export const useCellExecution = ({
   // neither a pending claim nor an in-flight request. Cancel, delete and an
   // agent mode change reach a validating phase through the claim's signal.
   const claimBarrier = useCallback(
-    (cellId: string, externalSignal?: AbortSignal) => {
+    (
+      cellId: string,
+      externalSignal: AbortSignal | undefined,
+      firstRun: boolean,
+    ) => {
       const ac = new AbortController()
       const onExternalAbort = () => ac.abort(externalSignal?.reason)
       externalSignal?.addEventListener("abort", onExternalAbort, { once: true })
@@ -461,7 +486,7 @@ export const useCellExecution = ({
         barrierAbortsRef.current.get(cellId) ?? new Set<AbortController>()
       claims.add(ac)
       barrierAbortsRef.current.set(cellId, claims)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      markRunning(cellId, firstRun)
       return {
         signal: ac.signal,
         release: () => {
@@ -471,18 +496,13 @@ export const useCellExecution = ({
         },
       }
     },
-    [],
+    [markRunning],
   )
 
   const releaseIdleCell = useCallback((cellId: string) => {
     if (barrierAbortsRef.current.has(cellId)) return
     if (abortControllersRef.current.has(cellId)) return
-    setRunningCellIds((prev) => {
-      if (!prev.has(cellId)) return prev
-      const next = new Set(prev)
-      next.delete(cellId)
-      return next
-    })
+    setRunningCells((prev) => withoutRunningCell(prev, cellId))
   }, [])
 
   // Parallel run for refreshable (non-write) cells: every DQL statement
@@ -497,6 +517,7 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      firstRun: boolean,
     ): Promise<CellRunOutcome> => {
       const prior = abortControllersRef.current.get(cellId)
       prior?.forEach((c) => c.abort("superseded" satisfies RunCancelReason))
@@ -529,7 +550,7 @@ export const useCellExecution = ({
         },
       })
       const finalResults = buildInitialScriptResults(queries)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      markRunning(cellId, firstRun)
 
       let failedCount = 0
       let cancelledCount = 0
@@ -645,7 +666,7 @@ export const useCellExecution = ({
           clearRunningCell(
             abortControllersRef,
             autoFocusRef,
-            setRunningCellIds,
+            setRunningCells,
             cellId,
           )
         }
@@ -669,6 +690,7 @@ export const useCellExecution = ({
       setScriptSummary,
       stampRunHistory,
       persistSnapshot,
+      markRunning,
     ],
   )
 
@@ -679,6 +701,7 @@ export const useCellExecution = ({
       externalSignal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ): Promise<CellRunOutcome> => {
       const notRun: CellRunOutcome = { ok: false, superseded: false }
       const cell = cellsRef.current.find((c) => c.id === cellId)
@@ -706,7 +729,8 @@ export const useCellExecution = ({
       // is the gesture-time value, and the claim keeps the running window open
       // while the run is still validating.
       const valueAtRunStart = cell.value
-      const claim = claimBarrier(cellId, externalSignal)
+      const firstRun = fromEdit && cell.result == null
+      const claim = claimBarrier(cellId, externalSignal, firstRun)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
         releaseIdleCell(cellId)
         return outcome
@@ -763,6 +787,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          firstRun,
         )
       }
       if (queries.length > 1) {
@@ -772,6 +797,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          firstRun,
         )
       }
 
@@ -800,7 +826,7 @@ export const useCellExecution = ({
       }
       updateCell(cellId, { result: runningResult })
 
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      markRunning(cellId, firstRun)
       const session = authSessionState.capture()
       try {
         const launch = await launchStatement(
@@ -856,7 +882,7 @@ export const useCellExecution = ({
           clearRunningCell(
             abortControllersRef,
             autoFocusRef,
-            setRunningCellIds,
+            setRunningCells,
             cellId,
           )
         }
@@ -870,6 +896,9 @@ export const useCellExecution = ({
       runScript,
       runParallel,
       persistSnapshot,
+      claimBarrier,
+      releaseIdleCell,
+      markRunning,
     ],
   )
 
@@ -899,7 +928,7 @@ export const useCellExecution = ({
       const ac = new AbortController()
       controllers[index] = ac
       abortControllersRef.current.set(cellId, controllers)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      markRunning(cellId)
 
       updateCellResult(cellId, index, { type: "running", query: sql })
 
@@ -953,7 +982,7 @@ export const useCellExecution = ({
           clearRunningCell(
             abortControllersRef,
             autoFocusRef,
-            setRunningCellIds,
+            setRunningCells,
             cellId,
           )
         }
@@ -966,6 +995,7 @@ export const useCellExecution = ({
       updateCellResult,
       stampRunHistory,
       persistSnapshot,
+      markRunning,
     ],
   )
 
@@ -982,7 +1012,7 @@ export const useCellExecution = ({
       if (!cell || cell.type === "markdown") return { granted: false }
       const valueAtStart = cell.value
       const modeAtStart = cell.mode
-      const claim = claimBarrier(cellId, externalSignal)
+      const claim = claimBarrier(cellId, externalSignal, cell.result == null)
       let decision: PermissionDecision
       try {
         decision = await requireAllDQL(valueAtStart, (stmt) =>
@@ -1023,7 +1053,7 @@ export const useCellExecution = ({
       clearRunningCell(
         abortControllersRef,
         autoFocusRef,
-        setRunningCellIds,
+        setRunningCells,
         cellId,
       )
     },
@@ -1121,6 +1151,7 @@ export const useCellExecution = ({
 
   return {
     runningCellIds,
+    firstRunCellIds,
     runCell,
     validateForDraw,
     reRunResultAt,
