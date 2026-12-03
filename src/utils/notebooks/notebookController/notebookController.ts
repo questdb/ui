@@ -463,7 +463,7 @@ export const createDexieNotebookController = (
         }
       },
     )
-    emitAgentEdit({ bufferId, cellId: touchedCellId })
+    emitAgentEdit({ bufferId, cellId: touchedCellId }, signal)
     return result
   }
   const mutate: NotebookMutate = (transition) =>

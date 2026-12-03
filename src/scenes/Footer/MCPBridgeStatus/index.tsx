@@ -3,14 +3,22 @@ import styled, { css, keyframes } from "styled-components"
 import type { DefaultTheme } from "styled-components"
 import { PlugsConnectedIcon, PlugsIcon } from "@phosphor-icons/react"
 import { ButtonBase, PopperToggle } from "../../../components"
+import { AgentLogo } from "../../../components/AgentLogo"
+import {
+  chatAgentOf,
+  type ChatAgent,
+} from "../../../utils/localAgent/chatAgents"
 import { useMCPBridge } from "../../../providers/MCPBridgeProvider"
-import { MCPBridgePairPopover } from "./PairPopover"
+import { McpAgentPopover } from "./McpAgentPopover"
+import { ChatAgentPopover } from "./ChatAgentPopover"
+import { chatAgentStatusOf, mcpAgentStatusOf } from "./agentStatus"
 import { AgentChangesPopper } from "./AgentChangesPopper"
 import { useAgentChanges } from "./useAgentChanges"
-import { Tone, accentColor, deriveTone } from "./tone"
+import { Tone, accentColor, deriveTone, pillSuffix } from "./tone"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { statusInfoFocus } from "../../../theme"
+import { useLocalAgent } from "../../../utils/localAgent/LocalAgentContext"
 
 const pulse = keyframes`
   0%, 100% { opacity: 1; }
@@ -90,7 +98,7 @@ const Wrapper = styled(ButtonBase)<PillStyleProps>`
 
   ${(props) => isFlush(props) && flushStyles}
 
-  svg {
+  svg, img {
     color: ${accent};
     flex-shrink: 0;
     ${({ $tone, $blink }) =>
@@ -104,6 +112,7 @@ const Wrapper = styled(ButtonBase)<PillStyleProps>`
 `
 
 type PillProps = {
+  agent: ChatAgent | null
   tone: Tone
   label: string
   title: string
@@ -114,7 +123,7 @@ type PillProps = {
 const Pill = forwardRef<
   HTMLButtonElement,
   PillProps & React.HTMLAttributes<HTMLButtonElement>
->(({ tone, label, title, blink, newChanges, ...rest }, ref) => {
+>(({ agent, tone, label, title, blink, newChanges, ...rest }, ref) => {
   const Icon =
     tone === "connected" || tone === "warning" ? PlugsConnectedIcon : PlugsIcon
   return (
@@ -129,7 +138,11 @@ const Pill = forwardRef<
       $newChanges={newChanges}
       {...rest}
     >
-      <Icon size={15} weight="duotone" />
+      {agent ? (
+        <AgentLogo id={agent.id} size={15} />
+      ) : (
+        <Icon size={15} weight="duotone" />
+      )}
       <span>{label}</span>
     </Wrapper>
   )
@@ -157,35 +170,31 @@ const Announcer = styled.span`
 `
 
 export const MCPBridgeStatus: React.FC = () => {
-  const { status, url, token, versionMismatch } = useMCPBridge()
+  const { status, url, token, versionMismatch, pairedAgent, mcpClient } =
+    useMCPBridge()
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [anchorEl, setAnchorEl] = useState<HTMLDivElement | null>(null)
   const agentChanges = useAgentChanges()
+  const localAgent = useLocalAgent()
   const paired = !!(url && token)
-  const tone = deriveTone(paired, status, versionMismatch)
+  const bridgeTone = deriveTone(paired, status, versionMismatch)
+  // Chat mode: a pairing that brought an agent to chat with.
+  const chatAgent = paired ? (localAgent?.info ?? pairedAgent) : null
+  const chatAgentLabel = chatAgent?.label
+  const agentStatus = chatAgentLabel
+    ? chatAgentStatusOf({
+        agentLabel: chatAgentLabel,
+        agent: localAgent,
+        bridgeTone,
+        versionMismatch,
+      })
+    : mcpAgentStatusOf({ tone: bridgeTone, client: mcpClient, versionMismatch })
+  const tone = agentStatus.tone
 
-  let label: string
-  let title: string
-
-  if (tone === "idle") {
-    label = "MCP not connected"
-    title =
-      "Click to enter MCP credentials manually, or ask Claude / Codex to pair this console."
-  } else if (tone === "connected") {
-    label = "MCP connected"
-    title = "Paired with the MCP server. Click to manage."
-  } else if (tone === "warning") {
-    label = "MCP connected"
-    title =
-      "Connected, but the MCP server version differs from what this console expects. Click to see the upgrade command."
-  } else if (tone === "connecting") {
-    label = "MCP connecting…"
-    title = "Connecting to the MCP server. Click to manage."
-  } else {
-    label = "MCP disconnected"
-    title =
-      "Click to re-enter MCP credentials, or ask Claude for a fresh pairing link."
-  }
+  let label = agentStatus.label
+  let title = `${agentStatus.description} ${
+    tone === "idle" ? "Click to see how." : "Click to manage."
+  }`
 
   const closePopover = useCallback(() => setPopoverOpen(false), [])
 
@@ -203,12 +212,10 @@ export const MCPBridgeStatus: React.FC = () => {
     setPopoverOpen(false)
   }, [agentChanges])
 
-  if (agentChanges.unread) {
-    label = `${label} (new changes)`
-    title = `${title} New agent changes in ${agentChanges.label}.`
-  } else if (tone === "warning") {
-    label = `${label} (outdated)`
-  }
+  const suffix = pillSuffix(agentChanges.unread, bridgeTone)
+  if (suffix) label = `${label} (${suffix})`
+  const changeMessage = `${agentChanges.messagePrefix} ${agentChanges.label}`
+  if (agentChanges.unread) title = `${title} ${changeMessage}.`
 
   return (
     <Container ref={setAnchorEl}>
@@ -219,6 +226,7 @@ export const MCPBridgeStatus: React.FC = () => {
         onToggle={handleToggle}
         trigger={
           <Pill
+            agent={paired ? chatAgentOf(chatAgent ?? mcpClient) : null}
             tone={tone}
             label={label}
             title={title}
@@ -227,24 +235,32 @@ export const MCPBridgeStatus: React.FC = () => {
           />
         }
       >
-        <MCPBridgePairPopover
-          open={popoverOpen}
-          onClose={closePopover}
-          agentChanges={agentChanges}
-        />
+        {chatAgentLabel ? (
+          <ChatAgentPopover
+            open={popoverOpen}
+            onClose={closePopover}
+            agentChanges={agentChanges}
+            agentLabel={chatAgentLabel}
+          />
+        ) : (
+          <McpAgentPopover
+            open={popoverOpen}
+            onClose={closePopover}
+            agentChanges={agentChanges}
+          />
+        )}
       </PopperToggle>
       <AgentChangesPopper
         open={agentChanges.showPopper && !popoverOpen}
         anchorEl={anchorEl}
+        messagePrefix={agentChanges.messagePrefix}
         label={agentChanges.label}
         onView={handleView}
         onDismiss={agentChanges.dismiss}
         onAutoHidePausedChange={agentChanges.setAutoHidePaused}
       />
       <Announcer role="status" aria-live="polite" aria-atomic="true">
-        {agentChanges.hasUnseen
-          ? `New changes from the agent in ${agentChanges.label}`
-          : ""}
+        {agentChanges.hasUnseen ? changeMessage : ""}
       </Announcer>
     </Container>
   )

@@ -170,12 +170,17 @@ describe("chart settings Series and Pie conversion", () => {
     await user.keyboard("{Enter}{Escape}")
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAccessibleName("Series: All (2)")
-    await save()
 
+    // The inferred X is still displayed, and saving series leaves X automatic.
+    expect(screen.getByRole("button", { name: /^X-axis/ })).toHaveAttribute(
+      "title",
+      "bucket",
+    )
+    await save()
     // Then: the real drawer commits both columns, in query order.
     expect(onSave).toHaveBeenCalledOnce()
     expect(onSave).toHaveBeenCalledWith({
-      xColumn: "bucket",
+      xColumn: null,
       queries: [{ type: "bar", yColumns: ["metric", "seen"] }],
     })
   })
@@ -362,6 +367,40 @@ describe("chart settings Pie waiting for its Value", () => {
       yColumns: ["in_stock"],
     })
   })
+
+  it.each(["drawer", "panel"] as const)(
+    "shows the pending Pie before the reference line error in the %s",
+    async (presentation) => {
+      const { user, button, save, choose, onSaveBlocked, onSave } = setup(
+        refreshed,
+        rows,
+        old,
+        presentation,
+      )
+      await user.click(button("+ Add line"))
+      await user.type(screen.getByLabelText("Line 1 label"), "Threshold")
+      await choose("Chart type: Bar", "Pie")
+      await save()
+      expect(pieNote()).toBeVisible()
+      const value = screen.getByLabelText("Line 1 value")
+      expect(value).not.toHaveAttribute("aria-invalid", "true")
+
+      await choose("Chart type: Bar", "Line")
+      await save()
+      expect(value).toHaveFocus()
+      expect(value).toHaveAttribute("aria-invalid", "true")
+      expect(onSaveBlocked.mock.calls).toEqual([
+        ["pie_value_missing"],
+        ["reference_line_without_value"],
+      ])
+      expect(onSave).not.toHaveBeenCalled()
+      await user.type(value, "42")
+      await save()
+      expect(onSave.mock.calls[0]?.[0].referenceLines).toEqual([
+        { value: 42, label: "Threshold" },
+      ])
+    },
+  )
 
   it("drops the waiting Pie on Reset to auto", async () => {
     // Given
