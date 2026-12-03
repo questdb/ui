@@ -1,14 +1,21 @@
 import React, { useEffect } from "react"
+import styled from "styled-components"
 import { ResultGridPanel } from "./ResultGridPanel"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { StatusNotification } from "./StatusNotification"
 import { TabBar } from "./TabBar"
-import { ResultWrapper, SuccessMessage } from "./styles"
+import { ResultWrapper, SuccessMessage, TabSpinner } from "./styles"
 import type { StatementSlotView } from "./statementSlotView"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { useNotebookMode } from "../NotebookProvider"
+
+const PreviewResultWrapper = styled(ResultWrapper)`
+  ${TabSpinner} {
+    display: none;
+  }
+`
 
 type Props = {
   slots: StatementSlotView[]
@@ -52,15 +59,6 @@ export const InlineResultTable: React.FC<Props> = ({
   const activeResult = activeSlot?.result
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
-  const showsTabs = !previewing && slots.length > 1
-  // Above a grid, Preview keeps only a retained batch status or failed
-  // refresh; without a grid the status line is the result itself.
-  const showsStatus =
-    !previewing ||
-    !hasGrid ||
-    retainedResultStatus !== undefined ||
-    activeSlot.refreshError !== undefined
-
   // A run or an error takes the grid away; the drawer session it carried must
   // not bring the drawer back when a later result mounts a grid again.
   useEffect(() => {
@@ -75,9 +73,24 @@ export const InlineResultTable: React.FC<Props> = ({
     )
   }
 
+  // Preview's header owns progress. The result pane keeps settled statuses
+  // without timing or execution controls, even when changing tabs mid-run.
+  const waitingForResult =
+    activeResult?.type === "running" ||
+    (activeResult === null &&
+      activeSlot.refreshing !== null &&
+      activeSlot.refreshError === undefined)
+  const showsStatus =
+    !previewing ||
+    (!waitingForResult &&
+      (!hasGrid ||
+        retainedResultStatus !== undefined ||
+        activeSlot.refreshError !== undefined))
+  const Wrapper = previewing ? PreviewResultWrapper : ResultWrapper
+
   return (
-    <ResultWrapper>
-      {showsTabs && (
+    <Wrapper>
+      {slots.length > 1 && (
         <TabBar
           cellId={cellId}
           slots={slots}
@@ -90,9 +103,18 @@ export const InlineResultTable: React.FC<Props> = ({
         <StatusNotification
           cellId={cellId}
           key={`status-${activeSlot.key}`}
-          slot={activeSlot}
+          slot={
+            previewing
+              ? {
+                  ...activeSlot,
+                  refreshing: null,
+                  fetchedAt: undefined,
+                  timings: undefined,
+                }
+              : activeSlot
+          }
           retainedResultStatus={retainedResultStatus}
-          onCancelQuery={onCancelQuery}
+          onCancelQuery={previewing ? undefined : onCancelQuery}
         />
       )}
 
@@ -114,6 +136,6 @@ export const InlineResultTable: React.FC<Props> = ({
           refreshIntervalMs={refreshIntervalMs}
         />
       )}
-    </ResultWrapper>
+    </Wrapper>
   )
 }
