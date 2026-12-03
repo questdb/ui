@@ -42,6 +42,8 @@ type Props = {
   // per request.
   focusColumn?: string | null
   onFocusHandled?: () => void
+  // A chart shortcut can open an unsaved row until its first edit.
+  previewColumn?: string
 }
 
 /** The cell's column formats: one row per formatted column. */
@@ -54,11 +56,23 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
   colourColumn,
   focusColumn,
   onFocusHandled,
+  previewColumn,
 }) => {
   const entries = Object.entries(formats ?? {})
   const [expanded, setExpanded] = useState<string | null>(
-    focusColumn ?? (entries.length === 1 ? entries[0][0] : null),
+    previewColumn ??
+      focusColumn ??
+      (entries.length === 1 ? entries[0][0] : null),
   )
+  const [removedPreview, setRemovedPreview] = useState<string>()
+  const temporary =
+    previewColumn !== undefined &&
+    previewColumn !== removedPreview &&
+    !Object.hasOwn(formats ?? {}, previewColumn)
+      ? previewColumn
+      : undefined
+  const visibleEntries =
+    temporary === undefined ? entries : [...entries, [temporary, {}] as const]
 
   const groupRef = useRef<HTMLDivElement>(null)
   const toggles = useRef(new Map<string, HTMLButtonElement>())
@@ -101,6 +115,7 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
   }, [focusAfterRemove])
 
   const removeFormat = (column: string) => {
+    if (column === previewColumn) setRemovedPreview(column)
     const columnsWithFormats = entries.map(([name]) => name)
     const index = columnsWithFormats.indexOf(column)
     setFocusAfterRemove({
@@ -111,9 +126,9 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
   }
 
   const setFormat = (column: string, format: ColumnFormat | null) => {
-    const next = { ...formats }
+    const next =
+      format === null ? { ...formats } : { ...formats, [column]: format }
     if (format === null) delete next[column]
-    else next[column] = format
     onChange(Object.keys(next).length > 0 ? next : undefined)
   }
 
@@ -121,10 +136,16 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
   useEffect(() => {
     if (!focusColumn) return
     setExpanded(focusColumn)
-    if (!formats?.[focusColumn]) setFormat(focusColumn, {})
+    if (!Object.hasOwn(formats ?? {}, focusColumn)) setFormat(focusColumn, {})
     onFocusHandled?.()
     // Runs once per request; the parent clears it through onFocusHandled.
   }, [focusColumn])
+
+  useEffect(() => {
+    if (previewColumn === undefined) return
+    setExpanded(previewColumn)
+    toggles.current.get(previewColumn)?.focus()
+  }, [previewColumn])
 
   const targetOf = (column: string) => {
     const type = columns.find((c) => c.name === column)?.type
@@ -133,7 +154,8 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
 
   // Formats change how numbers read and draw arrays as sparklines (grids).
   const unformatted = columns.filter((c) => {
-    if (formats?.[c.name]) return false
+    if (c.name === temporary || Object.hasOwn(formats ?? {}, c.name))
+      return false
     const target = formatTargetOf(c.type)
     return target === "number" || (target === "array" && cellVisuals)
   })
@@ -145,7 +167,7 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
         cells, chart tooltips and axes, and components.
       </Hint>
 
-      {entries.length === 0 && (
+      {visibleEntries.length === 0 && (
         <Text color="contentSecondary" size="xs">
           {columns.length === 0
             ? "Run the cell to choose from its columns."
@@ -153,9 +175,9 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
         </Text>
       )}
 
-      {entries.length > 0 && (
+      {visibleEntries.length > 0 && (
         <ExpandableSettingsList aria-label="Column formats">
-          {entries.map(([column, format]) => {
+          {visibleEntries.map(([column, format]) => {
             const showColour =
               (cellVisuals || colourColumn === column) &&
               columns.some(
@@ -171,13 +193,15 @@ export const ColumnFormatsEditor: React.FC<Props> = ({
                 toggleRef={toggleRefOf(column)}
                 onToggle={() => setExpanded(open ? null : column)}
                 actions={
-                  <IconButton
-                    size="sm"
-                    label={`Remove the format of ${column}`}
-                    onClick={() => removeFormat(column)}
-                  >
-                    <TrashIcon size={14} />
-                  </IconButton>
+                  column !== temporary && (
+                    <IconButton
+                      size="sm"
+                      label={`Remove the format of ${column}`}
+                      onClick={() => removeFormat(column)}
+                    >
+                      <TrashIcon size={14} />
+                    </IconButton>
+                  )
                 }
               >
                 <ColumnFormatFields

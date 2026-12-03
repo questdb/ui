@@ -1028,6 +1028,186 @@ describe("draw settings drawer", () => {
   )
 
   it.each([
+    ["gauge", undefined, "None", "81.25"],
+    ["bullet", { decimals: 1 }, "None", "81.3"],
+    [
+      "stat",
+      { signTone: true },
+      "Green when positive, red when negative",
+      "81.25",
+    ],
+    ["treemap", undefined, "None", "81.25"],
+    ["sunburst", undefined, "None", "81.25"],
+  ] as const)(
+    "opens %s color rules on the numeric source and preserves an untouched format",
+    async (type, format, mode, preview) => {
+      // Given two results with the same alias but different types
+      const formats = format && { value: format }
+      const chart: ChartConfig = {
+        ...effective,
+        visual: {
+          type,
+          source: 1,
+          columns:
+            type === "treemap" || type === "sunburst"
+              ? { path: ["symbol"], value: "price", change: "value" }
+              : { value: "value" },
+        },
+      }
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: chart, formats }}
+          effectiveOverride={chart}
+          onSave={onSave}
+          tabsOverride={[tabs[0], { ...tabs[0], index: 1 }]}
+          statementsOverride={[
+            { columns: [{ name: "value", type: "STRING" }], rows: [["text"]] },
+            {
+              columns: [...columns, { name: "value", type: "DOUBLE" }],
+              rows: [["2026-01-01T00:00:00Z", "BTC", 1, 81.25]],
+            },
+          ]}
+        />,
+      )
+      const drawer = within(await openDrawer())
+
+      // When the author uses the shortcut with a keyboard
+      drawer.getByRole("button", { name: "Edit color rules for value" }).focus()
+      await userEvent.keyboard("{Enter}")
+      expect(
+        drawer.getByRole("tab", { name: "Formats", selected: true }),
+      ).toBeVisible()
+      expect(
+        drawer.getByRole("button", { name: /^value /, expanded: true }),
+      ).toHaveFocus()
+      expect(
+        drawer.getByRole("button", { name: `value: colour: ${mode}` }),
+      ).toBeVisible()
+      expect(drawer.getByText(preview)).toBeVisible()
+      await userEvent.click(drawer.getByRole("tab", { name: "Chart" }))
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+      // Then the original column formats and chart are preserved
+      const saved = savedOf(onSave)
+      expect(saved.formats).toBe(formats)
+      expect(saved.chartConfig).toBe(chart)
+    },
+  )
+
+  it("edits a temporary rule, cancels it, and then saves a rule and a base color", async () => {
+    // Given a Gauge over an unformatted value
+    const chart: ChartConfig = {
+      ...effective,
+      visual: { type: "gauge", source: 0, columns: { value: "price" } },
+    }
+    const onSave = vi.fn<[DrawSettings], void>()
+    const fixture = (saved: DrawSettings) => (
+      <Fixture
+        saved={saved}
+        effectiveOverride={saved.chartConfig}
+        onSave={onSave}
+      />
+    )
+    const { rerender } = renderComponent(fixture({ chartConfig: chart }))
+    let drawer = within(await openDrawer())
+    const editThreshold = async () => {
+      await userEvent.click(
+        drawer.getByRole("button", { name: "Edit color rules for price" }),
+      )
+      await chooseSetting(drawer, /^price: colour: None$/, "By thresholds")
+      fireEvent.change(
+        drawer.getByRole("spinbutton", { name: "price: threshold 1" }),
+        {
+          target: { value: "80" },
+        },
+      )
+    }
+
+    // When the author cancels a threshold edit, then repeats it with a base hue
+    await editThreshold()
+    await userEvent.click(drawer.getByRole("button", { name: "Cancel" }))
+    expect(onSave).not.toHaveBeenCalled()
+    drawer = within(await openDrawer())
+    await chooseHue(drawer, "Base color: Default", "Purple")
+    await editThreshold()
+    await userEvent.click(drawer.getByRole("tab", { name: "Chart" }))
+    expect(
+      drawer.getByRole("button", { name: "Base color: Purple" }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the fallback hue and threshold persist independently
+    const saved = savedOf(onSave)
+    expect(saved.chartConfig.visual?.baseColor).toBe("purple")
+    expect(saved.formats).toEqual({
+      price: { thresholds: [{ value: 80, tone: "positive" }] },
+    })
+
+    // When the base hue is reset, the color rule and mapping survive
+    rerender(fixture(saved))
+    drawer = within(await openDrawer())
+    await chooseHue(drawer, "Base color: Purple", "Default")
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    const [reset] = onSave.mock.calls[1]
+    expect(reset.chartConfig.visual).toEqual(chart.visual)
+    expect(reset.formats).toBe(saved.formats)
+  })
+
+  it("uses the current hierarchy mapping after returning from Formats", async () => {
+    // Given a numeric color mapping and a separate numeric size
+    const chart: ChartConfig = {
+      ...effective,
+      visual: {
+        type: "treemap",
+        source: 0,
+        columns: { path: ["symbol"], value: "size", change: "price" },
+      },
+    }
+    const onSave = vi.fn()
+    const fixture = (resultColumns: StatementRows["columns"]) => (
+      <Fixture
+        saved={{ chartConfig: chart }}
+        effectiveOverride={chart}
+        onSave={onSave}
+        statementsOverride={[
+          {
+            columns: [...resultColumns, { name: "size", type: "DOUBLE" }],
+            rows: [["2026-01-01T00:00:00Z", "BTC", 1, 40]],
+          },
+        ]}
+      />
+    )
+    const { rerender } = renderComponent(fixture(columns))
+    const drawer = within(await openDrawer())
+
+    // When the source temporarily drops the focused column
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Edit color rules for price" }),
+    )
+    rerender(fixture(columns.filter((column) => column.name !== "price")))
+    expect(drawer.getByText("No column has a format yet.")).toBeVisible()
+    rerender(fixture(columns))
+    expect(
+      drawer.queryByRole("button", { name: /^price: colour/ }),
+    ).not.toBeInTheDocument()
+
+    // When the author returns and clears the color mapping
+    await userEvent.click(drawer.getByRole("tab", { name: "Chart" }))
+    await chooseSetting(drawer, /^Color by \(optional\)/, "None")
+
+    // Then the shortcut is gone and a direct Formats visit has no draft row
+    expect(
+      drawer.queryByRole("button", { name: /Edit color rules/ }),
+    ).not.toBeInTheDocument()
+    await userEvent.click(drawer.getByRole("tab", { name: "Formats" }))
+    expect(drawer.getByText("No column has a format yet.")).toBeVisible()
+    expect(
+      drawer.queryByRole("button", { name: /^price: colour/ }),
+    ).not.toBeInTheDocument()
+  })
+
+  it.each([
     ["treemap", "Sunburst", "sunburst"],
     ["sunburst", "Treemap", "treemap"],
   ] as const)(
@@ -1317,7 +1497,9 @@ describe("draw settings drawer", () => {
       const section = drawer
         .getByRole("heading", { name: heading })
         .closest("section")!
-      const fields = within(section).getAllByRole("button")
+      const fields = within(section)
+        .getAllByRole("button")
+        .filter((field) => field.getAttribute("aria-haspopup") === "menu")
       expect(
         fields.map((field) => field.getAttribute("aria-label")?.split(":")[0]),
       ).toEqual(labels)
@@ -1814,6 +1996,7 @@ describe("draw settings drawer", () => {
     expect(
       within(tile)
         .getAllByRole("button")
+        .filter((field) => field.getAttribute("aria-haspopup") === "menu")
         .map((field) => field.getAttribute("aria-label")?.split(":")[0]),
     ).toEqual(["Split into tiles by", "Value", "Time", "Calculation"])
     expect(

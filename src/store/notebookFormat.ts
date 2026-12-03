@@ -9,6 +9,7 @@ import {
   isStatCalculation,
   mappingsFromSeverity,
   hasStateMappings,
+  hasVisualBaseColor,
   isUptimeClass,
   storesVisualColorScale,
   SERIES_COLOR_ROLES,
@@ -233,6 +234,8 @@ export const sanitizeVisualConfig = (
     visual.colorScale = value.colorScale
   if (visual.type === "map" && isHighlightHue(value.pointColor))
     visual.pointColor = value.pointColor
+  if (hasVisualBaseColor(visual.type) && isHighlightHue(value.baseColor))
+    visual.baseColor = value.baseColor
   const pins = sanitizeVisualCategoryColors(value.categoryColors, visual.type)
   if (pins) visual.categoryColors = pins
   if (visual.type === "volumeProfile") {

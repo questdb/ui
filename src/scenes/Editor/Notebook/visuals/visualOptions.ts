@@ -135,7 +135,9 @@ export const gaugeOption = ({
   const span = max - min
   const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
-  const valueColor = tone ? toneColor(tone, colors) : colors.chartSeries1
+  const valueColor = tone
+    ? toneColor(tone, colors)
+    : seriesHue(colors, visual.baseColor, colors.chartSeries1)
   // Keep threshold bands on the track, visible along the inner edge of the fill.
   const bands = thresholdBands(format, min, max)
   const zones: [number, string][] =

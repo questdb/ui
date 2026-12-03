@@ -321,7 +321,7 @@ describe("dispatchTool — dashboard tools", () => {
   })
 
   it.each(["AI", "MCP"] as const)(
-    "round-trips named series, point and category colors through %s notebook tools",
+    "round-trips named series, point, category and base colors through %s notebook tools",
     async (route) => {
       // Given two notebook charts with saved UI colors
       const { state } = mountLive(1, [
@@ -376,6 +376,15 @@ describe("dispatchTool — dashboard tools", () => {
               barColors: [{ source: 1, color: "olive" }],
             },
           },
+        }),
+        cell("reading", "SELECT 81 AS value", {
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [null],
+            visual: { type: "gauge", baseColor: "purple" },
+          },
+          formats: { value: { thresholds: [{ value: 80, tone: "warning" }] } },
         }),
       ])
       const ctx: DispatchContext = {
@@ -437,6 +446,11 @@ describe("dispatchTool — dashboard tools", () => {
       ])
       const priorMap = await chartOf("map")
       expect(priorMap.visual?.point_color).toBe("pink")
+      const priorCell = parsed(await dispatch("get_cell", target("reading")))
+      const priorReading = priorCell.chart_config as Awaited<
+        ReturnType<typeof chartOf>
+      >
+      expect(priorReading.visual?.base_color).toBe("purple")
       const priorProfile = await chartOf("profile")
       expect(priorProfile.visual).toMatchObject({
         category_colors: [
@@ -500,6 +514,28 @@ describe("dispatchTool — dashboard tools", () => {
       expect(cellById(state, "map")?.chartConfig?.visual?.pointColor).toBe(
         "olive",
       )
+      const patchReading = (visual: Record<string, unknown>) =>
+        dispatch("set_cell_visual", { ...target("reading"), visual })
+      const setBase = await patchReading({ type: "gauge", base_color: "pink" })
+      expect(setBase.is_error, setBase.content).not.toBe(true)
+      const patchMax = await patchReading({ type: "gauge", max: 90 })
+      expect(patchMax.is_error, patchMax.content).not.toBe(true)
+      expect((await chartOf("reading")).visual).toMatchObject({
+        base_color: "pink",
+        max: 90,
+      })
+      const invalidBase = await patchReading({
+        type: "stat",
+        base_color: "pink",
+      })
+      expect(invalidBase.is_error).toBe(true)
+      expect(invalidBase.content).toContain("base_color")
+      const clearBase = await patchReading({ type: "gauge", base_color: null })
+      expect(clearBase.is_error, clearBase.content).not.toBe(true)
+      expect((await chartOf("reading")).visual).not.toHaveProperty("base_color")
+      expect(
+        parsed(await dispatch("get_cell", target("reading"))).formats,
+      ).toEqual(priorCell.formats)
       const clearPartitionPins = await dispatch("set_cell_chart_config", {
         ...target("series"),
         queries: [
@@ -586,12 +622,23 @@ describe("dispatchTool — dashboard tools", () => {
             preserve_value: true,
             chart_config: priorProfile,
           },
+          {
+            id: "reading",
+            mode: "draw",
+            preserve_value: true,
+            chart_config: priorReading,
+            formats: priorCell.formats,
+          },
         ],
       })
       expect(applied.is_error, applied.content).not.toBe(true)
       expect(await chartOf("series")).toEqual(priorSeries)
       expect(await chartOf("map")).toEqual(priorMap)
       expect(await chartOf("profile")).toEqual(priorProfile)
+      expect(await chartOf("reading")).toEqual(priorReading)
+      expect(cellById(state, "reading")?.formats).toEqual({
+        value: { thresholds: [{ value: 80, tone: "warning" }] },
+      })
     },
   )
 

@@ -15,6 +15,7 @@ import { Spinner, Text } from "../../../../components"
 import {
   CHART_TYPES,
   VISUAL_TYPES,
+  hasVisualBaseColor,
   type ChartConfig,
   type ChartType,
   type QueryChart,
@@ -61,6 +62,7 @@ import { SettingsTabs } from "../settingsDrawer/SettingsTabs"
 import { useDraftSession } from "../settingsDrawer/useDraftSession"
 import { ColumnFormatsEditor } from "../CellFormats/ColumnFormatsEditor"
 import { columnsAndSamplesOf } from "../CellFormats/formatSummary"
+import { formatTargetOf } from "../../../../utils/formats/columnFormat"
 import {
   InteractionsEditor,
   interactionErrors,
@@ -175,6 +177,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   const [saveAttempted, setSaveAttempted] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [section, setSection] = useState<Section>("chart")
+  const [focusedFormat, setFocusedFormat] = useState<string>()
   // After a save attempt, interaction problems show as the user fixes them.
   const [interactionsChecked, setInteractionsChecked] = useState(false)
   const [serverProblems, setServerProblems] = useState<Partial<
@@ -186,9 +189,36 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     () => normalizeVariables(settings.variables),
     [settings.variables],
   )
+  const visual = draft.kind === "component" ? draft.visual : null
+  const visualSource = visual?.source ?? 0
+  const visualColumns = statements[visualSource]?.columns ?? []
+  const colourRole =
+    visual && isHierarchyVisual(visual.type)
+      ? "change"
+      : visual && (visual.type === "stat" || hasVisualBaseColor(visual.type))
+        ? "value"
+        : undefined
+  const colourMapping =
+    visual && colourRole
+      ? visualColumnsOf(visual, visualColumns)[colourRole]
+      : undefined
+  const colourColumn = visualColumns.find(
+    ({ name, type }) =>
+      name === colourMapping && formatTargetOf(type) === "number",
+  )?.name
+  useEffect(() => {
+    if (focusedFormat !== undefined && focusedFormat !== colourColumn)
+      setFocusedFormat(undefined)
+  }, [focusedFormat, colourColumn])
   const { columns, samples } = useMemo(
-    () => columnsAndSamplesOf(statements),
-    [statements],
+    () =>
+      columnsAndSamplesOf(
+        statements,
+        section === "formats" && colourColumn !== undefined
+          ? { source: visualSource, column: colourColumn }
+          : undefined,
+      ),
+    [statements, section, visualSource, colourColumn],
   )
   // Mounting already open means a remount mid-session: keep the draft.
   const wasOpenRef = useRef(open)
@@ -210,6 +240,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     setActiveIndex(tabs[0]?.index ?? 0)
     setSaveAttempted(false)
     setSection("chart")
+    setFocusedFormat(undefined)
     setInteractionsChecked(false)
     setServerProblems(null)
   }, [open, saved, effective, statements, tabs, updateDraft])
@@ -642,7 +673,10 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           supportsGuides ? SECTIONS : SECTIONS.filter((s) => s.id !== "guides")
         }
         active={section}
-        onChange={setSection}
+        onChange={(next) => {
+          if (next !== "formats") setFocusedFormat(undefined)
+          setSection(next)
+        }}
         ariaLabel="Chart settings sections"
       />
 
@@ -727,16 +761,9 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           columns={columns}
           samples={samples}
           cellVisuals={false}
-          colourColumn={
-            draft.kind === "component" &&
-            draft.visual &&
-            (isHierarchyVisual(draft.visual.type) ||
-              ["stat", "gauge", "bullet"].includes(draft.visual.type))
-              ? visualColumnsOf(
-                  draft.visual,
-                  statements[draft.visual.source ?? 0]?.columns ?? [],
-                )[isHierarchyVisual(draft.visual.type) ? "change" : "value"]
-              : undefined
+          colourColumn={colourColumn}
+          previewColumn={
+            focusedFormat === colourColumn ? focusedFormat : undefined
           }
         />
       )}
@@ -810,6 +837,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
               visual={draft.visual}
               statements={statements}
               onChange={(visual) => updateDraft({ ...draft, visual })}
+              colorRulesColumn={colourColumn}
+              onEditColorRules={(column) => {
+                setFocusedFormat(column)
+                setSection("formats")
+              }}
             />
           )}
 

@@ -314,6 +314,7 @@ export type VisualConfig = {
   mapMode?: MapMode
   colorScale?: HighlightHue
   pointColor?: HighlightHue
+  baseColor?: HighlightHue
   categoryColors?: VisualCategoryColor[]
   barColors?: VolumeBarColor[]
   stateMappings?: StateMapping[]
@@ -331,6 +332,9 @@ export type VisualConfig = {
 // A map keeps its countries ramp while it displays points.
 export const storesVisualColorScale = (type: VisualType) =>
   type === "map" || type === "liquidityHeatmap"
+
+export const hasVisualBaseColor = (type: VisualType) =>
+  type === "gauge" || type === "bullet"
 
 export const CANDLE_ROLES = ["open", "high", "low", "close"] as const
 

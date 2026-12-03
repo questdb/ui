@@ -503,8 +503,17 @@ export const mergeCellChartConfig = (
         categoryColors: previous.categoryColors,
       }),
       ...(previous.barColors?.length && { barColors: previous.barColors }),
+      ...(previous.baseColor && { baseColor: previous.baseColor }),
       ...visual,
     }
+  }
+  if (
+    merged.visual &&
+    Object.hasOwn(merged.visual, "baseColor") &&
+    merged.visual.baseColor === undefined
+  ) {
+    const { baseColor: _cleared, ...rest } = merged.visual
+    merged.visual = rest
   }
   const clearedVisual =
     (base.visual !== undefined && Object.hasOwn(patch, "visual")) ||

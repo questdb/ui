@@ -1171,7 +1171,9 @@ export const dispatchTool = async (
         const baseline = getBufferActionSeq(buffer_id)
         let parsed: ReturnType<typeof parseVisual> | undefined
         try {
-          parsed = visual ? parseVisual(visual, "visual") : undefined
+          parsed = visual
+            ? parseVisual(visual, "visual", { patch: true })
+            : undefined
         } catch (e) {
           if (e instanceof WireError) return validationResult(e.message)
           throw e

@@ -1193,6 +1193,52 @@ describe("sanitizeBuffer", () => {
       expect(saved?.visual).toEqual(chartConfig.visual)
     })
 
+    it("imports Gauge and Bullet base hues with independent column formats", () => {
+      // Given a notebook export with supported, future, and inapplicable base hues
+      const formats = {
+        value: { decimals: 1, thresholds: [{ value: 80, tone: "warning" }] },
+      }
+      const visuals = [
+        { type: "gauge", baseColor: "teal" },
+        { type: "bullet", baseColor: "orange" },
+        { type: "gauge", baseColor: "future" },
+        { type: "stat", baseColor: "pink" },
+      ]
+      const input = {
+        label: "Readings",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: visuals.map((visual, position) => ({
+            id: String(position),
+            position,
+            mode: "draw",
+            value: "SELECT 81 AS value",
+            chartConfig: { xColumn: null, queries: [null], visual },
+            formats,
+          })),
+        },
+      }
+
+      // When importing and reading the next serialized copy
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then valid base hues and existing formats survive independently
+      const cells = second.notebookViewState?.cells ?? []
+      expect(cells.map((cell) => cell.chartConfig?.visual)).toEqual([
+        visuals[0],
+        visuals[1],
+        { type: "gauge" },
+        { type: "stat" },
+      ])
+      expect(cells.map((cell) => cell.formats)).toEqual(
+        visuals.map(() => formats),
+      )
+    })
+
     it("round-trips explicit category text, grouping columns and per-source visual colors", () => {
       // Given an export with dormant choices and future unsupported hues
       const bySymbol = [

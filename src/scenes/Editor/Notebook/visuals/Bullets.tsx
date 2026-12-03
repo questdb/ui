@@ -18,6 +18,7 @@ import {
   type StatementRows,
 } from "./statementRows"
 import type { VisualConfig } from "../CellChart/chartTypes"
+import { seriesHue } from "../CellChart/seriesColors"
 
 // Each row's value against its target (a limit, a budget) on a shared scale:
 // a bar coloured by the value format's thresholds, a marker for the target,
@@ -269,6 +270,11 @@ export const Bullets = ({ read, visual, formats }: Props) => {
   const { rows, valueIdx, targetIdx, labelIdx } = read
   const valueName = rows.columns[valueIdx].name
   const format = formats[valueName]
+  const baseColor = seriesHue(
+    theme.color,
+    visual.baseColor,
+    theme.color.chartSeries1,
+  )
   const min = visual.min ?? 0
   const max = extent
   const span = max - min || 1
@@ -286,7 +292,7 @@ export const Bullets = ({ read, visual, formats }: Props) => {
     const value = toNumber(row[valueIdx])
     const target = targetIdx >= 0 ? toNumber(row[targetIdx]) : null
     const tone = toneOf(value, format)
-    const color = tone ? toneColor(tone, theme.color) : theme.color.chartSeries1
+    const color = tone ? toneColor(tone, theme.color) : baseColor
     const status = statusOf(tone)
     const statusTextColor =
       toneTextColor(tone, theme.color) ?? theme.color.contentPrimary

@@ -1,7 +1,7 @@
 import { FieldError } from "../settingsDrawer/validationStyles"
 import React, { useMemo } from "react"
 import styled, { useTheme } from "styled-components"
-import { Checkbox, Input, Text } from "../../../../components"
+import { Button, Checkbox, Input, Text } from "../../../../components"
 import type { VisualColumns, VisualConfig, OrderBookConfig } from "./chartTypes"
 import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
@@ -19,6 +19,7 @@ import { SeriesColorSwatch } from "./SeriesColorSwatch"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import {
   CANDLE_ROLES,
+  hasVisualBaseColor,
   hasStateMappings,
   STAT_CALCULATIONS,
   isStatCalculation,
@@ -63,6 +64,13 @@ const Shape = styled(Text)`
   line-height: 1.4;
 `
 
+const ColorControls = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.2rem;
+`
+
 const accepts = (kind: RoleKind, type: string) => {
   if (kind === "timestamp")
     return ["TIMESTAMP", "TIMESTAMP_NS"].includes(type.toUpperCase())
@@ -79,6 +87,8 @@ type Props = {
   queries: string[]
   statements: (StatementRows | null)[]
   onChange: (next: VisualConfig) => void
+  colorRulesColumn?: string
+  onEditColorRules: (column: string) => void
 }
 
 /** The settings of a component: its type, the columns it reads, its options. */
@@ -88,6 +98,8 @@ export const ComponentSettings: React.FC<Props> = ({
   queries,
   statements,
   onChange,
+  colorRulesColumn,
+  onEditColorRules,
 }) => {
   const { color } = useTheme()
   const trades = visual.footprintTrades
@@ -266,6 +278,44 @@ export const ComponentSettings: React.FC<Props> = ({
           column={mappedColumns.region}
         />
       )}
+      {colorRulesColumn !== undefined &&
+        (spec.path ? role.role === "change" : role.role === "value") && (
+          <>
+            <ColorControls>
+              {hasVisualBaseColor(visual.type) && (
+                <CheckboxRow as="div">
+                  <SeriesColorSwatch
+                    label="Base color"
+                    defaultColor={color.chartSeries1}
+                    value={visual.baseColor}
+                    onChange={(hue) => {
+                      const next = { ...visual }
+                      if (hue) next.baseColor = hue
+                      else delete next.baseColor
+                      onChange(next)
+                    }}
+                  />
+                  Base color
+                </CheckboxRow>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => onEditColorRules(colorRulesColumn)}
+              >
+                Edit color rules for {colorRulesColumn}
+              </Button>
+            </ColorControls>
+            {(spec.path || hasVisualBaseColor(visual.type)) && (
+              <Text color="contentSecondary" size="xs">
+                {spec.path
+                  ? "Values without a matching rule use their group color."
+                  : "Values without a matching rule use the base color."}
+              </Text>
+            )}
+          </>
+        )}
       {scaleKind &&
         role.role === "value" &&
         columns.some(
@@ -488,11 +538,6 @@ export const ComponentSettings: React.FC<Props> = ({
               </Field>
             ))}
           </Row>
-        )}
-        {spec.path && mappedColumns.change && (
-          <Text color="contentSecondary" size="xs">
-            Set colors for {mappedColumns.change} in Formats.
-          </Text>
         )}
         {book &&
           field(

@@ -4,6 +4,10 @@ import React from "react"
 import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
+import { ThemeProvider } from "styled-components"
+import { darkTheme, lightTheme } from "../../../../theme"
+import { Bullets, bulletRows } from "./Bullets"
+import type { VisualConfig } from "../CellChart/chartTypes"
 import {
   MAX_ORDER_BOOK_LEVELS,
   OrderBook,
@@ -32,6 +36,55 @@ const bookRows = (
 })
 
 describe("dashboard visuals", () => {
+  it.each([lightTheme, darkTheme])(
+    "uses base and sign hues for Bullet fills while keeping targets independent",
+    (theme) => {
+      // Given three rows on either side of zero with a shared target
+      const visual: VisualConfig = {
+        type: "bullet",
+        min: -10,
+        max: 10,
+        baseColor: "purple",
+      }
+      const read = bulletRows(visual, {
+        columns: [
+          { name: "label", type: "SYMBOL" },
+          { name: "value", type: "DOUBLE" },
+          { name: "target", type: "DOUBLE" },
+        ],
+        rows: [
+          ["East", -2, 5],
+          ["North", 0, 5],
+          ["West", 2, 5],
+        ],
+      })
+      if ("error" in read) throw new Error(read.error)
+
+      // When the bars draw using the value column's sign rule
+      const { container } = renderComponent(
+        <ThemeProvider theme={theme}>
+          <Bullets
+            read={read}
+            visual={visual}
+            formats={{ value: { signTone: true } }}
+          />
+        </ThemeProvider>,
+      )
+
+      // Then the neutral row uses the base hue, and every target has its own hue and position
+      const fills = container.querySelectorAll('i[style*="width"]')
+      expect(fills).toHaveLength(3)
+      expect(fills[0]).toHaveStyle({ background: theme.color.chartDown })
+      expect(fills[1]).toHaveStyle({ background: theme.color.dataSeries6 })
+      expect(fills[2]).toHaveStyle({ background: theme.color.chartUp })
+      const targets = container.querySelectorAll('i[style="left: 75%;"]')
+      expect(targets).toHaveLength(3)
+      targets.forEach((target) => {
+        expect(target).toHaveStyle({ background: theme.color.contentPrimary })
+      })
+    },
+  )
+
   it("reads named book columns in either order and refuses anonymous columns", () => {
     const columns = [
       { name: "size", type: "LONG" },

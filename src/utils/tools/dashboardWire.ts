@@ -18,6 +18,7 @@ import {
   isStatCalculation,
   mappingsFromSeverity,
   hasStateMappings,
+  hasVisualBaseColor,
   isUptimeClass,
   stateMappingProblem,
   storesVisualColorScale,
@@ -79,6 +80,7 @@ export type VisualWire = {
   map_mode?: string | null
   color_scale?: VisualConfig["colorScale"] | null
   point_color?: VisualConfig["pointColor"] | null
+  base_color?: VisualConfig["baseColor"] | null
   category_colors?:
     | (Omit<NonNullable<VisualConfig["categoryColors"]>[number], "to"> & {
         to?: string | null
@@ -103,7 +105,11 @@ export type VisualWire = {
   severity?: { state: string; level: string }[] | null
 }
 
-export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
+export const parseVisual = (
+  wire: VisualWire,
+  at: string,
+  { patch = false } = {},
+): VisualConfig => {
   if (!(VISUAL_TYPES as readonly string[]).includes(wire.type))
     fail(`${at}.type must be one of ${VISUAL_TYPES.join(", ")}.`)
   const visual: VisualConfig = { type: wire.type as VisualConfig["type"] }
@@ -123,6 +129,20 @@ export const parseVisual = (wire: VisualWire, at: string): VisualConfig => {
         `${at}.point_color requires World map and a named color.`,
       )
     visual.pointColor = wire.point_color
+  }
+  if (wire.base_color != null) {
+    if (!hasVisualBaseColor(visual.type) || !isHighlightHue(wire.base_color))
+      throw new WireError(
+        `${at}.base_color requires Gauge or Bullet bars and a named color.`,
+      )
+    visual.baseColor = wire.base_color
+  } else if (
+    patch &&
+    wire.base_color === null &&
+    hasVisualBaseColor(visual.type)
+  ) {
+    // An absent patch field keeps the saved hue; an explicit null clears it.
+    visual.baseColor = undefined
   }
   if (wire.category_colors != null) {
     const pins = sanitizeVisualCategoryColors(wire.category_colors, visual.type)
@@ -328,6 +348,7 @@ export const visualToWire = (visual: VisualConfig) => ({
   ...(visual.mapMode && { map_mode: visual.mapMode }),
   ...(isHighlightHue(visual.colorScale) && { color_scale: visual.colorScale }),
   ...(isHighlightHue(visual.pointColor) && { point_color: visual.pointColor }),
+  ...(isHighlightHue(visual.baseColor) && { base_color: visual.baseColor }),
   ...(visual.categoryColors?.length && {
     category_colors: visual.categoryColors.map((pin) => ({
       ...pin,

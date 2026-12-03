@@ -1418,6 +1418,47 @@ describe("sankeyOption", () => {
 })
 
 describe("gaugeOption", () => {
+  it.each([lightColors, darkColors])(
+    "uses the base hue or a matching rule for the arc while preserving the zones",
+    (colors) => {
+      // Given a Gauge with a threshold at 80 and an explicit base hue
+      const formats = {
+        value: { thresholds: [{ value: 80, tone: "warning" as const }] },
+      }
+      const render = (value: number, format = formats.value) => {
+        const { option } = gaugeOption({
+          visual: { type: "gauge", min: -100, max: 100, baseColor: "purple" },
+          statements: [rows([["value", "DOUBLE"]], [[value]])],
+          colors,
+          formats: { value: format },
+        })
+        return series(option)[0]
+      }
+
+      // When the reading crosses the threshold
+      const below = render(79)
+      const at = render(80)
+
+      // Then only the progress hue changes; the threshold zones keep their colors
+      expect(below.progress).toMatchObject({
+        itemStyle: { color: colors.dataSeries6 },
+      })
+      expect(at.progress).toMatchObject({
+        itemStyle: { color: colors.statusWarning },
+      })
+      const zones = {
+        lineStyle: {
+          color: [
+            [0.9, withAlpha(colors.contentMuted, 0.55)],
+            [1, withAlpha(colors.statusWarning, 0.55)],
+          ],
+        },
+      }
+      expect(below.axisLine).toMatchObject(zones)
+      expect(at.axisLine).toMatchObject(zones)
+    },
+  )
+
   it("reads a named parameterized QuestDB DECIMAL alongside an integer", () => {
     const rendered = gaugeOption({
       visual: { type: "gauge", columns: { value: "reading" } },

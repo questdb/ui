@@ -160,23 +160,26 @@ type Rows = {
   rows: unknown[][]
 } | null
 
-/** Every column of the results once by name, and a value of each to preview. */
+/** Every column once by name, using the mapped source for the mark's format. */
 export const columnsAndSamplesOf = (
   results: Rows[],
+  preferred?: { source: number; column: string },
 ): {
   columns: { name: string; type: string }[]
   samples: Record<string, unknown>
 } => {
   const columns: { name: string; type: string }[] = []
-  const samples: Record<string, unknown> = {}
-  for (const result of results) {
-    if (!result) continue
+  const samples = Object.create(null) as Record<string, unknown>
+  results.forEach((result, source) => {
+    if (!result) return
     result.columns.forEach((column, i) => {
+      if (preferred?.column === column.name && preferred.source !== source)
+        return
       if (!columns.some((c) => c.name === column.name)) columns.push(column)
       if (samples[column.name] !== undefined) return
       const row = result.rows.find((r) => r[i] !== null && r[i] !== undefined)
       if (row) samples[column.name] = row[i]
     })
-  }
+  })
   return { columns, samples }
 }
