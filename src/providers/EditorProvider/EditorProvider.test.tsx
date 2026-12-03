@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import {
   afterEach,
   beforeAll,
@@ -37,6 +39,9 @@ import { notebookErrorHint } from "../../utils/notebooks/notebookToolMessages"
 import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
 import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
+import { TabGroupList } from "../../scenes/TabsPanel/TabGroupList"
+import { Tabs } from "../../scenes/Editor/Monaco/tabs"
+import rootReducer from "../../store/reducers"
 import { StoreKey } from "../../utils/localStorage/types"
 import { monitoringTemplateId } from "../../utils/monitoring/identity"
 import type { MonitoringTarget } from "../../utils/monitoring/types"
@@ -2358,6 +2363,77 @@ describe("EditorProvider: reload during a preview", () => {
     // Then the editor shows P's own text, so typing cannot save X's into P
     expect(editor.activeBuffer.id).toBe(closed)
     expect(model.getValue()).toBe("select P")
+  })
+})
+
+describe("EditorProvider: selecting a closed tab's preview", () => {
+  it("reselects the visible preview from the tab bar without reopening the stored tab", async () => {
+    // Given a closed SQL tab opened as a preview from the Tabs panel
+    const [, closed] = await seed([
+      { label: "Pinned SQL", value: "select 1" },
+      {
+        label: "Closed SQL",
+        value: "select 2",
+        archived: true,
+        archivedAt: 1,
+        position: -1,
+      },
+    ])
+    // jsdom does not draw the tab bar's decorative canvas.
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    const TabLists = () => {
+      const { buffers } = useEditor()
+      return (
+        <>
+          <Tabs />
+          <TabGroupList rows={buffers.filter((buffer) => buffer.archived)} />
+        </>
+      )
+    }
+    renderProvider(
+      {},
+      false,
+      <Provider store={createStore(rootReducer)}>
+        <TabLists />
+      </Provider>,
+    )
+    fireEvent.click(await screen.findByRole("treeitem", { name: "Closed SQL" }))
+    await screen.findByRole("tab", { name: "Closed SQL", selected: true })
+    expect(await db.buffers.get(closed)).toMatchObject({ archived: true })
+    expect((await db.buffers.get(closed))?.isTemporary).toBeUndefined()
+
+    const select = (name: string) => {
+      const handle = within(screen.getByRole("tab", { name })).getByRole(
+        "presentation",
+      )
+      // The drag handle selects on primary pointer down, not click.
+      fireEvent(
+        handle,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      )
+      fireEvent(
+        document,
+        new MouseEvent("pointerup", { bubbles: true, button: 0 }),
+      )
+    }
+
+    // When the user switches to the pinned tab, then back to the visible preview
+    select("Pinned SQL")
+    await screen.findByRole("tab", { name: "Pinned SQL", selected: true })
+    expect(
+      screen.getByRole("tab", { name: "Closed SQL", selected: false }),
+    ).toBeVisible()
+    select("Closed SQL")
+
+    // Then the closed SQL is shown as a preview and the stored row stays closed
+    await screen.findByRole("tab", { name: "Closed SQL", selected: true })
+    expect(editor.activeBuffer).toMatchObject({
+      id: closed,
+      value: "select 2",
+      isTemporary: true,
+    })
+    expect(await db.buffers.get(closed)).toMatchObject({ archived: true })
+    expect((await db.buffers.get(closed))?.isTemporary).toBeUndefined()
   })
 })
 

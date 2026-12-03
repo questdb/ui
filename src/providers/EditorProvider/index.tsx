@@ -182,6 +182,8 @@ export type EditorContext = {
   getActiveBuffer: () => Buffer
   getActiveBufferId: () => Buffer["id"]
   getTabsDisabled: () => boolean
+  // The live closed-tab preview, available only when a provider is mounted.
+  getPreviewedBufferId?: () => number | null
   setActiveBuffer: (
     buffer: Buffer,
     options?: {
@@ -490,8 +492,17 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   const monacoRef = useRef<Monaco>(null)
   const executionRefs = useRef<ExecutionRefs>({})
   const [loadedMonaco, setLoadedMonaco] = useState<Monaco | null>(null)
-  const [temporaryBufferId, setTemporaryBufferId] = useState<number | null>(
-    null,
+  const [temporaryBufferId, setTemporaryBufferIdState] = useState<
+    number | null
+  >(null)
+  const temporaryBufferIdRef = useRef<number | null>(null)
+  const setTemporaryBufferId = useCallback((id: number | null) => {
+    temporaryBufferIdRef.current = id
+    setTemporaryBufferIdState(id)
+  }, [])
+  const getPreviewedBufferId = useCallback(
+    () => temporaryBufferIdRef.current,
+    [],
   )
   const [tabsDisabled, setTabsDisabledState] = useState(false)
   const tabsDisabledRef = useRef(false)
@@ -1821,6 +1832,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         getActiveBuffer,
         getActiveBufferId,
         getTabsDisabled,
+        getPreviewedBufferId,
         setActiveBuffer,
         takeNotebookBatch,
         notebookBatchQueued,

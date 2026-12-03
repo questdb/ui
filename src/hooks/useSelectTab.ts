@@ -4,23 +4,29 @@ import { toastScriptRunning } from "../providers/EditorProvider/scriptRunningToa
 import { bufferStore } from "../store/buffers"
 
 // What selecting a tab in the tab bar does, shared by the "View" of a notebook
-// that became ready in the background. The tab is read from storage: a View
-// clicked after the tab was deleted or closed does nothing. While a script
-// locks the tabs (the tab on screen is running it), the switch is refused
-// with the script-running notice.
+// that became ready in the background. Read fresh stored data to reject
+// deleted tabs and closed tabs without a visible preview.
 export const useSelectTab = () => {
-  const { getTabsDisabled, setActiveBuffer } = useEditor()
+  const { getPreviewedBufferId, getTabsDisabled, setActiveBuffer } = useEditor()
+
   return useCallback(
     async (bufferId: number): Promise<void> => {
       const tab = await bufferStore.getById(bufferId)
-      // A closed tab's preview (isTemporary) is in the tab bar.
-      if (!tab || (tab.archived && !tab.isTemporary)) return
+      if (!tab) return
+      const isStillPreviewed = () => getPreviewedBufferId?.() === bufferId
+      const isTemporary = tab.archived === true && isStillPreviewed()
+      if (tab.archived && !isTemporary) return
       if (getTabsDisabled()) {
         toastScriptRunning("Open the tab once it finishes.")
         return
       }
-      await setActiveBuffer(tab, { canActivate: () => !getTabsDisabled() })
+      const target =
+        isTemporary || tab.isTemporary ? { ...tab, isTemporary } : tab
+      await setActiveBuffer(target, {
+        canActivate: () =>
+          !getTabsDisabled() && (!isTemporary || isStillPreviewed()),
+      })
     },
-    [getTabsDisabled, setActiveBuffer],
+    [getPreviewedBufferId, getTabsDisabled, setActiveBuffer],
   )
 }
