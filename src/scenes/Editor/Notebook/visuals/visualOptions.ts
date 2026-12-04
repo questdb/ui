@@ -1233,15 +1233,18 @@ export const volumeProfileOption = ({
   const highlighted = visual.highlightHighest !== false ? poc : -1
   type BarItem = {
     value: number | null | [number | null, number]
+    exactVolume: string | null
     pick: MarkPick
   }
   const dataByGroup = new Map(groups.map((group) => [group, [] as BarItem[]]))
   levels.forEach((level, index) => {
     for (const [group, segment] of level.segments) {
-      const value =
-        segment.volume === null ? null : Number(comparableText(segment.volume))
+      const exactVolume =
+        segment.volume === null ? null : comparableText(segment.volume)
+      const value = exactVolume === null ? null : Number(exactVolume)
       dataByGroup.get(group)!.push({
         value: splitIndex >= 0 ? [value, index] : value,
+        exactVolume,
         pick: pickOf(visual.source ?? 0, segment.rows, priceIdx),
       })
     }
@@ -1258,23 +1261,38 @@ export const volumeProfileOption = ({
   const barHue = visual.barColors?.find(
     (entry) => entry.source === source,
   )?.color
-  const series = groups.map((group, index) => ({
-    type: "bar",
-    name: pins ? volumeGroupName(group) : rows.columns[volumeIndex].name,
-    ...(groups.length > 1 && { stack: "volume" }),
-    ...(splitIndex >= 0 && { encode: { x: 0, y: 1, tooltip: [0] } }),
-    itemStyle: {
-      color: seriesHue(
-        colors,
-        pins
-          ? (pins.get(group) ?? (group === null ? pins.get("") : undefined))
-          : barHue,
-        tones[index % tones.length],
-      ),
-    },
-    barCategoryGap: "12%",
-    data: dataByGroup.get(group)!,
-  }))
+  const series = groups.map((group, index) => {
+    const data = dataByGroup.get(group)!
+    return {
+      type: "bar",
+      name: pins ? volumeGroupName(group) : rows.columns[volumeIndex].name,
+      ...(groups.length > 1 && { stack: "volume" }),
+      ...(splitIndex >= 0 && { encode: { x: 0, y: 1, tooltip: [0] } }),
+      tooltip: {
+        // ECharts supplies the raw index within this series, even for sparse stacks.
+        valueFormatter: (_value: unknown, dataIndex: number) => {
+          const exact = data[dataIndex]?.exactVolume
+          if (exact == null) return "-"
+          return echarts.format.addCommas(
+            exact.includes(".")
+              ? exact.replace(/0+$/, "").replace(/\.$/, "")
+              : exact,
+          )
+        },
+      },
+      itemStyle: {
+        color: seriesHue(
+          colors,
+          pins
+            ? (pins.get(group) ?? (group === null ? pins.get("") : undefined))
+            : barHue,
+          tones[index % tones.length],
+        ),
+      },
+      barCategoryGap: "12%",
+      data,
+    }
+  })
   return {
     option: {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },

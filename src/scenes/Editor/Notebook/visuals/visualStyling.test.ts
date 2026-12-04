@@ -1409,6 +1409,63 @@ describe("volumeProfileOption", () => {
       { markLine: { data: [{ yAxis: 1 }] } },
     ])
   })
+  it("shows exact aggregated quantities for single and split volume bars", () => {
+    // Given trades with exact sums and sparse split groups
+    const statements = [
+      rows(
+        [
+          ["price", "DOUBLE"],
+          ["qty", "DECIMAL(38,17)"],
+          ["side", "SYMBOL"],
+        ],
+        [
+          [101.25, "9007199254740992", "buy"],
+          [101.25, "1", "buy"],
+          [101.25, "2", "sell"],
+          [102, "1.23456789012345678", "sell"],
+          [100, null, "buy"],
+        ],
+      ),
+    ]
+
+    // When ECharts reads the tooltip values by each series' raw data index
+    const tooltipValues = (group?: "side") => {
+      const { option } = volumeProfileOption({
+        ...common,
+        statements,
+        visual: {
+          type: "volumeProfile",
+          columns: { price: "price", value: "qty", group },
+        },
+      })
+      const bars = option?.series as {
+        name: string
+        data: { value: number | null | [number | null, number] }[]
+        tooltip?: {
+          valueFormatter: (value: number | null, i: number) => string
+        }
+      }[]
+      return bars.map(({ name, data, tooltip }) => [
+        name,
+        ...data.map(({ value }, i) => {
+          const weight = Array.isArray(value) ? value[0] : value
+          return (
+            tooltip?.valueFormatter(weight, i) ??
+            echarts.format.addCommas(weight ?? "-")
+          )
+        }),
+      ])
+    }
+
+    // Then each hover value retains its digits, including the split subtotals.
+    expect(tooltipValues()).toEqual([
+      ["qty", "1.23456789012345678", "9,007,199,254,740,995", "-"],
+    ])
+    expect(tooltipValues("side")).toEqual([
+      ["buy", "9,007,199,254,740,993", "-"],
+      ["sell", "1.23456789012345678", "2"],
+    ])
+  })
   it("keeps raw price metadata in split and single volume bars", () => {
     const statements = [
       rows(
