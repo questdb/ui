@@ -421,7 +421,7 @@ const CellForMode: React.FC<CellViewProps> = ({
 }
 
 const CellView: React.FC<CellViewProps> = (props) => (
-  <CellViewportScope>
+  <CellViewportScope cellId={props.cell.id}>
     <CellForMode {...props} />
   </CellViewportScope>
 )
@@ -781,31 +781,24 @@ const REVEAL_FLASH_MS = 2000
 const withNotebookCellNode = (
   cellId: string,
   apply: (node: HTMLElement) => void,
-  attempt = 0,
-): void => {
-  const node = document.querySelector<HTMLElement>(
-    `[data-notebook-cell][data-cell-id="${CSS.escape(cellId)}"]`,
-  )
-  if (node) {
-    apply(node)
-  } else if (attempt < REVEAL_SCROLL_RETRIES) {
-    requestAnimationFrame(() =>
-      withNotebookCellNode(cellId, apply, attempt + 1),
+): (() => void) => {
+  let frame: number | undefined
+  const find = (attempt: number) => {
+    frame = undefined
+    const node = document.querySelector<HTMLElement>(
+      `[data-notebook-cell][data-cell-id="${CSS.escape(cellId)}"]`,
     )
+    if (node) {
+      apply(node)
+    } else if (attempt < REVEAL_SCROLL_RETRIES) {
+      frame = requestAnimationFrame(() => find(attempt + 1))
+    }
+  }
+  find(0)
+  return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
   }
 }
-
-const scrollNotebookCellIntoView = (cellId: string): void =>
-  withNotebookCellNode(cellId, (node) =>
-    node.scrollIntoView({ block: "center" }),
-  )
-
-// Preview has no editor to flash the match in, so the whole cell glows.
-const flashNotebookCell = (cellId: string): void =>
-  withNotebookCellNode(cellId, (node) => {
-    node.dataset.revealed = "true"
-    window.setTimeout(() => delete node.dataset.revealed, REVEAL_FLASH_MS)
-  })
 
 // Cell geometry derives synchronously from stored heights + lastRunStatus, so
 // the restored position is exact on the first frame — no waiting on result
@@ -816,7 +809,9 @@ const useScrollFocusedCellIntoViewOnOpen = (focusedCellId: string | null) => {
   useEffect(() => {
     const cellId = focusedOnOpenRef.current
     if (!cellId || getPendingReveal()) return
-    scrollNotebookCellIntoView(cellId)
+    return withNotebookCellNode(cellId, (node) =>
+      node.scrollIntoView({ block: "center" }),
+    )
   }, [])
 }
 
@@ -845,6 +840,15 @@ const useNotebookSearchReveal = () => {
     // Monaco/Metrics reset isNavigatingFromSearchRef on mount; notebooks must too.
     isNavigatingFromSearchRef.current = false
 
+    const flashTimers = new Map<HTMLElement, number>()
+    let cancelScroll: (() => void) | undefined
+    const clearFlash = (node: HTMLElement) => {
+      const timer = flashTimers.get(node)
+      if (timer !== undefined) window.clearTimeout(timer)
+      flashTimers.delete(node)
+      delete node.dataset.revealed
+    }
+
     const applyReveal = () => {
       const request = getPendingReveal()
       if (!request || request.bufferId !== bufferId) return
@@ -855,16 +859,23 @@ const useNotebookSearchReveal = () => {
       ) {
         setMaximizedCellId(null)
       }
-      if (notebookModeRef.current === "preview") {
-        if (request.mode === "edit") {
-          setNotebookMode("edit")
-        } else {
-          consumeReveal(request.token)
-          flashNotebookCell(request.cellId)
-        }
-      }
+      const previewing = notebookModeRef.current === "preview"
+      const flash = previewing && request.mode === "highlight"
+      if (previewing && request.mode === "edit") setNotebookMode("edit")
+      if (flash) consumeReveal(request.token)
       setFocusedCell(request.cellId)
-      scrollNotebookCellIntoView(request.cellId)
+      cancelScroll?.()
+      cancelScroll = withNotebookCellNode(request.cellId, (node) => {
+        node.scrollIntoView({ block: "center" })
+        if (!flash) return
+        // Preview highlights the whole cell. Restart only this node's timer.
+        clearFlash(node)
+        node.dataset.revealed = "true"
+        flashTimers.set(
+          node,
+          window.setTimeout(() => clearFlash(node), REVEAL_FLASH_MS),
+        )
+      })
       // SQL cell matches flash in their own editor (which consumes the request);
       // markdown/chart matches have no in-editor consumer, so clear here.
       if (
@@ -877,8 +888,11 @@ const useNotebookSearchReveal = () => {
 
     applyReveal()
     eventBus.subscribe(EventType.NOTEBOOK_REVEAL_CELL, applyReveal)
-    return () =>
+    return () => {
       eventBus.unsubscribe(EventType.NOTEBOOK_REVEAL_CELL, applyReveal)
+      cancelScroll?.()
+      for (const node of flashTimers.keys()) clearFlash(node)
+    }
   }, [
     bufferId,
     getCellsSnapshot,

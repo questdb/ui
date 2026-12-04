@@ -127,6 +127,7 @@ import { clearChartLegends } from "./cellVirtualization/chartLegendStore"
 import { clearSettingsDrawerSessions } from "./settingsDrawer/settingsDrawerSessions"
 import { createResultTrendStore } from "./result-table/resultTrendStore"
 import { captureResultTrends } from "./result-table/resultTrendCapture"
+import { NotebookViewportScope } from "./result-table/CellViewportScope"
 import { ResultTrendProvider } from "./result-table/ResultTrendContext"
 import type { CellVirtualizationEngine } from "./cellVirtualization/cellVirtualizationEngine"
 import {
@@ -1496,7 +1497,9 @@ export const NotebookProvider: React.FC<{
               <CellVirtualizationProvider value={cellVirtualizationEngine}>
                 <CellResultHydrationProvider value={resultHydration}>
                   <ResultTrendProvider value={resultTrendStore}>
-                    {children}
+                    <NotebookViewportScope cells={store.cells}>
+                      {children}
+                    </NotebookViewportScope>
                     <SharedSqlConfirmationDialog
                       confirmation={sharedConfirmation}
                       onConfirm={() => sharedConfirmation?.respond(true)}
