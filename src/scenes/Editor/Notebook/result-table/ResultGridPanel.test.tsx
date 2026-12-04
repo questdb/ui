@@ -104,7 +104,9 @@ describe("dashboard grid", () => {
     )
   })
 
-  it("highlights a price change on the correct stable row after server rows reorder", () => {
+  it("highlights and binds the correct stable row after server rows reorder", () => {
+    // Given a stable grid whose price highlights and click binding follow the symbol
+    const setVariableValues = vi.fn()
     const store = createResultTrendStore()
     const viewportStore = createResultGridViewportStore()
     const panel = (
@@ -125,45 +127,59 @@ describe("dashboard grid", () => {
           cellColumns={columns}
           viewportStore={viewportStore}
           highlightConfig={highlightConfig}
+          interactions={{ click: { variable: "sel", column: "symbol" } }}
           refreshIntervalMs={undefined}
           gridMode={gridMode}
         />
       </ResultTrendProvider>
     )
-    const first = frame([
-      ["BTC", 1],
-      ["ETH", 2],
-    ])
-    store.capture("trades", "prices", first, ["symbol"], {
-      at: 0,
-      restored: false,
-    })
-    const { rerender } = renderComponent(panel(first))
+    notebook.actions = { setVariableValues }
+    try {
+      const first = frame([
+        ["BTC", 1],
+        ["ETH", 2],
+      ])
+      store.capture("trades", "prices", first, ["symbol"], {
+        at: 0,
+        restored: false,
+      })
+      const { rerender } = renderComponent(panel(first))
 
-    const next = frame([
-      ["ETH", 2],
-      ["BTC", 10],
-    ])
-    store.capture("trades", "prices", next, ["symbol"], {
-      at: 1,
-      restored: false,
-    })
-    rerender(panel(next))
+      // When a refresh returns the same symbols in reverse order
+      const next = frame([
+        ["ETH", 2],
+        ["BTC", 10],
+      ])
+      store.capture("trades", "prices", next, ["symbol"], {
+        at: 1,
+        restored: false,
+      })
+      rerender(panel(next))
 
-    expect(
-      screen.getAllByRole("gridcell").map((cell) => cell.textContent),
-    ).toEqual(["BTC", "10.0▲", "ETH", "2.0"])
-    expect(
-      screen.getByText("10.0").closest('[role="gridcell"]'),
-    ).toHaveAttribute("data-highlight-color", "dataPositive")
-    expect(
-      screen.getByText("2.0").closest('[role="gridcell"]'),
-    ).not.toHaveAttribute("data-highlight-color")
+      // Then BTC stays first and shows the price increase
+      expect(
+        screen.getAllByRole("gridcell").map((cell) => cell.textContent),
+      ).toEqual(["BTC", "10.0▲", "ETH", "2.0"])
+      expect(
+        screen.getByText("10.0").closest('[role="gridcell"]'),
+      ).toHaveAttribute("data-highlight-color", "dataPositive")
+      expect(
+        screen.getByText("2.0").closest('[role="gridcell"]'),
+      ).not.toHaveAttribute("data-highlight-color")
 
-    rerender(panel(next, "stream"))
-    expect(
-      screen.getAllByRole("gridcell").map((cell) => cell.textContent),
-    ).toEqual(["ETH", "2.0", "BTC", "10.0▲"])
+      // When the user clicks BTC's updated price
+      fireEvent.click(screen.getByRole("gridcell", { name: "10.0" }))
+
+      // Then the binding writes the displayed row's symbol
+      expect(setVariableValues.mock.calls).toEqual([[{ sel: "'BTC'" }]])
+
+      rerender(panel(next, "stream"))
+      expect(
+        screen.getAllByRole("gridcell").map((cell) => cell.textContent),
+      ).toEqual(["ETH", "2.0", "BTC", "10.0▲"])
+    } finally {
+      notebook.actions = {}
+    }
   })
 
   it.each(["stable", "stream"] as const)(
