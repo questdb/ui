@@ -159,9 +159,9 @@ describe("sanitizeOption", () => {
 
   it("adds opacity to a token", () => {
     // Given / When / Then
-    expect(resolveToken("$series1:0.5", lightColors)).toMatch(
-      /^rgba\(.*0\.5\)$/,
-    )
+    expect(resolveToken("$purple", lightColors)).toBe(lightColors.dataSeries6)
+    expect(resolveToken("$series1", lightColors)).toBe(lightColors.dataSeries9)
+    expect(resolveToken("$blue:0.5", lightColors)).toMatch(/^rgba\(.*0\.5\)$/)
     expect(resolveToken("$nope", lightColors)).toBeNull()
   })
 

@@ -110,10 +110,10 @@ describe.each([
     }
     const chart = makeChart()
     try {
-      // When the author changes Default to Purple
+      // When the author changes Blue to Purple
       draw(chart, optionFor(config.queries[0]))
       expect(rgba(dataOf(chart, 0).getItemGraphicEl(1)!.style.fill)).toEqual(
-        rgba(colors.chartSeries1),
+        rgba(colors.dataSeries9),
       )
       const purple = optionFor({ ...config.queries[0]!, colorScale: "purple" })
       draw(chart, purple)
@@ -159,7 +159,7 @@ describe.each([
       formats: { size: { suffix: " BTC" } },
       colors,
     }
-    const drawOption = (colorScale?: "purple") =>
+    const drawOption = (colorScale?: "blue" | "purple") =>
       liquidityHeatmapOption({
         ...context,
         visual: {
@@ -170,11 +170,14 @@ describe.each([
       }).option!
     const chart = makeChart()
     try {
-      // When comparing Default against Purple
+      // When comparing Blue against Purple
       const original = drawOption()
+      expect(legend(drawOption("blue")).inRange).toEqual(
+        legend(original).inRange,
+      )
       draw(chart, original)
       expect(rgba(dataOf(chart, 0).getItemGraphicEl(1)!.style.fill)).toEqual(
-        rgba(colors.statusWarning),
+        rgba(colors.dataSeries3),
       )
       const purple = drawOption("purple")
       draw(chart, purple)
@@ -228,7 +231,7 @@ describe.each([
         return data.getItemGraphicEl(data.indexOfName(name))!.childAt!(0)
       }
       expect(rgba(region("Turkey").style.fill)).toEqual(
-        rgba(colors.contentAccent),
+        rgba(colors.dataSeries8),
       )
 
       // When a refresh changes the maximum while the user is using the Purple scale
@@ -318,7 +321,7 @@ describe.each([
     }
     const chart = makeChart()
     try {
-      // When a refresh changes humidity and only humidity is restored to Default
+      // When a refresh changes humidity and only humidity is restored to Blue
       for (const max of [5, 25]) {
         const option = optionFor(max)
         draw(chart, option)
@@ -348,7 +351,7 @@ describe.each([
       ).toEqual(rgba(legend(reset).inRange.color[0]))
       expect(
         rgba(chart.getVisual({ seriesIndex: 1, dataIndex: 0 }, "color")),
-      ).toEqual(rgba(colors.chartSeries1))
+      ).toEqual(rgba(colors.dataSeries9))
       expect(legend(reset, 1).inRange.color[1]).toBe(colors.dataSeries2)
     } finally {
       chart.dispose()

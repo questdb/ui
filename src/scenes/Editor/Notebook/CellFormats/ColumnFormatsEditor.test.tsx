@@ -127,11 +127,9 @@ describe("column formats editor", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /^price: fixed colour:/ }),
     )
-    await userEvent.click(
-      screen.getByRole("menuitemradio", { name: "Warning" }),
-    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Amber" }))
     expect(formatsToSave(undefined, latest)).toEqual({
-      price: { decimals: 2, baseTone: "warning" },
+      price: { decimals: 2, baseTone: "amber" },
     })
     await selectColour("None")
     expect(formatsToSave(undefined, latest)).toEqual({ price: { decimals: 2 } })
@@ -155,8 +153,8 @@ describe("column formats editor", () => {
 
     // Then
     expect(latest?.change.thresholds).toEqual([
-      { value: 0, tone: "positive" },
-      { value: 0.05, tone: "negative" },
+      { value: 0, tone: "green" },
+      { value: 0.05, tone: "red" },
     ])
   })
 

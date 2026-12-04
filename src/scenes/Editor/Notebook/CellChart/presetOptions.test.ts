@@ -692,14 +692,14 @@ describe("preset options", () => {
       const axis = horizontal ? "xAxis" : "yAxis"
       expect(first(option[axis])).toMatchObject({ dataMin: 20, dataMax: 85 })
       expect(marks?.markLine).toMatchObject({
-        data: [{ [axis]: 70, lineStyle: { color: lightColors.statusWarning } }],
+        data: [{ [axis]: 70, lineStyle: { color: lightColors.dataSeries3 } }],
       })
       expect(marks?.markArea).toMatchObject({
         data: [
           [
             {
               coord: horizontal ? [85, -Infinity] : [-Infinity, 85],
-              itemStyle: { color: lightColors.chartDown },
+              itemStyle: { color: lightColors.dataNegative },
             },
             { coord: [Infinity, Infinity] },
           ],

@@ -8,13 +8,8 @@ import {
   ExpandableSettingsList,
   ExpandableSettingsItem,
 } from "../settingsDrawer/ExpandableSettingsItem"
-import { ColorSwatch } from "../CellHighlight/ColorSwatch"
-import {
-  hueOfToken,
-  isHighlightHue,
-  tokenOfHue,
-} from "../../../../components/ResultGrid/highlight/types"
-import { isTone, toneColor } from "../../../../utils/formats/columnFormat"
+import { SeriesColorSwatch } from "./SeriesColorSwatch"
+import { formatPaletteHue } from "../../../../utils/formats/columnFormat"
 import { resolveDraw, isGuideOnly } from "../DrawCanvas/drawCanvasUtils"
 import type { StatementRows } from "../visuals/statementRows"
 import {
@@ -521,22 +516,11 @@ export function GuideSettings({
                     </SettingsFields>
                     <Field as="div">
                       <FieldLabel>Colour</FieldLabel>
-                      <ColorSwatch
+                      <SeriesColorSwatch
                         label="Guide colour"
-                        value={
-                          isHighlightHue(ref.color)
-                            ? tokenOfHue(ref.color)
-                            : undefined
-                        }
-                        savedColour={
-                          isTone(ref.color)
-                            ? toneColor(ref.color, theme.color)
-                            : undefined
-                        }
-                        onChange={(token) =>
-                          update({ color: hueOfToken(token) })
-                        }
-                        onDefault={() => update({ color: undefined })}
+                        defaultColor="blue"
+                        value={formatPaletteHue(ref.color)}
+                        onChange={(color) => update({ color })}
                       />
                     </Field>
                   </AppearanceFields>

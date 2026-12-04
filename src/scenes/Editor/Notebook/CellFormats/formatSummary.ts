@@ -4,7 +4,6 @@ import type {
   ColumnFormat,
   ColumnFormats,
   FormatKind,
-  Tone,
 } from "../../../../utils/formats/columnFormat"
 
 // Words for a column format, for the formats editor: what each choice is
@@ -17,24 +16,6 @@ export const KIND_LABELS: Record<FormatKind, string> = {
   bytes: "Bytes (KB, MB, GB)",
   duration: "Duration (the value is milliseconds)",
   text: "Text, as returned",
-}
-
-export const TONE_LABELS: Record<Tone, string> = {
-  positive: "Positive (green)",
-  negative: "Negative (red)",
-  warning: "Warning",
-  info: "Info",
-  accent: "Accent",
-  neutral: "Neutral",
-  muted: "Muted",
-  series1: "Series 1",
-  series2: "Series 2",
-  series3: "Series 3",
-  series4: "Series 4",
-  series5: "Series 5",
-  series6: "Series 6",
-  series7: "Series 7",
-  series8: "Series 8",
 }
 
 export const CELL_VISUAL_LABELS: Record<CellVisual, string> = {
@@ -66,9 +47,9 @@ export const withColourMode = (
     if (mode !== "fixed") delete next.baseTone
   }
   if (mode === "sign") next.signTone = true
-  if (mode === "fixed") next.baseTone ??= "accent"
+  if (mode === "fixed") next.baseTone ??= "blue"
   if (mode === "thresholds" && !next.thresholds?.length)
-    next.thresholds = [{ value: 0, tone: "positive" }]
+    next.thresholds = [{ value: 0, tone: "green" }]
   return next
 }
 

@@ -1,3 +1,9 @@
+import {
+  isPaletteHue,
+  paletteColor,
+  paletteHues,
+  type PaletteHue,
+} from "../../theme/chartPalette"
 import type { ColorShape } from "../../types/styled"
 import {
   asNumeric,
@@ -10,7 +16,7 @@ import { isRecord, toFiniteNumber as toNumber } from "../values"
 // is keyed by column name on the cell, so the same column looks the same
 // wherever the cell shows it.
 
-export const TONES = [
+const LEGACY_TONES = [
   "positive",
   "negative",
   "warning",
@@ -27,6 +33,8 @@ export const TONES = [
   "series7",
   "series8",
 ] as const
+
+export const TONES = [...paletteHues, ...LEGACY_TONES]
 
 export type Tone = (typeof TONES)[number]
 
@@ -292,7 +300,7 @@ export const toneOf = (
   return format.baseTone
 }
 
-const TONE_TOKENS: Record<Tone, keyof ColorShape> = {
+const SEMANTIC_TOKENS = {
   positive: "chartUp",
   negative: "chartDown",
   warning: "statusWarning",
@@ -300,19 +308,44 @@ const TONE_TOKENS: Record<Tone, keyof ColorShape> = {
   accent: "contentAccent",
   neutral: "contentPrimary",
   muted: "contentMuted",
-  series1: "chartSeries1",
-  series2: "chartSeries2",
-  series3: "chartSeries3",
-  series4: "chartSeries4",
-  series5: "chartSeries5",
-  series6: "chartSeries6",
-  series7: "chartSeries7",
-  series8: "chartSeries8",
+} as const satisfies Record<string, keyof ColorShape>
+
+const FORMAT_HUE_ALIASES: Partial<Record<Tone, PaletteHue>> = {
+  positive: "green",
+  negative: "red",
+  warning: "amber",
+  info: "blue",
+  accent: "pink",
+  neutral: "blue",
+  muted: "blue",
+  series1: "blue",
+  series2: "red",
+  series3: "amber",
+  series4: "purple",
+  series5: "olive",
+  series6: "pink",
+  series7: "green",
+  series8: "orange",
 }
 
-/** The theme colour of a tone. */
+const isSemanticTone = (tone: Tone): tone is keyof typeof SEMANTIC_TOKENS =>
+  Object.hasOwn(SEMANTIC_TOKENS, tone)
+
+export const formatPaletteHue = (tone: unknown): PaletteHue | undefined =>
+  isPaletteHue(tone)
+    ? tone
+    : isTone(tone)
+      ? FORMAT_HUE_ALIASES[tone]
+      : undefined
+
+/** Custom options also support semantic tokens for meaning and contrast. */
 export const toneColor = (tone: Tone, colors: ColorShape): string =>
-  colors[TONE_TOKENS[tone]]
+  isSemanticTone(tone)
+    ? colors[SEMANTIC_TOKENS[tone]]
+    : paletteColor(colors, formatPaletteHue(tone) ?? "blue")
+
+export const columnToneColor = (tone: Tone, colors: ColorShape): string =>
+  paletteColor(colors, formatPaletteHue(tone) ?? "blue")
 
 /**
  * The colour of text drawn in a tone, where it differs from the tone's mark

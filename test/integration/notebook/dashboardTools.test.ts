@@ -962,8 +962,8 @@ describe("dispatchTool — dashboard tools", () => {
           compact: null,
           prefix: null,
           suffix: null,
-          thresholds: null,
-          base_tone: null,
+          thresholds: [{ value: 200, tone: "purple" }],
+          base_tone: "amber",
           sign_tone: null,
           visual: null,
         },
@@ -973,7 +973,14 @@ describe("dispatchTool — dashboard tools", () => {
 
     // Then
     expect(cellById(state, "c")).toMatchObject({
-      formats: { price: { kind: "price", decimals: 5 } },
+      formats: {
+        price: {
+          kind: "price",
+          decimals: 5,
+          baseTone: "amber",
+          thresholds: [{ value: 200, tone: "purple" }],
+        },
+      },
       gridMode: "stream",
     })
   })

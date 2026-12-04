@@ -10,7 +10,7 @@ import { isRecord } from "../../../../utils/values"
 // drawn, in sinks.ts.
 //
 // Style. Colours come from the console theme: an option names a tone such as
-// "$positive" or "$series3" (optionally "$warning:0.3" for 30% opacity), and
+// "$blue" or "$amber" (optionally "$amber:0.3" for 30% opacity), and
 // literal colours and fonts are removed. The theme supplies everything else.
 
 export type OptionProblem = {
@@ -180,7 +180,7 @@ export const sanitizeOption = (
       if (value === "auto") return value
       report(
         path,
-        `Colours come from the theme: use a tone such as "$positive", "$negative", "$warning", "$info", "$accent", "$muted" or "$series1"…"$series8" (add ":0.3" for opacity) instead of "${value}".`,
+        `Colours come from the theme: use a palette name such as "$blue", "$pink", or "$amber" (add ":0.3" for opacity) instead of "${value}".`,
       )
       return undefined
     }

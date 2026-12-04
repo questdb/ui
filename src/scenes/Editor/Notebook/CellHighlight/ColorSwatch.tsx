@@ -8,32 +8,17 @@ import {
 } from "../../../../components/ResultGrid/highlight"
 import { SwatchButton } from "./highlightSettingsStyles"
 
-const defaultToken = "contentPrimary"
-const tokensWithDefault = [defaultToken, ...highlightColorTokens] as const
-
 type Props = {
   value?: HighlightColorToken
-  onDefault?: () => void
-  savedColour?: string
   label: string
   onChange: (token: HighlightColorToken) => void
 }
 
-export const ColorSwatch: React.FC<Props> = ({
-  value,
-  label,
-  onChange,
-  onDefault,
-  savedColour,
-}) => {
+export const ColorSwatch: React.FC<Props> = ({ value, label, onChange }) => {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
 
-  const colourName = value
-    ? hueOfToken(value)
-    : savedColour
-      ? "Saved colour"
-      : "Default color"
+  const colourName = value ? hueOfToken(value) : undefined
   return (
     <Popover
       open={open}
@@ -42,27 +27,18 @@ export const ColorSwatch: React.FC<Props> = ({
       trigger={
         <SwatchButton
           type="button"
-          aria-label={`${label}: ${colourName}`}
-          title={`${label}: ${colourName}`}
-          $color={
-            value
-              ? theme.color[value]
-              : (savedColour ?? theme.color.contentPrimary)
-          }
+          aria-label={colourName ? `${label}: ${colourName}` : label}
+          title={colourName ? `${label}: ${colourName}` : label}
+          $color={value ? theme.color[value] : theme.color.surfaceInput}
         />
       }
     >
       <ColorPalette
-        tokens={onDefault ? tokensWithDefault : highlightColorTokens}
-        labelFor={(token) =>
-          token === defaultToken ? "Default color" : hueOfToken(token)
-        }
-        selectedToken={
-          value ?? (onDefault && !savedColour ? defaultToken : undefined)
-        }
+        tokens={highlightColorTokens}
+        labelFor={hueOfToken}
+        selectedToken={value}
         onSelect={(token) => {
-          if (token === defaultToken) onDefault?.()
-          else onChange(token)
+          onChange(token)
           setOpen(false)
         }}
       />

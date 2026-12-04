@@ -78,7 +78,10 @@ export function CategoryColorSettings({
   entries: readonly Entry[]
   metrics?: readonly string[]
   separateNull?: boolean
-  defaultColor: (value: string | null, metric?: string) => string
+  defaultColor: (
+    value: string | null,
+    metric?: string,
+  ) => HighlightHue | undefined
   onChange: (
     value: string | null,
     metric: string | undefined,
@@ -130,9 +133,7 @@ export function CategoryColorSettings({
                   label={`Color for ${name}`}
                   defaultColor={defaultColor(value, metric)}
                   value={color}
-                  onChange={(hue) =>
-                    hue ? onChange(value, metric, hue) : remove()
-                  }
+                  onChange={(hue) => onChange(value, metric, hue)}
                 />
                 <DeleteButton
                   type="button"
@@ -193,8 +194,7 @@ export function CategoryColorSettings({
                 defaultColor={defaultColor(target, metric)}
                 value={current?.color}
                 onChange={(hue) => {
-                  if (hue !== undefined || current)
-                    onChange(target, metric, hue)
+                  onChange(target, metric, hue)
                   close()
                 }}
               />

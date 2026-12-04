@@ -1,3 +1,8 @@
+import {
+  paletteHueForColor,
+  paletteColor,
+  type PaletteHue,
+} from "../../../../theme/chartPalette"
 import { stateTime, stateDuration } from "../visuals/stateTime"
 import { applyChartGuides, withCategoryNames } from "./chartGuides"
 import type { StatementRows } from "../visuals/statementRows"
@@ -1216,7 +1221,7 @@ const buildBoxplotOption = (
     seriesHue(
       colors,
       context.notebook ? q.roleColors?.box : undefined,
-      colors.chartSeries1,
+      paletteColor(colors, "blue"),
     )
   return {
     useUTC: true,
@@ -1308,7 +1313,7 @@ const buildGanttOption = (
     seriesHue(
       colors,
       context.notebook ? q.roleColors?.range : undefined,
-      colors.chartSeries1,
+      paletteColor(colors, "blue"),
     )
   return {
     useUTC: true,
@@ -1417,13 +1422,13 @@ const notebookPalette = (colors: ColorShape) => {
 
 export const pieColorPreviews = (q: ResolvedQuery, colors: ColorShape) => {
   const at = q.columns.findIndex(({ name }) => name === q.xColumn)
-  const previews = new Map<string, string>()
+  const previews = new Map<string, PaletteHue>()
   if (at < 0) return previews
   const defaultColor = notebookPalette(colors)
   q.dataset.forEach((row, index) => {
     const name = toCategoryLabel(row[at])
-    const hue = defaultColor(name || String(index))
-    if (!previews.has(name)) previews.set(name, hue)
+    const hue = paletteHueForColor(colors, defaultColor(name || String(index)))
+    if (hue && !previews.has(name)) previews.set(name, hue)
   })
   return previews
 }
@@ -1845,7 +1850,7 @@ export const seriesColorPreviews = (
   queries: ResolvedQuery[],
   colors: ColorShape,
 ) => {
-  if (sharesProblem(queries)) return new Map<string, string>()
+  if (sharesProblem(queries)) return new Map<string, PaletteHue>()
   const samples = queries.map((q) => ({
     ...q,
     seriesColors: undefined,
@@ -1857,13 +1862,14 @@ export const seriesColorPreviews = (
     notebook: true,
     colors,
   })
-  const previews = new Map<string, string>()
+  const previews = new Map<string, PaletteHue>()
   for (const series of Array.isArray(option.series) ? option.series : []) {
     const style = "itemStyle" in series ? series.itemStyle : undefined
     const color =
       series.type === "boxplot" ? series.itemStyle?.borderColor : style?.color
-    if (typeof series.id === "string" && typeof color === "string")
-      previews.set(series.id, color)
+    const hue =
+      typeof color === "string" ? paletteHueForColor(colors, color) : undefined
+    if (typeof series.id === "string" && hue) previews.set(series.id, hue)
   }
   return previews
 }

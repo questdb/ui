@@ -1,6 +1,6 @@
 import { FieldError } from "../settingsDrawer/validationStyles"
 import React from "react"
-import styled, { useTheme } from "styled-components"
+import styled from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
 import {
   DEFAULT_CANDLESTICK_SERIES_NAME,
@@ -340,8 +340,8 @@ export type QueryControlsProps = {
   rangeKind?: "temporal" | "numeric"
   typeMode?: "hidden" | "overlay"
   notebook?: boolean
-  seriesColorPreviews?: Map<string, string>
-  pieCategoryPreviews?: Map<string, string>
+  seriesColorPreviews?: Map<string, HighlightHue>
+  pieCategoryPreviews?: Map<string, HighlightHue>
   scatterColorScale?: HighlightHue
   onScatterColorScaleChange?: (
     column: string,
@@ -370,7 +370,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   onScatterColorScaleChange,
 }) => {
   const percentDescription = React.useId()
-  const { color: theme } = useTheme()
   const groups = groupColumns(activeTab.columns)
   const nameField = seriesNameField(
     query,
@@ -435,7 +434,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
             const next = (query.seriesColors ?? []).filter(
               (entry) => entry.column !== column,
             )
-            if (color) next.push({ column, color })
+            next.push({ column, color })
             onUpdateQuery({ seriesColors: next.length ? next : undefined })
           }}
         />
@@ -784,8 +783,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                   value={query.roleColors?.[colorRole]}
                   onChange={(color) => {
                     const next = { ...query.roleColors }
-                    if (color) next[colorRole] = color
-                    else delete next[colorRole]
+                    next[colorRole] = color
                     onUpdateQuery({
                       roleColors: Object.keys(next).length ? next : undefined,
                     })
@@ -802,7 +800,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           entries={categoryPins}
           metrics={partitioned ? drawnMetrics : undefined}
           defaultColor={(value, metric) =>
-            (metric === undefined
+            metric === undefined
               ? pieCategoryPreviews?.get(value ?? "")
               : seriesColorPreviews?.get(
                   notebookSeriesId(idx, {
@@ -810,7 +808,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                     partition: categoryColumn,
                     group: value ?? "",
                   }),
-                )) ?? theme.chartSeries1
+                )
           }
           onChange={(value, metric, color) => {
             if (value === null) return

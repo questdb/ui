@@ -1,3 +1,4 @@
+import { paletteColor } from "../../../../theme/chartPalette"
 import { visualColumnsOf } from "./visualCatalog"
 import React, { useMemo } from "react"
 import styled, { useTheme } from "styled-components"
@@ -17,7 +18,7 @@ import {
   formatTargetOf,
   formatValue,
   MAX_FORMAT_DECIMALS,
-  toneColor,
+  columnToneColor,
   toneTextColor,
   toneOf,
   type ColumnFormats,
@@ -533,8 +534,10 @@ export const StatTiles = ({
                   : "muted"
           const sparkColor =
             changeTone && changeTone !== "muted"
-              ? toneColor(changeTone, theme.color)
-              : theme.color.chartSeries1
+              ? changeTone === "positive"
+                ? theme.color.chartUp
+                : theme.color.chartDown
+              : paletteColor(theme.color, "blue")
           const text = formatValue(
             tile.value,
             format ?? { kind: "number" },
@@ -565,7 +568,9 @@ export const StatTiles = ({
                 <span>{tile.label}</span>
                 {selected && <Check size={12} weight="bold" aria-hidden />}
               </Label>
-              <Value $color={tone ? toneColor(tone, theme.color) : undefined}>
+              <Value
+                $color={tone ? columnToneColor(tone, theme.color) : undefined}
+              >
                 {visual.animateDigits ? (
                   <RollingNumber
                     key={queriesKey}

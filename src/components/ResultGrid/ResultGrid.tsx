@@ -1,3 +1,4 @@
+import { paletteColor } from "../../theme/chartPalette"
 import React, {
   forwardRef,
   useCallback,
@@ -85,7 +86,7 @@ import { useTheme } from "styled-components"
 import { SlidersHorizontalIcon } from "@phosphor-icons/react"
 import {
   formatTargetOf,
-  toneColor,
+  columnToneColor,
   toneTextColor,
   toneOf,
   type ColumnFormat,
@@ -172,7 +173,7 @@ const GridCell = React.memo(function GridCell({
       ? gridCellDisplay(rawValue, col, format, colWidth)
       : undefined
   const tone = loaded ? toneOf(rawValue, format) : undefined
-  const toneCss = tone ? toneColor(tone, theme.color) : undefined
+  const toneCss = tone ? columnToneColor(tone, theme.color) : undefined
   const textTone = toneTextColor(tone, theme.color) ?? toneCss
   const highlightMode =
     highlight === undefined
@@ -237,7 +238,7 @@ const GridCell = React.memo(function GridCell({
           visual={format.visual}
           value={rawValue}
           scale={scale}
-          color={toneCss ?? theme.color.chartSeries1}
+          color={toneCss ?? paletteColor(theme.color, "blue")}
           sparklinePoints={sparklinePoints}
         />
       )}

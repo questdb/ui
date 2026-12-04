@@ -1,3 +1,9 @@
+import {
+  paletteColor,
+  paletteHues,
+  paletteLabel,
+  isPaletteHue,
+} from "../../../../theme/chartPalette"
 import React, { useEffect, useRef, useState } from "react"
 import styled, { useTheme } from "styled-components"
 import { TrashIcon } from "@phosphor-icons/react"
@@ -9,10 +15,10 @@ import {
   FORMAT_KINDS,
   MAX_FORMAT_AFFIX,
   MAX_FORMAT_DECIMALS,
-  TONES,
   formatTargetOf,
   formatValue,
-  toneColor,
+  columnToneColor,
+  formatPaletteHue,
   toneTextColor,
   toneOf,
   type CellVisual,
@@ -31,7 +37,6 @@ import {
 import {
   CELL_VISUAL_LABELS,
   KIND_LABELS,
-  TONE_LABELS,
   colourModeOf,
   withColourMode,
   type ColourMode,
@@ -127,14 +132,14 @@ export const ToneSelect: React.FC<{
     <SettingsSelect
       name={name}
       ariaLabel={ariaLabel}
-      value={value ?? ""}
-      onValueChange={(v) => onChange(v === "" ? undefined : (v as Tone))}
+      value={formatPaletteHue(value) ?? ""}
+      onValueChange={(v) => onChange(isPaletteHue(v) ? v : undefined)}
       options={[
         ...(noneLabel !== undefined ? [{ label: noneLabel, value: "" }] : []),
-        ...TONES.map((tone) => ({
-          label: TONE_LABELS[tone],
+        ...paletteHues.map((tone) => ({
+          label: paletteLabel(tone),
           value: tone,
-          icon: <ColorOptionSwatch $color={toneColor(tone, theme.color)} />,
+          icon: <ColorOptionSwatch $color={paletteColor(theme.color, tone)} />,
         })),
       ]}
     />
@@ -406,7 +411,7 @@ export const ColumnFormatFields: React.FC<Props> = ({
                   ...thresholds,
                   {
                     value: (thresholds[thresholds.length - 1]?.value ?? 0) + 1,
-                    tone: "negative",
+                    tone: "red",
                   },
                 ])
               }}
@@ -450,7 +455,7 @@ export const ColumnFormatFields: React.FC<Props> = ({
                 ? {
                     color:
                       toneTextColor(tone, theme.color) ??
-                      toneColor(tone, theme.color),
+                      columnToneColor(tone, theme.color),
                   }
                 : undefined
             }

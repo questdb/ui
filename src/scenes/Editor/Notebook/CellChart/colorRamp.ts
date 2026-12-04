@@ -1,8 +1,9 @@
 import { lerp } from "zrender/lib/tool/color.js"
 import {
-  isHighlightHue,
-  tokenOfHue,
-} from "../../../../components/ResultGrid/highlight/types"
+  paletteColor,
+  isPaletteHue,
+  type PaletteHue,
+} from "../../../../theme/chartPalette"
 import { withAlpha } from "../../../../theme"
 import type { ColorShape } from "../../../../types/styled"
 
@@ -12,29 +13,31 @@ export type ColorRampKind =
   | "countries"
   | "liquidityHeatmap"
 
+export const defaultScaleHue = (kind: ColorRampKind): PaletteHue =>
+  kind === "countries" ? "pink" : "blue"
+
 export const colorRamp = (
   kind: ColorRampKind,
   colors: ColorShape,
   hue?: unknown,
 ): string[] => {
-  if (isHighlightHue(hue)) {
-    const strong = colors[tokenOfHue(hue)]
-    return [lerp(0.24, [colors.surfaceInset, strong]), strong]
-  }
-  const base = colors.chartSeries1
+  const selected = isPaletteHue(hue) ? hue : defaultScaleHue(kind)
+  const strong = paletteColor(colors, selected)
   switch (kind) {
     case "heatmap":
-      return [lerp(0.12, [colors.surfaceInset, base]), base]
+      return [lerp(0.12, [colors.surfaceInset, strong]), strong]
     case "scatter":
-      return [withAlpha(base, 0.25), base]
+      return [withAlpha(strong, 0.25), strong]
     case "countries":
-      return [colors.chartMapLow, colors.contentAccent]
+      return [lerp(0.35, [colors.surfaceInset, strong]), strong]
     case "liquidityHeatmap":
-      return [
-        withAlpha(base, 0.08),
-        withAlpha(base, 0.55),
-        base,
-        colors.statusWarning,
-      ]
+      return selected === "blue"
+        ? [
+            withAlpha(strong, 0.08),
+            withAlpha(strong, 0.55),
+            strong,
+            paletteColor(colors, "amber"),
+          ]
+        : [lerp(0.24, [colors.surfaceInset, strong]), strong]
   }
 }

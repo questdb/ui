@@ -345,7 +345,7 @@ describe("stateTimelineOption", () => {
       ).itemStyle.color
     expect(colorOf("charging")).toBe(lightColors.dataSeries6)
     for (const state of ["moving", "error", "picking"]) {
-      expect(colorOf(state)).toBe(lightColors.contentPrimary)
+      expect(colorOf(state)).toBe(lightColors.dataSeries9)
     }
     const chart = option as {
       legend: { formatter: (value: string) => string }
@@ -613,8 +613,8 @@ it.each([lightColors, darkColors])(
       option as unknown as { tooltip: { formatter: (p: typeof a) => string } }
     ).tooltip
     // Then size is summed and the color is evaluated separately, using the last numeric reading
-    expect(a.itemStyle.color).toBe(withAlpha(colors.statusWarning, 0.2))
-    expect(b.itemStyle.color).toBe(withAlpha(colors.statusInfo, 0.2))
+    expect(a.itemStyle.color).toBe(withAlpha(colors.dataSeries3, 0.2))
+    expect(b.itemStyle.color).toBe(withAlpha(colors.dataSeries9, 0.2))
     expect(label.formatter(a)).toBe("{name|A}\n{value|30 people}")
     expect(tooltip.formatter(a)).toContain("30 °C")
     expect(tooltip.formatter(a)).toContain("30 people")
@@ -746,7 +746,7 @@ it.each([lightColors, darkColors])(
     const [west, east] = group.children
     expect(group.itemStyle.color).toBe(west.itemStyle.color)
     expect(east.itemStyle.color).toBe(
-      echarts.color.lerp(0.2, [colors.surfaceInset, colors.statusWarning]),
+      echarts.color.lerp(0.2, [colors.surfaceInset, colors.dataSeries3]),
     )
     const luminance = (color: string) => {
       const [r, g, b] = echarts.color
@@ -1587,7 +1587,7 @@ describe("gaugeOption", () => {
         itemStyle: { color: colors.dataSeries6 },
       })
       expect(at.progress).toMatchObject({
-        itemStyle: { color: colors.statusWarning },
+        itemStyle: { color: colors.dataSeries3 },
       })
       const track = {
         lineStyle: { width: 18, color: [[1, colors.controlTrack]] },

@@ -18,7 +18,7 @@ const categoryChart = (categories: string[]): EChartsOption => ({
 
 describe("chart guides", () => {
   it.each([lightColors, darkColors])(
-    "draws the selected grid hue and preserves saved tones",
+    "draws a palette color for named, legacy and automatic guide colors",
     (colors) => {
       const option = applyChartGuides(
         categoryChart(["A"]),
@@ -36,8 +36,8 @@ describe("chart guides", () => {
           markLine: {
             data: [
               { lineStyle: { color: colors.dataSeries9 } },
-              { lineStyle: { color: colors.chartSeries1 } },
-              { lineStyle: { color: colors.contentPrimary } },
+              { lineStyle: { color: colors.dataSeries9 } },
+              { lineStyle: { color: colors.dataSeries9 } },
             ],
           },
         },

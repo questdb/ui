@@ -1,3 +1,4 @@
+import { paletteHues, paletteColor } from "../../../../theme/chartPalette"
 import type { ColorShape } from "../../../../types"
 import { withAlpha } from "../../../../theme"
 
@@ -12,16 +13,8 @@ import { withAlpha } from "../../../../theme"
 // family names only.
 export const CHART_FONT = '"Open Sans", Helvetica, Arial, sans-serif'
 
-export const chartSeriesPalette = (colors: ColorShape) => [
-  colors.chartSeries1,
-  colors.chartSeries2,
-  colors.chartSeries3,
-  colors.chartSeries4,
-  colors.chartSeries5,
-  colors.chartSeries6,
-  colors.chartSeries7,
-  colors.chartSeries8,
-]
+export const chartSeriesPalette = (colors: ColorShape) =>
+  paletteHues.map((hue) => paletteColor(colors, hue))
 
 export const createQuestdbTheme = (colors: ColorShape) => {
   const seriesPalette = chartSeriesPalette(colors)

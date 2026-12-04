@@ -1611,8 +1611,16 @@ describe("sanitizeBuffer", () => {
       )
     })
 
-    it("should map a legacy palette hex to its series token", () => {
-      // Given a buffer holding a color persisted before metrics stored tokens
+    it.each([
+      ["dataSeries1", "dataNegative"],
+      ["#FF6B6B", "dataNegative"],
+      ["#d51515", "dataNegative"],
+      ["dataSeries7", "dataPositive"],
+      ["#50fa7b", "dataPositive"],
+      ["#0c7b37", "dataPositive"],
+      ["dataSeries3", "dataSeries3"],
+    ])("reads a saved metric color %s as %s", (color, expected) => {
+      // Given a buffer with a token or hex value from an older palette
       const input = {
         label: "Metrics",
         value: "",
@@ -1622,18 +1630,18 @@ describe("sanitizeBuffer", () => {
             {
               metricType: MetricType.WAL_ROW_THROUGHPUT,
               position: 0,
-              color: "#FF6B6B",
+              color,
               removed: false,
             },
           ],
         },
       }
 
-      // When the buffer is sanitized
+      // When importing the saved buffer
       const result = sanitizeBuffer(input)
 
-      // Then the hex resolves to the series slot it came from
-      expect(result.metricsViewState?.metrics?.[0].color).toBe("dataSeries1")
+      // Then the metric uses the matching hue in the shared palette
+      expect(result.metricsViewState?.metrics?.[0].color).toBe(expected)
     })
 
     it("should replace a hex outside the palette with the default token", () => {

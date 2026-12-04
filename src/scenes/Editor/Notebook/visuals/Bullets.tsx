@@ -1,10 +1,11 @@
+import { paletteColor } from "../../../../theme/chartPalette"
 import { visualColumnsOf } from "./visualCatalog"
 import React, { useMemo, useRef } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import styled, { keyframes, useTheme } from "styled-components"
 import {
   formatValue,
-  toneColor,
+  columnToneColor,
   toneTextColor,
   toneOf,
   type ColumnFormats,
@@ -300,7 +301,7 @@ export const Bullets = ({ read, visual, formats }: Props) => {
   const baseColor = seriesHue(
     theme.color,
     visual.baseColor,
-    theme.color.chartSeries1,
+    paletteColor(theme.color, "blue"),
   )
   const min = visual.min ?? 0
   const max = extent
@@ -321,7 +322,7 @@ export const Bullets = ({ read, visual, formats }: Props) => {
     const valueText = formatValue(value?.raw, format)
     const targetText = formatValue(target?.raw, format)
     const tone = toneOf(value?.raw, format)
-    const color = tone ? toneColor(tone, theme.color) : baseColor
+    const color = tone ? columnToneColor(tone, theme.color) : baseColor
     const status = statusOf(tone)
     const statusTextColor =
       toneTextColor(tone, theme.color) ?? theme.color.contentPrimary

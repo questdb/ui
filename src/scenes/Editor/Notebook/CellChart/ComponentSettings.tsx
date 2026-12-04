@@ -1,7 +1,8 @@
 import { FieldError } from "../settingsDrawer/validationStyles"
 import React, { useMemo } from "react"
-import styled, { useTheme } from "styled-components"
-import { Button, Checkbox, Input, Text } from "../../../../components"
+import styled from "styled-components"
+import { ArrowRightIcon } from "@phosphor-icons/react"
+import { Checkbox, Input, Text, TextButton } from "../../../../components"
 import type { VisualColumns, VisualConfig, OrderBookConfig } from "./chartTypes"
 import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
@@ -64,11 +65,17 @@ const Shape = styled(Text)`
   line-height: 1.4;
 `
 
-const ColorControls = styled.div`
+const BaseColorRow = styled.div`
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 1.2rem;
+  justify-content: space-between;
+  gap: 1.2rem;
+`
+
+const ColorRulesButton = styled(TextButton)`
+  align-self: flex-start;
+  margin-left: -0.4rem;
+  gap: 0.5rem;
 `
 
 const accepts = (kind: RoleKind, type: string) => {
@@ -101,7 +108,6 @@ export const ComponentSettings: React.FC<Props> = ({
   colorRulesColumn,
   onEditColorRules,
 }) => {
-  const { color } = useTheme()
   const trades = visual.footprintTrades
   const footprintInput = trades ? "trades" : "levels"
   const series = visual.statSeries
@@ -196,12 +202,7 @@ export const ComponentSettings: React.FC<Props> = ({
   const binding = categoryBinding
   const categoryPreviews =
     result && binding
-      ? visualCategoryPreviews(
-          result,
-          binding,
-          color,
-          volume ? price : undefined,
-        )
+      ? visualCategoryPreviews(result, binding, volume ? price : undefined)
       : undefined
   const categoryPins = binding
     ? visualCategoryColors(visual.categoryColors, binding)
@@ -214,6 +215,8 @@ export const ComponentSettings: React.FC<Props> = ({
     .map((c) => ({ label: c.name, value: c.name }))
 
   const sideList = React.useId()
+  const colorHeading = React.useId()
+  const hasBaseColor = hasVisualBaseColor(visual.type)
   const sideName = book?.side
   const sideValues = useMemo(() => {
     const result = statements[main]
@@ -278,45 +281,6 @@ export const ComponentSettings: React.FC<Props> = ({
           column={mappedColumns.region}
         />
       )}
-      {visual.type !== "stat" &&
-        colorRulesColumn !== undefined &&
-        (spec.path ? role.role === "change" : role.role === "value") && (
-          <>
-            <ColorControls>
-              {hasVisualBaseColor(visual.type) && (
-                <CheckboxRow as="div">
-                  <SeriesColorSwatch
-                    label="Base color"
-                    defaultColor={color.chartSeries1}
-                    value={visual.baseColor}
-                    onChange={(hue) => {
-                      const next = { ...visual }
-                      if (hue) next.baseColor = hue
-                      else delete next.baseColor
-                      onChange(next)
-                    }}
-                  />
-                  Base color
-                </CheckboxRow>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => onEditColorRules(colorRulesColumn)}
-              >
-                Edit color rules for {colorRulesColumn}
-              </Button>
-            </ColorControls>
-            {(spec.path || hasVisualBaseColor(visual.type)) && (
-              <Text color="contentSecondary" size="xs">
-                {spec.path
-                  ? "Values without a matching rule use their group color."
-                  : "Values without a matching rule use the base color."}
-              </Text>
-            )}
-          </>
-        )}
       {scaleKind &&
         role.role === "value" &&
         columns.some(
@@ -516,7 +480,7 @@ export const ComponentSettings: React.FC<Props> = ({
             <CheckboxRow as="div">
               <SeriesColorSwatch
                 label="Point color"
-                defaultColor={color.contentAccent}
+                defaultColor="pink"
                 value={visual.pointColor}
                 onChange={(hue) => set("pointColor", hue)}
               />
@@ -580,9 +544,7 @@ export const ComponentSettings: React.FC<Props> = ({
           key={visualCategoryKey(binding)}
           entries={categoryPins}
           separateNull={volume}
-          defaultColor={(category) =>
-            categoryPreviews?.get(category) ?? color.chartSeries1
-          }
+          defaultColor={(category) => categoryPreviews?.get(category)}
           onChange={(value, _metric, hue) => {
             const next = (visual.categoryColors ?? []).filter(
               (entry) => !categoryPins.includes(entry) || entry.value !== value,
@@ -642,6 +604,35 @@ export const ComponentSettings: React.FC<Props> = ({
                 The minimum must be below the maximum.
               </FieldError>
             )}
+        </SettingsSection>
+      )}
+
+      {visual.type !== "stat" && colorRulesColumn !== undefined && (
+        <SettingsSection aria-labelledby={colorHeading}>
+          <SectionTitle id={colorHeading}>Value color</SectionTitle>
+          {hasBaseColor && (
+            <Field as="div">
+              <BaseColorRow>
+                <FieldLabel>Base color</FieldLabel>
+                <SeriesColorSwatch
+                  label="Base color"
+                  defaultColor="blue"
+                  value={visual.baseColor}
+                  onChange={(hue) => set("baseColor", hue)}
+                />
+              </BaseColorRow>
+              <Text color="contentSecondary" size="xs">
+                Used when no color rule matches.
+              </Text>
+            </Field>
+          )}
+          <ColorRulesButton
+            type="button"
+            aria-label={`Edit color rules for ${colorRulesColumn}`}
+            onClick={() => onEditColorRules(colorRulesColumn)}
+          >
+            Edit color rules <ArrowRightIcon size={12} aria-hidden />
+          </ColorRulesButton>
         </SettingsSection>
       )}
 
@@ -716,7 +707,7 @@ export const ComponentSettings: React.FC<Props> = ({
             <CheckboxRow as="div">
               <SeriesColorSwatch
                 label="Bar color"
-                defaultColor={color.chartSeries1}
+                defaultColor="blue"
                 value={barColor}
                 onChange={(hue) => {
                   const next = (visual.barColors ?? []).filter(

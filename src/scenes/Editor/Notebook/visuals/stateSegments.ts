@@ -1,4 +1,4 @@
-import { tokenOfHue } from "../../../../components/ResultGrid/highlight/types"
+import { paletteColor } from "../../../../theme/chartPalette"
 import type { ColorShape } from "../../../../types/styled"
 import { stateTime } from "./stateTime"
 import { visualColumnsOf } from "./visualCatalog"
@@ -14,8 +14,7 @@ import { columnIndex, toLabel, type StatementRows } from "./statementRows"
 export const stateColor = (
   mapping: StateMapping | undefined,
   colors: ColorShape,
-) =>
-  mapping?.color ? colors[tokenOfHue(mapping.color)] : colors.contentPrimary
+) => paletteColor(colors, mapping?.color ?? "blue")
 
 export type StateMappings = ReadonlyMap<string, StateMapping>
 

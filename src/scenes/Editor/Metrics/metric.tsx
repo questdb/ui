@@ -41,6 +41,7 @@ import {
   type TableOption,
 } from "../../../components"
 
+import { paletteHueForToken, paletteLabel } from "../../../theme/chartPalette"
 import { ColorPalette } from "../../../components/ColorPalette"
 import { metricColorTokens, toMetricColorToken } from "./metricColors"
 import { eventBus } from "../../../modules/EventBus"
@@ -274,7 +275,9 @@ export const Metric = ({
                 >
                   <ColorPalette
                     tokens={metricColorTokens}
-                    labelPrefix="Series color"
+                    labelFor={(token) =>
+                      paletteLabel(paletteHueForToken(token) ?? "red")
+                    }
                     onSelect={(color) => {
                       onColorChange(metric, color)
                       setColorPickerOpen(false)

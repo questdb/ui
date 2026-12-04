@@ -1,3 +1,4 @@
+import { paletteTokens } from "../../../../theme/chartPalette"
 import { usePlanViewport } from "./usePlanViewport"
 import type { ZoomScope } from "../cellVirtualization/chartZoomStore"
 import { visualColumnsOf } from "./visualCatalog"
@@ -94,28 +95,32 @@ export const parsePlan = (lines: string[]): PlanNode[] => {
 // Tints group related operations. The glyph and the engine's name identify
 // the individual operation even when two families look alike.
 const OPERATIONS = [
-  { match: /\bjoin\b|^splice\b/i, icon: ArrowsMergeIcon, tint: "chartSeries6" },
+  {
+    match: /\bjoin\b|^splice\b/i,
+    icon: ArrowsMergeIcon,
+    tint: paletteTokens.pink,
+  },
   {
     match: /^(union|intersect|except)\b/i,
     icon: StackIcon,
-    tint: "chartSeries6",
+    tint: paletteTokens.pink,
   },
   {
     match: /\b(group ?by|sample ?by|aggregate|distinct|count)/i,
     icon: SigmaIcon,
-    tint: "chartSeries6",
+    tint: paletteTokens.pink,
   },
   {
     match: /^latest ?by/i,
     icon: ClockCounterClockwiseIcon,
-    tint: "chartSeries4",
+    tint: paletteTokens.purple,
   },
   {
     match: /\bfilter|filterpageframe/i,
     icon: FunnelIcon,
-    tint: "chartSeries4",
+    tint: paletteTokens.purple,
   },
-  { match: /\blimit\b/i, icon: ListNumbersIcon, tint: "chartSeries4" },
+  { match: /\blimit\b/i, icon: ListNumbersIcon, tint: paletteTokens.purple },
   {
     match: /\bsort\b|\btop k\b/i,
     icon: ArrowsDownUpIcon,
@@ -131,7 +136,7 @@ const OPERATIONS = [
     match:
       /\bscan\b|pageframe|^long_sequence\b|^empty table\b|^generate_series\b/i,
     icon: TableIcon,
-    tint: "chartSeries1",
+    tint: paletteTokens.blue,
   },
   {
     match:

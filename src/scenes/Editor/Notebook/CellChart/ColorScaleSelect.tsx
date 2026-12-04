@@ -5,7 +5,8 @@ import {
   isHighlightHue,
   type HighlightHue,
 } from "../../../../components/ResultGrid/highlight/types"
-import { colorRamp, type ColorRampKind } from "./colorRamp"
+import { paletteLabel } from "../../../../theme/chartPalette"
+import { colorRamp, defaultScaleHue, type ColorRampKind } from "./colorRamp"
 import { Field, FieldLabel, SettingsSelect } from "./chartSettingsStyles"
 
 const Preview = styled.span<{ $stops: string[] }>`
@@ -24,9 +25,10 @@ type Props = {
 
 export const ColorScaleSelect = ({ kind, value, onChange }: Props) => {
   const { color } = useTheme()
-  const options = [undefined, ...highlightHues].map((hue) => ({
-    value: hue ?? "",
-    label: hue ? hue[0].toUpperCase() + hue.slice(1) : "Default",
+  const automatic = defaultScaleHue(kind)
+  const options = highlightHues.map((hue) => ({
+    value: hue,
+    label: paletteLabel(hue),
     icon: <Preview aria-hidden="true" $stops={colorRamp(kind, color, hue)} />,
   }))
   return (
@@ -35,8 +37,10 @@ export const ColorScaleSelect = ({ kind, value, onChange }: Props) => {
       <SettingsSelect
         name="color-scale"
         ariaLabel="Color scale"
-        value={isHighlightHue(value) ? value : ""}
-        onValueChange={(hue) => onChange(isHighlightHue(hue) ? hue : undefined)}
+        value={isHighlightHue(value) ? value : automatic}
+        onValueChange={(hue) => {
+          if (isHighlightHue(hue)) onChange(hue === automatic ? undefined : hue)
+        }}
         options={options}
       />
     </Field>

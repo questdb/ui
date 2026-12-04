@@ -94,9 +94,9 @@ describe.each([
             chart.getVisual({ seriesIndex, dataIndex: 0 }, "color"),
           )
         const defaults = [
-          colors.chartSeries1,
-          colors.chartSeries2,
-          colors.chartSeries3,
+          colors.dataSeries9,
+          colors.dataNegative,
+          colors.dataSeries3,
         ]
         chart.setOption({ ...optionOf([query], false), animation: false })
         expect(actual()).toEqual(defaults)
@@ -247,7 +247,7 @@ describe.each([
         },
       ])
       chart.setOption({ ...plain, animation: false }, { notMerge: true })
-      expect(visible(plain)).toEqual([colors.chartSeries1, colors.dataSeries3])
+      expect(visible(plain)).toEqual([colors.dataSeries9, colors.dataSeries3])
     }))
 
   it("draws a Band and its line with independent hues, and reuses role hues for ranges and boxes", () =>
@@ -429,7 +429,7 @@ describe.each([
       if (typeof mapped !== "string")
         throw new Error("Expected a solid point color")
       expect(echarts.color.parse(mapped)).toEqual(
-        echarts.color.parse(withAlpha(colors.chartSeries1, 0.25)),
+        echarts.color.parse(withAlpha(colors.dataSeries9, 0.25)),
       )
       expect(restored).toBe(colors.dataSeries5)
     }))

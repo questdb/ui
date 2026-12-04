@@ -2,11 +2,7 @@ import React, { useState } from "react"
 import styled from "styled-components"
 import { TrashIcon } from "@phosphor-icons/react"
 import { Button, IconButton, Input } from "../../../../components"
-import {
-  tokenOfHue,
-  hueOfToken,
-} from "../../../../components/ResultGrid/highlight/types"
-import { ColorSwatch } from "../CellHighlight/ColorSwatch"
+import { SeriesColorSwatch } from "./SeriesColorSwatch"
 import {
   Field,
   FieldLabel,
@@ -81,13 +77,11 @@ export function StateMappingSettings({
           <Field as="div">
             <FieldLabel>Color</FieldLabel>
             <SwatchControl>
-              <ColorSwatch
+              <SeriesColorSwatch
                 label="State color"
-                value={entry.color && tokenOfHue(entry.color)}
-                onChange={(token) =>
-                  update(index, { color: hueOfToken(token) })
-                }
-                onDefault={() => update(index, { color: undefined })}
+                value={entry.color}
+                defaultColor="blue"
+                onChange={(color) => update(index, { color })}
               />
             </SwatchControl>
           </Field>

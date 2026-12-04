@@ -1,7 +1,4 @@
-import {
-  isHighlightHue,
-  tokenOfHue,
-} from "../../../../components/ResultGrid/highlight/types"
+import { paletteColor } from "../../../../theme/chartPalette"
 import { queryLabel } from "../queryPreview"
 import type {
   CustomSeriesOption,
@@ -9,7 +6,7 @@ import type {
   LineSeriesOption,
 } from "echarts"
 import type { ColorShape } from "../../../../types/styled"
-import { toneColor } from "../../../../utils/formats/columnFormat"
+import { formatPaletteHue } from "../../../../utils/formats/columnFormat"
 import type { StatementRows } from "../visuals/statementRows"
 import type { ChartReference } from "./chartTypes"
 import { guideTime } from "./chartReferences"
@@ -315,10 +312,7 @@ export function applyChartGuides(
       )
       if (message) report?.(`Guide ${i + 1}: ${message}`)
       const color =
-        colors &&
-        (isHighlightHue(ref.color)
-          ? colors[tokenOfHue(ref.color)]
-          : toneColor(ref.color ?? "neutral", colors))
+        colors && paletteColor(colors, formatPaletteHue(ref.color) ?? "blue")
       for (const { from, to, label } of marks) {
         if (Number.isFinite(from)) {
           lo = Math.min(lo, from)

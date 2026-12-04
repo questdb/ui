@@ -74,9 +74,9 @@ describe("dashboard visuals", () => {
       // Then the neutral row uses the base hue, and every target has its own hue and position
       const fills = container.querySelectorAll('i[style*="width"]')
       expect(fills).toHaveLength(3)
-      expect(fills[0]).toHaveStyle({ background: theme.color.chartDown })
+      expect(fills[0]).toHaveStyle({ background: theme.color.dataNegative })
       expect(fills[1]).toHaveStyle({ background: theme.color.dataSeries6 })
-      expect(fills[2]).toHaveStyle({ background: theme.color.chartUp })
+      expect(fills[2]).toHaveStyle({ background: theme.color.dataPositive })
       const targets = container.querySelectorAll('i[style="left: 75%;"]')
       expect(targets).toHaveLength(3)
       targets.forEach((target) => {

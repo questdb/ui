@@ -1,3 +1,4 @@
+import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 import { queryLabel } from "../queryPreview"
 import React, { useCallback, useEffect, useState } from "react"
 import styled from "styled-components"
@@ -73,8 +74,8 @@ type PresetFieldsProps = {
   telemetry?: ChartSettingsTelemetry
   timeline?: boolean
   notebook?: boolean
-  seriesColorPreviews?: Map<string, string>
-  pieCategoryPreviews?: Map<string, string>
+  seriesColorPreviews?: Map<string, HighlightHue>
+  pieCategoryPreviews?: Map<string, HighlightHue>
   onScatterColorScalesChange?: (
     scales: ChartConfig["scatterColorScales"],
   ) => void

@@ -29,7 +29,7 @@ describe("format summary", () => {
     expect(colourModeOf(format)).toBe("sign")
     expect(thresholds).toEqual({
       decimals: 1,
-      thresholds: [{ value: 0, tone: "positive" }],
+      thresholds: [{ value: 0, tone: "green" }],
     })
     expect(none).toEqual({ decimals: 1 })
   })

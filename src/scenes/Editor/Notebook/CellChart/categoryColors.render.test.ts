@@ -104,9 +104,9 @@ describe.each([
             chart.getVisual({ seriesIndex: 0, dataIndex }, "color"),
           )
         const defaults = [
-          colors.chartSeries1,
-          colors.chartSeries2,
-          colors.chartSeries3,
+          colors.dataSeries9,
+          colors.dataNegative,
+          colors.dataSeries3,
         ]
         set({ ...query, pieShape })
         expect(actual()).toEqual(defaults)
@@ -169,11 +169,11 @@ describe.each([
         )
       set(first)
       const defaults = [
-        colors.chartSeries1,
-        colors.chartSeries2,
-        colors.chartSeries3,
-        colors.chartSeries4,
-        colors.chartSeries1,
+        colors.dataSeries9,
+        colors.dataNegative,
+        colors.dataSeries3,
+        colors.dataSeries6,
+        colors.dataSeries9,
       ]
       expect(actual()).toEqual(defaults)
 
@@ -228,7 +228,7 @@ describe.each([
       expect(read()).toEqual([
         colors.dataSeries10,
         colors.dataSeries10,
-        colors.chartSeries3,
+        colors.dataSeries3,
       ])
     }))
 
@@ -265,7 +265,7 @@ describe.each([
       const series = chart.getOption().series as { name: string }[]
       expect(series[1].name).not.toBe(series[2].name)
       expect(chart.getVisual({ seriesIndex: 1, dataIndex: 0 }, "color")).toBe(
-        colors.chartSeries2,
+        colors.dataNegative,
       )
       expect(chart.getVisual({ seriesIndex: 2, dataIndex: 0 }, "color")).toBe(
         colors.dataSeries10,
@@ -318,7 +318,7 @@ describe.each([
         colors.dataSeries6,
         colors.dataSeries2,
         colors.dataSeries5,
-        colors.chartSeries4,
+        colors.dataSeries6,
       ])
       const legend = (chart.getOption().legend as { data?: unknown[] }[])[0]
       expect(legend).toBeDefined()
@@ -331,9 +331,7 @@ describe.each([
       expect(new Set(series.map(({ name }) => name)).size).toBe(4)
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries5))
-      expect(chart.renderToSVGString()).toMatch(
-        legendColor(colors.chartSeries4),
-      )
+      expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
       expect(series[3].markLine).toMatchObject({
         lineStyle: { color: colors.statusWarning },
       })
@@ -356,7 +354,7 @@ describe.each([
         source: 1,
         columns: { ...visual.columns, group: undefined },
       })
-      expect(actual(0)).toBe(colors.chartSeries1)
+      expect(actual(0)).toBe(colors.dataSeries9)
       set(visual)
       expect(actual(0)).toBe(colors.dataSeries6)
     }))
@@ -399,9 +397,9 @@ describe.each([
       expect(data[0].itemStyle.color).toBe(fill(colors.dataSeries6))
       expect(data[0].children?.map((node) => node.itemStyle.color)).toEqual([
         fill(colors.dataSeries6),
-        fill(colors.chartDown),
+        fill(colors.dataNegative),
       ])
-      expect(data[1].itemStyle.color).toBe(fill(colors.chartSeries2))
+      expect(data[1].itemStyle.color).toBe(fill(colors.dataNegative))
     },
   )
 
@@ -444,8 +442,8 @@ describe.each([
       expect(fill(visual)).toBe(colors.dataSeries6)
       expect(
         fill({ ...visual, columns: { from: "asset", to: "volume" } }),
-      ).toBe(colors.chartSeries3)
-      expect(fill({ ...visual, source: 1 })).toBe(colors.chartSeries2)
+      ).toBe(colors.dataSeries3)
+      expect(fill({ ...visual, source: 1 })).toBe(colors.dataNegative)
     },
   )
 })

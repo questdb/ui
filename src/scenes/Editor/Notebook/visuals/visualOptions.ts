@@ -1,3 +1,4 @@
+import { paletteColor } from "../../../../theme/chartPalette"
 import { visualCategoryHues } from "../CellChart/categoryColors"
 import { seriesHue } from "../CellChart/seriesColors"
 import {
@@ -25,7 +26,7 @@ import { getWidth } from "zrender/lib/contain/text.js"
 import { withAlpha } from "../../../../theme"
 import {
   formatValue,
-  toneColor,
+  columnToneColor,
   toneOf,
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
@@ -152,8 +153,8 @@ export const gaugeOption = ({
   const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
   const valueColor = tone
-    ? toneColor(tone, colors)
-    : seriesHue(colors, visual.baseColor, colors.chartSeries1)
+    ? columnToneColor(tone, colors)
+    : seriesHue(colors, visual.baseColor, paletteColor(colors, "blue"))
   const label = labelIdx >= 0 ? toLabel(rows.rows[0][labelIdx]) : valueName
   // The reading is drawn from the first row: named by its label column.
   const datum = {
@@ -417,7 +418,7 @@ const hierarchyView = (ctx: VisualContext) => {
   )
   const hueFor = (node: TreeNode, group: number) => {
     const tone = toneOf(node.colorValue, colorFormat)
-    return tone ? toneColor(tone, colors) : hues[group]
+    return tone ? columnToneColor(tone, colors) : hues[group]
   }
   const tooltip = {
     formatter: (p: unknown) => {
@@ -842,7 +843,7 @@ export const mapOption = ({
     const pointColor = seriesHue(
       colors,
       visual.pointColor,
-      colors.contentAccent,
+      paletteColor(colors, "pink"),
     )
     const err =
       need(rows, latIdx, "Latitude", c.lat) ??
