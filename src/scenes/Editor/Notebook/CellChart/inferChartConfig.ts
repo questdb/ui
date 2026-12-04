@@ -12,6 +12,7 @@ import type {
   RoleChartType,
 } from "./chartTypes"
 
+export type ChartSurface = "notebook" | "result"
 export type InferredChart = { xColumn: string | null; chart: QueryChart }
 
 const TEMPORAL = new Set(["TIMESTAMP", "TIMESTAMP_NS", "DATE"])
@@ -118,6 +119,7 @@ export const inferChartConfig = (
   columns: ColumnDefinition[],
   dataset: (boolean | string | number | null)[][],
   query: string,
+  surface: ChartSurface = "notebook",
 ): InferredChart => {
   const groups = groupColumns(columns)
   const hints = parseQueryHints(query)
@@ -207,11 +209,19 @@ export const inferChartConfig = (
   }
 
   if (groups.numeric.length >= 2 && groups.temporal.length === 0) {
+    // The SQL result chart plots the first numeric column against the next
+    // measures in SELECT order. Notebook axes require an unambiguous mapping.
+    const x = surface === "result" ? groups.numeric[0] : numericX
+    const measures = groups.numeric.filter((column) => column !== x)
     return {
-      xColumn: numericX?.name ?? null,
+      xColumn: x?.name ?? null,
       chart: {
         type: "scatter",
-        yColumns: capSeries(groups.numeric.filter((col) => col !== numericX)),
+        yColumns: capSeries(
+          surface === "result"
+            ? measures.slice(0, MAX_DEFAULT_SERIES)
+            : measures,
+        ),
       },
     }
   }

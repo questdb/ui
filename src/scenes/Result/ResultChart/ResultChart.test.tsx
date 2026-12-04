@@ -11,6 +11,11 @@ import {
 import { Client, Type } from "../../../utils/questdb"
 import { QuestContext } from "../../../providers"
 import { ResultChart } from "."
+import {
+  ROLE_COLUMNS,
+  type RoleChartType,
+} from "../../Editor/Notebook/CellChart/chartTypes"
+import { TYPE_LABELS } from "../../Editor/Notebook/CellChart/QueryControls"
 import { preloadChartCode } from "../../Editor/Notebook/CellChart/lazyCharts"
 
 vi.mock("../../../providers", async () => {
@@ -63,7 +68,7 @@ const renderResult = (first: Result) => {
   let response = first
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(JSON.stringify(response))),
+    vi.fn(() => Promise.resolve(new Response(JSON.stringify(response)))),
   )
   const view = (seed: Result) => (
     <QuestContext.Provider value={value}>
@@ -86,7 +91,7 @@ const renderResult = (first: Result) => {
   return {
     instance,
     options,
-    run(next: Result) {
+    run: (next: Result) => {
       response = next
       rerender(view(next))
     },
@@ -110,6 +115,92 @@ describe("result chart settings", () => {
     await waitFor(() => expect(series()[0].type).toBe("bar"))
     expect(series()[0].data).toEqual(result.dataset)
   })
+
+  it.each(["ask", "x"])(
+    "plots the first numeric column against %s on open",
+    async (second) => {
+      // Given two SQL measures in SELECT order, without chart settings
+      const quote = {
+        ...result,
+        query: `select bid, ${second} from quotes`,
+        columns: [
+          { name: "bid", type: "DOUBLE" },
+          { name: second, type: "DOUBLE" },
+        ],
+        dataset: [
+          [1, 2],
+          [3, 4],
+        ],
+        count: 2,
+      }
+      // When the result chart opens
+      const { options } = renderResult(quote)
+      // Then the first measure supplies X and the second names the scatter series
+      await waitFor(() =>
+        expect(options()?.series).toMatchObject([
+          {
+            type: "scatter",
+            name: second,
+            data: [
+              [1, 2],
+              [3, 4],
+            ],
+          },
+        ]),
+      )
+    },
+  )
+
+  it("names the missing X-axis when the result has no unambiguous mapping", async () => {
+    // Given two timestamps and two measures without axis aliases
+    const columns = ["opened", "closed", "bid", "ask"].map((name, index) => ({
+      name,
+      type: index < 2 ? "TIMESTAMP" : "DOUBLE",
+    }))
+    // When the result chart opens
+    const { instance } = renderResult({
+      ...result,
+      query: "select opened, closed, bid, ask from quotes",
+      columns,
+      dataset: [["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", 1, 2]],
+      count: 1,
+    })
+    // Then its empty state identifies the axis to set
+    expect(
+      await screen.findByText("Choose an X-axis column in Chart settings."),
+    ).toBeVisible()
+    expect(instance()).toBeUndefined()
+  })
+
+  it.each(Object.keys(ROLE_COLUMNS) as RoleChartType[])(
+    "names the missing %s columns when Apply cannot draw it",
+    async (type) => {
+      // Given a plot with numeric metrics that cannot be assigned to preset roles by name
+      const metrics = ["a", "b", "c", "d", "e"]
+      const { options, instance } = renderResult({
+        ...result,
+        query: "select ts, a, b, c, d, e from measures",
+        columns: [
+          { name: "ts", type: "TIMESTAMP" },
+          ...metrics.map((name) => ({ name, type: "DOUBLE" })),
+        ],
+        dataset: [["2026-01-01T00:00:00Z", 1, 2, 3, 4, 5]],
+        count: 1,
+      })
+      await waitFor(() => expect(options()?.series).toHaveLength(5))
+      // When the user applies the preset without choosing its columns
+      await userEvent.click(screen.getByRole("button", { name: /^Chart type/ }))
+      await userEvent.click(
+        await screen.findByRole("menuitemradio", { name: TYPE_LABELS[type] }),
+      )
+      await userEvent.click(screen.getByRole("button", { name: "Apply" }))
+      // Then the chart names the missing roles in its empty state
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        `Choose columns for ${ROLE_COLUMNS[type].map(([role]) => role).join(", ")}.`,
+      )
+      expect(instance()).toBeUndefined()
+    },
+  )
 
   it("explains why Apply cannot draw an over-limit percentage stack", async () => {
     const dense = {

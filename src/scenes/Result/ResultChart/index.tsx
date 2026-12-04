@@ -20,7 +20,11 @@ import {
 import { ChartSettingsPanel } from "../../Editor/Notebook/CellChart/ChartSettingsDrawer"
 import type { ChartSettingsTelemetry } from "../../Editor/Notebook/CellChart/chartSettingsTelemetry"
 import type { ChartConfig } from "../../Editor/Notebook/CellChart/chartTypes"
-import { resolveDraw } from "../../Editor/Notebook/DrawCanvas/drawCanvasUtils"
+import { isResultChartable } from "../../Editor/Notebook/CellChart/inferChartConfig"
+import {
+  drawProblems,
+  resolveDraw,
+} from "../../Editor/Notebook/DrawCanvas/drawCanvasUtils"
 import {
   clearChartZoom,
   resetChartZoom,
@@ -188,7 +192,7 @@ export const ResultChart: React.FC<Props> = ({
   const resolution = useMemo(
     () =>
       chartResult
-        ? resolveDraw([chartResult.query], [chartResult], config)
+        ? resolveDraw([chartResult.query], [chartResult], config, "result")
         : null,
     [chartResult, config],
   )
@@ -201,16 +205,18 @@ export const ResultChart: React.FC<Props> = ({
     [resolution],
   )
 
-  const stackProblem = useMemo(
-    () => (resolution ? sharesProblem(resolution.renderQueries) : undefined),
-    [resolution],
-  )
-
-  const hasChartableColumns =
-    resolution?.renderQueries.some(
-      (query) =>
-        query.yColumns.length > 0 || query.ohlc != null || query.roles != null,
-    ) ?? false
+  const drawProblem = useMemo(() => {
+    if (!resolution) return undefined
+    return (
+      sharesProblem(resolution.renderQueries) ??
+      drawProblems(resolution, config).find(
+        (problem) => problem.severity === "error",
+      )?.message
+    )
+  }, [resolution, config])
+  const hasSeries = Array.isArray(option?.series)
+    ? option.series.length > 0
+    : option?.series != null
 
   const shownRowCount = chartResult?.dataset.length ?? 0
   const totalRowCount = chartResult?.count ?? 0
@@ -225,16 +231,21 @@ export const ResultChart: React.FC<Props> = ({
   let emptyMessage = "Run a query to draw a chart."
   if (chartResult && chartResult.dataset.length === 0) {
     emptyMessage = "This result has no rows to plot."
-  } else if (chartResult && !hasChartableColumns) {
-    emptyMessage = "This result has no chartable columns."
+  } else if (chartResult && !hasSeries) {
+    const x = resolution?.chart.xColumn
+    emptyMessage =
+      isResultChartable(chartResult.columns) &&
+      !chartResult.columns.some((column) => column.name === x)
+        ? "Choose an X-axis column in Chart settings."
+        : "This result has no chartable columns."
   }
 
   const canDraw =
-    stackProblem === undefined &&
+    drawProblem === undefined &&
     option !== null &&
     chartResult !== null &&
     chartResult.dataset.length > 0 &&
-    hasChartableColumns
+    hasSeries
 
   useEffect(() => {
     if (
@@ -294,15 +305,15 @@ export const ResultChart: React.FC<Props> = ({
         <span>{chartQuery.message}</span>
       </EmptyState>
     )
-  } else if (stackProblem) {
+  } else if (drawProblem) {
     body = (
       <EmptyState
         $tone="danger"
         role="alert"
-        data-hook="result-chart-stack-error"
+        data-hook="result-chart-draw-error"
       >
         <WarningIcon size={32} weight="fill" aria-hidden />
-        <span>{stackProblem}</span>
+        <span>{drawProblem}</span>
       </EmptyState>
     )
   } else if (canDraw) {

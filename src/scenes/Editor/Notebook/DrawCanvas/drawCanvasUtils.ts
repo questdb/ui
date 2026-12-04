@@ -25,6 +25,7 @@ import {
   guessRoleColumns,
   eventColumnsOf,
   inferChartConfig,
+  type ChartSurface,
 } from "../CellChart/inferChartConfig"
 
 // Preserve SQL positions across filtering, including repeated identical statements.
@@ -296,6 +297,7 @@ export const resolveDraw = (
   statements: string[],
   results: ChartStatementResult[],
   config: ChartConfig | undefined,
+  surface: ChartSurface = "notebook",
 ): DrawResolution => {
   const used = new Set<number>()
   const items = results.map((r) => {
@@ -304,7 +306,7 @@ export const resolveDraw = (
       idx = statements.findIndex((s, i) => s === r.query && !used.has(i))
     }
     if (idx >= 0) used.add(idx)
-    const inferred = inferChartConfig(r.columns, r.dataset, r.query)
+    const inferred = inferChartConfig(r.columns, r.dataset, r.query, surface)
     const saved = idx >= 0 ? config?.queries[idx] : undefined
     return {
       idx,
