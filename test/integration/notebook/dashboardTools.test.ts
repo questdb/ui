@@ -1032,6 +1032,51 @@ describe("dispatchTool — dashboard tools", () => {
     })
   })
 
+  it("copies every Events column role through a chart patch and a full notebook apply", async () => {
+    // Given a chart whose Events statement maps four distinct columns
+    const events = {
+      time: "started_at",
+      end: "ended_at",
+      label: "incident",
+      tone: "severity",
+    }
+    const sql = "SELECT ts, reading FROM metrics; SELECT * FROM incidents"
+    const { state } = mountLive(1, [
+      cell("source", sql, {
+        mode: "draw",
+        chartConfig: {
+          xColumn: "ts",
+          queries: [null, { type: "events", yColumns: [], events }],
+        },
+      }),
+      cell("target", sql, { mode: "draw" }),
+    ])
+    const readChart = async (id: string) =>
+      parsed(await call("get_cell", { buffer_id: 1, cell_id: id }))
+        .chart_config as Record<string, unknown>
+
+    // When a client copies the saved chart to a second cell
+    const saved = await readChart("source")
+    const query = { type: "events", y_columns: [], events }
+    expect(saved.queries).toEqual([null, query])
+    const patch = await call("set_cell_chart_config", {
+      buffer_id: 1,
+      cell_id: "target",
+      ...saved,
+    })
+    expect(patch.is_error, patch.content).not.toBe(true)
+    const copy = await readChart("target")
+    expect(copy).toEqual(saved)
+
+    // Then a full apply can restore the same chart in a new cell
+    const applied = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [{ value: sql, mode: "draw", chart_config: copy }],
+    })
+    expect(applied.is_error, applied.content).not.toBe(true)
+    expect(await readChart(state.parts.cells[0].id)).toEqual(saved)
+  })
+
   it("get_cell returns the dashboard fields in the wire shape", async () => {
     // Given
     mountLive(1, [

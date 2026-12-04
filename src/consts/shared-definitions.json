@@ -603,7 +603,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first series query defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). Scatter queries mapped to the same color column share one scale. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
+    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot/events); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` opts a query out (the first series query defines the x-axis). For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs an explicit ohlc mapping). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). Scatter queries mapped to the same color column share one scale. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stackedBar to 100 %; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -622,249 +622,319 @@
           "type": ["array", "null"],
           "description": "One config per `;`-split query, index-aligned. Send the FULL array — one entry per statement, never a partial subset: a non-null array REPLACES all per-query configs, so any omitted statement loses its config. A non-empty array whose length ≠ the cell's `;`-split statement count is REJECTED. Null (the whole array) preserves the current config; `[]` resets every statement to inference; a `null` entry infers just that statement.",
           "items": {
-            "type": ["object", "null"],
-            "additionalProperties": false,
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "line",
-                  "area",
-                  "stepLine",
-                  "stepArea",
-                  "bar",
-                  "stackedBar",
-                  "scatter",
-                  "pie",
-                  "candlestick",
-                  "heatmap",
-                  "band",
-                  "rangeBar",
-                  "boxplot"
-                ]
-              },
-              "y_columns": {
-                "type": ["array", "null"],
-                "items": {
-                  "type": "string"
-                },
-                "description": "Columns to plot from THIS query; null = all numeric. Not used for candlestick — set `ohlc` instead."
-              },
-              "ohlc": {
+            "anyOf": [
+              {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Candlestick OHLC mapping. All four required when used; null otherwise.",
                 "properties": {
-                  "open": {
-                    "type": "string"
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "line",
+                      "area",
+                      "stepLine",
+                      "stepArea",
+                      "bar",
+                      "stackedBar",
+                      "scatter",
+                      "pie",
+                      "candlestick",
+                      "heatmap",
+                      "band",
+                      "rangeBar",
+                      "boxplot",
+                      "events"
+                    ]
                   },
-                  "high": {
-                    "type": "string"
-                  },
-                  "low": {
-                    "type": "string"
-                  },
-                  "close": {
-                    "type": "string"
-                  }
-                },
-                "required": ["open", "high", "low", "close"]
-              },
-              "partition_by_column": {
-                "type": ["string", "null"],
-                "description": "Categorical column to partition this query's series by; null = none."
-              },
-              "axis": {
-                "type": ["string", "null"],
-                "enum": ["left", "right", null],
-                "description": "'right' = shared secondary axis for a different unit/scale. null = left."
-              },
-              "enabled": {
-                "type": ["boolean", "null"],
-                "description": "false opts this query out of the chart. null = included. The first series query is included."
-              },
-              "name": {
-                "type": ["string", "null"],
-                "description": "Legend label for this query."
-              },
-              "color_scale": {
-                "type": ["string", "null"],
-                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
-                "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
-              },
-              "series_colors": {
-                "type": ["array", "null"],
-                "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "column": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "color": {
-                      "type": "string",
-                      "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
-                    }
-                  },
-                  "required": ["column", "color"]
-                }
-              },
-              "category_colors": {
-                "type": ["array", "null"],
-                "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "column": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "metric": {
-                      "type": ["string", "null"],
-                      "minLength": 1
-                    },
-                    "value": {
+                  "y_columns": {
+                    "type": ["array", "null"],
+                    "items": {
                       "type": "string"
                     },
-                    "color": {
-                      "type": "string",
-                      "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                    "description": "Columns to plot from THIS query; null = all numeric. Not used for candlestick — set `ohlc` instead."
+                  },
+                  "ohlc": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "description": "Candlestick OHLC mapping. All four required when used; null otherwise.",
+                    "properties": {
+                      "open": {
+                        "type": "string"
+                      },
+                      "high": {
+                        "type": "string"
+                      },
+                      "low": {
+                        "type": "string"
+                      },
+                      "close": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["open", "high", "low", "close"]
+                  },
+                  "partition_by_column": {
+                    "type": ["string", "null"],
+                    "description": "Categorical column to partition this query's series by; null = none."
+                  },
+                  "axis": {
+                    "type": ["string", "null"],
+                    "enum": ["left", "right", null],
+                    "description": "'right' = shared secondary axis for a different unit/scale. null = left."
+                  },
+                  "enabled": {
+                    "type": ["boolean", "null"],
+                    "description": "false opts this query out of the chart. null = included. The first series query is included."
+                  },
+                  "name": {
+                    "type": ["string", "null"],
+                    "description": "Legend label for this query."
+                  },
+                  "color_scale": {
+                    "type": ["string", "null"],
+                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                    "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
+                  },
+                  "series_colors": {
+                    "type": ["array", "null"],
+                    "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "color": {
+                          "type": "string",
+                          "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                        }
+                      },
+                      "required": ["column", "color"]
                     }
                   },
-                  "required": ["column", "metric", "value", "color"]
-                }
-              },
-              "role_colors": {
-                "type": ["object", "null"],
-                "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
-                "additionalProperties": false,
-                "properties": {
+                  "category_colors": {
+                    "type": ["array", "null"],
+                    "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "metric": {
+                          "type": ["string", "null"],
+                          "minLength": 1
+                        },
+                        "value": {
+                          "type": "string"
+                        },
+                        "color": {
+                          "type": "string",
+                          "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                        }
+                      },
+                      "required": ["column", "metric", "value", "color"]
+                    }
+                  },
+                  "role_colors": {
+                    "type": ["object", "null"],
+                    "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
+                    "additionalProperties": false,
+                    "properties": {
+                      "band": {
+                        "type": ["string", "null"],
+                        "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                      },
+                      "range": {
+                        "type": ["string", "null"],
+                        "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                      },
+                      "box": {
+                        "type": ["string", "null"],
+                        "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                      }
+                    },
+                    "required": ["band", "range", "box"]
+                  },
+                  "heatmap": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "y": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["y", "value"],
+                    "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
+                  },
                   "band": {
-                    "type": ["string", "null"],
-                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "lower": {
+                        "type": "string"
+                      },
+                      "upper": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["lower", "upper"],
+                    "description": "Only for type 'band': the shaded area between lower and upper (p5/p95, min/max, a forecast range); y_columns draw as lines inside it. Null = guessed from names (low/high, min/max, p5/p95)."
                   },
                   "range": {
-                    "type": ["string", "null"],
-                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "start": {
+                        "type": "string"
+                      },
+                      "end": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["start", "end"],
+                    "description": "Only for type 'rangeBar': a bar from start to end per x (daily low/high). With TIMESTAMP start and end the chart lies down: one lane per x_column value along a time axis (jobs, windows: a Gantt). Null = guessed (start/end, low/high)."
                   },
                   "box": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "min": {
+                        "type": "string"
+                      },
+                      "q1": {
+                        "type": "string"
+                      },
+                      "median": {
+                        "type": "string"
+                      },
+                      "q3": {
+                        "type": "string"
+                      },
+                      "max": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["min", "q1", "median", "q3", "max"],
+                    "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
+                  },
+                  "percent_stack": {
+                    "type": ["boolean", "null"],
+                    "description": "Only for area / stepArea / stackedBar: each x's series add up to 100 % (shares of a total, e.g. a generation mix). Null = off."
+                  },
+                  "pie_shape": {
                     "type": ["string", "null"],
-                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                    "enum": ["pie", "donut", "halfDonut", null],
+                    "description": "Only for pie: a full pie, a ring (default) or a half ring standing on its flat side (one share of a whole, KPI-like)."
+                  },
+                  "scatter": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "size": {
+                        "type": ["string", "null"]
+                      },
+                      "color": {
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["size", "color"],
+                    "description": "Only for scatter: numeric columns that size the points (area grows with the value) and colour them on a light-to-strong scale (bubble chart). Null = plain points."
                   }
                 },
-                "required": ["band", "range", "box"]
+                "required": [
+                  "type",
+                  "y_columns",
+                  "ohlc",
+                  "partition_by_column",
+                  "axis",
+                  "enabled",
+                  "name",
+                  "heatmap",
+                  "color_scale",
+                  "series_colors",
+                  "category_colors",
+                  "role_colors",
+                  "band",
+                  "range",
+                  "box",
+                  "percent_stack",
+                  "pie_shape",
+                  "scatter"
+                ]
               },
-              "heatmap": {
-                "type": ["object", "null"],
+              {
+                "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "y": {
-                    "type": "string"
+                  "events": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "time": {
+                        "type": ["string", "null"]
+                      },
+                      "end": {
+                        "type": ["string", "null"]
+                      },
+                      "label": {
+                        "type": ["string", "null"]
+                      },
+                      "tone": {
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["time", "end", "label", "tone"],
+                    "description": "Preserves a saved Events query. Map its time, optional range end, label and stored tone columns. Use null for an unused role. For new overlays, use references (Guides) and choose the color there."
                   },
-                  "value": {
-                    "type": "string"
-                  }
+                  "type": { "$ref": "#/properties/queries/items/anyOf/0/properties/type" },
+                  "y_columns": { "$ref": "#/properties/queries/items/anyOf/0/properties/y_columns" },
+                  "ohlc": { "$ref": "#/properties/queries/items/anyOf/0/properties/ohlc" },
+                  "partition_by_column": { "$ref": "#/properties/queries/items/anyOf/0/properties/partition_by_column" },
+                  "axis": { "$ref": "#/properties/queries/items/anyOf/0/properties/axis" },
+                  "enabled": { "$ref": "#/properties/queries/items/anyOf/0/properties/enabled" },
+                  "name": { "$ref": "#/properties/queries/items/anyOf/0/properties/name" },
+                  "color_scale": { "$ref": "#/properties/queries/items/anyOf/0/properties/color_scale" },
+                  "series_colors": { "$ref": "#/properties/queries/items/anyOf/0/properties/series_colors" },
+                  "category_colors": { "$ref": "#/properties/queries/items/anyOf/0/properties/category_colors" },
+                  "role_colors": { "$ref": "#/properties/queries/items/anyOf/0/properties/role_colors" },
+                  "heatmap": { "$ref": "#/properties/queries/items/anyOf/0/properties/heatmap" },
+                  "band": { "$ref": "#/properties/queries/items/anyOf/0/properties/band" },
+                  "range": { "$ref": "#/properties/queries/items/anyOf/0/properties/range" },
+                  "box": { "$ref": "#/properties/queries/items/anyOf/0/properties/box" },
+                  "percent_stack": { "$ref": "#/properties/queries/items/anyOf/0/properties/percent_stack" },
+                  "pie_shape": { "$ref": "#/properties/queries/items/anyOf/0/properties/pie_shape" },
+                  "scatter": { "$ref": "#/properties/queries/items/anyOf/0/properties/scatter" }
                 },
-                "required": ["y", "value"],
-                "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
-              },
-              "band": {
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "properties": {
-                  "lower": {
-                    "type": "string"
-                  },
-                  "upper": {
-                    "type": "string"
-                  }
-                },
-                "required": ["lower", "upper"],
-                "description": "Only for type 'band': the shaded area between lower and upper (p5/p95, min/max, a forecast range); y_columns draw as lines inside it. Null = guessed from names (low/high, min/max, p5/p95)."
-              },
-              "range": {
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "properties": {
-                  "start": {
-                    "type": "string"
-                  },
-                  "end": {
-                    "type": "string"
-                  }
-                },
-                "required": ["start", "end"],
-                "description": "Only for type 'rangeBar': a bar from start to end per x (daily low/high). With TIMESTAMP start and end the chart lies down: one lane per x_column value along a time axis (jobs, windows: a Gantt). Null = guessed (start/end, low/high)."
-              },
-              "box": {
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "properties": {
-                  "min": {
-                    "type": "string"
-                  },
-                  "q1": {
-                    "type": "string"
-                  },
-                  "median": {
-                    "type": "string"
-                  },
-                  "q3": {
-                    "type": "string"
-                  },
-                  "max": {
-                    "type": "string"
-                  }
-                },
-                "required": ["min", "q1", "median", "q3", "max"],
-                "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
-              },
-              "percent_stack": {
-                "type": ["boolean", "null"],
-                "description": "Only for area / stepArea / stackedBar: each x's series add up to 100 % (shares of a total, e.g. a generation mix). Null = off."
-              },
-              "pie_shape": {
-                "type": ["string", "null"],
-                "enum": ["pie", "donut", "halfDonut", null],
-                "description": "Only for pie: a full pie, a ring (default) or a half ring standing on its flat side (one share of a whole, KPI-like)."
-              },
-              "scatter": {
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "properties": {
-                  "size": {
-                    "type": ["string", "null"]
-                  },
-                  "color": {
-                    "type": ["string", "null"]
-                  }
-                },
-                "required": ["size", "color"],
-                "description": "Only for scatter: numeric columns that size the points (area grows with the value) and colour them on a light-to-strong scale (bubble chart). Null = plain points."
+                "required": [
+                  "events",
+                  "type",
+                  "y_columns",
+                  "ohlc",
+                  "partition_by_column",
+                  "axis",
+                  "enabled",
+                  "name",
+                  "heatmap",
+                  "color_scale",
+                  "series_colors",
+                  "category_colors",
+                  "role_colors",
+                  "band",
+                  "range",
+                  "box",
+                  "percent_stack",
+                  "pie_shape",
+                  "scatter"
+                ]
               }
-            },
-            "required": [
-              "type",
-              "y_columns",
-              "ohlc",
-              "partition_by_column",
-              "axis",
-              "enabled",
-              "name",
-              "heatmap",
-              "color_scale",
-              "series_colors",
-              "category_colors",
-              "role_colors",
-              "band",
-              "range",
-              "box",
-              "percent_stack",
-              "pie_shape",
-              "scatter"
             ]
           }
         },
@@ -2131,243 +2201,313 @@
                     "type": ["array", "null"],
                     "description": "One config per `;`-split query, index-aligned — send the FULL array, exactly one entry per statement (its length must equal the cell's `;`-split statement count, else REJECTED). These entries are the chart's per-query configs in full (apply is a PUT); a `null` entry infers that statement. To keep a chart unchanged, re-send its full config from <notebook_context>.",
                     "items": {
-                      "type": ["object", "null"],
-                      "additionalProperties": false,
-                      "properties": {
-                        "type": {
-                          "type": "string",
-                          "enum": [
-                            "line",
-                            "area",
-                            "stepLine",
-                            "stepArea",
-                            "bar",
-                            "stackedBar",
-                            "scatter",
-                            "pie",
-                            "candlestick",
-                            "heatmap",
-                            "band",
-                            "rangeBar",
-                            "boxplot"
-                          ]
-                        },
-                        "y_columns": {
-                          "type": ["array", "null"],
-                          "items": {
-                            "type": "string"
-                          }
-                        },
-                        "ohlc": {
+                      "anyOf": [
+                        {
                           "type": ["object", "null"],
                           "additionalProperties": false,
                           "properties": {
-                            "open": {
-                              "type": "string"
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "line",
+                                "area",
+                                "stepLine",
+                                "stepArea",
+                                "bar",
+                                "stackedBar",
+                                "scatter",
+                                "pie",
+                                "candlestick",
+                                "heatmap",
+                                "band",
+                                "rangeBar",
+                                "boxplot",
+                                "events"
+                              ]
                             },
-                            "high": {
-                              "type": "string"
-                            },
-                            "low": {
-                              "type": "string"
-                            },
-                            "close": {
-                              "type": "string"
-                            }
-                          },
-                          "required": ["open", "high", "low", "close"]
-                        },
-                        "partition_by_column": {
-                          "type": ["string", "null"]
-                        },
-                        "axis": {
-                          "type": ["string", "null"],
-                          "enum": ["left", "right", null]
-                        },
-                        "enabled": {
-                          "type": ["boolean", "null"]
-                        },
-                        "name": {
-                          "type": ["string", "null"]
-                        },
-                        "color_scale": {
-                          "type": ["string", "null"],
-                          "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
-                          "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
-                        },
-                        "series_colors": {
-                          "type": ["array", "null"],
-                          "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                              "column": {
-                                "type": "string",
-                                "minLength": 1
-                              },
-                              "color": {
-                                "type": "string",
-                                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
-                              }
-                            },
-                            "required": ["column", "color"]
-                          }
-                        },
-                        "category_colors": {
-                          "type": ["array", "null"],
-                          "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                              "column": {
-                                "type": "string",
-                                "minLength": 1
-                              },
-                              "metric": {
-                                "type": ["string", "null"],
-                                "minLength": 1
-                              },
-                              "value": {
+                            "y_columns": {
+                              "type": ["array", "null"],
+                              "items": {
                                 "type": "string"
-                              },
-                              "color": {
-                                "type": "string",
-                                "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
                               }
                             },
-                            "required": ["column", "metric", "value", "color"]
-                          }
-                        },
-                        "role_colors": {
-                          "type": ["object", "null"],
-                          "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
-                          "additionalProperties": false,
-                          "properties": {
-                            "band": {
+                            "ohlc": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "open": {
+                                  "type": "string"
+                                },
+                                "high": {
+                                  "type": "string"
+                                },
+                                "low": {
+                                  "type": "string"
+                                },
+                                "close": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["open", "high", "low", "close"]
+                            },
+                            "partition_by_column": {
+                              "type": ["string", "null"]
+                            },
+                            "axis": {
                               "type": ["string", "null"],
-                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                              "enum": ["left", "right", null]
+                            },
+                            "enabled": {
+                              "type": ["boolean", "null"]
+                            },
+                            "name": {
+                              "type": ["string", "null"]
+                            },
+                            "color_scale": {
+                              "type": ["string", "null"],
+                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null],
+                              "description": "Named Heatmap color scale for this statement slot. Null uses Default. A saved choice can be kept while this slot draws a different chart type."
+                            },
+                            "series_colors": {
+                              "type": ["array", "null"],
+                              "description": "Named hues for selected metric columns in this statement slot. Partitioning and numeric Scatter color mappings take precedence. Null or an empty list uses Default.",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "column": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "color": {
+                                    "type": "string",
+                                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                                  }
+                                },
+                                "required": ["column", "color"]
+                              }
+                            },
+                            "category_colors": {
+                              "type": ["array", "null"],
+                              "description": "Named hues scoped to this statement slot and category column. Use metric null for Pie, or name a Y metric for a partition. Use empty text for the merged blank category. Null preserves pins on a patch; [] clears them.",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "column": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "metric": {
+                                    "type": ["string", "null"],
+                                    "minLength": 1
+                                  },
+                                  "value": {
+                                    "type": "string"
+                                  },
+                                  "color": {
+                                    "type": "string",
+                                    "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive"]
+                                  }
+                                },
+                                "required": ["column", "metric", "value", "color"]
+                              }
+                            },
+                            "role_colors": {
+                              "type": ["object", "null"],
+                              "description": "Named hues for the Band, Range bars or Gantt, and Box plot roles in this statement slot. Null uses Default for a role.",
+                              "additionalProperties": false,
+                              "properties": {
+                                "band": {
+                                  "type": ["string", "null"],
+                                  "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                                },
+                                "range": {
+                                  "type": ["string", "null"],
+                                  "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                                },
+                                "box": {
+                                  "type": ["string", "null"],
+                                  "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                                }
+                              },
+                              "required": ["band", "range", "box"]
+                            },
+                            "heatmap": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "y": {
+                                  "type": "string"
+                                },
+                                "value": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["y", "value"],
+                              "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
+                            },
+                            "band": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "lower": {
+                                  "type": "string"
+                                },
+                                "upper": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["lower", "upper"],
+                              "description": "Only for type 'band': the shaded area between lower and upper (p5/p95, min/max, a forecast range); y_columns draw as lines inside it. Null = guessed from names (low/high, min/max, p5/p95)."
                             },
                             "range": {
-                              "type": ["string", "null"],
-                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "start": {
+                                  "type": "string"
+                                },
+                                "end": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["start", "end"],
+                              "description": "Only for type 'rangeBar': a bar from start to end per x (daily low/high). With TIMESTAMP start and end the chart lies down: one lane per x_column value along a time axis (jobs, windows: a Gantt). Null = guessed (start/end, low/high)."
                             },
                             "box": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "min": {
+                                  "type": "string"
+                                },
+                                "q1": {
+                                  "type": "string"
+                                },
+                                "median": {
+                                  "type": "string"
+                                },
+                                "q3": {
+                                  "type": "string"
+                                },
+                                "max": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["min", "q1", "median", "q3", "max"],
+                              "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
+                            },
+                            "percent_stack": {
+                              "type": ["boolean", "null"],
+                              "description": "Only for area / stepArea / stackedBar: each x's series add up to 100 % (shares of a total, e.g. a generation mix). Null = off."
+                            },
+                            "pie_shape": {
                               "type": ["string", "null"],
-                              "enum": ["red", "teal", "amber", "lime", "orange", "purple", "green", "pink", "blue", "olive", null]
+                              "enum": ["pie", "donut", "halfDonut", null],
+                              "description": "Only for pie: a full pie, a ring (default) or a half ring standing on its flat side (one share of a whole, KPI-like)."
+                            },
+                            "scatter": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "size": {
+                                  "type": ["string", "null"]
+                                },
+                                "color": {
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["size", "color"],
+                              "description": "Only for scatter: numeric columns that size the points (area grows with the value) and colour them on a light-to-strong scale (bubble chart). Null = plain points."
                             }
                           },
-                          "required": ["band", "range", "box"]
+                          "required": [
+                            "type",
+                            "y_columns",
+                            "ohlc",
+                            "partition_by_column",
+                            "axis",
+                            "enabled",
+                            "name",
+                            "heatmap",
+                            "color_scale",
+                            "series_colors",
+                            "category_colors",
+                            "role_colors",
+                            "band",
+                            "range",
+                            "box",
+                            "percent_stack",
+                            "pie_shape",
+                            "scatter"
+                          ]
                         },
-                        "heatmap": {
-                          "type": ["object", "null"],
+                        {
+                          "type": "object",
                           "additionalProperties": false,
                           "properties": {
-                            "y": {
-                              "type": "string"
+                            "events": {
+                              "type": ["object", "null"],
+                              "additionalProperties": false,
+                              "properties": {
+                                "time": {
+                                  "type": ["string", "null"]
+                                },
+                                "end": {
+                                  "type": ["string", "null"]
+                                },
+                                "label": {
+                                  "type": ["string", "null"]
+                                },
+                                "tone": {
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["time", "end", "label", "tone"],
+                              "description": "Preserves a saved Events query. Map its time, optional range end, label and stored tone columns. Use null for an unused role. For new overlays, use references (Guides) and choose the color there."
                             },
-                            "value": {
-                              "type": "string"
-                            }
+                            "type": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/type" },
+                            "y_columns": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/y_columns" },
+                            "ohlc": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/ohlc" },
+                            "partition_by_column": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/partition_by_column" },
+                            "axis": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/axis" },
+                            "enabled": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/enabled" },
+                            "name": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/name" },
+                            "color_scale": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/color_scale" },
+                            "series_colors": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/series_colors" },
+                            "category_colors": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/category_colors" },
+                            "role_colors": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/role_colors" },
+                            "heatmap": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/heatmap" },
+                            "band": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/band" },
+                            "range": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/range" },
+                            "box": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/box" },
+                            "percent_stack": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/percent_stack" },
+                            "pie_shape": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/pie_shape" },
+                            "scatter": { "$ref": "#/properties/cells/items/properties/chart_config/properties/queries/items/anyOf/0/properties/scatter" }
                           },
-                          "required": ["y", "value"],
-                          "description": "Only for type 'heatmap': y = the row column (text or a bucket), value = the column that colours each cell; x is x_column. Set both roles when the result has multiple possible columns."
-                        },
-                        "band": {
-                          "type": ["object", "null"],
-                          "additionalProperties": false,
-                          "properties": {
-                            "lower": {
-                              "type": "string"
-                            },
-                            "upper": {
-                              "type": "string"
-                            }
-                          },
-                          "required": ["lower", "upper"],
-                          "description": "Only for type 'band': the shaded area between lower and upper (p5/p95, min/max, a forecast range); y_columns draw as lines inside it. Null = guessed from names (low/high, min/max, p5/p95)."
-                        },
-                        "range": {
-                          "type": ["object", "null"],
-                          "additionalProperties": false,
-                          "properties": {
-                            "start": {
-                              "type": "string"
-                            },
-                            "end": {
-                              "type": "string"
-                            }
-                          },
-                          "required": ["start", "end"],
-                          "description": "Only for type 'rangeBar': a bar from start to end per x (daily low/high). With TIMESTAMP start and end the chart lies down: one lane per x_column value along a time axis (jobs, windows: a Gantt). Null = guessed (start/end, low/high)."
-                        },
-                        "box": {
-                          "type": ["object", "null"],
-                          "additionalProperties": false,
-                          "properties": {
-                            "min": {
-                              "type": "string"
-                            },
-                            "q1": {
-                              "type": "string"
-                            },
-                            "median": {
-                              "type": "string"
-                            },
-                            "q3": {
-                              "type": "string"
-                            },
-                            "max": {
-                              "type": "string"
-                            }
-                          },
-                          "required": ["min", "q1", "median", "q3", "max"],
-                          "description": "Only for type 'boxplot': five columns the QUERY computes per x (min, approx_percentile(v, 0.25), approx_percentile(v, 0.5), approx_percentile(v, 0.75), max). Null = matched by quartile names when unambiguous."
-                        },
-                        "percent_stack": {
-                          "type": ["boolean", "null"],
-                          "description": "Only for area / stepArea / stackedBar: each x's series add up to 100 % (shares of a total, e.g. a generation mix). Null = off."
-                        },
-                        "pie_shape": {
-                          "type": ["string", "null"],
-                          "enum": ["pie", "donut", "halfDonut", null],
-                          "description": "Only for pie: a full pie, a ring (default) or a half ring standing on its flat side (one share of a whole, KPI-like)."
-                        },
-                        "scatter": {
-                          "type": ["object", "null"],
-                          "additionalProperties": false,
-                          "properties": {
-                            "size": {
-                              "type": ["string", "null"]
-                            },
-                            "color": {
-                              "type": ["string", "null"]
-                            }
-                          },
-                          "required": ["size", "color"],
-                          "description": "Only for scatter: numeric columns that size the points (area grows with the value) and colour them on a light-to-strong scale (bubble chart). Null = plain points."
+                          "required": [
+                            "events",
+                            "type",
+                            "y_columns",
+                            "ohlc",
+                            "partition_by_column",
+                            "axis",
+                            "enabled",
+                            "name",
+                            "heatmap",
+                            "color_scale",
+                            "series_colors",
+                            "category_colors",
+                            "role_colors",
+                            "band",
+                            "range",
+                            "box",
+                            "percent_stack",
+                            "pie_shape",
+                            "scatter"
+                          ]
                         }
-                      },
-                      "required": [
-                        "type",
-                        "y_columns",
-                        "ohlc",
-                        "partition_by_column",
-                        "axis",
-                        "enabled",
-                        "name",
-                        "heatmap",
-                        "color_scale",
-                        "series_colors",
-                        "category_colors",
-                        "role_colors",
-                        "band",
-                        "range",
-                        "box",
-                        "percent_stack",
-                        "pie_shape",
-                        "scatter"
                       ]
                     }
                   },
