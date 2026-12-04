@@ -1951,12 +1951,9 @@ export const buildPresetChart = (
   const option = refusal
     ? { tooltip: { textStyle: { fontSize: CHART_FONT_SIZE } } }
     : buildPresetOption(chart, queries, drawing, context)
-  const heatmap = drawing.standalone
   return {
     option: withPresetGuides(chart, option, context),
     refusal,
-    partialHeatmap:
-      heatmap?.type === "heatmap" && heatmap.partial ? heatmap : undefined,
   }
 }
 

@@ -56,7 +56,7 @@ import { joinChartSync } from "../interactions/chartSync"
 import { fetchOutcome, useReportOutcome } from "../drawOutcome"
 import {
   DrawOutcomePane,
-  DrawWarnings,
+  GuideWarnings,
   VisuallyHiddenStatus,
 } from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
@@ -422,8 +422,8 @@ export const DrawCanvas: React.FC<Props> = ({
           ? shown.message
           : ""}
       </VisuallyHiddenStatus>
-      {!shown && preset?.warnings && (
-        <DrawWarnings messages={preset.warnings} />
+      {!shown && preset?.guideWarnings && (
+        <GuideWarnings messages={preset.guideWarnings} />
       )}
       {!shown && preset && click && (
         <PieMarkSelection
