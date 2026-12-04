@@ -2331,36 +2331,56 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(live.state.parts.cells).toHaveLength(1)
   })
 
-  it("apply_notebook_state rejects as STATE_STALE when the user edits during validation", async () => {
-    // Given a user edit that lands while validation awaits
-    const client = makeClient()
-    // The user edits a cell (keystroke) while the per-variable validation awaits.
-    const validateSql = vi.fn(() => {
-      signalUserEdit(1)
-      return Promise.resolve({
-        query: "SELECT 1",
-        columns: [{ name: "1", type: "INT" }],
-        timestamp: 0,
+  it.each(["direct", "in-app"] as const)(
+    "apply_notebook_state rejects and names the target after a user edit during %s validation",
+    async (surface) => {
+      // Given a user edit that lands while validation awaits
+      const client = makeClient()
+      const context =
+        surface === "in-app"
+          ? {
+              notebookFreshness: createNotebookFreshness([
+                [1, getBufferActionSeq(1)],
+              ]),
+            }
+          : undefined
+      // The user edits a cell (keystroke) while the per-variable validation awaits.
+      const validateSql = vi.fn(() => {
+        signalUserEdit(1)
+        return Promise.resolve({
+          query: "SELECT 1",
+          columns: [{ name: "1", type: "INT" }],
+          timestamp: 0,
+        })
       })
-    })
-    // When the agent applies a variable
-    const res = await dispatchTool(
-      "apply_notebook_state",
-      {
-        buffer_id: 1,
-        variables: [{ name: "base", value: "10" }],
-        cells: [{ value: "SELECT @base" }],
-      },
-      client,
-      noopStatus,
-      ALL_GRANTED,
-      validateSql,
-    )
-    // Then the apply is rejected as stale
-    expect(res.is_error).toBe(true)
-    const parsed = JSON.parse(res.content) as { error_code?: string }
-    expect(parsed.error_code).toBe("stale")
-  })
+      // When the agent applies a variable
+      const res = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables: [{ name: "base", value: "10" }],
+          cells: [{ value: "SELECT @base" }],
+        },
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        validateSql,
+        undefined,
+        context,
+      )
+      // Then the apply is rejected and tells the agent to refresh that notebook
+      expect(res.is_error).toBe(true)
+      const parsed = JSON.parse(res.content) as {
+        error_code: string
+        message: string
+      }
+      expect(parsed.error_code).toBe("stale")
+      expect(parsed.message).toContain(
+        "Call get_notebook_state for buffer_id 1 to re-sync, then retry.",
+      )
+      expect(parsed.message).not.toContain("get_workspace_state")
+    },
+  )
 
   it("apply_notebook_state rejects STATE_STALE on a user edit since the read baseline (in-app generation window)", async () => {
     // Given a user action after the agent's read baseline

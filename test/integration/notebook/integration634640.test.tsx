@@ -26,7 +26,14 @@ import { bufferStore, makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import { createModelToolsClient } from "../../../src/utils/ai/aiAssistant"
+import { buildWorkspaceInfo } from "../../../src/utils/ai/workspaceInfo"
 import { StoreKey } from "../../../src/utils/localStorage/types"
+import {
+  dispatchMCPTool,
+  type DispatchContext,
+} from "../../../src/utils/mcp/dispatchMCPTool"
+import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
+import type { ToolResultPayload } from "../../../src/utils/mcp/types"
 import { enqueueBufferTask } from "../../../src/utils/notebooks/notebookBufferQueue"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { cellsShowingResults } from "../../../src/utils/notebooks/importRunPlan"
@@ -473,6 +480,121 @@ it.each([
     expect((await view(notebook)).notebookMode ?? "edit").toBe(after)
   },
 )
+
+it("lets MCP recover a stale apply by reading the target without leaving the new active notebook", async () => {
+  // Given MCP has read A in Edit while both A and B are open
+  const seedNotebook = (label: string, position: number, value: string) =>
+    db.buffers.add(
+      makeBuffer({
+        label,
+        position,
+        notebookViewState: {
+          cells: [{ id: "notes", position: 0, type: "markdown", value }],
+        },
+      }),
+    )
+  const a = await seedNotebook("Notes A", 0, "# Original")
+  const b = await seedNotebook("Notes B", 1, "# Other notes")
+  await db.editor_settings.add({ key: "activeBufferId", value: a })
+  const server = resultServer()
+  mount(server)
+  const preview = await screen.findByRole("button", { name: "Preview" })
+  const context: DispatchContext = {
+    modelToolsClient: createModelToolsClient(server.quest),
+    freshness: createNotebookFreshness(),
+    permissions: {
+      get: () => ({ grantSchemaAccess: true, read: true, write: true }),
+      consumeDirty: () => false,
+    },
+    validateSql: (sql) => server.quest.validateQuery(sql),
+    metaToolContext: {
+      getActiveBufferId: () => active() ?? null,
+      getWorkspace: () =>
+        buildWorkspaceInfo(editor.buffers, editor.getActiveBuffer()) ?? null,
+      getDigest: () => null,
+    },
+  }
+  const dispatch = (name: string, args: Record<string, unknown>) =>
+    dispatchMCPTool(
+      {
+        v: EXPECTED_MCP_VERSION,
+        type: "tool_call",
+        requestId: name,
+        name,
+        arguments: args,
+        deadlineMs: null,
+      },
+      context,
+    )
+  const payload = (result: ToolResultPayload) =>
+    JSON.parse(result.content[0].text.split("\n\n<since_last_check>")[0])
+  const read = () => dispatch("get_notebook_state", { buffer_id: a })
+  const initial = await read()
+  expect(initial.isError).toBe(false)
+  expect(payload(initial)).toMatchObject({ notebook_mode: "edit" })
+
+  // When the user puts A in Preview and switches to B while apply validates
+  const apply = (mode: "edit" | "preview") =>
+    dispatch("apply_notebook_state", {
+      buffer_id: a,
+      notebook_mode: mode,
+      variables: [{ name: "base", value: "10" }],
+      cells: [{ id: "notes", value: "# Agent update" }],
+    })
+  const pending = apply("edit")
+  await waitFor(() =>
+    expect(server.validations).toEqual(["DECLARE\n  @base := 10\nSELECT 1"]),
+  )
+  await act(async () => {
+    fireEvent.click(preview)
+    await enqueueBufferTask(a, () => undefined)
+  })
+  await select(b)
+  const stale = await act(() => {
+    server.answerValidations()
+    return pending
+  })
+
+  // Then A stays intact, and the suggested read refreshes A, not active B
+  expect(stale.isError).toBe(true)
+  expect(await view(a)).toMatchObject({
+    notebookMode: "preview",
+    cells: [{ id: "notes", value: "# Original" }],
+  })
+  expect(payload(stale)).toEqual({
+    error_code: "stale",
+    message:
+      "STATE_STALE: The user changed the notebook while applying. " +
+      `Call get_notebook_state for buffer_id ${a} to re-sync, then retry. ` +
+      "When retrying apply_notebook_state, set preserve_value:true for every cell " +
+      "you are not changing; re-read cells you will rewrite with " +
+      "get_cell (get_full_content: true) first so the user's edits survive.",
+  })
+  expect(context.freshness.assertFresh(a)).toBe("stale")
+  expect(active()).toBe(b)
+  const refreshed = await read()
+  expect(refreshed.isError).toBe(false)
+  expect(payload(refreshed)).toMatchObject({ notebook_mode: "preview" })
+  expect(context.freshness.assertFresh(a)).toBe("fresh")
+  expect(context.freshness.assertFresh(b)).toBe("not_fetched")
+  expect(active()).toBe(b)
+  const cell = await dispatch("get_cell", {
+    buffer_id: a,
+    cell_id: "notes",
+    get_full_content: true,
+  })
+  expect(cell.isError).toBe(false)
+
+  // The retry uses A's current mode and succeeds without activating A
+  expect((await act(() => apply("preview"))).isError).toBe(false)
+  expect(await view(a)).toMatchObject({
+    notebookMode: "preview",
+    cells: [{ id: "notes", value: "# Agent update" }],
+  })
+  expect((await view(b)).cells[0].value).toBe("# Other notes")
+  expect(active()).toBe(b)
+  expect(server.queries).toEqual([])
+})
 
 it("pauses a focused rename without saving it when the agent enters Preview", async () => {
   // Given a focused title edit with an unsaved draft and an agent that read Edit

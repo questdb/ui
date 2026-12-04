@@ -462,7 +462,7 @@ export const dispatchApplyNotebookState = async (
     }
   }
   if (getBufferActionSeq(buffer_id) !== staleBaseline) {
-    return applyStaleNotebookResult(toolContext)
+    return applyStaleNotebookResult(buffer_id)
   }
   let committed: AppliedNotebookState | undefined
   let modeBefore: NotebookMode | undefined
@@ -541,7 +541,7 @@ export const dispatchApplyNotebookState = async (
     }
   } catch (e) {
     if (e instanceof NotebookStateChangedError) {
-      return applyStaleNotebookResult(toolContext)
+      return applyStaleNotebookResult(buffer_id)
     }
     // Once withBoundNotebook resolved the mutation is durably committed, so an
     // abort during the post-apply read/auto-run must report the state as applied
