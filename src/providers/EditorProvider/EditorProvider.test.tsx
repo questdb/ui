@@ -3989,34 +3989,50 @@ describe("EditorProvider: example links", () => {
     expect(location.search + location.hash).toBe("?a=1&keep=yes#anchor")
   })
 
-  it("reuses an open example instead of creating a duplicate", async () => {
-    // Given an existing linked notebook and a different active tab
-    const [sqlId, notebookId] = await seed([
-      { value: "select 42" },
-      {
-        label: "Linked",
-        templateId: "linked",
-        notebookViewState: {
-          cells: [{ id: "c1", position: 0, value: "select 1" }],
+  it.each([
+    { link: "templateId=linked", fullscreen: undefined },
+    { link: "templateId=linked&fullscreen=true", fullscreen: true },
+  ])(
+    "reuses an open example and honors Fullscreen for $link",
+    async ({ link, fullscreen }) => {
+      // Given an open example without Fullscreen and a separate active SQL tab
+      const [sqlId, notebookId] = await seed([
+        { value: "select 42" },
+        {
+          label: "Linked",
+          templateId: "linked",
+          notebookViewState: {
+            cells: [{ id: "c1", position: 0, value: "select 1" }],
+          },
         },
-      },
-    ])
-    history.replaceState(null, "", "/?templateId=linked")
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() =>
-        Promise.resolve(new Response(JSON.stringify(exampleFile("Linked")))),
-      ),
-    )
-    // When the link opens
-    renderProvider({ exampleDashboards: examples })
-    await waitForReady()
-    // Then the existing notebook is selected and both tabs remain
-    expect(editor.activeBuffer.id).toBe(notebookId)
-    expect(editor.activeBuffer.id).not.toBe(sqlId)
-    await waitFor(async () => expect(await activeId()).toBe(notebookId))
-    expect(await db.buffers.count()).toBe(2)
-  })
+      ])
+      // Keep the export fetch pending so only the already-open copy can be used.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => undefined)),
+      )
+
+      // When the link opens
+      history.replaceState(null, "", `/?${link}`)
+      renderProvider({ exampleDashboards: examples })
+      await waitForReady()
+
+      // Then the existing notebook is selected, its stored Fullscreen state
+      // matches the request, and no tab is added or removed
+      expect(editor.activeBuffer.id).toBe(notebookId)
+      await waitFor(async () => {
+        expect(await activeId()).toBe(notebookId)
+        expect(
+          (await db.buffers.get(notebookId))?.notebookViewState?.fullscreen,
+        ).toBe(fullscreen)
+      })
+      expect(await db.buffers.toCollection().primaryKeys()).toEqual([
+        sqlId,
+        notebookId,
+      ])
+      expect(location.search).toBe("")
+    },
+  )
 
   it.each(["?keep=yes", "?templateId=missing", "?templateId="])(
     "preserves the workspace for %s",
