@@ -584,11 +584,11 @@ export const dispatchApplyNotebookState = async (
         const savedRefs = live?.chartConfig?.references
         if (
           !perms.read &&
-          cell.chartConfig &&
+          next.chartConfig &&
           wire.chart_config?.references == null &&
           referencesNeedRead(savedRefs)
         )
-          next.chartConfig = { ...cell.chartConfig, references: savedRefs }
+          next.chartConfig = { ...next.chartConfig, references: savedRefs }
         // A new cell or an SQL rewrite has no previous columns to validate against.
         const sameSql =
           wire.preserve_value === true || wire.value === live?.value

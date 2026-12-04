@@ -857,15 +857,22 @@ describe("dispatchTool — dashboard tools", () => {
     },
   )
 
-  it("keeps a mixed guide list for unrelated edits to a fixed category overlay", async () => {
+  it("preserves hidden guides while applying left-axis edits", async () => {
     // Given an author-configured chart with no query results
     const guides = [
       { type: "line", value: 10 },
       { type: "band", kind: "category", from: null, to: "Planned" },
     ] satisfies NonNullable<NotebookCell["chartConfig"]>["references"]
+    const savedAxis = { name: "Spread", min: -20, max: 20 }
+    const replacementAxis = { name: "Range", min: 0, max: 80 }
     const { state } = mountLive(1, [
       cell("c", "SELECT 1", {
-        chartConfig: { xColumn: "step", queries: [null], references: guides },
+        chartConfig: {
+          xColumn: "step",
+          queries: [null],
+          references: guides,
+          leftAxis: savedAxis,
+        },
       }),
     ])
     const target = { buffer_id: 1, cell_id: "c" }
@@ -877,35 +884,40 @@ describe("dispatchTool — dashboard tools", () => {
     ])
 
     // When an agent edits the chart with only its structural configuration
+    const dispatch = mcpClient(SCHEMA_ONLY)
+    const read = await dispatch("get_notebook_state", { buffer_id: 1 })
+    expect(read.is_error, read.content).not.toBe(true)
     const apply = (options: Record<string, unknown>) =>
-      call(
-        "apply_notebook_state",
-        {
-          buffer_id: 1,
-          cells: [
-            {
-              id: "c",
-              preserve_value: true,
-              name: "Renamed",
-              chart_config: {
-                x_column: "step",
-                queries: [null],
-                horizontal: true,
-                ...options,
-              },
+      dispatch("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "c",
+            preserve_value: true,
+            name: "Renamed",
+            chart_config: {
+              x_column: "step",
+              queries: [null],
+              horizontal: true,
+              ...options,
             },
-          ],
-        },
-        SCHEMA_ONLY,
-      )
-    for (const options of [{}, { references: null }]) {
+          },
+        ],
+      })
+    for (const [options, expectedAxis] of [
+      [{}, savedAxis],
+      [{ references: null }, savedAxis],
+      [{ left_axis: replacementAxis }, replacementAxis],
+      [{ left_axis: null }, undefined],
+    ] as const) {
       const applied = await apply(options)
-      // Then both kinds of guide keep their order and the unrelated edit is saved
+      // Then both kinds of guide keep their order and the left axis follows the edit
       expect(applied.is_error, applied.content).not.toBe(true)
       expect(cellById(state, "c")).toMatchObject({
         name: "Renamed",
         chartConfig: { references: guides, horizontal: true },
       })
+      expect(cellById(state, "c")?.chartConfig?.leftAxis).toEqual(expectedAxis)
     }
 
     // Explicit guide replacement and clearing keep their usual meaning.
