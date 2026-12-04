@@ -50,10 +50,27 @@ const draw = ({
   const { built } = prepared
   const problems = problemsOf(prepared)
   const partial = partialDatasetWarnings(statements)
-  // No statement settled with rows or none: the first failure says why.
-  const error = statements.every((s) => s === null)
-    ? statementErrors?.find((e): e is string => e != null)
-    : undefined
+  const { plotSources } = built
+  // Unused statements cannot provide data to a chart with its own sources.
+  const hasPlotSources =
+    plotSources &&
+    (plotSources.hasInlineData || plotSources.statementIndexes.length > 0)
+  const plotted = hasPlotSources
+    ? plotSources.statementIndexes.map((index) => statements[index] ?? null)
+    : statements
+  const rows = plotted.reduce(
+    (count, statement) => count + (statement?.rows.length ?? 0),
+    0,
+  )
+  const hasData = plotSources?.hasInlineData || rows > 0
+  const errors = hasPlotSources
+    ? plotSources.statementIndexes.map((index) => statementErrors?.[index])
+    : statementErrors
+  const error =
+    !hasData &&
+    (hasPlotSources || plotted.every((statement) => statement === null))
+      ? errors?.find((message): message is string => message != null)
+      : undefined
   if (error)
     return {
       outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
@@ -87,7 +104,7 @@ const draw = ({
   }
   if (mapStatus === "loading")
     return { outcome: notDrawn("waiting", LOADING_MAP), partial }
-  if (statements.every((s) => !s || s.rows.length === 0))
+  if (!hasData)
     return {
       outcome: notDrawn("empty", NO_ROWS, { structural: true, rest: problems }),
       partial,
@@ -96,8 +113,8 @@ const draw = ({
     outcome: drawnOutcome(
       {
         series: customSeriesCount(built.option),
-        datasets: statements.length,
-        rows: statements.reduce((n, s) => n + (s?.rows.length ?? 0), 0),
+        datasets: plotted.length,
+        rows,
       },
       problems,
     ),

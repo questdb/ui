@@ -140,6 +140,234 @@ const percent = (instance: EChartsType) =>
 const values = (instance: EChartsType) =>
   primaryXControls(instance)[0]?.getValueRange("x", 0)?.map(Math.round)
 
+const barOption = (series: Record<string, unknown>[]) => ({
+  xAxis: { type: "category" },
+  yAxis: { type: "value" },
+  series: series.map((entry) => ({
+    type: "bar",
+    encode: { x: "label", y: "amount" },
+    ...entry,
+  })),
+})
+
+const bars = (label: string, amount: number): StatementRows => ({
+  columns: [
+    { name: "label", type: "SYMBOL" },
+    { name: "amount", type: "DOUBLE" },
+  ],
+  rows: [[label, amount]],
+})
+
+const barCount = (container: ParentNode, index = 0) =>
+  (
+    instanceIn(container) as unknown as
+      | {
+          getModel(): {
+            getSeriesByIndex(index: number): { getData(): { count(): number } }
+          }
+        }
+      | undefined
+  )
+    ?.getModel()
+    ?.getSeriesByIndex(index)
+    ?.getData()
+    .count()
+
+const statementError = "table does not exist [table=desks]"
+const customBars = (
+  rawOption: Record<string, unknown>,
+  statements: (StatementRows | null)[],
+  statementErrors: (string | null)[],
+) => (
+  <CustomChart
+    bufferId={BUFFER_ID}
+    cellId="a"
+    rawOption={rawOption}
+    statements={statements}
+    statementErrors={statementErrors}
+    live={false}
+    isFocused={false}
+  />
+)
+
+it.each([
+  ["dataset ID", barOption([{ datasetId: "q0" }]), 0],
+  ["dataset index", barOption([{ datasetIndex: 1 }]), 1],
+  [
+    "dataset index with an ID also provided",
+    barOption([{ datasetIndex: 1, datasetId: "q0" }]),
+    1,
+  ],
+  ["default dataset", barOption([{}]), 0],
+  [
+    "transformed dataset",
+    {
+      ...barOption([{ datasetId: "positive" }]),
+      dataset: [
+        {
+          id: "sorted",
+          fromDatasetIndex: 0,
+          transform: {
+            type: "sort",
+            config: { dimension: "amount", order: "asc" },
+          },
+        },
+        {
+          id: "positive",
+          fromDatasetId: "sorted",
+          transform: {
+            type: "filter",
+            config: { dimension: "amount", ">": 0 },
+          },
+        },
+      ],
+    },
+    0,
+  ],
+  [
+    "rows placeholder",
+    barOption([{ data: { $rows: { shape: "column", column: "amount" } } }]),
+    0,
+  ],
+  [
+    "nested rows placeholder",
+    barOption([
+      {
+        data: [
+          {
+            name: "A",
+            value: { $rows: { query: 1, shape: "value", column: "amount" } },
+          },
+        ],
+      },
+    ]),
+    1,
+  ],
+])(
+  "shows a failed plotted statement bound through %s",
+  async (_, option, source) => {
+    // Given a chart drawing one of two successful statements
+    sizeCharts()
+    const statements = [bars("A", 10), bars("Other", 20)]
+    const healthy = customBars(option, statements, [null, null])
+    const { container, rerender } = renderComponent(healthy)
+    await waitFor(() => expect(barCount(container)).toBe(1))
+
+    // When its plotted statement fails and the unused one still returns rows
+    rerender(
+      customBars(
+        option,
+        statements.map((statement, index) =>
+          index === source ? null : statement,
+        ),
+        statements.map((_, index) =>
+          index === source ? statementError : null,
+        ),
+      ),
+    )
+
+    // Then the pane and report explain why there is no chart
+    const message = `Query failed: ${statementError}`
+    expect(screen.getByRole("alert")).toHaveTextContent(message)
+    expect(instanceIn(container)).toBeUndefined()
+    const report = getRenderReport(BUFFER_ID, "a")!
+    expect(report.status).toBe("failed")
+    expect(renderReportWire(report, true).problems[0]).toEqual({
+      message,
+      severity: "error",
+    })
+
+    rerender(healthy)
+    await waitFor(() => expect(barCount(container)).toBe(1))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+      status: "drawn",
+      drawn: { series: 1, datasets: 1, rows: 1 },
+    })
+  },
+)
+
+it("shows the successful series when a different plotted statement fails", async () => {
+  // Given a chart plotting two datasets
+  sizeCharts()
+  const option = barOption([{ datasetId: "q0" }, { datasetId: "q1" }])
+
+  // When the first statement fails and the second supplies a bar
+  const { container } = renderComponent(
+    customBars(option, [null, bars("Other", 20)], [statementError, null]),
+  )
+
+  // Then the second bar is still drawn and the report records the failure
+  await waitFor(() => expect(barCount(container, 1)).toBe(1))
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    status: "drawn",
+    problems: [
+      {
+        message: `Statement 1 failed and is left out: ${statementError}`,
+        severity: "error",
+      },
+    ],
+  })
+})
+
+it.each([
+  ["series data", barOption([{ data: [["Authored", 12]] }])],
+  [
+    "dataset source",
+    {
+      ...barOption([{ datasetId: "authored" }]),
+      dataset: {
+        id: "authored",
+        source: [["Authored", 12]],
+        sourceHeader: false,
+      },
+    },
+  ],
+  [
+    "dataset object rows",
+    {
+      ...barOption([{ datasetId: "authored" }]),
+      dataset: {
+        id: "authored",
+        source: [{ label: "Authored", amount: 12 }],
+      },
+    },
+  ],
+])("draws authored %s when the SQL statement fails", async (_, option) => {
+  // Given a chart with its own data
+  sizeCharts()
+
+  // When the statement fails without supplying a plotted series
+  const { container } = renderComponent(
+    customBars(option, [null], [statementError]),
+  )
+
+  // Then the chart still draws the authored bar
+  await waitFor(() => expect(barCount(container)).toBe(1))
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("drawn")
+})
+
+it("shows the empty state when the plotted statement succeeds without rows", () => {
+  // Given a chart plotting only the first dataset
+  const option = barOption([{ datasetId: "q0" }])
+  const plotted = { ...bars("A", 10), rows: [] }
+
+  // When its statement returns no rows and an unused statement does
+  renderComponent(
+    customBars(option, [plotted, bars("Other", 20)], [null, null]),
+  )
+
+  // Then the pane and report describe the empty plotted source
+  const message = "The query returned no rows."
+  expect(screen.getByText(message)).toBeInTheDocument()
+  expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    status: "empty",
+    problems: [{ message, severity: "warning", structural: true }],
+  })
+})
+
 it.each([false, true])(
   "keeps a zoomed custom chart's window across a refresh (linked peer: %s)",
   async (withPeer) => {

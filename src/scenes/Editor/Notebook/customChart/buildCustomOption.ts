@@ -36,6 +36,13 @@ const dimensionType = (type: string): "time" | "float" | "ordinal" => {
 
 export const datasetId = (index: number) => `q${index}`
 
+const datasetIndexOf = (ids: string[], index: unknown, id: unknown) =>
+  typeof index === "number"
+    ? index
+    : typeof id === "string"
+      ? ids.indexOf(id)
+      : 0
+
 // Plot coordinates must not be rounded for display before reaching ECharts.
 export const chartNumber = (value: unknown): number | null => toNumber(value)
 
@@ -88,6 +95,11 @@ type RowsSpec = {
   target?: string
   color?: string
 }
+
+const rowsSpecOf = (node: Record<string, unknown>): RowsSpec | undefined =>
+  Object.keys(node).length === 1 && isRecord(node[ROWS_KEY])
+    ? (node[ROWS_KEY] as RowsSpec)
+    : undefined
 
 type Report = (
   path: string,
@@ -365,10 +377,8 @@ const fillRows = (
       fillRows(n, statements, { ...binding, path: `${path}[${i}]` }, report),
     )
   if (!isRecord(node)) return node
-  const keys = Object.keys(node)
-  if (keys.length === 1 && keys[0] === ROWS_KEY && isRecord(node[ROWS_KEY])) {
-    return resolveRows(node[ROWS_KEY] as RowsSpec, statements, binding, report)
-  }
+  const spec = rowsSpecOf(node)
+  if (spec) return resolveRows(spec, statements, binding, report)
   const seriesType =
     SERIES_PATH.test(path) && typeof node.type === "string"
       ? node.type
@@ -398,12 +408,7 @@ const checkEncodes = (
   const series = Array.isArray(option.series) ? option.series : []
   series.forEach((s, i) => {
     if (!isRecord(s) || !isRecord(s.encode)) return
-    const ref =
-      typeof s.datasetId === "string"
-        ? datasetIds.indexOf(s.datasetId)
-        : typeof s.datasetIndex === "number"
-          ? s.datasetIndex
-          : 0
+    const ref = datasetIndexOf(datasetIds, s.datasetIndex, s.datasetId)
     const rows = statements[ref]
     if (!rows) return
     const names = new Set(rows.columns.map((c) => c.name))
@@ -472,9 +477,12 @@ export const customSeriesCount = (option: Record<string, unknown>): number => {
   return Array.isArray(series) ? series.length : isRecord(series) ? 1 : 0
 }
 
+type PlotSources = { statementIndexes: number[]; hasInlineData: boolean }
+
 export type BuiltCustomOption = {
   option: Record<string, unknown>
   problems: OptionProblem[]
+  plotSources?: PlotSources
 }
 
 export const partialDatasetWarnings = (
@@ -512,41 +520,96 @@ const DATASET_SERIES = new Set([
   "custom",
 ])
 
-/**
- * The statement whose rows a dataset-bound series draws: its dataset is the
- * statement's, or derives from it through transforms.
- */
-const seriesStatement = (
+/** The root dataset whose rows the series draws, before any transforms. */
+const seriesDataset = (
   series: unknown,
   datasets: unknown[],
   datasetIds: string[],
-  statementCount: number,
 ): number | undefined => {
-  if (!isRecord(series) || series.data !== undefined) return undefined
+  if (!isRecord(series) || series.data) return undefined
   if (typeof series.type !== "string" || !DATASET_SERIES.has(series.type))
     return undefined
-  let index =
-    typeof series.datasetId === "string"
-      ? datasetIds.indexOf(series.datasetId)
-      : typeof series.datasetIndex === "number"
-        ? series.datasetIndex
-        : 0
+  let index = datasetIndexOf(datasetIds, series.datasetIndex, series.datasetId)
   const seen = new Set<number>()
   while (index >= 0 && index < datasets.length && !seen.has(index)) {
-    if (index < statementCount) return index
-    seen.add(index)
     const dataset = datasets[index]
-    if (!isRecord(dataset) || dataset.source !== undefined) return undefined
-    index =
-      typeof dataset.fromDatasetId === "string"
-        ? datasetIds.indexOf(dataset.fromDatasetId)
-        : typeof dataset.fromDatasetIndex === "number"
-          ? dataset.fromDatasetIndex
-          : dataset.transform !== undefined
-            ? 0
-            : -1
+    if (!isRecord(dataset)) return undefined
+    if (dataset.transform == null && dataset.fromTransformResult == null)
+      return index
+    seen.add(index)
+    index = datasetIndexOf(
+      datasetIds,
+      dataset.fromDatasetIndex,
+      dataset.fromDatasetId,
+    )
   }
   return undefined
+}
+
+// Read the original data declarations: a placeholder contributes its SQL
+// statement even after binding replaces it with an empty array.
+const plottedData = (
+  node: unknown,
+  statements: Set<number>,
+  dataset = false,
+): boolean => {
+  if (Array.isArray(node)) {
+    const items: unknown[] = node
+    return items.reduce<boolean>(
+      (inline, item) => plottedData(item, statements, dataset) || inline,
+      false,
+    )
+  }
+  if (!isRecord(node)) return node != null
+  const spec = rowsSpecOf(node)
+  if (spec) {
+    const query = spec.query ?? 0
+    if (Number.isInteger(query) && query >= 0) statements.add(query)
+    return false
+  }
+  // Dataset rows and keyed columns can use arbitrary column names.
+  if (dataset) return plottedData(Object.values(node), statements, true)
+  const values = [node.value, node.children, node.coords].filter(
+    (value) => value !== undefined,
+  )
+  if (values.length > 0) return plottedData(values, statements)
+  return node.name != null || (node.source != null && node.target != null)
+}
+
+const GRAPH_SERIES = new Set(["graph", "chord", "sankey"])
+
+const plotSourcesOf = (
+  series: unknown,
+  authoredSeries: unknown,
+  datasets: unknown[],
+  datasetIds: string[],
+  authoredDatasets: unknown[],
+  statementCount: number,
+): PlotSources => {
+  const templates = asList(authoredSeries)
+  const statements = new Set<number>()
+  let inline = false
+  asList(series).forEach((entry, index) => {
+    const template = templates[index]
+    if (!isRecord(entry) || !isRecord(template)) return
+    const dataset = seriesDataset(entry, datasets, datasetIds)
+    if (dataset !== undefined) {
+      if (dataset < statementCount) {
+        statements.add(dataset)
+      } else {
+        const root = authoredDatasets[dataset - statementCount]
+        if (isRecord(root))
+          inline = plottedData(root.source, statements, true) || inline
+      }
+    } else if (typeof entry.type === "string" && GRAPH_SERIES.has(entry.type)) {
+      const nodes = entry.data ? template.data : template.nodes
+      const edges = entry.edges ? template.edges : template.links
+      inline = plottedData([nodes, edges], statements) || inline
+    } else {
+      inline = plottedData(template.data, statements) || inline
+    }
+  })
+  return { statementIndexes: [...statements], hasInlineData: inline }
 }
 
 /**
@@ -565,13 +628,13 @@ export const datasetSource = (
   const datasetIds = datasets.map((d, i) =>
     isRecord(d) && typeof d.id === "string" ? d.id : String(i),
   )
-  const statement = seriesStatement(
-    series,
-    datasets,
-    datasetIds,
-    statements.length,
+  const statement = seriesDataset(series, datasets, datasetIds)
+  if (
+    statement === undefined ||
+    statement >= statements.length ||
+    !isRecord(series)
   )
-  if (statement === undefined || !isRecord(series)) return undefined
+    return undefined
   const source = (drawnColumn: string | undefined) => ({
     datasetStatement: statement,
     ...(drawnColumn === undefined ? {} : { drawnColumn }),
@@ -644,17 +707,23 @@ export const buildCustomOption = (
       ? [theirs]
       : []
   const reserved = new Set(statements.map((_, i) => datasetId(i)))
-  for (const d of theirList) {
-    if (isRecord(d) && typeof d.id === "string" && reserved.has(d.id))
+  const authoredDatasets = asList(sanitized.dataset)
+  const kept = theirList.flatMap((dataset, index) => {
+    if (
+      isRecord(dataset) &&
+      typeof dataset.id === "string" &&
+      reserved.has(dataset.id)
+    ) {
       report(
         "dataset",
-        `Dataset id ${JSON.stringify(d.id)} is reserved for the cell's statements; use another id.`,
+        `Dataset id ${JSON.stringify(dataset.id)} is reserved for the cell's statements; use another id.`,
       )
-  }
-  const kept = theirList.filter(
-    (d) => !(isRecord(d) && typeof d.id === "string" && reserved.has(d.id)),
-  )
-  const datasetIds = [...reserved, ...kept].map((d, i) =>
+      return []
+    }
+    return [{ dataset, authored: authoredDatasets[index] }]
+  })
+  const keptDatasets = kept.map(({ dataset }) => dataset)
+  const datasetIds = [...reserved, ...keptDatasets].map((d, i) =>
     typeof d === "string"
       ? d
       : isRecord(d) && typeof d.id === "string"
@@ -662,7 +731,7 @@ export const buildCustomOption = (
         : String(i),
   )
   checkEncodes(base, statements, datasetIds, report)
-  const datasets = [...datasetsOf(statements), ...kept]
+  const datasets = [...datasetsOf(statements), ...keptDatasets]
 
   const tooltip = isRecord(base.tooltip)
     ? base.tooltip
@@ -676,7 +745,15 @@ export const buildCustomOption = (
     tooltip: { ...tooltip, confine: true, renderMode: "richText" },
     ...(live ? { animation: false } : {}),
   }
-  return { option, problems }
+  const plotSources = plotSourcesOf(
+    base.series,
+    sanitized.series,
+    datasets,
+    datasetIds,
+    kept.map(({ authored }) => authored),
+    statements.length,
+  )
+  return { option, problems, plotSources }
 }
 
 /**
