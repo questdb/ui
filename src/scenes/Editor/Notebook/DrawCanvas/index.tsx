@@ -4,11 +4,7 @@ import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import { buildEchartsOption } from "../CellChart/buildEchartsOption"
-import {
-  FULL_ZOOM_WINDOW,
-  type ZoomValues,
-  type ZoomWindow,
-} from "../CellChart/chartZoomWindow"
+import { FULL_ZOOM_WINDOW, type ZoomValues } from "../CellChart/chartZoomWindow"
 import {
   ChartRenderer,
   type ChartRendererHandle,
@@ -34,6 +30,7 @@ import { useChartLoading } from "../cells/useChartLoading"
 import {
   getChartZoom,
   setChartZoom,
+  type StoredChartZoom,
 } from "../cellVirtualization/chartZoomStore"
 import {
   getChartLegend,
@@ -171,7 +168,7 @@ export const DrawCanvas: React.FC<Props> = ({
   const drawState = useCellFetchSelector(cell.id, selectDrawState, shallowEqual)
   const { loading } = useChartLoading(cell)
 
-  const [zoom, setZoom] = useState<ZoomWindow>(
+  const [zoom, setZoom] = useState<StoredChartZoom>(
     () => getChartZoom(cell.id) ?? FULL_ZOOM_WINDOW,
   )
 
@@ -200,12 +197,30 @@ export const DrawCanvas: React.FC<Props> = ({
     if (drawnOnce) updateCell(cell.id, { deferInitialDraw: undefined })
   }, [drawnOnce, cell.id, updateCell])
 
+  const resolution = useMemo(
+    () => resolveDraw(queries, results, cell.chartConfig),
+    [queries, results, cell.chartConfig],
+  )
+  const option = useMemo(
+    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
+    [resolution],
+  )
+  const xAxis = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
+  const xAxisKey = JSON.stringify([resolution.chart.xColumn, xAxis?.type])
+  // Raw drag bounds belong to the axis that produced them. For a new axis,
+  // start a fresh ECharts instance and carry over only the percentage window.
+  const zoomToRestore =
+    zoom.values && zoom.xAxisKey !== xAxisKey
+      ? { start: zoom.start, end: zoom.end }
+      : zoom
+
   const handleZoomChange = useCallback(
     (start: number, end: number, values?: ZoomValues) => {
-      setZoom(values ? { start, end, values } : { start, end })
-      setChartZoom(cell.id, start, end, values)
+      const axisValues = values ? { values, xAxisKey } : undefined
+      setZoom({ start, end, ...axisValues })
+      setChartZoom(cell.id, start, end, axisValues)
     },
-    [cell.id],
+    [cell.id, xAxisKey],
   )
 
   const handleResetZoom = useCallback(() => {
@@ -213,11 +228,6 @@ export const DrawCanvas: React.FC<Props> = ({
     setZoom(FULL_ZOOM_WINDOW)
     setChartZoom(cell.id, 0, 100)
   }, [cell.id])
-
-  const resolution = useMemo(
-    () => resolveDraw(queries, results, cell.chartConfig),
-    [queries, results, cell.chartConfig],
-  )
 
   // The refresh replaces the cancelled state, and Retry with it; a focused
   // Retry hands its focus on first, like the Stop button does on unmount.
@@ -231,10 +241,6 @@ export const DrawCanvas: React.FC<Props> = ({
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
-  const option = useMemo(
-    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
-    [resolution],
-  )
   const getLegendSelection = useCallback(
     () => getChartLegend(cell.id),
     [cell.id],
@@ -322,13 +328,14 @@ export const DrawCanvas: React.FC<Props> = ({
       ) : (
         <Canvas data-hook="draw-canvas">
           <ChartRenderer
+            key={xAxisKey}
             ref={chartRendererRef}
             option={option}
             onZoomChange={handleZoomChange}
             getLegendSelection={getLegendSelection}
             onLegendSelect={handleLegendSelect}
             animate={animatesAt(refreshIntervalMs)}
-            zoomWindow={zoom}
+            zoomWindow={zoomToRestore}
           />
         </Canvas>
       )}
