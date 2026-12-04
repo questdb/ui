@@ -6,13 +6,17 @@ import { Check } from "@phosphor-icons/react"
 import { ButtonBase } from "../../../../components/Button"
 import { pickOf, type Pick } from "../interactions/selection"
 import {
-  asNumeric,
+  asDecimal,
   compareValues,
+  quotientToFixed,
+  sumOf,
   type Numeric,
 } from "../../../../components/ResultGrid/highlight/comparable"
 import { sparklineSample } from "../../../../utils/sparklineSample"
 import {
+  formatTargetOf,
   formatValue,
+  MAX_FORMAT_DECIMALS,
   toneColor,
   toneTextColor,
   toneOf,
@@ -236,6 +240,12 @@ export type StatTilesRead = {
 
 type Reading = { row: number; value: number; time: number; nanos: number }
 
+const numericReading = (raw: unknown, value: number): Numeric => {
+  if (typeof raw === "string") return asDecimal(raw) ?? value
+  if (typeof raw === "bigint") return raw
+  return value
+}
+
 function seriesExtreme(
   rows: StatementRows,
   valueIdx: number,
@@ -248,22 +258,47 @@ function seriesExtreme(
   let value: unknown
   for (const reading of readings) {
     const raw = rows.rows[reading.row][valueIdx]
-    const numeric =
-      typeof raw === "bigint"
-        ? raw
-        : typeof raw === "string"
-          ? (asNumeric(raw) ?? reading.value)
-          : reading.value
+    const numeric = numericReading(raw, reading.value)
     const order = best === undefined ? direction : compareValues(numeric, best)
     if (
       order === direction ||
-      (order === 0 && Object.is(numeric, preferredZero))
+      (order === 0 && Object.is(reading.value, preferredZero))
     ) {
       best = numeric
       value = typeof raw === "boolean" ? reading.value : raw
     }
   }
   return value
+}
+
+function seriesMean(
+  rows: StatementRows,
+  valueIdx: number,
+  readings: Reading[],
+): number | string | null {
+  const values = readings.map(({ row, value }) =>
+    numericReading(rows.rows[row][valueIdx], value),
+  )
+  const count = values.length
+  const type = rows.columns[valueIdx].type.toUpperCase()
+  const fixedPoint =
+    type !== "FLOAT" && type !== "DOUBLE" && formatTargetOf(type) === "number"
+  if (!fixedPoint && values.every((n) => typeof n === "number")) {
+    return values.reduce((sum, n) => sum + n / count, 0)
+  }
+
+  const sum = sumOf(values)
+  const countDigits = String(count).length
+  // Keep guard digits for a repeating quotient so formatting can round it at
+  // the requested scale, including percentages and small significant values.
+  const scale =
+    Math.max(MAX_FORMAT_DECIMALS + 2, sum.scale + countDigits + 4) + countDigits
+  const mean = quotientToFixed(
+    sum,
+    { unscaled: BigInt(count), scale: 0 },
+    scale,
+  )
+  return mean?.replace(/\.?0+$/, "") ?? null
 }
 
 function seriesTiles(
@@ -310,7 +345,7 @@ function seriesTiles(
     let value: unknown = rows.rows[last.row][valueIdx]
     switch (options.calculation) {
       case "mean":
-        value = values.reduce((sum, n) => sum + n / values.length, 0)
+        value = seriesMean(rows, valueIdx, readings)
         break
       case "min":
       case "max":
@@ -500,7 +535,11 @@ export const StatTiles = ({
             changeTone && changeTone !== "muted"
               ? toneColor(changeTone, theme.color)
               : theme.color.chartSeries1
-          const text = formatValue(tile.value, format ?? { kind: "number" })
+          const text = formatValue(
+            tile.value,
+            format ?? { kind: "number" },
+            visual.statSeries?.calculation === "mean" ? "auto" : "preserve",
+          )
           const literal = pickLiteral?.(tile.pick)
           const activate =
             onSelect && literal !== undefined
