@@ -39,6 +39,7 @@ import {
 } from "../../scenes/Editor/Notebook/declareUtils"
 import type { ToolExecutionContext } from "../ai/shared"
 import {
+  OVERLAY_VISIBILITY_NOTE,
   mapChartOptions,
   mapQueryChart,
   mapRightAxis,
@@ -54,6 +55,7 @@ import {
   parseGridMode,
   parseInteractions,
   parseVisual,
+  footprintCandleAuthoringProblem,
   type FormatWire,
   type InteractionsWire,
   type VisualWire,
@@ -559,6 +561,15 @@ export const dispatchApplyNotebookState = async (
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
         const next = { ...cell }
+        const visualProblem = footprintCandleAuthoringProblem(
+          next.chartConfig?.visual,
+          live?.chartConfig?.visual,
+        )
+        if (visualProblem)
+          throw new NotebookToolError(
+            "validation",
+            `cells[${index}].chart_config.visual: ${visualProblem}`,
+          )
         const savedRefs = live?.chartConfig?.references
         if (
           !perms.read &&
@@ -665,13 +676,18 @@ export const dispatchApplyNotebookState = async (
       validateSql,
       signal,
     )
-    const notes = cells.flatMap((c, index) =>
-      c.highlight_config
+    const notes = cells.flatMap((c, index) => [
+      ...(c.highlight_config
         ? regexLiteralNotes(c.highlight_config).map(
             (note) => `cells[${index}].highlight_config ${note}`,
           )
-        : [],
-    )
+        : []),
+      ...(c.chart_config?.queries?.some(
+        (query) => query?.enabled === false && query.type !== "events",
+      )
+        ? [`cells[${index}].chart_config ${OVERLAY_VISIBILITY_NOTE}`]
+        : []),
+    ])
     return {
       content: JSON.stringify({
         ...appliedPayload(out),

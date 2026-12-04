@@ -70,6 +70,13 @@ export type QueryChart = {
   events?: EventColumns
 }
 
+export const candlestickMissingOhlc = (query: QueryChart | null): boolean => {
+  if (query?.type !== "candlestick" || query.enabled === false) return false
+  const { open, high, low, close } = query.ohlc ?? {}
+  const columns = [open, high, low, close]
+  return columns.some((column) => !column) || new Set(columns).size !== 4
+}
+
 export const PIE_SHAPES = ["pie", "donut", "halfDonut"] as const
 export type PieShape = (typeof PIE_SHAPES)[number]
 
@@ -230,6 +237,14 @@ export type OrderBookConfig = {
   askValue?: string
   bidValue?: string
   total?: string
+}
+
+export const orderBookSidesProblem = (book: OrderBookConfig | undefined) => {
+  const ask = book?.askValue ?? "sell"
+  const bid = book?.bidValue ?? "buy"
+  return !ask || !bid || ask === bid
+    ? "Choose two different, non-empty side values for asks and bids."
+    : undefined
 }
 
 export const STAT_CALCULATIONS = ["latest", "mean", "min", "max"] as const

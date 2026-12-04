@@ -546,6 +546,64 @@ describe("draw settings drawer", () => {
     )
   })
 
+  it.each([
+    {
+      label: "Line",
+      query: { type: "line" as const, yColumns: ["price"], name: "Second" },
+    },
+    {
+      label: "Range bars (start to end)",
+      query: {
+        type: "rangeBar" as const,
+        yColumns: [],
+        range: { start: "price", end: "limit" },
+      },
+    },
+  ])(
+    "can combine queries again after a $label is set to Query 2",
+    async ({ label, query }) => {
+      // Given a user opens an agent-authored chart with an explicit source
+      const sqlColumns = [...columns, { name: "limit", type: "DOUBLE" }]
+      const results = [0, 1].map(() => ({
+        columns: sqlColumns,
+        rows: [["2026-01-01T00:00:00Z", "BTC", 1, 2]],
+      }))
+      const config: ChartConfig = {
+        xColumn: "ts",
+        singleQuery: 1,
+        queries: [{ type: "line", yColumns: ["price"], name: "First" }, query],
+      }
+      const { effectiveConfig, tabs } = resolveSettings(config, results)
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: config }}
+          effectiveOverride={effectiveConfig}
+          tabsOverride={tabs}
+          statementsOverride={results}
+          onSave={onSave}
+        />,
+      )
+      const drawer = within(await openDrawer())
+      expect(
+        drawer.getByRole("button", { name: `Chart type: ${label}` }),
+      ).toBeVisible()
+
+      // When the author switches back to plotting both queries
+      await chooseSetting(drawer, /^Source: Query 2/, "Combine queries")
+      await chooseSetting(drawer, /^Source: Combine queries/, /^Query 2/)
+      expect(
+        drawer.getByRole("button", { name: `Chart type: ${label}` }),
+      ).toBeVisible()
+      await chooseSetting(drawer, /^Source: Query 2/, "Combine queries")
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+      // Then both saved series configurations remain available
+      expect(savedOf(onSave).chartConfig.singleQuery).toBeUndefined()
+      expect(savedOf(onSave).chartConfig.queries).toEqual(config.queries)
+    },
+  )
+
   it("keeps Gantt role colors per statement slot when renaming and switching Source", async () => {
     // Given two sources for a Gantt
     const laneColumns = [

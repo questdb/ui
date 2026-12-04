@@ -47,8 +47,7 @@ export const chartClickSettingsFor = (
   if (!click.column?.trim())
     invalid("Choose a result column for the chart click binding.")
   const config = next.chartConfig
-  if (config?.visual || config?.custom || !shown.length)
-    return next.interactions
+  if (!shown.length) return next.interactions
 
   const statements = getQueriesFromText(next.value)
   const currentResults = shown.flatMap((result, statementIndex) =>
@@ -59,25 +58,43 @@ export const chartClickSettingsFor = (
       ? [{ ...toExecResult(result), statementIndex }]
       : [],
   )
-  const { effectiveConfig, tabs } = resolveDraw(
-    statements,
-    currentResults,
-    config,
-  )
-  const source =
-    config?.singleQuery ??
-    tabs.find(
-      ({ index }) =>
-        effectiveConfig.queries[index]?.type !== "events" &&
-        !isGuideOnly(config, index, statements.length),
-    )?.index ??
-    0
-  const columns = tabs.find(({ index }) => index === source)?.columns
+  let singleSource = config?.visual ? (config.visual.source ?? 0) : undefined
+  let pie = false
+  if (!config?.visual && !config?.custom) {
+    const { effectiveConfig, tabs } = resolveDraw(
+      statements,
+      currentResults,
+      config,
+    )
+    const anchor =
+      config?.singleQuery ??
+      tabs.find(
+        ({ index }) =>
+          effectiveConfig.queries[index]?.type !== "events" &&
+          !isGuideOnly(config, index, statements.length),
+      )?.index ??
+      0
+    pie = effectiveConfig.queries[anchor]?.type === "pie"
+    singleSource = pie ? anchor : config?.singleQuery
+  }
+  const sourceResults =
+    singleSource === undefined
+      ? currentResults
+      : currentResults.filter(
+          (result) => result.statementIndex === singleSource,
+        )
+  const allSourcesKnown =
+    sourceResults.length > 0 &&
+    sourceResults.length ===
+      (singleSource === undefined ? statements.length : 1)
   if (
-    effectiveConfig.queries[source]?.type === "pie" &&
-    columns &&
-    !columns.some(({ name }) => name === click.column)
-  )
-    invalid(`Column "${click.column}" is unavailable in the Pie source.`)
+    allSourcesKnown &&
+    !sourceResults.some(({ columns }) =>
+      columns.some(({ name }) => name === click.column),
+    )
+  ) {
+    const place = pie ? "the Pie source" : "the chart results"
+    invalid(`Column "${click.column}" is unavailable in ${place}.`)
+  }
   return next.interactions
 }

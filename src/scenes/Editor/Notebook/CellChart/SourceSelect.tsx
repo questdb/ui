@@ -8,35 +8,45 @@ export const SourceSelect = ({
   queries,
   value,
   onChange,
+  combined,
+  includes = () => true,
 }: {
   label: string
   queries: string[]
   value: number
   onChange: (index: number) => void
+  combined?: { selected: boolean; select: () => void }
+  includes?: (index: number) => boolean
 }) => {
   if (queries.length < 2 && value === 0) return null
-  const options = queries.map((sql, index) => {
+  const options = queries.flatMap((sql, index) => {
+    if (!includes(index)) return []
     const preview = queryPreview(sql)
     const label = queryLabel(index)
-    return {
-      value: String(index),
-      label: preview ? `${label} (${preview})` : label,
-    }
+    return [
+      {
+        value: String(index),
+        label: preview ? `${label} (${preview})` : label,
+      },
+    ]
   })
   if (value >= queries.length)
     options.push({
       value: String(value),
       label: `${queryLabel(value)} (missing query)`,
     })
+  if (combined) options.unshift({ value: "all", label: "Combine queries" })
   return (
     <Field as="div">
       <FieldLabel>{label}</FieldLabel>
       <SettingsSelect
         name={label}
         ariaLabel={label}
-        value={String(value)}
+        value={combined?.selected ? "all" : String(value)}
         options={options}
-        onValueChange={(v) => onChange(Number(v))}
+        onValueChange={(v) =>
+          v === "all" ? combined?.select() : onChange(Number(v))
+        }
       />
     </Field>
   )

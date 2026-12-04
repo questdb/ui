@@ -16,7 +16,11 @@ import {
 } from "../../../../components/ResultGrid/highlight/comparable"
 import { withAlpha } from "../../../../theme"
 import { columnIndex, toNumber, type StatementRows } from "./statementRows"
-import type { VisualColumns, OrderBookConfig } from "../CellChart/chartTypes"
+import {
+  orderBookSidesProblem,
+  type VisualColumns,
+  type OrderBookConfig,
+} from "../CellChart/chartTypes"
 import { RollingNumber } from "./RollingNumber"
 import { pickOf, type Pick } from "../interactions/selection"
 import { maxOf } from "../../../../utils/values"
@@ -264,11 +268,8 @@ export const orderBookRead = (
   if (sideIdx < 0) return { ...read, problem: "Choose a side column." }
   const askValue = book?.askValue ?? "sell"
   const bidValue = book?.bidValue ?? "buy"
-  if (!askValue || !bidValue || askValue === bidValue)
-    return {
-      ...read,
-      problem: "Choose two different, non-empty side values for asks and bids.",
-    }
+  const sideProblem = orderBookSidesProblem(book)
+  if (sideProblem) return { ...read, problem: sideProblem }
   const priceIdx = columnIndex(
     rows,
     columns?.price ?? (book ? undefined : "price"),

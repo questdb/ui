@@ -166,6 +166,22 @@ describe("column formats editor", () => {
     ])
   })
 
+  it("lets the user edit the zero colour without changing Sign mode", async () => {
+    // Given a sign format saved with a zero colour
+    renderComponent(
+      <Editor initial={{ price: { signTone: true, baseTone: "blue" } }} />,
+    )
+    // When the user changes that colour
+    await userEvent.click(
+      screen.getByRole("button", { name: /^price: zero colour:/ }),
+    )
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Color 3" }),
+    )
+    // Then the format keeps sign colouring and updates its zero colour
+    expect(latest?.price).toEqual({ signTone: true, baseTone: "amber" })
+  })
+
   it("previews a signed value in the text colour the grid uses", () => {
     // Given a change format coloured by sign, and a negative sample
     renderComponent(

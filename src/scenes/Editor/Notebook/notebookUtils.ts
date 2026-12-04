@@ -1,4 +1,5 @@
 import { normalizeVariables } from "./declareUtils"
+import isEqual from "lodash.isequal"
 import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import type { ColumnFormats } from "../../../utils/formats/columnFormat"
 import type {
@@ -40,7 +41,11 @@ import {
 import { sanitizeForPromptContext } from "../../../utils/ai/sanitizeForPromptContext"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { sqlHash } from "../../../utils/sqlHash"
-import type { ChartConfig, QueryChart } from "./CellChart/chartTypes"
+import {
+  candlestickMissingOhlc,
+  type ChartConfig,
+  type QueryChart,
+} from "./CellChart/chartTypes"
 export type { CellResultStatus } from "./resultHydration/cellResultHydration"
 import { getQueriesFromText } from "../Monaco/utils"
 import type { RunCancellation } from "./runCancellation"
@@ -857,6 +862,16 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
   return next
 }
 
+export const sameChartQueries = (
+  next: ChartConfig["queries"],
+  saved: ChartConfig["queries"] | undefined,
+): boolean =>
+  saved !== undefined &&
+  isEqual(
+    next.map((query) => (query ? normalizeQueryChart(query) : null)),
+    saved.map((query) => (query ? normalizeQueryChart(query) : null)),
+  )
+
 const normalizeChartConfig = (
   cfg: ChartConfig | null | undefined,
 ): ChartConfig | undefined => {
@@ -1008,9 +1023,16 @@ export const buildAppliedCells = (
     const drawsOwnChart = Boolean(
       req.chartConfig?.visual || req.chartConfig?.custom,
     )
+    // SQL editing leaves dormant chart slots intact. Let a readback be echoed
+    // on that same SQL without pruning those slots or accepting new mismatches.
+    const keepsChartQueries =
+      chartConfig &&
+      value === existing?.value &&
+      sameChartQueries(chartConfig.queries, existing.chartConfig?.queries)
     if (
       req.chartConfig &&
       !drawsOwnChart &&
+      !keepsChartQueries &&
       req.chartConfig.queries.length > 0
     ) {
       const statementCount = getQueriesFromText(value).length
@@ -1026,12 +1048,11 @@ export const buildAppliedCells = (
     }
     if (
       !drawsOwnChart &&
-      chartConfig?.queries.some(
-        (q) => q != null && q.type === "candlestick" && !q.ohlc,
-      )
+      !keepsChartQueries &&
+      chartConfig?.queries.some(candlestickMissingOhlc)
     ) {
       throw new ApplyNotebookStateError(
-        `Cell at index ${index} has a candlestick query with no ohlc mapping.`,
+        `Cell at index ${index} has a candlestick query with no ohlc mapping or fewer than four distinct OHLC columns.`,
         "cells",
       )
     }

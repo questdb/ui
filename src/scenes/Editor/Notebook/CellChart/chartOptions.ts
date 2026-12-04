@@ -1,4 +1,4 @@
-import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { isGuideOnly, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { drawsAlone } from "./buildEchartsOption"
 import { groupColumns } from "./inferChartConfig"
 import type { ChartConfig, ChartType, QueryChart } from "./chartTypes"
@@ -15,6 +15,14 @@ const asDrawn = (q: QueryChart, tab: QueryTab) => ({
 
 /** Chart-wide options available for the series that share the plot. */
 export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
+  const isSeries = (tab: QueryTab) =>
+    chart.queries[tab.index]?.type !== "events" &&
+    !isGuideOnly(chart, tab.index, chart.queries.length)
+  const anchorTab = tabs.find(
+    (tab) =>
+      (chart.singleQuery === undefined || tab.index === chart.singleQuery) &&
+      isSeries(tab),
+  )
   // The queries the chart draws: enabled, on the first query's x-axis.
   const drawn = tabs.flatMap((t) => {
     const q = chart.queries[t.index]
@@ -22,17 +30,12 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
       ? t.compatible
       : t.index === chart.singleQuery) &&
       q &&
-      q.enabled !== false &&
-      q.type !== "events"
+      (t === anchorTab || q.enabled !== false) &&
+      isSeries(t)
       ? [asDrawn(q, t)]
       : []
   })
   const anchor = drawn[0]
-  const anchorTab = tabs.find(
-    (tab) =>
-      (chart.singleQuery === undefined || tab.index === chart.singleQuery) &&
-      chart.queries[tab.index]?.type !== "events",
-  )
   const numericX =
     anchorTab != null &&
     groupColumns(anchorTab.columns).numeric.some(

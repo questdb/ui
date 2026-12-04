@@ -19,6 +19,9 @@ import {
 } from "../../store/notebookFormat"
 import { WireError, parseEvents, type EventsWire } from "./dashboardWire"
 
+export const OVERLAY_VISIBILITY_NOTE =
+  "Only overlays can be excluded with enabled:false. The query that anchors the chart still draws."
+
 // Snake-case shapes the agent tools speak, and their mapping to the internal
 // camelCase ChartConfig. Shared by set_cell_chart_config and apply_notebook_state.
 export type ToolQueryChart = {

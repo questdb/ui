@@ -15,12 +15,14 @@ import {
   type ColumnFormats,
 } from "../formats/columnFormat"
 import {
+  CANDLE_ROLES,
   footprintMappingProblem,
   isStatCalculation,
   mappingsFromSeverity,
   hasStateMappings,
   hasVisualBaseColor,
   isUptimeClass,
+  orderBookSidesProblem,
   stateMappingProblem,
   storesVisualColorScale,
   STATE_SEVERITIES,
@@ -51,6 +53,19 @@ export class WireError extends Error {}
 const fail = (message: string): never => {
   throw new WireError(message)
 }
+
+const hasAggregateCandles = (visual: VisualConfig | undefined) =>
+  visual?.type === "footprint" &&
+  !visual.footprintTrades &&
+  CANDLE_ROLES.some((role) => visual.columns?.[role])
+
+export const footprintCandleAuthoringProblem = (
+  next: VisualConfig | undefined,
+  saved: VisualConfig | undefined,
+) =>
+  hasAggregateCandles(next) && !hasAggregateCandles(saved)
+    ? "To show candles on a new Footprint, use individual trades and enable show_candle."
+    : undefined
 
 // ── Visuals ───────────────────────────────────────────────────────────────
 
@@ -239,10 +254,12 @@ export const parseVisual = (
     const { side, ask_value, bid_value, total } = wire.order_book
     visual.book = {
       ...(side && { side }),
-      ...(ask_value && { askValue: ask_value }),
-      ...(bid_value && { bidValue: bid_value }),
+      ...(ask_value != null && { askValue: ask_value }),
+      ...(bid_value != null && { bidValue: bid_value }),
       ...(total && { total }),
     }
+    const problem = orderBookSidesProblem(visual.book)
+    if (problem) fail(`${at}.order_book: ${problem}`)
   }
   if (wire.columns) {
     const columns: VisualColumns = {}

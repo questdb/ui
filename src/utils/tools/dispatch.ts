@@ -42,7 +42,10 @@ import {
   MAX_BUFFER_NAME_LENGTH,
   exceedsBufferNameLimit,
 } from "../../store/buffers"
-import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  candlestickMissingOhlc,
+  type ChartConfig,
+} from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import {
   classifyAndCheckSqlForRunQuery,
   denyReasonUnresolvedSql,
@@ -62,6 +65,7 @@ import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
 import {
   isAutoRefresh,
   isUnverifiableExecError,
+  sameChartQueries,
   UNVERIFIED_RUN_NOTE,
 } from "../../scenes/Editor/Notebook/notebookUtils"
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
@@ -72,6 +76,7 @@ import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
 import { dispatchApplyNotebookState } from "./applyNotebookState"
 import {
+  OVERLAY_VISIBILITY_NOTE,
   mapQueryChart,
   mapChartOptions,
   mapRightAxis,
@@ -96,6 +101,7 @@ import {
   parseGridMode,
   parseInteractions,
   parseVisual,
+  footprintCandleAuthoringProblem,
   type FormatWire,
   type InteractionsWire,
   type VisualWire,
@@ -221,14 +227,6 @@ const validationResult = (message: string) => ({
   }),
   is_error: true,
 })
-
-const cellValueOf = async (
-  bufferId: number,
-  cellId: string,
-  signal?: AbortSignal,
-): Promise<string | null> =>
-  (await readCells(bufferId, signal)).find((c) => c.id === cellId)?.value ??
-  null
 
 const runCellBound = (
   bufferId: number,
@@ -1132,51 +1130,44 @@ export const dispatchTool = async (
           if (e instanceof WireError) return validationResult(e.message)
           throw e
         }
-        if (
-          patch.queries?.some(
-            (q) => q != null && q.type === "candlestick" && !q.ohlc,
-          )
-        ) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
-            }),
-            is_error: true,
-          }
-        }
-        // A non-null queries array REPLACES every per-query config
         if (patch.queries && patch.queries.length > 0) {
-          const cellSql = await cellValueOf(buffer_id, cell_id, signal)
-          if (cellSql !== null) {
-            const statementCount = getQueriesFromText(cellSql).length
+          const cell = (await readCells(buffer_id, signal)).find(
+            ({ id }) => id === cell_id,
+          )
+          if (!sameChartQueries(patch.queries, cell?.chartConfig?.queries)) {
+            if (patch.queries.some(candlestickMissingOhlc))
+              return validationResult(
+                "A candlestick query requires an ohlc mapping (open/high/low/close) with four distinct columns.",
+              )
+            const statementCount = cell
+              ? getQueriesFromText(cell.value).length
+              : 0
             if (statementCount > 0 && patch.queries.length !== statementCount) {
-              return {
-                content: JSON.stringify({
-                  error_code: "validation",
-                  message: `VALIDATION_ERROR: queries has ${patch.queries.length} ${
-                    patch.queries.length === 1 ? "entry" : "entries"
-                  } but the cell has ${statementCount} \`;\`-split statement${
-                    statementCount === 1 ? "" : "s"
-                  }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
-                }),
-                is_error: true,
-              }
+              return validationResult(
+                `queries has ${patch.queries.length} ${
+                  patch.queries.length === 1 ? "entry" : "entries"
+                } but the cell has ${statementCount} \`;\`-split statement${
+                  statementCount === 1 ? "" : "s"
+                }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
+              )
             }
           }
         }
-        return routeNotebookTool(
-          () =>
-            runTransition(
-              buffer_id,
-              (parts) =>
-                setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
-              signal,
-              chartBaseline,
-            ),
-          toolContext,
-        )
+        return routeNotebookTool(async () => {
+          await runTransition(
+            buffer_id,
+            (parts) =>
+              setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
+            signal,
+            chartBaseline,
+          )
+          if (
+            queries?.some(
+              (query) => query?.enabled === false && query.type !== "events",
+            )
+          )
+            return { notes: [OVERLAY_VISIBILITY_NOTE] }
+        }, toolContext)
       }
       case "set_cell_visual": {
         const { buffer_id, cell_id, visual } =
@@ -1200,6 +1191,12 @@ export const dispatchTool = async (
           const cell = (await readCells(buffer_id, signal)).find(
             (c) => c.id === cell_id,
           )
+          const visualProblem = footprintCandleAuthoringProblem(
+            parsed,
+            cell?.chartConfig?.visual,
+          )
+          if (visualProblem)
+            throw new NotebookToolError("validation", visualProblem)
           await runTransition(
             buffer_id,
             (parts) =>

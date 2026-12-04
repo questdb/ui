@@ -10,6 +10,7 @@ import type {
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import {
   footprintMappingProblem,
+  orderBookSidesProblem,
   stateMappingProblem,
   supportsVisualClick,
   type ChartConfig,
@@ -53,6 +54,7 @@ export type DrawDraft = {
   chartEdited: boolean
   // A Pie conversion waiting for an explicit numeric value in this query.
   pendingPieIndex?: number
+  rangeKind?: "numeric" | "temporal"
   savedChart: ChartConfig
   // The effective chart before editing, including inferred settings.
   initialChart: ChartConfig
@@ -274,17 +276,8 @@ export const settingsOf = (
   if (draft.kind === "component") {
     if (!draft.visual)
       return { ok: false, error: "Choose a component to draw." }
-    const book = draft.visual.book
-    if (
-      book &&
-      ((book.askValue ?? "sell") === (book.bidValue ?? "buy") ||
-        book.askValue === "" ||
-        book.bidValue === "")
-    )
-      return {
-        ok: false,
-        error: "Choose two different, non-empty side values for asks and bids.",
-      }
+    const sidesError = orderBookSidesProblem(draft.visual.book)
+    if (sidesError) return { ok: false, error: sidesError }
     const mappingError = stateMappingProblem(draft.visual.stateMappings)
     if (mappingError) return { ok: false, error: mappingError }
     const footprintError = footprintMappingProblem(draft.visual)

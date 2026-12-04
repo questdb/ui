@@ -684,6 +684,150 @@ describe("dispatchTool — dashboard tools", () => {
     })
     expect(applied.is_error, applied.content).not.toBe(true)
   })
+
+  it("round-trips dormant chart slots after an SQL edit without allowing new mismatches", async () => {
+    // Given a chart with two configured statements and one temporarily removed
+    const chartConfig: NotebookCell["chartConfig"] = {
+      xColumn: "ts",
+      queries: [
+        { type: "line", yColumns: ["price"] },
+        { type: "bar", yColumns: ["qty"] },
+      ],
+    }
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1; SELECT 2", { mode: "draw", chartConfig }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    const edited = await call("update_cell", { ...target, value: "SELECT 1" })
+    expect(edited.is_error, edited.content).not.toBe(true)
+    const { chart_config } = parsed(await call("get_cell", target))
+    const { visual, custom_option_json, ...preset } = chart_config as Record<
+      string,
+      unknown
+    >
+
+    // When the agent echoes its read and then attempts a new mismatched binding
+    const patch = await call("set_cell_chart_config", { ...target, ...preset })
+    const applied = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [{ id: "c", preserve_value: true, name: "Renamed", chart_config }],
+    })
+    const invalid = await call("set_cell_chart_config", {
+      ...target,
+      queries: [null, null],
+    })
+
+    // Then the saved slots survive while a new mismatch is rejected
+    expect(patch.is_error, patch.content).not.toBe(true)
+    expect(applied.is_error, applied.content).not.toBe(true)
+    expect(invalid.is_error).toBe(true)
+    expect(cellById(state, "c")).toMatchObject({ name: "Renamed", chartConfig })
+    expect(visual).toBeNull()
+    expect(custom_option_json).toBeNull()
+  })
+
+  it("allows reusing a legacy aggregate Footprint candle mapping on its existing cell", async () => {
+    // Given one saved legacy Footprint and one newly created Draw cell
+    const columns = {
+      time: "ts",
+      price: "p",
+      buy: "buy",
+      sell: "sell",
+      open: "o",
+      high: "h",
+      low: "l",
+      close: "c",
+    }
+    const chartConfig: NotebookCell["chartConfig"] = {
+      xColumn: null,
+      queries: [],
+      visual: { type: "footprint", columns },
+    }
+    const { state } = mountLive(1, [
+      cell("legacy", "SELECT 1", { mode: "draw", chartConfig }),
+      cell("new", "SELECT 2", { mode: "draw" }),
+    ])
+    const { chart_config } = parsed(
+      await call("get_cell", { buffer_id: 1, cell_id: "legacy" }),
+    )
+    const { visual } = chart_config as Record<string, unknown>
+    const apply = (id: string) =>
+      call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: ["legacy", "new"].map((cellId) => ({
+          id: cellId,
+          preserve_value: true,
+          chart_config:
+            cellId === "legacy" || cellId === id ? chart_config : null,
+        })),
+      })
+    // When the agent reuses the mapping on the existing chart and tries it on a new chart
+    const kept = await apply("legacy")
+    const direct = await call("set_cell_visual", {
+      buffer_id: 1,
+      cell_id: "new",
+      visual,
+    })
+    const bulk = await apply("new")
+    // Then the legacy mapping remains editable on its current cell
+    expect(kept.is_error, kept.content).not.toBe(true)
+    expect(cellById(state, "legacy")?.chartConfig).toEqual(chartConfig)
+    for (const result of [direct, bulk]) {
+      expect(result.is_error).toBe(true)
+      expect(result.content).toContain("use individual trades")
+    }
+    expect(cellById(state, "new")?.chartConfig).toBeUndefined()
+  })
+
+  it.each([
+    {
+      tool: "set_cell_visual",
+      chart: {
+        visual: {
+          type: "orderBook",
+          order_book: { side: "side", ask_value: "sell", bid_value: "sell" },
+        },
+      },
+      message: "two different, non-empty side values",
+    },
+    {
+      tool: "set_cell_chart_config",
+      chart: {
+        queries: [
+          {
+            type: "candlestick",
+            y_columns: [],
+            ohlc: { open: "o", high: "o", low: "l", close: "c" },
+          },
+        ],
+      },
+      message: "four distinct",
+    },
+  ])(
+    "rejects invalid chart mappings in $tool and bulk apply",
+    async ({ tool, chart, message }) => {
+      // Given an unconfigured Draw cell
+      const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
+      // When the agent tries the same mapping through the dedicated and bulk tools
+      const direct = await call(tool, { buffer_id: 1, cell_id: "c", ...chart })
+      const bulk = await call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "c",
+            preserve_value: true,
+            chart_config: { queries: [], ...chart },
+          },
+        ],
+      })
+      // Then both reject the configuration
+      for (const result of [direct, bulk]) {
+        expect(result.is_error).toBe(true)
+        expect(result.content).toContain(message)
+      }
+      expect(cellById(state, "c")?.chartConfig).toBeUndefined()
+    },
+  )
   it.each(["line", "band"] as const)(
     "omits an unfinished fixed category %s from both structural reads",
     async (type) => {
@@ -1185,6 +1329,60 @@ describe("dispatchTool — dashboard tools", () => {
       expect(unsupported.content).toContain("does not support click bindings")
     },
   )
+
+  it("rejects a missing Line click column once the query result is known", async () => {
+    // Given a Line chart with one returned result
+    const value = "SELECT ts, price FROM trades"
+    const { state } = mountLive(1, [
+      cell("c", value, {
+        mode: "draw",
+        chartConfig: {
+          xColumn: "ts",
+          queries: [{ type: "line", yColumns: ["price"] }],
+        },
+        result: {
+          timestamp: 1,
+          activeResultIndex: 0,
+          results: [
+            {
+              type: "dql",
+              query: value,
+              columns: [
+                { name: "ts", type: "TIMESTAMP" },
+                { name: "price", type: "DOUBLE" },
+              ],
+              dataset: [["2026-01-01T00:00:00Z", 1]],
+              count: 1,
+            },
+          ],
+        },
+      }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    const { chart_config } = parsed(await call("get_cell", target))
+    const click = { variable: "chosen", column: "unknown" }
+    // When both tool routes attempt to bind an absent column
+    const direct = await call("set_cell_interactions", { ...target, click })
+    const bulk = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [
+        {
+          id: "c",
+          preserve_value: true,
+          chart_config,
+          interactions: { click },
+        },
+      ],
+    })
+    // Then neither changes the saved binding
+    for (const result of [direct, bulk]) {
+      expect(result.is_error).toBe(true)
+      expect(parsed(result).message).toContain(
+        'Column "unknown" is unavailable in the chart results.',
+      )
+    }
+    expect(cellById(state, "c")?.interactions).toBeUndefined()
+  })
 
   it("set_notebook_chart_sync stores the setting and clears it when off", async () => {
     // Given

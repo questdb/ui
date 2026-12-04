@@ -285,13 +285,20 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       : tabs.find((t) => t.index === standalone)
   const anchorIndex = standalone ?? anchorTab?.index ?? 0
   const mainQuery = draft.chart.queries[anchorIndex]
+  const anchorColumns =
+    statements[anchorIndex]?.columns ?? anchorTab?.columns ?? []
   const ownType =
-    mainQuery &&
-    drawsAlone({
-      type: mainQuery.type,
-      columns: anchorTab?.columns ?? [],
-      roles: mainQuery.range,
-    })
+    mainQuery?.type === "rangeBar" && draft.rangeKind !== undefined
+      ? draft.rangeKind === "temporal"
+      : Boolean(
+          mainQuery &&
+            drawsAlone({
+              type: mainQuery.type,
+              columns: anchorColumns,
+              roles: mainQuery.range,
+            }),
+        )
+  const timelineSelected = mainQuery?.type === "rangeBar" && ownType
   const single = standalone ?? (ownType ? anchorIndex : undefined)
   const tabAt = (index: number) => tabs.find((t) => t.index === index)
   const anchorKind = xRoleOf(anchorTab?.columns ?? [], draft.chart.xColumn)
@@ -354,8 +361,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     single,
     color,
   ])
-  const timelineSelected =
-    mainQuery?.type === "rangeBar" && single !== undefined
   const builtInType =
     draft.visual?.type ??
     (timelineSelected ? "gantt" : (mainQuery?.type ?? "line"))
@@ -457,8 +462,28 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       visual: null,
       chart,
       chartEdited: true,
+      rangeKind:
+        type === "rangeBar" ? (timeline ? "temporal" : "numeric") : undefined,
       pendingPieIndex: !patch && type === "pie" ? index : undefined,
     })
+  }
+  const switchPresetSource = (index: number | undefined) => {
+    if (index === standalone) return
+    const chart = { ...draft.chart }
+    const selected = index === undefined ? seriesTabs[0] : tabAt(index)
+    if (
+      selected &&
+      !selected.columns.some(({ name }) => name === chart.xColumn)
+    )
+      chart.xColumn = selected.xColumn
+    if (index === undefined) {
+      delete chart.singleQuery
+    } else {
+      chart.singleQuery = index
+      if (!selected) chart.xColumn = null
+    }
+    setActiveIndex(index ?? selected?.index ?? 0)
+    updateDraft({ ...draft, chart, chartEdited: true, rangeKind: undefined })
   }
   const chooseVisualization = (value: string) => {
     if (value === selectedType) return
@@ -515,10 +540,13 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       })
     } else {
       const alone = ["pie", "heatmap", "boxplot", "gantt"].includes(value)
+      const keepSource =
+        !alone && !ownType && standalone !== undefined && draft.kind === "chart"
       choosePreset(
         value === "gantt" ? "rangeBar" : (value as ChartType),
-        alone ? index : (seriesTabs[0]?.index ?? 0),
+        alone || keepSource ? index : (seriesTabs[0]?.index ?? 0),
         value === "gantt",
+        keepSource,
       )
     }
   }
@@ -530,16 +558,26 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     draft.kind === "chart" && mainQuery?.type === "pie"
       ? anchorIndex
       : undefined
+  const clickSource = visual
+    ? visualSource
+    : draft.kind === "chart"
+      ? single
+      : undefined
   const clickColumns =
-    pieSource === undefined
+    clickSource === undefined
       ? columns
-      : (statements[pieSource]?.columns ?? tabAt(pieSource)?.columns ?? [])
+      : (statements[clickSource]?.columns ?? tabAt(clickSource)?.columns ?? [])
   const click = draft.interactions?.click
+  const clickSourceKnown =
+    clickSource === undefined
+      ? statements.length > 0 &&
+        queries.every((_, index) => statements[index] != null)
+      : statements[clickSource] != null || tabAt(clickSource) !== undefined
   const clickColumnWarning =
-    pieSource !== undefined &&
+    (pieSource !== undefined || clickSourceKnown) &&
     click?.column &&
     !clickColumns.some(({ name }) => name === click.column)
-      ? `Column "${click.column}" is unavailable in the Pie source.`
+      ? `Column "${click.column}" is unavailable in ${pieSource === undefined ? "the chart results" : "the Pie source"}.`
       : undefined
   const savedClick = saved.interactions?.click
   const clickEdited =
@@ -770,16 +808,35 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
               options={visualizationOptions}
             />
           </Field>
-          {draft.kind === "chart" && single !== undefined && mainQuery && (
-            <SourceSelect
-              label="Source"
-              queries={queries}
-              value={single}
-              onChange={(index) =>
-                choosePreset(mainQuery.type, index, !!timelineSelected, true)
-              }
-            />
-          )}
+          {draft.kind === "chart" &&
+            (single !== undefined || queries.length > 1) && (
+              <SourceSelect
+                label="Source"
+                queries={queries}
+                value={single ?? anchorIndex}
+                includes={(index) =>
+                  draft.chart.queries[index]?.type !== "events"
+                }
+                combined={
+                  ownType
+                    ? undefined
+                    : {
+                        selected: single === undefined,
+                        select: () => switchPresetSource(undefined),
+                      }
+                }
+                onChange={(index) =>
+                  ownType && mainQuery
+                    ? choosePreset(
+                        mainQuery.type,
+                        index,
+                        !!timelineSelected,
+                        true,
+                      )
+                    : switchPresetSource(index)
+                }
+              />
+            )}
           {draft.kind === "chart" && excluded.length > 0 && (
             <Text color="contentSecondary" size="xs">
               {excluded.map((t) => queryLabel(t.index)).join(", ")} cannot share

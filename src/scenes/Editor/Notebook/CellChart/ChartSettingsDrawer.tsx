@@ -4,7 +4,11 @@ import React, { useCallback, useEffect, useState } from "react"
 import styled from "styled-components"
 import { LiteEditor } from "../../../../components/LiteEditor"
 import { Button, Checkbox, Input } from "../../../../components"
-import { type ChartConfig, type QueryChart } from "./chartTypes"
+import {
+  candlestickMissingOhlc,
+  type ChartConfig,
+  type QueryChart,
+} from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   groupColumns,
@@ -38,13 +42,6 @@ const Row = styled.div`
 const parseBound = (v: string): number | undefined => {
   const n = Number(v)
   return v === "" || !Number.isFinite(n) ? undefined : n
-}
-
-const candlestickMissingOhlc = (q: QueryChart | null): boolean => {
-  if (!q || q.type !== "candlestick" || q.enabled === false) return false
-  const o = q.ohlc
-  if (!o || !o.open || !o.high || !o.low || !o.close) return true
-  return new Set([o.open, o.high, o.low, o.close]).size !== 4
 }
 
 export const chartSaveProblem = (

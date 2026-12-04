@@ -367,7 +367,7 @@ describe("chart settings Pie waiting for its Value", () => {
     const variable = { name: "region", value: "'west'" }
     const initialDraft = {
       ...draftOf(saved, config),
-      interactions: { click: { variable: variable.name } },
+      interactions: { click: { variable: variable.name, column: "bucket" } },
       created: { click: variable },
     }
     const onSave = vi.fn()

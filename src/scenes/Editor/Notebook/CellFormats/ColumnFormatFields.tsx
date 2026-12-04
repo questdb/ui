@@ -355,6 +355,19 @@ export const ColumnFormatFields: React.FC<Props> = ({
         </Field>
       )}
 
+      {showColour && mode === "sign" && (
+        <Field as="div">
+          <FieldLabel>Zero colour</FieldLabel>
+          <ToneSelect
+            name={id("zero-tone")}
+            ariaLabel={`${column}: zero colour`}
+            value={format.baseTone}
+            onChange={(tone) => set("baseTone", tone)}
+            noneLabel="No colour"
+          />
+        </Field>
+      )}
+
       {showColour && mode === "thresholds" && (
         <SettingsFields ref={thresholdsRef}>
           <Field as="div">
