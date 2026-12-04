@@ -22,7 +22,7 @@ import {
 import { formatsToSave } from "../CellFormats/formatSummary"
 import type { VariableSlot } from "../interactions/InteractionsEditor"
 import { interactionsToSave } from "../interactions/interactionsToSave"
-import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { isGuideOnly, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import { withoutUnofferedOptions } from "./chartOptions"
 
 // What the chart settings drawer edits: everything a draw cell shows, saved in
@@ -48,12 +48,13 @@ export type DrawDraft = {
   // Whether the user changed the preset chart. A component or custom cell
   // whose preset was not touched keeps its saved preset (often none), so
   // inferred defaults are not frozen into it.
-  editedSeries?: number[]
   guidesEdited?: boolean
   chartEdited: boolean
   // A Pie conversion waiting for an explicit numeric value in this query.
   pendingPieIndex?: number
   savedChart: ChartConfig
+  // The effective chart before editing, including inferred settings.
+  initialChart: ChartConfig
   visual: VisualConfig | null
   // The custom option as the user types it, so it can be invalid JSON while
   // they edit.
@@ -139,9 +140,11 @@ export const draftOf = (
   columns: ColumnDefinition[] = [],
 ): DrawDraft => {
   const custom = saved.chartConfig.custom
+  const chart = presetOnly(effective)
   return {
     kind: kindOf(saved.chartConfig),
-    chart: presetOnly(effective),
+    chart,
+    initialChart: chart,
     chartEdited: false,
     savedChart: presetOnly(saved.chartConfig),
     visual: saved.chartConfig.visual ?? null,
@@ -195,6 +198,60 @@ export const supportsInteractions = (
 
 const customJsonOf = (config: ChartConfig): string =>
   config.custom ? JSON.stringify(config.custom.option, null, 2) : ""
+
+const authorQueries = ({ chart, initialChart, savedChart }: DrawDraft) =>
+  Array.from(
+    { length: Math.max(chart.queries.length, savedChart.queries.length) },
+    (_, i) =>
+      chart.queries[i] === initialChart.queries[i]
+        ? (savedChart.queries[i] ?? null)
+        : (chart.queries[i] ?? null),
+  )
+
+/** An inferred source can supply guides without enabling its series. */
+export const guideOnlyMask = (draft: DrawDraft, count: number): string => {
+  const config = { ...draft.chart, queries: authorQueries(draft) }
+  return Array.from({ length: count }, (_, i) =>
+    isGuideOnly(config, i, count) ? "1" : "0",
+  ).join("")
+}
+
+/** The settings controls and previews reflect guide-only suppression. */
+export const queriesForControls = (
+  queries: ChartConfig["queries"],
+  guideOnly: string,
+): ChartConfig["queries"] =>
+  guideOnly.includes("1")
+    ? queries.map((q, i) =>
+        guideOnly[i] === "1" && q && q.enabled !== false
+          ? { ...q, enabled: false }
+          : q,
+      )
+    : queries
+
+const editedPresetOf = (draft: DrawDraft, tabs: QueryTab[]): ChartConfig => {
+  const { chart, initialChart, savedChart } = draft
+  const guideOnly = guideOnlyMask(draft, chart.queries.length)
+  const edited = withoutUnofferedOptions(
+    { ...chart, queries: queriesForControls(chart.queries, guideOnly) },
+    tabs,
+  )
+  const next = { ...savedChart, queries: authorQueries(draft) }
+  if (chart.xColumn !== initialChart.xColumn) next.xColumn = chart.xColumn
+  if (chart.rightAxis !== initialChart.rightAxis)
+    next.rightAxis = chart.rightAxis
+  if (chart.singleQuery !== initialChart.singleQuery) {
+    if (chart.singleQuery === undefined) delete next.singleQuery
+    else next.singleQuery = chart.singleQuery
+  }
+  if (edited.horizontal !== initialChart.horizontal) {
+    if (edited.horizontal) next.horizontal = true
+    else delete next.horizontal
+  }
+  if (chart.references !== initialChart.references)
+    next.references = chart.references
+  return next
+}
 
 /**
  * The settings a save stores. Each section is the saved one, the same object,
@@ -256,13 +313,9 @@ export const settingsOf = (
       !isEqual(custom, savedConfig.custom?.option))
   let chartConfig = savedConfig
   if (chartEdited) {
-    chartConfig = presetOnly(
-      draft.chartEdited
-        ? withoutUnofferedOptions(draft.chart, tabs)
-        : draft.kind === "chart"
-          ? draft.chart
-          : draft.savedChart,
-    )
+    chartConfig = draft.chartEdited
+      ? editedPresetOf(draft, tabs)
+      : { ...draft.savedChart }
     if (draft.kind === "component" && draft.visual)
       chartConfig.visual = draft.visual
     else if (custom) chartConfig.custom = { option: custom }
@@ -275,9 +328,7 @@ export const settingsOf = (
       draft.kind === "chart" &&
       chartConfig.queries.length < draft.chart.queries.length
     )
-      chartConfig.queries = draft.chart.queries.map(
-        (_, i) => chartConfig.queries[i] ?? null,
-      )
+      chartConfig.queries = authorQueries(draft)
     if (draft.chart.references?.length)
       chartConfig.references = draft.chart.references
     else delete chartConfig.references

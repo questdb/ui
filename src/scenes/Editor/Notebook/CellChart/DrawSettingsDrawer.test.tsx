@@ -11,7 +11,9 @@ import { DrawSettingsDrawer } from "./DrawSettingsDrawer"
 import { questClient } from "../../../../utils/questdb/queryClient"
 import type { DrawSettings } from "./drawSettings"
 import type { ChartConfig } from "./chartTypes"
-import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
+import { buildEchartsOption } from "./buildEchartsOption"
+import { interactionEvents } from "../interactions/chartInteractions"
 import type { StatementRows } from "../visuals/statementRows"
 import {
   CellOverlayProvider,
@@ -74,6 +76,20 @@ const tabs: QueryTab[] = [
 const statements: StatementRows[] = [
   { columns, rows: [["2026-01-01T00:00:00.000000Z", "BTC", 1]] },
 ]
+
+const resolveSettings = (config: ChartConfig, results: StatementRows[]) =>
+  resolveDraw(
+    results.map((_, i) => `SELECT * FROM query${i + 1}`),
+    results.map(({ columns, rows }, i) => ({
+      type: "dql",
+      query: `SELECT * FROM query${i + 1}`,
+      statementIndex: i,
+      columns,
+      dataset: rows as Parameters<typeof resolveDraw>[1][number]["dataset"],
+      count: rows.length,
+    })),
+    config,
+  )
 
 const Fixture = ({
   saved,
@@ -1722,6 +1738,363 @@ describe("draw settings drawer", () => {
       within(drawer).getByRole("checkbox", { name: /sets a time window/ }),
     ).toBeEnabled()
   })
+
+  it.each([false, true])(
+    "restores a guide source after editing another series only when inferred (explicitly disabled: %s)",
+    async (disabled) => {
+      // Given two compatible statements, with Q2 either inferred or disabled
+      const secondary = disabled
+        ? { type: "line" as const, yColumns: ["size"], enabled: false }
+        : null
+      const results = [
+        statements[0],
+        {
+          columns: [columns[0], { name: "size", type: "DOUBLE" }],
+          rows: [["2026-01-01T00:00:00.000000Z", 20]],
+        },
+      ]
+      const onSave = vi.fn<[DrawSettings], void>()
+      const ReopeningFixture = () => {
+        const [saved, setSaved] = useState<DrawSettings>({
+          chartConfig: {
+            ...effective,
+            queries: [...effective.queries, secondary],
+          },
+        })
+        const resolved = resolveSettings(saved.chartConfig, results)
+        return (
+          <Fixture
+            saved={saved}
+            onSave={(next) => {
+              onSave(next)
+              setSaved(next)
+            }}
+            statementsOverride={results}
+            tabsOverride={resolved.tabs}
+            effectiveOverride={resolved.effectiveConfig}
+          />
+        )
+      }
+      renderComponent(<ReopeningFixture />)
+      const openGuides = async () => {
+        const drawer = within(await openDrawer())
+        await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+        return drawer
+      }
+      const save = async (
+        drawer: Pick<typeof screen, "getByRole">,
+        index: number,
+      ) => {
+        await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+        await waitFor(() => expect(onSave).toHaveBeenCalledTimes(index + 1))
+        return onSave.mock.calls[index][0].chartConfig
+      }
+      const plotted = (config: ChartConfig) =>
+        resolveSettings(config, results).renderQueries.map(
+          ({ index, type }) => [index, type],
+        )
+
+      // When Q2 supplies a guide and Q1 changes from Line to Bar
+      const guides = await openGuides()
+      await userEvent.click(
+        await guides.findByRole("button", { name: "Add guide" }),
+      )
+      await chooseSetting(guides, /^Source:/, "Query result")
+      await chooseSetting(guides, /^Query:/, /^Query 2 /)
+      await chooseSetting(guides, /^Value:/, "ts")
+      const withGuide = await save(guides, 0)
+      expect(withGuide.queries[1]).toEqual(secondary)
+      expect(plotted(withGuide)).toEqual([[0, "line"]])
+      const charts = within(await openDrawer())
+      await chooseSetting(charts, /^Chart type:/, "Bar")
+      const withBar = await save(charts, 1)
+      expect(withBar.queries[1]).toEqual(secondary)
+      expect(plotted(withBar)).toEqual([[0, "bar"]])
+
+      // Then removing the guide restores inference, while a saved disabling stays
+      const remove = await openGuides()
+      await userEvent.click(
+        await remove.findByRole("button", { name: "Remove guide 1" }),
+      )
+      const withoutGuide = await save(remove, 2)
+      expect(withoutGuide.references).toBeUndefined()
+      expect(withoutGuide.queries[1]).toEqual(secondary)
+      expect(plotted(withoutGuide)).toEqual(
+        disabled
+          ? [[0, "bar"]]
+          : [
+              [0, "bar"],
+              [1, "line"],
+            ],
+      )
+    },
+  )
+
+  it("clears the final saved numeric guide and its chart scale", async () => {
+    // Given a priced series and its only guide well above the data
+    const chart: ChartConfig = {
+      ...effective,
+      references: [
+        { type: "line", axis: "left", kind: "number", value: 1_000_000 },
+      ],
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart, formats: { price: { decimals: 2 } } }}
+        effectiveOverride={chart}
+        onSave={onSave}
+      />,
+    )
+    const optionOf = (config: ChartConfig) => {
+      const resolved = resolveSettings(config, statements)
+      const option = buildEchartsOption(resolved.chart, resolved.renderQueries)
+      return {
+        left: Array.isArray(option.yAxis) ? option.yAxis[0] : option.yAxis,
+        series: option.series as { type?: string; markLine?: unknown }[],
+      }
+    }
+    expect(optionOf(chart).left).toMatchObject({ dataMax: 1_000_000 })
+    expect(
+      optionOf(chart).series.some((series) => series.markLine !== undefined),
+    ).toBe(true)
+
+    // When the drawer saves after the author removes that only guide
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+    await userEvent.click(
+      await drawer.findByRole("button", { name: "Remove guide 1" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the line and expanded scale disappear and independent settings remain
+    const saved = savedOf(onSave)
+    expect(saved).toEqual({
+      chartConfig: effective,
+      formats: { price: { decimals: 2 } },
+    })
+    expect(optionOf(saved.chartConfig).left).not.toHaveProperty("dataMax")
+    expect(optionOf(saved.chartConfig).series).toEqual([
+      expect.objectContaining({ type: "line" }),
+    ])
+    expect(
+      optionOf(saved.chartConfig).series.some(
+        (series) => series.markLine !== undefined,
+      ),
+    ).toBe(false)
+  })
+
+  it("offers the Pie source's click columns and preserves a saved column when the source changes", async () => {
+    // Given a Pie clicking Q1's desk and a second statement with different columns
+    const results = [
+      {
+        columns: [
+          { name: "desk", type: "SYMBOL" },
+          { name: "amount", type: "INT" },
+        ],
+        rows: [["desk-a", 10]],
+      },
+      {
+        columns: [
+          { name: "region", type: "SYMBOL" },
+          { name: "visits", type: "INT" },
+        ],
+        rows: [["west", 7]],
+      },
+    ]
+    const chart: ChartConfig = {
+      xColumn: "desk",
+      singleQuery: 0,
+      queries: [{ type: "pie", yColumns: ["amount"] }, null],
+    }
+    const interactions = { click: { variable: "selected", column: "desk" } }
+    const onSave = vi.fn()
+    const fixture = (saved: DrawSettings) => {
+      const resolution = resolveSettings(saved.chartConfig, results)
+      return (
+        <Fixture
+          saved={saved}
+          effectiveOverride={resolution.effectiveConfig}
+          tabsOverride={resolution.tabs}
+          statementsOverride={results}
+          onSave={onSave}
+        />
+      )
+    }
+    const { rerender } = renderComponent(
+      fixture({ chartConfig: chart, interactions }),
+    )
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
+    await userEvent.click(drawer.getByRole("button", { name: /^Set it to:/ }))
+    expect(
+      screen.getByRole("menuitemradio", {
+        name: "The desk of the clicked row",
+      }),
+    ).toBeVisible()
+    expect(
+      screen.queryByRole("menuitemradio", {
+        name: "The region of the clicked row",
+      }),
+    ).toBeNull()
+    await userEvent.keyboard("{Escape}")
+
+    // When the author changes only the Pie source
+    await userEvent.click(drawer.getByRole("tab", { name: "Chart" }))
+    await chooseSetting(drawer, /^Source:/, /^Query 2 /)
+    await chooseSetting(drawer, /^Category:/, "region")
+    await chooseSetting(drawer, /^Value column:/, "visits")
+    await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
+    expect(drawer.getByRole("status")).toHaveTextContent(
+      'Column "desk" is unavailable in the Pie source.',
+    )
+    expect(
+      drawer.getByRole("button", {
+        name: "Set it to: The desk of the clicked row (unavailable)",
+      }),
+    ).toBeVisible()
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the saved binding stays until the author replaces it with a column from Q2
+    const saved = savedOf(onSave)
+    expect(saved.chartConfig.singleQuery).toBe(1)
+    expect(saved.interactions).toBe(interactions)
+    onSave.mockClear()
+    rerender(fixture(saved))
+    const reopened = within(await openDrawer())
+    await userEvent.click(reopened.getByRole("tab", { name: "Interactions" }))
+    const validate = vi
+      .spyOn(questClient, "validateQuery")
+      .mockResolvedValue(
+        {} as Awaited<ReturnType<typeof questClient.validateQuery>>,
+      )
+    await chooseSetting(reopened, /^Variable:/, "New variable…")
+    fireEvent.change(reopened.getByPlaceholderText("e.g. symbol"), {
+      target: { value: "selected" },
+    })
+    fireEvent.change(reopened.getByPlaceholderText("e.g. 'BTC'"), {
+      target: { value: "'east'" },
+    })
+    await userEvent.click(reopened.getByRole("button", { name: "Save" }))
+    expect(reopened.getByRole("alert")).toHaveTextContent(
+      'Column "desk" is unavailable in the Pie source.',
+    )
+    expect(validate).not.toHaveBeenCalled()
+    expect(onSave).not.toHaveBeenCalled()
+    await chooseSetting(
+      reopened,
+      /^Set it to:/,
+      "The region of the clicked row",
+    )
+    await userEvent.click(reopened.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    const repaired = savedOf(onSave)
+    expect(repaired.interactions).toEqual({
+      click: { variable: "selected", column: "region" },
+    })
+    expect(onSave).toHaveBeenCalledWith(repaired, [
+      { name: "selected", value: "'east'" },
+    ])
+    const drawn = resolveSettings(repaired.chartConfig, results)
+    const { series } = buildEchartsOption(drawn.chart, drawn.renderQueries, {
+      notebook: true,
+      clickEnabled: true,
+    })
+    const point = (series as { data: unknown[] }[])[0].data[0]
+    const setVariables = vi.fn()
+    interactionEvents(repaired.interactions, setVariables, () => results).click(
+      { componentType: "series", data: point },
+      {} as never,
+    )
+    expect(setVariables).toHaveBeenCalledWith({ selected: "'west'" })
+  })
+
+  it.each([
+    { xAxis: { type: "time" }, canBrush: true },
+    { xAxis: [{ type: "time" }, { type: "category" }], canBrush: true },
+    { xAxis: [{ type: "category" }, { type: "time" }], canBrush: false },
+    { xAxis: { type: "category" }, canBrush: false },
+  ])(
+    "offers Custom brush creation for a time x-axis at index 0 ($xAxis)",
+    async ({ xAxis, canBrush }) => {
+      // Given a Custom line with axes defined by its option
+      const config: ChartConfig = {
+        ...effective,
+        custom: {
+          option: {
+            xAxis,
+            yAxis: { type: "value" },
+            series: [
+              {
+                type: "line",
+                datasetId: "q0",
+                encode: { x: "ts", y: "price" },
+              },
+            ],
+          },
+        },
+      }
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture saved={{ chartConfig: config }} onSave={onSave} />,
+      )
+
+      // When the author opens Interactions
+      const drawer = within(await openDrawer())
+      await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
+      const checkbox = await drawer.findByRole("checkbox", {
+        name: /sets a time window/,
+      })
+
+      // Then the binding can be created on the axis the chart brushes
+      if (!canBrush) {
+        expect(checkbox).toBeDisabled()
+        expect(
+          drawer.getByText(
+            "Dragging needs the Custom option's first X-axis to use time.",
+          ),
+        ).toBeVisible()
+        return
+      }
+      expect(checkbox).toBeEnabled()
+      await userEvent.click(checkbox)
+      vi.spyOn(questClient, "validateQuery").mockResolvedValue(
+        {} as Awaited<ReturnType<typeof questClient.validateQuery>>,
+      )
+      for (const endpoint of ["Start", "End"]) {
+        await chooseSetting(
+          drawer,
+          new RegExp(`^${endpoint} of the window:`),
+          "New variable…",
+        )
+      }
+      const [from, to] = drawer.getAllByPlaceholderText("e.g. symbol")
+      fireEvent.change(from, { target: { value: "from_time" } })
+      fireEvent.change(to, { target: { value: "to_time" } })
+      fireEvent.change(
+        drawer.getByPlaceholderText("e.g. dateadd('h', -1, now())"),
+        {
+          target: { value: "dateadd('h', -1, now())" },
+        },
+      )
+      fireEvent.change(drawer.getByPlaceholderText("e.g. now()"), {
+        target: { value: "now()" },
+      })
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      await waitFor(() =>
+        expect(onSave).toHaveBeenCalledWith(
+          {
+            chartConfig: config,
+            interactions: { brush: { from: "from_time", to: "to_time" } },
+          },
+          [
+            { name: "from_time", value: "dateadd('h', -1, now())" },
+            { name: "to_time", value: "now()" },
+          ],
+        ),
+      )
+    },
+  )
 
   it("dismisses Chart settings from the SQL editor when no Monaco widget is open", async () => {
     renderComponent(

@@ -415,10 +415,7 @@ export const resolveDraw = (
       }
     const it = placedItems.find((x) => x.idx === i)
     if (it) {
-      const qc: QueryChart = {
-        ...it.qc,
-        ...(guideOnly(i) ? { enabled: false } : {}),
-      }
+      const qc: QueryChart = { ...it.qc }
       const oh = resolveOhlc(qc, it.r.columns)
       if (oh) qc.ohlc = oh
       // The drawer shows the columns the chart uses, guessed ones included.
@@ -503,9 +500,10 @@ export const drawProblems = (
       (t) =>
         config?.singleQuery === undefined &&
         !t.compatible &&
-        !(
-          config?.references?.some((ref) => ref.source === t.index) &&
-          resolution.effectiveConfig.queries[t.index]?.enabled === false
+        !isGuideOnly(
+          config,
+          t.index,
+          resolution.effectiveConfig.queries.length,
         ),
     )
     .map((t) => ({

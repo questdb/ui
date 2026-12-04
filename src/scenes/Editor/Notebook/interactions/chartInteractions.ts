@@ -67,14 +67,20 @@ export const interactionEvents = (
   return events
 }
 
+/** The shared brush selects X coordinates on the first Cartesian axis. */
+export const hasTimeBrushAxis = (
+  option: Pick<EChartsOption, "xAxis">,
+): boolean => {
+  const x = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
+  return x?.type === "time"
+}
+
 /** Adds the brush a drag needs to a time chart's option. */
 export const withBrush = (
   option: EChartsOption,
   interactions: CellInteractions | undefined,
 ): EChartsOption => {
-  if (!activeBrush(interactions)) return option
-  const x = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
-  if ((x as { type?: string } | undefined)?.type !== "time") return option
+  if (!activeBrush(interactions) || !hasTimeBrushAxis(option)) return option
   const zooms = Array.isArray(option.dataZoom)
     ? option.dataZoom
     : option.dataZoom

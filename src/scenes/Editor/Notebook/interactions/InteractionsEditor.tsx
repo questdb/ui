@@ -289,10 +289,10 @@ type Props = {
   onChange: (draft: InteractionsDraft) => void
   variables: NotebookVariable[]
   columns: { name: string }[]
+  clickColumnProblem?: { message: string; invalid: boolean }
   // What a click picks when no column is chosen.
   clickTarget: "item" | "cell"
-  // Drag to set a time window: only for preset charts over time; null hides
-  // it (grids).
+  // Drag to set a time window on time charts; null hides it (grids).
   brush: { available: true } | { available: false; reason: string } | null
   errors: Partial<Record<VariableSlot, string>> | null
 }
@@ -303,11 +303,13 @@ export const InteractionsEditor: React.FC<Props> = ({
   onChange,
   variables,
   columns,
+  clickColumnProblem,
   clickTarget,
   brush,
   errors,
 }) => {
   const { click, brush: drag } = draft.interactions ?? {}
+  const clickColumnProblemId = React.useId()
 
   const setInteractions = (next: CellInteractions, created = draft.created) =>
     onChange({
@@ -384,7 +386,16 @@ export const InteractionsEditor: React.FC<Props> = ({
               <SettingsSelect
                 name="click-column"
                 ariaLabel="Set it to"
+                ariaInvalid={clickColumnProblem?.invalid || undefined}
+                ariaDescribedBy={
+                  clickColumnProblem ? clickColumnProblemId : undefined
+                }
                 value={click.column ?? ""}
+                placeholder={
+                  clickColumnProblem && click.column
+                    ? `The ${click.column} of the clicked row (unavailable)`
+                    : undefined
+                }
                 onValueChange={(column) =>
                   setInteractions({
                     ...draft.interactions,
@@ -409,6 +420,18 @@ export const InteractionsEditor: React.FC<Props> = ({
                 ]}
               />
             </Field>
+            {clickColumnProblem &&
+              (clickColumnProblem.invalid ? (
+                <FieldError id={clickColumnProblemId} role="alert">
+                  {clickColumnProblem.message}
+                </FieldError>
+              ) : (
+                <div id={clickColumnProblemId} role="status">
+                  <Hint color="statusWarning" size="xs">
+                    {clickColumnProblem.message}
+                  </Hint>
+                </div>
+              ))}
             <Hint color="contentSecondary" size="xs">
               {clickTarget === "item"
                 ? "Text is quoted for SQL; numbers are set as they are."

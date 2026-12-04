@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react"
 import styled, { useTheme } from "styled-components"
+import type { EChartsOption } from "echarts"
 import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import { Spinner, Text } from "../../../../components"
 import {
@@ -23,7 +24,6 @@ import {
 } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
-  isGuideOnly,
   resolveDraw,
   successResults,
   sharesXAxis,
@@ -63,6 +63,8 @@ import { useDraftSession } from "../settingsDrawer/useDraftSession"
 import { ColumnFormatsEditor } from "../CellFormats/ColumnFormatsEditor"
 import { columnsAndSamplesOf } from "../CellFormats/formatSummary"
 import { formatTargetOf } from "../../../../utils/formats/columnFormat"
+import { prepareCustomOption } from "../customChart/prepareCustomOption"
+import { hasTimeBrushAxis } from "../interactions/chartInteractions"
 import {
   InteractionsEditor,
   interactionErrors,
@@ -77,6 +79,9 @@ import { classifyColumn, guessRoleColumns } from "./inferChartConfig"
 import type { NotebookVariable } from "../../../../store/notebook"
 import {
   draftOf,
+  guideOnlyMask,
+  parseCustomJson,
+  queriesForControls,
   sameDrawSettings,
   settingsOf,
   supportsInteractions,
@@ -268,10 +273,22 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     [sql, queryCount, tabs],
   )
   const standalone = draft.chart.singleQuery
+  const guideOnly = guideOnlyMask(draft, queries.length)
+  const controlQueries = useMemo(
+    () => queriesForControls(draft.chart.queries, guideOnly),
+    [draft.chart.queries, guideOnly],
+  )
+  const chartControls = useMemo(
+    () =>
+      controlQueries === draft.chart.queries
+        ? draft.chart
+        : { ...draft.chart, queries: controlQueries },
+    [draft.chart, controlQueries],
+  )
   const seriesTabs = tabs.filter(
     (t) =>
       draft.chart.queries[t.index]?.type !== "events" &&
-      !isGuideOnly(draft.chart, t.index, queries.length),
+      guideOnly[t.index] !== "1",
   )
   const anchorTab =
     standalone === undefined
@@ -329,9 +346,9 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const { chart, renderQueries } = resolveDraw(
       queries,
       results,
-      single === draft.chart.singleQuery
-        ? draft.chart
-        : { ...draft.chart, singleQuery: single },
+      single === chartControls.singleQuery
+        ? chartControls
+        : { ...chartControls, singleQuery: single },
     )
     const pie = renderQueries.find(({ type }) => type === "pie")
     return {
@@ -342,7 +359,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     open,
     section,
     draft.kind,
-    draft.chart,
+    chartControls,
     queries,
     statements,
     single,
@@ -367,13 +384,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   const selectedLabel = visualizationOptions.find(
     (option) => option.value === selectedType,
   )?.label
-  const updatePreset = (next: DrawDraft) => {
-    const edited = new Set(draft.editedSeries)
-    next.chart.queries.forEach((q, i) => {
-      if (q !== draft.chart.queries[i]) edited.add(i)
-    })
-    updateDraft({ ...next, editedSeries: [...edited] })
-  }
   const slotColors = (index: number) => {
     const query = draft.chart.queries[index]
     return {
@@ -452,7 +462,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       chart.queries[anchorIndex] = inferredWithColors(anchorIndex)
     telemetry?.onTypeChange?.(prev.type, type)
     setActiveIndex(index)
-    updatePreset({
+    updateDraft({
       ...draft,
       kind: "chart",
       visual: null,
@@ -527,7 +537,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   const anchorQuery = anchorTab && draft.chart.queries[anchorTab.index]
   const lying =
     draft.chart.horizontal === true &&
-    chartOptionsOffered(draft.chart, tabs).lieDown
+    chartOptionsOffered(chartControls, tabs).lieDown
   const rangeStart = anchorTab?.columns.find(
     (c) => c.name === anchorQuery?.range?.start,
   )
@@ -541,30 +551,83 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     anchorQuery?.type === "rangeBar" &&
     rangeStart !== undefined &&
     classifyColumn(rangeStart) === "temporal"
-  const brushAvailability =
-    draft.kind !== "chart"
-      ? {
-          available: false as const,
-          reason:
-            "Dragging works on preset charts; components and custom options take clicks.",
-        }
-      : ownAxes || lying
-        ? {
-            available: false as const,
-            reason: lying
-              ? "Dragging needs a time x-axis; horizontal bars take clicks."
-              : `Dragging needs a time x-axis; ${TYPE_NAMES[anchorQuery?.type ?? ""] ?? "these"} charts take clicks.`,
-          }
-        : !timeline && (!anchorX || classifyColumn(anchorX) !== "temporal")
-          ? {
-              available: false as const,
-              reason: "Dragging needs a time x-axis.",
-            }
-          : { available: true as const }
+  const checkCustomBrush =
+    open && section === "interactions" && draft.kind === "custom"
+  const customCanBrush = useMemo(() => {
+    if (!checkCustomBrush) return false
+    const parsed = parseCustomJson(draft.customJson)
+    if (!parsed.ok) return false
+    const { built } = prepareCustomOption(parsed.option, {
+      colors: color,
+      statements,
+      live: false,
+    })
+    return hasTimeBrushAxis(built.option as EChartsOption)
+  }, [checkCustomBrush, draft.customJson, statements, color])
+  const brushUnavailableReason = () => {
+    if (draft.kind === "custom")
+      return customCanBrush
+        ? undefined
+        : "Dragging needs the Custom option's first X-axis to use time."
+    if (draft.kind === "component")
+      return "This component supports click interactions."
+    if (lying)
+      return "Dragging needs a time x-axis; horizontal bars take clicks."
+    if (ownAxes)
+      return `Dragging needs a time x-axis; ${TYPE_NAMES[anchorQuery?.type ?? ""] ?? "these"} charts take clicks.`
+    if (!timeline && (!anchorX || classifyColumn(anchorX) !== "temporal"))
+      return "Dragging needs a time x-axis."
+  }
+  const brushReason = brushUnavailableReason()
+  const brushAvailability = brushReason
+    ? { available: false as const, reason: brushReason }
+    : { available: true as const }
 
   const interactionProblems = interactionsChecked
     ? (interactionErrors(draft, variables) ?? serverProblems)
     : null
+
+  const pieSource =
+    draft.kind === "chart" && mainQuery?.type === "pie"
+      ? anchorIndex
+      : undefined
+  const clickColumns =
+    pieSource === undefined
+      ? columns
+      : (statements[pieSource]?.columns ?? tabAt(pieSource)?.columns ?? [])
+  const click = draft.interactions?.click
+  const clickColumnWarning =
+    pieSource !== undefined &&
+    click?.column &&
+    !clickColumns.some(({ name }) => name === click.column)
+      ? `Column "${click.column}" is unavailable in the Pie source.`
+      : undefined
+  const savedClick = saved.interactions?.click
+  const clickColumnInvalid =
+    clickColumnWarning !== undefined &&
+    (click?.column !== savedClick?.column ||
+      click?.variable !== savedClick?.variable ||
+      draft.created.click !== undefined)
+  const interactionProps: Omit<
+    React.ComponentProps<typeof InteractionsEditor>,
+    "brush"
+  > = {
+    draft,
+    onChange: ({ interactions, created }) => {
+      setServerProblems(null)
+      updateDraft({ ...draft, interactions, created })
+    },
+    variables,
+    columns: clickColumns,
+    clickColumnProblem: clickColumnWarning
+      ? {
+          message: clickColumnWarning,
+          invalid: interactionsChecked && clickColumnInvalid,
+        }
+      : undefined,
+    clickTarget: "item",
+    errors: interactionProblems,
+  }
 
   // A save that waits on the database check belongs to this session, and
   // to the draft and variables it checked.
@@ -576,19 +639,38 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     open,
     config: saved,
     sameConfig: sameDrawSettings,
-    inputs: [draft, variablesKey],
-    live: { draft, variables, saved, tabs, telemetry, onSave, onClose },
+    inputs: [draft, variablesKey, clickColumnInvalid],
+    live: {
+      draft,
+      variables,
+      saved,
+      tabs,
+      telemetry,
+      onSave,
+      onClose,
+      clickColumnInvalid,
+      chartControls,
+      fieldTabs,
+      supportsGuides,
+    },
   })
 
   const commit = async (): Promise<void> => {
     const ticket = session.begin()
-    const { draft: original, variables } = session.read()
+    const {
+      draft: original,
+      variables,
+      clickColumnInvalid,
+      chartControls,
+      fieldTabs,
+      supportsGuides,
+    } = session.read()
     const draft = supportsInteractions(original)
       ? original
       : { ...original, interactions: undefined }
     if (draft.kind === "chart") {
       const problem = chartSaveProblem(
-        draft.chart,
+        chartControls,
         draft.pendingPieIndex,
         fieldTabs,
       )
@@ -601,7 +683,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       }
     }
     setInteractionsChecked(true)
-    if (interactionErrors(draft, variables)) {
+    if (clickColumnInvalid || interactionErrors(draft, variables)) {
       setSection("interactions")
       return
     }
@@ -687,60 +769,21 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       )}
 
       {section === "interactions" && supportsInteractions(draft) && (
-        <InteractionsEditor
-          draft={draft}
-          onChange={({ interactions, created }) => {
-            setServerProblems(null)
-            updateDraft({ ...draft, interactions, created })
-          }}
-          variables={variables}
-          columns={columns}
-          clickTarget="item"
-          brush={brushAvailability}
-          errors={interactionProblems}
-        />
+        <InteractionsEditor {...interactionProps} brush={brushAvailability} />
       )}
 
       {section === "guides" && supportsGuides && (
         <ChartCodeBoundary reloadNote="Reload to reopen chart settings.">
           <Suspense fallback={loadingSettings}>
             <GuideSettings
-              draft={draft}
+              draft={{ ...draft, chart: chartControls }}
               queries={queries}
               statements={statements}
               onChange={(references) => {
-                // Inferred queries stay inferred across a guides-only save. Reflect
-                // their participation in the Chart tab immediately as sources change.
-                const originalQueries = draft.chart.queries.map((q, i) => {
-                  return saved.chartConfig.queries[i] ||
-                    draft.editedSeries?.includes(i)
-                    ? q
-                    : null
-                })
-                const config = {
-                  ...draft.chart,
-                  queries: originalQueries,
-                  references,
-                }
-                const mapped = draft.chart.queries.map((q, i) => {
-                  if (!q || originalQueries[i]) return q
-                  const guideOnly = isGuideOnly(config, i, queries.length)
-                  if ((q.enabled === false) === guideOnly) return q
-                  const { enabled: _enabled, ...series } = q
-                  return guideOnly ? { ...series, enabled: false } : series
-                })
                 updateDraft({
                   ...draft,
                   guidesEdited: true,
-                  chart: {
-                    ...draft.chart,
-                    queries: mapped.every(
-                      (q, i) => q === draft.chart.queries[i],
-                    )
-                      ? draft.chart.queries
-                      : mapped,
-                    references,
-                  },
+                  chart: { ...draft.chart, references },
                 })
               }}
             />
@@ -808,13 +851,29 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
               pieCategoryPreviews={previews?.pie}
               timeline={timelineSelected}
               tabs={fieldTabs}
-              draft={draft.chart}
+              draft={chartControls}
               pendingPieIndex={draft.pendingPieIndex}
               onChange={(chart, pendingPieIndex) => {
-                updatePreset({
+                // Keep the temporary checkbox state out of the series override.
+                const queries = chart.queries.map((q, i) => {
+                  if (q === chartControls.queries[i])
+                    return draft.chart.queries[i]
+                  if (
+                    q?.enabled === false &&
+                    chartControls.queries[i] !== draft.chart.queries[i]
+                  ) {
+                    const { enabled: _guideOnly, ...edited } = q
+                    return edited
+                  }
+                  return q
+                })
+                updateDraft({
                   ...draft,
-                  chart,
-                  chartEdited: draft.chartEdited || chart !== draft.chart,
+                  chart:
+                    chart === chartControls
+                      ? draft.chart
+                      : { ...chart, queries },
+                  chartEdited: draft.chartEdited || chart !== chartControls,
                   pendingPieIndex,
                 })
               }}
