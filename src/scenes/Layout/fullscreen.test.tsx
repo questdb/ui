@@ -66,7 +66,16 @@ const EscapeLayer = ({
 
 const SearchPane = () => {
   const { isSearchPanelOpen, searchPanelRef } = useSearch()
-  return <SearchPanel open={isSearchPanelOpen} ref={searchPanelRef} />
+  return (
+    <ConsoleChrome>
+      <SearchPanel open={isSearchPanelOpen} ref={searchPanelRef} />
+    </ConsoleChrome>
+  )
+}
+
+const SearchAction = () => {
+  const { setSearchPanelOpen } = useSearch()
+  return <Button onClick={() => setSearchPanelOpen(true)}>Show Search</Button>
 }
 
 const Fixture = ({
@@ -87,8 +96,8 @@ const Fixture = ({
         {!startInFullscreen && (
           <Button onClick={() => setFullscreen(true)}>Fullscreen</Button>
         )}
-        {children}
       </ConsoleChrome>
+      {children}
       {layers && (
         <>
           <EscapeLayer
@@ -217,6 +226,64 @@ describe("notebook Fullscreen", () => {
       ])
     },
   )
+
+  it.each(["Escape", "Show Search"])(
+    "reveals retained Search without moving focus on %s",
+    async (action) => {
+      // Given Search was already selected when Fullscreen started.
+      localStorage.setItem(
+        StoreKey.LEFT_PANEL_STATE,
+        JSON.stringify({ type: LeftPanelType.SEARCH, width: 420 }),
+      )
+      mount({
+        children: (
+          <SearchProvider>
+            <SearchAction />
+            <SearchPane />
+          </SearchProvider>
+        ),
+      })
+      expect(chromeHidden()).toBe(true)
+      const button = screen.getByRole("button", { name: "Show Search" })
+      button.focus()
+
+      // When the user exits via Escape, not via a Search shortcut.
+      // A separate Search action can also reveal the retained panel.
+      if (action === "Escape") await userEvent.keyboard("{Escape}")
+      else await userEvent.click(button)
+
+      // Then Search is visible but did not steal focus.
+      expect(
+        screen.getByRole("textbox", { name: "Search in tabs" }),
+      ).toBeVisible()
+      expect(button).toHaveFocus()
+    },
+  )
+
+  it("focuses Search on opening it in normal console mode", async () => {
+    // Given a normal console with no panel selected.
+    localStorage.setItem(
+      StoreKey.LEFT_PANEL_STATE,
+      JSON.stringify({ type: null, width: 420 }),
+    )
+    mount({
+      startInFullscreen: false,
+      children: (
+        <SearchProvider>
+          <SearchAction />
+          <SearchPane />
+        </SearchProvider>
+      ),
+    })
+
+    // When the user opens Search without the shortcut.
+    await userEvent.click(screen.getByRole("button", { name: "Show Search" }))
+
+    // Then opening still focuses the input.
+    expect(
+      screen.getByRole("textbox", { name: "Search in tabs" }),
+    ).toHaveFocus()
+  })
 
   it("ends when a docked panel opens", () => {
     // Given a notebook in Fullscreen

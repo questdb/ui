@@ -700,13 +700,6 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
       return () => clearTimeout(timeoutId)
     }, [performSearch])
 
-    useEffectIgnoreFirst(() => {
-      if (inputRef.current && open) {
-        inputRef.current.focus()
-        inputRef.current.select()
-      }
-    }, [open])
-
     const toggleOption = (option: keyof SearchOptions) => {
       setSearchOptions((prev) => ({
         ...prev,

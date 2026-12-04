@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest"
 import { renderComponent } from "../../../src/test/component"
@@ -14,20 +14,33 @@ import {
   useEditor,
 } from "../../../src/providers/EditorProvider"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
+import { LeftPanelType } from "../../../src/providers/LocalStorageProvider/types"
+import {
+  SearchProvider,
+  useSearch,
+} from "../../../src/providers/SearchProvider"
 import { Notebook } from "../../../src/scenes/Editor/Notebook"
+import { NotebookToolbar } from "../../../src/scenes/Editor/Notebook/NotebookToolbar"
+import {
+  ConsoleChrome,
+  FullscreenProvider,
+} from "../../../src/scenes/Layout/fullscreen"
+import { SearchPanel } from "../../../src/scenes/Search/SearchPanel"
 import { SearchResults } from "../../../src/scenes/Search/SearchResults"
 import { makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { StoreKey } from "../../../src/utils/localStorage/types"
+import { enqueueBufferTask } from "../../../src/utils/notebooks/notebookBufferQueue"
 import type { SearchMatch } from "../../../src/utils/textSearch"
-import { holdServer, ServerConnection } from "./support/openNotebook"
+import {
+  holdServer,
+  OpenNotebook,
+  ServerConnection,
+} from "./support/openNotebook"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(() => Promise.resolve()),
 }))
-vi.hoisted(() =>
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null),
-)
 
 const NAME = "Search notebook"
 const FIRST = "SELECT 71 AS first"
@@ -38,6 +51,7 @@ const scrollIntoView = vi.fn(function (this: HTMLElement) {
 })
 
 beforeEach(async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
   scrollIntoView.mockClear()
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -74,6 +88,19 @@ const ActiveNotebook = () => {
   ) : null
 }
 
+const renderWorkspace = (children: React.ReactNode) =>
+  renderComponent(
+    <ServerConnection quest={holdServer().quest}>
+      <LocalStorageProvider>
+        <EditorProvider>
+          <AIConversationProvider>
+            <AIStatusProvider>{children}</AIStatusProvider>
+          </AIConversationProvider>
+        </EditorProvider>
+      </LocalStorageProvider>
+    </ServerConnection>,
+  )
+
 const mount = async () => {
   const id = await db.buffers.add(
     makeBuffer({
@@ -107,31 +134,133 @@ const mount = async () => {
     cellType: "sql",
     notebookField: "cell",
   }))
-  const view = renderComponent(
-    <ServerConnection quest={holdServer().quest}>
-      <LocalStorageProvider>
-        <EditorProvider>
-          <AIConversationProvider>
-            <AIStatusProvider>
-              <ActiveNotebook />
-              <VirtuosoMockContext.Provider
-                value={{ viewportHeight: 400, itemHeight: 30 }}
-              >
-                <SearchResults
-                  groupedMatches={new Map([[id, hits]])}
-                  searchQuery="SELECT"
-                  staleBuffers={[]}
-                />
-              </VirtuosoMockContext.Provider>
-            </AIStatusProvider>
-          </AIConversationProvider>
-        </EditorProvider>
-      </LocalStorageProvider>
-    </ServerConnection>,
+  const view = renderWorkspace(
+    <>
+      <ActiveNotebook />
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 400, itemHeight: 30 }}
+      >
+        <SearchResults
+          groupedMatches={new Map([[id, hits]])}
+          searchQuery="SELECT"
+          staleBuffers={[]}
+        />
+      </VirtuosoMockContext.Provider>
+    </>,
   )
   await screen.findByRole("button", { name: "Edit" })
   return view
 }
+
+const SearchDock = () => {
+  const { isSearchPanelOpen, searchPanelRef } = useSearch()
+  return (
+    <ConsoleChrome>
+      <SearchPanel open={isSearchPanelOpen} ref={searchPanelRef} />
+    </ConsoleChrome>
+  )
+}
+
+it.each([
+  { mode: "slow exit", type: LeftPanelType.SEARCH },
+  { mode: "slow exit", type: LeftPanelType.TABS },
+  { mode: "fast exit", type: LeftPanelType.SEARCH },
+  { mode: "no Fullscreen", type: LeftPanelType.SEARCH },
+  { mode: "no Fullscreen", type: LeftPanelType.TABS },
+])("focuses Search after $mode with $type selected", async ({ mode, type }) => {
+  // Given a notebook with the selected docked panel and a real document queue.
+  const id = await db.buffers.add(
+    makeBuffer({
+      label: NAME,
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "notes", position: 0, type: "markdown", value: "Notes" }],
+      },
+    }),
+  )
+  await db.editor_settings.add({ key: "activeBufferId", value: id })
+  localStorage.setItem(
+    StoreKey.LEFT_PANEL_STATE,
+    JSON.stringify({ type, width: 420 }),
+  )
+  renderWorkspace(
+    <FullscreenProvider>
+      <SearchProvider>
+        <SearchDock />
+        <OpenNotebook>
+          <NotebookToolbar />
+        </OpenNotebook>
+      </SearchProvider>
+    </FullscreenProvider>,
+  )
+  const fullscreenButton = await screen.findByRole("button", {
+    name: "Fullscreen",
+  })
+  const input = screen.getByPlaceholderText("Search in tabs...")
+  const fullscreenStored = async () =>
+    (await db.buffers.get(id))?.notebookViewState?.fullscreen === true
+  if (mode !== "no Fullscreen") {
+    fireEvent.click(fullscreenButton)
+    await waitFor(() => expect(input.closest("[hidden]")).not.toBeNull())
+    expect(await fullscreenStored()).toBe(true)
+  }
+  expect(input).not.toHaveFocus()
+
+  // jsdom can focus an input under a hidden ancestor; model the browser gate.
+  const focus = input.focus.bind(input)
+  const focusAttempts: boolean[] = []
+  vi.spyOn(input, "focus").mockImplementation((options) => {
+    const visible = input.closest("[hidden]") === null
+    focusAttempts.push(visible)
+    if (visible) focus(options)
+  })
+  const shortcut = () =>
+    fireEvent.keyDown(document, { key: "F", ctrlKey: true, shiftKey: true })
+
+  // When Search is requested, hold a normal queued write ahead of slow exits.
+  if (mode === "slow exit") {
+    let release!: () => void
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const held = enqueueBufferTask(id, () => barrier)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      shortcut()
+      await act(async () => vi.advanceTimersByTimeAsync(100))
+      expect(input).not.toBeVisible()
+      expect(await fullscreenStored()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      release()
+      await held
+    }
+  } else {
+    shortcut()
+  }
+
+  // Then Search is selected, displayed and focused after the persisted exit.
+  await waitFor(() => expect(input).toBeVisible())
+  expect(await fullscreenStored()).toBe(false)
+  expect(localStorage.getItem(StoreKey.LEFT_PANEL_STATE)).toBe(
+    JSON.stringify({ type: LeftPanelType.SEARCH, width: 420 }),
+  )
+  if (mode === "slow exit") {
+    expect(input).toHaveFocus()
+    expect(focusAttempts).toEqual([true])
+
+    // The request is consumed; a later Escape exit must not replay it.
+    fireEvent.click(screen.getByRole("button", { name: "Fullscreen" }))
+    await waitFor(() => expect(input).not.toBeVisible())
+    const exitButton = screen.getByRole("button", { name: "Exit fullscreen" })
+    exitButton.focus()
+    fireEvent.keyDown(exitButton, { key: "Escape" })
+    await waitFor(() => expect(input).toBeVisible())
+    expect(focusAttempts).toEqual([true])
+  } else {
+    await waitFor(() => expect(input).toHaveFocus())
+  }
+})
 
 const select = (text: string) =>
   act(async () => {
