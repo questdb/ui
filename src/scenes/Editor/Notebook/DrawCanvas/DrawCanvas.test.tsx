@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { act, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { CellResult, NotebookCell } from "../../../../store/notebook"
@@ -325,6 +326,66 @@ describe("DrawCanvas render report", () => {
 })
 
 describe("DrawCanvas click interactions", () => {
+  it("sets the typed value of a Pie slice by keyboard", async () => {
+    // Given visible slices where the click binding reads a different column.
+    ;(globalThis as unknown as { __sql: string }).__sql = SQL
+    const setVariableValues = vi.spyOn(actions, "setVariableValues")
+    const cell: NotebookCell = {
+      ...cellWith({
+        ...dql(2),
+        results: [
+          {
+            type: "dql",
+            query: SQL,
+            columns: [
+              { name: "desk", type: "SYMBOL" },
+              { name: "price", type: "DOUBLE" },
+              { name: "id", type: "LONG" },
+            ],
+            dataset: [
+              ["West", 50, "9007199254740993"],
+              ["East", 20, "2"],
+            ],
+            count: 2,
+            fetchedAt: 1,
+          },
+        ],
+      }),
+      chartConfig: {
+        xColumn: "desk",
+        singleQuery: 0,
+        queries: [{ type: "pie", yColumns: ["price"] }],
+      },
+      interactions: { click: { variable: "deskId", column: "id" } },
+    }
+    const view = renderComponent(ui(cell))
+    const user = userEvent.setup()
+
+    // When a keyboard user opens the selector and chooses the first slice.
+    await user.tab()
+    const trigger = screen.getByRole("button", { name: "Set deskId from pie" })
+    expect(trigger).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    await user.keyboard("West{Enter}")
+
+    // Then the selected row writes the exact LONG, and the trigger regains focus.
+    expect(setVariableValues).toHaveBeenCalledTimes(1)
+    expect(setVariableValues).toHaveBeenCalledWith({
+      deskId: "9007199254740993",
+    })
+    expect(trigger).toHaveFocus()
+    view.rerender(
+      ui({
+        ...cell,
+        interactions: { click: { variable: "deskId", column: "missing" } },
+      }),
+    )
+    expect(
+      screen.queryByRole("button", { name: "Set deskId from pie" }),
+    ).not.toBeInTheDocument()
+  })
+
   it("supplies the selected value after a case-only rename", () => {
     // Given a stat whose variable was renamed in the notebook
     ;(globalThis as unknown as { __sql: string }).__sql = SQL

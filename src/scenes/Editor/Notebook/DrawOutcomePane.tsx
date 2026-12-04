@@ -24,7 +24,7 @@ const WarningList = styled.div`
   overflow-y: auto;
 `
 
-export const GuideWarnings = ({ messages }: { messages: string[] }) =>
+export const DrawWarnings = ({ messages }: { messages: string[] }) =>
   messages.length > 0 ? (
     <WarningList role="status">
       {messages.map((message) => (
@@ -32,6 +32,8 @@ export const GuideWarnings = ({ messages }: { messages: string[] }) =>
       ))}
     </WarningList>
   ) : null
+
+export const GuideWarnings = DrawWarnings
 
 const OutcomeState = styled(PaneEmptyState)`
   height: 100%;

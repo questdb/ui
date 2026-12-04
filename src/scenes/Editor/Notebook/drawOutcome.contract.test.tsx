@@ -922,6 +922,87 @@ describe("the draw-outcome contract", () => {
     })
   })
 
+  it("shows the capped Heatmap range and matching row notice, then clears the notice on refresh", () => {
+    // Given a Heatmap whose result contains only a prefix of the rows.
+    const { config, statements } = PRESETS.heatmap
+    const capped = arrange(PRESETS.heatmap, "a row-capped result")
+    const message =
+      "The Q1 heatmap and its color scale use only 12 of 1,012 rows. Narrow the query or aggregate in SQL to draw the complete result."
+
+    // When the Heatmap draws the prefix, its pane and report disclose the cap.
+    const view = renderComponent(ui(capped))
+    expect(view.getByText(message)).toBeVisible()
+    expect(getRenderReport(BUFFER_ID, CELL_ID)).toMatchObject({
+      status: "drawn",
+      drawn: { series: 1, points: 12, events: 0 },
+      problems: [{ severity: "warning", message }],
+    })
+
+    // Then a complete refresh removes the warning without losing the drawing.
+    view.rerender(ui(cellOf(config, statements, resultOf(statements))))
+    expect(view.queryByText(message)).toBeNull()
+    expect(getRenderReport(BUFFER_ID, CELL_ID)).toMatchObject({
+      status: "drawn",
+      drawn: { series: 1, points: 12, events: 0 },
+      problems: [],
+    })
+  })
+
+  it("draws complete companion bars when the capped inferred Pie is skipped", () => {
+    // Given a capped category-to-value query and an uncapped two-metric query.
+    const detail = statement(
+      "select desk, amount from fills",
+      [
+        ["desk", "SYMBOL"],
+        ["amount", "LONG"],
+      ],
+      [
+        ["West", 1],
+        ["East", 2],
+      ],
+    )
+    const summary = statement(
+      "select desk, bid, ask from summaries",
+      [
+        ["desk", "SYMBOL"],
+        ["bid", "INT"],
+        ["ask", "INT"],
+      ],
+      [
+        ["West", 7, 9],
+        ["East", 5, 10],
+      ],
+    )
+    const statements = [detail, summary]
+    engine.sql = sqlOf(statements)
+    const result = resultOf(statements)
+    const capped = {
+      ...result,
+      results: result.results.map((r, i) => (i === 0 ? { ...r, count: 3 } : r)),
+    }
+
+    // When the notebook infers the charts and skips the Pie, the bars still draw.
+    const { container } = renderComponent(
+      ui({
+        ...cellOf({ xColumn: null, queries: [] }, statements, capped),
+        chartConfig: undefined,
+      }),
+    )
+
+    // Then the report records both bars and explains the intentional Pie skip.
+    expect(paneOf(container)).toEqual({ pane: "drawing", text: "" })
+    expect(getRenderReport(BUFFER_ID, CELL_ID)).toMatchObject({
+      status: "drawn",
+      drawn: { series: 2, points: 4, events: 0 },
+      problems: [
+        {
+          severity: "warning",
+          message: "Q1 was left out: a pie chart only shows as the only query.",
+        },
+      ],
+    })
+  })
+
   it.each(["preset", "visual", "saved Events"] as const)(
     "shows a capped %s guide in the pane and report, and restores it on refresh",
     (kind) => {

@@ -15,6 +15,7 @@ import {
 import { changedSettings } from "../cellSettings"
 import { resolveDraw, toChartResult } from "./drawCanvasUtils"
 import { presetDraw } from "./presetOutcome"
+import { PieMarkSelection } from "./PieMarkSelection"
 import { Button } from "../../../../components/Button"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
@@ -46,12 +47,16 @@ import {
   LazyVisualCanvas,
   preloadChartCode,
 } from "../CellChart/lazyCharts"
-import { armBrush, interactionEvents } from "../interactions/chartInteractions"
+import {
+  applyChartPick,
+  armBrush,
+  interactionEvents,
+} from "../interactions/chartInteractions"
 import { joinChartSync } from "../interactions/chartSync"
 import { fetchOutcome, useReportOutcome } from "../drawOutcome"
 import {
   DrawOutcomePane,
-  GuideWarnings,
+  DrawWarnings,
   VisuallyHiddenStatus,
 } from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
@@ -331,6 +336,7 @@ export const DrawCanvas: React.FC<Props> = ({
       ),
     [cell.interactions, setVariableValues],
   )
+  const click = cell.interactions?.click
   const leaveSyncRef = useRef<(() => void) | null>(null)
   const handleInstance = useCallback(
     (instance: EChartsType | null) => {
@@ -416,8 +422,18 @@ export const DrawCanvas: React.FC<Props> = ({
           ? shown.message
           : ""}
       </VisuallyHiddenStatus>
-      {!shown && preset?.guideWarnings && (
-        <GuideWarnings messages={preset.guideWarnings} />
+      {!shown && preset?.warnings && (
+        <DrawWarnings messages={preset.warnings} />
+      )}
+      {!shown && preset && click && (
+        <PieMarkSelection
+          option={preset.option}
+          click={click}
+          statements={statements}
+          onSelect={(pick) =>
+            applyChartPick(pick, click, statements, setVariableValues)
+          }
+        />
       )}
       {shown?.status === "cancelled" ? (
         <CancelledState data-hook="draw-canvas-cancelled">

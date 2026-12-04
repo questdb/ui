@@ -1,12 +1,11 @@
 import type { EChartsOption } from "echarts"
-import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellInteractions } from "../../../../store/notebook"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import {
-  buildEchartsOption,
-  sharesProblem,
+  buildPresetChart,
   type ChartContext,
+  type ResolvedQuery,
 } from "../CellChart/buildEchartsOption"
 import { structuralProblem } from "../renderReports"
 import { withBrush } from "../interactions/chartInteractions"
@@ -19,16 +18,22 @@ import {
   withLeftOutStatements,
   type DrawOutcome,
 } from "../drawOutcome"
-import { drawProblems, type DrawResolution } from "./drawCanvasUtils"
+import {
+  drawProblems,
+  type ChartResult,
+  type DrawResolution,
+} from "./drawCanvasUtils"
 
 export const NOTHING_TO_DRAW =
   "Nothing to draw: the chart settings select no column of the result."
+
+type ChartResults = Extract<ChartResult, { kind: "settled" }>["results"]
 
 export type PresetDrawInput = {
   // The statements that returned rows, and each statement's error (null for
   // one that succeeded).
   statements?: (import("../visuals/statementRows").StatementRows | null)[]
-  results: QueryExecResult[]
+  results: ChartResults
   statementErrors: (string | null)[] | undefined
   resolution: DrawResolution
   config: ChartConfig | undefined
@@ -40,7 +45,7 @@ export type PresetDrawInput = {
 type PresetDraw = {
   option: EChartsOption
   outcome: DrawOutcome
-  guideWarnings?: string[]
+  warnings?: string[]
 }
 
 /** A preset chart's option, and what drawing it shows: the pane and report. */
@@ -68,22 +73,20 @@ const draw = ({
     source !== undefined
       ? statementErrors?.[source]
       : statementErrors?.find((e): e is string => e !== null)
-  const guideWarnings: string[] = []
-  const option = withBrush(
-    buildEchartsOption(
-      statements
-        ? { ...resolution.chart, guideSources: statements }
-        : resolution.chart,
-      resolution.renderQueries,
-      {
-        ...context,
-        notebook: true,
-        onGuideProblem: (message) => guideWarnings.push(message),
-        formats,
-      },
-    ),
-    interactions,
+  const warnings: string[] = []
+  const built = buildPresetChart(
+    statements
+      ? { ...resolution.chart, guideSources: statements }
+      : resolution.chart,
+    resolution.renderQueries,
+    {
+      ...context,
+      notebook: true,
+      onGuideProblem: (message) => warnings.push(message),
+      formats,
+    },
   )
+  const option = withBrush(built.option, interactions)
   if (source !== undefined && !resolution.tabs.some((t) => t.index === source))
     return {
       option,
@@ -135,18 +138,15 @@ const draw = ({
     }
   const problems = [
     ...drawProblems(resolution, config),
-    ...guideWarnings.map((message) => ({
+    ...warnings.map((message) => ({
       message,
       severity: "warning" as const,
     })),
   ]
-  // A share of a row-capped result, or a stack too large: refused in one
-  // place (sharesProblem), for the pane and the report.
-  const stack = sharesProblem(resolution.renderQueries)
-  if (stack) {
+  if (built.refusal) {
     return {
       option,
-      outcome: notDrawn("refused", stack, {
+      outcome: notDrawn("refused", built.refusal, {
         structural: true,
         rest: problems,
       }),
@@ -185,9 +185,14 @@ const draw = ({
       }),
     }
   }
+  if (built.partialHeatmap) {
+    const message = partialHeatmapWarning(built.partialHeatmap, results)
+    warnings.push(message)
+    problems.push({ message, severity: "warning" })
+  }
   return {
     option,
-    guideWarnings,
+    warnings,
     outcome: drawnOutcome(
       {
         series: dataSeries.length,
@@ -200,4 +205,25 @@ const draw = ({
       problems,
     ),
   }
+}
+
+// The resolved query uses the result's dataset directly. Match it as well as
+// the slot so a skipped statement or a repeated SQL string cannot supply the count.
+const partialHeatmapWarning = (
+  heatmap: ResolvedQuery,
+  results: ChartResults,
+): string => {
+  const matching = results.filter(
+    (result) =>
+      result.dataset === heatmap.dataset &&
+      (result.statementIndex === undefined ||
+        result.statementIndex === heatmap.index),
+  )
+  const total = matching.length === 1 ? matching[0].count : undefined
+  const shown = heatmap.dataset.length
+  const detail =
+    typeof total === "number" && total > shown
+      ? `only ${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} rows`
+      : "an incomplete result"
+  return `The Q${heatmap.index + 1} heatmap and its color scale use ${detail}. Narrow the query or aggregate in SQL to draw the complete result.`
 }

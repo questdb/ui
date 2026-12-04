@@ -362,6 +362,31 @@ describe("preset options", () => {
     expect(build(false).xAxis).toMatchObject({ axisPointer: { show: false } })
   })
 
+  it.each(["area", "stepArea", "stackedBar"] as const)(
+    "draws complete companion bars beside a capped %s stack with no mapped metric",
+    (type) => {
+      // Given a capped stack whose only mapped metric is absent.
+      const capped = {
+        ...venues,
+        type,
+        partial: true,
+        percentStack: true,
+        yColumns: ["missing"],
+      }
+      const companion = { ...venues, index: 1 }
+      const queries = [capped, companion]
+
+      // When the builder draws the combined chart.
+      const option = buildEchartsOption({ xColumn: "venue" }, queries)
+
+      // Then only the complete bars contribute and require no refusal.
+      expect(sharesProblem(queries)).toBeUndefined()
+      expect(seriesOf(option)).toMatchObject([
+        { type: "bar", name: "volume", data: [30, 10] },
+      ])
+    },
+  )
+
   it("rejects a capped denominator but leaves absolute bars drawable", () => {
     const sql = "select ts, fuel, mw"
     const resolved = resolveDraw(

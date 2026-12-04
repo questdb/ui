@@ -355,25 +355,49 @@ const scatterEncoding = (q: ResolvedQuery) => {
 // Bound the dense stack before allocating ECharts' per-series slots.
 const MAX_PERCENT_STACK_SLOTS = 40_000
 
-/**
- * Why a chart that shows shares of a total cannot be drawn: a pie or a 100%
- * stack drawn from a row-capped result would show the shares of the rows
- * that came back, not of the whole; a stack also has a size limit.
- */
-export const sharesProblem = (queries: ResolvedQuery[]): string | undefined => {
+// Resolve the plots once, before checking whether their result is complete.
+// A pie is skipped in a combined chart; the other standalone types take
+// precedence when they are the anchor.
+const presetDrawing = (queries: ResolvedQuery[]) => {
   const anchor = queries[0]
-  if (anchor?.type === "pie" && anchor.partial)
-    return `Q${anchor.index + 1}: a pie requires complete results. Narrow the query or aggregate the result in SQL.`
-  if (anchor && anchor.type !== "pie" && drawsAlone(anchor)) return
+  const standalone =
+    anchor &&
+    drawsAlone(anchor) &&
+    (anchor.type !== "pie" || queries.length === 1)
+      ? anchor
+      : undefined
+  return {
+    anchor,
+    standalone,
+    contributors: standalone
+      ? [standalone]
+      : queries.filter((q) => !drawsAlone(q)),
+  }
+}
+
+type PresetDrawing = ReturnType<typeof presetDrawing>
+
+// A pie and a 100% stack need the complete result to show shares of the
+// whole. A partitioned 100% stack also has a dense allocation limit.
+const contributorSharesProblem = (
+  queries: ResolvedQuery[],
+): string | undefined => {
   for (const q of queries) {
-    if (!isPercentStack(q)) continue
-    if (q.partial)
-      return `Q${q.index + 1}: a 100% stack requires complete results. Narrow the query or aggregate the result in SQL.`
-    if (q.partitionByColumn == null) continue
+    const pie = q.type === "pie"
+    if ((!pie && !isPercentStack(q)) || !q.dataset.length) continue
     const idx = buildColumnIndexMap(q.columns)
-    const partIdx = idx.get(q.partitionByColumn)
     const xIdx = q.xColumn == null ? undefined : idx.get(q.xColumn)
-    if (partIdx === undefined || xIdx === undefined) continue
+    const metrics = (pie ? q.yColumns.slice(0, 1) : q.yColumns).filter(
+      (column) => idx.has(column),
+    )
+    if (xIdx === undefined || metrics.length === 0) continue
+    if (q.partial) {
+      const chart = pie ? "a pie" : "a 100% stack"
+      return `Q${q.index + 1}: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
+    }
+    if (pie || q.partitionByColumn == null) continue
+    const partIdx = idx.get(q.partitionByColumn)
+    if (partIdx === undefined) continue
     const partitions = new Set<string>()
     const xs = new Set<string>()
     for (const row of q.dataset) {
@@ -382,10 +406,13 @@ export const sharesProblem = (queries: ResolvedQuery[]): string | undefined => {
     }
     if (partitions.size > MAX_PARTITION_SERIES)
       return `Q${q.index + 1}: a 100% stack supports up to ${MAX_PARTITION_SERIES} partitions. Group partitions or narrow the query so the stack can show the full total.`
-    if (partitions.size * xs.size * q.yColumns.length > MAX_PERCENT_STACK_SLOTS)
+    if (partitions.size * xs.size * metrics.length > MAX_PERCENT_STACK_SLOTS)
       return `Q${q.index + 1}: too many points to align this 100% stack. Use larger buckets or narrow the query.`
   }
 }
+
+export const sharesProblem = (queries: ResolvedQuery[]): string | undefined =>
+  contributorSharesProblem(presetDrawing(queries).contributors)
 
 // The plot stacks magnitudes. Keep the signed sum of repeated readings for the tooltip.
 const signedContribution = (
@@ -1467,7 +1494,8 @@ const separateLegendLabels = (series: Series[], slots: number[]) => {
 const buildPresetOption = (
   chart: ChartGlobals,
   queries: ResolvedQuery[],
-  context: ChartContext = {},
+  { anchor, standalone, contributors }: PresetDrawing,
+  context: ChartContext,
 ): EChartsOption => {
   const chartText = { fontSize: CHART_FONT_SIZE }
   const axisLabel = { fontSize: CHART_FONT_SIZE, hideOverlap: true }
@@ -1478,17 +1506,15 @@ const buildPresetOption = (
     textStyle: chartText,
   }
 
-  const anchor = queries[0]
-  if (!anchor || sharesProblem(queries))
-    return { tooltip: { textStyle: chartText } }
+  if (!anchor) return { tooltip: { textStyle: chartText } }
 
   const single = queries.length === 1
   const anchorCol = anchor.columns.find((c) => c.name === anchor.xColumn)
   const anchorRole = anchorCol ? classifyColumn(anchorCol) : "other"
 
-  if (single && anchor.type === "pie")
-    return buildPieChartOption(anchor, chartText, baseLegend, context)
-  const standalone: StandaloneContext = {
+  if (standalone?.type === "pie")
+    return buildPieChartOption(standalone, chartText, baseLegend, context)
+  const standaloneContext: StandaloneContext = {
     chartText,
     axisLabel,
     axisName,
@@ -1496,10 +1522,12 @@ const buildPresetOption = (
     context,
   }
   // These draw on axes of their own, so they show alone.
-  if (anchor.type === "heatmap") return buildHeatmapOption(anchor, standalone)
-  if (anchor.type === "boxplot") return buildBoxplotOption(anchor, standalone)
-  if (anchor.type === "rangeBar" && rangeIsTime(anchor))
-    return buildGanttOption(anchor, standalone)
+  if (standalone?.type === "heatmap")
+    return buildHeatmapOption(standalone, standaloneContext)
+  if (standalone?.type === "boxplot")
+    return buildBoxplotOption(standalone, standaloneContext)
+  if (standalone?.type === "rangeBar")
+    return buildGanttOption(standalone, standaloneContext)
 
   const xMode: XMode =
     anchorRole === "temporal"
@@ -1554,8 +1582,7 @@ const buildPresetOption = (
   const slots: number[] = []
   const colors = context.notebook ? context.colors : undefined
   const defaultColor = colors && notebookPalette(colors)
-  for (const q of queries) {
-    if (drawsAlone(q)) continue // these can't share an axis
+  for (const q of contributors) {
     const drawn =
       q.type === "candlestick"
         ? buildCandlestickSeries(q, ctx)
@@ -1587,7 +1614,7 @@ const buildPresetOption = (
     }
   }
 
-  const hasRight = queries.some((q) => q.axis === "right" && !drawsAlone(q))
+  const hasRight = contributors.some((q) => q.axis === "right")
   const rightQueries = queries.filter((q) => q.axis === "right")
   const rightTitle =
     chart.rightAxis?.name ??
@@ -1819,17 +1846,17 @@ export const seriesColorPreviews = (
   colors: ColorShape,
 ) => {
   if (sharesProblem(queries)) return new Map<string, string>()
-  const option = buildPresetOption(
-    chart,
-    queries.map((q) => ({
-      ...q,
-      seriesColors: undefined,
-      categoryColors: undefined,
-      roleColors: undefined,
-      dataset: rowsForPalette(q),
-    })),
-    { notebook: true, colors },
-  )
+  const samples = queries.map((q) => ({
+    ...q,
+    seriesColors: undefined,
+    categoryColors: undefined,
+    roleColors: undefined,
+    dataset: rowsForPalette(q),
+  }))
+  const option = buildPresetOption(chart, samples, presetDrawing(samples), {
+    notebook: true,
+    colors,
+  })
   const previews = new Map<string, string>()
   for (const series of Array.isArray(option.series) ? option.series : []) {
     const style = "itemStyle" in series ? series.itemStyle : undefined
@@ -1911,8 +1938,33 @@ export const buildEchartsOption = (
   chart: ChartGlobals,
   queries: ResolvedQuery[],
   context: ChartContext = {},
+): EChartsOption => buildPresetChart(chart, queries, context).option
+
+/** Build the option and the result facts the notebook pane needs. */
+export const buildPresetChart = (
+  chart: ChartGlobals,
+  queries: ResolvedQuery[],
+  context: ChartContext = {},
+) => {
+  const drawing = presetDrawing(queries)
+  const refusal = contributorSharesProblem(drawing.contributors)
+  const option = refusal
+    ? { tooltip: { textStyle: { fontSize: CHART_FONT_SIZE } } }
+    : buildPresetOption(chart, queries, drawing, context)
+  const heatmap = drawing.standalone
+  return {
+    option: withPresetGuides(chart, option, context),
+    refusal,
+    partialHeatmap:
+      heatmap?.type === "heatmap" && heatmap.partial ? heatmap : undefined,
+  }
+}
+
+const withPresetGuides = (
+  chart: ChartGlobals,
+  option: EChartsOption,
+  context: ChartContext,
 ): EChartsOption => {
-  const option = buildPresetOption(chart, queries, context)
   if (!chart.references?.length && !chart.events?.length) return option
   // Previously saved event series are time guides with a single theme colour.
   const sources = [...(chart.guideSources ?? [])]

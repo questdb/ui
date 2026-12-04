@@ -2,7 +2,12 @@ import type { EChartsOption, EChartsType } from "echarts"
 import type { CellInteractions } from "../../../../store/notebook"
 import type { ChartEventHandler } from "../CellChart/ChartRenderer"
 import { sameVariableName } from "../variableName"
-import { pickLiteral, pickOfParams, type PickSources } from "./selection"
+import {
+  pickLiteral,
+  pickOfParams,
+  type Pick as MarkPick,
+  type PickSources,
+} from "./selection"
 
 export { sqlLiteral } from "./selection"
 
@@ -16,6 +21,18 @@ export const timeLiteral = (ms: number): string =>
   `'${new Date(ms).toISOString()}'`
 
 export type SetVariables = (values: Record<string, string>) => void
+
+/** Apply the click binding for a mark selected by canvas or keyboard. */
+export const applyChartPick = (
+  pick: MarkPick | undefined,
+  click: NonNullable<CellInteractions["click"]>,
+  statements: PickSources,
+  setVariables: SetVariables,
+): void => {
+  const literal = pickLiteral(pick, click.column, statements)
+  // A mark without the column, or whose rows disagree, writes nothing.
+  if (literal !== undefined) setVariables({ [click.variable]: literal })
+}
 
 // Older bindings may name the same variable at both ends of the drag.
 const activeBrush = (interactions: CellInteractions | undefined) => {
@@ -42,11 +59,7 @@ export const interactionEvents = (
       // Mark lines and areas (events) are not data.
       if (p.componentType === "markLine" || p.componentType === "markArea")
         return
-      const current = statements()
-      const literal = pickLiteral(pickOfParams(p), click.column, current)
-      // Nothing to select: the mark has no such column, or its rows disagree.
-      if (literal === undefined) return
-      setVariables({ [click.variable]: literal })
+      applyChartPick(pickOfParams(p), click, statements(), setVariables)
     }
   }
   const brush = activeBrush(interactions)
