@@ -1023,7 +1023,8 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
     }
     case "run": {
       const cellId = world.cellIdAt(event.cell)
-      if (!cellId || world.kinds.get(cellId) !== "grid") return
+      if (!cellId) return
+      if (world.kinds.get(cellId) === "chart" && event.scope !== "whole") return
       if (mount.running.has(cellId) || mount.exec.isCellRunning(cellId)) return
       const stmts = world.stmts.get(cellId) ?? []
       if (stmts.length === 0) return
@@ -1384,6 +1385,27 @@ describe("variable refresh invariants", () => {
         click("a", "'y'"),
       ],
     }),
+  )
+
+  it.each(["grid", "chart"] as const)(
+    "5: a %s waits for the foreground read and reconciles the latest selection",
+    async (kind) => {
+      // Given a visible cell whose foreground run is validating two statements
+      const cell = (kind === "chart" ? chart : grid)(["@a", "1"])
+      const events: HarnessEvent[] = [
+        { t: "settle" },
+        { t: "run", cell: 0, scope: "whole", pick: 0 },
+      ]
+      // When a selection changes during validation, the run reads that value
+      events.push(click("a", "'y'"))
+      // Then no engine read overlaps it or re-reads its result
+      expect(await runScenario({ cells: [cell], events })).toEqual([])
+
+      // When a later selection changes the value after the run's read started,
+      // then only the stale slot catches up to the final target
+      events.push({ t: "wait", ms: 100 }, click("a", "'z'"))
+      expect(await runScenario({ cells: [cell], events })).toEqual([])
+    },
   )
 
   it(

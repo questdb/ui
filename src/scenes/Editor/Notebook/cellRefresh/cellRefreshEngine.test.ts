@@ -261,6 +261,43 @@ describe("CellRefreshEngine", () => {
     expect(deps.executeSingle).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["no frame", "empty result", "stopped"] as const)(
+    "settles a newly visible Draw cell after the foreground run leaves %s",
+    async (outcome) => {
+      // Given a cell whose first Draw fetch becomes due during a foreground run
+      const cell = drawCell("c1", "select @desk", false)
+      deps.statementBinding.mockReturnValue("London")
+      engine.noteRunStarted(cell.id)
+      syncOnScreen([cell])
+      await flushAsync()
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+
+      // When the foreground run releases the cell
+      if (outcome === "empty result") {
+        const frame = dqlCellResult(cell.value)
+        cellResults.set(cell.id, {
+          ...frame,
+          results: [
+            { ...dqlResult(cell.value), type: "dql", dataset: [], count: 0 },
+          ],
+        })
+        engine.noteCellRan(cell.id)
+      } else if (outcome === "stopped") {
+        engine.noteCellStopped(cell.id, cell)
+      }
+      engine.noteRunFinished(cell.id, cell)
+      await flushAsync()
+
+      // Then Draw fetches its missing rows, respects Stop, or shows the empty result
+      expect(deps.executeSingle).toHaveBeenCalledTimes(
+        outcome === "no frame" ? 1 : 0,
+      )
+      const state = engine.getState(cell.id)
+      if (outcome === "stopped") expect(state?.fetchCancelled).toBe(true)
+      else expect(state?.settledKey).toBe(state?.queriesKey)
+    },
+  )
+
   it("writes fetched results into the cell result", async () => {
     // Given a draw cell whose query succeeds
     syncOnScreen([drawCell("c1", "select 1", false)])

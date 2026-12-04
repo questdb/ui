@@ -601,9 +601,14 @@ export class CellRefreshEngine {
 
   /** The user stopped the cell's run: its rows stay for the current values. */
   noteCellStopped(cellId: string, cell?: NotebookCell) {
+    const entry = this.entries.get(cellId)
     const queries =
-      this.entries.get(cellId)?.state.queries ??
-      getQueriesFromText(cell?.value ?? "")
+      entry?.state.queries ?? getQueriesFromText(cell?.value ?? "")
+    if (
+      entry?.kind === "chart" &&
+      entry.state.settledKey !== entry.state.queriesKey
+    )
+      this.setState(entry, { fetchCancelled: true })
     this.noteTargets(cellId, queries, this.getDeps().getCellResult(cellId))
     for (const slot of this.targets.get(cellId)?.values() ?? [])
       slot.stoppedAt = slot.desired
@@ -683,10 +688,8 @@ export class CellRefreshEngine {
       this.documentHidden ||
       (entry.pendingSql !== null &&
         joinQueriesKey(getQueriesFromText(entry.pendingSql)) !== queriesKey) ||
-      (entry.kind === "grid" &&
-        (this.isRunPending(cellId) ||
-          this.getDeps().isCellRunning(cellId) ||
-          classifyBlock?.kind === "write"))
+      this.foregroundOwnsCell(cellId) ||
+      (entry.kind === "grid" && classifyBlock?.kind === "write")
     )
       return
     const keys = statementKeysFor(queries)
@@ -892,6 +895,8 @@ export class CellRefreshEngine {
     if (!singleStatement) this.releaseHolds(cellId)
     const entry = this.entries.get(cellId)
     if (!entry) return
+    if (!singleStatement && entry.state.fetchCancelled)
+      this.setState(entry, { fetchCancelled: false })
     this.abortRound(entry)
     entry.manualRefreshInFlight = false
   }
@@ -912,11 +917,22 @@ export class CellRefreshEngine {
     if (!entry) return
     // The editor can be ahead of the last sync.
     if (currentCell) this.updateEntry(entry, currentCell)
+    // A Draw cell first shown or edited during the run still needs to settle.
+    if (
+      entry.kind === "chart" &&
+      entry.state.settledKey !== entry.state.queriesKey &&
+      entry.visible &&
+      !this.documentHidden &&
+      entry.pendingSql === null
+    )
+      this.ensureData(entry, true)
     this.reconcile(entry)
   }
 
-  private isRunPending(cellId: string): boolean {
-    return (this.pendingRunCounts.get(cellId) ?? 0) > 0
+  private foregroundOwnsCell(cellId: string): boolean {
+    return (
+      this.pendingRunCounts.has(cellId) || this.getDeps().isCellRunning(cellId)
+    )
   }
 
   private applyRefreshSeed(entry: Entry, seed: SnapshotRefreshState) {
@@ -1155,7 +1171,7 @@ export class CellRefreshEngine {
   // Never runs for a cell outside the bands: creation and applySql defer it
   // until the retain band (requestHydrate) or a reveal (resume) asks — the
   // same mount/retain contract run-cell results follow.
-  private ensureData(entry: Entry) {
+  private ensureData(entry: Entry, afterRun = false) {
     entry.ensureAttempted = true
     this.stopResultLoadWait(entry)
     const { queries, queriesKey, settledKey, classifyBlock } = entry.state
@@ -1178,7 +1194,7 @@ export class CellRefreshEngine {
     const chartResult = toChartResult(current, queries)
     if (
       chartResult.kind === "settled" &&
-      (chartResult.results.length > 0 || settledKey === queriesKey)
+      (afterRun || chartResult.results.length > 0 || settledKey === queriesKey)
     ) {
       this.setState(entry, { settledKey: queriesKey })
       this.deriveChartSlotErrors(entry)
@@ -1364,15 +1380,10 @@ export class CellRefreshEngine {
       if (entry.kind === "chart") this.clearCellData(entry)
       return
     }
-    // A manual run always wins: a tick never races the run path's frame.
-    // isRunPending covers the classification barrier and the one-frame lag
-    // before runningCellIds reaches the deps closure; isCellRunning stays as
-    // the backstop for a run the provider never announced.
-    if (
-      entry.kind === "grid" &&
-      (this.isRunPending(entry.cellId) ||
-        this.getDeps().isCellRunning(entry.cellId))
-    ) {
+    // A manual run owns the frame through validation and execution.
+    if (this.foregroundOwnsCell(entry.cellId)) {
+      if (reason === "settle" && entry.kind === "chart")
+        this.setState(entry, { settledKey: null })
       entry.manualRefreshInFlight = false
       return
     }
