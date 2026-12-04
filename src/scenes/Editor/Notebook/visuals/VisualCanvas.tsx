@@ -24,6 +24,7 @@ import { Bullets } from "./Bullets"
 import { PlanTree } from "./PlanTree"
 import { UptimeBars } from "./UptimeBars"
 import { MAP_NAMES, ensureMaps, isMapLoaded } from "../customChart/maps"
+import type { VisualReportSource } from "../renderReports"
 
 const Fill = styled.div`
   height: 100%;
@@ -69,6 +70,7 @@ type Props = {
   cellId: string
   references?: ChartReference[]
   visual: VisualConfig
+  reportSource?: VisualReportSource
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
   formats: ColumnFormats
@@ -88,6 +90,7 @@ export const VisualCanvas = ({
   bufferId,
   cellId,
   visual,
+  reportSource,
   references,
   statements,
   statementErrors,
@@ -146,7 +149,7 @@ export const VisualCanvas = ({
       clickColumn,
     ],
   )
-  useReportOutcome(bufferId, cellId, "visual", outcome, visual)
+  useReportOutcome(bufferId, cellId, "visual", outcome, visual, reportSource)
   // What a click on an item of an HTML visual writes, and the click.
   const literalOf = useCallback(
     (pick: Pick) => pickLiteral(pick, clickColumn, statements),

@@ -1,3 +1,12 @@
+import isEqual from "lodash.isequal"
+import type {
+  CellResult,
+  NotebookCell,
+  NotebookVariable,
+  SingleQueryResult,
+} from "../../../store/notebook"
+import { getQueriesFromText, normalizeQueryText } from "../Monaco/utils"
+import { createBindingKeys } from "./declareUtils"
 import type { VisualConfig } from "./CellChart/chartTypes"
 import type { DrawStatus } from "./drawOutcome"
 
@@ -22,9 +31,108 @@ export const structuralProblem = (problem: WireProblem): RenderProblem => ({
   structural: true,
 })
 
+const bindingKeys = createBindingKeys()
+
+// A slot refresh can replace rows while keeping the grid's run token.
+export const reportFrameVersion = (
+  runToken: number,
+  results: CellResult["results"],
+) => ({
+  runToken,
+  slots: results.map((r) => ({
+    sql: r.query,
+    type: r.type,
+    fetchedAt: "fetchedAt" in r ? r.fetchedAt : undefined,
+    ...(r.type === "dql" && {
+      effectiveQuery: r.effectiveQuery,
+      count: r.count,
+    }),
+  })),
+})
+
+export type ReportFrameVersion = ReturnType<typeof reportFrameVersion>
+
+// Weak identity distinguishes successive live frames without retaining their rows.
+export type VisualReportSource = {
+  statements: { sql: string; binding: string }[]
+  frame?: { rows: WeakSet<CellResult["results"]>; version: ReportFrameVersion }
+  formats: NotebookCell["formats"]
+  references: NonNullable<NotebookCell["chartConfig"]>["references"]
+  clickColumn?: string
+}
+
+export const visualReportSource = (
+  queries: string[],
+  cell: Pick<
+    NotebookCell,
+    "result" | "formats" | "chartConfig" | "interactions"
+  >,
+  variables: NotebookVariable[] | undefined,
+  resultBinding: (result: SingleQueryResult) => string | undefined,
+): VisualReportSource => ({
+  statements: queries.map((sql, i) => {
+    const result = cell.result?.results[i]
+    return {
+      sql: normalizeQueryText(sql),
+      binding: result
+        ? (resultBinding(result) ?? bindingKeys.of(sql, sql))
+        : bindingKeys.current(sql, variables),
+    }
+  }),
+  ...(cell.result && {
+    frame: {
+      rows: new WeakSet([cell.result.results]),
+      version: reportFrameVersion(cell.result.timestamp, cell.result.results),
+    },
+  }),
+  formats: cell.formats,
+  references: cell.chartConfig?.references,
+  clickColumn: cell.interactions?.click?.column,
+})
+
+export const matchesVisualReport = (
+  report: RenderReport | undefined,
+  cell: NotebookCell | undefined,
+  variables: NotebookVariable[] | undefined,
+  savedFrameVersion?: ReportFrameVersion,
+): boolean => {
+  const source = report?.visualSource
+  const visual = cell?.chartConfig?.visual
+  if (
+    !source ||
+    !cell ||
+    cell.type === "markdown" ||
+    cell.mode !== "draw" ||
+    !visual ||
+    report.kind !== "visual" ||
+    report.drawn.type !== visual.type ||
+    !isEqual(report.visualConfig, visual) ||
+    !isEqual(source.formats, cell.formats) ||
+    !isEqual(source.references, cell.chartConfig?.references) ||
+    source.clickColumn !== cell.interactions?.click?.column
+  )
+    return false
+  const frame = source.frame
+  const sameFrame = cell.result
+    ? frame?.version.runToken === cell.result.timestamp &&
+      frame.rows.has(cell.result.results)
+    : isEqual(frame?.version, savedFrameVersion)
+  if (!sameFrame) return false
+  const queries = getQueriesFromText(cell.value)
+  return (
+    source.statements.length === queries.length &&
+    queries.every(
+      (query, i) =>
+        source.statements[i].sql === normalizeQueryText(query) &&
+        source.statements[i].binding === bindingKeys.current(query, variables),
+    )
+  )
+}
+
 export type RenderReport = {
   /** Internal provenance; not exposed on the wire. */
   visualConfig?: VisualConfig
+  visualSource?: VisualReportSource
   kind: "chart" | "custom" | "visual"
   // What the pane shows: drawn, or why not (see drawOutcome.ts).
   status: DrawStatus

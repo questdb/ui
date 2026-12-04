@@ -11,7 +11,10 @@ import {
   type CellChartPicture,
 } from "../../scenes/Editor/Notebook/cellChartImages"
 import { findVariable } from "../../scenes/Editor/Notebook/declareUtils"
-import { getRenderReport } from "../../scenes/Editor/Notebook/renderReports"
+import {
+  getRenderReport,
+  reportFrameVersion,
+} from "../../scenes/Editor/Notebook/renderReports"
 import {
   cellImage,
   denyReasonForCellImage,
@@ -365,13 +368,24 @@ export const withPicture = (
 
 // The page side of get_cell_image (see cellImageTool).
 const cellImageDeps: CellImageDeps = {
-  readCells,
-  liveView: async (bufferId) => {
-    // Only the open notebook has a live controller; the rest live in storage.
-    const controller = getController(bufferId)
-    if (controller?.kind !== "live") return null
-    const view = await controller.readView()
-    return { maximizedCellId: view.maximizedCellId ?? null }
+  readView: (bufferId, signal) =>
+    withBoundNotebookReadOnly(
+      bufferId,
+      (view) => Promise.resolve(view),
+      signal,
+    ),
+  liveView: (bufferId) => getController(bufferId)?.readLiveView?.() ?? null,
+  savedFrameVersion: async (bufferId, cellId) => {
+    const snapshot = await loadCellSnapshot(bufferId, cellId)
+    if (
+      !snapshot ||
+      getController(bufferId)?.readResultStatus?.(cellId) === "missing"
+    )
+      return undefined
+    return reportFrameVersion(
+      snapshot.runToken ?? snapshot.savedAt,
+      snapshot.results,
+    )
   },
   chartOf: cellChartInstance,
   bringIntoView: bringCellIntoView,

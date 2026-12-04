@@ -21,6 +21,7 @@ import { EventType } from "../../../../modules/EventBus/types"
 import {
   shallowEqual,
   useCellFetchSelector,
+  useCellRefresh,
 } from "../cellRefresh/CellRefreshContext"
 import {
   fetchStateIsFor,
@@ -58,6 +59,8 @@ import { PaneEmptyState } from "../PaneEmptyState"
 import { withNewVariables } from "../interactions/InteractionsEditor"
 import { findVariable, normalizeVariables } from "../declareUtils"
 import type { NotebookVariable } from "../../../../store/notebook"
+import { visualReportSource } from "../renderReports"
+import { HTML_VISUAL_TYPES } from "../visuals/visualCatalog"
 
 const NO_RESULTS: QueryExecResult[] = []
 
@@ -231,6 +234,30 @@ export const DrawCanvas: React.FC<Props> = ({
     [updateSettings, getVariables, onSettingsChange, savedSettings],
   )
   const visual = cell.chartConfig?.visual
+  const refresh = useCellRefresh()
+  const { result, chartConfig, interactions } = cell
+  const reportVariables = result ? undefined : settings.variables
+  const reportSource = useMemo(
+    () =>
+      visual && HTML_VISUAL_TYPES.has(visual.type)
+        ? visualReportSource(
+            queries,
+            { result, chartConfig, interactions, formats: cell.formats },
+            reportVariables,
+            (r) => refresh?.resultBinding(r),
+          )
+        : undefined,
+    [
+      visual,
+      queries,
+      result,
+      chartConfig,
+      interactions,
+      cell.formats,
+      reportVariables,
+      refresh,
+    ],
+  )
   const custom = cell.chartConfig?.custom
   const drawKind = visual ? "visual" : custom ? "custom" : "chart"
   // The chart code loads while the query runs, not after it.
@@ -379,6 +406,7 @@ export const DrawCanvas: React.FC<Props> = ({
     drawKind,
     fetched ?? preset?.outcome ?? null,
     visual,
+    reportSource,
   )
 
   return (
@@ -414,6 +442,7 @@ export const DrawCanvas: React.FC<Props> = ({
                 cellId={cell.id}
                 references={cell.chartConfig?.references}
                 visual={visual}
+                reportSource={reportSource}
                 statements={statements}
                 statementErrors={statementErrors}
                 formats={formats}

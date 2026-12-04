@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest"
 import type { EChartsType } from "echarts"
 import type { NotebookCell } from "../../store/notebook"
-import type { RenderReport } from "../../scenes/Editor/Notebook/renderReports"
+import { HTML_VISUAL_TYPES } from "../../scenes/Editor/Notebook/visuals/visualCatalog"
+import type { VisualType } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  visualReportSource,
+  reportFrameVersion,
+  type RenderReport,
+  type ReportFrameVersion,
+} from "../../scenes/Editor/Notebook/renderReports"
 import { cellImage, type CellImageDeps } from "./cellImageTool"
 
 const drawCell = (over: Partial<NotebookCell> = {}) =>
@@ -24,17 +31,34 @@ const report = {
   at: Date.now(),
 }
 
-const deps = (over: Partial<CellImageDeps> = {}): CellImageDeps => ({
-  readCells: () => Promise.resolve([drawCell()]),
-  liveView: () => Promise.resolve({ maximizedCellId: null }),
-  chartOf: () => instance,
-  bringIntoView: () => () => undefined,
-  waitForChart: () => Promise.resolve(instance),
-  settle: () => Promise.resolve(),
-  picture: () => picture,
-  reportOf: () => report,
-  ...over,
+const stat = drawCell({
+  chartConfig: { xColumn: null, queries: [], visual: { type: "stat" } },
 })
+const statSource = visualReportSource(
+  [stat.value],
+  stat,
+  undefined,
+  () => undefined,
+)
+
+const deps = (
+  over: Partial<CellImageDeps> & { cell?: NotebookCell } = {},
+): CellImageDeps => {
+  const { cell = drawCell(), ...rest } = over
+  const view = { cells: [cell] }
+  return {
+    readView: () => Promise.resolve(view),
+    liveView: () => view,
+    savedFrameVersion: () => Promise.resolve(undefined),
+    chartOf: () => instance,
+    bringIntoView: () => () => undefined,
+    waitForChart: () => Promise.resolve(instance),
+    settle: () => Promise.resolve(),
+    picture: () => picture,
+    reportOf: () => report,
+    ...rest,
+  }
+}
 
 describe("get_cell_image", () => {
   it("pictures a drawn chart with its render report", async () => {
@@ -99,22 +123,20 @@ describe("get_cell_image", () => {
       drawn: { type: "stat", tiles: 5 },
       visualConfig: { type: "stat" as const, columns: { value: "old" } },
     },
+    {
+      ...report,
+      kind: "visual" as const,
+      drawn: { type: "stat", tiles: 5 },
+      visualConfig: { type: "stat" as const },
+    },
   ])(
     "reveals a current HTML visual even when a different chart report is cached (%s)",
     async (cached) => {
+      // Given no matching report with execution provenance
       const restore = vi.fn()
       let revealed = false
       const d = deps({
-        readCells: () =>
-          Promise.resolve([
-            drawCell({
-              chartConfig: {
-                xColumn: null,
-                queries: [],
-                visual: { type: "stat" },
-              },
-            }),
-          ]),
+        cell: stat,
         reportOf: () =>
           revealed
             ? {
@@ -122,6 +144,7 @@ describe("get_cell_image", () => {
                 kind: "visual",
                 drawn: { type: "stat", tiles: 1 },
                 visualConfig: { type: "stat" },
+                visualSource: statSource,
               }
             : cached,
         bringIntoView: vi.fn(() => {
@@ -130,7 +153,10 @@ describe("get_cell_image", () => {
         }),
         waitForChart: vi.fn(),
       })
+      // When the agent asks what the cell draws
       const result = await cellImage(1, "c", d)
+
+      // Then it gets the report produced after the reveal
       expect(d.bringIntoView).toHaveBeenCalledWith("c")
       expect(d.waitForChart).not.toHaveBeenCalled()
       expect(restore).toHaveBeenCalledOnce()
@@ -141,40 +167,48 @@ describe("get_cell_image", () => {
     },
   )
 
-  it("waits for an HTML visual whose draw is pending, and says so if it stays pending", async () => {
-    // Given a stat visual whose report says its draw is pending
-    const stat = drawCell({
-      chartConfig: { xColumn: null, queries: [], visual: { type: "stat" } },
-    })
-    const pending = {
-      ...report,
-      kind: "visual" as const,
-      status: "waiting" as const,
-      drawn: { type: "stat" },
-      visualConfig: { type: "stat" as const },
-    }
-    let current: RenderReport = pending
-    const d = deps({
-      readCells: () => Promise.resolve([stat]),
-      reportOf: () => current,
-      bringIntoView: vi.fn(() => {
-        // The draw lands once the cell is in view
-        setTimeout(() => {
-          current = { ...pending, status: "drawn", drawn: { type: "stat" } }
-        }, 150)
-        return () => undefined
-      }),
-    })
+  it.each(["drawn", "waiting"] as const)(
+    "reports a %s HTML visual after waiting for its draw",
+    async (expectedStatus) => {
+      vi.useFakeTimers()
+      try {
+        // Given a Stat visual whose report says its draw is pending
+        const pending = {
+          ...report,
+          kind: "visual" as const,
+          status: "waiting" as const,
+          drawn: { type: "stat" },
+          visualConfig: { type: "stat" as const },
+          visualSource: statSource,
+        }
+        let current: RenderReport = pending
+        const d = deps({
+          cell: stat,
+          reportOf: () => current,
+          bringIntoView: vi.fn(() => {
+            if (expectedStatus === "drawn")
+              setTimeout(() => {
+                current = { ...pending, status: "drawn" }
+              }, 150)
+            return () => undefined
+          }),
+        })
 
-    // When the agent asks for its picture
-    const result = await cellImage(1, "c", d)
+        // When the agent asks for its picture and the draw wait finishes
+        const request = cellImage(1, "c", d)
+        await vi.runAllTimersAsync()
+        const result = await request
 
-    // Then it waited for the draw rather than answering with the pending one
-    expect(d.bringIntoView).toHaveBeenCalledWith("c")
-    expect(result.body).toMatchObject({
-      render_report: { status: "drawn" },
-    })
-  })
+        // Then the report reflects whether the draw completed
+        expect(d.bringIntoView).toHaveBeenCalledWith("c")
+        expect(result.body).toMatchObject({
+          render_report: { status: expectedStatus },
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it("says why there is no picture", async () => {
     // Given / When
@@ -186,18 +220,10 @@ describe("get_cell_image", () => {
           ...report,
           kind: "visual",
           visualConfig: { type: "stat" },
+          visualSource: statSource,
           drawn: { type: "stat", tiles: 1 },
         }),
-        readCells: () =>
-          Promise.resolve([
-            drawCell({
-              chartConfig: {
-                xColumn: null,
-                queries: [],
-                visual: { type: "stat" },
-              },
-            }),
-          ]),
+        cell: stat,
       }),
     )
     const nothing = await cellImage(
@@ -232,21 +258,94 @@ describe("get_cell_image", () => {
         1,
         "c",
         deps({
-          readCells: () => Promise.resolve([drawCell({ mode: undefined })]),
+          cell: drawCell({ mode: undefined }),
         }),
       ),
     ).rejects.toThrow(/set_cell_mode/)
     await expect(
-      cellImage(1, "c", deps({ liveView: () => Promise.resolve(null) })),
+      cellImage(1, "c", deps({ liveView: () => null })),
     ).rejects.toThrow(/activate_notebook/)
     await expect(
       cellImage(
         1,
         "c",
-        deps({ liveView: () => Promise.resolve({ maximizedCellId: "other" }) }),
+        deps({ liveView: () => ({ cells: [], maximizedCellId: "other" }) }),
       ),
     ).rejects.toThrow(/other is maximized.*set_cell_maximized/)
   })
+
+  it.each([...HTML_VISUAL_TYPES])(
+    "accepts a %s report only for the execution that produced it",
+    async (type) => {
+      // Given an HTML visual and its report from a previous execution
+      const visual = { type: type as VisualType }
+      const row = {
+        type: "dql" as const,
+        query: "SELECT 1",
+        columns: [],
+        dataset: [[1]],
+        count: 1,
+        fetchedAt: 12,
+      }
+      const cell = drawCell({
+        result: { results: [row], activeResultIndex: 0, timestamp: 1 },
+        chartConfig: { xColumn: null, queries: [], visual },
+      })
+      const cached: RenderReport = {
+        ...report,
+        kind: "visual",
+        drawn: { type },
+        visualConfig: visual,
+        visualSource: visualReportSource(
+          [cell.value],
+          cell,
+          undefined,
+          () => undefined,
+        ),
+      }
+      const offscreen = deps({
+        cell,
+        reportOf: () => cached,
+        liveView: () => null,
+      })
+
+      // When a released frame still has the matching saved run token
+      const released = {
+        ...cell,
+        result: undefined,
+      }
+      const inspect = async (
+        current: NotebookCell,
+        savedFrameVersion?: ReportFrameVersion,
+      ) => {
+        const response = await cellImage(1, "c", {
+          ...offscreen,
+          readView: () => Promise.resolve({ cells: [current] }),
+          savedFrameVersion: () => Promise.resolve(savedFrameVersion),
+        })
+        return response.body.render_report
+      }
+      expect(
+        await inspect(released, reportFrameVersion(1, [row])),
+      ).toMatchObject({ drawn: { type } })
+
+      // Then a later run or slot refresh cannot reuse the report.
+      expect(
+        await inspect(released, reportFrameVersion(2, [row])),
+      ).toBeUndefined()
+      expect(
+        await inspect(
+          released,
+          reportFrameVersion(1, [{ ...row, fetchedAt: 13 }]),
+        ),
+      ).toBeUndefined()
+      // A live frame has its own identity even if its timestamp was reused.
+      expect(
+        await inspect({ ...cell, result: { ...cell.result!, results: [row] } }),
+      ).toBeUndefined()
+      expect(await inspect({ ...cell, result: undefined })).toBeUndefined()
+    },
+  )
 
   it("puts the scroll back when the wait is cancelled", async () => {
     // Given a cancelled wait for a cell brought into view

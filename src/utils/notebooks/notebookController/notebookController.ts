@@ -115,6 +115,7 @@ export type NotebookController = {
   mutate: NotebookMutate
   mutateWithResultStatus: NotebookMutateWithResultStatus
   readView: () => Promise<NotebookViewState>
+  readLiveView?: () => NotebookViewState
   readRefreshState?: () => ReadonlyMap<string, CellRefreshView>
   // Live-only, like readRefreshState: the snapshot-load status of one cell,
   // read off the provider's hydration engine (mount-independent). Passive
@@ -276,18 +277,18 @@ export const createNotebookController = (
       transition(parts, liveActionsRef.current.readResultStatus),
     )
 
+  const readLiveView = (): NotebookViewState => ({
+    cells: liveActionsRef.current.getCellsSnapshot(),
+    settings: { ...liveActionsRef.current.getSettings() },
+    maximizedCellId: liveActionsRef.current.getMaximizedCellId() ?? undefined,
+  })
   return {
     bufferId,
     kind: "live",
     mutate,
     mutateWithResultStatus,
-    readView: () =>
-      Promise.resolve({
-        cells: liveActionsRef.current.getCellsSnapshot(),
-        settings: { ...liveActionsRef.current.getSettings() },
-        maximizedCellId:
-          liveActionsRef.current.getMaximizedCellId() ?? undefined,
-      }),
+    readLiveView,
+    readView: () => Promise.resolve(readLiveView()),
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),

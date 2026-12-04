@@ -5,6 +5,7 @@ import {
   setRenderReport,
   type RenderProblem,
   type RenderReport,
+  type VisualReportSource,
 } from "./renderReports"
 
 // What happened when a draw cell was drawn, decided once: the pane renders
@@ -206,15 +207,17 @@ export const useReportOutcome = (
   kind: RenderReport["kind"],
   outcome: DrawOutcome | null,
   visualConfig?: VisualConfig,
+  visualSource?: VisualReportSource,
 ): void => {
   useLayoutEffect(() => {
     if (!outcome) return
     setRenderReport(bufferId, cellId, {
       kind,
       ...(visualConfig ? { visualConfig } : {}),
+      ...(visualSource ? { visualSource } : {}),
       status: outcome.status,
       drawn: outcome.drawn,
       problems: outcome.problems,
     })
-  }, [bufferId, cellId, kind, outcome, visualConfig])
+  }, [bufferId, cellId, kind, outcome, visualConfig, visualSource])
 }

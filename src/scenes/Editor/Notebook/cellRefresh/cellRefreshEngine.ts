@@ -637,6 +637,12 @@ export class CellRefreshEngine {
     return slot
   }
 
+  resultBinding(result: SingleQueryResult): string | undefined {
+    return (
+      this.getDeps().resultBinding?.(result) ?? this.assumedBindings.get(result)
+    )
+  }
+
   // What a slot's rows were read with; a stopped statement has none.
   private observedBinding(
     result: SingleQueryResult | undefined,
@@ -645,7 +651,7 @@ export class CellRefreshEngine {
   ): string | undefined {
     if (result?.type !== "dql" && result?.type !== "error") return undefined
     if (result.type === "error" && result.stoppedByUser) return undefined
-    const read = this.getDeps().resultBinding?.(result)
+    const read = this.resultBinding(result)
     if (read !== undefined) return read
     if (this.assumedBindings.get(result) === undefined)
       this.assumedBindings.set(result, slot.desired ?? desired)

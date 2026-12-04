@@ -1,9 +1,14 @@
 import type { EChartsType } from "echarts"
-import isEqual from "lodash.isequal"
-import type { NotebookCell } from "../../store/notebook"
+import type { NotebookViewState } from "../../store/notebook"
 import { NotebookToolError } from "../notebooks/notebookToolError"
-import type { RenderReport } from "../../scenes/Editor/Notebook/renderReports"
-import { renderReportWire } from "../../scenes/Editor/Notebook/renderReports"
+import type {
+  RenderReport,
+  ReportFrameVersion,
+} from "../../scenes/Editor/Notebook/renderReports"
+import {
+  matchesVisualReport,
+  renderReportWire,
+} from "../../scenes/Editor/Notebook/renderReports"
 import { HTML_VISUAL_TYPES } from "../../scenes/Editor/Notebook/visuals/visualCatalog"
 import {
   waitForCellDraw,
@@ -22,11 +27,15 @@ export const denyReasonForCellImage = (): string =>
 
 /** What the tool reads and does in the page; tests pass their own. */
 export type CellImageDeps = {
-  readCells: (bufferId: number, signal?: AbortSignal) => Promise<NotebookCell[]>
-  // The open notebook's view, or null when it is not open in the console.
-  liveView: (
+  readView: (
     bufferId: number,
-  ) => Promise<{ maximizedCellId: string | null } | null>
+    signal?: AbortSignal,
+  ) => Promise<NotebookViewState>
+  liveView: (bufferId: number) => NotebookViewState | null
+  savedFrameVersion: (
+    bufferId: number,
+    cellId: string,
+  ) => Promise<ReportFrameVersion | undefined>
   chartOf: (bufferId: number, cellId: string) => EChartsType | null
   // Brings a cell into view; returns a function that puts the scroll back.
   bringIntoView: (cellId: string) => () => void
@@ -52,9 +61,8 @@ export const cellImage = async (
   deps: CellImageDeps,
   signal?: AbortSignal,
 ): Promise<CellImageResult> => {
-  const cell = (await deps.readCells(bufferId, signal)).find(
-    (c) => c.id === cellId,
-  )
+  const view = await deps.readView(bufferId, signal)
+  const cell = view.cells.find((c) => c.id === cellId)
   if (!cell)
     throw new NotebookToolError(
       "unknown_cell",
@@ -72,36 +80,48 @@ export const cellImage = async (
   }
   const visual = cell.chartConfig?.visual
   if (visual && HTML_VISUAL_TYPES.has(visual.type)) {
-    const reportForVisual = () => {
-      const current = deps.reportOf(bufferId, cellId)
-      return current?.kind === "visual" &&
-        current.drawn.type === visual.type &&
-        isEqual(current.visualConfig, visual)
-        ? current
+    const reportForView = (
+      view: NotebookViewState | null,
+      savedFrameVersion?: ReportFrameVersion,
+    ) => {
+      const candidate = deps.reportOf(bufferId, cellId)
+      const currentCell = view?.cells.find((c) => c.id === cellId)
+      return currentCell?.chartConfig?.visual?.type === visual.type &&
+        matchesVisualReport(
+          candidate,
+          currentCell,
+          view?.settings?.variables,
+          savedFrameVersion,
+        )
+        ? candidate
         : undefined
     }
-    // A pending draw ("waiting") is worth waiting for; if it does not end in
-    // time, the agent reads that the draw is still pending.
-    const settledReport = () => {
-      const current = reportForVisual()
-      return current?.status === "waiting" ? undefined : current
-    }
-    let current = settledReport()
-    if (!current) {
-      const view = await deps.liveView(bufferId)
-      if (
-        view &&
-        (view.maximizedCellId === null || view.maximizedCellId === cellId)
-      ) {
-        const restore = deps.bringIntoView(cellId)
-        try {
-          current =
-            (await waitForCellDraw(settledReport, 4000, signal)) ?? undefined
-        } finally {
-          restore()
-        }
+    // A released frame can still match its saved run token and slot fetch times.
+    const savedFrameVersion =
+      !cell.result && deps.reportOf(bufferId, cellId)?.visualSource?.frame
+        ? await deps.savedFrameVersion(bufferId, cellId)
+        : undefined
+    signal?.throwIfAborted()
+    const live = deps.liveView(bufferId)
+    let current = reportForView(live ?? view, savedFrameVersion)
+    if (
+      (!current || current.status === "waiting") &&
+      live &&
+      (live.maximizedCellId == null || live.maximizedCellId === cellId)
+    ) {
+      const restore = deps.bringIntoView(cellId)
+      try {
+        await waitForCellDraw(
+          () => {
+            current = reportForView(deps.liveView(bufferId))
+            return current?.status === "waiting" ? undefined : current
+          },
+          4000,
+          signal,
+        )
+      } finally {
+        restore()
       }
-      current ??= reportForVisual()
     }
     return {
       body: {
@@ -111,19 +131,19 @@ export const cellImage = async (
           ? { render_report: renderReportWire(current, true) }
           : {
               report_status:
-                "The component has not reported a draw in the console.",
+                "The component has not reported a draw for its current query and settings.",
             }),
       },
       picture: null,
     }
   }
-  const live = await deps.liveView(bufferId)
+  const live = deps.liveView(bufferId)
   if (!live)
     throw new NotebookToolError(
       "validation",
       "The notebook is not open in the console, so nothing is drawn: activate_notebook first.",
     )
-  if (live.maximizedCellId !== null && live.maximizedCellId !== cellId)
+  if (live.maximizedCellId != null && live.maximizedCellId !== cellId)
     throw new NotebookToolError(
       "validation",
       `Cell ${live.maximizedCellId} is maximized, so no other cell is drawn: set_cell_maximized with cell_id null first.`,
