@@ -165,10 +165,13 @@ const formatDuration = (ms: number, decimals: number | undefined): string => {
   return `${sign}${Math.floor(minutes / 60)} h ${minutes % 60} m`
 }
 
+type DecimalScale = "preserve" | "auto"
+
 const formatNumberBody = (
   n: number,
   format: ColumnFormat,
   exact: bigint | `${number}` | undefined,
+  decimalScale: DecimalScale,
 ): string => {
   const value = exact ?? n
   const kind = format.kind ?? "number"
@@ -196,7 +199,7 @@ const formatNumberBody = (
       if (Number.isInteger(n) && typeof exact !== "string")
         return grouped(0, 0).format(value)
       // Decimal text (a DECIMAL column) keeps its scale: 2.00 stays 2.00.
-      if (typeof exact === "string") {
+      if (typeof exact === "string" && decimalScale === "preserve") {
         const scale = exact.split(".")[1]?.length ?? 0
         return grouped(scale, scale).format(exact)
       }
@@ -220,10 +223,12 @@ const asText = (value: unknown): string => {
 const supportsExactDecimal =
   grouped(0, 1).format("9007199254740993.5") === "9,007,199,254,740,993.5"
 
-/** The value as text, formatted when it is a number and the format asks to. */
+/** Fixed-point SQL text keeps its scale. A computed floating-point result
+ * may supply exact digits but ask for automatic display precision. */
 export const formatValue = (
   value: unknown,
   format: ColumnFormat | undefined,
+  decimalScale: DecimalScale = "preserve",
 ): string => {
   if (value === null || value === undefined) return DASH
   const n = format && format.kind !== "text" ? toNumber(value) : null
@@ -242,7 +247,7 @@ export const formatValue = (
         return `${f.prefix ?? ""}${value}${f.suffix ?? ""}`
     }
   }
-  return `${f.prefix ?? ""}${formatNumberBody(n, f, exact)}${f.suffix ?? ""}`
+  return `${f.prefix ?? ""}${formatNumberBody(n, f, exact, decimalScale)}${f.suffix ?? ""}`
 }
 
 /**

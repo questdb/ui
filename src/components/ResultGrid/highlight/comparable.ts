@@ -78,6 +78,15 @@ export const toDecimal = (value: Numeric): Decimal => {
   return decimalOfNumber(value)
 }
 
+/** Decimal arithmetic retains the scale of fixed-point SQL values. */
+export const asDecimal = (value: number | bigint | string): Decimal | null => {
+  if (typeof value === "bigint") return toDecimal(value)
+  if (typeof value === "string" && DECIMAL_LITERAL.test(value.trim()))
+    return toDecimal(exactOf(value.trim()))
+  const numeric = asNumeric(value)
+  return numeric === null ? null : toDecimal(numeric)
+}
+
 const powerOfTen = (exponent: number): bigint =>
   BigInt(`1${"0".repeat(exponent)}`)
 
@@ -131,6 +140,23 @@ export const midpointOf = (a: Numeric, b: Numeric): Decimal => {
   return sum % BigInt(2) === BigInt(0)
     ? { unscaled: sum / BigInt(2), scale }
     : { unscaled: sum * BigInt(5), scale: scale + 1 }
+}
+
+/** A quotient rounded half away from zero, once, at the requested scale. */
+export const quotientToFixed = (
+  numerator: Decimal,
+  denominator: Decimal,
+  scale: number,
+): string | null => {
+  if (isZero(denominator)) return null
+  const [left, right] = alignedUnscaled(
+    magnitudeOf(numerator),
+    magnitudeOf(denominator),
+  )
+  const rounded = (left * powerOfTen(scale) + right / BigInt(2)) / right
+  const negative =
+    numerator.unscaled < BigInt(0) !== denominator.unscaled < BigInt(0)
+  return (negative ? "-" : "") + comparableText({ unscaled: rounded, scale })
 }
 
 export const ratioOf = (numerator: Decimal, denominator: Decimal): number => {

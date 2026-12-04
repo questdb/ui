@@ -10,6 +10,13 @@ import {
   type ColumnFormats,
   type Tone,
 } from "../../../../utils/formats/columnFormat"
+import {
+  asDecimal,
+  comparableText,
+  differenceOf,
+  productOf,
+  quotientToFixed,
+} from "../../../../components/ResultGrid/highlight/comparable"
 import { withAlpha } from "../../../../theme"
 import {
   columnIndex,
@@ -209,6 +216,21 @@ const statusOf = (tone: Tone | undefined) =>
     ? STATUS[tone]
     : undefined
 
+const HUNDRED = { unscaled: BigInt(100), scale: 0 }
+
+const bulletReading = (source: unknown) => {
+  const position = toNumber(source)
+  if (position === null) return null
+  const raw =
+    typeof source === "string"
+      ? source.trim()
+      : typeof source === "bigint"
+        ? source
+        : position
+  const exact = asDecimal(raw)
+  return exact && { raw, exact, position }
+}
+
 export type BulletRows = {
   rows: StatementRows
   valueIdx: number
@@ -270,6 +292,11 @@ export const Bullets = ({ read, visual, formats }: Props) => {
   const { rows, valueIdx, targetIdx, labelIdx } = read
   const valueName = rows.columns[valueIdx].name
   const format = formats[valueName]
+  const headroomScale = [valueIdx, targetIdx].some((i) =>
+    /^(FLOAT|DOUBLE)$/i.test(rows.columns[i]?.type ?? ""),
+  )
+    ? "auto"
+    : "preserve"
   const baseColor = seriesHue(
     theme.color,
     visual.baseColor,
@@ -289,29 +316,39 @@ export const Bullets = ({ read, visual, formats }: Props) => {
     : rows.rows.map((_, index) => ({ index, start: undefined }))
   const items = positions.map(({ index, start }) => {
     const row = rows.rows[index]
-    const value = toNumber(row[valueIdx])
-    const target = targetIdx >= 0 ? toNumber(row[targetIdx]) : null
-    const tone = toneOf(value, format)
+    const value = bulletReading(row[valueIdx])
+    const target = bulletReading(row[targetIdx])
+    const valueText = formatValue(value?.raw, format)
+    const targetText = formatValue(target?.raw, format)
+    const tone = toneOf(value?.raw, format)
     const color = tone ? toneColor(tone, theme.color) : baseColor
     const status = statusOf(tone)
     const statusTextColor =
       toneTextColor(tone, theme.color) ?? theme.color.contentPrimary
-    const use = target && value !== null ? value / target : null
+    const usedPercent = value && productOf(value.exact, HUNDRED)
+    const usage = (decimals: number) => {
+      if (!usedPercent || !target) return null
+      const rounded = quotientToFixed(usedPercent, target.exact, decimals)
+      return rounded === null ? null : `${formatValue(rounded, { decimals })}%`
+    }
+    const use = usage(0)
+    const headroom =
+      value && target
+        ? comparableText(differenceOf(target.exact, value.exact))
+        : null
     const name = labelIdx >= 0 ? toLabel(row[labelIdx]) : valueName
     const details = (
       <>
         <dt>{valueName}</dt>
-        <dd>{formatValue(value, format)}</dd>
+        <dd>{valueText}</dd>
         {target !== null && (
           <>
             <dt>Limit</dt>
-            <dd>{formatValue(target, format)}</dd>
+            <dd>{targetText}</dd>
             <dt>Used</dt>
-            <dd>{formatValue(use, { kind: "percent", decimals: 1 })}</dd>
+            <dd>{usage(1) ?? "—"}</dd>
             <dt>Headroom</dt>
-            <dd>
-              {formatValue(value === null ? null : target - value, format)}
-            </dd>
+            <dd>{formatValue(headroom, format, headroomScale)}</dd>
           </>
         )}
         {notches.map((n) => (
@@ -347,16 +384,11 @@ export const Bullets = ({ read, visual, formats }: Props) => {
             </Status>
           )}
           <Figures>
-            {value === null ? "No measurement" : formatValue(value, format)}
+            {value === null ? "No measurement" : valueText}
             {value !== null && target !== null && (
-              <small> of {formatValue(target, format)}</small>
+              <small> of {targetText}</small>
             )}
-            {use !== null && (
-              <small>
-                {" "}
-                · {formatValue(use, { kind: "percent", decimals: 0 })}
-              </small>
-            )}
+            {use !== null && <small> · {use}</small>}
           </Figures>
         </Top>
         <Track>
@@ -364,9 +396,9 @@ export const Bullets = ({ read, visual, formats }: Props) => {
             <Notch key={n.value} style={{ left: pct(n.value) }} />
           ))}
           {value !== null && (
-            <Fill style={{ width: pct(value), background: color }} />
+            <Fill style={{ width: pct(value.position), background: color }} />
           )}
-          {target !== null && <Target style={{ left: pct(target) }} />}
+          {target !== null && <Target style={{ left: pct(target.position) }} />}
         </Track>
         <Details>{details}</Details>
         <Card data-card aria-hidden>

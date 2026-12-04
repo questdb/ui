@@ -28,6 +28,17 @@ describe("formatValue", () => {
     expect(formatValue(16_700_000_000, { compact: true })).toBe("16.7B")
   })
 
+  it("applies automatic decimals to an exact calculated fraction without a SQL scale", () => {
+    // Given a fraction larger than the safe integer range
+    const calculated = "9007199254740993.1350005"
+
+    // When the number format chooses its precision for a calculated result
+    const shown = formatValue(calculated, { kind: "number" }, "auto")
+
+    // Then both the whole digits and the last rounded decimal are exact
+    expect(shown).toBe("9,007,199,254,740,993.14")
+  })
+
   it("groups exact LONG and DECIMAL text without rounding it through a double", () => {
     expect(formatValue("9007199254740993", { kind: "number" })).toBe(
       "9,007,199,254,740,993",
