@@ -237,13 +237,10 @@ export type CellRefreshEngineOptions = {
   requestLimiter?: RequestLimiter
 }
 
-// Editor-only cells are never entries: charts are entries by mode, grids only
-// while they show (or expect) a result frame. The grid engine never
-// bootstraps — the first frame always comes from the run path.
 const coversEditorStatements = (
   result: CellResult | null | undefined,
   queries: string[],
-): result is CellResult =>
+): boolean =>
   result != null &&
   result.results.length === queries.length &&
   result.results.every(
@@ -251,6 +248,9 @@ const coversEditorStatements = (
       normalizeQueryText(entry.query) === normalizeQueryText(queries[i]),
   )
 
+// Editor-only cells are never entries: charts are entries by mode, grids only
+// while they show (or expect) a result frame. The grid engine never
+// bootstraps — the first frame always comes from the run path.
 const entryKindFor = (cell: NotebookCell): CellEntryKind | null => {
   if (cell.type === "markdown") return null
   if (cell.mode === "draw") return "chart"
@@ -679,11 +679,11 @@ export class CellRefreshEngine {
     })
   }
 
-  // After any event, a visible cell the foreground does not own re-reads each
-  // slot whose rows are not current and that does not hold its target — only
-  // when its frame covers the editor's statements (the SQL last Run). A round
-  // reading an older target is superseded; one reading current targets ends
-  // first, and its end reconciles again.
+  // A visible cell the foreground does not own re-reads stale results by
+  // statement identity unless the slot holds its target. Grids can carry
+  // executed results across edits. Charts reconcile a complete frame.
+  // A round reading an older target is superseded; one reading current
+  // targets ends first, and its end reconciles again.
   private reconcile(entry: Entry) {
     const { cellId } = entry
     const { queries, queriesKey, classifyBlock } = entry.state
@@ -700,7 +700,7 @@ export class CellRefreshEngine {
       return
     const keys = statementKeysFor(queries)
     const slots = keys.map((key) => this.slotTarget(cellId, key))
-    if (!coversEditorStatements(frame, queries)) {
+    if (entry.kind === "chart" && !coversEditorStatements(frame, queries)) {
       // A chart stopped before it drew anything draws for new values.
       const moved = slots.some((slot) => !holdsTarget(slot))
       if (entry.state.fetchCancelled && !entry.inFlight && moved)
@@ -716,11 +716,12 @@ export class CellRefreshEngine {
       this.abortRound(entry)
       entry.manualRefreshInFlight = false
     }
+    const results = resultsByKey(frame)
     const stale = new Set<StatementKey>()
     slots.forEach((slot, i) => {
       if (slot.desired === undefined || holdsTarget(slot)) return
       if (reading(i) === slot.desired) return
-      const read = this.observedBinding(frame.results[i], slot)
+      const read = this.observedBinding(results.get(keys[i]), slot)
       if (read !== undefined && read !== slot.desired) stale.add(keys[i])
     })
     if (stale.size === 0 || entry.inFlight || entry.manualRefreshInFlight)

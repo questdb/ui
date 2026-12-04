@@ -14,8 +14,7 @@
 // REFRESH_INVARIANT_SCENARIO='<json>' traces one scenario.
 //
 // 1. Liveness: a visible slot that shows rows read with other values than the
-//    current ones, that the user did not stop at those values, and whose cell
-//    still has the SQL of its last whole run, gets current rows.
+//    current ones and that the user did not stop at those values gets current rows.
 // 2. No needless work: the engine never re-reads a slot that already shows
 //    rows for the current values, and never reads one target twice.
 // 3. Stop holds: a slot the user stopped is not read again for the same
@@ -27,8 +26,7 @@
 //    and the rows on screen are the ones on disk.
 //
 // Documented exceptions, not violations: a hidden cell refreshes when it is
-// revealed; Apply in the Variables popover re-runs nothing; a cell whose
-// last run covered only some of its statements is not refreshed; cells with
+// revealed; Apply in the Variables popover re-runs nothing; cells with
 // auto-refresh are exempt from 2 and 3 (their ticks re-read on purpose).
 import { renderHook } from "@testing-library/react"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
@@ -322,7 +320,6 @@ class World {
   slots = new Map<string, SlotRecord>()
   completed = new Map<string, number>()
   ran = new Map<string, Set<string>>()
-  lastFullRun = new Map<string, string[] | null>()
   eventIndex = -1
   nextSid = 0
   nextRequest = 0
@@ -349,10 +346,6 @@ class World {
       })
       if (cellSpec.kind === "grid") {
         this.ran.set(id, new Set(stmts.map((s) => norm(stmtText(s)))))
-        this.lastFullRun.set(
-          id,
-          stmts.map((s) => norm(stmtText(s))),
-        )
       }
       if (hasSnapshot) {
         const vars = cellSpec.snapshot === "stale" ? STALE_VARS : INITIAL_VARS
@@ -630,15 +623,6 @@ class World {
     for (const cell of this.cells) {
       if (!this.visible.has(cell.id) || !cell.result) continue
       const stmts = this.stmts.get(cell.id) ?? []
-      if (this.kinds.get(cell.id) === "grid") {
-        const full = this.lastFullRun.get(cell.id)
-        if (
-          !full ||
-          full.join("\u0001") !==
-            stmts.map((s) => norm(stmtText(s))).join("\u0001")
-        )
-          continue
-      }
       for (const stmt of stmts) {
         const shown = this.observed(cell, stmt)
         if (shown === undefined) continue
@@ -1053,18 +1037,7 @@ const applyEvent = async (world: World, event: HarnessEvent) => {
       world.explicitRefresh(ranStmts.map((s) => s.sid))
       const controller = event.agent ? new AbortController() : undefined
       if (controller) mount.agent = { cellId, controller }
-      const valueAtStart = world.cell(cellId)?.value
-      const runStmts = ranStmts.map((s) => norm(stmtText(s)))
-      void mount.runCellNow(cellId, sql, controller?.signal).then((outcome) => {
-        if (!outcome.result || mount !== world.mount) return
-        const cell = world.cell(cellId)
-        world.lastFullRun.set(
-          cellId,
-          event.scope === "whole" && cell?.value === valueAtStart
-            ? runStmts
-            : null,
-        )
-      })
+      void mount.runCellNow(cellId, sql, controller?.signal)
       return
     }
     case "stopSlot": {
@@ -1360,6 +1333,25 @@ describe("variable refresh invariants", () => {
   it(
     "1: an auto-refresh cell whose first tick beats its snapshot load never checks the restored bindings",
     holdsFor({ cells: [grid(["@b"], "stale", "1m")], events: [] }),
+  )
+
+  it.each([0, 1])(
+    "1: a retained grid slot refreshes after an edit to sibling %s",
+    async (pick) => {
+      // Given a visible grid showing results from a two-statement Run
+      const cells = [grid(["@a", "@a"])]
+      const events: HarnessEvent[] = [LOADED]
+
+      // When either sibling is replaced and the user then selects a new value
+      events.push(
+        { t: "edit", cell: 0, kind: "modify", pick, expr: "@a" },
+        { t: "wait", ms: 350 },
+        click("a", "'y'"),
+      )
+
+      // Then the retained slot gets current rows and the edited slot stays idle
+      expect(await runScenario({ cells, events })).toEqual([])
+    },
   )
 
   it(

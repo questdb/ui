@@ -3975,8 +3975,9 @@ describe("CellRefreshEngine", () => {
     })
 
     it.each([100, 400])(
-      "rechecks stale restored grid SQL on reveal after %d ms",
+      "refreshes a retained snapshot on reveal after %d ms once the edit settles",
       async (delay) => {
+        // Given a hidden grid with a stale restored result
         const original = "select @desk"
         const cell: NotebookCell = {
           id: "g1",
@@ -3987,20 +3988,38 @@ describe("CellRefreshEngine", () => {
         }
         const frame = gridFrame([original])
         deps.statementBinding.mockReturnValue("new")
-        deps.resultBinding.mockReturnValue("old")
+        deps.resultBinding.mockImplementation((result) =>
+          result.type === "dql" ? (result.effectiveQuery ?? "old") : undefined,
+        )
+        deps.executeSingle.mockResolvedValue({
+          ...dqlResult(original),
+          effectiveQuery: "new",
+        })
         harness.beginLoadOnRequest()
         engine.sync([cell])
         engine.requestHydrate(cell.id)
         harness.settleLoad(cell.id, frame)
         expect(deps.executeSingle).not.toHaveBeenCalled()
 
+        // When a statement is appended and the grid is then revealed
         engine.sync([
           { ...cell, value: `${original}; select 42`, result: frame },
         ])
         await vi.advanceTimersByTimeAsync(delay)
         engine.setVisible(cell.id, true)
         await flushAsync()
-        expect(deps.executeSingle).not.toHaveBeenCalled()
+
+        // Then a pending edit defers the refresh to the end of the debounce
+        if (delay === 100) {
+          expect(deps.executeSingle).not.toHaveBeenCalled()
+          await vi.advanceTimersByTimeAsync(300)
+        }
+        expect(deps.executeSingle.mock.calls.map(([sql]) => sql)).toEqual([
+          original,
+        ])
+        expect(cellResults.get(cell.id)?.results).toMatchObject([
+          { query: original, effectiveQuery: "new" },
+        ])
       },
     )
 
@@ -4228,51 +4247,101 @@ describe("CellRefreshEngine", () => {
       expect(deps.executeSingle).toHaveBeenCalledTimes(1)
     })
 
-    it("drops a pending variable refresh when the foreground Run is stopped", async () => {
-      const sql = "select @desk"
-      const grid = gridCell("g1", sql, [sql], false)
-      deps.statementBinding.mockReturnValue("Paris")
-      syncOnScreen([grid])
-      await flushAsync()
-      engine.noteRunStarted("g1")
-      selectValues("Tokyo")
-      engine.noteCellStopped("g1")
-      engine.noteRunFinished("g1", grid)
-      await flushAsync()
-      expect(deps.executeSingle).not.toHaveBeenCalled()
-    })
-
-    it("does not replace a partial Run result when redeeming a variable refresh", async () => {
-      const fullSql = "select 1; select @desk"
-      const partial = gridCell("g1", fullSql, ["select 1"], false)
-      deps.statementBinding.mockReturnValue("Paris")
-      syncOnScreen([partial])
-      await flushAsync()
-      engine.noteRunStarted("g1")
-      selectValues("Tokyo")
-
-      // The foreground Run only executed the first statement.
-      engine.noteRunFinished("g1", partial)
-      await flushAsync()
-      expect(deps.executeSingle).not.toHaveBeenCalled()
-    })
-
-    it.each([true, false])(
-      "does not execute statements appended during a Run (editor synced: %s)",
-      async (synced) => {
+    it.each(["complete", "partial"])(
+      "holds a pending variable refresh on a %s grid when the foreground Run is stopped",
+      async (kind) => {
+        // Given a foreground Run and a new variable selection
         const sql = "select @desk"
-        const grid = gridCell("g1", sql, [sql], false)
+        const value = kind === "partial" ? `${sql}; select @desk as unrun` : sql
+        const grid = gridCell("g1", value, [sql], false)
         deps.statementBinding.mockReturnValue("Paris")
         syncOnScreen([grid])
         await flushAsync()
         engine.noteRunStarted("g1")
         selectValues("Tokyo")
 
-        const edited = { ...grid, value: `${sql}; select 42` }
-        if (synced) syncOnScreen([edited])
-        engine.noteRunFinished("g1", edited)
+        // When the foreground Run is stopped
+        engine.noteCellStopped("g1")
+        engine.noteRunFinished("g1", grid)
         await flushAsync()
+
+        // Then the retained rows and the stopped target stay in place
         expect(deps.executeSingle).not.toHaveBeenCalled()
+        expect(cellResults.get("g1")).toBe(grid.result)
+
+        // When the user selects the same value again, only the retained SQL reads it
+        deps.executeSingle.mockResolvedValue({
+          ...dqlResult(sql),
+          dataset: [["Tokyo", 2]],
+          effectiveQuery: "Tokyo",
+        })
+        engine.refreshStale(() => true)
+        await flushAsync()
+        expect(deps.executeSingle.mock.calls.map(([query]) => query)).toEqual([
+          sql,
+        ])
+        expect(cellResults.get("g1")?.results).toMatchObject([
+          { query: sql, dataset: [["Tokyo", 2]], effectiveQuery: "Tokyo" },
+        ])
+      },
+    )
+
+    it("does not replace a partial Run result when redeeming a variable refresh", async () => {
+      // Given only the statement independent of the variable has run
+      const dependent = "select @desk"
+      const fullSql = `select 1; ${dependent}`
+      const partial = gridCell("g1", fullSql, ["select 1"], false)
+      let selected = "Paris"
+      deps.statementBinding.mockImplementation((sql) =>
+        sql === dependent ? selected : undefined,
+      )
+      syncOnScreen([partial])
+      await flushAsync()
+      engine.noteRunStarted("g1")
+
+      // When the variable changes and the foreground Run ends
+      selected = "Tokyo"
+      engine.variablesChanged()
+      engine.noteRunFinished("g1", partial)
+      await flushAsync()
+
+      // Then there are no stale rows and the unrun statement stays idle
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+      expect(cellResults.get("g1")).toBe(partial.result)
+    })
+
+    it.each([true, false])(
+      "refreshes only the retained statement after an append during Run (editor synced: %s)",
+      async (synced) => {
+        // Given a foreground Run using the previous selection
+        const sql = "select @desk"
+        const grid = gridCell("g1", sql, [sql], false)
+        deps.statementBinding.mockReturnValue("Paris")
+        syncOnScreen([grid])
+        await flushAsync()
+        engine.noteRunStarted("g1")
+
+        // When a statement is appended and the selected value changes
+        const edited = { ...grid, value: `${sql}; select @desk as unrun` }
+        if (synced) syncOnScreen([edited])
+        selectValues("Tokyo")
+        if (synced) await vi.advanceTimersByTimeAsync(350)
+        expect(deps.executeSingle).not.toHaveBeenCalled()
+
+        // Then the handoff refreshes only the retained result after the edit settles
+        deps.executeSingle.mockResolvedValue({
+          ...dqlResult(sql),
+          dataset: [["Tokyo", 2]],
+          effectiveQuery: "Tokyo",
+        })
+        engine.noteRunFinished("g1", edited)
+        await vi.advanceTimersByTimeAsync(350)
+        expect(deps.executeSingle.mock.calls.map(([query]) => query)).toEqual([
+          sql,
+        ])
+        expect(cellResults.get("g1")?.results).toMatchObject([
+          { query: sql, dataset: [["Tokyo", 2]], effectiveQuery: "Tokyo" },
+        ])
       },
     )
 
