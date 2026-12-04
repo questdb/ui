@@ -54,7 +54,7 @@ const CaptureChat = () => {
 
 const SUGGESTION = "SELECT 42"
 const SCRIPT_RUNNING =
-  "A script is running in the editor. Apply the suggestion once it finishes."
+  "A script is running. Apply the suggestion once it finishes."
 const TEXT = {
   script: "select 1;\nselect 2;",
   other: "select 'other';",

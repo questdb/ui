@@ -373,15 +373,15 @@ describe("schema tree: Query action", () => {
       cy.get(".chrome-tab[active]").should(
         "have.attr",
         "data-tab-title",
-        "Script",
+        "Script – notebook",
       )
-      cy.getEditorTabs().should("have.length", existing ? 2 : 1)
+      cy.getEditorTabs().should("have.length", existing ? 3 : 2)
       cy.then(() => release())
       cy.getByDataHook("editor-tabs").should("exist")
-      cy.getByDataHook("notifications-collapsed").should(
-        "contain",
-        "2 successful",
-      )
+      notebookCells()
+        .eq(1)
+        .find('[data-hook="grid-row"]')
+        .should("contain", "2")
 
       // And Query works again once the script finishes
       tableRow("query_action_trades")
@@ -398,7 +398,7 @@ describe("schema tree: Query action", () => {
         "have.attr",
         "active",
       )
-      cy.getEditorTabs().should("have.length", 2)
+      cy.getEditorTabs().should("have.length", 3)
       notebookCells().last().should("contain", "2 rows")
     })
   }

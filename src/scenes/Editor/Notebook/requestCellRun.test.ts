@@ -47,6 +47,14 @@ const RUN_KINDS: Array<{
     whileRunning: "leaves",
   },
   {
+    // A monitoring dashboard's first run, or a script's parallel run of a
+    // shared link's reads: the console's own runs that stop with a signal.
+    run: "the console's automatic run with a signal",
+    signal: new AbortController().signal,
+    gate: { kind: "autoRun", initiator: "user" },
+    whileRunning: "leaves",
+  },
+  {
     run: "the agent's automatic run",
     signal: new AbortController().signal,
     gate: { kind: "autoRun" },
@@ -126,6 +134,36 @@ describe("requestCellRun", () => {
         started: execute.mock.calls.length === 1,
         dismissed: onDismiss.mock.calls.length === 1,
       }).toEqual(WHILE_RUNNING[kind.whileRunning])
+    },
+  )
+
+  it.each(RUN_KINDS.filter(({ whileRunning }) => whileRunning === "leaves"))(
+    "leaves a cell whose user's run waits for the user's answer to $run",
+    (kind) => {
+      // Given a cell whose run is in flight, and the user's new run of it
+      // waiting for the user to confirm the cancel
+      const questExecution = new QueryExecutionManager()
+      const abortRunning = vi.fn()
+      questExecution.requestExecution({
+        abort: abortRunning,
+        bufferId: 1,
+        execute: vi.fn(),
+        queryKey: RUNNING_KEY,
+        scopeKey: SCOPE_KEY,
+      })
+      const usersRun = requestNewRun(questExecution, {})
+
+      // When the console's automatic run of it is requested
+      const { execute, onDismiss } = requestNewRun(questExecution, kind)
+
+      // Then the automatic run is dropped, and the run in flight and the
+      // user's question are left as they were
+      expect(onDismiss).toHaveBeenCalledOnce()
+      expect(execute).not.toHaveBeenCalled()
+      expect(abortRunning).not.toHaveBeenCalled()
+      expect(usersRun.onDismiss).not.toHaveBeenCalled()
+      expect(questExecution.isDialogOpen()).toBe(true)
+      expect(questExecution.getPending(SCOPE_KEY)?.queryKey).toBe(NEW_KEY)
     },
   )
 })

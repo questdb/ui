@@ -29,8 +29,11 @@ export const win = window as unknown as BridgeTestWindow
 
 // Mounts MCPBridgeProvider behind a pairing deep link and a fake bridge
 // socket, with QuestDB answered by a stubbed fetch; resolves once the pairing
-// consent dialog is up.
-export const mountBridge = async (permissions?: Permissions) => {
+// consent dialog is up. `children` render inside the bridge provider.
+export const mountBridge = async (
+  permissions?: Permissions,
+  children?: React.ReactNode,
+) => {
   const fetch = vi.fn((input: RequestInfo | URL) =>
     Promise.resolve(
       Response.json(
@@ -66,6 +69,7 @@ export const mountBridge = async (permissions?: Permissions) => {
       <LocalStorageProvider>
         <MCPBridgeProvider>
           <MCPBridgeStatus />
+          {children}
         </MCPBridgeProvider>
       </LocalStorageProvider>
     </Provider>,

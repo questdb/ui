@@ -5,7 +5,11 @@ import type { StatementFrame } from "../statementIdentity"
 
 export type SlotRefreshChannel = Pick<
   CellFetchState,
-  "slotFetching" | "slotErrors" | "slotVerifiedAt" | "slotVerifiedTimings"
+  | "slotFetching"
+  | "manualGridRefresh"
+  | "slotErrors"
+  | "slotVerifiedAt"
+  | "slotVerifiedTimings"
 >
 
 // One tab's view model. Tabs follow the editor's statement list, not the
@@ -15,7 +19,7 @@ export type StatementSlotView = {
   key: string
   sql: string
   result: SingleQueryResult | null
-  refreshing: boolean
+  refreshing: "manual" | "background" | null
   refreshError?: string
   // The status line's time: when the slot's rows were fetched, or the later
   // poll that verified them unchanged.
@@ -23,6 +27,15 @@ export type StatementSlotView = {
   // Matches fetchedAt, rather than the older result frame when rows are equal.
   timings: Timings | undefined
 }
+
+// A manual round always shows progress. A background poll keeps a slot's
+// settled status (rows, or the last refresh error) steady; a slot with
+// nothing settled to show waits for the poll instead of reading "Not run".
+export const showsRefreshProgress = (slot: StatementSlotView): boolean =>
+  slot.refreshing === "manual" ||
+  (slot.refreshing === "background" &&
+    slot.result === null &&
+    slot.refreshError === undefined)
 
 const resultFetchedAt = (result: SingleQueryResult | null) =>
   result !== null && "fetchedAt" in result ? result.fetchedAt : undefined
@@ -52,7 +65,11 @@ export const buildStatementSlotViews = (
       sql: slot.sql,
       result: slot.result,
       timings,
-      refreshing: fetchState?.slotFetching.has(slot.key) ?? false,
+      refreshing: fetchState?.slotFetching.has(slot.key)
+        ? fetchState.manualGridRefresh
+          ? "manual"
+          : "background"
+        : null,
       ...(refreshError !== undefined ? { refreshError } : {}),
       ...(fetchedAt !== undefined ? { fetchedAt } : {}),
     }

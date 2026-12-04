@@ -94,7 +94,7 @@ const LatestNotification = styled.div`
   display: flex;
   cursor: text;
   align-items: stretch;
-  width: calc(100% - 10rem);
+  min-width: 0;
 `
 
 const TerminalBoxIcon = styled(TerminalBox)`
@@ -202,7 +202,7 @@ const Notifications = ({
         </LatestNotification>
         {(bufferNotifications.length > 0 || !isMinimized) && (
           <Button
-            variant={isMinimized ? "secondary" : "ghost"}
+            variant="ghost"
             onClick={toggleMinimized}
             aria-label={isMinimized ? "Expand log" : "Collapse log"}
             aria-expanded={!isMinimized}

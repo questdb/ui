@@ -59,6 +59,8 @@ export type QueryStateShape = Readonly<{
   tables: Table[]
   columns: Record<string, InformationSchemaColumn[]>
   result?: QueryRawResult
+  resultSource?: { bufferId?: number; fetchedAt: number }
+  executionCounts?: Record<string, number>
   running: RunningType
   queryNotifications: Record<
     NotificationNamespaceKey,
@@ -77,6 +79,8 @@ export enum QueryAT {
   UPDATE_NOTIFICATION_KEYS = "QUERY/UPDATE_NOTIFICATION_KEYS",
   MOVE_NOTIFICATION_NAMESPACE = "QUERY/MOVE_NOTIFICATION_NAMESPACE",
   SET_RESULT = "QUERY/SET_RESULT",
+  RECORD_QUERY_EXECUTION = "QUERY/RECORD_QUERY_EXECUTION",
+  CLEAR_QUERY_EXECUTIONS = "QUERY/CLEAR_QUERY_EXECUTIONS",
   STOP_RUNNING = "QUERY/STOP_RUNNING",
   TOGGLE_RUNNING = "QUERY/TOGGLE_RUNNING",
   SET_TABLES = "QUERY/SET_TABLES",
@@ -109,6 +113,7 @@ type RemoveNotificationAction = Readonly<{
 
 type SetResultAction = Readonly<{
   payload: QueryRawResult | undefined
+  source?: { bufferId?: number; fetchedAt: number }
   type: QueryAT.SET_RESULT
 }>
 
@@ -173,6 +178,8 @@ type SetQueriesToRunAction = Readonly<{
 }>
 
 export type QueryAction =
+  | { type: QueryAT.RECORD_QUERY_EXECUTION; payload: string }
+  | { type: QueryAT.CLEAR_QUERY_EXECUTIONS }
   | AddNotificationAction
   | CleanupNotificationsAction
   | CleanupBufferNotificationsAction

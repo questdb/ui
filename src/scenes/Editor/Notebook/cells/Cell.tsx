@@ -4,7 +4,11 @@ import { color } from "../../../../utils"
 import { Editor } from "@monaco-editor/react"
 import { QuestDBLanguageName, stripSQLComments } from "../../Monaco/utils"
 import { QuestContext } from "../../../../providers/QuestProvider"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookState,
+} from "../NotebookProvider"
 import { CellDragHeader } from "./CellDragHeader"
 import { CellRunDrawToggles } from "./CellRunDrawToggles"
 import { CellWideActions } from "./CellWideActions"
@@ -52,7 +56,7 @@ import { useCellResultStatus } from "../resultHydration/CellResultHydrationConte
 import { EditorShimmer } from "../cellVirtualization/EditorShimmer"
 import { useValidateWithGlobals } from "../globals/useValidateWithGlobals"
 import { useCellRunActions } from "./useCellRunActions"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useCellResizeOrchestration } from "./useCellResizeOrchestration"
 import { CellBottomContent } from "./CellBottomContent"
@@ -141,9 +145,13 @@ const CellInner: React.FC<Props> = ({
 }) => {
   const { setCellChartConfig, clearCellResult, updateCell, setFocusedCell } =
     useNotebookActions()
+  const { batchRun } = useNotebookState()
+  const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
+  const inBatch = batchIndex !== -1
   const theme = useTheme()
   const { quest } = React.useContext(QuestContext)
   const bufferIdForEvents = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry(cell.id)
   const isDrawMode = cell.mode === "draw"
 
   const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
@@ -187,9 +195,9 @@ const CellInner: React.FC<Props> = ({
   const showBottomSlot = paneLayout !== "editor"
   const isSplit = paneLayout === "split"
   const isCellBusy = isRunning || (isDrawMode && chartLoading)
-  const runActive = !isDrawMode && doubleView
+  const runActive = !isDrawMode && (cell.result != null || expectingResult)
   const view = resolveCellView(cell)
-  const canRun = !!stripSQLComments(cell.value).trim()
+  const canRun = !inBatch && !!stripSQLComments(cell.value).trim()
   const effectiveAutoRefresh = resolveAutoRefresh(
     cell.autoRefresh,
     autoRefreshDefault,
@@ -313,7 +321,8 @@ const CellInner: React.FC<Props> = ({
 
   // Stop exists for the first run or the first chart fetch only: a refresh
   // keeps its rows or frame on screen and never locks the cell.
-  const showStopButton = isDrawMode ? chartStopVisible : isGridLoading
+  const showStopButton =
+    !inBatch && (isDrawMode ? chartStopVisible : isGridLoading)
 
   const isExternalSyncRef = useRef(false)
 
@@ -554,6 +563,7 @@ const CellInner: React.FC<Props> = ({
               onMount={handleRevealMount}
               onChange={handleEditorChange}
               options={{
+                readOnly: inBatch,
                 useShadowDOM: false,
                 automaticLayout: true,
                 occurrencesHighlight: "off",
@@ -618,6 +628,7 @@ const CellInner: React.FC<Props> = ({
           pane's own height instead of borrowing the editor allocation. */}
       {showBottomSlot && (
         <BottomSlot
+          data-hook="notebook-cell-result-pane"
           ref={resultRef}
           $spotlight={isMaximized}
           style={

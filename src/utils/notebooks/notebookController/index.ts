@@ -84,6 +84,7 @@ export const withBoundNotebookReadOnly = async <T>(
 
 // === Consumer API — the AI-tool / read layers use only these ================
 export { getController } from "./notebookControllerUtils"
+export { getMountEpoch } from "./bufferOwnership"
 export type {
   CellRefreshView,
   NotebookController,

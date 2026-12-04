@@ -6,11 +6,18 @@ import {
   chatServer,
   fixtures,
   getAllByHook,
+  getByHook,
+  queryByHook,
+  gate,
 } from "./support/chatHarness"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { waitFor } from "@testing-library/react"
+import { act, fireEvent, waitFor } from "@testing-library/react"
+import Dexie from "dexie"
 import { db } from "../../../src/store/db"
+import { aiConversationStore } from "../../../src/store/aiConversations"
+import { useAIConversation } from "../../../src/providers/AIConversationProvider"
+import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
 import { bufferStore, makeBuffer } from "../../../src/store/buffers"
 import {
   useEditor,
@@ -23,6 +30,211 @@ const CaptureEditor = () => {
   editor = useEditor()
   return null
 }
+
+const mountDashboardChat = async () => {
+  await db.buffers.clear()
+  if (!(await bufferStore.getActiveId())) {
+    await db.editor_settings.add({ key: "activeBufferId", value: 0 })
+  }
+  const dashboard = await db.buffers.add(
+    makeBuffer({
+      label: "trades · monitoring",
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "health", position: 0, value: "select 1" }],
+      },
+      templateId: monitoringTemplateId("table"),
+      monitoring: { target: { kind: "table", name: "trades" } },
+    }),
+  )
+  await db.buffers.add(
+    makeBuffer({ label: "SQL", value: "select 2", position: 1 }),
+  )
+  await bufferStore.setActiveId(dashboard)
+  let open: (() => Promise<void>) | undefined
+  const OpenNotebookChat = () => {
+    const { openNotebookChat } = useAIConversation()
+    open = () => openNotebookChat(dashboard)
+    return null
+  }
+  renderChat(
+    "openai",
+    <>
+      <CaptureEditor />
+      <OpenNotebookChat />
+    </>,
+    undefined,
+    { withEditor: true },
+  )
+  await waitFor(() => expect(editor?.activeBuffer.id).toBe(dashboard))
+  await act(async () => open!())
+  await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
+  const [meta] = await aiConversationStore.getAllMetas()
+  expect(meta).toMatchObject({
+    notebookBufferId: dashboard,
+    hasMessages: false,
+  })
+  return { dashboard, conversationId: meta.id }
+}
+
+describe("the first prompt in a monitoring dashboard chat", () => {
+  it("locks Send before the first save and preserves a second draft", async () => {
+    // Given an empty bound chat and a held first IndexedDB write
+    const answer = gate()
+    const server = chatServer("openai", [
+      async () => {
+        await answer.promise
+        return fixtures.createFinalResponse("openai", "It shows table health.")
+      },
+    ])
+    const { conversationId } = await mountDashboardChat()
+    const write = gate()
+    const put = db.ai_conversation_messages.put.bind(
+      db.ai_conversation_messages,
+    )
+    const save = vi.spyOn(db.ai_conversation_messages, "put")
+    save.mockImplementationOnce((...args) =>
+      Dexie.Promise.resolve(Dexie.waitFor(write.promise)).then(() =>
+        put(...args),
+      ),
+    )
+    const first = "What does this dashboard show?"
+    const second = "Which readings should I watch?"
+
+    try {
+      // When the user submits, then types another draft and presses Enter
+      const input = getByHook("chat-input-textarea")
+      fireEvent.change(input, { target: { value: first } })
+      fireEvent.keyDown(input, { key: "Enter" })
+      expect(getByHook("chat-send-button")).toBeDisabled()
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      expect(input).toHaveValue(first)
+      fireEvent.change(input, { target: { value: second } })
+      fireEvent.keyDown(input, { key: "Enter" })
+
+      // Then the second draft stays put and Stop is not shown before dispatch
+      expect(input).toHaveValue(second)
+      expect(getByHook("chat-send-button")).toBeDisabled()
+      expect(queryByHook("chat-stop-button")).not.toBeInTheDocument()
+      expect(server.requests).toHaveLength(0)
+
+      await write.release()
+      await waitFor(() => expect(server.requests).toHaveLength(1))
+      expect(getByHook("chat-stop-button")).toBeVisible()
+      expect(getByHook("chat-message-user")).toHaveTextContent(first)
+    } finally {
+      await write.release()
+      await answer.release()
+    }
+
+    await waitFor(() => {
+      expect(getByHook("chat-input-textarea")).toHaveValue(second)
+      expect(getByHook("chat-send-button")).toBeEnabled()
+    })
+    expect(server.requests).toHaveLength(1)
+    expect(getAllByHook("chat-message-user")).toHaveLength(1)
+    expect(
+      (await aiConversationStore.getMessages(conversationId))
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual([expect.stringContaining(first)])
+  })
+
+  it("keeps the dashboard if the first prompt was sent and the reply is pending", async () => {
+    // Given a new bound chat and a provider reply held at the network boundary
+    const answer = gate()
+    const server = chatServer("openai", [
+      async () => {
+        await answer.promise
+        return fixtures.createFinalResponse("openai", "It shows table health.")
+      },
+    ])
+    const { dashboard, conversationId } = await mountDashboardChat()
+    const prompt = "What does this dashboard show?"
+    try {
+      // When the user sends the first prompt and closes the dashboard
+      await sendMessage(prompt)
+      await waitFor(() => expect(server.requests).toHaveLength(1))
+      expect(await aiConversationStore.getMeta(conversationId)).toMatchObject({
+        hasMessages: true,
+      })
+      const [savedPrompt, ...remaining] =
+        await aiConversationStore.getMessages(conversationId)
+      expect(savedPrompt?.role).toBe("user")
+      expect(savedPrompt?.content).toContain(prompt)
+      expect(remaining).toEqual([])
+      await act(async () => editor!.closeBuffer(dashboard))
+
+      // Then the original notebook is recoverable and the chat stays attached
+      expect((await bufferStore.getById(dashboard))?.archived).toBe(true)
+    } finally {
+      await answer.release()
+      if (server.requests.length > 0) {
+        await waitFor(() =>
+          expect(queryByHook("chat-stop-button")).not.toBeInTheDocument(),
+        )
+      }
+    }
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMessages(conversationId)).map(
+          (message) => message.role,
+        ),
+      ).toEqual(["user", "assistant"]),
+    )
+    expect(
+      (await aiConversationStore.getMeta(conversationId))?.notebookBufferId,
+    ).toBe(dashboard)
+    expect(getByHook("chat-input-textarea")).toHaveValue("")
+  })
+
+  it("does not send when the first notebook message cannot be stored", async () => {
+    // Given an empty bound chat and a failure at the storage boundary
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Unexpected reply."),
+    ])
+    const { dashboard, conversationId } = await mountDashboardChat()
+    vi.spyOn(db.ai_conversation_messages, "put").mockRejectedValueOnce(
+      new Error("Could not save message"),
+    )
+
+    // When the user tries to send
+    const prompt = "What does this dashboard show?"
+    await sendMessage(prompt)
+
+    // Then the failed write keeps the draft and does not start a provider request
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent("Failed to save conversation"),
+    )
+    expect(getByHook("chat-input-textarea")).toHaveValue(prompt)
+    expect(getByHook("chat-send-button")).toBeEnabled()
+    expect(server.requests).toHaveLength(0)
+    expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
+    expect(
+      (await aiConversationStore.getMeta(conversationId))?.hasMessages,
+    ).toBe(false)
+    await act(async () => editor!.closeBuffer(dashboard))
+    expect(await bufferStore.getById(dashboard)).toBeUndefined()
+  })
+
+  it("does not start a new bound chat turn if the dashboard was already discarded", async () => {
+    // Given the untouched dashboard's close finished before its chat sent a prompt
+    const server = chatServer("openai", [])
+    const { dashboard, conversationId } = await mountDashboardChat()
+    await act(async () => editor!.closeBuffer(dashboard))
+    expect(await bufferStore.getById(dashboard)).toBeUndefined()
+
+    // When the user sends a first prompt from the still-open chat panel
+    await sendMessage("What does this dashboard show?")
+
+    // Then the chat does not persist a turn attached to the deleted ID
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent("Failed to save conversation"),
+    )
+    expect(server.requests).toHaveLength(0)
+    expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
+  })
+})
 
 // The text of the last user message in a request to the provider.
 const lastUserMessage = (body: Record<string, unknown>) => {

@@ -3,6 +3,12 @@ import type { MutableRefObject } from "react"
 import type { useEditor } from "../../../providers/EditorProvider"
 import type { NotebookCell, NotebookSettings } from "../../../store/notebook"
 import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
+import {
+  commitView,
+  partsOf,
+  readNotebookBufferMeta,
+} from "../../../utils/notebooks/notebookDexieView"
+import { getMountEpoch } from "../../../utils/notebooks/notebookController"
 import { buildPersistPayload as buildPersistPayloadPure } from "./notebookUtils"
 
 const PERSIST_DEBOUNCE_MS = 300
@@ -132,6 +138,37 @@ export const useNotebookPersistence = ({
     )
   }, [buildPayload, preview])
 
+  const persistInterruptedRun = useCallback(
+    (cellId: string, sql: string, error: string, mountEpoch: number) => {
+      if (getMountEpoch(bufferId) !== mountEpoch) return Promise.resolve()
+      // The auth teardown can unmount the provider before the request
+      // settles. Queue the patch after the running cell's write and before
+      // any subsequent mount reads the notebook.
+      flushPending()
+      return enqueueBufferTask(bufferId, async () => {
+        const meta = await readNotebookBufferMeta(bufferId)
+        if (meta.kind !== "ok") return
+        const cell = meta.view.cells.find(({ id }) => id === cellId)
+        if (
+          !cell ||
+          cell.value !== sql ||
+          cell.lastRunStatus !== "cancelled" ||
+          cell.lastRunError !== undefined
+        ) {
+          return
+        }
+        const parts = partsOf(meta.view)
+        await commitView(bufferId, {
+          ...parts,
+          cells: parts.cells.map((item) =>
+            item === cell ? { ...item, lastRunError: error } : item,
+          ),
+        })
+      })
+    },
+    [bufferId, flushPending],
+  )
+
   useEffect(() => {
     return () => {
       flushPending()
@@ -151,5 +188,10 @@ export const useNotebookPersistence = ({
     }
   }, [flushPending])
 
-  return { persistCells, persistImmediately, persistDebounced }
+  return {
+    persistCells,
+    persistImmediately,
+    persistDebounced,
+    persistInterruptedRun,
+  }
 }

@@ -23,6 +23,11 @@ const cancelledVerdict = (cause: RunCancellation): ConsoleRunVerdict => {
     case "notebook_archived":
     case "notebook_deleted":
       return "settled"
+    // A script the user started owns the cell and runs it, as a newer run
+    // would. Only an agent's run meets such a cell: the console's automatic
+    // runs never target the cells of a script.
+    case "script_running":
+      return "settled"
     case "notebook_left":
     case "agent_switched":
       return "retry"

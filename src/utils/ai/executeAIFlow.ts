@@ -153,6 +153,8 @@ export type AIFlowCallbacks = {
   addMessage: (
     message: Omit<ConversationMessage, "id"> & { id?: string },
   ) => void
+  // Acknowledge the user turn only after any required save and transcript add.
+  onUserMessageAccepted?: () => void
   removeMessages?: (messageIdsToRemove: string[]) => void
   updateMessage: (
     conversationId: string,
@@ -166,6 +168,10 @@ export type AIFlowCallbacks = {
   ) => void
   setIsStreaming: (streaming: boolean) => void
   persistMessages: (conversationId: string) => Promise<void>
+  persistFirstNotebookMessage?: (
+    conversationId: ConversationId,
+    message: ConversationMessage,
+  ) => Promise<boolean>
   updateConversationName?: (
     conversationId: string,
     name: string,
@@ -470,7 +476,8 @@ export async function executeAIFlow(
     }
   }
 
-  callbacks.addMessage({
+  const message: ConversationMessage = {
+    id: crypto.randomUUID(),
     role: "user",
     content: userMsg.content,
     timestamp: Date.now(),
@@ -485,7 +492,15 @@ export async function executeAIFlow(
     ...(userMsg.displayHealthIssueData && {
       displayHealthIssueData: userMsg.displayHealthIssueData,
     }),
-  })
+  }
+  if (
+    callbacks.persistFirstNotebookMessage &&
+    !(await callbacks.persistFirstNotebookMessage(conversationId, message))
+  ) {
+    return { success: false }
+  }
+  callbacks.addMessage(message)
+  callbacks.onUserMessageAccepted?.()
 
   // Create turn anchor — first assistant message of this turn
   const anchorMessageId = crypto.randomUUID()

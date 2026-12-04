@@ -100,6 +100,13 @@ describe("the notes of a cancelled run", () => {
       words: /a newer run of this cell started/,
       notStartedNextStep: /get_notebook_state.*safe to re-run/,
     },
+    // The cell belongs to the user's script until it ends, so the agent waits
+    // for it before it re-reads or re-runs the cell.
+    script_running: {
+      words: /a script the user started/,
+      notStartedNextStep:
+        /Wait for the script to finish, then .*get_notebook_state/,
+    },
     cancelled: {
       words: /was cancelled/,
       notStartedNextStep: /get_notebook_state.*safe to re-run/,

@@ -34,7 +34,7 @@ import styled, { useTheme } from "styled-components"
 import { DiffEditor, Editor as MonacoEditor } from "@monaco-editor/react"
 
 import { PaneWrapper, PaneContent, Box, Button, Key } from "../../components"
-import { useKeyPress } from "../../hooks"
+import { usePendingDiffEscape } from "./usePendingDiffEscape"
 
 import Monaco from "./Monaco"
 import { Tabs } from "./Monaco/tabs"
@@ -65,6 +65,7 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { getLastTurnWithUnactionedDiff } from "../../utils/ai/turnView"
 import { getMonacoThemeName } from "../../utils/monacoInit"
+import { useSharedNotebookLink } from "./useSharedNotebookLink"
 
 type Props = Readonly<{
   style?: CSSProperties
@@ -181,6 +182,7 @@ const Editor = ({
   const dispatch = useDispatch()
   const { activeBuffer, addBuffer, cleanupExecutionRefs, executionRefs } =
     useEditor()
+  const hasSharedNotebookLink = useSharedNotebookLink()
   const {
     chatWindowState,
     getConversationMeta,
@@ -231,7 +233,7 @@ const Editor = ({
 
   useEffect(() => {
     const { query } = readShareLinkParams()
-    if (query && !activeBuffer.editorViewState) {
+    if (query && !hasSharedNotebookLink && !activeBuffer.editorViewState) {
       void addBuffer({ label: "Shared Query", value: query.trim() })
     }
   }, [])
@@ -323,13 +325,11 @@ const Editor = ({
     await rejectSuggestion(conversationId, messageId)
   }, [pendingDiffInfo, rejectSuggestion])
 
-  // Keyboard shortcut: Escape to reject diff
-  const escPressed = useKeyPress("Escape")
-  useEffect(() => {
-    if (escPressed && pendingDiffInfo) {
-      void handleRejectFromDiffEditor()
-    }
-  }, [escPressed, pendingDiffInfo, handleRejectFromDiffEditor])
+  // Keyboard shortcut: Escape to reject diff (an Escape layer, so a menu or
+  // field that takes the press first keeps it)
+  usePendingDiffEscape(!!pendingDiffInfo, () => {
+    void handleRejectFromDiffEditor()
+  })
 
   // Keyboard shortcut: Ctrl/Cmd+Enter to accept diff
   useEffect(() => {
@@ -354,7 +354,10 @@ const Editor = ({
           <EditorPane $readOnly={isPreviewingClosedTab}>
             <ReadOnlyGuard active={isPreviewingClosedTab}>
               {activeBuffer.editorViewState && (
-                <Monaco hidden={isMonacoHidden} />
+                <Monaco
+                  hidden={isMonacoHidden}
+                  ignoreShareLink={hasSharedNotebookLink}
+                />
               )}
               {/* Diff preview mode */}
               {isDiffPreview && (

@@ -29,6 +29,7 @@ import { db } from "../../../src/store/db"
 import type { Buffer } from "../../../src/store/buffers"
 import { MAX_NOTEBOOK_CELLS } from "../../../src/store/notebook"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
+import { openMonitoringDashboard } from "../../../src/utils/monitoring/openDashboard"
 import {
   BUFFER_ID,
   dqlResult,
@@ -54,6 +55,14 @@ vi.mock("../../../src/utils/examples/exampleDashboards", () => ({
         cells: [{ id: "g1", position: 0, value: "SELECT x FROM trades" }],
       },
     }),
+}))
+
+// The monitoring dashboard's template; the runs after it are under test.
+const DASHBOARD_QUERY = "SELECT count() FROM wal_tables() WHERE name='trades'"
+vi.mock("../../../src/utils/monitoring/dashboard", () => ({
+  buildMonitoringDashboard: () => ({
+    cells: [{ id: "health", position: 0, value: DASHBOARD_QUERY }],
+  }),
 }))
 
 const TABLE_QUERY = "SELECT * FROM trades ORDER BY ts DESC"
@@ -95,7 +104,7 @@ const consoleOpeners = ({
     }),
     setActiveBuffer: () => {
       onActivate()
-      return Promise.resolve()
+      return Promise.resolve(true)
     },
     exampleRequests: new Map(),
     lastExampleRequestRef: { current: null },
@@ -107,12 +116,13 @@ const openTradesTable = (openers = consoleOpeners()) =>
   openers.openTableNotebook({ name: "trades", designatedTimestamp: "ts" })
 
 // Every way the console runs or edits notebook cells by itself: its notebook
-// openers, the startup example (and example links), and the tab import. A
-// new opener does not compile until it has a row.
+// openers, the startup example (and example links), the tab import and the
+// monitoring dashboard. A new opener does not compile until it has a row.
 type ConsoleNotebookEntry =
   | keyof ReturnType<typeof createNotebookOpeners>
   | "runNotebookAutomatically"
   | Extract<keyof EditorContext, "runImportedNotebookCells">
+  | "openMonitoringDashboard"
 
 type ConsoleEntryRow = {
   // "run": the entry point runs the cell holding `sql` in notebook
@@ -192,6 +202,26 @@ const CONSOLE_ENTRY_POINTS = {
       start: async () => {
         await seedNotebook([sqlCell("g1", EXAMPLE_QUERY, 0)])
         await runCellsAutomatically(BUFFER_ID, ["g1"])
+      },
+    },
+  ],
+  openMonitoringDashboard: [
+    {
+      kind: "run",
+      entry: "a monitoring dashboard created from the table details",
+      sql: DASHBOARD_QUERY,
+      start: async () => {
+        await openMonitoringDashboard(
+          {
+            target: { kind: "table", name: "trades" },
+            telemetryEnabled: false,
+          },
+          async (tab) => ({
+            buffer: await addTab(tab),
+            count: 2,
+            reused: false,
+          }),
+        )
       },
     },
   ],

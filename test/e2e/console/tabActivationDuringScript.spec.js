@@ -26,7 +26,7 @@ const activateTab = (bufferId, requestId, expectedError) => {
 }
 
 describe("tab activation during scripts", () => {
-  it("rejects agent activation during a script and keeps its completion in the original tab", () => {
+  it("rejects agent activation during a script and keeps both results in the notebook", () => {
     // Given a paired MCP client and a SQL script with its first query pending
     let releaseQuery
     let queryPending = false
@@ -90,25 +90,24 @@ describe("tab activation during scripts", () => {
     activateTab(2, "switch-during-script", "tabs_locked")
 
     // Then the running tab stays active and both statements complete there
-    cy.getEditorTabByTitle("Script A").should("have.attr", "active")
+    cy.getEditorTabByTitle("Script A – notebook").should("have.attr", "active")
     cy.then(() => releaseQuery())
     cy.getByDataHook("editor-tabs").should("exist")
-    cy.getByDataHook("notifications-collapsed")
-      .should("contain", "Running completed")
-      .and("contain", "2 successful")
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
 
-    // And activation works afterward without moving the script's completion log
+    // And activation works afterward while the notebook retains its results
     activateTab(2, "switch-after-script")
     cy.getEditorTabByTitle("Editor B").should("have.attr", "active")
-    cy.getByDataHook("notifications-wrapper").should(
-      "not.contain",
-      "Running completed",
-    )
-    cy.getByDataHook("expand-notifications").should("not.exist")
-    activateTab(1, "return-to-script")
-    cy.getByDataHook("expand-notifications").click()
-    cy.getByDataHook("notifications-expanded")
-      .should("contain", "Running completed")
-      .and("contain", "2 successful")
+    cy.get("[data-notebook-cell]").should("not.exist")
+    cy.getEditorTabByTitle("Script A – notebook")
+      .find(".chrome-tab-drag-handle")
+      .click()
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
   })
 })

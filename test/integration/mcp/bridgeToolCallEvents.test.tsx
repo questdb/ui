@@ -83,7 +83,8 @@ describe("MCP bridge tool call events", () => {
       })
 
       // Then the call is answered, the tab is closed only when it may be, and
-      // the call is logged as a tab close with its outcome and duration
+      // the call is logged as a tab close with the tab it names, its outcome
+      // and its duration
       await waitFor(() =>
         expect(win.__mcpFakeWS.framesOfType("tool_result")).toEqual([
           expect.objectContaining({
@@ -96,7 +97,11 @@ describe("MCP bridge tool call events", () => {
         archived,
       )
       expect(trackedPayloadsOf(ConsoleEvent.MCP_ARCHIVE_TAB)).toEqual([
-        { outcome, durationMs: expect.any(Number) as unknown as number },
+        {
+          notebookId: bufferId,
+          outcome,
+          durationMs: expect.any(Number) as unknown as number,
+        },
       ])
       expect(trackedPayloadsOf(ConsoleEvent.MCP_UNKNOWN_TOOL)).toEqual([])
     },
