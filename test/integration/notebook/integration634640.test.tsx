@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../src/test/component"
+import { QueryExecutionConfirmDialog } from "../../../src/components/QueryExecutionConfirmDialog"
 import { useNotebookTransfer } from "../../../src/hooks/useNotebookTransfer"
 import { authSessionState } from "../../../src/modules/OAuth2/authSessionState"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
@@ -158,7 +159,10 @@ const mount = (
               <NotebookWorkspaceBridge />
               {shared && <SharedLink />}
               {fullNotebook ? (
-                <ActiveNotebook />
+                <>
+                  <ActiveNotebook />
+                  <QueryExecutionConfirmDialog />
+                </>
               ) : (
                 <OpenNotebook>
                   <NotebookToolbar />
@@ -372,6 +376,7 @@ it.each([
     await switchMode("Preview")
     expect(button("Stop run")).not.toBeInTheDocument()
     expect(button("Stop")).not.toBeInTheDocument()
+    expect(button("View table")).not.toBeInTheDocument()
     expect(server.abortedQueryIds()).toEqual([])
     await switchMode("Edit")
 
@@ -393,6 +398,118 @@ it.each([
       expect(server.queries).toEqual([])
       expect(button("Draw")).toHaveAttribute("aria-pressed", "false")
     }
+  },
+)
+
+it.each([
+  { kind: "first read", statements: [READ_A], settled: false },
+  { kind: "first script", statements: [READ_A, READ_B], settled: false },
+  { kind: "rerun", statements: [READ_A], settled: true },
+])(
+  "keeps the $kind presentation when replacing a pending run",
+  async ({ statements, settled }) => {
+    // Given a mounted cell, with or without a settled result before its run.
+    const notebook = await db.buffers.add(
+      makeBuffer({
+        label: "Replace a pending read",
+        position: 0,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: statements.join(";\n") }],
+        },
+      }),
+    )
+    await db.editor_settings.add({ key: "activeBufferId", value: notebook })
+    const server = resultServer()
+    const script = statements.length > 1
+    if (script) {
+      for (const query of statements) {
+        server.validateQuery.mockResolvedValueOnce({
+          query,
+          columns: [{ name: "x", type: "INT" }],
+          timestamp: -1,
+        })
+      }
+    }
+    mount(server, { fullNotebook: true })
+    fireEvent.click(await screen.findByRole("button", { name: "Run cell" }))
+    await waitFor(() => expect(server.queries).toEqual(statements))
+    const runFromHeader = (control: HTMLElement) => {
+      act(() => control.focus())
+      fireEvent.keyDown(control, {
+        key: "Enter",
+        ctrlKey: true,
+        shiftKey: true,
+      })
+    }
+    if (settled) {
+      await server.complete(0, [[711]])
+      await expectRows(notebook, 0, READ_A, [[711]])
+      runFromHeader(screen.getByRole("button", { name: "Maximize" }))
+      await waitFor(() => expect(server.queries).toEqual([READ_A, READ_A]))
+    }
+    const oldIndex = settled ? 1 : 0
+    const oldId = `q${oldIndex + 1}`
+    const abort = vi.mocked(server.quest.abort).getMockImplementation()!
+    vi.mocked(server.quest.abort).mockImplementation((id) => {
+      if (id !== oldId) abort(id)
+    })
+    if (script) {
+      // Force the script's normal cache-miss path for replacement validation.
+      clearStatementClassCache()
+      await server.complete(1, [[921]])
+    }
+    const assertHeader = () => {
+      if (settled) expect(button("Stop run")).not.toBeInTheDocument()
+      else expect(button("Stop run")).toBeEnabled()
+    }
+    assertHeader()
+    expect(button("Stop")).toBeEnabled()
+
+    // When the real confirmation replaces the run, the old transport records
+    // the abort but does not settle until the test lets it.
+    runFromHeader(
+      screen.getByRole("button", { name: settled ? "Maximize" : "Stop run" }),
+    )
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Cancel current query" }),
+    )
+    if (script) {
+      await waitFor(() => expect(server.validations).toEqual(statements))
+      expect(server.abortedQueryIds()).toContain(oldId)
+      expect(server.queries).toEqual(statements)
+      assertHeader()
+      await server.complete(oldIndex, [], "Aborted")
+      // A retired request settling during validation cannot remove its replacement's Stop.
+      assertHeader()
+      act(() => server.answerValidations())
+    }
+    await waitFor(() =>
+      expect(server.queries).toEqual([
+        ...(settled ? [READ_A] : []),
+        ...statements,
+        ...statements,
+      ]),
+    )
+    expect(server.abortedQueryIds()).toContain(oldId)
+    assertHeader()
+    expect(button("Stop")).toBeEnabled()
+    if (!script) await server.complete(oldIndex, [], "Aborted")
+
+    // Then both applicable controls still target the replacement, not the old
+    // request. A rerun of a settled grid keeps its statement-only Stop.
+    assertHeader()
+    expect(button("Stop")).toBeEnabled()
+    fireEvent.click(
+      screen.getByRole("button", { name: settled ? "Stop" : "Stop run" }),
+    )
+    await waitFor(() => expect(button("Stop")).not.toBeInTheDocument())
+    expect(button("Stop run")).not.toBeInTheDocument()
+    const replacementIds = statements.map(
+      (_, index) => `q${server.queries.length - statements.length + index + 1}`,
+    )
+    expect(server.abortedQueryIds()).toEqual(
+      expect.arrayContaining([oldId, ...replacementIds]),
+    )
   },
 )
 
