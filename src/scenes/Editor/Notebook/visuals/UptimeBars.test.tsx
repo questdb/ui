@@ -145,3 +145,38 @@ it.each([
     }
   },
 )
+
+it.each([
+  ["2024-01-02", false],
+  ["2024-01-03", true],
+  ["2024-01-04", false],
+] as const)("dates the inferred interval relative to %s", (today, live) => {
+  // Given daily state changes whose final interval ends on January 3
+  const read = readStateSegments(VISUAL, {
+    columns: [
+      { name: "ts", type: "TIMESTAMP" },
+      { name: "state", type: "SYMBOL" },
+    ],
+    rows: [
+      ["2024-01-01T00:00:00Z", "up"],
+      ["2024-01-02T00:00:00Z", "down"],
+    ],
+  })
+  if (typeof read === "string") throw new Error(read)
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.parse(today + "T00:00:00Z"))
+  try {
+    // When the operator reads the time range
+    renderComponent(<UptimeBars read={read} visual={VISUAL} />)
+    // Then only a range ending near the current time gets relative labels.
+    expect(
+      screen.getByText(live ? "Now" : "2024-01-03 00:00:00 UTC"),
+    ).toBeVisible()
+    expect(
+      screen.getByText(live ? "2 days ago" : "2024-01-01 00:00:00 UTC"),
+    ).toBeVisible()
+  } finally {
+    clock.mockRestore()
+  }
+})

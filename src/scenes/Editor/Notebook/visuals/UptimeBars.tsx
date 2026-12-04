@@ -365,7 +365,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   const slot = barsWidth / count
   const gap = Math.max(1, Math.min(3, Math.round(slot * 0.4)))
   const nearNow =
-    Date.now() - milliseconds(read.to) <
+    Math.abs(Date.now() - milliseconds(read.to)) <
     milliseconds(read.to - read.from) / count + 60_000
 
   return (
