@@ -10,7 +10,6 @@ import React, {
   useState,
 } from "react"
 import styled, { useTheme } from "styled-components"
-import type { EChartsOption } from "echarts"
 import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import { Spinner, Text } from "../../../../components"
 import {
@@ -57,14 +56,11 @@ import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import { isNodeVisual } from "./categoryColors"
 import { ComponentSettings } from "./ComponentSettings"
 import { ChartCodeBoundary } from "./lazyCharts"
-import { chartOptionsOffered } from "./chartOptions"
 import { SettingsTabs } from "../settingsDrawer/SettingsTabs"
 import { useDraftSession } from "../settingsDrawer/useDraftSession"
 import { ColumnFormatsEditor } from "../CellFormats/ColumnFormatsEditor"
 import { columnsAndSamplesOf } from "../CellFormats/formatSummary"
 import { formatTargetOf } from "../../../../utils/formats/columnFormat"
-import { prepareCustomOption } from "../customChart/prepareCustomOption"
-import { hasTimeBrushAxis } from "../interactions/chartInteractions"
 import {
   InteractionsEditor,
   interactionErrors,
@@ -80,7 +76,6 @@ import type { NotebookVariable } from "../../../../store/notebook"
 import {
   draftOf,
   guideOnlyMask,
-  parseCustomJson,
   queriesForControls,
   sameDrawSettings,
   settingsOf,
@@ -135,12 +130,6 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "guides", label: "Guides" },
   { id: "interactions", label: "Interactions" },
 ]
-
-const TYPE_NAMES: Partial<Record<string, string>> = {
-  pie: "pie",
-  heatmap: "heatmap",
-  boxplot: "box plot",
-}
 
 type Props = {
   open: boolean
@@ -533,56 +522,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       )
     }
   }
-  const anchorX = anchorTab?.columns.find((c) => c.name === draft.chart.xColumn)
-  const anchorQuery = anchorTab && draft.chart.queries[anchorTab.index]
-  const lying =
-    draft.chart.horizontal === true &&
-    chartOptionsOffered(chartControls, tabs).lieDown
-  const rangeStart = anchorTab?.columns.find(
-    (c) => c.name === anchorQuery?.range?.start,
-  )
-  // These draw on axes of their own, without a time x-axis to drag across.
-  const ownAxes =
-    anchorQuery?.type === "pie" ||
-    anchorQuery?.type === "heatmap" ||
-    anchorQuery?.type === "boxplot"
-  // Range bars with times lie along a time axis of their own.
-  const timeline =
-    anchorQuery?.type === "rangeBar" &&
-    rangeStart !== undefined &&
-    classifyColumn(rangeStart) === "temporal"
-  const checkCustomBrush =
-    open && section === "interactions" && draft.kind === "custom"
-  const customCanBrush = useMemo(() => {
-    if (!checkCustomBrush) return false
-    const parsed = parseCustomJson(draft.customJson)
-    if (!parsed.ok) return false
-    const { built } = prepareCustomOption(parsed.option, {
-      colors: color,
-      statements,
-      live: false,
-    })
-    return hasTimeBrushAxis(built.option as EChartsOption)
-  }, [checkCustomBrush, draft.customJson, statements, color])
-  const brushUnavailableReason = () => {
-    if (draft.kind === "custom")
-      return customCanBrush
-        ? undefined
-        : "Dragging needs the Custom option's first X-axis to use time."
-    if (draft.kind === "component")
-      return "This component supports click interactions."
-    if (lying)
-      return "Dragging needs a time x-axis; horizontal bars take clicks."
-    if (ownAxes)
-      return `Dragging needs a time x-axis; ${TYPE_NAMES[anchorQuery?.type ?? ""] ?? "these"} charts take clicks.`
-    if (!timeline && (!anchorX || classifyColumn(anchorX) !== "temporal"))
-      return "Dragging needs a time x-axis."
-  }
-  const brushReason = brushUnavailableReason()
-  const brushAvailability = brushReason
-    ? { available: false as const, reason: brushReason }
-    : { available: true as const }
-
   const interactionProblems = interactionsChecked
     ? (interactionErrors(draft, variables) ?? serverProblems)
     : null
@@ -608,10 +547,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     (click?.column !== savedClick?.column ||
       click?.variable !== savedClick?.variable ||
       draft.created.click !== undefined)
-  const interactionProps: Omit<
-    React.ComponentProps<typeof InteractionsEditor>,
-    "brush"
-  > = {
+  const interactionProps: React.ComponentProps<typeof InteractionsEditor> = {
     draft,
     onChange: ({ interactions, created }) => {
       setServerProblems(null)
@@ -764,12 +700,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
 
       {section === "interactions" && !supportsInteractions(draft) && (
         <Text color="contentSecondary" size="sm">
-          This component does not support click or drag interactions.
+          Click interactions are unavailable for this chart.
         </Text>
       )}
 
       {section === "interactions" && supportsInteractions(draft) && (
-        <InteractionsEditor {...interactionProps} brush={brushAvailability} />
+        <InteractionsEditor {...interactionProps} />
       )}
 
       {section === "guides" && supportsGuides && (

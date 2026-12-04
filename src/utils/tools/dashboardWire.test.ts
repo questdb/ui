@@ -201,8 +201,11 @@ describe("dashboard wire", () => {
         baseTone: "positive",
       },
     })
-    expect(() =>
+    expect(
       parseFormats([{ column: "x", base_tone: "pink" }], "formats"),
+    ).toEqual({ x: { baseTone: "pink" } })
+    expect(() =>
+      parseFormats([{ column: "x", base_tone: "magenta" }], "formats"),
     ).toThrow(WireError)
   })
 
@@ -210,7 +213,7 @@ describe("dashboard wire", () => {
     // Given / When / Then
     expect(
       parseInteractions(
-        { click: { variable: "@sym", column: null }, brush: null },
+        { click: { variable: "@sym", column: null } },
         "interactions",
       ),
     ).toEqual({ click: { variable: "sym" } })

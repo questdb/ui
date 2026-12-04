@@ -1740,7 +1740,9 @@ describe("draw settings drawer", () => {
         within(drawer).getByRole("tab", { name: "Interactions" }),
       )
       expect(
-        within(drawer).getByText(/does not support click or drag/),
+        within(drawer).getByText(
+          "Click interactions are unavailable for this chart.",
+        ),
       ).toBeVisible()
       await userEvent.click(
         within(drawer).getByRole("button", { name: "Save" }),
@@ -1799,7 +1801,7 @@ describe("draw settings drawer", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
   })
 
-  it("offers a time window drag even when Events is the first result", async () => {
+  it("offers click as the only interaction when Events is the first result", async () => {
     const config: ChartConfig = {
       ...effective,
       queries: [{ type: "events", yColumns: [] }, ...effective.queries],
@@ -1824,8 +1826,10 @@ describe("draw settings drawer", () => {
       within(drawer).getByRole("tab", { name: "Interactions" }),
     )
     expect(
-      within(drawer).getByRole("checkbox", { name: /sets a time window/ }),
+      within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
     ).toBeEnabled()
+    expect(within(drawer).getAllByRole("checkbox")).toHaveLength(1)
+    expect(within(drawer).queryByText(/Clicks and drags/)).toBeNull()
   })
 
   it.each([false, true])(
@@ -2099,13 +2103,13 @@ describe("draw settings drawer", () => {
   })
 
   it.each([
-    { xAxis: { type: "time" }, canBrush: true },
-    { xAxis: [{ type: "time" }, { type: "category" }], canBrush: true },
-    { xAxis: [{ type: "category" }, { type: "time" }], canBrush: false },
-    { xAxis: { type: "category" }, canBrush: false },
+    { xAxis: { type: "time" } },
+    { xAxis: [{ type: "time" }, { type: "category" }] },
+    { xAxis: [{ type: "category" }, { type: "time" }] },
+    { xAxis: { type: "category" } },
   ])(
-    "offers Custom brush creation for a time x-axis at index 0 ($xAxis)",
-    async ({ xAxis, canBrush }) => {
+    "offers only click binding for Custom charts ($xAxis)",
+    async ({ xAxis }) => {
       // Given a Custom line with axes defined by its option
       const config: ChartConfig = {
         ...effective,
@@ -2132,56 +2136,17 @@ describe("draw settings drawer", () => {
       const drawer = within(await openDrawer())
       await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
       const checkbox = await drawer.findByRole("checkbox", {
-        name: /sets a time window/,
+        name: "Set a variable on click",
       })
 
-      // Then the binding can be created on the axis the chart brushes
-      if (!canBrush) {
-        expect(checkbox).toBeDisabled()
-        expect(
-          drawer.getByText(
-            "Dragging needs the Custom option's first X-axis to use time.",
-          ),
-        ).toBeVisible()
-        return
-      }
+      // Then only click binding is offered, regardless of the axes
       expect(checkbox).toBeEnabled()
+      expect(drawer.getAllByRole("checkbox")).toEqual([checkbox])
       await userEvent.click(checkbox)
-      vi.spyOn(questClient, "validateQuery").mockResolvedValue(
-        {} as Awaited<ReturnType<typeof questClient.validateQuery>>,
-      )
-      for (const endpoint of ["Start", "End"]) {
-        await chooseSetting(
-          drawer,
-          new RegExp(`^${endpoint} of the window:`),
-          "New variable…",
-        )
-      }
-      const [from, to] = drawer.getAllByPlaceholderText("e.g. symbol")
-      fireEvent.change(from, { target: { value: "from_time" } })
-      fireEvent.change(to, { target: { value: "to_time" } })
-      fireEvent.change(
-        drawer.getByPlaceholderText("e.g. dateadd('h', -1, now())"),
-        {
-          target: { value: "dateadd('h', -1, now())" },
-        },
-      )
-      fireEvent.change(drawer.getByPlaceholderText("e.g. now()"), {
-        target: { value: "now()" },
-      })
-      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
-      await waitFor(() =>
-        expect(onSave).toHaveBeenCalledWith(
-          {
-            chartConfig: config,
-            interactions: { brush: { from: "from_time", to: "to_time" } },
-          },
-          [
-            { name: "from_time", value: "dateadd('h', -1, now())" },
-            { name: "to_time", value: "now()" },
-          ],
-        ),
-      )
+      expect(drawer.getByRole("button", { name: /^Variable:/ })).toBeVisible()
+      expect(
+        drawer.getByRole("button", { name: /^Set it to:/ }),
+      ).toHaveTextContent("The clicked item's own value")
     },
   )
 
@@ -2912,7 +2877,7 @@ describe("draw settings drawer", () => {
       within(drawer).getByRole("tab", { name: "Interactions" }),
     )
     fireEvent.click(
-      within(drawer).getByRole("checkbox", { name: /A click sets/ }),
+      within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
     )
     await userEvent.click(within(drawer).getByRole("tab", { name: "Chart" }))
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
@@ -2977,7 +2942,7 @@ describe("draw settings drawer", () => {
       within(drawer).getByRole("tab", { name: "Interactions" }),
     )
     fireEvent.click(
-      within(drawer).getByRole("checkbox", { name: /A click sets/ }),
+      within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
     )
     await userEvent.click(
       within(drawer).getByRole("button", { name: /^Variable/ }),

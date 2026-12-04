@@ -1,6 +1,5 @@
 import type { EChartsOption } from "echarts"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
-import type { CellInteractions } from "../../../../store/notebook"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import {
@@ -8,7 +7,6 @@ import {
   type ChartContext,
 } from "../CellChart/buildEchartsOption"
 import { structuralProblem } from "../renderReports"
-import { withBrush } from "../interactions/chartInteractions"
 import {
   NO_ROWS,
   drawnOutcome,
@@ -33,7 +31,6 @@ export type PresetDrawInput = {
   config: ChartConfig | undefined
   formats: ColumnFormats
   context: Omit<ChartContext, "formats">
-  interactions: CellInteractions | undefined
 }
 
 type PresetDraw = {
@@ -60,7 +57,6 @@ const draw = ({
   config,
   formats,
   context,
-  interactions,
 }: PresetDrawInput): PresetDraw => {
   const source = config?.singleQuery
   const error =
@@ -80,7 +76,7 @@ const draw = ({
       formats,
     },
   )
-  const option = withBrush(built.option, interactions)
+  const { option } = built
   if (source !== undefined && !resolution.tabs.some((t) => t.index === source))
     return {
       option,

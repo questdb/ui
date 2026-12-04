@@ -82,7 +82,6 @@ type Props = {
   isFocused: boolean
   events?: Record<string, ChartEventHandler>
   onInstance?: React.ComponentProps<typeof ChartRenderer>["onInstance"]
-  onDraw?: React.ComponentProps<typeof ChartRenderer>["onDraw"]
 }
 
 /** Draws a cell's visual (stat tiles, order book, gauge, …) from its statements. */
@@ -103,7 +102,6 @@ export const VisualCanvas = ({
   isFocused,
   events,
   onInstance,
-  onDraw,
 }: Props) => {
   const [chartInstance, setChartInstance] = React.useState<EChartsType | null>(
     null,
@@ -216,7 +214,6 @@ export const VisualCanvas = ({
             fit={visual.type === "gauge" ? fitGauge : true}
             events={events}
             onInstance={handleInstance}
-            onDraw={onDraw}
           />
         </Fill>
       )

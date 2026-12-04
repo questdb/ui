@@ -1,11 +1,9 @@
-import {
-  isValidVariableName,
-  sameVariableName,
-} from "../scenes/Editor/Notebook/variableName"
+import { isValidVariableName } from "../scenes/Editor/Notebook/variableName"
 import type {
   ChartSync,
   CellInteractions,
   GridMode,
+  NotebookCell,
   NotebookViewState,
 } from "./notebook"
 import {
@@ -68,6 +66,23 @@ const dropChartTypes = (state: NotebookViewState): NotebookViewState => {
   return { ...state, settings: settings as NotebookViewState["settings"] }
 }
 
+// Early dashboard saves may still carry a drag binding. Keep the click
+// and any declared variables when opening those notebooks.
+const dropDragBindings = (state: NotebookViewState): NotebookViewState => {
+  const hasDragBinding = (cell: NotebookCell) =>
+    isRecord(cell?.interactions) && Object.hasOwn(cell.interactions, "brush")
+  if (!Array.isArray(state.cells) || !state.cells.some(hasDragBinding))
+    return state
+  return {
+    ...state,
+    cells: state.cells.map((cell) =>
+      hasDragBinding(cell)
+        ? { ...cell, interactions: sanitizeInteractions(cell.interactions) }
+        : cell,
+    ),
+  }
+}
+
 export type FormatMigration = {
   state: NotebookViewState
   // Written by a newer console: kept as it is, but parts may not show.
@@ -82,7 +97,7 @@ export const migrateNotebookFormat = (
       ? Math.floor(state.formatVersion)
       : 1
   if (from > NOTEBOOK_FORMAT_VERSION) return { state, newer: true }
-  let next = dropChartTypes(state)
+  let next = dropDragBindings(dropChartTypes(state))
   for (const step of MIGRATIONS) {
     if (step.to > from) next = step.migrate(next)
   }
@@ -429,21 +444,10 @@ export const isVariableName = (value: unknown): value is string =>
 export const sanitizeInteractions = (
   value: unknown,
 ): CellInteractions | undefined => {
-  if (!isRecord(value)) return undefined
-  const out: CellInteractions = {}
-  if (isRecord(value.click) && isVariableName(value.click.variable)) {
-    out.click = { variable: value.click.variable }
-    if (isColumnName(value.click.column)) out.click.column = value.click.column
-  }
-  if (
-    isRecord(value.brush) &&
-    isVariableName(value.brush.from) &&
-    isVariableName(value.brush.to) &&
-    !sameVariableName(value.brush.from, value.brush.to)
-  ) {
-    out.brush = { from: value.brush.from, to: value.brush.to }
-  }
-  return out.click || out.brush ? out : undefined
+  if (!isRecord(value) || !isRecord(value.click)) return undefined
+  const { variable, column } = value.click
+  if (!isVariableName(variable)) return undefined
+  return { click: { variable, ...(isColumnName(column) ? { column } : {}) } }
 }
 
 export const sanitizeGridMode = (value: unknown): GridMode | undefined =>

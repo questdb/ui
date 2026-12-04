@@ -2108,7 +2108,7 @@ describe("deduplication", () => {
               columns: { time: "ts", price: "lvl", buy: "b", sell: "s" },
             },
           },
-          interactions: { brush: { from: "lo", to: "hi" } },
+          interactions: { click: { variable: "sym", column: "lvl" } },
         },
       ]
       const settings = {

@@ -74,7 +74,7 @@ export type NotebookCell = {
   // How the cell's columns read, by column name: number formats, colour
   // thresholds and in-cell visuals. Shared by its grid, chart and visual.
   formats?: ColumnFormats
-  // What clicking or dragging on the cell's result sets.
+  // A variable set by clicking the cell's result.
   interactions?: CellInteractions
   // How the result grid follows refreshes: "stable" keeps each row (by its
   // identity columns) where it was; "stream" adds new rows at the top.
@@ -175,8 +175,6 @@ export type CellInteractions = {
   // `column` value of the rows the item was drawn from, else to the value of
   // the column it is drawn from (see interactions/selection.ts).
   click?: { variable: string; column?: string }
-  // Dragging across a time chart sets `from` and `to` to the window's bounds.
-  brush?: { from: string; to: string }
 }
 
 export type ChartSync = {

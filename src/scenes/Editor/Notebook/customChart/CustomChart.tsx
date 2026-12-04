@@ -8,7 +8,6 @@ import React, {
 import type { EChartsOption, EChartsType } from "echarts"
 import styled, { useTheme } from "styled-components"
 import type { CellInteractions } from "../../../../store/notebook"
-import { withBrush } from "../interactions/chartInteractions"
 import {
   ChartRenderer,
   type ChartEventHandler,
@@ -41,7 +40,6 @@ type Props = {
   interactions?: CellInteractions
   events?: Record<string, ChartEventHandler>
   onInstance?: React.ComponentProps<typeof ChartRenderer>["onInstance"]
-  onDraw?: React.ComponentProps<typeof ChartRenderer>["onDraw"]
 }
 
 /** Draws an agent-written ECharts option over the cell's statements. */
@@ -56,7 +54,6 @@ export const CustomChart = ({
   interactions,
   events,
   onInstance,
-  onDraw,
 }: Props) => {
   const theme = useTheme()
   const zoomScope = useMemo(() => ({ bufferId, cellId }), [bufferId, cellId])
@@ -121,10 +118,7 @@ export const CustomChart = ({
   useEffect(() => {
     drawnRef.current = { option: built.option, statements }
   }, [built, statements])
-  const option = useMemo(
-    () => withBrush(built.option as EChartsOption, interactions),
-    [built, interactions],
-  )
+  const option = built.option as EChartsOption
   // Keyed by the map names, so a data refresh does not reload (or retry a
   // failed load of) the same maps.
   const neededMapsKey = useMemo(
@@ -180,7 +174,6 @@ export const CustomChart = ({
         fit
         events={chartEvents}
         onInstance={onInstance}
-        onDraw={onDraw}
       />
     </>
   )

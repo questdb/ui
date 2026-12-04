@@ -1901,7 +1901,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Make a cell's result drive notebook variables (cross-filtering): click sets a variable from the clicked item, brush sets two variables from a dragged time window. Cells whose SQL uses @variable refresh right away. Full replace: both null removes the interactions. Works on preset charts, visuals, custom charts and run-mode grids (click only). Variables a click creates start empty; declare them with a default in apply_notebook_state `variables` so dependent cells have a value before the first click.",
+    "description": "Set a notebook variable when someone clicks an item in a preset chart, visual, custom chart, or run-mode grid. Cells whose SQL uses @variable refresh with the new value. Set click to null to clear the binding. Declare the variable with a default in apply_notebook_state `variables` to give dependent cells a value before the first click.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1927,23 +1927,9 @@
           },
           "required": ["variable", "column"],
           "description": "A click on a bar, slice, point, node, tile, order book level or grid row sets @variable to the clicked value (as a SQL literal: text quoted, numbers as they are). Cells that use the variable refresh."
-        },
-        "brush": {
-          "type": ["object", "null"],
-          "additionalProperties": false,
-          "properties": {
-            "from_variable": {
-              "type": "string"
-            },
-            "to_variable": {
-              "type": "string"
-            }
-          },
-          "required": ["from_variable", "to_variable"],
-          "description": "Dragging across a time chart (preset or custom, time x-axis) sets the two variables to the window's bounds as quoted ISO timestamps, e.g. '2026-01-01T10:02:00.000Z'. Use them as WHERE ts BETWEEN @from AND @to."
         }
       },
-      "required": ["buffer_id", "cell_id", "click", "brush"]
+      "required": ["buffer_id", "cell_id", "click"]
     }
   },
   {
@@ -3421,24 +3407,10 @@
                     },
                     "required": ["variable", "column"],
                     "description": "A click on a bar, slice, point, node, tile, order book level or grid row sets @variable to the clicked value (as a SQL literal: text quoted, numbers as they are). Cells that use the variable refresh."
-                  },
-                  "brush": {
-                    "type": ["object", "null"],
-                    "additionalProperties": false,
-                    "properties": {
-                      "from_variable": {
-                        "type": "string"
-                      },
-                      "to_variable": {
-                        "type": "string"
-                      }
-                    },
-                    "required": ["from_variable", "to_variable"],
-                    "description": "Dragging across a time chart (preset or custom, time x-axis) sets the two variables to the window's bounds as quoted ISO timestamps, e.g. '2026-01-01T10:02:00.000Z'. Use them as WHERE ts BETWEEN @from AND @to."
                   }
                 },
-                "required": ["click", "brush"],
-                "description": "Click and drag interactions (see set_cell_interactions). PUT: null clears them."
+                "required": ["click"],
+                "description": "Click binding (see set_cell_interactions). Set to null to clear it."
               },
               "grid_mode": {
                 "type": ["string", "null"],

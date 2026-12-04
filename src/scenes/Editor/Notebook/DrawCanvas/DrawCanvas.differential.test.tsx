@@ -252,7 +252,7 @@ const DRAW_VARIATIONS = {
   ],
   interactions: [
     { click: { variable: "picked" } },
-    { brush: { from: "t0", to: "t1" } },
+    { click: { variable: "picked", column: "price" } },
   ] as CellInteractions[],
 } satisfies { [K in keyof DrawSettings]-?: DrawSettings[K][] }
 

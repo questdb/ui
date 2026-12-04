@@ -12,9 +12,7 @@ type Draft = {
 
 // A variable created in the drawer for a slot the interactions use.
 const createsVariables = ({ interactions, created }: Draft): boolean =>
-  (created.click !== undefined && interactions?.click !== undefined) ||
-  ((created.from !== undefined || created.to !== undefined) &&
-    interactions?.brush !== undefined)
+  created.click !== undefined && interactions?.click !== undefined
 
 /**
  * The interactions a save stores: the saved ones, the same object, unless

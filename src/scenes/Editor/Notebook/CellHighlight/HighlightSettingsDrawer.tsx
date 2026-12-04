@@ -502,7 +502,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
           variables={variables}
           columns={columns}
           clickTarget="cell"
-          brush={null}
           errors={interactionProblems}
         />
       )}

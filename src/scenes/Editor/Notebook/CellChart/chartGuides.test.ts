@@ -261,7 +261,6 @@ describe("chart guides", () => {
         statementErrors: undefined,
         formats: {},
         context: {},
-        interactions: undefined,
       })
     expect(draw([result(1)]).outcome.status).toBe("empty")
     expect(draw([result(0)]).outcome.drawn).toMatchObject({

@@ -19,10 +19,8 @@ let latest: InteractionsDraft = { created: {} }
 
 const Editor = ({
   initial = { created: {} },
-  brush = { available: true as const },
 }: {
   initial?: InteractionsDraft
-  brush?: React.ComponentProps<typeof InteractionsEditor>["brush"]
 }) => {
   const [draft, setDraft] = useState(initial)
   latest = draft
@@ -33,7 +31,6 @@ const Editor = ({
       variables={variables}
       columns={[{ name: "ts" }, { name: "symbol" }]}
       clickTarget="item"
-      brush={brush}
       errors={interactionErrors(draft, variables)}
     />
   )
@@ -52,7 +49,9 @@ describe("interactions editor", () => {
     renderComponent(<Editor />)
 
     // When
-    fireEvent.click(screen.getByRole("checkbox", { name: /A click sets/ }))
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Set a variable on click" }),
+    )
     await userEvent.click(screen.getByRole("button", { name: /^Variable:/ }))
     await userEvent.click(
       screen.getByRole("menuitemradio", { name: /^@symbol/ }),
@@ -85,38 +84,35 @@ describe("interactions editor", () => {
     ).toHaveTextContent("@symbol")
   })
 
-  it("keeps two new variables for a drag apart", async () => {
-    // Given
+  it("creates a variable for the click and discards the draft when turned off", async () => {
+    // Given a chart with one available interaction
     renderComponent(<Editor />)
-    fireEvent.click(screen.getByRole("checkbox", { name: /Dragging across/ }))
+    const toggle = screen.getByRole("checkbox", {
+      name: "Set a variable on click",
+    })
+    expect(screen.getAllByRole("checkbox")).toEqual([toggle])
+    expect(screen.queryByRole("button", { name: /^Variable:/ })).toBeNull()
 
-    // When the user creates a new variable for each end of the window
-    await pickNew(/^Start of the window/)
-    await pickNew(/^End of the window/)
-    const [startName, endName] = screen.getAllByPlaceholderText("e.g. symbol")
-    fireEvent.change(startName, { target: { value: "@t0" } })
-    fireEvent.change(endName, { target: { value: "t1" } })
-    fireEvent.change(
-      screen.getByPlaceholderText("e.g. dateadd('h', -1, now())"),
-      { target: { value: "dateadd('h', -8, now())" } },
-    )
-
-    // Then both stay new, the @ is dropped, and the missing value is named
-    expect(latest.interactions?.brush).toEqual({ from: "t0", to: "t1" })
+    // When enabling the interaction and choosing a new variable
+    await userEvent.click(toggle)
+    await pickNew(/^Variable:/)
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "@desk" },
+    })
     expect(interactionErrors(latest, variables)).toEqual({
-      to: "Give the new variable a value to start with.",
+      click: "Give the new variable a value to start with.",
+    })
+    fireEvent.change(screen.getByLabelText("Starts as (SQL)"), {
+      target: { value: "'rates'" },
     })
 
-    // When the end gets a value
-    fireEvent.change(screen.getByPlaceholderText("e.g. now()"), {
-      target: { value: "now()" },
-    })
-
-    // Then both are added on save
+    // Then the new variable is ready to save until the interaction is turned off
     expect(newVariablesInUse(latest)).toEqual([
-      { name: "t0", value: "dateadd('h', -8, now())" },
-      { name: "t1", value: "now()" },
+      { name: "desk", value: "'rates'" },
     ])
+    expect(screen.queryByText(/Text is quoted for SQL/)).toBeNull()
+    await userEvent.click(toggle)
+    expect(latest).toEqual({ interactions: undefined, created: {} })
   })
 
   it("refuses a starting value that is not one expression", () => {
@@ -151,21 +147,6 @@ describe("interactions editor", () => {
       screen.getByRole("button", { name: /^Variable: @level/ }),
     ).toBeVisible()
     expect(interactionErrors(latest, variables)).toBeNull()
-  })
-
-  it("explains why dragging is not available", () => {
-    // Given / When
-    renderComponent(
-      <Editor
-        brush={{ available: false, reason: "Dragging needs a time x-axis." }}
-      />,
-    )
-
-    // Then
-    expect(
-      screen.getByRole("checkbox", { name: /Dragging across/ }),
-    ).toBeDisabled()
-    expect(screen.getByText("Dragging needs a time x-axis.")).toBeVisible()
   })
 
   it("adds new variables without replacing existing ones or each other", () => {

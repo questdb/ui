@@ -189,7 +189,7 @@ export type SaveResult =
   | { ok: true; settings: DrawSettings }
   | { ok: false; error: string }
 
-/** Components that take no clicks or drags. */
+/** Whether the current chart supports click bindings. */
 export const supportsInteractions = (
   draft: Pick<DrawDraft, "kind" | "visual">,
 ): boolean =>
@@ -353,8 +353,8 @@ export const settingsOf = (
     else delete chartConfig.references
   }
   const formats = formatsToSave(saved.formats, draft.formats)
-  // A switch to a component without clicks or drags drops them; one saved
-  // that way keeps them until its chart changes.
+  // Changing the chart can make its saved click binding unavailable.
+  // Preserve the saved binding when editing a different settings section.
   const interactions = supportsInteractions(draft)
     ? interactionsToSave(saved.interactions, draft)
     : chartEdited

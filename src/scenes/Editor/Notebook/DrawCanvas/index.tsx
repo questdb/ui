@@ -49,7 +49,6 @@ import {
 } from "../CellChart/lazyCharts"
 import {
   applyChartPick,
-  armBrush,
   interactionEvents,
 } from "../interactions/chartInteractions"
 import { joinChartSync } from "../interactions/chartSync"
@@ -300,7 +299,6 @@ export const DrawCanvas: React.FC<Props> = ({
               preciseTimePointer,
               sharedTimePointer,
             },
-            interactions: cell.interactions,
           })
         : null,
     [
@@ -354,12 +352,6 @@ export const DrawCanvas: React.FC<Props> = ({
     [bufferId, cell.id],
   )
   useEffect(() => () => leaveSyncRef.current?.(), [])
-  // A full redraw drops the brush cursor; each draw takes it again.
-  const handleDraw = useCallback(
-    (instance: EChartsType) => armBrush(instance, cell.interactions),
-    [cell.interactions],
-  )
-
   // The engine takes up edited SQL after a short debounce; until then its
   // settled answer is for the old SQL, not for what the cell holds.
   const sqlApplied = useMemo(
@@ -475,7 +467,6 @@ export const DrawCanvas: React.FC<Props> = ({
                 isFocused={isFocused}
                 events={events}
                 onInstance={handleInstance}
-                onDraw={handleDraw}
               />
             ) : custom ? (
               <LazyCustomChart
@@ -489,7 +480,6 @@ export const DrawCanvas: React.FC<Props> = ({
                 isFocused={isFocused}
                 events={events}
                 onInstance={handleInstance}
-                onDraw={handleDraw}
               />
             ) : (
               preset && (
@@ -500,7 +490,6 @@ export const DrawCanvas: React.FC<Props> = ({
                   animate={animatesAt(refreshIntervalMs)}
                   events={events}
                   onInstance={handleInstance}
-                  onDraw={handleDraw}
                 />
               )
             )}

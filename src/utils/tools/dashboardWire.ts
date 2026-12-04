@@ -4,7 +4,6 @@ import {
   sanitizeVolumeBarColors,
 } from "../../store/notebookFormat"
 import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
-import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
 import {
   CELL_VISUALS,
   FORMAT_KINDS,
@@ -489,41 +488,23 @@ export const formatsToWire = (formats: ColumnFormats): FormatWire[] =>
 
 export type InteractionsWire = {
   click?: { variable: string; column?: string | null } | null
-  brush?: { from_variable: string; to_variable: string } | null
 }
 
 export const parseInteractions = (
   wire: InteractionsWire,
   at: string,
 ): CellInteractions | undefined => {
-  const out: CellInteractions = {}
-  if (wire.click) {
-    const variable = wire.click.variable.replace(/^@/, "")
-    if (!isVariableName(variable))
-      fail(`${at}.click.variable must be a variable name (letters, digits, _).`)
-    out.click = { variable }
-    if (wire.click.column) out.click.column = wire.click.column
-  }
-  if (wire.brush) {
-    const from = wire.brush.from_variable.replace(/^@/, "")
-    const to = wire.brush.to_variable.replace(/^@/, "")
-    if (!isVariableName(from) || !isVariableName(to))
-      fail(`${at}.brush variables must be variable names (letters, digits, _).`)
-    if (sameVariableName(from, to))
-      fail(
-        `${at}.brush requires two distinct variable names (case-insensitive).`,
-      )
-    out.brush = { from, to }
-  }
-  return out.click || out.brush ? out : undefined
+  if (!wire.click) return undefined
+  const variable = wire.click.variable.replace(/^@/, "")
+  if (!isVariableName(variable))
+    fail(`${at}.click.variable must be a variable name (letters, digits, _).`)
+  const { column } = wire.click
+  return { click: { variable, ...(column ? { column } : {}) } }
 }
 
 export const interactionsToWire = (i: CellInteractions) => ({
   click: i.click
     ? { variable: i.click.variable, column: i.click.column ?? null }
-    : null,
-  brush: i.brush
-    ? { from_variable: i.brush.from, to_variable: i.brush.to }
     : null,
 })
 

@@ -407,7 +407,7 @@ const editInteractions = async (h: Harness, drawer: HTMLElement) => {
   selectTab(drawer, "Interactions")
   if (draft.click === null) {
     fireEvent.click(
-      within(drawer).getByRole("checkbox", { name: /A click sets/ }),
+      within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
     )
     await userEvent.click(
       within(drawer).getByRole("button", { name: /^Variable/ }),
@@ -436,7 +436,7 @@ const editInteractions = async (h: Harness, drawer: HTMLElement) => {
     return "edit its start"
   }
   fireEvent.click(
-    within(drawer).getByRole("checkbox", { name: /A click sets/ }),
+    within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
   )
   draft.click = null
   return "turn the click off"

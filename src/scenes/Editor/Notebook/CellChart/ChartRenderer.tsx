@@ -59,13 +59,10 @@ type Props = {
         option: EChartsOption,
         size: { width: number; height: number },
       ) => EChartsOption)
-  // ECharts events (click, brushEnd, …).
+  // ECharts events such as click.
   events?: Record<string, ChartEventHandler>
   // Called with the live instance after it mounts, and with null on unmount.
   onInstance?: (instance: EChartsType | null) => void
-  // Called after each draw: the runtime state a full redraw resets (the
-  // brush cursor) is set again here.
-  onDraw?: (instance: EChartsType) => void
 }
 
 const NO_ZOOM: ChartZoomDensity = { slider: false, wheel: false }
@@ -85,7 +82,6 @@ export const ChartRenderer = ({
   fit = false,
   events: extraEvents,
   onInstance,
-  onDraw,
 }: Props) => {
   const bufferId = useNotebookBufferId()
   const theme = useTheme()
@@ -103,10 +99,6 @@ export const ChartRenderer = ({
   useEffect(() => {
     onInstanceRef.current = onInstance
   }, [onInstance])
-  const onDrawRef = useRef(onDraw)
-  useEffect(() => {
-    onDrawRef.current = onDraw
-  }, [onDraw])
 
   const chartTheme = useMemo(
     () => createQuestdbTheme(theme.color),
@@ -249,7 +241,6 @@ export const ChartRenderer = ({
         bindingRef.current = binding
         binding.drew(drawnRef.current.states)
       }
-      onDrawRef.current?.(instance)
       onInstanceRef.current?.(instance)
       firstInstanceDoneRef.current = true
       if (animateEntryRef.current) {
@@ -283,7 +274,6 @@ export const ChartRenderer = ({
     if (resetRoam) instance.setOption(drawn.option, { notMerge: true })
     if (scope) setChartZoomAxes(scope, zoomAxes)
     bindingRef.current?.drew(drawn.states)
-    onDrawRef.current?.(instance)
   }, [drawn, optionToDraw, scope, zoomAxes, roamResets])
 
   // Capture-phase wheel listener must intercept BEFORE ECharts' inner

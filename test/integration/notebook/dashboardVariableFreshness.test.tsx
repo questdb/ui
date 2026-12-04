@@ -229,9 +229,16 @@ it("saves a guide on the chosen category and draws it at that category's positio
   })
 })
 
-it("saves a corrected time window and persists both timestamps under their declared names", async () => {
-  // Given a chart whose existing start binding predates a case-only rename
-  const { container, drawer } = await openChartSettings(
+it("edits the click binding of an older time chart while preserving its variables", async () => {
+  // Given a saved time chart with both interactions
+  const click = { variable: "picked", column: "price" }
+  const interactions = { click, brush: { from: "start", to: "end" } }
+  const variables = [
+    { name: "picked", value: "0" },
+    { name: "start", value: "now()" },
+    { name: "end", value: "now()" },
+  ]
+  const { drawer } = await openChartSettings(
     94,
     {
       query: "select ts, price from prices",
@@ -239,61 +246,39 @@ it("saves a corrected time window and persists both timestamps under their decla
         { name: "ts", type: "TIMESTAMP" },
         { name: "price", type: "DOUBLE" },
       ],
-      rows: [
-        ["2026-01-01T00:00:00Z", 3],
-        ["2026-01-02T00:00:00Z", 5],
-      ],
+      rows: [["2026-01-01T00:00:00Z", 3]],
     },
     {
       chartConfig: {
         xColumn: "ts",
         queries: [{ type: "line", yColumns: ["price"] }],
       },
-      interactions: { brush: { from: "start", to: "previousEnd" } },
+      interactions,
     },
-    { variables: ["Start", "End"].map((name) => ({ name, value: "now()" })) },
+    { variables },
   )
+
+  // When opening Interactions and changing the click's source column
   await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
-  const pickEnd = async (option: RegExp) => {
-    await userEvent.click(
-      drawer.getByRole("button", { name: /^End of the window/ }),
-    )
-    await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
-    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
-  }
-
-  // When the author tries the renamed start for the end, then chooses a distinct end
-  await pickEnd(/^@Start/)
-  expect(drawer.getByRole("alert")).toHaveTextContent(
-    "Choose a different variable",
-  )
-  await pickEnd(/^@End/)
-  const saved = () => updateBuffer.mock.lastCall?.[1].notebookViewState
-  await waitFor(() =>
-    expect(saved()?.cells[0].interactions?.brush).toEqual({
-      from: "start",
-      to: "End",
-    }),
-  )
-
-  // Then dragging right to left sets both bounds in one persisted update
-  const chart = await waitFor(() => {
-    const instance = instanceIn(container)
-    expect(instance?.getOption().brush).toBeDefined()
-    return instance!
+  const checkbox = drawer.getByRole("checkbox", {
+    name: "Set a variable on click",
   })
-  act(() =>
-    chart.dispatchAction({
-      type: "brushEnd",
-      areas: [{ coordRange: [Date.UTC(2026, 0, 2), Date.UTC(2026, 0, 1)] }],
-    }),
+  expect(drawer.getAllByRole("checkbox")).toEqual([checkbox])
+  expect(checkbox).toBeChecked()
+  await userEvent.click(drawer.getByRole("button", { name: /^Set it to:/ }))
+  await userEvent.click(
+    screen.getByRole("menuitemradio", { name: "The ts of the clicked row" }),
   )
-  await waitFor(() =>
-    expect(saved()?.settings?.variables).toEqual([
-      { name: "Start", value: "'2026-01-01T00:00:00.000Z'" },
-      { name: "End", value: "'2026-01-02T00:00:00.000Z'" },
-    ]),
-  )
+  await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+  // Then the click edit is saved and the existing variable values are preserved
+  await waitFor(() => {
+    const saved = updateBuffer.mock.lastCall?.[1].notebookViewState
+    expect(saved?.cells[0].interactions).toEqual({
+      click: { variable: "picked", column: "ts" },
+    })
+    expect(saved?.settings?.variables).toEqual(variables)
+  })
 })
 
 it("saves a chart variable's initial expression and sends it to dependent SQL before the first selection", async () => {
@@ -364,7 +349,9 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
 
   // When the author declares @desk in the chart's click binding and saves
   await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
-  await userEvent.click(drawer.getByRole("checkbox", { name: /A click sets/ }))
+  await userEvent.click(
+    drawer.getByRole("checkbox", { name: "Set a variable on click" }),
+  )
   await userEvent.click(drawer.getByRole("button", { name: /^Variable/ }))
   await userEvent.click(
     screen.getByRole("menuitemradio", { name: "New variable…" }),

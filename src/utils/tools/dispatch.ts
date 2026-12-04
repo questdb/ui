@@ -1302,32 +1302,26 @@ export const dispatchTool = async (
         )
       }
       case "set_cell_interactions": {
-        const { buffer_id, cell_id, click, brush } =
+        const { buffer_id, cell_id, click } =
           (input as {
             buffer_id: number
             cell_id: string
             click?: InteractionsWire["click"]
-            brush?: InteractionsWire["brush"]
           }) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
         const baseline = getBufferActionSeq(buffer_id)
         let interactions: ReturnType<typeof parseInteractions>
         try {
-          interactions = parseInteractions({ click, brush }, "interactions")
+          interactions = parseInteractions({ click }, "interactions")
         } catch (e) {
           if (e instanceof WireError) return validationResult(e.message)
           throw e
         }
         return routeNotebookTool(async () => {
           const settings = await readSettings(buffer_id, signal)
-          const missing = [
-            interactions?.click?.variable,
-            interactions?.brush?.from,
-            interactions?.brush?.to,
-          ].filter(
-            (v): v is string =>
-              v !== undefined && !findVariable(settings.variables, v),
-          )
+          const variable = interactions?.click?.variable
+          const missing =
+            variable && !findVariable(settings.variables, variable)
           await runTransition(
             buffer_id,
             (parts) =>
@@ -1339,9 +1333,9 @@ export const dispatchTool = async (
           )
           return {
             ok: true,
-            ...(missing.length > 0
+            ...(missing
               ? {
-                  note: `Variables ${missing.map((m) => `@${m}`).join(", ")} do not exist yet; a click or drag creates them. Declare them with apply_notebook_state variables to give cells a starting value.`,
+                  note: `A click creates @${variable}. Declare it with apply_notebook_state variables to give cells a starting value.`,
                 }
               : {}),
           }

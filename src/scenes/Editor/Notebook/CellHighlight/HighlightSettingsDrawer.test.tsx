@@ -322,7 +322,9 @@ describe("highlight settings validation", () => {
       await userEvent.click(
         await screen.findByRole("tab", { name: "Interactions" }),
       )
-      fireEvent.click(screen.getByRole("checkbox", { name: /A click sets/ }))
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Set a variable on click" }),
+      )
       await userEvent.click(screen.getByRole("button", { name: /^Variable/ }))
       await userEvent.click(
         screen.getByRole("menuitemradio", { name: "New variable…" }),
@@ -366,7 +368,9 @@ describe("highlight settings validation", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "Interactions" }),
     )
-    fireEvent.click(screen.getByRole("checkbox", { name: /A click sets/ }))
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Set a variable on click" }),
+    )
     await userEvent.click(screen.getByRole("tab", { name: "Highlights" }))
     fireEvent.click(screen.getByRole("button", { name: "Clear rules" }))
 
@@ -543,7 +547,9 @@ describe("highlight settings validation", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "Interactions" }),
     )
-    fireEvent.click(screen.getByRole("checkbox", { name: /A click sets/ }))
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Set a variable on click" }),
+    )
     await userEvent.click(screen.getByRole("button", { name: /^Variable/ }))
     await userEvent.click(
       screen.getByRole("menuitemradio", { name: "New variable…" }),

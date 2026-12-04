@@ -1046,77 +1046,43 @@ describe("dispatchTool — dashboard tools", () => {
     ])
   })
 
-  it("recognizes existing click and brush variable names regardless of case", async () => {
+  it("recognizes an existing click variable regardless of case", async () => {
     // Given variables whose authored spelling differs from their bindings
     const { state } = mountLive(1, [cell("c")])
-    state.parts.settings.variables = ["Desk", "START", "End"].map((name) => ({
-      name,
-      value: "1",
-    }))
+    state.parts.settings.variables = [{ name: "Desk", value: "1" }]
     // When the bindings are saved
     const response = await call("set_cell_interactions", {
       buffer_id: 1,
       cell_id: "c",
       click: { variable: "desk" },
-      brush: { from_variable: "start", to_variable: "end" },
     })
     // Then the authored variables are recognized without a creation advisory
     expect(parsed(response)).toEqual({ ok: true })
   })
 
-  it.each(["start", "Start"])(
-    "rejects a window from @start to %s through either tool",
-    async (to) => {
-      // Given a chart with an existing working binding
-      const initial = { brush: { from: "start", to: "end" } }
-      const { state } = mountLive(1, [
-        cell("c", "SELECT 1", { interactions: initial }),
-      ])
-      const brush = { from_variable: "@start", to_variable: to }
-      // When a patch or a bulk apply tries to collapse the window onto one variable
-      for (const [tool, args] of [
-        ["set_cell_interactions", { buffer_id: 1, cell_id: "c", brush }],
-        [
-          "apply_notebook_state",
-          {
-            buffer_id: 1,
-            cells: [{ id: "c", preserve_value: true, interactions: { brush } }],
-          },
-        ],
-      ] as const) {
-        const result = await call(tool, args)
-        // Then the invalid edit leaves the saved configuration intact
-        expect(result.is_error).toBe(true)
-        expect(parsed(result).error_code).toBe("validation")
-        expect(result.content).toContain("distinct")
-        expect(cellById(state, "c")?.interactions).toEqual(initial)
-      }
-    },
-  )
-
-  it("round-trips active interactions when an older chart has an ambiguous brush", async () => {
-    // Given a saved chart with a working click and one variable at both ends of the brush
+  it("round-trips a click binding from an older chart with a drag binding", async () => {
+    // Given a saved chart with both interactions
     const click = { variable: "desk" }
+    const legacy = { click, brush: { from: "start", to: "end" } }
     const { state } = mountLive(1, [
-      cell("c", "SELECT 1", {
-        interactions: { click, brush: { from: "start", to: "Start" } },
-      }),
+      cell("c", "SELECT 1", { interactions: legacy }),
     ])
     // When the agent reuses the chart's bindings alongside its name change
     const { interactions } = parsed(
       await call("get_cell", { buffer_id: 1, cell_id: "c" }),
     )
+    expect(interactions).toEqual({ click: { variable: "desk", column: null } })
     const applied = await call("apply_notebook_state", {
       buffer_id: 1,
       cells: [{ id: "c", preserve_value: true, name: "Summary", interactions }],
     })
-    // Then the inactive brush does not block the edit or remove the click
+    // Then the edit keeps the click binding
     expect(applied.is_error, applied.content).not.toBe(true)
     expect(cellById(state, "c")).toMatchObject({ name: "Summary" })
     expect(cellById(state, "c")?.interactions).toEqual({ click })
   })
 
-  it("set_cell_interactions stores click and brush variables", async () => {
+  it("set_cell_interactions stores a click binding", async () => {
     // Given
     const { state } = mountLive(1, [cell("c")])
 
@@ -1125,13 +1091,11 @@ describe("dispatchTool — dashboard tools", () => {
       buffer_id: 1,
       cell_id: "c",
       click: { variable: "@symbol", column: "sym" },
-      brush: { from_variable: "t0", to_variable: "t1" },
     })
 
     // Then
     expect(cellById(state, "c")?.interactions).toEqual({
       click: { variable: "symbol", column: "sym" },
-      brush: { from: "t0", to: "t1" },
     })
     expect(parsed(result).note).toContain("@symbol")
   })
@@ -1278,7 +1242,6 @@ describe("dispatchTool — dashboard tools", () => {
     expect(details.grid_mode).toBe("stable")
     expect(details.interactions).toEqual({
       click: { variable: "s", column: null },
-      brush: null,
     })
     expect(details.formats).toMatchObject([
       { column: "p", kind: "price", decimals: 2 },

@@ -130,7 +130,7 @@ const Charts = ({
 }
 
 // A chart is drawn on a new instance when the theme changes. These tests turn
-// the theme dark together with adding a brush interaction.
+// the theme dark together with adding a click interaction.
 const themed = (dark: boolean, node: React.ReactElement) => (
   <ThemeProvider theme={dark ? darkTheme : lightTheme}>{node}</ThemeProvider>
 )
@@ -566,9 +566,9 @@ it("keeps a zoomed category chart's window across a remount and an unchanged sav
       rows: Array.from({ length: 50 }, (_, i) => [`k${i}`, i]),
     },
   ]
-  const chart = (brush: boolean, rawOption = option) =>
+  const chart = (dark: boolean, rawOption = option) =>
     themed(
-      brush,
+      dark,
       <div data-hook="a">
         <CustomChart
           bufferId={BUFFER_ID}
@@ -577,7 +577,7 @@ it("keeps a zoomed category chart's window across a remount and an unchanged sav
           statements={statements}
           live={false}
           isFocused={false}
-          interactions={brush ? { brush: { from: "f", to: "t" } } : undefined}
+          interactions={dark ? { click: { variable: "selected" } } : undefined}
         />
       </div>,
     )
@@ -599,7 +599,7 @@ it("keeps a zoomed category chart's window across a remount and an unchanged sav
   })
   await waitFor(() => expect(range()).toMatchObject({ start: 10, end: 30 }))
 
-  // When the chart is drawn on a new instance (the theme changes as a brush
+  // When the chart is drawn on a new instance (the theme changes as a click
   // interaction is added)
   rerender(chart(true))
   await waitFor(() => {
@@ -655,9 +655,9 @@ it("keeps a time chart zoomed out to its full range across a remount", async () 
   // the user zoomed out to the full range
   sizeCharts()
   const statements = minutes(200)
-  const chart = (brush: boolean) =>
+  const chart = (dark: boolean) =>
     themed(
-      brush,
+      dark,
       <CustomChart
         bufferId={BUFFER_ID}
         cellId="a"
@@ -665,7 +665,7 @@ it("keeps a time chart zoomed out to its full range across a remount", async () 
         statements={statements}
         live={false}
         isFocused={false}
-        interactions={brush ? { brush: { from: "f", to: "t" } } : undefined}
+        interactions={dark ? { click: { variable: "selected" } } : undefined}
       />,
     )
   const { container, rerender } = renderComponent(chart(false))
@@ -699,9 +699,9 @@ it("keeps a time chart zoomed out to its full range across a remount", async () 
 it("restores a time chart's share of its refreshed data after a remount", async () => {
   // Given an unlinked custom time chart zoomed to 10-30% of its data
   sizeCharts()
-  const chart = (rows: number, brush: boolean) =>
+  const chart = (rows: number, dark: boolean) =>
     themed(
-      brush,
+      dark,
       <CustomChart
         bufferId={BUFFER_ID}
         cellId="a"
@@ -709,7 +709,7 @@ it("restores a time chart's share of its refreshed data after a remount", async 
         statements={minutes(rows)}
         live={false}
         isFocused={false}
-        interactions={brush ? { brush: { from: "f", to: "t" } } : undefined}
+        interactions={dark ? { click: { variable: "selected" } } : undefined}
       />,
     )
   const { container, rerender } = renderComponent(chart(200, false))
@@ -746,9 +746,9 @@ it("records a zoom on a control that does not move the x axis", async () => {
   // Given a horizontal bar chart zoomed with a vertical slider on its y axis
   sizeCharts()
   const errors: unknown[] = []
-  const chart = (brush: boolean) =>
+  const chart = (dark: boolean) =>
     themed(
-      brush,
+      dark,
       <CustomChart
         bufferId={BUFFER_ID}
         cellId="a"
@@ -771,7 +771,7 @@ it("records a zoom on a control that does not move the x axis", async () => {
         ]}
         live={false}
         isFocused={false}
-        interactions={brush ? { brush: { from: "f", to: "t" } } : undefined}
+        interactions={dark ? { click: { variable: "selected" } } : undefined}
       />,
     )
   const { container, rerender } = renderComponent(chart(false))

@@ -168,19 +168,41 @@ describe("sanitizers", () => {
     )
   })
 
-  it("imports only the independent click when a saved brush repeats one variable", () => {
-    // Given an exported cell with an ambiguous drag and a valid click
+  it("keeps the click and declared variables when migrating legacy drag bindings", () => {
+    // Given a dashboard saved with click and drag bindings
     const click = { variable: "desk" }
-    // When / Then only the usable interaction is imported
-    expect(
-      sanitizeInteractions({ click, brush: { from: "start", to: "Start" } }),
-    ).toEqual({ click })
-    expect(
-      sanitizeInteractions({ click, brush: { from: "start", to: "End" } }),
-    ).toEqual({
-      click,
-      brush: { from: "start", to: "End" },
+    const brush = { from: "start", to: "end" }
+    const variables = [{ name: "start", value: "now()" }]
+    const cells = [
+      {
+        id: "both",
+        position: 0,
+        value: "SELECT 1",
+        interactions: { click, brush },
+      },
+      {
+        id: "drag",
+        position: 1,
+        value: "SELECT 2",
+        interactions: { brush, click: undefined },
+      },
+    ]
+
+    // When loading the notebook and importing the same interactions
+    const { state } = migrateNotebookFormat({
+      formatVersion: 2,
+      cells,
+      settings: { variables },
     })
+
+    // Then only the click survives and the notebook variables keep their values
+    expect(state.cells.map((cell) => cell.interactions)).toEqual([
+      { click },
+      undefined,
+    ])
+    expect(state.settings?.variables).toEqual(variables)
+    expect(sanitizeInteractions({ click, brush })).toEqual({ click })
+    expect(sanitizeInteractions({ brush })).toBeUndefined()
   })
 
   it("drops a chart sync that does nothing", () => {

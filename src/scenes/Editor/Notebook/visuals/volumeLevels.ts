@@ -36,7 +36,7 @@ type Level = {
 }
 
 // Accumulate only observed (price, group) pairs. Raw row indices remain
-// attached to each segment for click and brush interactions.
+// attached to each segment for click interactions.
 export function volumeLevels(
   result: StatementRows,
   priceIndex: number,

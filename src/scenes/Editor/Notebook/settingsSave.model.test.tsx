@@ -296,11 +296,7 @@ const interactionsOf = (r: Rng): CellInteractions | undefined =>
     undefined,
     { click: { variable: "sym_v" } },
     { click: { variable: "sym_v", column: "sym" } },
-    { brush: { from: "t_from", to: "t_to" } },
-    {
-      click: { variable: "sym_v", column: "sym" },
-      brush: { from: "t_from", to: "t_to" },
-    },
+    { click: { variable: "picked_id", column: "id" } },
   ])
 
 const highlightOf = (r: Rng): HighlightConfig | undefined => {
@@ -602,8 +598,7 @@ const draftEditOf = (r: Rng, draft: DrawDraft): DraftEdit => {
       name: "toggle the click",
       draft: {
         ...draft,
-        interactions:
-          interactions.click || interactions.brush ? interactions : undefined,
+        interactions: interactions.click ? interactions : undefined,
       },
     }
   }
@@ -812,7 +807,7 @@ const editInteractions = async (
     within(drawer).getByRole("tab", { name: "Interactions" }),
   )
   fireEvent.click(
-    within(drawer).getByRole("checkbox", { name: /A click sets/ }),
+    within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
   )
   if (!interactions?.click)
     await pickMenuItem(

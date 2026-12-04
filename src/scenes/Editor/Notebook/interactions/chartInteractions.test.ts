@@ -1,21 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { EChartsType } from "echarts"
-import {
-  armBrush,
-  interactionEvents,
-  sqlLiteral,
-  withBrush,
-} from "./chartInteractions"
-
-it("keeps a Custom chart's single zoom slider while adding a brush", () => {
-  const slider = { type: "slider" as const, start: 15, end: 75 }
-  const option = withBrush(
-    { xAxis: { type: "time" }, dataZoom: slider },
-    { brush: { from: "start", to: "end" } },
-  )
-  expect(option.dataZoom).toEqual([slider])
-  expect(option.brush).toMatchObject({ brushType: "lineX" })
-})
+import { interactionEvents, sqlLiteral } from "./chartInteractions"
 
 describe("sqlLiteral", () => {
   it("quotes text and keeps numbers", () => {
@@ -133,49 +118,17 @@ describe("interactionEvents", () => {
     expect(setVariables).not.toHaveBeenCalled()
   })
 
-  it.each(["start", "Start"])(
-    "leaves a saved drag from start to %s inactive",
-    (to) => {
-      // Given an old binding and an independent click on a time chart
-      const interactions = {
-        brush: { from: "start", to },
-        click: { variable: "symbol" },
-      }
-      const option = { xAxis: { type: "time" as const } }
-      const dispatchAction = vi.fn()
+  it("installs only the click handler when loading an old drag binding", () => {
+    // Given a notebook that stored both interactions
+    const interactions = {
+      brush: { from: "start", to: "end" },
+      click: { variable: "symbol" },
+    }
 
-      // When the chart is drawn and its input handlers are installed
-      const events = interactionEvents(interactions, vi.fn(), () => [])
-      armBrush({ dispatchAction } as unknown as EChartsType, interactions)
+    // When binding events
+    const events = interactionEvents(interactions, vi.fn(), () => [])
 
-      // Then normal clicks and panning remain available without a one-variable drag
-      expect(Object.keys(events)).toEqual(["click"])
-      expect(withBrush(option, interactions)).toBe(option)
-      expect(dispatchAction).not.toHaveBeenCalled()
-    },
-  )
-
-  it("sets the time window variables from a drag and clears the brush", () => {
-    // Given
-    const setVariables = vi.fn()
-    const dispatchAction = vi.fn()
-    const events = interactionEvents(
-      { brush: { from: "t0", to: "t1" } },
-      setVariables,
-      () => [],
-    )
-
-    // When
-    events.brushEnd(
-      { areas: [{ coordRange: [Date.UTC(2026, 0, 2), Date.UTC(2026, 0, 1)] }] },
-      { dispatchAction } as unknown as EChartsType,
-    )
-
-    // Then
-    expect(setVariables).toHaveBeenCalledWith({
-      t0: "'2026-01-01T00:00:00.000Z'",
-      t1: "'2026-01-02T00:00:00.000Z'",
-    })
-    expect(dispatchAction).toHaveBeenCalledWith({ type: "brush", areas: [] })
+    // Then only the click can set a variable
+    expect(Object.keys(events)).toEqual(["click"])
   })
 })
