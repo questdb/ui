@@ -3,6 +3,7 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { lightColors } from "../../../../theme"
 import {
   buildEchartsOption,
+  sharesProblem,
   withZoomDensity,
   type ResolvedQuery,
 } from "./buildEchartsOption"
@@ -347,11 +348,9 @@ describe("preset options", () => {
         ],
       },
     )
-    expect(drawProblems(resolved, undefined)).toContainEqual({
-      severity: "error",
-      message:
-        "Q1: a 100% stack requires complete results. Narrow the query or aggregate the result in SQL.",
-    })
+    expect(sharesProblem(resolved.renderQueries)).toBe(
+      "Q1: a 100% stack requires complete results. Narrow the query or aggregate the result in SQL.",
+    )
     expect(
       buildEchartsOption(resolved.chart, resolved.renderQueries).series,
     ).toBeUndefined()
@@ -383,11 +382,9 @@ describe("preset options", () => {
 
     // When / Then it says why and draws nothing; the complete result draws
     const capped = resolveDraw([sql], [result(3)], pie)
-    expect(drawProblems(capped, undefined)).toContainEqual({
-      severity: "error",
-      message:
-        "Q1: a pie requires complete results. Narrow the query or aggregate the result in SQL.",
-    })
+    expect(sharesProblem(capped.renderQueries)).toBe(
+      "Q1: a pie requires complete results. Narrow the query or aggregate the result in SQL.",
+    )
     expect(
       buildEchartsOption(capped.chart, capped.renderQueries).series,
     ).toBeUndefined()

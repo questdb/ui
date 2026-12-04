@@ -129,9 +129,16 @@ const ui = (cell: NotebookCell) => (
   />
 )
 
-// get_cell as a reader allowed results ('read') sees it.
-const getCell = (cell: NotebookCell) =>
-  serializeCell([cell], cell.id, BUFFER_ID, false, undefined, "loaded", true)
+const getCell = (cell: NotebookCell, canReadResults = true) =>
+  serializeCell(
+    [cell],
+    cell.id,
+    BUFFER_ID,
+    false,
+    undefined,
+    "loaded",
+    canReadResults,
+  )
 
 afterEach(() => {
   state.settings = {}
@@ -140,6 +147,40 @@ afterEach(() => {
 })
 
 describe("DrawCanvas render report", () => {
+  it.each(["pie", "area", "stepArea", "stackedBar"] as const)(
+    "explains a capped %s share chart in both the pane and the public report",
+    (type) => {
+      // Given a share chart with two returned readings out of three
+      ;(globalThis as unknown as { __sql: string }).__sql = SQL
+      const result = dql(2)
+      const cell: NotebookCell = {
+        ...cellWith({
+          ...result,
+          results: result.results.map((r) => ({ ...r, count: 3 })),
+        }),
+        chartConfig: {
+          xColumn: "ts",
+          queries: [
+            { type, yColumns: ["price"], percentStack: type !== "pie" },
+          ],
+        },
+      }
+
+      // When the notebook draws this result
+      renderComponent(ui(cell))
+
+      // Then the static refusal appears once in each serialized report.
+      const chart = type === "pie" ? "a pie" : "a 100% stack"
+      const message = `Q1: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
+      expect(screen.getByRole("status")).toHaveTextContent(message)
+      for (const read of [false, true]) {
+        const report = getCell(cell, read).render_report
+        expect(report?.status).toBe("refused")
+        expect(report?.problems).toEqual([{ severity: "error", message }])
+      }
+    },
+  )
+
   it.each([
     ["no rows", dql(0), "The query returned no rows.", "warning", "empty"],
     // The statement's own error, not "no rows" or a pointer to the editor.

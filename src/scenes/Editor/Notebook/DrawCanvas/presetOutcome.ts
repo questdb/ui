@@ -140,15 +140,11 @@ const draw = ({
   // place (sharesProblem), for the pane and the report.
   const stack = sharesProblem(resolution.renderQueries)
   if (stack) {
-    const lead = problems.find((p) => p.message === stack) ?? {
-      message: stack,
-      severity: "error" as const,
-    }
     return {
       option,
       outcome: notDrawn("refused", stack, {
-        first: lead,
-        rest: problems.filter((p) => p !== lead),
+        structural: true,
+        rest: problems,
       }),
     }
   }

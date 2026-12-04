@@ -14,7 +14,6 @@ import {
 } from "../CellChart/chartTypes"
 import {
   drawsAlone,
-  sharesProblem,
   type ChartGlobals,
   type ResolvedEvents,
   type ResolvedQuery,
@@ -548,13 +547,6 @@ export const drawProblems = (
     }
   })
   const drawnQueries = resolution.renderQueries
-  const stackProblem = sharesProblem(drawnQueries)
-  if (stackProblem)
-    problems.push({
-      message: stackProblem,
-      severity: "error",
-      structural: true,
-    })
   const notBars = drawnQueries.filter(
     (q) => !(["bar", "stackedBar", "rangeBar"] as string[]).includes(q.type),
   )
