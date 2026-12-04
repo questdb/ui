@@ -339,6 +339,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   scatterColorScale,
   onScatterColorScaleChange,
 }) => {
+  const percentDescription = React.useId()
   const { color: theme } = useTheme()
   const groups = groupColumns(activeTab.columns)
   const nameField = seriesNameField(
@@ -702,15 +703,24 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         )}
 
         {canStackToPercent && (
-          <CheckboxRow>
-            <Checkbox
-              checked={query.percentStack === true}
-              onChange={(e) =>
-                onUpdateQuery({ percentStack: e.target.checked || undefined })
-              }
-            />
-            Stack series as percentages of the total at each point
-          </CheckboxRow>
+          <Field as="div">
+            <CheckboxRow>
+              <Checkbox
+                aria-describedby={percentDescription}
+                checked={query.percentStack === true}
+                onChange={(e) =>
+                  onUpdateQuery({ percentStack: e.target.checked || undefined })
+                }
+              />
+              Stack series as percentages of the total at each point
+            </CheckboxRow>
+            <Text color="contentSecondary" size="xs" lineHeight="1.3">
+              <span id={percentDescription}>
+                The total is the sum of absolute values. Tooltips show the net
+                contribution when the stack includes negative values.
+              </span>
+            </Text>
+          </Field>
         )}
 
         {nameField && (

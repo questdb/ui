@@ -157,6 +157,52 @@ describe("preset options", () => {
     expect(tooltip.valueFormatter(75)).toBe("75.0%")
   })
 
+  it.each([
+    ["stackedBar", "SYMBOL", "north", "south"],
+    ["stepArea", "TIMESTAMP", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"],
+    ["area", "INT", 1, 2],
+  ] as const)(
+    "shows the signed contributions to a %s magnitude stack",
+    (type, xType, x, next) => {
+      // Given two gains and a loss at one x, with one series contributing both signs
+      const option = buildEchartsOption({ xColumn: "x" }, [
+        query({
+          type,
+          percentStack: true,
+          xColumn: "x",
+          yColumns: ["net"],
+          partitionByColumn: "desk",
+          columns: [
+            col("x", xType),
+            col("desk", "SYMBOL"),
+            col("net", "DOUBLE"),
+          ],
+          dataset: [
+            [x, "A", 2],
+            [x, "A", -5],
+            [x, "B", 3],
+            [next, "A", 8],
+            [next, "B", -2],
+          ],
+        }),
+      ])
+      // When a reader inspects the series at the shared point
+      const hover = (s: Loose, index: number) => {
+        const point = (s.data as unknown[])[index]
+        const share: unknown = Array.isArray(point) ? point[1] : point
+        return (
+          s.tooltip as { valueFormatter: (v: unknown, i: number) => string }
+        ).valueFormatter(share, index)
+      }
+      // Then geometry uses all 10 units of magnitude, and the tooltip retains the net source value.
+      const [a, b] = seriesOf(option)
+      expect(hover(a, 0)).toBe("70.0% (net -3)")
+      expect(hover(b, 0)).toBe("30.0% (net 3)")
+      expect(hover(a, 1)).toBe("80.0% (net 8)")
+      expect(hover(b, 1)).toBe("20.0% (net -2)")
+    },
+  )
+
   it("aligns sparse time buckets before stacking percent areas", () => {
     const stamps = Array.from(
       { length: 3 },

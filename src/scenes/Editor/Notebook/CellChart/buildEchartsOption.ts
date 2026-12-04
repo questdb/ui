@@ -191,7 +191,9 @@ const isPickedPoint = (point: unknown): point is PickedPoint =>
   "value" in point
 
 const pointValue = (point: unknown): unknown =>
-  isPickedPoint(point) ? point.value : point
+  typeof point === "object" && point !== null && "value" in point
+    ? point.value
+    : point
 
 const pickedPoint = (value: unknown, pick: MarkPick | undefined): unknown =>
   pick ? { value, pick } : value
@@ -385,13 +387,29 @@ export const sharesProblem = (queries: ResolvedQuery[]): string | undefined => {
   }
 }
 
+// The plot stacks magnitudes. Keep the signed sum of repeated readings for the tooltip.
+const signedContribution = (
+  point: unknown,
+  value: number | null,
+): number | null =>
+  typeof point === "object" &&
+  point !== null &&
+  "signedTotal" in point &&
+  typeof point.signedTotal === "number"
+    ? point.signedTotal
+    : value
+
 // Points at the same x add up to one share, drawn from all of their rows.
 const aggregateContinuousShares = (series: Series[]) => {
   for (const s of series) {
     const points = s.data as unknown[]
     const byX = new Map<
       unknown,
-      { sum: number | null; pick: MarkPick | undefined }
+      {
+        sum: number | null
+        signedTotal: number | null
+        pick: MarkPick | undefined
+      }
     >()
     for (const point of points) {
       const [x, y] = pointValue(point) as [unknown, unknown]
@@ -399,14 +417,25 @@ const aggregateContinuousShares = (series: Series[]) => {
       const pick = pickOfItem(point)
       const bucket = byX.get(x)
       if (!bucket) {
-        byX.set(x, { sum: v === null ? null : Math.abs(v), pick })
+        byX.set(x, {
+          sum: v === null ? null : Math.abs(v),
+          signedTotal: v,
+          pick,
+        })
       } else {
-        if (v !== null) bucket.sum = (bucket.sum ?? 0) + Math.abs(v)
+        if (v !== null) {
+          bucket.sum = (bucket.sum ?? 0) + Math.abs(v)
+          bucket.signedTotal = (bucket.signedTotal ?? 0) + v
+        }
         bucket.pick = mergePicks(bucket.pick, pick)
       }
     }
     if (byX.size === points.length) continue
-    s.data = [...byX].map(([x, { sum, pick }]) => pickedPoint([x, sum], pick))
+    s.data = [...byX].map(([x, { sum, signedTotal, pick }]) => ({
+      value: [x, sum],
+      signedTotal,
+      ...(pick && { pick }),
+    }))
   }
 }
 
@@ -467,26 +496,33 @@ const toPercentShares = (series: Series[]) => {
     return toNumberOrNull(Array.isArray(value) ? value[1] : value)
   }
   const totals = new Map<string, number>()
+  let hasLoss = false
   for (const s of series)
     (s.data as unknown[]).forEach((point, i) => {
       const v = valueOf(point)
-      if (v !== null)
+      if (v !== null) {
+        if (signedContribution(point, v) !== Math.abs(v)) hasLoss = true
         totals.set(
           keyOf(point, i),
           (totals.get(keyOf(point, i)) ?? 0) + Math.abs(v),
         )
+      }
     })
   for (const s of series) {
+    const signedValues = hasLoss ? ([] as (number | null)[]) : undefined
     s.data = (s.data as unknown[]).map((point, i) => {
       const v = valueOf(point)
+      signedValues?.push(signedContribution(point, v))
       const total = totals.get(keyOf(point, i)) ?? 0
       const share =
         v === null || total === 0 ? null : (Math.abs(v) / total) * 100
       const value = pointValue(point)
       const shareValue = Array.isArray(value) ? [value[0], share] : share
-      return isPickedPoint(point) ? { ...point, value: shareValue } : shareValue
+      return isPickedPoint(point)
+        ? { value: shareValue, pick: point.pick }
+        : shareValue
     })
-    s[PERCENT] = true
+    s[PERCENT] = signedValues ?? true
   }
 }
 
@@ -543,7 +579,16 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         left === null && right === null
           ? null
           : Math.abs(left ?? 0) + Math.abs(right ?? 0)
-      return pickedPoint(value, mergePicks(pickOfItem(a), pickOfItem(b)))
+      const pick = mergePicks(pickOfItem(a), pickOfItem(b))
+      return {
+        value,
+        signedTotal:
+          value === null
+            ? null
+            : (signedContribution(a, left) ?? 0) +
+              (signedContribution(b, right) ?? 0),
+        ...(pick && { pick }),
+      }
     }
     return !scatter && ctx.xMode === "category" && ctx.categoryUnion
       ? alignPointsToCategoryUnion(
@@ -1661,14 +1706,26 @@ const buildPresetOption = (
       target.push(isPercentStack(q) ? PERCENT_FORMAT : formatOf(y))
   }
   for (const s of series) {
-    const format = s[PERCENT] ? PERCENT_FORMAT : formatOf(s[Y_COLUMN])
+    const sourceFormat = formatOf(s[Y_COLUMN])
+    const percent = s[PERCENT]
+    const format = percent ? PERCENT_FORMAT : sourceFormat
     const points = s[POINT_COLUMNS] as PointColumns | undefined
     delete s[Y_COLUMN]
     delete s[PARTITION_VALUE]
     delete s[PERCENT]
     delete s[POINT_COLUMNS]
     if (points) s.tooltip = { formatter: pointTooltip(points, formats) }
-    else if (format) s.tooltip = { valueFormatter: valueFormatterFor(format) }
+    else if (Array.isArray(percent)) {
+      s.tooltip = {
+        valueFormatter: (value: unknown, index: number) => {
+          const share = valueFormatterFor(PERCENT_FORMAT)(value)
+          const signed: unknown = percent[index]
+          return signed == null
+            ? share
+            : `${share} (net ${formatValue(signed, sourceFormat)})`
+        },
+      }
+    } else if (format) s.tooltip = { valueFormatter: valueFormatterFor(format) }
   }
   const sharedFormat = (list: (ColumnFormat | undefined)[]) =>
     list.length > 0 &&
