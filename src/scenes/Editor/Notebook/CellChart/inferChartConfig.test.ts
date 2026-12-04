@@ -273,8 +273,8 @@ describe("inferChartConfig", () => {
     const columns = [col("u", "UUID"), col("b", "BINARY")]
     const config = inferChartConfig(columns, [], "SELECT u, b FROM t")
     expect(config.chart.type).toBe("bar")
-    expect(config.xColumn).toBe("u")
-    expect(config.chart.yColumns).toEqual(["b"])
+    expect(config.xColumn).toBeNull()
+    expect(config.chart.yColumns).toEqual([])
   })
 
   it("caps default series at MAX_DEFAULT_SERIES", () => {
@@ -294,5 +294,18 @@ describe("inferChartConfig", () => {
     expect(config.chart.type).toBe("bar")
     expect(config.xColumn).toBeNull()
     expect(config.chart.yColumns).toEqual([])
+  })
+})
+
+describe("classifyColumn", () => {
+  it("treats a DECIMAL of any precision and scale as a number to chart", () => {
+    // Given / When / Then
+    expect(classifyColumn(col("amount", "DECIMAL(18,2)"))).toBe("numeric")
+    expect(classifyColumn(col("amount", "decimal(38,18)"))).toBe("numeric")
+    const groups = groupColumns([
+      col("ts", "TIMESTAMP"),
+      col("amount", "DECIMAL(18,2)"),
+    ])
+    expect(groups.numeric.map((c) => c.name)).toEqual(["amount"])
   })
 })

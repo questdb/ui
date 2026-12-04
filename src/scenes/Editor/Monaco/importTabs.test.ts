@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from "vitest"
-import { MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
+import {
+  MAX_CELL_NAME_LENGTH,
+  MAX_NOTEBOOK_CELLS,
+} from "../../../store/notebook"
+import {
+  MAX_FORMAT_AFFIX,
+  MAX_FORMAT_DECIMALS,
+} from "../../../utils/formats/columnFormat"
 import {
   MetricType,
   MetricViewMode,
@@ -775,6 +782,33 @@ describe("sanitizeBuffer", () => {
   })
 
   describe("notebookViewState sanitization", () => {
+    it("preserves every treemap path column saved in an exported notebook", () => {
+      const path = Array.from({ length: 9 }, (_, index) => `level_${index}`)
+      const imported = sanitizeBuffer({
+        label: "Notebook",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "chart",
+              value: "SELECT * FROM levels",
+              mode: "draw",
+              chartConfig: {
+                xColumn: null,
+                queries: [null],
+                visual: { type: "treemap", columns: { path } },
+              },
+            },
+          ],
+        },
+      })
+      expect(
+        imported.notebookViewState?.cells[0]?.chartConfig?.visual?.columns
+          ?.path,
+      ).toEqual(path)
+    })
+
     it("imports one preferred view and maps main's legacy boolean", () => {
       // Given cells with a preferred view, main's legacy boolean, and a markdown cell
       const input = {
@@ -1080,6 +1114,221 @@ describe("sanitizeBuffer", () => {
       expect(cells?.[2].autoRefresh).toBeUndefined()
     })
 
+    it("imports supported chart colors and uses Default for unknown palette IDs", () => {
+      // Given exported chart settings with dormant bindings and a future hue
+      const chartConfig = {
+        xColumn: "ts",
+        singleQuery: 0,
+        leftAxis: { min: -20, max: 20 },
+        // Earlier notebook exports could intentionally reverse the right scale.
+        rightAxis: { name: "Load", min: 100, max: 0 },
+        queries: [
+          { type: "heatmap", yColumns: [], colorScale: "purple" },
+          {
+            type: "line",
+            yColumns: ["v"],
+            colorScale: "amber",
+            seriesColors: [
+              { column: "v", color: "red" },
+              { column: "__proto__", color: "amber" },
+              { column: "unknown", color: "future" },
+            ],
+            roleColors: { band: "purple", range: "future", pie: "olive" },
+          },
+          { type: "heatmap", yColumns: [], colorScale: "future" },
+        ],
+        scatterColorScales: [
+          { column: "__proto__", color: "teal" },
+          { column: "Humidity %", color: "pink" },
+          { column: "future", color: "future" },
+        ],
+        visual: {
+          type: "map",
+          mapMode: "points",
+          colorScale: "olive",
+          pointColor: "teal",
+        },
+      }
+      const exported = JSON.stringify({
+        label: "Charts",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "a",
+              position: 0,
+              mode: "draw",
+              value: "SELECT 1; SELECT 2; SELECT 3",
+              chartConfig,
+            },
+          ],
+        },
+      })
+
+      // When importing and re-exporting the notebook
+      const input = JSON.parse(exported) as Record<string, unknown>
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then the stored choices survive, and unsupported choices alone fall back
+      const saved = second.notebookViewState?.cells[0].chartConfig
+      expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
+      expect(saved).toMatchObject({
+        leftAxis: chartConfig.leftAxis,
+        rightAxis: chartConfig.rightAxis,
+      })
+      expect(saved?.queries).toEqual([
+        { type: "heatmap", yColumns: [], colorScale: "purple" },
+        {
+          type: "line",
+          yColumns: ["v"],
+          colorScale: "amber",
+          seriesColors: [
+            { column: "v", color: "red" },
+            { column: "__proto__", color: "amber" },
+          ],
+          roleColors: { band: "purple" },
+        },
+        { type: "heatmap", yColumns: [] },
+      ])
+      expect(saved?.scatterColorScales).toEqual(
+        chartConfig.scatterColorScales.slice(0, 2),
+      )
+      expect(saved?.visual).toEqual(chartConfig.visual)
+    })
+
+    it("imports Gauge and Bullet base hues with independent column formats", () => {
+      // Given a notebook export with supported, future, and inapplicable base hues
+      const formats = {
+        value: { decimals: 1, thresholds: [{ value: 80, tone: "warning" }] },
+      }
+      const visuals = [
+        { type: "gauge", baseColor: "teal" },
+        { type: "bullet", baseColor: "orange" },
+        { type: "gauge", baseColor: "future" },
+        { type: "stat", baseColor: "pink" },
+      ]
+      const input = {
+        label: "Readings",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: visuals.map((visual, position) => ({
+            id: String(position),
+            position,
+            mode: "draw",
+            value: "SELECT 81 AS value",
+            chartConfig: { xColumn: null, queries: [null], visual },
+            formats,
+          })),
+        },
+      }
+
+      // When importing and reading the next serialized copy
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then valid base hues and existing formats survive independently
+      const cells = second.notebookViewState?.cells ?? []
+      expect(cells.map((cell) => cell.chartConfig?.visual)).toEqual([
+        visuals[0],
+        visuals[1],
+        { type: "gauge" },
+        { type: "stat" },
+      ])
+      expect(cells.map((cell) => cell.formats)).toEqual(
+        visuals.map(() => formats),
+      )
+    })
+
+    it("round-trips explicit category text, grouping columns and per-source visual colors", () => {
+      // Given an export with dormant choices and future unsupported hues
+      const bySymbol = [
+        { column: "asset type", value: "", color: "teal" },
+        { column: "asset type", value: "NULL", color: "orange" },
+        {
+          column: "asset type",
+          metric: "amount USD",
+          value: "  BTC  ",
+          color: "purple",
+        },
+      ]
+      const bySource = [
+        { source: 0, column: "asset type", value: "", color: "green" },
+        { source: 1, column: "asset type", value: null, color: "olive" },
+        { source: 1, column: "asset type", value: "(NULL)", color: "amber" },
+      ]
+      const barColors = [{ source: 0, color: "pink" }]
+      const input = {
+        label: "Charts",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "a",
+              position: 0,
+              mode: "draw",
+              value: "SELECT 1; SELECT 2",
+              chartConfig: {
+                xColumn: "asset type",
+                queries: [
+                  {
+                    type: "pie",
+                    yColumns: ["amount USD"],
+                    categoryColors: [
+                      ...bySymbol,
+                      {
+                        column: "asset type",
+                        value: "amount",
+                        color: "future",
+                      },
+                    ],
+                  },
+                  null,
+                ],
+                visual: {
+                  type: "volumeProfile",
+                  source: 0,
+                  columns: { price: "amount USD", value: "volume" },
+                  categoryColors: [
+                    ...bySource,
+                    {
+                      source: -1,
+                      column: "asset type",
+                      value: null,
+                      color: "olive",
+                    },
+                  ],
+                  barColors,
+                },
+              },
+            },
+          ],
+        },
+      }
+
+      // When importing a re-exported notebook
+      const first = sanitizeBuffer(input)
+      const second = sanitizeBuffer(
+        JSON.parse(JSON.stringify(first)) as Record<string, unknown>,
+      )
+
+      // Then explicit text and SQL NULL survive, with future IDs and unusable bindings discarded
+      const saved = second.notebookViewState?.cells[0].chartConfig
+      expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
+      expect(saved?.queries[0]?.categoryColors).toEqual(bySymbol)
+      expect(saved?.visual).toMatchObject({
+        categoryColors: bySource,
+        barColors,
+      })
+    })
+
     it("drops legacy chartConfig (non-array queries) and keeps valid ones", () => {
       const input = {
         label: "Notebook",
@@ -1108,6 +1357,104 @@ describe("sanitizeBuffer", () => {
       expect(result.notebookViewState?.cells[1].chartConfig).toEqual({
         xColumn: "ts",
         queries: [{ type: "line", yColumns: ["price"] }, null],
+      })
+    })
+
+    it("keeps valid chart options and drops malformed ones", () => {
+      // Given chart options, some of them malformed
+      const input = {
+        label: "Notebook",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "c1",
+              value: "SELECT 1",
+              chartConfig: {
+                xColumn: "ts",
+                horizontal: true,
+                references: [
+                  { type: "line", value: 20 },
+                  {
+                    type: "band",
+                    axis: "x",
+                    kind: "category",
+                    from: "P2",
+                    to: "P1",
+                  },
+                  {
+                    type: "band",
+                    axis: "x",
+                    kind: "time",
+                    source: 1,
+                    from: "start",
+                    to: null,
+                    labelColumn: "release",
+                  },
+                ],
+                queries: [
+                  {
+                    type: "pie",
+                    yColumns: ["v"],
+                    pieShape: "halfDonut",
+                    percentStack: true,
+                    scatter: { size: "n", color: 7 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "c2",
+              value: "SELECT 2",
+              chartConfig: {
+                xColumn: "ts",
+                horizontal: "yes",
+                thresholds: "zebra",
+                queries: [
+                  { type: "pie", yColumns: ["v"], pieShape: "star" },
+                  { type: "toString", yColumns: ["v"] },
+                ],
+              },
+            },
+          ],
+        },
+      }
+
+      // When
+      const result = sanitizeBuffer(input)
+
+      // Then
+      expect(result.notebookViewState?.cells[0].chartConfig).toEqual({
+        xColumn: "ts",
+        horizontal: true,
+        references: [
+          { type: "line", value: 20 },
+          { type: "band", axis: "x", kind: "category", from: "P2", to: "P1" },
+          {
+            type: "band",
+            axis: "x",
+            kind: "time",
+            source: 1,
+            from: "start",
+            to: null,
+            labelColumn: "release",
+          },
+        ],
+        queries: [
+          {
+            type: "pie",
+            yColumns: ["v"],
+            pieShape: "halfDonut",
+            percentStack: true,
+            scatter: { size: "n" },
+          },
+        ],
+      })
+      // An unknown type is dropped, not looked up by name later
+      expect(result.notebookViewState?.cells[1].chartConfig).toEqual({
+        xColumn: "ts",
+        queries: [{ type: "pie", yColumns: ["v"] }, null],
       })
     })
 
@@ -1271,8 +1618,16 @@ describe("sanitizeBuffer", () => {
       )
     })
 
-    it("should map a legacy palette hex to its series token", () => {
-      // Given a buffer holding a color persisted before metrics stored tokens
+    it.each([
+      ["dataSeries1", "dataNegative"],
+      ["#FF6B6B", "dataNegative"],
+      ["#d51515", "dataNegative"],
+      ["dataSeries7", "dataPositive"],
+      ["#50fa7b", "dataPositive"],
+      ["#0c7b37", "dataPositive"],
+      ["dataSeries3", "dataSeries3"],
+    ])("reads a saved metric color %s as %s", (color, expected) => {
+      // Given a buffer with a token or hex value from an older palette
       const input = {
         label: "Metrics",
         value: "",
@@ -1282,18 +1637,18 @@ describe("sanitizeBuffer", () => {
             {
               metricType: MetricType.WAL_ROW_THROUGHPUT,
               position: 0,
-              color: "#FF6B6B",
+              color,
               removed: false,
             },
           ],
         },
       }
 
-      // When the buffer is sanitized
+      // When importing the saved buffer
       const result = sanitizeBuffer(input)
 
-      // Then the hex resolves to the series slot it came from
-      expect(result.metricsViewState?.metrics?.[0].color).toBe("dataSeries1")
+      // Then the metric uses the matching hue in the shared palette
+      expect(result.metricsViewState?.metrics?.[0].color).toBe(expected)
     })
 
     it("should replace a hex outside the palette with the default token", () => {
@@ -1503,21 +1858,221 @@ describe("sanitizeBuffer", () => {
 
 describe("deduplication", () => {
   describe("createBufferContentKey", () => {
+    it("does not identify a saved visual as the same notebook as a preset", () => {
+      const spec = { type: "stat", columns: { value: "total" } }
+      const key = (visual?: typeof spec) =>
+        createBufferContentKey({
+          label: "Totals",
+          notebookViewState: {
+            cells: [
+              {
+                value: "select 1 as total",
+                chartConfig: { xColumn: null, queries: [], visual },
+              },
+            ],
+          },
+        } as unknown as Parameters<typeof createBufferContentKey>[0])
+      expect(key(spec)).not.toEqual(key())
+      expect(key(spec)).toEqual(
+        key({ columns: { value: "total" }, type: "stat" }),
+      )
+    })
+    it("matches a stored notebook with its exported and re-imported copy", () => {
+      // Given a stored cell whose format the editor saved in edit order, and
+      // an empty interaction
+      const stored = {
+        label: "Desk",
+        value: "",
+        notebookViewState: {
+          cells: [
+            {
+              id: "a",
+              position: 0,
+              value: "select 1 as pnl",
+              formats: {
+                pnl: {
+                  thresholds: [
+                    { value: 10, tone: "positive" as const },
+                    { value: -10, tone: "negative" as const },
+                  ],
+                  signTone: false,
+                },
+              },
+              interactions: {},
+            },
+          ],
+        },
+      }
+
+      // When the same notebook is exported and imported again
+      const imported = sanitizeBuffer(
+        JSON.parse(JSON.stringify({ ...stored, position: 0 })) as Record<
+          string,
+          unknown
+        >,
+      )
+
+      // Then both have the same content key, so the import is a duplicate
+      expect(createBufferContentKey(imported)).toEqual(
+        createBufferContentKey(stored as never),
+      )
+    })
+
+    it("distinguishes a gauge whose column threshold changed", () => {
+      const key = (threshold: number) =>
+        createBufferContentKey({
+          label: "Notebook",
+          value: "",
+          notebookViewState: {
+            cells: [
+              {
+                id: "a",
+                position: 0,
+                value: "select 85 as load",
+                mode: "draw",
+                chartConfig: {
+                  xColumn: null,
+                  queries: [],
+                  visual: { type: "gauge" },
+                },
+                formats: {
+                  load: {
+                    thresholds: [{ value: threshold, tone: "negative" }],
+                  },
+                },
+              },
+            ],
+          },
+        })
+      expect(key(80)).not.toEqual(key(90))
+    })
+
+    it("distinguishes saved interaction settings from the otherwise identical notebook", () => {
+      const plain = {
+        label: "Dashboard",
+        value: "",
+        notebookViewState: {
+          cells: [
+            { id: "grid", position: 0, value: "select value from signals" },
+          ],
+        },
+      }
+      const key = createBufferContentKey(plain)
+      expect(
+        createBufferContentKey({
+          ...plain,
+          notebookViewState: {
+            cells: [
+              {
+                ...plain.notebookViewState.cells[0],
+                interactions: { click: { variable: "target" } },
+              },
+            ],
+          },
+        }),
+      ).not.toEqual(key)
+      expect(
+        createBufferContentKey({
+          ...plain,
+          notebookViewState: {
+            ...plain.notebookViewState,
+            settings: { chartSync: { zoom: false, crosshair: "line" } },
+          },
+        }),
+      ).not.toEqual(key)
+      expect(
+        createBufferContentKey({
+          ...plain,
+          notebookViewState: {
+            ...plain.notebookViewState,
+            settings: { chartSync: { zoom: false, crosshair: "off" } },
+          },
+        }),
+      ).toEqual(key)
+    })
+
+    it("distinguishes saved grid layout modes in import identity", () => {
+      const key = (gridMode: "stable" | "stream") =>
+        createBufferContentKey({
+          label: "Dashboard",
+          value: "",
+          notebookViewState: {
+            cells: [{ id: "grid", position: 0, value: "select 1", gridMode }],
+          },
+        })
+      expect(key("stable")).not.toEqual(key("stream"))
+    })
+
+    it("distinguishes preserved preset settings in an otherwise identical notebook", () => {
+      const key = (horizontal?: boolean, percentStack?: boolean) =>
+        createBufferContentKey({
+          label: "Dashboard",
+          value: "",
+          notebookViewState: {
+            cells: [
+              {
+                id: "chart",
+                position: 0,
+                value: "select 1",
+                chartConfig: {
+                  xColumn: "venue",
+                  horizontal,
+                  queries: [
+                    { type: "stackedBar", yColumns: ["amount"], percentStack },
+                  ],
+                },
+              },
+            ],
+          },
+        })
+      expect(key(true)).not.toEqual(key())
+      expect(key(undefined, true)).not.toEqual(key())
+      expect(key(false, false)).toEqual(key())
+    })
+
     it("creates key from label and value for editor tabs", () => {
       const buffer = { label: "Tab1", value: "SELECT 1" }
       expect(createBufferContentKey(buffer)).toBe("Tab1|SELECT 1")
     })
 
-    it("creates key from label and metricsViewState for metrics tabs", () => {
-      const buffer = {
+    it("deduplicates a legacy Metrics export against an unopened saved tab", () => {
+      // Given a tab saved by the old importer and the original export
+      const legacyColors = ["dataSeries1", "dataSeries7"]
+      const exported = {
         label: "Metrics",
         value: "",
-        metricsViewState: { viewMode: MetricViewMode.LIST },
+        position: 0,
+        metricsViewState: {
+          viewMode: MetricViewMode.LIST,
+          metrics: legacyColors.map((color, position) => ({
+            metricType: MetricType.WAL_ROW_THROUGHPUT,
+            position,
+            color,
+            removed: false,
+          })),
+        },
       }
-      const key = createBufferContentKey(buffer)
-      expect(key).toContain("Metrics|")
-      expect(key).toContain("viewMode")
-      expect(key).toContain(MetricViewMode.LIST)
+      const stored = { ...structuredClone(exported), id: 1 }
+
+      // When comparing the saved tab with the sanitized import
+      const imported = sanitizeBuffer(exported)
+      const key = createBufferContentKey(stored)
+
+      // Then the keys match, the saved colors survive, and different settings
+      // still distinguish otherwise identical tabs
+      expect(key).toBe(createBufferContentKey(imported))
+      expect(stored.metricsViewState.metrics.map(({ color }) => color)).toEqual(
+        legacyColors,
+      )
+      expect(
+        createBufferContentKey({
+          ...stored,
+          metricsViewState: {
+            ...stored.metricsViewState,
+            viewMode: MetricViewMode.GRID,
+          },
+        }),
+      ).not.toBe(key)
     })
 
     it("uses value when metricsViewState is undefined", () => {
@@ -1529,21 +2084,161 @@ describe("deduplication", () => {
       expect(createBufferContentKey(buffer)).toBe("Tab|SELECT * FROM t")
     })
 
-    it("creates key from cell values for notebook tabs", () => {
-      const buffer = {
-        label: "Notebook",
-        value: "",
-        notebookViewState: {
-          cells: [
-            { id: "a", type: "sql", position: 0, value: "SELECT 1" },
-            { id: "b", type: "markdown", position: 1, value: "# title" },
-          ],
+    it("keeps every setting the editor and the agent tools can save", () => {
+      // Given a notebook with each content field at the limits the format
+      // editor and the agent tools accept
+      const thresholds = Array.from({ length: 60 }, (_, i) => ({
+        value: i,
+        tone: i % 2 === 0 ? ("positive" as const) : ("negative" as const),
+      }))
+      const formats = Object.fromEntries(
+        Array.from({ length: 250 }, (_, i) => [
+          `c${i}`,
+          {
+            kind: "price" as const,
+            decimals: MAX_FORMAT_DECIMALS,
+            prefix: "p".repeat(MAX_FORMAT_AFFIX),
+            suffix: "s".repeat(MAX_FORMAT_AFFIX),
+            thresholds,
+          },
+        ]),
+      )
+      const alias = "a".repeat(250)
+      const cells = [
+        {
+          id: "grid",
+          position: 0,
+          value: "SELECT 1 x",
+          name: "n".repeat(MAX_CELL_NAME_LENGTH),
+          autoRefresh: "5s",
+          highlightConfig: {
+            identityColumns: ["x"],
+            rules: [
+              {
+                id: "r1",
+                kind: "previous",
+                enabled: true,
+                target: { kind: "column", name: "x" },
+                display: "temporary",
+                appliesTo: "cell",
+                condition: { op: "gt" },
+                color: "dataPositive",
+              },
+            ],
+          },
+          formats,
+          interactions: { click: { variable: "sym", column: alias } },
+          gridMode: "stable",
         },
-      } as unknown as Parameters<typeof createBufferContentKey>[0]
-      expect(createBufferContentKey(buffer)).toBe(
-        `Notebook|${JSON.stringify(["SELECT 1", "# title"])}`,
+        {
+          id: "draw",
+          position: 1,
+          value: "SELECT 1 x",
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [],
+            visual: {
+              type: "footprint",
+              columns: { time: "ts", price: "lvl", buy: "b", sell: "s" },
+            },
+          },
+          interactions: { click: { variable: "sym", column: "lvl" } },
+        },
+      ]
+      const settings = {
+        variables: [{ name: "sym", value: "'BTC'" }],
+        autoRefreshDefault: "10s",
+        chartSync: { crosshair: "tooltip", zoom: true },
+      }
+      const input = {
+        label: "Desk",
+        value: "",
+        position: 0,
+        notebookViewState: { cells, settings },
+      }
+
+      // When it is exported and imported
+      const view = sanitizeBuffer(
+        JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
+      ).notebookViewState!
+
+      // Then every saved setting comes back as it was
+      expect(view.cells).toMatchObject(cells)
+      expect(view.settings).toMatchObject(settings)
+    })
+
+    it("ignores pane sizes, ids, results, layout and focus", () => {
+      // Given two copies of a notebook that differ only in display state
+      const notebook = (display: Record<string, unknown>, layout: unknown[]) =>
+        ({
+          label: "Notebook",
+          value: "",
+          notebookViewState: {
+            focusedCellId: display.id,
+            cells: [
+              { id: display.id, position: 0, value: "SELECT 1", ...display },
+              { id: "b", type: "markdown", position: 1, value: "# title" },
+            ],
+            settings: { layoutMode: "grid", layout },
+          },
+        }) as unknown as Parameters<typeof createBufferContentKey>[0]
+
+      // When / Then they key the same
+      expect(
+        createBufferContentKey(
+          notebook({ id: "a", topHeight: 120, paneView: "editor" }, []),
+        ),
+      ).toBe(
+        createBufferContentKey(
+          notebook(
+            {
+              id: "z",
+              topHeight: 300,
+              bottomHeight: 400,
+              paneView: "result",
+              lastRunStatus: "success",
+            },
+            [{ i: "z", x: 0, y: 0, w: 12, h: 8 }],
+          ),
+        ),
       )
     })
+
+    it.each([
+      ["a name", { name: "Prices" }, {}],
+      ["draw mode", { mode: "draw" }, {}],
+      [
+        "highlight rules",
+        { highlightConfig: { identityColumns: ["symbol"], rules: [] } },
+        {},
+      ],
+      ["auto refresh", { autoRefresh: "5s" }, {}],
+      ["variables", {}, { variables: [{ name: "s", value: "'a'" }] }],
+      ["a refresh default", {}, { autoRefreshDefault: true }],
+    ])(
+      "tells apart notebooks that differ only in %s",
+      (_, cellFields, settings) => {
+        // Given a notebook and a copy with one more saved setting
+        const notebook = (
+          cell: Record<string, unknown>,
+          extra: Record<string, unknown>,
+        ) =>
+          ({
+            label: "Notebook",
+            value: "",
+            notebookViewState: {
+              cells: [{ id: "a", position: 0, value: "SELECT 1", ...cell }],
+              settings: extra,
+            },
+          }) as unknown as Parameters<typeof createBufferContentKey>[0]
+
+        // When / Then they key differently
+        expect(createBufferContentKey(notebook(cellFields, settings))).not.toBe(
+          createBufferContentKey(notebook({}, {})),
+        )
+      },
+    )
 
     it("notebook branch is guarded against missing cells array", () => {
       const buffer = {
@@ -1551,7 +2246,13 @@ describe("deduplication", () => {
         value: "",
         notebookViewState: {},
       } as unknown as Parameters<typeof createBufferContentKey>[0]
-      expect(createBufferContentKey(buffer)).toBe("Notebook|[]")
+      expect(createBufferContentKey(buffer)).toBe(
+        createBufferContentKey({
+          label: "Notebook",
+          value: "",
+          notebookViewState: { cells: [] },
+        }),
+      )
     })
 
     it("notebook branch takes precedence over metricsViewState", () => {
@@ -1561,7 +2262,13 @@ describe("deduplication", () => {
         metricsViewState: { viewMode: MetricViewMode.LIST },
         notebookViewState: { cells: [] },
       } as unknown as Parameters<typeof createBufferContentKey>[0]
-      expect(createBufferContentKey(buffer)).toBe("Hybrid|[]")
+      expect(createBufferContentKey(buffer)).toBe(
+        createBufferContentKey({
+          label: "Hybrid",
+          value: "",
+          notebookViewState: { cells: [] },
+        }),
+      )
     })
   })
 })

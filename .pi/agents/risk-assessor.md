@@ -2,7 +2,7 @@
 name: risk-assessor
 description: Tests a proved Web Console defect against its author's strongest reply, then rates what it costs the users who hit it and how likely they are to hit it, for review-pr, so that rare bugs ship as Deferred instead of holding up the PR
 tools: read, grep, find, ls, bash, write, contact_supervisor
-thinking: xhigh
+thinking: high
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false

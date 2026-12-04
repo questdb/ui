@@ -357,6 +357,7 @@ describe("buildSnapshot", () => {
       false,
       undefined,
       "unrequested",
+      true,
     )
     expect(details).toMatchObject({
       view: null,
@@ -381,6 +382,7 @@ describe("buildSnapshot", () => {
       false,
       undefined,
       "missing",
+      true,
     )
 
     // Then it reports editor with no mode while keeping its run history
@@ -445,7 +447,7 @@ describe("buildSnapshot", () => {
       },
     })
     const withoutVarsId = await seedNotebook({ cells })
-    const a = await buildSnapshot(withVarsId)
+    const a = await buildSnapshot(withVarsId, true)
     const b = await buildSnapshot(withoutVarsId)
     if (a?.status === "ok" && b?.status === "ok") {
       expect(a.variables).toEqual([
@@ -667,7 +669,7 @@ describe("formatSnapshot", () => {
         ],
       },
     })
-    const out = formatSnapshot((await buildSnapshot(withVarsId))!)
+    const out = formatSnapshot((await buildSnapshot(withVarsId, true))!)
     expect(out).toContain("variables:")
     expect(out).toMatch(/x: "10"/)
     expect(out).toMatch(/sym: "'BTC'"/)

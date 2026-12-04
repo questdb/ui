@@ -1,3 +1,5 @@
+import { isNodeVisual } from "./CellChart/categoryColors"
+import { isHierarchyVisual } from "./visuals/visualCatalog"
 import type {
   AgentCellView,
   CellMode,
@@ -77,9 +79,9 @@ export const DEFAULT_CHART_BOTTOM_HEIGHT = 350
 
 export const MIN_BOTTOM_HEIGHT_PX = 100
 // ECharts reserves roughly 96-126 px for axes, labels, and the zoom control.
-// A 100 px chart pane is structurally valid but leaves no useful plot. Keep
-// table results at the historical minimum while giving charts a visual floor.
-const MIN_CHART_HEIGHT_PX = 296
+// Keep a visual floor for presets. Components and custom options can use
+// the ordinary pane minimum because their layouts vary.
+const MIN_PRESET_CHART_HEIGHT_PX = 296
 // One ceiling for every pane: it only stops nonsense such as multi-million
 // pixel agent writes or an editor auto-grown to a hundred thousand lines.
 export const MAX_PANE_HEIGHT_PX = 2400
@@ -88,7 +90,9 @@ export const clampPaneHeight = (minimum: number, px: number): number =>
   Math.min(MAX_PANE_HEIGHT_PX, Math.max(minimum, px))
 
 export const minBottomHeightFor = (cell: NotebookCell): number =>
-  cell.mode === "draw" ? MIN_CHART_HEIGHT_PX : MIN_BOTTOM_HEIGHT_PX
+  cell.mode === "draw" && !cell.chartConfig?.visual && !cell.chartConfig?.custom
+    ? MIN_PRESET_CHART_HEIGHT_PX
+    : MIN_BOTTOM_HEIGHT_PX
 
 // Before pane views, a maximized cell showed its result pane at editor +
 // result height. Runs once, when a read infers the pane view from the legacy
@@ -476,7 +480,53 @@ export const mergeCellChartConfig = (
   patch: Partial<ChartConfig>,
 ): ChartConfig => {
   const base: ChartConfig = cell.chartConfig ?? { xColumn: null, queries: [] }
-  return { ...base, ...patch }
+  const merged = { ...base, ...patch }
+  if (patch.queries) {
+    merged.queries = patch.queries.map((query, slot) => {
+      const pins = base.queries[slot]?.categoryColors
+      return query && pins && !Object.hasOwn(query, "categoryColors")
+        ? { ...query, categoryColors: pins }
+        : query
+    })
+  }
+  const previous = base.visual
+  const visual = patch.visual
+  if (
+    previous &&
+    visual &&
+    (previous.type === visual.type ||
+      (isNodeVisual(previous.type) && isNodeVisual(visual.type)) ||
+      (isHierarchyVisual(previous.type) && isHierarchyVisual(visual.type)))
+  ) {
+    merged.visual = {
+      ...(previous.categoryColors?.length && {
+        categoryColors: previous.categoryColors,
+      }),
+      ...(previous.barColors?.length && { barColors: previous.barColors }),
+      ...(previous.baseColor && { baseColor: previous.baseColor }),
+      ...visual,
+    }
+  }
+  if (
+    merged.visual &&
+    Object.hasOwn(merged.visual, "baseColor") &&
+    merged.visual.baseColor === undefined
+  ) {
+    const { baseColor: _cleared, ...rest } = merged.visual
+    merged.visual = rest
+  }
+  const clearedVisual =
+    (base.visual !== undefined && Object.hasOwn(patch, "visual")) ||
+    (base.custom !== undefined && Object.hasOwn(patch, "custom"))
+  if (
+    (clearedVisual || merged.references !== undefined) &&
+    !merged.visual &&
+    !merged.custom &&
+    merged.queries.length === 0
+  ) {
+    merged.queries = getQueriesFromText(cell.value).map(() => null)
+  }
+  return merged
 }
 
 export const patchCellRunResult = (
@@ -566,8 +616,8 @@ export const computeCellHeights = (
         cell.bottomHeight ??
         RESERVED_RESULT_BOTTOM_HEIGHT)
       : 0
-  // A visible bottom slot never renders below its pane floor (296 chart /
-  // 100 result): a bare notification sits in a 100px pane rather than a
+  // A visible bottom slot never renders below its pane floor: a bare
+  // notification sits in a 100px pane rather than a
   // 44px sliver, so the rendered height, the resize bounds, and the save
   // path all share one minimum.
   const bottomHeight =

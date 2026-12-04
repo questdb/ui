@@ -2133,7 +2133,9 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
     // Then they are written to settings
-    expect(a.state.parts.settings.variables).toEqual(variables)
+    expect(a.state.parts.settings.variables).toEqual(
+      variables.map((variable) => ({ ...variable, valueAuthored: true })),
+    )
 
     // null preserves the notebook's existing variables.
     const b = mountLive(1, [], {

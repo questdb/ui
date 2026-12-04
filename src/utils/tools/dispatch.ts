@@ -2,6 +2,25 @@ import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import {
+  backgroundOf,
+  bringCellIntoView,
+  cellChartInstance,
+  pictureOf,
+  settled,
+  waitForCellChart,
+  type CellChartPicture,
+} from "../../scenes/Editor/Notebook/cellChartImages"
+import { findVariable } from "../../scenes/Editor/Notebook/declareUtils"
+import {
+  getRenderReport,
+  reportFrameVersion,
+} from "../../scenes/Editor/Notebook/renderReports"
+import {
+  cellImage,
+  denyReasonForCellImage,
+  type CellImageDeps,
+} from "./cellImageTool"
+import {
   getQuestDBTableOfContents,
   getSpecificDocumentation,
   parseDocItems,
@@ -23,7 +42,10 @@ import {
   MAX_BUFFER_NAME_LENGTH,
   exceedsBufferNameLimit,
 } from "../../store/buffers"
-import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  candlestickMissingOhlc,
+  type ChartConfig,
+} from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import {
   classifyAndCheckSqlForRunQuery,
   denyReasonUnresolvedSql,
@@ -43,6 +65,7 @@ import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
 import {
   isAutoRefresh,
   isUnverifiableExecError,
+  sameChartQueries,
   UNVERIFIED_RUN_NOTE,
 } from "../../scenes/Editor/Notebook/notebookUtils"
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
@@ -53,10 +76,13 @@ import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
 import { dispatchApplyNotebookState } from "./applyNotebookState"
 import {
+  OVERLAY_VISIBILITY_NOTE,
   mapQueryChart,
-  mapRightAxis,
+  mapChartOptions,
+  mapValueAxis,
   type ToolQueryChart,
-  type ToolRightAxis,
+  type ToolChartOptions,
+  type ToolValueAxis,
 } from "./chartConfigWire"
 import {
   type HighlightConfigWire,
@@ -66,6 +92,22 @@ import {
   wireUsesPatterns,
 } from "./highlightConfigWire"
 import { loadCellSnapshot } from "../../store/notebookResults"
+import { chartClickSettingsFor } from "./notebookInteractionsWire"
+import {
+  WireError,
+  parseChartSync,
+  parseCustomOption,
+  parseFormats,
+  parseGridMode,
+  parseInteractions,
+  parseVisual,
+  footprintCandleAuthoringProblem,
+  type FormatWire,
+  type InteractionsWire,
+  type VisualWire,
+} from "./dashboardWire"
+import { lightColors } from "../../theme"
+import { checkCustomOption } from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
 import {
   invalidBufferIdResult,
   notebookErrorHint,
@@ -80,10 +122,13 @@ import {
   clearCellAutoRefreshTransition,
   deleteCellTransition,
   duplicateCellTransition,
+  getController,
   moveCellDownTransition,
   moveCellUpTransition,
   setCellChartConfigTransition,
+  setCellDashboardTransition,
   setCellHighlightConfigTransition,
+  setNotebookSettingsTransition,
   setCellDimensionsTransition,
   setCellLayoutTransition,
   setCellMaximizedTransition,
@@ -165,13 +210,23 @@ const readCells = (
     signal,
   )
 
-const cellValueOf = async (
+const readSettings = (
   bufferId: number,
-  cellId: string,
   signal?: AbortSignal,
-): Promise<string | null> =>
-  (await readCells(bufferId, signal)).find((c) => c.id === cellId)?.value ??
-  null
+): Promise<NonNullable<ViewParts["settings"]>> =>
+  withBoundNotebookReadOnly(
+    bufferId,
+    (view) => Promise.resolve(view.settings ?? {}),
+    signal,
+  )
+
+const validationResult = (message: string) => ({
+  content: JSON.stringify({
+    error_code: "validation",
+    message: `VALIDATION_ERROR: ${message}`,
+  }),
+  is_error: true,
+})
 
 const runCellBound = (
   bufferId: number,
@@ -292,6 +347,54 @@ const dispatchRunQuery = async (
   }
 }
 
+/** A picture a tool returns besides its text (get_cell_image). */
+export type ToolImage = { data: string; mimeType: "image/png" }
+
+export type DispatchOutput = {
+  content: string
+  is_error?: boolean
+  images?: ToolImage[]
+}
+
+/** A tool's result with a picture beside its text, unless it failed. */
+export const withPicture = (
+  out: DispatchOutput,
+  picture: CellChartPicture | null,
+): DispatchOutput =>
+  out.is_error || !picture
+    ? out
+    : { ...out, images: [{ data: picture.data, mimeType: "image/png" }] }
+
+// The page side of get_cell_image (see cellImageTool).
+const cellImageDeps: CellImageDeps = {
+  readView: (bufferId, signal) =>
+    withBoundNotebookReadOnly(
+      bufferId,
+      (view) => Promise.resolve(view),
+      signal,
+    ),
+  liveView: (bufferId) => getController(bufferId)?.readLiveView?.() ?? null,
+  savedFrameVersion: async (bufferId, cellId) => {
+    const snapshot = await loadCellSnapshot(bufferId, cellId)
+    if (
+      !snapshot ||
+      getController(bufferId)?.readResultStatus?.(cellId) === "missing"
+    )
+      return undefined
+    return reportFrameVersion(
+      snapshot.runToken ?? snapshot.savedAt,
+      snapshot.results,
+    )
+  },
+  chartOf: cellChartInstance,
+  bringIntoView: bringCellIntoView,
+  waitForChart: (bufferId, cellId, signal) =>
+    waitForCellChart(bufferId, cellId, 4000, signal),
+  settle: (instance, signal) => settled(instance, 1500, signal),
+  picture: (instance) => pictureOf(instance, backgroundOf(instance.getDom())),
+  reportOf: getRenderReport,
+}
+
 export const dispatchTool = async (
   toolName: string,
   input: unknown,
@@ -301,7 +404,7 @@ export const dispatchTool = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
-): Promise<{ content: string; is_error?: boolean }> => {
+): Promise<DispatchOutput> => {
   const perms =
     typeof permsOrResolver === "function" ? permsOrResolver() : permsOrResolver
 
@@ -587,17 +690,41 @@ export const dispatchTool = async (
                 get_full_content === true,
                 controller?.readRefreshState?.(),
                 resultStatusOf(cell_id),
+                perms.read,
               )
             },
             signal,
           ),
         )
       }
+      case "get_cell_image": {
+        const { buffer_id, cell_id } =
+          (input as { buffer_id: number; cell_id: string }) || {}
+        // A picture shows query results, which only a read grant may see.
+        if (!perms.read)
+          return { content: denyReasonForCellImage(), is_error: true }
+        setStatus(AIOperationStatus.InspectingNotebook, { cellId: cell_id })
+        // The picture travels beside the JSON text, not inside it.
+        const taken: { picture: CellChartPicture | null } = { picture: null }
+        const out = await routeNotebookTool(async () => {
+          const result = await cellImage(
+            buffer_id,
+            cell_id,
+            cellImageDeps,
+            signal,
+          )
+          taken.picture = result.picture
+          return result.body
+        })
+        return withPicture(out, taken.picture)
+      }
       case "get_notebook_state": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.InspectingNotebook)
         const seqBeforeRead = captureReadSeq(buffer_id)
-        const res = await routeNotebookTool(() => readNotebookState(buffer_id))
+        const res = await routeNotebookTool(() =>
+          readNotebookState(buffer_id, perms.read),
+        )
         if (!res.is_error) {
           toolContext?.notebookFreshness?.recordRead(buffer_id, seqBeforeRead)
         }
@@ -953,14 +1080,27 @@ export const dispatchTool = async (
         )
       }
       case "set_cell_chart_config": {
-        const { buffer_id, cell_id, x_column, queries, right_axis } =
+        const {
+          buffer_id,
+          cell_id,
+          x_column,
+          queries,
+          left_axis,
+          right_axis,
+          single_query,
+          horizontal,
+          references,
+          scatter_color_scales,
+        } =
           (input as {
             buffer_id: number
             cell_id: string
             x_column?: string | null
             queries?: (ToolQueryChart | null)[] | null
-            right_axis?: ToolRightAxis | null
-          }) || {}
+            single_query?: number | null
+            left_axis?: ToolValueAxis | null
+            right_axis?: ToolValueAxis | null
+          } & ToolChartOptions) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
         const chartBaseline = getBufferActionSeq(buffer_id)
         // Patch: top-level null = preserve; a non-null queries array replaces
@@ -968,53 +1108,270 @@ export const dispatchTool = async (
         const patch: Partial<ChartConfig> = {}
         if (x_column !== undefined && x_column !== null)
           patch.xColumn = x_column
-        if (queries !== undefined && queries !== null)
-          patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
-        if (right_axis !== undefined && right_axis !== null)
-          patch.rightAxis = mapRightAxis(right_axis)
-        if (
-          patch.queries?.some(
-            (q) => q != null && q.type === "candlestick" && !q.ohlc,
-          )
-        ) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
-            }),
-            is_error: true,
+        if (single_query != null) {
+          if (!Number.isSafeInteger(single_query) || single_query < -1)
+            return validationResult(
+              "single_query must be a statement index or -1 for overlays.",
+            )
+          patch.singleQuery = single_query === -1 ? undefined : single_query
+        } else if (queries?.length === 0) patch.singleQuery = undefined
+        try {
+          if (left_axis != null) patch.leftAxis = mapValueAxis(left_axis)
+          if (right_axis != null) patch.rightAxis = mapValueAxis(right_axis)
+          if (queries != null) {
+            patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
+            // Preset series replace a visual or custom option.
+            patch.visual = undefined
+            patch.custom = undefined
           }
+          Object.assign(
+            patch,
+            mapChartOptions({ horizontal, references, scatter_color_scales }),
+          )
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
         }
-        // A non-null queries array REPLACES every per-query config
         if (patch.queries && patch.queries.length > 0) {
-          const cellSql = await cellValueOf(buffer_id, cell_id, signal)
-          if (cellSql !== null) {
-            const statementCount = getQueriesFromText(cellSql).length
+          const cell = (await readCells(buffer_id, signal)).find(
+            ({ id }) => id === cell_id,
+          )
+          if (!sameChartQueries(patch.queries, cell?.chartConfig?.queries)) {
+            if (patch.queries.some(candlestickMissingOhlc))
+              return validationResult(
+                "A candlestick query requires an ohlc mapping (open/high/low/close) with four distinct columns.",
+              )
+            const statementCount = cell
+              ? getQueriesFromText(cell.value).length
+              : 0
             if (statementCount > 0 && patch.queries.length !== statementCount) {
-              return {
-                content: JSON.stringify({
-                  error_code: "validation",
-                  message: `VALIDATION_ERROR: queries has ${patch.queries.length} ${
-                    patch.queries.length === 1 ? "entry" : "entries"
-                  } but the cell has ${statementCount} \`;\`-split statement${
-                    statementCount === 1 ? "" : "s"
-                  }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
-                }),
-                is_error: true,
-              }
+              return validationResult(
+                `queries has ${patch.queries.length} ${
+                  patch.queries.length === 1 ? "entry" : "entries"
+                } but the cell has ${statementCount} \`;\`-split statement${
+                  statementCount === 1 ? "" : "s"
+                }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
+              )
             }
           }
+        }
+        return routeNotebookTool(async () => {
+          await runTransition(
+            buffer_id,
+            (parts) =>
+              setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
+            signal,
+            chartBaseline,
+          )
+          if (
+            queries?.some(
+              (query) => query?.enabled === false && query.type !== "events",
+            )
+          )
+            return { notes: [OVERLAY_VISIBILITY_NOTE] }
+        }, toolContext)
+      }
+      case "set_cell_visual": {
+        const { buffer_id, cell_id, visual } =
+          (input as {
+            buffer_id: number
+            cell_id: string
+            visual?: VisualWire | null
+          }) || {}
+        setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
+        const baseline = getBufferActionSeq(buffer_id)
+        let parsed: ReturnType<typeof parseVisual> | undefined
+        try {
+          parsed = visual
+            ? parseVisual(visual, "visual", { patch: true })
+            : undefined
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
+        }
+        return routeNotebookTool(async () => {
+          const cell = (await readCells(buffer_id, signal)).find(
+            (c) => c.id === cell_id,
+          )
+          const visualProblem = footprintCandleAuthoringProblem(
+            parsed,
+            cell?.chartConfig?.visual,
+          )
+          if (visualProblem)
+            throw new NotebookToolError("validation", visualProblem)
+          await runTransition(
+            buffer_id,
+            (parts) =>
+              setCellChartConfigTransition(parts, buffer_id, cell_id, {
+                visual: parsed,
+                ...(parsed ? { custom: undefined } : {}),
+              }),
+            signal,
+            baseline,
+          )
+          return {
+            ok: true,
+            ...(cell?.mode !== "draw"
+              ? {
+                  note: "The visual shows once the cell is in draw mode: call set_cell_mode with mode 'draw'.",
+                }
+              : {}),
+            hint: "Read render_report with get_cell to see what was drawn and any missing columns.",
+          }
+        }, toolContext)
+      }
+      case "set_cell_custom_chart": {
+        const { buffer_id, cell_id, option_json } =
+          (input as {
+            buffer_id: number
+            cell_id: string
+            option_json?: string | null
+          }) || {}
+        setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
+        const baseline = getBufferActionSeq(buffer_id)
+        let option: Record<string, unknown> | undefined
+        try {
+          option = option_json
+            ? parseCustomOption(option_json, "option_json")
+            : undefined
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
+        }
+        return routeNotebookTool(async () => {
+          const problems = option ? checkCustomOption(option, lightColors) : []
+          if (problems.some((p) => p.severity === "error" && p.path === ""))
+            throw new NotebookToolError("validation", problems[0].message)
+          const cell = (await readCells(buffer_id, signal)).find(
+            (c) => c.id === cell_id,
+          )
+          await runTransition(
+            buffer_id,
+            (parts) =>
+              setCellChartConfigTransition(parts, buffer_id, cell_id, {
+                custom: option ? { option } : undefined,
+                ...(option ? { visual: undefined } : {}),
+              }),
+            signal,
+            baseline,
+          )
+          return {
+            ok: true,
+            ...(problems.length > 0 ? { problems } : {}),
+            ...(cell?.mode !== "draw"
+              ? {
+                  note: "The chart shows once the cell is in draw mode: call set_cell_mode with mode 'draw'.",
+                }
+              : {}),
+            hint: "Read render_report with get_cell after the chart draws: it lists data problems such as encode columns that are not in a dataset.",
+          }
+        }, toolContext)
+      }
+      case "set_cell_formats": {
+        const { buffer_id, cell_id, formats, grid_mode } =
+          (input as {
+            buffer_id: number
+            cell_id: string
+            formats?: FormatWire[] | null
+            grid_mode?: string | null
+          }) || {}
+        setStatus(AIOperationStatus.ConfiguringHighlight, { cellId: cell_id })
+        const baseline = getBufferActionSeq(buffer_id)
+        const patch: Parameters<typeof setCellDashboardTransition>[3] = {}
+        try {
+          if (formats != null) {
+            const parsed = parseFormats(formats, "formats")
+            patch.formats = Object.keys(parsed).length > 0 ? parsed : undefined
+          }
+          if (grid_mode != null)
+            patch.gridMode = parseGridMode(grid_mode, "grid_mode")
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
         }
         return routeNotebookTool(
           () =>
             runTransition(
               buffer_id,
               (parts) =>
-                setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
+                setCellDashboardTransition(parts, buffer_id, cell_id, patch),
               signal,
-              chartBaseline,
-            ),
+              baseline,
+            ).then(() => ({ ok: true })),
+          toolContext,
+        )
+      }
+      case "set_cell_interactions": {
+        const { buffer_id, cell_id, click } =
+          (input as {
+            buffer_id: number
+            cell_id: string
+            click?: InteractionsWire["click"]
+          }) || {}
+        setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
+        const baseline = getBufferActionSeq(buffer_id)
+        let interactions: ReturnType<typeof parseInteractions>
+        try {
+          interactions = parseInteractions({ click }, "interactions")
+        } catch (e) {
+          if (e instanceof WireError) return validationResult(e.message)
+          throw e
+        }
+        return routeNotebookTool(async () => {
+          const settings = await readSettings(buffer_id, signal)
+          const snapshot = interactions?.click?.column
+            ? await loadCellSnapshot(buffer_id, cell_id)
+            : undefined
+          const variable = interactions?.click?.variable
+          const missing =
+            variable && !findVariable(settings.variables, variable)
+          await runTransition(
+            buffer_id,
+            (parts) => {
+              const cell = requireCellIn(parts.cells, cell_id, buffer_id)
+              return setCellDashboardTransition(parts, buffer_id, cell_id, {
+                interactions: chartClickSettingsFor(
+                  { ...cell, interactions },
+                  cell,
+                  shownResultsOf(cell, snapshot),
+                ),
+              })
+            },
+            signal,
+            baseline,
+          )
+          return {
+            ok: true,
+            ...(missing
+              ? {
+                  note: `A click creates @${variable}. Declare it with apply_notebook_state variables to give cells a starting value.`,
+                }
+              : {}),
+          }
+        }, toolContext)
+      }
+      case "set_notebook_chart_sync": {
+        const { buffer_id, crosshair, zoom } =
+          (input as {
+            buffer_id: number
+            crosshair?: string | null
+            zoom?: boolean | null
+          }) || {}
+        setStatus(AIOperationStatus.ConfiguringLayout)
+        const baseline = getBufferActionSeq(buffer_id)
+        const sync = parseChartSync({ crosshair, zoom })
+        return routeNotebookTool(
+          () =>
+            runTransition(
+              buffer_id,
+              (parts) =>
+                setNotebookSettingsTransition(parts, {
+                  chartSync:
+                    sync.crosshair === "off" && !sync.zoom ? undefined : sync,
+                }),
+              signal,
+              baseline,
+            ).then(() => ({ ok: true })),
           toolContext,
         )
       }

@@ -21,9 +21,12 @@ cycle ends.
 **Two kinds of memory, kept apart.** Reviews find bugs best without history:
 an earlier result anchors them and hides new bugs. Fixers fix best with
 history: the same kind of bug coming back is a cause to fix once, not a
-patch to repeat. So reviews never see earlier findings except through
-review-pr's falsifiers (`--prior`), and the final review sees none at all;
-fixers always see the history of the findings and fixes near theirs.
+patch to repeat. So level-2 reviews never see earlier findings except through
+review-pr's falsifiers (`--prior`). The final L3 review is always
+completely fresh: it must never receive previous context, prior findings,
+the ledger, open or listed items, leftover Moderates, or earlier reports.
+Leftover items are recorded only in the cycle's own ledger and final
+summary. Fixers always see the history of the findings and fixes near theirs.
 
 ## Arguments
 
@@ -65,7 +68,7 @@ fixers always see the history of the findings and fixes near theirs.
    and the final L3, as a new `review-pr-runner`. Use `worker` for fixers and
    cleanup. Set `fork_context: false` (or `fork_turns: "none"` on a schema
    exposing that field instead) on every spawn; never fork or resume. Use
-   at most `xhigh` effort.
+   at most `high` effort.
 5. Before the first pass, check that named role selection, explicit fresh context,
    native wait and `close_agent` are available. The trusted checkout's
    `.codex/config.toml` requires `agents.max_depth = 2`: root → runner →
@@ -100,7 +103,7 @@ deleted:
   leave blank for non-actionable findings not attributed in this step. This
   is separate from in-diff versus out-of-diff breakage.
 - **Status:** open, fixed, rejected (a fixer showed the finding is false;
-  see step 2), asked, listed (Deferred or Adjacent), or stuck.
+  see step 2), asked, listed (Deferred, Adjacent, or a level-2 Minor), or stuck.
 
 ## The cycle
 
@@ -110,10 +113,28 @@ only actionable findings from a valid L3 can start the next round (Step 5).
 Number review passes separately from 1 across the entire cycle; use the
 pass number in finding and fixer group IDs.
 
-Record the configured limit (or unlimited), current cycle round and next
-pass in the checkpoint. Retain them on retry, discussion and resume;
-change the limit only if the user explicitly asks. The limit does not cap
-L2 passes within a round; the existing stuck and failure rules still apply.
+At level 2, only Blocking and Moderate findings are actionable. List
+level-2 Minor findings as `listed` (recorded in the report, like Deferred):
+do not send them to fixers, and do not start another L2 pass for Minors
+alone. At level 3, Minor findings stay actionable and are fixed as before.
+
+A round has at most five L2 passes. After the 5th L2 pass, go to Step 5
+(cleanup, then L3) even if Blocking or Moderate findings remain open;
+record those leftovers in the cycle's own ledger and final summary, and
+never pass them to L3.
+
+Another L2 pass starts only after a verdict of `request changes`, or when
+Blocking findings are open and the verdict is not `approve with comments`,
+and only when the round has had fewer than five L2 passes. If the L2
+verdict is `approve with comments`, fix its Moderate findings once
+(Blocking too if any), then go to Step 5; do not start another L2 pass.
+
+Record the configured `--limit` (or unlimited), current cycle round, L2
+pass count in the round, and next pass in the checkpoint. Retain them on
+retry, discussion and resume; change the limit only if the user explicitly
+asks. `--limit` caps cycle rounds only, not L2 passes within a round; the
+five-L2-pass cap above does that. The existing stuck and failure rules
+still apply within those caps.
 
 For either review (steps 1 and 5), resolve the local cycle
 branch's current HEAD just before launching the Review template. On retry
@@ -148,17 +169,26 @@ in `settled.md` and rerun the same review before continuing.
 - Launch `review-pr-runner` with the Review template: level 2,
   `--settled=$STATE/settled.md`, and on later passes `--prior` = every
   earlier report of this cycle.
-- Add every finding to the ledger. List Deferred and Adjacent findings.
-  Use Step 2 to attribute and group Blocking, Moderate and Minor findings
-  before dispatch. Report the verdict and these dispositions to the user.
-- Send ready groups to Step 3. If none are ready, go to Step 5 only when no
-  `open`, `asked` or `stuck` findings remain. Otherwise checkpoint and
-  report incomplete, unless waiting for a user decision.
+- Add every finding to the ledger. List Deferred and Adjacent findings, and
+  list level-2 Minor findings as `listed` without dispatching them. Use
+  Step 2 to attribute and group only Blocking and Moderate findings before
+  dispatch. Report the verdict and these dispositions to the user.
+- Send ready groups to Step 3, including Moderates from an `approve with
+  comments` verdict and findings from a 5th L2 pass. If none are ready,
+  go to Step 5 when this was the 5th L2 pass in the round, or when no
+  open Blocking or Moderate findings remain and no `asked` or `stuck`
+  findings remain. Listed level-2 Minors alone do not continue the L2
+  loop and do not block going to Step 5. After an `approve with comments`
+  verdict, Step 4 goes to Step 5 once its fixes are picked, and does not
+  start another L2 pass. Otherwise checkpoint and report incomplete,
+  unless waiting for a user decision.
 
 ### 2. Attribute and group
 
-For each Blocking, Moderate or Minor candidate, record its cause before
-dispatching a fixer. Reuse review evidence; compare the same behavior at the
+Skip level-2 Minor findings here: they are already `listed` and are not
+dispatched. For each Blocking or Moderate candidate, and for each Minor
+from a level-3 review, record its cause before dispatching a fixer. Reuse
+review evidence; compare the same behavior at the
 pinned merge base, the original `START`, and the reviewed HEAD as needed:
 
 - `original`: the original PR introduces or worsens the failure, or exposes
@@ -201,7 +231,7 @@ checkpoint so retry or resume cannot reset the rule.
 
 Then group: findings that share a file, a component or a ledger class go to
 one fixer, so that one fixer sees the whole of a related problem and two
-fixers never edit the same file. Minor findings form groups of at most five
+fixers never edit the same file. At level 3, Minor findings form groups of at most five
 (6 Minor findings make two groups, 11 make three), related ones together.
 Each group gets an ID (`R<pass>-G<n>`) and a disjoint list of allowed paths.
 Pass that list to the fixer, including tests and identified shared code.
@@ -273,13 +303,26 @@ commits named; a group that conflicts twice is merged with the group it
 conflicts with and fixed by one fixer. Mark successfully picked findings
 `fixed` and record the cycle branch's commit SHAs in the ledger. Remove each
 worktree and branch once picked. If any findings became stuck, report them
-and the ledger checkpoint and pause before another pass; never call that
-converged. Otherwise return to Step 1 in the current cycle round.
+and the ledger checkpoint. When the path already goes to Step 5 (the 5th
+L2 pass in the round, or an `approve with comments` or `approve` verdict),
+record stuck and still-open findings in the ledger and the cycle summary
+and continue to Step 5; never call that converged, and do not pass those
+items to L3. Otherwise, on a `request changes` verdict (or open Blocking
+findings) with fewer than five L2 passes in the round, pause for stuck
+findings before another pass; if none are stuck, return to Step 1 in the
+current cycle round. After the 5th L2 pass, go to Step 5 even if Blocking
+or Moderate findings remain open.
 
 ### 5. Clean up, then the fresh review
 
-When a level-2 review has nothing to fix, first launch one fixer with the
-Cleanup template: it removes the cycle's residue from the code the cycle
+Enter Step 5 when the L2 loop should stop: after an `approve with comments`
+(or `approve`) path once its fixes are picked, after the 5th L2 pass, or
+when a level-2 review has nothing to fix (no open Blocking or Moderate
+findings; listed level-2 Minors do not count as something to fix). Record
+any still-open Blocking or Moderate findings in the ledger and the cycle
+summary only; never pass them, the ledger, earlier reports, or other
+previous context to L3. First launch one fixer with the Cleanup template:
+it removes the cycle's residue from the code the cycle
 changed - comments that narrate the cycle ("round 2", "per the review",
 "previously fixed", "fix for finding M1"), leftover debug code - and commits
 it in its own worktree. Apply Step 4's scope check and pick its local
@@ -295,7 +338,10 @@ Do not pass round or pass numbers, findings, fixes or review narratives. The
 explicit settled decisions are the only exception; PR metadata is still
 allowed, but no PR comments or review threads. Store each report path in
 root state so a later level-2 review can use it as `--prior`; never pass
-that index to the L3 runner.
+that index, the ledger, leftover Moderates, open or listed items, earlier
+reports, or any other previous context to the L3 runner. L3 must always be
+completely fresh. Leftover items stay in the cycle's own ledger and final
+summary.
 
 - Record every finding in the ledger, apply Step 2 to the actionable
   candidates, and report to the user. If there are ready groups but
@@ -320,7 +366,7 @@ runner's report artifact and reply, not the child transcript. Say:
   verdict and minutes;
   which earlier findings this review confirms fixed, and which came back.
 - **Found:** each new finding to fix (ID, severity, origin, one line), and
-  each one listed instead (Deferred, Adjacent).
+  each one listed instead (Deferred, Adjacent, or a level-2 Minor).
 - **Starts now:** the groups about to be fixed (ID, findings, general-fix or
   not), or the fresh level-3 review, or the end of the cycle.
 - **Stuck:** any finding marked stuck, with its reason.
@@ -352,7 +398,10 @@ the checkpoint, exact HEAD and blockers without declaring success.
   branch. Commits come only from fixers, picked as step 4 says.
 - Keep your context small: verify the review report's identity, verdict,
   and finding IDs as above. Otherwise read agent reply lines and only the
-  files needed to check a result or brief a fixer.
+  files needed to check a result or brief a fixer. A review's reply is its
+  `REPORT:` path plus a short summary: read only the section of `report.md`
+  or the `<ID>.md` you need while fixing, never the whole report or the raw
+  role outputs.
 - Every heavy command runs through `scripts/with-slots.mjs`
   (web-console-tests, "Running tests"); fixers may run typecheck, build and lint as they see
   fit.
@@ -361,12 +410,14 @@ the checkpoint, exact HEAD and blockers without declaring success.
 
 - Cycle rounds used and the limit if set. One line per review pass: cycle
   round, level, verdict, findings fixed, and minutes spent reviewing and
-  fixing. If the limit was reached, include the checkpoint and open findings.
+  fixing. If `--limit` or the five-L2-pass cap was reached, include the
+  checkpoint and any findings still open (in the cycle ledger and this
+  summary only, never handed to L3).
 - **The trend:** findings to fix per review (Blocking / Moderate / Minor),
   and whether the cycle converged steadily, stalled or went up and down,
   with the cause where a pass went up.
 - The ledger's classes, with the findings and commits each covers.
-- Listed findings (Deferred, Adjacent) and stuck ones.
+- Listed findings (Deferred, Adjacent, or a level-2 Minor) and stuck ones.
 - Whether the cycle converged, paused for discussion, or stopped incomplete;
   the last review's verdict and report path, if available.
 - `git log --oneline <START>..HEAD`. Nothing was pushed.
@@ -389,18 +440,23 @@ skill specifies. Write to <assigned absolute output directory> (for
 `--fresh`, a separate directory with no cycle history):
 - report.md: the Step 4 report with full `BASE: <sha>` and `HEAD: <sha>`
   from the actual review's Git setup, `LEVEL: <2|3>` and `VERDICT: <verdict>`.
-  Report the revisions actually reviewed, not just the requested arguments;
+  Report the revisions actually reviewed, not just the requested arguments.
+  It references, by path, the files holding the discovery, prober, reviewer
+  and risk-assessor outputs, never their contents;
 - <ID>.md: each Blocking, Moderate and Minor finding, verbatim, with its file
   and lines.
-Reply with only these lines (or only `NOT RUN: <why>` when the review could
-not run):
+Reply with only these lines, at most 10 (or only `NOT RUN: <why>` when the
+review could not run). Never paste the report, the finding files, or the
+raw output of any discovery, prober, reviewer or risk-assessor agent into the
+reply: they stay in their own files, and the report lists their paths.
+REPORT: <absolute path of report.md>
 VERDICT: approve | approve with comments | request changes | needs discussion
 DISCUSSION: <decision needed and options> (only for needs discussion)
 BLOCKING: <ID> <one line>, one line each | none
 MODERATE: <ID> <one line>, one line each | none
-MINOR: <ID> <one line>, one line each | none
-DEFERRED: <ID> <one line>, one line each | none
-ADJACENT: <ID> <one line>, one line each | none
+MINOR: <IDs only, comma-separated> | none
+DEFERRED: <IDs only, comma-separated> | none
+ADJACENT: <IDs only, comma-separated> | none
 ```
 
 ### Fixer
@@ -425,7 +481,8 @@ Decisions to follow: <STATE>/settled.md.
 These problems may have come up before. Is this the same kind of problem as
 the history? Can one general change close the class instead of fixing this
 instance? Prefer the general change when it is correct for every instance;
-a class fix comes with a table-driven test over the registry or catalog
+a class fix comes with one `it.each` table over the registry or catalog,
+in an existing test file unless none covers the registry
 (web-console-tests, "Class fixes").
 
 A finding is fixed only by fixing its cause. Deleting or loosening an
@@ -442,9 +499,14 @@ node_modules symlink. If dependency files need to change, or the Vite
 config stops honoring QDB_VITE_CACHE_DIR, remove only the symlink and
 install private dependencies before running commands that write there.
 
-For each finding: write a test that fails for the reason the finding gives,
-fix the root cause, run the test and the existing tests of the code you
-changed (web-console-tests, "Running tests"). For security weaknesses,
+For each finding: zero or one test per fix (web-console-tests, "Budget").
+Prefer extending an existing test file, `describe`, or `it.each` table
+over creating a new file. When writing a test, write one that fails for
+the reason the finding gives, fix the root cause, run that test and the
+existing tests of the code you changed
+(web-console-tests, "Running tests"). No test for style, naming, copy,
+refactor, or pure UI-layout fixes. Fix a coverage-gap finding only when
+it is Critical. For security weaknesses,
 inspect the invariant in source and test only safe ordinary behavior with
 benign fixtures. Never reproduce a vulnerability, even to get a red test.
 A finding that turns out false: say why and change nothing. If all findings
@@ -459,7 +521,7 @@ Reply with only these lines:
 RESULT: FIXED <first sha>..<last sha> | REJECTED | ASK: <question> | BLOCKED: <why>
 CLASS: <kebab-case root cause>; GENERAL: <the general change made, or why one does not fit>
 FINDINGS: <ID: fixed | false: why>, one per finding
-TESTS: <tests added, and the tests run>
+TESTS: <tests added, and the tests run> | none: <reason>
 ```
 
 ### Cleanup

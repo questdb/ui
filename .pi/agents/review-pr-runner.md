@@ -2,7 +2,7 @@
 name: review-pr-runner
 description: Runs one review-pr review end to end in a fresh context for review-cycle, launching the review's own agents, and writes the report to files
 tools: read, grep, find, ls, bash, write, subagent, contact_supervisor
-thinking: xhigh
+thinking: high
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false
@@ -27,4 +27,5 @@ the report. Your run ends with your reply, so launch every agent with
   written. Earlier reports your task passes as `--prior` reach the review's
   falsifiers only, never its discovery agents.
   The parent acts on your report as its user would act on a review they ran.
-- Reply with exactly the lines your task asks for.
+- Reply with exactly the lines your task asks for: the report path and a short
+  summary. Never paste the report or any agent's raw output into the reply.

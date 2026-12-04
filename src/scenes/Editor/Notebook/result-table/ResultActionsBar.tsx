@@ -1,12 +1,17 @@
 import React, { useState } from "react"
-import { ArrowClockwiseIcon } from "@phosphor-icons/react"
+import {
+  ArrowClockwiseIcon,
+  BroadcastIcon,
+  WarningIcon,
+} from "@phosphor-icons/react"
 import { ArrowDownS, Download2, ResetGrid } from "../../../../components/icons"
 import { MoveColumnToFront } from "../../../../components/icons"
 import { TableFreezeColumn } from "../../../../components/icons"
 import { Markdown } from "../../../../components/icons"
 import { Check } from "../../../../components/icons"
 import { DropdownMenu, Tooltip } from "../../../../components"
-import type { DqlQueryResult } from "../../../../store/notebook"
+import type { DqlQueryResult, GridMode } from "../../../../store/notebook"
+import { liveModeBadge } from "../CellHighlight/LiveUpdatesSection"
 import {
   buildResultPageMarkdown,
   type ResultGridHandle,
@@ -17,12 +22,20 @@ import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useNotebookActions } from "../NotebookProvider"
 import { renderVariablesParameter } from "../declareUtils"
-import { ActionButton, ActionsBar, FreezeToggle } from "./styles"
+import { ActionButton, ActionsBar, FreezeToggle, LiveBadge } from "./styles"
 
 const preventFocusSteal = (e: React.MouseEvent) => e.preventDefault()
+const SHARED_KEY_WARNING =
+  "Rows that share a key may not flash. Open Highlights and update Match rows using so each row has a unique key"
 
 type Props = {
   data: DqlQueryResult
+  // A live grid mode shows as a badge that opens the grid settings.
+  gridMode?: GridMode
+  // The mode is set but cannot match rows (no identity columns in the result).
+  liveInactive?: boolean
+  liveDuplicateKeys?: boolean
+  onOpenLiveUpdates?: () => void
   gridRef: React.RefObject<ResultGridHandle | null>
   isFrozen: boolean
   hasSelection: boolean
@@ -37,9 +50,14 @@ export const ResultActionsBar: React.FC<Props> = ({
   hasSelection,
   isRunning,
   onReRun,
+  gridMode,
+  liveInactive = false,
+  liveDuplicateKeys = false,
+  onOpenLiveUpdates,
 }) => {
   const { getVariables } = useNotebookActions()
   const [isCopied, setIsCopied] = useState(false)
+  const liveWarning = liveInactive || liveDuplicateKeys
 
   const copyMarkdown = () => {
     void trackEvent(ConsoleEvent.GRID_MARKDOWN_COPY, { source: "notebook" })
@@ -89,6 +107,41 @@ export const ResultActionsBar: React.FC<Props> = ({
 
   return (
     <ActionsBar>
+      {gridMode && (
+        <Tooltip
+          delay={350}
+          placement="bottom"
+          content={
+            liveDuplicateKeys
+              ? SHARED_KEY_WARNING
+              : liveInactive
+                ? "Live updates are off until columns that match rows are chosen: open grid settings"
+                : "Live updates: change in grid settings"
+          }
+        >
+          <LiveBadge
+            variant="ghost"
+            onClick={onOpenLiveUpdates}
+            data-hook="grid-live-mode"
+            $warning={liveWarning}
+            aria-label={
+              liveDuplicateKeys
+                ? `Live updates: ${SHARED_KEY_WARNING}`
+                : `Live updates: ${liveModeBadge(gridMode)}${
+                    liveInactive ? ", waiting for columns that match rows" : ""
+                  }. Open grid settings`
+            }
+          >
+            {liveWarning ? (
+              <WarningIcon size={14} />
+            ) : (
+              <BroadcastIcon size={14} />
+            )}
+            {liveDuplicateKeys ? "Rows share a key" : liveModeBadge(gridMode)}
+          </LiveBadge>
+        </Tooltip>
+      )}
+
       <Tooltip delay={350} placement="bottom" content="Copy result to Markdown">
         <ActionButton
           variant="ghost"

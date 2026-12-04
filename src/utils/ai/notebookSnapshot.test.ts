@@ -34,6 +34,27 @@ beforeEach(async () => {
   await db.notebook_results.clear()
 })
 
+describe("formatSnapshot variables", () => {
+  it("describes a variable when only its name is available", () => {
+    // Given structural metadata with no expression or results
+    const snapshot = {
+      status: "ok",
+      buffer_id: 1,
+      label: "Notebook",
+      layout_mode: "list",
+      maximized_cell_id: null,
+      variables: [{ name: "picked", value_withheld: true }],
+      cells: [],
+    } satisfies NotebookContextSnapshot
+    // When the AI context is written
+    const context = formatSnapshot(snapshot)
+    // Then the author knows which permission supplies its value
+    expect(context).toContain(
+      "picked: (value withheld; read permission required)",
+    )
+  })
+})
+
 describe("summarizeCells", () => {
   it("includes the cell name when the cell has one", () => {
     // Given a named cell and an unnamed one
@@ -93,6 +114,48 @@ describe("formatSnapshot", () => {
     expect(out).toContain("buffer_id: 7")
     expect(out).toContain("Trades")
     expect(out).toContain("create_notebook")
+  })
+
+  it("shows the dashboard fields apply_notebook_state would replace", () => {
+    // Given a cell with formats, interactions, a live mode and a long custom
+    // option, in a notebook with linked charts
+    const snap: NotebookContextSnapshot = {
+      status: "ok",
+      buffer_id: 1,
+      label: "x",
+      layout_mode: "list",
+      maximized_cell_id: null,
+      chart_sync: { crosshair: "line", zoom: true },
+      cells: [
+        {
+          id: "c",
+          preview: "SELECT 1",
+          mode: "draw",
+          editor_height: 100,
+          result_height: 200,
+          view: null,
+          chart_config: {
+            x_column: null,
+            queries: [],
+            custom_option_json: JSON.stringify({ data: "x".repeat(3000) }),
+          },
+          formats: { price: { decimals: 2 } },
+          interactions: { click: { variable: "symbol" } },
+          grid_mode: "stable",
+        },
+      ],
+    }
+
+    // When
+    const out = formatSnapshot(snap)
+
+    // Then
+    expect(out).toContain("chart_sync:")
+    expect(out).toContain('formats: {"price":{"decimals":2}}')
+    expect(out).toContain('interactions: {"click":{"variable":"symbol"}}')
+    expect(out).toContain("grid_mode: stable")
+    expect(out).toContain("read it with get_cell")
+    expect(out).not.toContain("x".repeat(3000))
   })
 
   it("emits a warning block for deleted status without label", () => {

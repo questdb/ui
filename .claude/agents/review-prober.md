@@ -3,7 +3,7 @@ name: review-prober
 description: Independently falsifies Web Console review candidates with ordinary behavior probes confined to assigned scratch paths.
 tools: Bash, Read, Grep, Glob, Write, Edit
 model: inherit
-effort: xhigh
+effort: high
 omitClaudeMd: true
 ---
 

@@ -3,7 +3,7 @@ name: review-pr-runner
 description: Runs one pinned Web Console review for the review-cycle root, delegates independent evidence roles and writes the report.
 tools: Agent, Bash, Read, Grep, Glob, Write
 model: inherit
-effort: xhigh
+effort: high
 omitClaudeMd: true
 ---
 
@@ -23,7 +23,8 @@ analysis only; never develop or run an exploit or security reproduction.
 
 On --fresh, use only the pinned source, PR metadata and explicit settled
 decisions. Never read earlier reports, logs of cycle fixes, comments or
-threads even if available. Return the prescribed verdict and finding lines
-with the artifacts, or NOT RUN with the exact reason. For needs discussion
+threads even if available. Return the report path and the prescribed verdict and finding
+lines (a short summary; never paste the report or any role's raw output), or
+NOT RUN with the exact reason. For needs discussion
 return the decision, options and report path to the root; never ask or
 answer on its behalf.

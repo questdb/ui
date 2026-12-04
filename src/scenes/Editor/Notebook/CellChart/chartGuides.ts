@@ -1,0 +1,410 @@
+import { paletteColor } from "../../../../theme/chartPalette"
+import { queryLabel } from "../queryPreview"
+import type {
+  CustomSeriesOption,
+  EChartsOption,
+  LineSeriesOption,
+} from "echarts"
+import type { ColorShape } from "../../../../types/styled"
+import { formatPaletteHue } from "../../../../utils/formats/columnFormat"
+import type { StatementRows } from "../visuals/statementRows"
+import type { ChartReference } from "./chartTypes"
+import { guideTime } from "./chartReferences"
+import { classifyColumn } from "./inferChartConfig"
+
+export type GuideAxis = {
+  id: NonNullable<ChartReference["axis"]>
+  kind: NonNullable<ChartReference["kind"]>
+  name: string
+  dim: "xAxis" | "yAxis"
+  index: number
+  categories: string[]
+  minimum?: number
+  maximum?: number
+}
+
+// Some category axes display shortened ticks or encode their categories as indices.
+// Keep the original identities alongside the option without exporting ECharts internals.
+const categoryNames = new WeakMap<object, string[]>()
+export function withCategoryNames<const T extends object>(
+  axis: T,
+  names: string[],
+): T {
+  categoryNames.set(axis, names)
+  return axis
+}
+
+export function guideAxes(
+  option: EChartsOption,
+  horizontal = false,
+): GuideAxis[] {
+  if (!option.xAxis || !option.yAxis) return []
+  const axes: GuideAxis[] = []
+  for (const dim of ["xAxis", "yAxis"] as const) {
+    const raw = option[dim]
+    const measures = horizontal ? dim === "xAxis" : dim === "yAxis"
+    for (const [index, axis] of (Array.isArray(raw) ? raw : [raw]).entries()) {
+      if (!axis || axis.show === false || (index > 0 && !measures)) continue
+      const kind =
+        axis.type === "value"
+          ? "number"
+          : axis.type === "time"
+            ? "time"
+            : axis.type === "category"
+              ? "category"
+              : undefined
+      if (!kind) continue
+      const side = horizontal
+        ? measures
+          ? index
+            ? "Top"
+            : "Bottom"
+          : "Y"
+        : dim === "xAxis"
+          ? "X"
+          : index
+            ? "Right Y"
+            : "Y"
+      axes.push({
+        id: measures ? (index ? "right" : "left") : "x",
+        kind,
+        name: [side, axis.name].filter(Boolean).join(" · "),
+        dim,
+        index,
+        categories:
+          categoryNames.get(axis) ??
+          (axis.type === "category"
+            ? (axis.data ?? []).map((v) =>
+                String(
+                  typeof v === "object" && v !== null && "value" in v
+                    ? v.value
+                    : v,
+                ),
+              )
+            : []),
+        minimum: typeof axis.min === "number" ? axis.min : undefined,
+        maximum: typeof axis.max === "number" ? axis.max : undefined,
+      })
+    }
+  }
+  return axes
+}
+
+export type GuideMark = { from: number; to: number; label?: string }
+export function resolveGuide(
+  ref: ChartReference,
+  axis: GuideAxis | undefined,
+  statements: readonly (StatementRows | null | undefined)[],
+): { marks: GuideMark[]; message?: string } {
+  const marks: GuideMark[] = []
+  const kind = ref.kind ?? "number"
+  if (!axis)
+    return {
+      marks,
+      message:
+        ref.axis === "right" ? "Right axis unavailable" : "Axis unavailable",
+    }
+  if (kind !== axis.kind)
+    return {
+      marks,
+      message: `Requires a ${kind === "number" ? "numeric" : kind} axis`,
+    }
+  const source = ref.source !== undefined ? statements[ref.source] : undefined
+  if (ref.source !== undefined) {
+    if (!source)
+      return { marks, message: `${queryLabel(ref.source)} is unavailable` }
+    if (source.partial)
+      return {
+        marks,
+        message: `${queryLabel(ref.source)} returned only part of its rows. Narrow the query to draw this guide.`,
+      }
+  }
+  const fields =
+    ref.type === "line" ? (["value"] as const) : (["from", "to"] as const)
+  const columns = new Map(source?.columns.map((c, i) => [c.name, i]))
+  const categorySlots = new Map<string, number>()
+  axis.categories.forEach((c, i) => {
+    if (!categorySlots.has(c)) categorySlots.set(c, i)
+  })
+  if (source) {
+    for (const field of fields) {
+      const name = ref[field]
+      if (name == null) continue
+      const index = typeof name === "string" ? columns.get(name) : undefined
+      if (index === undefined)
+        return {
+          marks,
+          message: `${queryLabel(ref.source!)} is missing column "${name}"`,
+        }
+      const role = classifyColumn(source.columns[index])
+      if (
+        (kind === "time" && role !== "temporal") ||
+        (kind === "number" && role !== "numeric")
+      )
+        return {
+          marks,
+          message: `Column "${name}" must be ${kind === "time" ? "a timestamp" : "numeric"}`,
+        }
+    }
+    if (ref.labelColumn && !columns.has(ref.labelColumn))
+      return { marks, message: `Missing label column "${ref.labelColumn}"` }
+  }
+  let skipped = 0
+  let missing: string | undefined
+  const resolve = (
+    field: "value" | "from" | "to",
+    row: unknown[] | undefined,
+  ) => {
+    const input = ref[field]
+    if (input === undefined && ref.kind !== undefined) return
+    if (input == null)
+      return field === "from"
+        ? -Infinity
+        : field === "to"
+          ? Infinity
+          : undefined
+    const raw = row ? row[columns.get(String(input))!] : input
+    if (
+      typeof raw !== "string" &&
+      typeof raw !== "number" &&
+      typeof raw !== "boolean"
+    )
+      return
+    if (kind === "time") return guideTime(raw)
+    if (kind === "category") {
+      const position = categorySlots.get(String(raw))
+      if (position === undefined) missing = String(raw)
+      return position
+    }
+    if (typeof raw !== "number" && typeof raw !== "string") return
+    const n = typeof raw === "number" ? raw : raw.trim() ? Number(raw) : NaN
+    return Number.isFinite(n) ? n : undefined
+  }
+  for (const row of source ? source.rows : [undefined]) {
+    const a = resolve(fields[0], row)
+    const b = ref.type === "line" ? a : resolve("to", row)
+    if (
+      a === undefined ||
+      b === undefined ||
+      (!Number.isFinite(a) && !Number.isFinite(b))
+    ) {
+      skipped++
+      continue
+    }
+    const label =
+      row && ref.labelColumn ? row[columns.get(ref.labelColumn)!] : ref.label
+    marks.push({
+      from: Math.min(a, b),
+      to: Math.max(a, b),
+      label: label == null ? undefined : String(label),
+    })
+  }
+  if (skipped)
+    return {
+      marks,
+      message: source
+        ? `Skipped ${skipped} ${skipped === 1 ? "row" : "rows"} with a missing or invalid guide value.`
+        : missing !== undefined
+          ? `"${missing}" is missing from ${axis.name}.`
+          : "Choose a valid guide value.",
+    }
+  if (
+    marks.some(
+      (m) =>
+        m.to < (axis.minimum ?? -Infinity) ||
+        m.from > (axis.maximum ?? Infinity),
+    )
+  )
+    return { marks, message: "Outside axis limits" }
+  return { marks }
+}
+
+type ShadedSlot = GuideMark & { color?: string }
+// Category bands reach halfway to adjacent slots, even for an axis without a
+// boundary gap. Computing pixels at render time keeps them aligned through zoom.
+const categoryBandSeries = (
+  axis: GuideAxis,
+  bands: ShadedSlot[],
+): CustomSeriesOption => ({
+  id: `guide-slots-${axis.id}`,
+  type: "custom",
+  silent: true,
+  clip: true,
+  // Filled heatmap cells also need to show the translucent band.
+  z: 6,
+  animation: false,
+  tooltip: { show: false },
+  [axis.dim === "xAxis" ? "xAxisIndex" : "yAxisIndex"]: axis.index,
+  encode: { x: -1, y: -1 },
+  data: bands.map((_, i) => i),
+  renderItem: (params, api) => {
+    const rect = params.coordSys as unknown as {
+      x: number
+      y: number
+      width: number
+      height: number
+    }
+    const band = bands[params.dataIndex]
+    const x = axis.dim === "xAxis",
+      d = x ? 0 : 1
+    const center = (v: number) => api.coord(x ? [v, 0] : [0, v])[d]
+    const size = api.size!([1, 1])
+    const half = Math.abs(Array.isArray(size) ? size[d] : size) / 2
+    const first = center(Number.isFinite(band.from) ? band.from : 0)
+    const last = center(
+      Number.isFinite(band.to) ? band.to : axis.categories.length - 1,
+    )
+    const start = Math.max(x ? rect.x : rect.y, Math.min(first, last) - half)
+    const end = Math.min(
+      x ? rect.x + rect.width : rect.y + rect.height,
+      Math.max(first, last) + half,
+    )
+    if (end <= start) return
+    const shape = x
+      ? { ...rect, x: start, width: end - start }
+      : { ...rect, y: start, height: end - start }
+    return {
+      type: "group",
+      children: [
+        { type: "rect", shape, style: { fill: band.color, opacity: 0.14 } },
+        ...(band.label
+          ? [
+              {
+                type: "text" as const,
+                style: {
+                  x: shape.x + 4,
+                  y: shape.y + 3,
+                  text: band.label,
+                  fill: band.color,
+                },
+              },
+            ]
+          : []),
+      ],
+    }
+  },
+})
+
+export function applyChartGuides(
+  option: EChartsOption,
+  refs: ChartReference[] | undefined,
+  statements: readonly (StatementRows | null | undefined)[],
+  colors?: ColorShape,
+  horizontal = false,
+  report?: (message: string) => void,
+  generatedLimits = false,
+): EChartsOption {
+  if (!refs?.length || !Array.isArray(option.series)) return option
+  const out = { ...option },
+    series = [...option.series]
+  const axes = guideAxes(option, horizontal)
+  for (const [i, r] of refs.entries())
+    if (!axes.some((a) => a.id === (r.axis ?? "left")))
+      report?.(
+        `Guide ${i + 1}: ${r.axis === "right" ? "Right axis unavailable" : "Axis unavailable"}`,
+      )
+  for (const axis of axes) {
+    const { dim, index } = axis
+    const lines = [],
+      areas = [],
+      slots: ShadedSlot[] = []
+    let lo = Infinity,
+      hi = -Infinity
+    for (const [i, ref] of refs.entries()) {
+      if ((ref.axis ?? "left") !== axis.id) continue
+      const { marks, message } = resolveGuide(
+        ref,
+        generatedLimits
+          ? { ...axis, minimum: undefined, maximum: undefined }
+          : axis,
+        statements,
+      )
+      if (message) report?.(`Guide ${i + 1}: ${message}`)
+      const color =
+        colors && paletteColor(colors, formatPaletteHue(ref.color) ?? "blue")
+      for (const { from, to, label } of marks) {
+        if (Number.isFinite(from)) {
+          lo = Math.min(lo, from)
+          hi = Math.max(hi, from)
+        }
+        if (Number.isFinite(to)) {
+          lo = Math.min(lo, to)
+          hi = Math.max(hi, to)
+        }
+        if (ref.type === "line") {
+          lines.push({
+            [dim]: from,
+            lineStyle: { color, type: "dashed", width: 1 },
+            label: {
+              show: !!label || (!ref.kind && ref.source === undefined),
+              formatter: () => label ?? String(from),
+              position: "insideEndTop",
+              color,
+            },
+          })
+        } else if (axis.kind === "category")
+          slots.push({ from, to, label, color })
+        else
+          areas.push([
+            {
+              coord: dim === "xAxis" ? [from, -Infinity] : [-Infinity, from],
+              itemStyle: { color, opacity: 0.14 },
+              label: {
+                show: !!label,
+                formatter: () => label ?? "",
+                position: "insideTop",
+                color,
+              },
+            },
+            { coord: dim === "xAxis" ? [to, Infinity] : [Infinity, to] },
+          ])
+      }
+    }
+    if (lines.length || areas.length)
+      series.push({
+        id: `chart-references-${axis.id === "x" ? "x" : index}`,
+        type: "line",
+        data: [],
+        silent: true,
+        tooltip: { show: false },
+        [dim === "xAxis" ? "xAxisIndex" : "yAxisIndex"]: index,
+        ...(lines.length && {
+          markLine: {
+            symbol: "none",
+            silent: true,
+            animation: false,
+            data: lines,
+          },
+        }),
+        ...(areas.length && {
+          markArea: { z: 6, silent: true, animation: false, data: areas },
+        }),
+      } as LineSeriesOption)
+    if (slots.length) series.push(categoryBandSeries(axis, slots))
+    if (axis.kind === "category" || lo > hi) continue
+    const old = out[dim]
+    const update = (a: object) => ({
+      ...a,
+      dataMin:
+        "dataMin" in a && typeof a.dataMin === "number"
+          ? Math.min(a.dataMin, lo)
+          : lo,
+      dataMax:
+        "dataMax" in a && typeof a.dataMax === "number"
+          ? Math.max(a.dataMax, hi)
+          : hi,
+      ...(generatedLimits && axis.minimum !== undefined
+        ? { min: Math.min(lo, axis.minimum) }
+        : {}),
+      ...(generatedLimits && axis.maximum !== undefined
+        ? { max: Math.max(hi, axis.maximum) }
+        : {}),
+    })
+    Object.assign(out, {
+      [dim]: Array.isArray(old)
+        ? old.map((a, i) => (i === index ? update(a) : a))
+        : update(old!),
+    })
+  }
+  return { ...out, series }
+}

@@ -1,4 +1,9 @@
 import type { ColumnDefinition } from "../../utils/questdb/types"
+import {
+  formatsNumbers,
+  formatValue,
+  type ColumnFormat,
+} from "../../utils/formats/columnFormat"
 import type { CellValue, MaxColumnWidth, ResultGridRow } from "./types"
 import { theme } from "../../theme"
 import {
@@ -40,10 +45,15 @@ const MIN_CHAR_ADVANCE_PX = 3
 // The canvas 2D context is null outside the DOM (the node test runner); there a
 // fixed per-char advance keeps sampling deterministic.
 const FALLBACK_CHAR_WIDTH_PX = 9.6
-const measureContext =
-  typeof document === "undefined"
-    ? null
-    : document.createElement("canvas").getContext("2d")
+let measureContext: CanvasRenderingContext2D | null | undefined
+const getMeasureContext = () => {
+  if (measureContext === undefined)
+    measureContext =
+      typeof document === "undefined"
+        ? null
+        : document.createElement("canvas").getContext("2d")
+  return measureContext
+}
 
 let lastMeasuredFont = ""
 let cellCharAdvances: Float64Array | null | undefined
@@ -65,12 +75,13 @@ export const invalidateMeasuredFont = (): void => {
 }
 
 const measureTextWidth = (text: string, font: string): number => {
-  if (!measureContext) return text.length * FALLBACK_CHAR_WIDTH_PX
+  const context = getMeasureContext()
+  if (!context) return text.length * FALLBACK_CHAR_WIDTH_PX
   if (font !== lastMeasuredFont) {
-    measureContext.font = font
+    context.font = font
     lastMeasuredFont = font
   }
-  return measureContext.measureText(text).width
+  return context.measureText(text).width
 }
 
 // Numeric and timestamp values are made of these glyphs, which fonts don't
@@ -81,7 +92,7 @@ const FAST_MEASURE_CHARS = "0123456789 .,:;+-eETZ"
 const FAST_MEASURE_VALIDATION = "2026-01-02T03:44:55.667788Z, -1234.5e+16"
 
 const buildCellCharAdvances = (): Float64Array | null => {
-  if (!measureContext) return null
+  if (!getMeasureContext()) return null
   const advances = new Float64Array(128)
   for (const char of FAST_MEASURE_CHARS) {
     advances[char.charCodeAt(0)] = measureTextWidth(char, CELL_FONT)
@@ -355,7 +366,7 @@ export const formatColumnType = (col: ColumnDefinition): string => {
 }
 
 export const formatCellValue = (
-  value: CellValue,
+  value: unknown,
   col?: ColumnDefinition,
   columnWidth?: number,
 ): string => {
@@ -393,3 +404,16 @@ export const formatCellValueForCopy = (
 
 export const toSingleLineDisplay = (text: string): string =>
   text.replace(/[\r\n]+/g, " ")
+
+export const gridCellDisplay = (
+  value: unknown,
+  col: ColumnDefinition | undefined,
+  format: ColumnFormat | undefined,
+  columnWidth?: number,
+) => {
+  const formatted = formatsNumbers(format) && !Array.isArray(value)
+  const text = formatted
+    ? formatValue(value, format)
+    : formatCellValue(value, col, columnWidth)
+  return { text: toSingleLineDisplay(text), formatted }
+}

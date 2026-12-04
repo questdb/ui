@@ -1,4 +1,5 @@
 import React from "react"
+import { queryPreview } from "../queryPreview"
 import { CheckmarkOutline, CloseOutline } from "../../../../components/icons"
 import { ArrowClockwiseIcon, MinusIcon, Queue } from "@phosphor-icons/react"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
@@ -13,13 +14,6 @@ import {
   TabSpinner,
   TabStatusIcon,
 } from "./styles"
-
-const truncateQuery = (query: string, maxLen = 30): string => {
-  const oneLine = query.replace(/\s+/g, " ").trim()
-  return oneLine.length > maxLen
-    ? oneLine.substring(0, maxLen) + "..."
-    : oneLine
-}
 
 // A refresh keeps the old rows on screen, so the tab — not the grid — carries
 // the refresh state: a spinner while in flight, a red refresh icon when the
@@ -109,7 +103,7 @@ export const TabBar: React.FC<Props> = ({
         aria-selected={i === activeSlotIndex}
       >
         <SlotIcon slot={slot} />
-        <TabLabel>{truncateQuery(slot.sql)}</TabLabel>
+        <TabLabel>{queryPreview(slot.sql)}</TabLabel>
       </Tab>
     ))}
   </TabBarWrapper>

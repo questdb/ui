@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -29,15 +29,21 @@ const resultOf = (query: string): DqlQueryResult => ({
   count: 1,
 })
 
-const downloadAsCsv = async (query: string) => {
+const renderBar = (
+  props: Partial<React.ComponentProps<typeof ResultActionsBar>> = {},
+) =>
   renderComponent(
     <ResultActionsBar
-      data={resultOf(query)}
+      data={resultOf("select 1")}
       gridRef={{ current: null }}
       isFrozen={false}
       hasSelection={false}
+      {...props}
     />,
   )
+
+const downloadAsCsv = async (query: string) => {
+  renderBar({ data: resultOf(query) })
   await userEvent.click(screen.getByRole("button", { name: "Download result" }))
   await userEvent.click(
     await screen.findByRole("menuitem", { name: "Download as CSV" }),
@@ -57,5 +63,43 @@ describe("ResultActionsBar download", () => {
     // Then the export runs the statement as written, with the variables beside it
     expect(url.searchParams.get("query")).toBe(query)
     expect(url.searchParams.get("variables")).toBe("@sym := 'BTC-USD'")
+  })
+})
+
+describe("result actions bar live badge", () => {
+  it("shows no badge without a live mode", () => {
+    // Given / When
+    renderBar()
+
+    // Then
+    expect(screen.queryByRole("button", { name: /^Live updates/ })).toBeNull()
+  })
+
+  it("names the mode and opens the grid settings", () => {
+    // Given
+    const onOpenLiveUpdates = vi.fn()
+    renderBar({ gridMode: "stream", onOpenLiveUpdates })
+
+    // When
+    const badge = screen.getByRole("button", {
+      name: "Live updates: New rows flash. Open grid settings",
+    })
+    fireEvent.click(badge)
+
+    // Then
+    expect(badge).toHaveTextContent("New rows flash")
+    expect(onOpenLiveUpdates).toHaveBeenCalledOnce()
+  })
+
+  it("says when the mode cannot match rows", () => {
+    // Given / When
+    renderBar({ gridMode: "stable", liveInactive: true })
+
+    // Then
+    expect(
+      screen.getByRole("button", {
+        name: "Live updates: Rows kept in place, waiting for columns that match rows. Open grid settings",
+      }),
+    ).toBeVisible()
   })
 })

@@ -1,3 +1,4 @@
+import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import type {
@@ -435,6 +436,7 @@ describe("buildPersistPayload", () => {
     })
     // Then it packs the ids and the settings and collapses the result to a run status
     expect(payload).toEqual({
+      formatVersion: NOTEBOOK_FORMAT_VERSION,
       cells: [
         {
           ...cells[0],
@@ -1217,6 +1219,45 @@ describe("buildAppliedCells", () => {
       expect(apply).toThrowError(/minimum is 296px/)
     })
 
+    it.each([
+      ["component", { visual: { type: "stat" } }],
+      ["custom option", { custom: { option: {} } }],
+    ] as const)(
+      "uses the incoming chart kind for a compact %s",
+      (_name, options) => {
+        // Given a compact draw request and an existing preset with the same SQL
+        const request = {
+          id: "a",
+          value: "SELECT 1",
+          mode: "draw" as const,
+          chartConfig: { xColumn: null, queries: [], ...options },
+          resultHeight: 150,
+        }
+        const preset = drawCell()
+
+        // When a compact draw cell is created or replaces a preset
+        const created = buildAppliedCells([], {
+          cells: [{ ...request, id: undefined }],
+        })
+        const updated = buildAppliedCells([preset], { cells: [request] })
+
+        // Then both pin the height, and a preset cannot take the same height
+        expect(created.nextCells[0]).toMatchObject({
+          bottomHeight: 150,
+          bottomResized: true,
+        })
+        expect(updated.nextCells[0]).toMatchObject({
+          bottomHeight: 150,
+          bottomResized: true,
+        })
+        expect(() =>
+          buildAppliedCells(updated.nextCells, {
+            cells: [{ ...request, chartConfig: preset.chartConfig }],
+          }),
+        ).toThrowError(/minimum is 296px/)
+      },
+    )
+
     it("re-derives an unpinned height when draw becomes run", () => {
       // Given a draw cell whose height is the draw seed, not a user pin
       const prev = [drawCell()]
@@ -1460,12 +1501,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(ApplyNotebookStateError)
   })
 
-  it("throws when a draw-mode cell has no chart_config", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [{ value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+  it("infers a chart when a draw-mode cell has no chart config", () => {
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("throws when candlestick has no ohlc", () => {
@@ -1504,18 +1545,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(/ohlc/)
   })
 
-  it("throws when a sent chart_config has no queries (null or empty)", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [
-          {
-            value: "SELECT 1",
-            mode: "draw",
-            chartConfig: { xColumn: "ts", queries: [] },
-          },
-        ],
-      }),
-    ).toThrow(/no queries/)
+  it("keeps chart-wide settings while inferring series from an empty queries list", () => {
+    const chartConfig = { xColumn: "ts", queries: [] }
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw", chartConfig }],
+    })
+    expect(nextCells[0].chartConfig).toEqual(chartConfig)
   })
 
   it("throws when chart queries count != the cell's ;-split statement count", () => {
@@ -1763,7 +1798,7 @@ describe("buildAppliedCells", () => {
     ).toThrow(/markdown cell and cannot have a mode/)
   })
 
-  it("apply is a PUT: mode='draw' with no chart_config throws even when the existing cell had one (no merge)", () => {
+  it("resets a saved chart to automatic settings when apply omits its config", () => {
     const prev: NotebookCell[] = [
       {
         id: "a",
@@ -1776,13 +1811,11 @@ describe("buildAppliedCells", () => {
         },
       },
     ]
-    // Re-send as draw but omit chart_config. The old `?? existing` merge would
-    // have silently inherited the saved chart; under PUT this must fail.
-    expect(() =>
-      buildAppliedCells(prev, {
-        cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+    const { nextCells } = buildAppliedCells(prev, {
+      cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("preserves existing mode and editor visibility while clearing omitted PUT fields", () => {

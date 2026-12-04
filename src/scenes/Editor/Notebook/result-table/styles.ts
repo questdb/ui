@@ -139,6 +139,17 @@ export const ActionButton = styled(Button)`
   gap: 0.3rem;
 `
 
+export const LiveBadge = styled(ActionButton)<{ $warning: boolean }>`
+  && {
+    margin-right: 0.8rem;
+    gap: 0.5rem;
+    padding: 0 0.8rem;
+    font-size: 1.2rem;
+    color: ${({ $warning }) =>
+      $warning ? color("statusWarning") : color("contentSecondary")};
+  }
+`
+
 export const FreezeToggle = styled(PrimaryToggleButton).attrs({
   activeTone: "info" as const,
 })`

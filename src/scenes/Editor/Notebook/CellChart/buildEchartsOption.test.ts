@@ -25,6 +25,39 @@ const firstAxis = (axis: unknown): Record<string, unknown> =>
 const seriesList = (s: unknown): Record<string, unknown>[] =>
   (Array.isArray(s) ? s : [s]) as Record<string, unknown>[]
 
+it.each(["area", "stepArea"] as const)(
+  "enables hover hit targets for a bound %s",
+  (type) => {
+    const chart = { xColumn: "label" }
+    const queries = [
+      resolved({
+        columns: [
+          col("label", "STRING"),
+          col("price", "DOUBLE"),
+          col("symbol", "SYMBOL"),
+        ],
+        dataset: [["B", 16, "ETH"]],
+        xColumn: "label",
+        type,
+        yColumns: ["price"],
+      }),
+    ]
+    const clickable = buildEchartsOption(chart, queries, {
+      clickEnabled: true,
+    })
+    expect(seriesList(clickable.series)[0]).toMatchObject({
+      symbol: "circle",
+      showSymbol: false,
+      data: [{ value: 16, pick: { statement: 0, rows: [0], column: 0 } }],
+    })
+    const plain = buildEchartsOption(chart, queries)
+    expect(seriesList(plain.series)[0]).toMatchObject({
+      symbol: "none",
+      showSymbol: false,
+    })
+  },
+)
+
 describe("buildEchartsOption — order-book depth (numeric value x-axis + step)", () => {
   const depthColumns = [
     col("price", "DOUBLE"),
@@ -391,8 +424,74 @@ describe("buildEchartsOption — axis labels", () => {
   })
 })
 
-describe("buildEchartsOption — right-axis bounds", () => {
-  it("keeps unset bounds as explicit keys so a cleared bound resets the merged chart", () => {
+describe("buildEchartsOption — independent value axes", () => {
+  it.each([false, true])(
+    "hides the unused axis and restores its own guide with horizontal=%s",
+    (horizontal) => {
+      // Given a chart with bounds and a guide on each side
+      const chart = {
+        xColumn: "label",
+        horizontal,
+        leftAxis: { min: -10, max: 10 },
+        rightAxis: { min: 0, max: 100 },
+        references: [
+          { type: "line", axis: "left", value: 4 },
+          { type: "line", axis: "right", value: 80 },
+        ] as const,
+      }
+      const query = resolved({
+        type: "bar",
+        axis: "right",
+        columns: [col("label", "STRING"), col("value", "DOUBLE")],
+        dataset: [["A", 3]],
+        xColumn: "label",
+        yColumns: ["value"],
+      })
+      const optionFor = (...queries: ResolvedQuery[]) =>
+        buildEchartsOption(
+          { ...chart, references: [...chart.references] },
+          queries,
+        )
+      const dim = horizontal ? "xAxis" : "yAxis"
+      const indexKey = horizontal ? "xAxisIndex" : "yAxisIndex"
+
+      // When the right axis alone has data, its gridlines and guide are the only ones drawn
+      const rightOnly = optionFor(query, {
+        ...query,
+        index: 1,
+        axis: "left",
+        yColumns: [],
+      })
+      expect(rightOnly[dim]).toMatchObject([
+        { show: false },
+        {
+          position: horizontal ? "top" : "right",
+          min: 0,
+          max: 100,
+          splitLine: { show: true },
+        },
+      ])
+      expect(seriesList(rightOnly.series)).toMatchObject([
+        { [indexKey]: 1 },
+        { [indexKey]: 1, markLine: { data: [{ [dim]: 80 }] } },
+      ])
+
+      // Then moving a query left restores the saved left limits and guide
+      const both = optionFor(query, { ...query, index: 1, axis: "left" })
+      expect(both[dim]).toMatchObject([
+        { show: true, min: -10, max: 10 },
+        { min: 0, max: 100, splitLine: { show: false } },
+      ])
+      expect(seriesList(both.series)).toMatchObject([
+        { [indexKey]: 1 },
+        { [indexKey]: 0 },
+        { [indexKey]: 0, markLine: { data: [{ [dim]: 4 }] } },
+        { [indexKey]: 1, markLine: { data: [{ [dim]: 80 }] } },
+      ])
+    },
+  )
+
+  it("leaves cleared bounds unset", () => {
     // Given a chart with a right axis whose min/max were cleared
     const columns = [
       col("ts", "TIMESTAMP"),
@@ -412,9 +511,35 @@ describe("buildEchartsOption — right-axis bounds", () => {
         axis: "right",
       }),
     ])
-    // Then both bound keys are present, so ECharts' merge overwrites stale bounds
+    // Then the axis fits its data (every draw replaces the whole option)
     const rightAxis = (opt.yAxis as Record<string, unknown>[])[1]
-    expect(rightAxis).toHaveProperty("min", undefined)
-    expect(rightAxis).toHaveProperty("max", undefined)
+    expect(rightAxis).not.toHaveProperty("min")
+    expect(rightAxis).not.toHaveProperty("max")
+  })
+
+  it("keeps a one-sided manual range ascending when all values are outside it", () => {
+    // Given a minimum greater than the displayed data's maximum
+    const option = buildEchartsOption(
+      { xColumn: "label", leftAxis: { min: 100 } },
+      [
+        resolved({
+          columns: [col("label", "STRING"), col("v", "DOUBLE")],
+          dataset: [["A", 50]],
+          xColumn: "label",
+          yColumns: ["v"],
+        }),
+      ],
+    )
+
+    // When ECharts calculates the automatic maximum for each data extent
+    const axis = firstAxis(option.yAxis)
+    const autoMax = axis.max as (data: {
+      min: number
+      max: number
+    }) => number | undefined
+    // Then the fixed bound remains and in-range data still uses automatic scaling
+    expect(axis.min).toBe(100)
+    expect(autoMax({ min: 50, max: 50 })).toBeGreaterThan(100)
+    expect(autoMax({ min: 50, max: 120 })).toBeUndefined()
   })
 })

@@ -61,6 +61,10 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import {
+  getAiPermissions,
+  readLiveAiPermissions,
+} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type {
   NotebookFlowContext,
@@ -392,8 +396,12 @@ const AIChatWindow: React.FC = () => {
       const bufferId = meta?.notebookBufferId
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
+      const permissions = getAiPermissions(aiAssistantSettings)
       const snapshot = bufferId
-        ? await buildSnapshot(bufferId).catch((err) => {
+        ? await buildSnapshot(
+            bufferId,
+            permissions.read && readLiveAiPermissions(permissions).read,
+          ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
               err,
@@ -433,7 +441,13 @@ const AIChatWindow: React.FC = () => {
       if (!snapshot && !digest && !workspace) return undefined
       return { snapshot, digest, workspace, readSeq }
     },
-    [getConversationMeta, readUserActionDigest, buffers, activeBuffer],
+    [
+      getConversationMeta,
+      readUserActionDigest,
+      buffers,
+      activeBuffer,
+      aiAssistantSettings,
+    ],
   )
 
   const handleSendMessage = async (

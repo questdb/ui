@@ -18,9 +18,33 @@ if (runQueryLimit?.maximum !== RUN_QUERY_MAX_LIMIT) {
 
 const _DEF_BY_NAME = new Map(ALL_DEFINITIONS.map((d) => [d.name, d]))
 
+type ObjectSchema = {
+  properties?: Record<string, ObjectSchema>
+  items?: ObjectSchema
+  required?: string[]
+}
+
+// Old MCP clients omit left_axis. Model tool schemas still use the strict
+// convention of explicitly sending null for an unused field.
+const withExplicitAxis = (tool: ToolDefinition): ToolDefinition => {
+  if (
+    tool.name !== "set_cell_chart_config" &&
+    tool.name !== "apply_notebook_state"
+  )
+    return tool
+  const inputSchema = structuredClone(tool.inputSchema)
+  const root = inputSchema as ObjectSchema
+  const chart =
+    tool.name === "set_cell_chart_config"
+      ? root
+      : root.properties?.cells?.items?.properties?.chart_config
+  if (chart?.required) chart.required.push("left_axis")
+  return { ...tool, inputSchema }
+}
+
 export const aiTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("ai"),
-)
+).map(withExplicitAxis)
 export const mcpTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("mcp"),
 )
@@ -40,9 +64,12 @@ export const declaresBufferId = (name: string): boolean =>
 export const requiresFreshNotebookRead = (name: string): boolean =>
   mutatesNotebook(name) && declaresBufferId(name)
 
-export const MCP_META_TOOL_NAMES: readonly string[] = ALL_DEFINITIONS.filter(
-  (d) => d.surfaces.length === 1 && d.surfaces[0] === "mcp",
-).map((d) => d.name)
+// Answered by the MCP dispatcher itself, from the workspace, not by
+// dispatchTool. Other MCP-only tools (get_cell_image) dispatch as usual.
+export const MCP_META_TOOL_NAMES: readonly string[] = [
+  "get_workspace_state",
+  "get_recent_user_actions",
+]
 
 export const isMcpMetaToolName = (name: string): boolean =>
   MCP_META_TOOL_NAMES.includes(name)

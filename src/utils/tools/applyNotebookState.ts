@@ -1,3 +1,4 @@
+import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellation"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -8,6 +9,7 @@ import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
   type AppliedNotebookState,
+  type ViewParts,
   type ApplyNotebookStateCellRequest,
   type ApplyNotebookStateRequest,
 } from "../notebooks/notebookController"
@@ -15,10 +17,10 @@ import type {
   AgentCellView,
   CellMode,
   CellType,
-  NotebookCell,
   NotebookVariable,
 } from "../../store/notebook"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import { referencesNeedRead } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
   denyReasonUnresolvedSql,
@@ -31,16 +33,33 @@ import { hasExplicitModeForEditor } from "../../scenes/Editor/Notebook/cellSizin
 import type { ValidateQueryResult } from "../questdb/types"
 import {
   isValidVariableName,
+  normalizeVariables,
   renderDeclareValidationQuery,
   validateVariableShape,
 } from "../../scenes/Editor/Notebook/declareUtils"
 import type { ToolExecutionContext } from "../ai/shared"
 import {
+  OVERLAY_VISIBILITY_NOTE,
+  mapChartOptions,
   mapQueryChart,
-  mapRightAxis,
+  mapValueAxis,
+  type ToolChartOptions,
   type ToolQueryChart,
-  type ToolRightAxis,
+  type ToolValueAxis,
 } from "./chartConfigWire"
+import {
+  WireError,
+  parseChartSync,
+  parseCustomOption,
+  parseFormats,
+  parseGridMode,
+  parseInteractions,
+  parseVisual,
+  footprintCandleAuthoringProblem,
+  type FormatWire,
+  type InteractionsWire,
+  type VisualWire,
+} from "./dashboardWire"
 import {
   type HighlightConfigWire,
   parseHighlightConfigFor,
@@ -49,6 +68,7 @@ import {
   wireUsesPatterns,
 } from "./highlightConfigWire"
 import { loadCellSnapshot } from "../../store/notebookResults"
+import { chartClickSettingsFor } from "./notebookInteractionsWire"
 import {
   applyStaleNotebookResult,
   notebookErrorHint,
@@ -72,6 +92,29 @@ const validationError = (message: string): ToolResult => ({
   }),
   is_error: true,
 })
+
+// A reader can echo an old expression while editing a notebook. Preserve its
+// origin even when renamed. An agent without read access authors every
+// expression it provides; that decision is independent of any hidden values.
+const agentVariableAssignments = (
+  assignments: NotebookVariable[],
+  saved: NotebookVariable[] | undefined,
+  canRead: boolean,
+): NotebookVariable[] => {
+  const visible = canRead ? normalizeVariables(saved) : []
+  const privateExpressions = new Set(
+    visible.filter((v) => !v.valueAuthored).map((v) => v.value),
+  )
+  return assignments.map(({ name, value }) => {
+    const original = visible.find(
+      (v) => sameVariableName(v.name, name) && v.value === value,
+    )
+    if (original) return { ...original, name }
+    return privateExpressions.has(value)
+      ? { name, value }
+      : { name, value, valueAuthored: true }
+  })
+}
 
 const validateApplyVariables = async (
   variables: NotebookVariable[] | null | undefined,
@@ -221,6 +264,7 @@ export const dispatchApplyNotebookState = async (
     maximized_cell_id,
     variables,
     cells,
+    chart_sync,
   } =
     (input as {
       buffer_id: number
@@ -240,13 +284,23 @@ export const dispatchApplyNotebookState = async (
         result_height?: number | "auto" | null
         view?: AgentCellView | null
         highlight_config?: HighlightConfigWire | null
-        chart_config?: {
-          x_column?: string | null
-          queries?: (ToolQueryChart | null)[] | null
-          right_axis?: ToolRightAxis | null
-        } | null
+        chart_config?:
+          | (ToolChartOptions & {
+              x_column?: string | null
+              queries?: (ToolQueryChart | null)[] | null
+              single_query?: number | null
+              left_axis?: ToolValueAxis | null
+              right_axis?: ToolValueAxis | null
+              visual?: VisualWire | null
+              custom_option_json?: string | null
+            })
+          | null
+        formats?: FormatWire[] | null
+        interactions?: InteractionsWire | null
+        grid_mode?: string | null
         grid?: { x: number; y: number; w: number } | null
       }>
+      chart_sync?: { crosshair?: string | null; zoom?: boolean | null } | null
     }) || {}
   setStatus(AIOperationStatus.BuildingNotebook)
   // The MCP freshness gate is checked once before dispatch, but the
@@ -410,78 +464,161 @@ export const dispatchApplyNotebookState = async (
   }
   const snapshots = await Promise.all(
     cells.map(async (c) =>
-      c.highlight_config && c.id
+      (c.highlight_config || c.interactions?.click?.column) && c.id
         ? loadCellSnapshot(buffer_id, c.id)
         : undefined,
     ),
   )
-  const request: ApplyNotebookStateRequest = {
-    layoutMode: layout_mode ?? null,
-    autoRefreshDefault: isAutoRefresh(auto_refresh_default)
-      ? auto_refresh_default
-      : null,
-    maximizedCellId:
-      maximized_cell_id === undefined ? undefined : maximized_cell_id,
-    variables:
-      variables === undefined || variables === null ? undefined : variables,
-    cells: cells.map<ApplyNotebookStateCellRequest>((c) => {
-      const cell: ApplyNotebookStateCellRequest =
-        c.preserve_value === true ? { preserveValue: true } : { value: c.value }
-      if (c.id !== undefined && c.id !== null) cell.id = c.id
-      if (c.name !== undefined) cell.name = c.name
-      if (c.type === "sql" || c.type === "markdown") cell.type = c.type
-      if (c.mode !== undefined && c.mode !== null) cell.mode = c.mode
-      if (isAutoRefresh(c.auto_refresh)) cell.autoRefresh = c.auto_refresh
-      if (c.editor_height !== undefined) cell.editorHeight = c.editor_height
-      if (c.result_height !== undefined) cell.resultHeight = c.result_height
-      if (c.view !== undefined) cell.view = c.view
-      if (c.chart_config) {
-        const cfg = c.chart_config
-        const chartConfig: ChartConfig = {
-          xColumn: cfg.x_column ?? null,
-          queries: (cfg.queries ?? []).map((q) =>
-            q ? mapQueryChart(q) : null,
-          ),
+  let request: ApplyNotebookStateRequest
+  try {
+    request = {
+      layoutMode: layout_mode ?? null,
+      autoRefreshDefault: isAutoRefresh(auto_refresh_default)
+        ? auto_refresh_default
+        : null,
+      maximizedCellId:
+        maximized_cell_id === undefined ? undefined : maximized_cell_id,
+      variables:
+        variables === undefined || variables === null ? undefined : variables,
+      cells: cells.map<ApplyNotebookStateCellRequest>((c, index) => {
+        const cell: ApplyNotebookStateCellRequest =
+          c.preserve_value === true
+            ? { preserveValue: true }
+            : { value: c.value }
+        if (c.id !== undefined && c.id !== null) cell.id = c.id
+        if (c.name !== undefined) cell.name = c.name
+        if (c.type === "sql" || c.type === "markdown") cell.type = c.type
+        if (c.mode !== undefined && c.mode !== null) cell.mode = c.mode
+        if (isAutoRefresh(c.auto_refresh)) cell.autoRefresh = c.auto_refresh
+        if (c.editor_height !== undefined) cell.editorHeight = c.editor_height
+        if (c.result_height !== undefined) cell.resultHeight = c.result_height
+        if (c.view !== undefined) cell.view = c.view
+        if (c.chart_config) {
+          const cfg = c.chart_config
+          const chartConfig: ChartConfig = {
+            xColumn: cfg.x_column ?? null,
+            queries: (cfg.queries ?? []).map((q) =>
+              q ? mapQueryChart(q) : null,
+            ),
+          }
+          if (cfg.single_query != null && cfg.single_query !== -1) {
+            if (!Number.isSafeInteger(cfg.single_query) || cfg.single_query < 0)
+              throw new WireError(
+                "single_query must be a statement index or -1 for overlays.",
+              )
+            chartConfig.singleQuery = cfg.single_query
+          }
+          if (cfg.left_axis) chartConfig.leftAxis = mapValueAxis(cfg.left_axis)
+          if (cfg.right_axis)
+            chartConfig.rightAxis = mapValueAxis(cfg.right_axis)
+          Object.assign(chartConfig, mapChartOptions(cfg))
+          if (cfg.visual)
+            chartConfig.visual = parseVisual(
+              cfg.visual,
+              `cells[${index}].chart_config.visual`,
+            )
+          if (cfg.custom_option_json)
+            chartConfig.custom = {
+              option: parseCustomOption(
+                cfg.custom_option_json,
+                `cells[${index}].chart_config.custom_option_json`,
+              ),
+            }
+          cell.chartConfig = chartConfig
         }
-        if (cfg.right_axis) chartConfig.rightAxis = mapRightAxis(cfg.right_axis)
-        cell.chartConfig = chartConfig
-      }
-      if (c.grid) cell.grid = c.grid
-      return cell
-    }),
+        if (c.formats && c.formats.length > 0)
+          cell.formats = parseFormats(c.formats, `cells[${index}].formats`)
+        if (c.interactions)
+          cell.interactions = parseInteractions(
+            c.interactions,
+            `cells[${index}].interactions`,
+          )
+        const gridMode = parseGridMode(c.grid_mode, `cells[${index}].grid_mode`)
+        if (gridMode) cell.gridMode = gridMode
+        if (c.grid) cell.grid = c.grid
+        return cell
+      }),
+      ...(chart_sync ? { chartSync: parseChartSync(chart_sync) } : {}),
+    }
+  } catch (e) {
+    if (e instanceof WireError) return validationError(e.message)
+    throw e
   }
-  // Rules are checked against the columns the cell's results have shown, in
-  // memory or in its snapshot, so the parse waits for the live cells. A new
-  // cell, or one whose SQL this request rewrites, has no columns to check
-  // against yet.
-  const shownCellFor = (
-    existing: NotebookCell[],
-    c: (typeof cells)[number],
-  ): NotebookCell | undefined => {
-    const live = existing.find((cell) => cell.id === c.id)
-    const sameSql = c.preserve_value === true || c.value === live?.value
-    return sameSql ? live : undefined
+  const requestFor = ({
+    cells: existing,
+    settings,
+  }: ViewParts): ApplyNotebookStateRequest => {
+    const byId = new Map(existing.map((cell) => [cell.id, cell]))
+    return {
+      ...request,
+      variables:
+        request.variables == null
+          ? undefined
+          : agentVariableAssignments(
+              request.variables,
+              settings.variables,
+              perms.read,
+            ),
+      cells: request.cells.map((cell, index) => {
+        const wire = cells[index]
+        const live = cell.id ? byId.get(cell.id) : undefined
+        const next = { ...cell }
+        if (
+          next.chartConfig &&
+          wire.chart_config?.left_axis === undefined &&
+          live?.chartConfig?.leftAxis
+        )
+          next.chartConfig = {
+            ...next.chartConfig,
+            leftAxis: live.chartConfig.leftAxis,
+          }
+        const visualProblem = footprintCandleAuthoringProblem(
+          next.chartConfig?.visual,
+          live?.chartConfig?.visual,
+        )
+        if (visualProblem)
+          throw new NotebookToolError(
+            "validation",
+            `cells[${index}].chart_config.visual: ${visualProblem}`,
+          )
+        const savedRefs = live?.chartConfig?.references
+        if (
+          !perms.read &&
+          next.chartConfig &&
+          wire.chart_config?.references == null &&
+          referencesNeedRead(savedRefs)
+        )
+          next.chartConfig = { ...next.chartConfig, references: savedRefs }
+        // A new cell or an SQL rewrite has no previous columns to validate against.
+        const sameSql =
+          wire.preserve_value === true || wire.value === live?.value
+        const shown = shownResultsOf(
+          sameSql ? live : undefined,
+          snapshots[index],
+        )
+        if (wire.highlight_config) {
+          next.highlightConfig = parseHighlightConfigFor(
+            wire.highlight_config,
+            shown,
+            `cells[${index}].highlight_config`,
+          )
+        }
+        const mode =
+          next.view === "editor" ? undefined : (next.mode ?? live?.mode)
+        next.interactions = chartClickSettingsFor(
+          {
+            chartConfig: next.chartConfig ?? undefined,
+            interactions: next.interactions ?? undefined,
+            mode: mode === "draw" ? mode : undefined,
+            value: next.value ?? live?.value ?? "",
+          },
+          live,
+          shown,
+        )
+        return next
+      }),
+    }
   }
-  const withHighlightConfigs = (
-    existing: NotebookCell[],
-  ): ApplyNotebookStateRequest => ({
-    ...request,
-    cells: request.cells.map((cell, index) => {
-      const wire = cells[index].highlight_config
-      if (!wire) return cell
-      return {
-        ...cell,
-        highlightConfig: parseHighlightConfigFor(
-          wire,
-          shownResultsOf(
-            shownCellFor(existing, cells[index]),
-            snapshots[index],
-          ),
-          `cells[${index}].highlight_config`,
-        ),
-      }
-    }),
-  })
   if (signal?.aborted) {
     return {
       content: JSON.stringify({
@@ -505,7 +642,7 @@ export const dispatchApplyNotebookState = async (
         ctrl.mutateWithResultStatus((parts, resultStatusOf) =>
           applyNotebookStateTransition(
             parts,
-            withHighlightConfigs(parts.cells),
+            requestFor(parts),
             resultStatusOf,
           ),
         ),
@@ -550,13 +687,18 @@ export const dispatchApplyNotebookState = async (
       validateSql,
       signal,
     )
-    const notes = cells.flatMap((c, index) =>
-      c.highlight_config
+    const notes = cells.flatMap((c, index) => [
+      ...(c.highlight_config
         ? regexLiteralNotes(c.highlight_config).map(
             (note) => `cells[${index}].highlight_config ${note}`,
           )
-        : [],
-    )
+        : []),
+      ...(c.chart_config?.queries?.some(
+        (query) => query?.enabled === false && query.type !== "events",
+      )
+        ? [`cells[${index}].chart_config ${OVERLAY_VISIBILITY_NOTE}`]
+        : []),
+    ])
     return {
       content: JSON.stringify({
         ...appliedPayload(out),

@@ -1,3 +1,9 @@
+import type { ColumnFormats } from "../../formats/columnFormat"
+import type {
+  CellInteractions,
+  ChartSync,
+  GridMode,
+} from "../../../store/notebook"
 import type {
   AgentCellView,
   AutoRefresh,
@@ -109,6 +115,7 @@ export type NotebookController = {
   mutate: NotebookMutate
   mutateWithResultStatus: NotebookMutateWithResultStatus
   readView: () => Promise<NotebookViewState>
+  readLiveView?: () => NotebookViewState
   readRefreshState?: () => ReadonlyMap<string, CellRefreshView>
   // Live-only, like readRefreshState: the snapshot-load status of one cell,
   // read off the provider's hydration engine (mount-independent). Passive
@@ -164,6 +171,9 @@ export type ApplyNotebookStateCellRequest = {
   view?: AgentCellView | null
   chartConfig?: ChartConfig | null
   highlightConfig?: HighlightConfig | null
+  formats?: ColumnFormats | null
+  interactions?: CellInteractions | null
+  gridMode?: GridMode | null
   grid?: { x: number; y: number; w: number } | null
 }
 
@@ -172,6 +182,8 @@ export type ApplyNotebookStateRequest = {
   autoRefreshDefault?: AutoRefresh | null
   maximizedCellId?: string | null
   variables?: NotebookVariable[] | null
+  // Null or omitted keeps the notebook's current value.
+  chartSync?: ChartSync | null
   cells: ApplyNotebookStateCellRequest[]
 }
 
@@ -265,18 +277,18 @@ export const createNotebookController = (
       transition(parts, liveActionsRef.current.readResultStatus),
     )
 
+  const readLiveView = (): NotebookViewState => ({
+    cells: liveActionsRef.current.getCellsSnapshot(),
+    settings: { ...liveActionsRef.current.getSettings() },
+    maximizedCellId: liveActionsRef.current.getMaximizedCellId() ?? undefined,
+  })
   return {
     bufferId,
     kind: "live",
     mutate,
     mutateWithResultStatus,
-    readView: () =>
-      Promise.resolve({
-        cells: liveActionsRef.current.getCellsSnapshot(),
-        settings: { ...liveActionsRef.current.getSettings() },
-        maximizedCellId:
-          liveActionsRef.current.getMaximizedCellId() ?? undefined,
-      }),
+    readLiveView,
+    readView: () => Promise.resolve(readLiveView()),
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),
@@ -437,7 +449,7 @@ export const createDexieNotebookController = (
           for (const cellId of out.cleanup.cellIds) {
             void deleteCellSnapshot(bufferId, cellId).catch(() => undefined)
             removeNotebookCellLayouts(bufferId, cellId)
-            clearChartZoom(cellId)
+            clearChartZoom({ bufferId, cellId })
           }
         }
         const outdatedSnapshots = await snapshotsOutdatedBy(

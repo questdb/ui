@@ -5,12 +5,17 @@ import {
   type CellPaneView,
   type CellType,
   type NotebookCell,
+  type NotebookSettings,
 } from "../../../store/notebook"
 import { NotebookToolError } from "../notebookToolError"
 import type { ViewParts } from "../notebookDexieView"
 import { requireCellIn, requireCellWithinLineLimit } from "../notebookDexieView"
 import type { ApplyNotebookStateRequest } from "./notebookController"
-import type { ChartConfig } from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  chartAxisBoundsProblem,
+  supportsVisualClick,
+  type ChartConfig,
+} from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { withHighlightConfig } from "../../../scenes/Editor/Notebook/result-table/highlightConfig"
 import {
@@ -491,11 +496,22 @@ export const setCellChartConfigTransition = (
   patch: Partial<ChartConfig>,
 ): NotebookTransitionResult => {
   const cell = requireCellIn(parts.cells, cellId, bufferId)
+  const chartConfig = mergeCellChartConfig(cell, patch)
+  const boundsProblem = chartAxisBoundsProblem(chartConfig, cell.chartConfig)
+  if (boundsProblem)
+    throw new NotebookToolError(
+      "validation",
+      `${boundsProblem.side}_axis: ${boundsProblem.message}`,
+    )
+  const visualType = chartConfig?.visual?.type
   return {
     parts: {
       ...parts,
       cells: patchCellIn(parts.cells, cellId, {
-        chartConfig: mergeCellChartConfig(cell, patch),
+        chartConfig,
+        ...(cell.mode === "draw" &&
+          visualType !== cell.chartConfig?.visual?.type &&
+          !supportsVisualClick(visualType) && { interactions: undefined }),
       }),
     },
     result: undefined,
@@ -606,4 +622,54 @@ export const applyNotebookStateTransition = (
       ? { deleteSnapshots: { cellIds: [...invalidatedResultIds] } }
       : {}),
   }
+}
+
+// ── Dashboard fields ───────────────────────────────────────────────────────
+
+/**
+ * Sets or clears dashboard fields of one SQL cell: column formats,
+ * interactions and the grid mode. An `undefined` value clears the field;
+ * fields not in the patch stay as they are.
+ */
+export const setCellDashboardTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  cellId: string,
+  patch: Partial<Pick<NotebookCell, "formats" | "interactions" | "gridMode">>,
+): NotebookTransitionResult => {
+  const cell = requireCellIn(parts.cells, cellId, bufferId)
+  if (cell.type === "markdown") {
+    throw new NotebookToolError(
+      "validation",
+      "Markdown cells have no result to format.",
+    )
+  }
+  const next: NotebookCell = { ...cell }
+  for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+    const value = patch[key]
+    if (value === undefined) delete next[key]
+    else (next as Record<string, unknown>)[key] = value
+  }
+  return {
+    parts: {
+      ...parts,
+      cells: parts.cells.map((c) => (c.id === cellId ? next : c)),
+    },
+    result: undefined,
+    touchedCellId: cellId,
+  }
+}
+
+/** Replaces notebook settings: chart sync. */
+export const setNotebookSettingsTransition = (
+  parts: ViewParts,
+  patch: Partial<Pick<NotebookSettings, "chartSync">>,
+): NotebookTransitionResult => {
+  const settings: NotebookSettings = { ...parts.settings }
+  for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+    const value = patch[key]
+    if (value === undefined) delete settings[key]
+    else (settings as Record<string, unknown>)[key] = value
+  }
+  return { parts: { ...parts, settings }, result: undefined }
 }
