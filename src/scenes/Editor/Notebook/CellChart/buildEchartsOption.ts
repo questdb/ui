@@ -76,6 +76,7 @@ export type ResolvedEvents = {
 
 export type ChartGlobals = {
   xColumn: string | null
+  leftAxis?: ChartConfig["leftAxis"]
   rightAxis?: ChartConfig["rightAxis"]
   horizontal?: boolean
   scatterColorScales?: ChartConfig["scatterColorScales"]
@@ -1619,8 +1620,9 @@ const buildPresetOption = (
     }
   }
 
+  const hasLeft = contributors.some((q) => q.axis !== "right")
   const hasRight = contributors.some((q) => q.axis === "right")
-  const rightQueries = queries.filter((q) => q.axis === "right")
+  const rightQueries = contributors.filter((q) => q.axis === "right")
   const rightTitle =
     chart.rightAxis?.name ??
     (rightQueries.length === 1
@@ -1640,7 +1642,7 @@ const buildPresetOption = (
   // Bars measure from zero, so an axis of bars alone starts there; anything
   // else fits the axis to its values.
   const barsOnly = (side: SeriesAxis) => {
-    const onSide = queries.filter((q) => (q.axis ?? "left") === side)
+    const onSide = contributors.filter((q) => (q.axis ?? "left") === side)
     return (
       onSide.length > 0 &&
       onSide.every((q) => q.type === "bar" || q.type === "stackedBar")
@@ -1648,9 +1650,16 @@ const buildPresetOption = (
   }
   const leftAxis = {
     type: "value" as const,
+    show: hasLeft || !hasRight,
     scale: !barsOnly("left"),
     axisLabel,
     nameTextStyle: axisName,
+    ...(hasLeft &&
+      chart.leftAxis && {
+        name: chart.leftAxis.name,
+        min: chart.leftAxis.min,
+        max: chart.leftAxis.max,
+      }),
   }
   const yAxis: EChartsOption["yAxis"] = hasRight
     ? [
@@ -1662,7 +1671,7 @@ const buildPresetOption = (
           name: rightTitle,
           nameTextStyle: axisName,
           axisLabel,
-          splitLine: { show: false },
+          splitLine: { show: !hasLeft },
           ...(chart.rightAxis?.min !== undefined
             ? { min: chart.rightAxis.min }
             : {}),
@@ -1732,7 +1741,7 @@ const buildPresetOption = (
   const formatOf = (name: unknown): ColumnFormat | undefined =>
     typeof name === "string" ? formats[name] : undefined
   const axisFormats: (ColumnFormat | undefined)[][] = [[], []]
-  for (const q of queries) {
+  for (const q of contributors) {
     const target = axisFormats[q.axis === "right" ? 1 : 0]
     for (const y of drawnColumns(q))
       target.push(isPercentStack(q) ? PERCENT_FORMAT : formatOf(y))
@@ -1773,10 +1782,29 @@ const buildPresetOption = (
     list: (ColumnFormat | undefined)[],
   ) => {
     const format = sharedFormat(list)
+    const { min, max } = axis
+    // One explicit bound can fall beyond the whole data extent. Leave the
+    // other end automatic while it fits, and avoid reversing the scale when
+    // the chart would otherwise compute the opposite ordering.
+    const span = (bound: number) => Math.max(1, Math.abs(bound) * 0.05)
+    const bounded =
+      typeof min === "number" && max === undefined
+        ? {
+            ...axis,
+            max: (data: { max: number }) =>
+              data.max > min ? undefined : min + span(min),
+          }
+        : typeof max === "number" && min === undefined
+          ? {
+              ...axis,
+              min: (data: { min: number }) =>
+                data.min < max ? undefined : max - span(max),
+            }
+          : axis
     // Shares of 100 run from 0 to 100 and read as percentages.
     if (format === PERCENT_FORMAT)
       return {
-        ...axis,
+        ...bounded,
         ...(axis.min === undefined ? { dataMin: 0 } : {}),
         ...(axis.max === undefined ? { dataMax: 100 } : {}),
         axisLabel: {
@@ -1786,14 +1814,14 @@ const buildPresetOption = (
       }
     return format
       ? {
-          ...axis,
+          ...bounded,
           axisLabel: {
             ...(axis.axisLabel as object),
             formatter: (v: number) =>
               formatValue(v, { ...format, prefix: "", suffix: "" }),
           },
         }
-      : axis
+      : bounded
   }
   const formattedYAxis = Array.isArray(yAxis)
     ? yAxis.map((a, i) =>

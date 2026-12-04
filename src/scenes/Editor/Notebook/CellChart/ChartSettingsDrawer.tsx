@@ -5,10 +5,14 @@ import styled from "styled-components"
 import { LiteEditor } from "../../../../components/LiteEditor"
 import { Button, Checkbox, Input } from "../../../../components"
 import {
+  axisBoundsProblem,
   candlestickMissingOhlc,
   type ChartConfig,
   type QueryChart,
+  type ValueAxisConfig,
+  type SeriesAxis,
 } from "./chartTypes"
+import { drawsAlone } from "./buildEchartsOption"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   groupColumns,
@@ -43,6 +47,60 @@ const parseBound = (v: string): number | undefined => {
   const n = Number(v)
   return v === "" || !Number.isFinite(n) ? undefined : n
 }
+
+const AxisSettings = ({
+  side,
+  title,
+  axis,
+  onChange,
+  notebook,
+}: {
+  side: SeriesAxis
+  title: string
+  axis?: ValueAxisConfig
+  onChange: (next: ValueAxisConfig) => void
+  notebook?: boolean
+}) => (
+  <SettingsSection>
+    <SectionTitle>{title}</SectionTitle>
+    <Field>
+      <FieldLabel>Name</FieldLabel>
+      <Input
+        name={`${side}-axis-name`}
+        aria-label={notebook ? `${title} name` : undefined}
+        placeholder="Automatic"
+        value={axis?.name ?? ""}
+        onChange={(e) => onChange({ ...axis, name: e.target.value })}
+      />
+    </Field>
+    <Row>
+      {(["min", "max"] as const).map((bound) => {
+        const label = bound === "min" ? "Minimum" : "Maximum"
+        return (
+          <Field key={bound}>
+            <FieldLabel>{label}</FieldLabel>
+            <Input
+              name={`${side}-axis-${bound}`}
+              aria-label={
+                notebook ? `${title} ${label.toLowerCase()}` : undefined
+              }
+              aria-invalid={
+                notebook && axisBoundsProblem(axis) ? true : undefined
+              }
+              type="number"
+              step="any"
+              placeholder="Automatic"
+              value={axis?.[bound] ?? ""}
+              onChange={(e) =>
+                onChange({ ...axis, [bound]: parseBound(e.target.value) })
+              }
+            />
+          </Field>
+        )
+      })}
+    </Row>
+  </SettingsSection>
+)
 
 export const chartSaveProblem = (
   draft: ChartConfig,
@@ -173,6 +231,20 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   }
 
   const offered = chartOptionsOffered(draft, tabs)
+  const horizontal = offered.lieDown && draft.horizontal === true
+  const valueAxis =
+    notebook &&
+    query &&
+    activeTab &&
+    offered.valueAxes.length > 0 &&
+    query.type !== "events" &&
+    !drawsAlone({
+      type: query.type,
+      roles: query.range,
+      columns: activeTab.columns,
+    })
+      ? { horizontal }
+      : undefined
 
   const setQuery = (index: number, next: QueryChart) =>
     updateDraft({
@@ -234,6 +306,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       {activeTab && query && (
         <QueryControls
           notebook={notebook}
+          valueAxis={valueAxis}
           seriesColorPreviews={seriesColorPreviews}
           pieCategoryPreviews={pieCategoryPreviews}
           scatterColorScale={
@@ -272,63 +345,16 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           telemetry={telemetry}
         />
       )}
-      {activeTab && activeTab.index === offered.rightAxisQueryIndex && (
-        <SettingsSection>
-          <SectionTitle>Right axis</SectionTitle>
-          <Field>
-            <FieldLabel>Name</FieldLabel>
-            <Input
-              name="right-axis-name"
-              placeholder="e.g. RSI"
-              value={draft.rightAxis?.name ?? ""}
-              onChange={(e) =>
-                updateDraft({
-                  ...draft,
-                  rightAxis: { ...draft.rightAxis, name: e.target.value },
-                })
-              }
-            />
-          </Field>
-          <Row>
-            <Field>
-              <FieldLabel>Minimum</FieldLabel>
-              <Input
-                name="right-axis-min"
-                type="number"
-                placeholder="Automatic"
-                value={draft.rightAxis?.min ?? ""}
-                onChange={(e) =>
-                  updateDraft({
-                    ...draft,
-                    rightAxis: {
-                      ...draft.rightAxis,
-                      min: parseBound(e.target.value),
-                    },
-                  })
-                }
-              />
-            </Field>
-            <Field>
-              <FieldLabel>Maximum</FieldLabel>
-              <Input
-                name="right-axis-max"
-                type="number"
-                placeholder="Automatic"
-                value={draft.rightAxis?.max ?? ""}
-                onChange={(e) =>
-                  updateDraft({
-                    ...draft,
-                    rightAxis: {
-                      ...draft.rightAxis,
-                      max: parseBound(e.target.value),
-                    },
-                  })
-                }
-              />
-            </Field>
-          </Row>
-        </SettingsSection>
-      )}
+      {!notebook &&
+        activeTab &&
+        activeTab.index === offered.rightAxisQueryIndex && (
+          <AxisSettings
+            side="right"
+            title="Right axis"
+            axis={draft.rightAxis}
+            onChange={(rightAxis) => updateDraft({ ...draft, rightAxis })}
+          />
+        )}
 
       {offered.lieDown && (
         <SettingsSection>
@@ -348,6 +374,27 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           </CheckboxRow>
         </SettingsSection>
       )}
+      {notebook &&
+        offered.valueAxes.map((side) => {
+          const key = side === "left" ? "leftAxis" : "rightAxis"
+          const title = horizontal
+            ? side === "left"
+              ? "Bottom axis"
+              : "Top axis"
+            : side === "left"
+              ? "Left Y-axis"
+              : "Right Y-axis"
+          return (
+            <AxisSettings
+              key={side}
+              notebook
+              side={side}
+              title={title}
+              axis={draft[key]}
+              onChange={(axis) => updateDraft({ ...draft, [key]: axis })}
+            />
+          )
+        })}
       {activeTab && query && (
         <Button
           type="button"

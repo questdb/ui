@@ -182,6 +182,7 @@ const CHART_VARIATIONS = {
   singleQuery: [(c) => void (c.singleQuery = 0)],
   xColumn: [(c) => void (c.xColumn = "side")],
   queries: [], // the query fields below
+  leftAxis: [(c) => void (c.leftAxis = { name: "Left", min: -20, max: 400 })],
   rightAxis: [(c) => void (c.rightAxis = { name: "Right", min: 0, max: 400 })],
   horizontal: [(c) => void (c.horizontal = true)],
   scatterColorScales: [

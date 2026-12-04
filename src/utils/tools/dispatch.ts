@@ -79,10 +79,10 @@ import {
   OVERLAY_VISIBILITY_NOTE,
   mapQueryChart,
   mapChartOptions,
-  mapRightAxis,
+  mapValueAxis,
   type ToolQueryChart,
   type ToolChartOptions,
-  type ToolRightAxis,
+  type ToolValueAxis,
 } from "./chartConfigWire"
 import {
   type HighlightConfigWire,
@@ -1085,6 +1085,7 @@ export const dispatchTool = async (
           cell_id,
           x_column,
           queries,
+          left_axis,
           right_axis,
           single_query,
           horizontal,
@@ -1097,7 +1098,8 @@ export const dispatchTool = async (
             x_column?: string | null
             queries?: (ToolQueryChart | null)[] | null
             single_query?: number | null
-            right_axis?: ToolRightAxis | null
+            left_axis?: ToolValueAxis | null
+            right_axis?: ToolValueAxis | null
           } & ToolChartOptions) || {}
         setStatus(AIOperationStatus.ConfiguringChart, { cellId: cell_id })
         const chartBaseline = getBufferActionSeq(buffer_id)
@@ -1113,9 +1115,9 @@ export const dispatchTool = async (
             )
           patch.singleQuery = single_query === -1 ? undefined : single_query
         } else if (queries?.length === 0) patch.singleQuery = undefined
-        if (right_axis !== undefined && right_axis !== null)
-          patch.rightAxis = mapRightAxis(right_axis)
         try {
+          if (left_axis != null) patch.leftAxis = mapValueAxis(left_axis)
+          if (right_axis != null) patch.rightAxis = mapValueAxis(right_axis)
           if (queries != null) {
             patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
             // Preset series replace a visual or custom option.

@@ -9,6 +9,7 @@ import type {
 } from "../../../../store/notebook"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import {
+  chartAxisBoundsProblem,
   footprintMappingProblem,
   orderBookSidesProblem,
   stateMappingProblem,
@@ -240,6 +241,7 @@ const editedPresetOf = (draft: DrawDraft, tabs: QueryTab[]): ChartConfig => {
   )
   const next = { ...savedChart, queries: authorQueries(draft) }
   if (chart.xColumn !== initialChart.xColumn) next.xColumn = chart.xColumn
+  if (chart.leftAxis !== initialChart.leftAxis) next.leftAxis = chart.leftAxis
   if (chart.rightAxis !== initialChart.rightAxis)
     next.rightAxis = chart.rightAxis
   if (chart.singleQuery !== initialChart.singleQuery) {
@@ -272,6 +274,19 @@ export const settingsOf = (
   tabs: QueryTab[] = [],
 ): SaveResult => {
   const savedConfig = saved.chartConfig
+  if (draft.kind === "chart") {
+    const problem = chartAxisBoundsProblem(draft.chart, draft.initialChart)
+    if (problem) {
+      const label = draft.chart.horizontal
+        ? problem.side === "left"
+          ? "Bottom axis"
+          : "Top axis"
+        : problem.side === "left"
+          ? "Left Y-axis"
+          : "Right Y-axis"
+      return { ok: false, error: `${label}. ${problem.message}` }
+    }
+  }
   let custom: Record<string, unknown> | undefined
   if (draft.kind === "component") {
     if (!draft.visual)

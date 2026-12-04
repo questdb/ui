@@ -54,8 +54,17 @@ export function guideAxes(
               ? "category"
               : undefined
       if (!kind) continue
-      const side =
-        dim === "xAxis" ? (index ? "Top X" : "X") : index ? "Right Y" : "Y"
+      const side = horizontal
+        ? measures
+          ? index
+            ? "Top"
+            : "Bottom"
+          : "Y"
+        : dim === "xAxis"
+          ? "X"
+          : index
+            ? "Right Y"
+            : "Y"
       axes.push({
         id: measures ? (index ? "right" : "left") : "x",
         kind,

@@ -12,6 +12,7 @@ import type { ViewParts } from "../notebookDexieView"
 import { requireCellIn, requireCellWithinLineLimit } from "../notebookDexieView"
 import type { ApplyNotebookStateRequest } from "./notebookController"
 import {
+  chartAxisBoundsProblem,
   supportsVisualClick,
   type ChartConfig,
 } from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -496,6 +497,12 @@ export const setCellChartConfigTransition = (
 ): NotebookTransitionResult => {
   const cell = requireCellIn(parts.cells, cellId, bufferId)
   const chartConfig = mergeCellChartConfig(cell, patch)
+  const boundsProblem = chartAxisBoundsProblem(chartConfig, cell.chartConfig)
+  if (boundsProblem)
+    throw new NotebookToolError(
+      "validation",
+      `${boundsProblem.side}_axis: ${boundsProblem.message}`,
+    )
   const visualType = chartConfig?.visual?.type
   return {
     parts: {

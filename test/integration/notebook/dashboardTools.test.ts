@@ -1544,6 +1544,7 @@ describe("dispatchTool — dashboard tools", () => {
           roleColors: { range: "purple" },
         },
       ],
+      leftAxis: { name: "Time spread", min: -20, max: 20 },
       rightAxis: { min: 0 },
       references: [{ type: "line", value: 10 }],
     }
@@ -1572,6 +1573,7 @@ describe("dispatchTool — dashboard tools", () => {
         { role_colors: { band: null, range: "purple", box: null }, ohlc: null },
       ],
       visual: null,
+      left_axis: { name: "Time spread", min: -20, max: 20 },
       right_axis: { name: null, min: 0, max: null },
       references: [
         { type: "line", value: 10, from: null, to: null, source: null },
@@ -1619,6 +1621,48 @@ describe("dispatchTool — dashboard tools", () => {
       expect(cellById(state, "auto")?.mode).toBe("draw")
       expect(cellById(state, "auto")?.chartConfig).toBeUndefined()
     }
+  })
+
+  it("sets or clears either axis independently and rejects reversed limits through notebook tools", async () => {
+    // Given saved bounds on both axes
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        mode: "draw",
+        chartConfig: {
+          xColumn: null,
+          queries: [],
+          leftAxis: { min: 0 },
+          rightAxis: { min: 20, max: 80 },
+        },
+      }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    // When an invalid patch is followed by a valid patch for the left side
+    const invalid = await call("set_cell_chart_config", {
+      ...target,
+      left_axis: { min: 10, max: 0 },
+    })
+    const patch = await call("set_cell_chart_config", {
+      ...target,
+      left_axis: { min: -10, max: 10 },
+      right_axis: null,
+    })
+    // Then the right limits stay saved and the left limits can be reset on their own
+    expect(parsed(invalid).message).toContain("Minimum must be below maximum")
+    expect(patch.is_error, patch.content).not.toBe(true)
+    expect(cellById(state, "c")?.chartConfig).toMatchObject({
+      leftAxis: { min: -10, max: 10 },
+      rightAxis: { min: 20, max: 80 },
+    })
+    const cleared = await call("set_cell_chart_config", {
+      ...target,
+      left_axis: { name: null, min: null, max: null },
+    })
+    expect(cleared.is_error, cleared.content).not.toBe(true)
+    expect(cellById(state, "c")?.chartConfig).toMatchObject({
+      leftAxis: {},
+      rightAxis: { min: 20, max: 80 },
+    })
   })
 
   it.each([

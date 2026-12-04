@@ -79,7 +79,8 @@ export type ChartConfigWire = {
   x_column: string | null
   queries: (ChartQueryWire | null)[]
   single_query?: number
-  right_axis?: { name?: string; min?: number; max?: number }
+  left_axis?: ChartConfig["leftAxis"]
+  right_axis?: ChartConfig["rightAxis"]
   horizontal?: boolean
   scatter_color_scales?: ChartConfig["scatterColorScales"]
   references?: ChartConfig["references"]
@@ -203,6 +204,7 @@ export const toChartConfigWire = (
         },
   ),
   ...(cfg.singleQuery !== undefined ? { single_query: cfg.singleQuery } : {}),
+  ...(cfg.leftAxis ? { left_axis: cfg.leftAxis } : {}),
   ...(cfg.rightAxis ? { right_axis: cfg.rightAxis } : {}),
   ...(cfg.horizontal ? { horizontal: true } : {}),
   ...(cfg.scatterColorScales?.length && {

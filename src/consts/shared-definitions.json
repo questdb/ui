@@ -603,7 +603,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot/events); set `axis:\"right\"` (+ optional `right_axis`) for a series on a different unit/scale; `enabled:false` excludes an overlay. The query that anchors the chart still draws. For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs four distinct OHLC columns). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). Scatter queries mapped to the same color column share one scale. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stepArea/stackedBar by share of the sum of absolute values at each x; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
+    "description": "Configure the chart for a draw-mode cell. The cell's `;`-separated SELECTs AUTO-COMBINE into one chart sharing the first query's x-axis; `queries` holds one config per statement (index-aligned). Queries combine when their x-axis kind matches: all-temporal merge by time, all-categorical merge by category name. Each query keeps its own `type` (line/area/stepLine/stepArea/bar/stackedBar/scatter/pie/candlestick/heatmap/band/rangeBar/boxplot/events); set `axis:\"left\"` or `axis:\"right\"` independently per query and use `left_axis` and `right_axis` for their shared limits; `enabled:false` excludes an overlay. The query that anchors the chart still draws. For a candlestick query, supply `ohlc:{open,high,low,close}` (required — a candlestick needs four distinct OHLC columns). When x_column is a NUMERIC column (not a timestamp/category) it renders as a continuous value axis. Numeric-x charts are single-query (they don't combine). Patch semantics: top-level `x_column`/`left_axis`/`right_axis` null = preserve; `queries` null = preserve; `queries: []` clears overrides (back to inference); a non-null `queries` array REPLACES all per-query configs (send one entry per `;`-split statement — a non-empty array whose length differs from the statement count is rejected). Scatter queries mapped to the same color column share one scale. Setting `queries` replaces any visual or custom option on the cell (set_cell_visual / set_cell_custom_chart). Column formats (set_cell_formats) format the tooltip and the y-axis. Types heatmap / band / rangeBar / boxplot read the columns in `heatmap` / `band` / `range` / `box` (null = guessed from names and kinds). heatmap, boxplot and a time rangeBar (Gantt) show as a chart of their own; band and a numeric rangeBar combine with other series. Options: `horizontal` lays bar charts down; `percent_stack` stacks area/stepArea/stackedBar by share of the sum of absolute values at each x; `pie_shape` pie/donut/halfDonut; `scatter.size`/`scatter.color` make a bubble chart; `references` draws lines and bands from fixed values or a source statement on a number, time or category axis.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -938,10 +938,29 @@
             ]
           }
         },
+        "left_axis": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "Shared left value axis (bottom for horizontal bars). Null preserves. Send all bounds as null to restore automatic limits.",
+          "properties": {
+            "name": {
+              "type": ["string", "null"]
+            },
+            "min": {
+              "type": ["number", "null"],
+              "description": "Pin axis min (e.g. 0). Null = autoscale."
+            },
+            "max": {
+              "type": ["number", "null"],
+              "description": "Pin axis max (e.g. 100). Null = autoscale."
+            }
+          },
+          "required": ["name", "min", "max"]
+        },
         "right_axis": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "description": "Shared right y-axis; meaningful when some query has axis='right'. Null preserves.",
+          "description": "Shared right value axis (top for horizontal bars). Null preserves. Send all bounds as null to restore automatic limits.",
           "properties": {
             "name": {
               "type": ["string", "null"]
@@ -1081,6 +1100,7 @@
         "cell_id",
         "x_column",
         "queries",
+        "left_axis",
         "right_axis",
         "horizontal",
         "scatter_color_scales",
@@ -2198,7 +2218,7 @@
               "chart_config": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Chart configuration. This replaces the cell's saved chart settings. With mode='draw', use null to infer a chart from the results. To keep saved settings, copy `chart_config` from get_cell or get_notebook_state. The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
+                "description": "Chart configuration. This replaces the cell's saved chart settings. With mode='draw', use null to infer a chart from the results. To keep saved settings, copy `chart_config` from get_cell or get_notebook_state. Set left_axis and right_axis for shared value-axis limits. The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
                 "properties": {
                   "x_column": {
                     "type": ["string", "null"]
@@ -2516,6 +2536,22 @@
                         }
                       ]
                     }
+                  },
+                  "left_axis": {
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "type": ["string", "null"]
+                      },
+                      "min": {
+                        "type": ["number", "null"]
+                      },
+                      "max": {
+                        "type": ["number", "null"]
+                      }
+                    },
+                    "required": ["name", "min", "max"]
                   },
                   "right_axis": {
                     "type": ["object", "null"],
@@ -3028,6 +3064,7 @@
                 "required": [
                   "x_column",
                   "queries",
+                  "left_axis",
                   "right_axis",
                   "visual",
                   "custom_option_json",

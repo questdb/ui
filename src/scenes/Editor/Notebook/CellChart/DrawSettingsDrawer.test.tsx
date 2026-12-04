@@ -1485,52 +1485,84 @@ describe("draw settings drawer", () => {
     })
   })
 
-  it("edits the shared right axis only on the first included query assigned to it", async () => {
-    const right = { ...effective.queries[0]!, axis: "right" as const }
-    const chart = {
-      ...effective,
-      queries: [effective.queries[0], right, right],
-    }
-    const onSave = vi.fn()
-    renderComponent(
-      <Fixture
-        saved={{ chartConfig: chart }}
-        effectiveOverride={chart}
-        tabsOverride={[0, 1, 2].map((index) => ({
-          ...tabs[0],
-          index,
-          label: `Q${index + 1}`,
-        }))}
-        onSave={onSave}
-      />,
-    )
-    const drawer = within(await openDrawer())
-    const rightAxis = () =>
-      drawer.queryByRole("heading", { name: "Right axis" })
-    const selectQuery = (name: string) =>
-      userEvent.click(drawer.getByRole("tab", { name }))
-    expect(rightAxis()).toBeNull()
-    await selectQuery("Query 2")
-    expect(rightAxis()).toBeVisible()
-    fireEvent.change(drawer.getByRole("spinbutton", { name: "Maximum" }), {
-      target: { value: "75" },
-    })
-    await selectQuery("Query 3")
-    expect(rightAxis()).toBeNull()
-    await selectQuery("Query 2")
-    await userEvent.click(
-      drawer.getByRole("checkbox", { name: "Include in chart" }),
-    )
-    expect(rightAxis()).toBeNull()
-    await selectQuery("Query 3")
-    expect(drawer.getByRole("spinbutton", { name: "Maximum" })).toHaveValue(75)
-    await userEvent.click(drawer.getByRole("button", { name: "Y-axis: Right" }))
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Left" }))
-    expect(rightAxis()).toBeNull()
-    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
-    expect(savedOf(onSave).chartConfig.rightAxis).toEqual({ max: 75 })
-  })
+  it.each([
+    {
+      horizontal: false,
+      axis: "Y-axis",
+      left: "Left",
+      right: "Right",
+      bottomTitle: "Left Y-axis",
+      topTitle: "Right Y-axis",
+    },
+    {
+      horizontal: true,
+      axis: "Value axis",
+      left: "Bottom",
+      right: "Top",
+      bottomTitle: "Bottom axis",
+      topTitle: "Top axis",
+    },
+  ])(
+    "keeps independent bounds and pauses an empty axis with horizontal=$horizontal",
+    async ({ horizontal, axis, left, right, bottomTitle, topTitle }) => {
+      // Given two enabled queries and independent axis ranges
+      const query = {
+        ...effective.queries[0]!,
+        type: horizontal ? ("bar" as const) : ("line" as const),
+      }
+      const chart: ChartConfig = {
+        ...effective,
+        horizontal,
+        queries: [query, { ...query, axis: "right" }],
+        leftAxis: { min: -15, max: 15 },
+        rightAxis: { min: 0, max: 75 },
+      }
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ chartConfig: chart }}
+          effectiveOverride={chart}
+          tabsOverride={[0, 1].map((index) => ({ ...tabs[0], index }))}
+          onSave={onSave}
+        />,
+      )
+      const drawer = within(await openDrawer())
+      const bound = (title: string, name: string) =>
+        drawer.getByRole("spinbutton", { name: `${title} ${name}` })
+
+      // When the author moves the first query onto the second query's side
+      await chooseSetting(drawer, new RegExp(`^${axis}: ${left}`), right)
+      expect(drawer.queryByRole("heading", { name: bottomTitle })).toBeNull()
+      expect(bound(topTitle, "maximum")).toHaveValue(75)
+      await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+      expect(
+        drawer.getByRole("button", { name: `${axis}: ${right}` }),
+      ).toBeVisible()
+      await chooseSetting(drawer, new RegExp(`^${axis}: ${right}`), left)
+      expect(bound(bottomTitle, "minimum")).toHaveValue(-15)
+
+      // An explicit minimum must be below the maximum on that axis.
+      fireEvent.change(bound(bottomTitle, "minimum"), {
+        target: { value: "20" },
+      })
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      expect(drawer.getByRole("alert")).toHaveTextContent(
+        "Minimum must be below maximum.",
+      )
+      expect(onSave).not.toHaveBeenCalled()
+      fireEvent.change(bound(bottomTitle, "minimum"), {
+        target: { value: "-20" },
+      })
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+      // Then both assignments and both axes' ranges are saved together
+      expect(savedOf(onSave).chartConfig).toMatchObject({
+        queries: [{ axis: "right" }, { axis: "left" }],
+        leftAxis: { min: -20, max: 15 },
+        rightAxis: { min: 0, max: 75 },
+      })
+    },
+  )
 
   it.each(["uptime", "stateTimeline"] as const)(
     "shows the optional state end time immediately after the state start time in %s",

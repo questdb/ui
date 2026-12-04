@@ -32,6 +32,19 @@ export type ColumnRole = "temporal" | "numeric" | "categorical" | "other"
 
 export type SeriesAxis = "left" | "right"
 
+export type ValueAxisConfig = { name?: string; min?: number; max?: number }
+
+export const axisBoundsProblem = (
+  axis: ValueAxisConfig | undefined,
+  saved?: ValueAxisConfig,
+) =>
+  axis?.min !== undefined &&
+  axis.max !== undefined &&
+  axis.min >= axis.max &&
+  (axis.min !== saved?.min || axis.max !== saved?.max)
+    ? "Minimum must be below maximum."
+    : undefined
+
 export type QueryChart = {
   type: ChartType
   yColumns: string[]
@@ -164,7 +177,8 @@ export type ChartConfig = {
   singleQuery?: number
   xColumn: string | null
   queries: (QueryChart | null)[]
-  rightAxis?: { name?: string; min?: number; max?: number }
+  leftAxis?: ValueAxisConfig
+  rightAxis?: ValueAxisConfig
   // Bars lying along y: the x column runs down the side. Only when every
   // series is a bar, stacked bar or range bar.
   horizontal?: boolean
@@ -177,6 +191,18 @@ export type ChartConfig = {
   // An ECharts option written as JSON, drawn instead of the preset chart.
   // The console supplies the data and the styling.
   custom?: CustomChartConfig
+}
+
+type ChartValueAxes = Pick<ChartConfig, "leftAxis" | "rightAxis">
+
+export const chartAxisBoundsProblem = (
+  chart: ChartValueAxes | undefined,
+  saved?: ChartValueAxes,
+) => {
+  const left = axisBoundsProblem(chart?.leftAxis, saved?.leftAxis)
+  if (left) return { side: "left" as const, message: left }
+  const right = axisBoundsProblem(chart?.rightAxis, saved?.rightAxis)
+  if (right) return { side: "right" as const, message: right }
 }
 
 export const VISUAL_TYPES = [

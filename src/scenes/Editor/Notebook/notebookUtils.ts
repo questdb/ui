@@ -43,6 +43,7 @@ import type { HighlightConfig } from "../../../components/ResultGrid/highlight/t
 import { sqlHash } from "../../../utils/sqlHash"
 import {
   candlestickMissingOhlc,
+  chartAxisBoundsProblem,
   type ChartConfig,
   type QueryChart,
 } from "./CellChart/chartTypes"
@@ -881,6 +882,7 @@ const normalizeChartConfig = (
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
   if (cfg.singleQuery !== undefined) next.singleQuery = cfg.singleQuery
+  if (cfg.leftAxis) next.leftAxis = cfg.leftAxis
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
   if (cfg.horizontal) next.horizontal = true
   if (cfg.scatterColorScales?.length)
@@ -984,6 +986,15 @@ export const buildAppliedCells = (
     }
 
     const chartConfig = normalizeChartConfig(req.chartConfig)
+    const boundsProblem = chartAxisBoundsProblem(
+      chartConfig,
+      existing?.chartConfig,
+    )
+    if (boundsProblem)
+      throw new ApplyNotebookStateError(
+        `Cell at index ${index} has an invalid ${boundsProblem.side}_axis. ${boundsProblem.message}`,
+        "cells",
+      )
     // PUT semantics like chartConfig: an omitted config clears the rules.
     const highlightConfig = req.highlightConfig ?? undefined
 

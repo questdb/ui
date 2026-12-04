@@ -46,8 +46,14 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
     anchor !== undefined &&
     drawsAlone(anchor) &&
     (anchor.type !== "pie" || drawn.length === 1)
+  const valueAxes = ownAxes
+    ? []
+    : (["left", "right"] as const).filter((side) =>
+        drawn.some((q) => q.axis === side && !drawsAlone(q)),
+      )
   return {
-    // Several series can share the axis. Edit its bounds in one place.
+    valueAxes,
+    // The standalone result chart keeps its existing query-scoped controls.
     rightAxisQueryIndex:
       chart.singleQuery === undefined && !ownAxes
         ? drawn.find((q) => q.axis === "right" && !drawsAlone(q))?.index

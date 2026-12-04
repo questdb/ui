@@ -337,6 +337,7 @@ export type QueryControlsProps = {
   rangeKind?: "temporal" | "numeric"
   typeMode?: "hidden" | "overlay"
   notebook?: boolean
+  valueAxis?: { horizontal: boolean }
   seriesColorPreviews?: Map<string, HighlightHue>
   pieCategoryPreviews?: Map<string, HighlightHue>
   scatterColorScale?: HighlightHue
@@ -361,6 +362,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   typeMode,
   rangeKind,
   notebook,
+  valueAxis,
   seriesColorPreviews,
   pieCategoryPreviews,
   scatterColorScale,
@@ -699,19 +701,28 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           </SeriesColors>
         )}
 
-        {!isAnchorTab && query.type !== "events" && (
+        {(valueAxis ||
+          (!notebook && !isAnchorTab && query.type !== "events")) && (
           <Field>
-            <FieldLabel>Y-axis</FieldLabel>
+            <FieldLabel>
+              {valueAxis?.horizontal ? "Value axis" : "Y-axis"}
+            </FieldLabel>
             <SettingsSelect
               name={`axis-${idx}`}
-              ariaLabel="Y-axis"
+              ariaLabel={valueAxis?.horizontal ? "Value axis" : "Y-axis"}
               value={query.axis ?? "left"}
               onValueChange={(value) =>
                 onUpdateQuery({ axis: value as SeriesAxis })
               }
               options={[
-                { label: "Left", value: "left" },
-                { label: "Right", value: "right" },
+                {
+                  label: valueAxis?.horizontal ? "Bottom" : "Left",
+                  value: "left",
+                },
+                {
+                  label: valueAxis?.horizontal ? "Top" : "Right",
+                  value: "right",
+                },
               ]}
             />
           </Field>

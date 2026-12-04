@@ -201,6 +201,7 @@ export function GuideSettings({
     xColumn,
     singleQuery,
     horizontal,
+    leftAxis,
     rightAxis,
   } = draft.chart
   // Changes to a guide label or bound do not affect the underlying chart.
@@ -244,6 +245,7 @@ export function GuideSettings({
       xColumn,
       singleQuery,
       horizontal,
+      leftAxis,
       rightAxis,
     })
     const option = buildEchartsOption(
@@ -256,6 +258,7 @@ export function GuideSettings({
     xColumn,
     singleQuery,
     horizontal,
+    leftAxis,
     rightAxis,
     seriesMask,
     draft.kind,
@@ -265,6 +268,9 @@ export function GuideSettings({
     queries,
     theme.color,
   ])
+  const horizontalAxes = axes.some(
+    ({ id, dim }) => id !== "x" && dim === "xAxis",
+  )
   const refs = draft.chart.references ?? []
   const [expanded, setExpanded] = useState<number | null>(
     refs.length === 1 ? 0 : null,
@@ -350,11 +356,17 @@ export function GuideSettings({
                 value: axisKey,
                 label:
                   (axis?.name ??
-                    (axisId === "right"
-                      ? "Right Y"
-                      : axisId === "x"
-                        ? "X"
-                        : "Y")) +
+                    (horizontalAxes
+                      ? axisId === "right"
+                        ? "Top"
+                        : axisId === "left"
+                          ? "Bottom"
+                          : "Y"
+                      : axisId === "right"
+                        ? "Right Y"
+                        : axisId === "x"
+                          ? "X"
+                          : "Y")) +
                   " (" +
                   kind +
                   ", paused)",

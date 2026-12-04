@@ -42,10 +42,10 @@ import {
   OVERLAY_VISIBILITY_NOTE,
   mapChartOptions,
   mapQueryChart,
-  mapRightAxis,
+  mapValueAxis,
   type ToolChartOptions,
   type ToolQueryChart,
-  type ToolRightAxis,
+  type ToolValueAxis,
 } from "./chartConfigWire"
 import {
   WireError,
@@ -289,7 +289,8 @@ export const dispatchApplyNotebookState = async (
               x_column?: string | null
               queries?: (ToolQueryChart | null)[] | null
               single_query?: number | null
-              right_axis?: ToolRightAxis | null
+              left_axis?: ToolValueAxis | null
+              right_axis?: ToolValueAxis | null
               visual?: VisualWire | null
               custom_option_json?: string | null
             })
@@ -507,8 +508,9 @@ export const dispatchApplyNotebookState = async (
               )
             chartConfig.singleQuery = cfg.single_query
           }
+          if (cfg.left_axis) chartConfig.leftAxis = mapValueAxis(cfg.left_axis)
           if (cfg.right_axis)
-            chartConfig.rightAxis = mapRightAxis(cfg.right_axis)
+            chartConfig.rightAxis = mapValueAxis(cfg.right_axis)
           Object.assign(chartConfig, mapChartOptions(cfg))
           if (cfg.visual)
             chartConfig.visual = parseVisual(

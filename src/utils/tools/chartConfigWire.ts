@@ -5,6 +5,7 @@ import type {
   PieShape,
   QueryChart,
   SeriesColorRole,
+  ValueAxisConfig,
 } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 
 import { parseReference } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
@@ -95,7 +96,7 @@ export const mapChartOptions = (o: ToolChartOptions) => {
   return out
 }
 
-export type ToolRightAxis = {
+export type ToolValueAxis = {
   name?: string | null
   min?: number | null
   max?: number | null
@@ -162,10 +163,10 @@ export const mapQueryChart = (q: ToolQueryChart): QueryChart => {
   return out
 }
 
-export const mapRightAxis = (ra: ToolRightAxis): ChartConfig["rightAxis"] => {
-  const out: NonNullable<ChartConfig["rightAxis"]> = {}
-  if (ra.name) out.name = ra.name
-  if (ra.min != null) out.min = ra.min
-  if (ra.max != null) out.max = ra.max
+export const mapValueAxis = (axis: ToolValueAxis): ValueAxisConfig => {
+  const out: ValueAxisConfig = {}
+  if (axis.name) out.name = axis.name
+  if (axis.min != null) out.min = axis.min
+  if (axis.max != null) out.max = axis.max
   return out
 }

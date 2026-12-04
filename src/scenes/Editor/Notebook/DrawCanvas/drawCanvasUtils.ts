@@ -446,6 +446,7 @@ export const resolveDraw = (
   return {
     chart: {
       xColumn: anchorX,
+      leftAxis: config?.leftAxis,
       rightAxis: config?.rightAxis,
       horizontal: config?.horizontal,
       ...(config?.scatterColorScales && {
@@ -474,6 +475,7 @@ export const resolveDraw = (
     effectiveConfig: {
       ...(single !== undefined ? { singleQuery: single } : {}),
       xColumn: anchorX,
+      leftAxis: config?.leftAxis,
       rightAxis: config?.rightAxis,
       ...(config?.horizontal ? { horizontal: true } : {}),
       ...(config?.scatterColorScales && {

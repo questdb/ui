@@ -19,10 +19,12 @@ import type {
   NotebookViewState,
 } from "../../../store/notebook"
 import {
+  axisBoundsProblem,
   CHART_TYPES,
   PIE_SHAPES,
   type ChartConfig,
   type QueryChart,
+  type ValueAxisConfig,
 } from "../Notebook/CellChart/chartTypes"
 import { isAutoRefresh } from "../Notebook/notebookUtils"
 import {
@@ -264,6 +266,21 @@ const sanitizeScatterColumns = (
   return out.size || out.color ? out : undefined
 }
 
+const sanitizeValueAxis = (value: unknown): ValueAxisConfig | undefined => {
+  if (typeof value !== "object" || value === null) return
+  const { name, min, max } = value as Record<string, unknown>
+  const axis: ValueAxisConfig = {
+    ...(typeof name === "string" && { name }),
+    ...(typeof min === "number" && Number.isFinite(min) && { min }),
+    ...(typeof max === "number" && Number.isFinite(max) && { max }),
+  }
+  if (axisBoundsProblem(axis)) {
+    delete axis.min
+    delete axis.max
+  }
+  return Object.keys(axis).length ? axis : undefined
+}
+
 const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   if (typeof item !== "object" || item === null) return undefined
   const obj = item as Record<string, unknown>
@@ -306,8 +323,10 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
     }),
   }
   if (isSourceIndex(obj.singleQuery)) config.singleQuery = obj.singleQuery
-  if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
-    config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
+  const leftAxis = sanitizeValueAxis(obj.leftAxis)
+  const rightAxis = sanitizeValueAxis(obj.rightAxis)
+  if (leftAxis) config.leftAxis = leftAxis
+  if (rightAxis) config.rightAxis = rightAxis
   if (obj.horizontal === true) config.horizontal = true
   const scatterColorScales = sanitizeColumnColors(obj.scatterColorScales)
   if (scatterColorScales) config.scatterColorScales = scatterColorScales

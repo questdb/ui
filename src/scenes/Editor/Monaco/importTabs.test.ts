@@ -1119,6 +1119,8 @@ describe("sanitizeBuffer", () => {
       const chartConfig = {
         xColumn: "ts",
         singleQuery: 0,
+        leftAxis: { min: -20, max: 20 },
+        rightAxis: { name: "Load", min: 0, max: 100 },
         queries: [
           { type: "heatmap", yColumns: [], colorScale: "purple" },
           {
@@ -1173,6 +1175,10 @@ describe("sanitizeBuffer", () => {
       // Then the stored choices survive, and unsupported choices alone fall back
       const saved = second.notebookViewState?.cells[0].chartConfig
       expect(saved).toEqual(first.notebookViewState?.cells[0].chartConfig)
+      expect(saved).toMatchObject({
+        leftAxis: chartConfig.leftAxis,
+        rightAxis: chartConfig.rightAxis,
+      })
       expect(saved?.queries).toEqual([
         { type: "heatmap", yColumns: [], colorScale: "purple" },
         {
