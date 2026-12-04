@@ -7,6 +7,7 @@ import { renderComponent } from "../../../../test/component"
 import { clearRenderReport, getRenderReport } from "../renderReports"
 import { VisualCanvas } from "./VisualCanvas"
 import type { StatementRows } from "./statementRows"
+import * as maps from "../customChart/maps"
 import { VISUAL_CATALOG } from "./visualCatalog"
 import { ThemeProvider } from "styled-components"
 import { lightTheme } from "../../../../theme"
@@ -389,6 +390,16 @@ describe("VisualCanvas", () => {
         [t(1), "a", "down"],
       ],
     },
+    countries: {
+      columns: [
+        { name: "country", type: "SYMBOL" },
+        { name: "value", type: "DOUBLE" },
+      ],
+      rows: [
+        ["DE", 1],
+        ["DE", 2],
+      ],
+    },
     tree: {
       columns: [
         { name: "sector", type: "SYMBOL" },
@@ -448,6 +459,7 @@ describe("VisualCanvas", () => {
   const ROWS_OF: Record<string, keyof typeof COMPLETE_ROWS> = {
     uptime: "states",
     stateTimeline: "states",
+    map: "countries",
     treemap: "tree",
     sunburst: "tree",
     sankey: "flows",
@@ -468,6 +480,7 @@ describe("VisualCanvas", () => {
     "draws %s from a complete result and refuses a row-capped one",
     (type, why) => {
       // Given a valid result for the visual
+      if (type === "map") vi.spyOn(maps, "isMapLoaded").mockReturnValue(true)
       const rows = COMPLETE_ROWS[ROWS_OF[type]]
       expect(rows).toBeDefined()
       const report = (statement: StatementRows) => {
@@ -493,6 +506,7 @@ describe("VisualCanvas", () => {
       expect(report({ ...rows, partial: true })).toEqual([
         { message: why, severity: "error" },
       ])
+      if (type === "map") vi.mocked(maps.isMapLoaded).mockRestore()
     },
   )
 

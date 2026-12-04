@@ -825,6 +825,72 @@ it("sizes World map points by magnitude when every value is negative", () => {
   }
 })
 
+it.each([undefined, "countries", "points"] as const)(
+  "requires complete totals while preserving raw points in %s map mode",
+  (mapMode) => {
+    // Given multiple readings for one country, with optional point coordinates
+    const country = rows(
+      [
+        ["country", "SYMBOL"],
+        ["value", "DOUBLE"],
+      ],
+      [
+        ["DE", 2],
+        ["DE", 5],
+      ],
+    )
+    const coordinates = rows(
+      [
+        ["lat", "DOUBLE"],
+        ["lon", "DOUBLE"],
+        ["country", "SYMBOL"],
+        ["value", "DOUBLE"],
+      ],
+      [
+        [51, 13, "DE", 2],
+        [52, 14, "DE", 5],
+      ],
+    )
+    const draw = (statement: StatementRows) =>
+      visualDraw({
+        visual: { type: "map", mapMode },
+        statements: [statement],
+        mapStatus: "ready",
+        colors: lightColors,
+        formats: {},
+      })
+
+    // When a country map aggregates the readings, it needs the full result.
+    if (mapMode !== "points") {
+      const complete = draw(country)
+      expect(
+        complete.read?.kind === "echarts" && complete.read.option.series,
+      ).toMatchObject([{ type: "map", data: [{ name: "Germany", value: 7 }] }])
+      const capped = draw({ ...country, partial: true })
+      expect(capped.outcome.status).toBe("refused")
+      expect(capped.outcome.message).toBe(
+        "Country totals require complete results. Aggregate by country in SQL or narrow the query.",
+      )
+      expect(capped.read).toBeNull()
+    }
+
+    // Then a capped set of coordinates still shows its points, including in older maps.
+    const capped = draw({ ...coordinates, partial: true })
+    if (mapMode === "countries") {
+      expect(capped.outcome.status).toBe("refused")
+    } else {
+      expect(
+        capped.read?.kind === "echarts" && capped.read.option.series,
+      ).toMatchObject([
+        {
+          type: "effectScatter",
+          data: [{ value: [13, 51, 2] }, { value: [14, 52, 5] }],
+        },
+      ])
+    }
+  },
+)
+
 it("reevaluates country matches on refresh and excludes unknown rows from the scale", () => {
   // Given an explicit country map with coordinate columns also present
   const draw = (names: string[]) =>

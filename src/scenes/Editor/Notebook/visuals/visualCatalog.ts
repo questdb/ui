@@ -1,3 +1,4 @@
+import type { StatementRows } from "./statementRows"
 import { hasStateMappings } from "../CellChart/chartTypes"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { classifyColumn } from "../CellChart/inferChartConfig"
@@ -278,7 +279,10 @@ export const VISUAL_CATALOG: VisualSpec[] = [
       { ...value(), label: "Color by" },
     ],
     options: [],
-    partialResult: "draw",
+    partialResult: {
+      refuse:
+        "Country totals require complete results. Aggregate by country in SQL or narrow the query.",
+    },
   },
   {
     type: "liquidityHeatmap",
@@ -424,6 +428,7 @@ const tradeFootprintSpec: VisualSpec = {
 
 const pointMapSpec: VisualSpec = {
   ...visualSpecOf("map"),
+  partialResult: "draw",
   roles: [
     { role: "lat", label: "Latitude", accepts: "numeric" },
     { role: "lon", label: "Longitude", accepts: "numeric" },
@@ -571,10 +576,17 @@ export const HTML_VISUAL_TYPES: ReadonlySet<string> = new Set([
  */
 export const incompleteResultProblem = (
   visual: VisualConfig,
-  statements: readonly ({ partial?: true } | null)[],
+  statements: readonly (StatementRows | null)[],
 ): string | undefined => {
-  const policy = specForVisual(visual).partialResult
-  return policy !== "draw" && statements[visual.source ?? 0]?.partial
-    ? policy.refuse
-    : undefined
+  const main = statements[visual.source ?? 0]
+  if (!main?.partial) return
+  const resolved =
+    visual.type === "map" && !visual.mapMode
+      ? {
+          ...visual,
+          mapMode: mapModeOf(visual, visualColumnsOf(visual, main.columns)),
+        }
+      : visual
+  const policy = specForVisual(resolved).partialResult
+  return policy === "draw" ? undefined : policy.refuse
 }
