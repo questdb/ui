@@ -79,8 +79,9 @@ export const ColorOptionSwatch = styled.span.attrs({ "aria-hidden": true })<{
   $color: string
 }>`
   display: block;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 0.15rem;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid ${({ theme }) => theme.color.borderDefault};
+  border-radius: 0.3rem;
   background: ${({ $color }) => $color};
 `

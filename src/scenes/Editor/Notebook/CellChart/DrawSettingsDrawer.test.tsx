@@ -218,15 +218,15 @@ describe("draw settings drawer", () => {
 
     // When adding the same future value in separate statements
     expect(drawer.getAllByRole("button").length).toBeLessThan(30)
-    await pin("Orange")
+    await pin("Color 8")
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.queryByRole("button", { name: "Color for future BTC: Orange" }),
+      drawer.queryByRole("button", { name: "Color for future BTC: Color 8" }),
     ).toBeNull()
-    await pin("Purple")
+    await pin("Color 4")
     await chooseSetting(drawer, /^Source:/, /^Query 1/)
     expect(
-      drawer.getByRole("button", { name: "Color for future BTC: Orange" }),
+      drawer.getByRole("button", { name: "Color for future BTC: Color 8" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() =>
@@ -251,7 +251,7 @@ describe("draw settings drawer", () => {
       drawer.getByRole("button", { name: "Remove color for future BTC" }),
     )
     expect(
-      drawer.queryByRole("button", { name: "Color for future BTC: Purple" }),
+      drawer.queryByRole("button", { name: "Color for future BTC: Color 4" }),
     ).toBeNull()
     await userEvent.click(
       drawer.getByRole("button", { name: "Close chart settings" }),
@@ -259,7 +259,7 @@ describe("draw settings drawer", () => {
     drawer = within(await openDrawer())
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.getByRole("button", { name: "Color for future BTC: Purple" }),
+      drawer.getByRole("button", { name: "Color for future BTC: Color 4" }),
     ).toBeVisible()
   })
 
@@ -304,8 +304,8 @@ describe("draw settings drawer", () => {
       "future · North",
     )
     await chooseSetting(drawer, /^Metric:/, "volume")
-    await chooseHue(drawer, /^New category color/, "Purple")
-    const pin = { name: "Color for future · North · volume: Purple" }
+    await chooseHue(drawer, /^New category color/, "Color 4")
+    const pin = { name: "Color for future · North · volume: Color 4" }
     expect(drawer.getByRole("button", pin)).toBeVisible()
 
     // Then a different grouping or numeric scale hides the dormant pin and clearing either restores it
@@ -356,7 +356,7 @@ describe("draw settings drawer", () => {
     )
     const drawer = within(await openDrawer())
     expect(
-      drawer.getByRole("button", { name: "Bar color: Purple" }),
+      drawer.getByRole("button", { name: "Bar color: Color 4" }),
     ).toBeVisible()
 
     // When choosing a color for blank values without a separate NULL setting
@@ -368,27 +368,27 @@ describe("draw settings drawer", () => {
     expect(drawer.getByRole("textbox", { name: "Category value" })).toHaveValue(
       "",
     )
-    await chooseHue(drawer, /^New category color/, "Teal")
+    await chooseHue(drawer, /^New category color/, "Color 9")
     expect(
-      drawer.getByRole("button", { name: "Color for Blank: Teal" }),
+      drawer.getByRole("button", { name: "Color for Blank: Color 9" }),
     ).toBeVisible()
 
     // Then moving to a different slot with the same columns does not reuse the pin
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.queryByRole("button", { name: "Color for Blank: Teal" }),
+      drawer.queryByRole("button", { name: "Color for Blank: Color 9" }),
     ).toBeNull()
     await chooseSetting(drawer, /^Split by:/, "None")
     expect(
-      drawer.getByRole("button", { name: "Bar color: Orange" }),
+      drawer.getByRole("button", { name: "Bar color: Color 8" }),
     ).toBeVisible()
     await chooseSetting(drawer, /^Source:/, /^Query 1/)
     expect(
-      drawer.getByRole("button", { name: "Bar color: Purple" }),
+      drawer.getByRole("button", { name: "Bar color: Color 4" }),
     ).toBeVisible()
     await chooseSetting(drawer, /^Split by:/, "symbol")
     expect(
-      drawer.getByRole("button", { name: "Color for Blank: Teal" }),
+      drawer.getByRole("button", { name: "Color for Blank: Color 9" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() =>
@@ -432,17 +432,17 @@ describe("draw settings drawer", () => {
 
     // When the author chooses Purple by keyboard, then maps a numeric hue or partitions the metric
     const trigger = drawer.getByRole("button", {
-      name: "Color for price: Blue",
+      name: "Color for price: Color 1",
     })
     expect(trigger).toHaveStyle({ background: darkTheme.color.dataSeries9 })
     trigger.focus()
     await userEvent.keyboard("{Enter}")
     expect(
-      screen.getByRole("menuitemradio", { name: "Blue", checked: true }),
+      screen.getByRole("menuitemradio", { name: "Color 1", checked: true }),
     ).toBeVisible()
     expect(screen.queryByRole("menuitemradio", { name: "Default" })).toBeNull()
-    await userEvent.keyboard("pur{Enter}")
-    const purple = "Color for price: Purple"
+    await userEvent.keyboard("{Home}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}")
+    const purple = "Color for price: Color 4"
     expect(drawer.getByRole("button", { name: purple })).toHaveFocus()
     await chooseSetting(drawer, /^Point colour column:/, "price")
     expect(
@@ -459,9 +459,9 @@ describe("draw settings drawer", () => {
     // Then the saved hue returns when the partition is removed and Cancel discards the edit
     drawer = within(await openDrawer())
     await chooseSetting(drawer, /^Partition by:/, "None")
-    await chooseHue(drawer, purple, "Blue")
+    await chooseHue(drawer, purple, "Color 1")
     expect(
-      drawer.getByRole("button", { name: "Color for price: Blue" }),
+      drawer.getByRole("button", { name: "Color for price: Color 1" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Cancel" }))
     drawer = within(await openDrawer())
@@ -517,16 +517,16 @@ describe("draw settings drawer", () => {
     const drawer = within(await openDrawer())
 
     // When the author chooses a hue for each SQL slot and renames the first timeline
-    await chooseHue(drawer, "Color for Timeline series: Blue", "Purple")
+    await chooseHue(drawer, "Color for Timeline series: Color 1", "Color 4")
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
-    await chooseHue(drawer, "Color for Timeline series: Blue", "Amber")
+    await chooseHue(drawer, "Color for Timeline series: Color 1", "Color 3")
     await chooseSetting(drawer, /^Source:/, /^Query 1/)
     await userEvent.type(
       drawer.getByRole("textbox", { name: "Timeline series name" }),
       "Jobs",
     )
     expect(
-      drawer.getByRole("button", { name: "Color for Jobs: Purple" }),
+      drawer.getByRole("button", { name: "Color for Jobs: Color 4" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
@@ -576,13 +576,13 @@ describe("draw settings drawer", () => {
     const drawer = within(await openDrawer())
 
     // When choosing Blue and switching both the map mode and the query
-    await chooseHue(drawer, "Point color: Pink", "Blue")
+    await chooseHue(drawer, "Point color: Color 6", "Color 1")
     await chooseSetting(drawer, /^Show:/, "Countries")
     expect(drawer.queryByRole("button", { name: /^Point color:/ })).toBeNull()
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     await chooseSetting(drawer, /^Show:/, "Points")
     expect(
-      drawer.getByRole("button", { name: "Point color: Blue" }),
+      drawer.getByRole("button", { name: "Point color: Color 1" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
@@ -633,14 +633,14 @@ describe("draw settings drawer", () => {
     let drawer = within(await openDrawer())
 
     // When the author chooses a different color for each statement
-    await chooseSetting(drawer, /^Color scale: Blue$/, "Purple")
+    await chooseSetting(drawer, /^Color scale: Color 1$/, "Color 4")
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
-    await chooseSetting(drawer, /^Color scale: Blue$/, "Amber")
+    await chooseSetting(drawer, /^Color scale: Color 1$/, "Color 3")
     await chooseSetting(drawer, /^Source:/, /^Query 1/)
 
     // Then returning to the first statement restores its own color, and Save keeps both
     expect(
-      drawer.getByRole("button", { name: "Color scale: Purple" }),
+      drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() =>
@@ -651,15 +651,15 @@ describe("draw settings drawer", () => {
     )
     drawer = within(await openDrawer())
     expect(
-      drawer.getByRole("button", { name: "Color scale: Purple" }),
+      drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.getByRole("button", { name: "Color scale: Amber" }),
+      drawer.getByRole("button", { name: "Color scale: Color 3" }),
     ).toBeVisible()
-    await chooseSetting(drawer, /^Color scale: Amber$/, "Blue")
+    await chooseSetting(drawer, /^Color scale: Color 3$/, "Color 1")
     expect(
-      drawer.getByRole("button", { name: "Color scale: Blue" }),
+      drawer.getByRole("button", { name: "Color scale: Color 1" }),
     ).toBeVisible()
     await userEvent.click(
       drawer.getByRole("button", { name: "Close chart settings" }),
@@ -667,7 +667,7 @@ describe("draw settings drawer", () => {
     drawer = within(await openDrawer())
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.getByRole("button", { name: "Color scale: Amber" }),
+      drawer.getByRole("button", { name: "Color scale: Color 3" }),
     ).toBeVisible()
   })
 
@@ -708,26 +708,22 @@ describe("draw settings drawer", () => {
     }
     renderComponent(<Stateful />)
     let drawer = within(await openDrawer())
-    const trigger = drawer.getByRole("button", { name: "Color scale: Blue" })
+    const trigger = drawer.getByRole("button", { name: "Color scale: Color 1" })
 
     // When opening the picker by keyboard and choosing a hue without editing any query
     trigger.focus()
     await userEvent.keyboard("{Enter}")
+    const colorChoices = screen.getAllByRole("menuitemradio")
+    expect(colorChoices).toHaveLength(10)
+    expect(trigger.textContent).toBe("")
+    colorChoices.forEach((choice, index) => {
+      expect(choice).toHaveAccessibleName(`Color ${index + 1}`)
+      expect(choice.textContent).toBe("")
+    })
     expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual([
-      "Blue",
-      "Red",
-      "Amber",
-      "Purple",
-      "Olive",
-      "Pink",
-      "Green",
-      "Orange",
-      "Teal",
-      "Lime",
-    ])
-    await userEvent.keyboard("p{Enter}")
+      screen.getByRole("menuitemradio", { name: "Color 1", checked: true }),
+    ).toBeVisible()
+    await userEvent.keyboard("{Home}{ArrowDown}{ArrowDown}{ArrowDown}{Enter}")
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(savedOf(onSave).chartConfig.queries).toBe(scatter.queries)
@@ -735,7 +731,7 @@ describe("draw settings drawer", () => {
     // Then reopening shows the saved ramp on both queries
     drawer = within(await openDrawer())
     expect(
-      drawer.getByRole("button", { name: "Color scale: Purple" }),
+      drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
     await userEvent.click(
       drawer.getByRole("button", { name: "Reset all settings" }),
@@ -743,18 +739,18 @@ describe("draw settings drawer", () => {
     expect(drawer.queryByRole("button", { name: /^Color scale:/ })).toBeNull()
     await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
     expect(
-      drawer.getByRole("button", { name: "Color scale: Purple" }),
+      drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
     await chooseSetting(drawer, /^Point colour column:/, "None")
     expect(drawer.queryByRole("button", { name: /^Color scale:/ })).toBeNull()
     await chooseSetting(drawer, /^Point colour column:/, "humidity")
     expect(
-      drawer.getByRole("button", { name: "Color scale: Purple" }),
+      drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
-    await chooseSetting(drawer, /^Color scale:/, "Blue")
+    await chooseSetting(drawer, /^Color scale:/, "Color 1")
     await chooseSetting(drawer, /^Point colour column:/, "temperature")
     expect(
-      drawer.getByRole("button", { name: "Color scale: Teal" }),
+      drawer.getByRole("button", { name: "Color scale: Color 9" }),
     ).toBeVisible()
     onSave.mockClear()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
@@ -766,7 +762,7 @@ describe("draw settings drawer", () => {
     // Selecting the initial Blue scale for the final override removes the saved list.
     drawer = within(await openDrawer())
     await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
-    await chooseSetting(drawer, /^Color scale: Teal$/, "Blue")
+    await chooseSetting(drawer, /^Color scale: Color 9$/, "Color 1")
     onSave.mockClear()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
@@ -796,7 +792,7 @@ describe("draw settings drawer", () => {
       renderComponent(<Fixture saved={{ chartConfig }} onSave={onSave} />)
       const drawer = within(await openDrawer())
       const value = drawer.getByRole("button", { name: `${label}: price` })
-      const scale = drawer.getByRole("button", { name: "Color scale: Purple" })
+      const scale = drawer.getByRole("button", { name: "Color scale: Color 4" })
       expect(
         value.compareDocumentPosition(scale) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
@@ -810,13 +806,13 @@ describe("draw settings drawer", () => {
         await chooseSetting(drawer, /^Show:/, "Countries")
         await chooseSetting(drawer, /^Color by:/, "price")
         expect(
-          drawer.getByRole("button", { name: "Color scale: Purple" }),
+          drawer.getByRole("button", { name: "Color scale: Color 4" }),
         ).toBeVisible()
       }
       await chooseSetting(
         drawer,
         /^Color scale:/,
-        type === "map" ? "Pink" : "Blue",
+        type === "map" ? "Color 6" : "Color 1",
       )
       await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
@@ -940,19 +936,23 @@ describe("draw settings drawer", () => {
     await userEvent.type(drawer.getByRole("spinbutton", { name: "From" }), "85")
     await choose(/^To bound:/, "Axis edge")
     await userEvent.click(
-      drawer.getByRole("button", { name: "Guide colour: Blue" }),
+      drawer.getByRole("button", { name: "Guide colour: Color 1" }),
     )
     expect(
-      screen.getByRole("menuitemradio", { name: "Blue", checked: true }),
+      screen.getByRole("menuitemradio", { name: "Color 1", checked: true }),
     ).toBeVisible()
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Teal" }))
     await userEvent.click(
-      drawer.getByRole("button", { name: "Guide colour: Teal" }),
+      screen.getByRole("menuitemradio", { name: "Color 9" }),
+    )
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Guide colour: Color 9" }),
     )
     expect(
-      screen.getByRole("menuitemradio", { name: "Teal", checked: true }),
+      screen.getByRole("menuitemradio", { name: "Color 9", checked: true }),
     ).toBeVisible()
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Blue" }))
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Color 1" }),
+    )
     await userEvent.click(drawer.getByRole("button", { name: "Add guide" }))
     await userEvent.click(
       drawer.getByRole("button", { name: "Remove guide 2" }),
@@ -1100,7 +1100,7 @@ describe("draw settings drawer", () => {
       expect(colorSettings.queryByRole("button", { name: "Value" })).toBeNull()
       expect(
         Boolean(
-          colorSettings.queryByRole("button", { name: "Base color: Blue" }),
+          colorSettings.queryByRole("button", { name: "Base color: Color 1" }),
         ),
       ).toBe(type === "gauge" || type === "bullet")
       colorSettings
@@ -1161,11 +1161,11 @@ describe("draw settings drawer", () => {
     await userEvent.click(drawer.getByRole("button", { name: "Cancel" }))
     expect(onSave).not.toHaveBeenCalled()
     drawer = within(await openDrawer())
-    await chooseHue(drawer, "Base color: Blue", "Purple")
+    await chooseHue(drawer, "Base color: Color 1", "Color 4")
     await editThreshold()
     await userEvent.click(drawer.getByRole("tab", { name: "Chart" }))
     expect(
-      drawer.getByRole("button", { name: "Base color: Purple" }),
+      drawer.getByRole("button", { name: "Base color: Color 4" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
@@ -1179,7 +1179,7 @@ describe("draw settings drawer", () => {
     // When the author selects Blue, the color rule and mapping survive
     rerender(fixture(saved))
     drawer = within(await openDrawer())
-    await chooseHue(drawer, "Base color: Purple", "Blue")
+    await chooseHue(drawer, "Base color: Color 4", "Color 1")
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     const [reset] = onSave.mock.calls[1]
     expect(reset.chartConfig.visual).toEqual({
@@ -1444,7 +1444,7 @@ describe("draw settings drawer", () => {
     expect(value).not.toHaveAttribute("list")
     const label = drawer.getByRole("textbox", { name: "Label" })
     const color = drawer.getByRole("button", {
-      name: "State color: Blue",
+      name: "State color: Color 1",
     })
     expect(
       label.compareDocumentPosition(value) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -1454,15 +1454,17 @@ describe("draw settings drawer", () => {
     ).toBeTruthy()
     fireEvent.change(value, { target: { value: "future" } })
     await userEvent.click(
-      drawer.getByRole("button", { name: "State color: Blue" }),
+      drawer.getByRole("button", { name: "State color: Color 1" }),
     )
     const automatic = screen.getByRole("menuitemradio", {
-      name: "Blue",
+      name: "Color 1",
       checked: true,
     })
     expect(automatic).toBeVisible()
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(10)
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Purple" }))
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Color 4" }),
+    )
     fireEvent.change(drawer.getByRole("textbox", { name: "Label" }), {
       target: { value: "Coming soon" },
     })
@@ -1480,7 +1482,7 @@ describe("draw settings drawer", () => {
       "Coming soon",
     )
     expect(
-      reopened.getByRole("button", { name: "State color: Purple" }),
+      reopened.getByRole("button", { name: "State color: Color 4" }),
     ).toBeVisible()
   })
 

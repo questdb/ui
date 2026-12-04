@@ -10,8 +10,9 @@ import { colorRamp, defaultScaleHue, type ColorRampKind } from "./colorRamp"
 import { Field, FieldLabel, SettingsSelect } from "./chartSettingsStyles"
 
 const Preview = styled.span<{ $stops: string[] }>`
-  width: 1.8rem;
-  height: 1rem;
+  display: block;
+  width: 5.6rem;
+  height: 1.6rem;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
   border-radius: 0.2rem;
   background: linear-gradient(to right, ${({ $stops }) => $stops.join(", ")});
@@ -28,8 +29,8 @@ export const ColorScaleSelect = ({ kind, value, onChange }: Props) => {
   const automatic = defaultScaleHue(kind)
   const options = highlightHues.map((hue) => ({
     value: hue,
-    label: paletteLabel(hue),
-    icon: <Preview aria-hidden="true" $stops={colorRamp(kind, color, hue)} />,
+    ariaLabel: paletteLabel(hue),
+    label: <Preview aria-hidden="true" $stops={colorRamp(kind, color, hue)} />,
   }))
   return (
     <Field as="div">
@@ -37,6 +38,7 @@ export const ColorScaleSelect = ({ kind, value, onChange }: Props) => {
       <SettingsSelect
         name="color-scale"
         ariaLabel="Color scale"
+        menuMinWidth="10rem"
         value={isHighlightHue(value) ? value : automatic}
         onValueChange={(hue) => {
           if (isHighlightHue(hue)) onChange(hue === automatic ? undefined : hue)

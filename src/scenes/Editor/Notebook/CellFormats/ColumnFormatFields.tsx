@@ -132,14 +132,15 @@ export const ToneSelect: React.FC<{
     <SettingsSelect
       name={name}
       ariaLabel={ariaLabel}
+      menuMinWidth={noneLabel ? "12rem" : "6.4rem"}
       value={formatPaletteHue(value) ?? ""}
       onValueChange={(v) => onChange(isPaletteHue(v) ? v : undefined)}
       options={[
         ...(noneLabel !== undefined ? [{ label: noneLabel, value: "" }] : []),
         ...paletteHues.map((tone) => ({
-          label: paletteLabel(tone),
+          ariaLabel: paletteLabel(tone),
           value: tone,
-          icon: <ColorOptionSwatch $color={paletteColor(theme.color, tone)} />,
+          label: <ColorOptionSwatch $color={paletteColor(theme.color, tone)} />,
         })),
       ]}
     />

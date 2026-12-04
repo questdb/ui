@@ -127,7 +127,15 @@ describe("column formats editor", () => {
     await userEvent.click(
       screen.getByRole("button", { name: /^price: fixed colour:/ }),
     )
-    await userEvent.click(screen.getByRole("menuitemradio", { name: "Amber" }))
+    const colors = screen.getAllByRole("menuitemradio")
+    expect(colors).toHaveLength(10)
+    colors.forEach((choice, index) => {
+      expect(choice).toHaveAccessibleName(`Color ${index + 1}`)
+      expect(choice.textContent).toBe("")
+    })
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Color 3" }),
+    )
     expect(formatsToSave(undefined, latest)).toEqual({
       price: { decimals: 2, baseTone: "amber" },
     })

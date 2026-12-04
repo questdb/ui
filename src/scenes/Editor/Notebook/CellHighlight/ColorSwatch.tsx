@@ -6,6 +6,7 @@ import {
   hueOfToken,
   type HighlightColorToken,
 } from "../../../../components/ResultGrid/highlight"
+import { paletteLabel } from "../../../../theme/chartPalette"
 import { SwatchButton } from "./highlightSettingsStyles"
 
 type Props = {
@@ -18,7 +19,7 @@ export const ColorSwatch: React.FC<Props> = ({ value, label, onChange }) => {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
 
-  const colourName = value ? hueOfToken(value) : undefined
+  const selection = value ? paletteLabel(hueOfToken(value)) : undefined
   return (
     <Popover
       open={open}
@@ -27,15 +28,14 @@ export const ColorSwatch: React.FC<Props> = ({ value, label, onChange }) => {
       trigger={
         <SwatchButton
           type="button"
-          aria-label={colourName ? `${label}: ${colourName}` : label}
-          title={colourName ? `${label}: ${colourName}` : label}
+          aria-label={selection ? `${label}: ${selection}` : label}
+          title={label}
           $color={value ? theme.color[value] : theme.color.surfaceInput}
         />
       }
     >
       <ColorPalette
         tokens={highlightColorTokens}
-        labelFor={hueOfToken}
         selectedToken={value}
         onSelect={(token) => {
           onChange(token)

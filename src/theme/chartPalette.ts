@@ -31,4 +31,4 @@ export const paletteHueForColor = (colors: ColorShape, color: string) =>
   paletteHues.find((hue) => paletteColor(colors, hue) === color)
 
 export const paletteLabel = (hue: PaletteHue) =>
-  hue[0].toUpperCase() + hue.slice(1)
+  `Color ${paletteHues.indexOf(hue) + 1}`

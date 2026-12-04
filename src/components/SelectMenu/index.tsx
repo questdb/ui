@@ -281,6 +281,7 @@ const Divider = styled(RadixDropdownMenu.Separator)`
 
 export type SelectMenuControlOption = {
   dividerBefore?: boolean
+  ariaLabel?: string
   label: React.ReactNode
   value: string
   description?: React.ReactNode
@@ -300,6 +301,7 @@ type SelectMenuControlProps = {
   dataHook?: string
   labelFontSize?: string
   menuLabel?: React.ReactNode
+  menuMinWidth?: string
   onOpenChange?: (open: boolean) => void
   ariaInvalid?: React.ButtonHTMLAttributes<HTMLButtonElement>["aria-invalid"]
   ariaDescribedBy?: string
@@ -345,6 +347,7 @@ export const SelectMenuControl = ({
   dataHook,
   labelFontSize = "1.3rem",
   menuLabel,
+  menuMinWidth = "var(--radix-dropdown-menu-trigger-width)",
   onOpenChange,
   ariaInvalid,
   ariaDescribedBy,
@@ -355,7 +358,11 @@ export const SelectMenuControl = ({
   const accessibleLabel =
     ariaLabel === null
       ? undefined
-      : [ariaLabel ?? name, typeof label === "string" ? label : undefined]
+      : [
+          ariaLabel ?? name,
+          selectedOption?.ariaLabel ??
+            (typeof label === "string" ? label : undefined),
+        ]
           .filter(Boolean)
           .join(": ")
 
@@ -376,11 +383,7 @@ export const SelectMenuControl = ({
         title={typeof label === "string" ? label : undefined}
       />
       <RadixDropdownMenu.Portal>
-        <Content
-          align="start"
-          sideOffset={4}
-          minWidth="var(--radix-dropdown-menu-trigger-width)"
-        >
+        <Content align="start" sideOffset={4} minWidth={menuMinWidth}>
           {menuLabel != null && <Label>{menuLabel}</Label>}
           <RadixDropdownMenu.RadioGroup
             value={value}
@@ -391,6 +394,8 @@ export const SelectMenuControl = ({
                 {option.dividerBefore && <Divider />}
                 <Item
                   value={option.value}
+                  aria-label={option.ariaLabel}
+                  textValue={option.ariaLabel}
                   description={option.description}
                   icon={option.icon}
                   data-hook={option.dataHook}

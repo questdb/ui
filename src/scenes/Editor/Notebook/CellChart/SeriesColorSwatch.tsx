@@ -42,23 +42,24 @@ export const SeriesColorSwatch = ({
         <Swatch
           type="button"
           aria-label={name ? `${label}: ${name}` : label}
-          title={name ? `${label}: ${name}` : label}
+          title={label}
           $color={hue ? theme[tokenOfHue(hue)] : theme.surfaceInput}
         />
       </SelectMenu.CustomTrigger>
       <SelectMenu.Portal>
-        <SelectMenu.Content align="start" sideOffset={4} minWidth="13rem">
+        <SelectMenu.Content align="start" sideOffset={4} minWidth="6.4rem">
           <SelectMenu.RadioGroup value={hue ?? ""}>
             {highlightHues.map((choice) => (
               <SelectMenu.Item
                 key={choice}
                 value={choice}
-                icon={<ColorOptionSwatch $color={theme[tokenOfHue(choice)]} />}
+                aria-label={paletteLabel(choice)}
+                textValue={paletteLabel(choice)}
                 onSelect={() => {
                   if (choice !== value) onChange(choice)
                 }}
               >
-                {paletteLabel(choice)}
+                <ColorOptionSwatch $color={theme[tokenOfHue(choice)]} />
               </SelectMenu.Item>
             ))}
           </SelectMenu.RadioGroup>
