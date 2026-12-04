@@ -302,12 +302,14 @@ export const NotebookToolbar: React.FC = () => {
   // still target the notebook the user actually edited.
   const renameTargetRef = useRef<{ id: number; label: string } | null>(null)
 
+  // Preview suspends an open rename without touching its draft or target.
+  const showRenameInput = isRenaming && !previewing
   useEffect(() => {
-    if (isRenaming) {
+    if (showRenameInput) {
       nameInputRef.current?.focus()
       nameInputRef.current?.select()
     }
-  }, [isRenaming])
+  }, [showRenameInput])
 
   useEffect(
     () => () => {
@@ -325,6 +327,7 @@ export const NotebookToolbar: React.FC = () => {
 
   // Blur is the single commit path: Enter/Escape both blur the input.
   const commitRename = () => {
+    if (!showRenameInput) return
     setIsRenaming(false)
     const target = renameTargetRef.current
     renameTargetRef.current = null
@@ -433,7 +436,7 @@ export const NotebookToolbar: React.FC = () => {
     <Toolbar data-hook="notebook-toolbar" $batchActive={batchRun !== null}>
       <NotebookIdentity data-hook="notebook-toolbar-identity">
         <NotebookGlyph aria-hidden="true" />
-        {isRenaming ? (
+        {showRenameInput ? (
           <ToolbarRenameInput
             ref={nameInputRef}
             value={draftName}

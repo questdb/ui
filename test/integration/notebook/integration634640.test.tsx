@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { beforeEach, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../src/test/component"
 import { useNotebookTransfer } from "../../../src/hooks/useNotebookTransfer"
@@ -472,6 +473,73 @@ it.each([
     expect((await view(notebook)).notebookMode ?? "edit").toBe(after)
   },
 )
+
+it("pauses a focused rename without saving it when the agent enters Preview", async () => {
+  // Given a focused title edit with an unsaved draft and an agent that read Edit
+  const notebook = await db.buffers.add(
+    makeBuffer({
+      label: "Notes",
+      position: 0,
+      notebookViewState: {
+        cells: [
+          { id: "notes", position: 0, type: "markdown", value: "# Original" },
+        ],
+      },
+    }),
+  )
+  await db.editor_settings.add({ key: "activeBufferId", value: notebook })
+  const server = resultServer()
+  mount(server, { fullNotebook: true })
+  const user = userEvent.setup()
+  const context = { notebookFreshness: createNotebookFreshness() }
+  const client = createModelToolsClient(server.quest)
+  const dispatch = (tool: string, args: object = {}) =>
+    dispatchTool(
+      tool,
+      { buffer_id: notebook, ...args },
+      client,
+      () => undefined,
+      { grantSchemaAccess: true, read: true, write: true },
+      (sql) => server.quest.validateQuery(sql),
+      undefined,
+      context,
+    )
+  const rename = await screen.findByRole("button", { name: "Rename notebook" })
+  const read = await act(() => dispatch("get_notebook_state"))
+  expect(read.is_error).toBeFalsy()
+  expect(JSON.parse(read.content)).toMatchObject({ notebook_mode: "edit" })
+  await user.click(rename)
+  const field = screen.getByRole("textbox", { name: "Notebook name" })
+  expect(field).toHaveFocus()
+  await user.keyboard("Draft title")
+  expect(field).toHaveValue("Draft title")
+
+  // When the agent switches modes without a click to blur the input first
+  const result = await act(() =>
+    dispatch("set_notebook_mode", { mode: "preview" }),
+  )
+  expect(result.is_error).toBeFalsy()
+
+  // Then Preview shows the saved title and offers no rename control
+  expect((await view(notebook)).notebookMode).toBe("preview")
+  expect((await db.buffers.get(notebook))?.label).toBe("Notes")
+  expect(field).not.toBeInTheDocument()
+  expect(screen.queryByRole("textbox", { name: "Notebook name" })).toBeNull()
+  expect(button("Rename notebook")).not.toBeInTheDocument()
+  expect(screen.getByText("Notes", { selector: "[title]" })).toBeVisible()
+
+  // Returning to Edit resumes the draft; only submitting it saves the title.
+  await user.click(screen.getByRole("button", { name: "Edit" }))
+  const resumed = screen.getByRole("textbox", { name: "Notebook name" })
+  expect(resumed).toHaveFocus()
+  expect(resumed).toHaveValue("Draft title")
+  expect((await db.buffers.get(notebook))?.label).toBe("Notes")
+  await user.keyboard("{End} updated{Enter}")
+  await waitFor(async () =>
+    expect((await db.buffers.get(notebook))?.label).toBe("Draft title updated"),
+  )
+  expect(screen.queryByRole("textbox", { name: "Notebook name" })).toBeNull()
+})
 
 it("reuses a Run All notebook and keeps its retained frame while Preview and Fullscreen change during the next batch", async () => {
   // Given a completed Run All with two different frames
