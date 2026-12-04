@@ -982,7 +982,7 @@
         },
         "references": {
           "type": ["array", "null"],
-          "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them.",
+          "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them. Without read access, a list containing a fixed category guide is withheld. Omit references or send null to retain that list when updating the chart.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -2925,7 +2925,7 @@
                   },
                   "references": {
                     "type": ["array", "null"],
-                    "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them.",
+                    "description": "Axis guides. Set a fixed position or map named columns of a source query. A source statement with no series configuration can supply guides alone. Explicitly configure its series to draw both. A missing axis or category pauses the guide until it returns. In a patch, null preserves existing guides and [] clears them. Without read access, a list containing a fixed category guide is withheld. Omit references or send null to retain that list when updating the chart.",
                     "items": {
                       "type": "object",
                       "additionalProperties": false,
