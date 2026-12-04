@@ -1400,6 +1400,22 @@ const drawnColumns = (q: DrawnQuery): string[] => {
   return q.yColumns
 }
 
+export const hasValueSeries = (
+  q: DrawnQuery & Pick<ResolvedQuery, "xColumn">,
+): boolean => {
+  if (q.type === "events" || drawsAlone(q)) return false
+  const hasColumn = (name: string | null | undefined) =>
+    q.columns.some((column) => column.name === name)
+  if (!hasColumn(q.xColumn)) return false
+  if (q.type === "candlestick")
+    return q.ohlc !== undefined && Object.values(q.ohlc).every(hasColumn)
+  if (q.type === "band")
+    return hasColumn(q.roles?.lower) && hasColumn(q.roles?.upper)
+  if (q.type === "rangeBar")
+    return hasColumn(q.roles?.start) && hasColumn(q.roles?.end)
+  return Array.isArray(q.yColumns) && q.yColumns.some(hasColumn)
+}
+
 const valueFormatterFor =
   (format: ColumnFormat) =>
   (value: unknown): string =>
@@ -1585,6 +1601,7 @@ const buildPresetOption = (
   )
 
   const series: Series[] = []
+  const plottedQueries: ResolvedQuery[] = []
   const slots: number[] = []
   const colors = context.notebook ? context.colors : undefined
   const defaultColor = colors && notebookPalette(colors)
@@ -1599,6 +1616,7 @@ const buildPresetOption = (
             : buildCartesianSeries(q, ctx)
     if (defaultColor && colors)
       applyNotebookSeriesColors(drawn, q, defaultColor, colors)
+    if (drawn.length > 0) plottedQueries.push(q)
     series.push(...drawn)
     if (context.notebook) for (const _series of drawn) slots.push(q.index)
   }
@@ -1620,9 +1638,9 @@ const buildPresetOption = (
     }
   }
 
-  const hasLeft = contributors.some((q) => q.axis !== "right")
-  const hasRight = contributors.some((q) => q.axis === "right")
-  const rightQueries = contributors.filter((q) => q.axis === "right")
+  const hasLeft = plottedQueries.some((q) => q.axis !== "right")
+  const rightQueries = plottedQueries.filter((q) => q.axis === "right")
+  const hasRight = rightQueries.length > 0
   const rightTitle =
     chart.rightAxis?.name ??
     (rightQueries.length === 1
@@ -1642,7 +1660,7 @@ const buildPresetOption = (
   // Bars measure from zero, so an axis of bars alone starts there; anything
   // else fits the axis to its values.
   const barsOnly = (side: SeriesAxis) => {
-    const onSide = contributors.filter((q) => (q.axis ?? "left") === side)
+    const onSide = plottedQueries.filter((q) => (q.axis ?? "left") === side)
     return (
       onSide.length > 0 &&
       onSide.every((q) => q.type === "bar" || q.type === "stackedBar")
@@ -1650,7 +1668,7 @@ const buildPresetOption = (
   }
   const leftAxis = {
     type: "value" as const,
-    show: hasLeft || !hasRight,
+    show: hasLeft,
     scale: !barsOnly("left"),
     axisLabel,
     nameTextStyle: axisName,
@@ -1741,7 +1759,7 @@ const buildPresetOption = (
   const formatOf = (name: unknown): ColumnFormat | undefined =>
     typeof name === "string" ? formats[name] : undefined
   const axisFormats: (ColumnFormat | undefined)[][] = [[], []]
-  for (const q of contributors) {
+  for (const q of plottedQueries) {
     const target = axisFormats[q.axis === "right" ? 1 : 0]
     for (const y of drawnColumns(q))
       target.push(isPercentStack(q) ? PERCENT_FORMAT : formatOf(y))

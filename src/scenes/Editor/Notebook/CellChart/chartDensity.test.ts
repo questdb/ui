@@ -16,6 +16,20 @@ const rangeBars = (count: number, horizontal: boolean): EChartsOption => ({
 })
 
 describe("chartZoomDensity", () => {
+  it("ignores vacant axis slots from exported ECharts options when measuring density", () => {
+    // Given a saved bar chart using its second ECharts value axis
+    const option = rangeBars(90, false)
+    // When its exported first slot is empty
+    const withVacantSlot = {
+      ...option,
+      yAxis: [null, option.yAxis],
+    } as unknown as EChartsOption
+    // Then measuring treats the remaining axis as the only visible one
+    expect(chartZoomDensity(withVacantSlot, 760)).toEqual(
+      chartZoomDensity(option, 760),
+    )
+  })
+
   it("treats crowded range bars standing on x like bars", () => {
     // Given 400 range bars in a 600 px wide chart
     const option = rangeBars(400, false)

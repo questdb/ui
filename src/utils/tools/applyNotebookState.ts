@@ -563,6 +563,15 @@ export const dispatchApplyNotebookState = async (
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
         const next = { ...cell }
+        if (
+          next.chartConfig &&
+          wire.chart_config?.left_axis === undefined &&
+          live?.chartConfig?.leftAxis
+        )
+          next.chartConfig = {
+            ...next.chartConfig,
+            leftAxis: live.chartConfig.leftAxis,
+          }
         const visualProblem = footprintCandleAuthoringProblem(
           next.chartConfig?.visual,
           live?.chartConfig?.visual,

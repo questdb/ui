@@ -48,7 +48,7 @@ const plotWidthOf = (
     | { left?: number; right?: number }
     | undefined
   const yAxisCount = Array.isArray(option.yAxis)
-    ? option.yAxis.filter((axis) => axis.show !== false).length
+    ? option.yAxis.filter((axis) => axis != null && axis.show !== false).length
     : 1
   return (
     containerWidthPx -

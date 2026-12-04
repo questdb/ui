@@ -456,7 +456,12 @@ describe("buildEchartsOption — independent value axes", () => {
       const indexKey = horizontal ? "xAxisIndex" : "yAxisIndex"
 
       // When the right axis alone has data, its gridlines and guide are the only ones drawn
-      const rightOnly = optionFor(query)
+      const rightOnly = optionFor(query, {
+        ...query,
+        index: 1,
+        axis: "left",
+        yColumns: [],
+      })
       expect(rightOnly[dim]).toMatchObject([
         { show: false },
         {

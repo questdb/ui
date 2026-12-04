@@ -443,7 +443,7 @@ describe("chart settings Pie waiting for its Value", () => {
     await choose("Chart type: Bar", "Pie")
     expect(screen.getByText("Value for Pie")).toBeVisible()
     // When
-    await user.click(button("Reset all settings"))
+    await user.click(button("Reset query settings"))
     // Then
     expect(screen.queryByText("Value for Pie")).toBeNull()
   })

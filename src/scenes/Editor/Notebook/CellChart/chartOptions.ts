@@ -1,14 +1,22 @@
-import { isGuideOnly, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
-import { drawsAlone } from "./buildEchartsOption"
+import {
+  isGuideOnly,
+  resolveOhlc,
+  resolveRoles,
+  type QueryTab,
+} from "../DrawCanvas/drawCanvasUtils"
+import { drawsAlone, hasValueSeries } from "./buildEchartsOption"
 import { groupColumns } from "./inferChartConfig"
 import type { ChartConfig, ChartType, QueryChart } from "./chartTypes"
 
 const LYING_TYPES: ChartType[] = ["bar", "stackedBar", "rangeBar"]
 
-const asDrawn = (q: QueryChart, tab: QueryTab) => ({
+const asDrawn = (q: QueryChart, tab: QueryTab, xColumn: string | null) => ({
   index: tab.index,
   type: q.type,
-  roles: q.range,
+  roles: resolveRoles(q, tab.columns, xColumn),
+  yColumns: q.yColumns,
+  ohlc: resolveOhlc(q, tab.columns),
+  xColumn,
   columns: tab.columns,
   axis: q.axis ?? ("left" as const),
 })
@@ -32,7 +40,13 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
       q &&
       (t === anchorTab || q.enabled !== false) &&
       isSeries(t)
-      ? [asDrawn(q, t)]
+      ? [
+          asDrawn(
+            q,
+            t,
+            t === anchorTab ? (chart.xColumn ?? t.xColumn) : t.xColumn,
+          ),
+        ]
       : []
   })
   const anchor = drawn[0]
@@ -49,10 +63,11 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
   const valueAxes = ownAxes
     ? []
     : (["left", "right"] as const).filter((side) =>
-        drawn.some((q) => q.axis === side && !drawsAlone(q)),
+        drawn.some((q) => q.axis === side && hasValueSeries(q)),
       )
   return {
     valueAxes,
+    hasCartesianAxes: !ownAxes && drawn.some((q) => !drawsAlone(q)),
     // The standalone result chart keeps its existing query-scoped controls.
     rightAxisQueryIndex:
       chart.singleQuery === undefined && !ownAxes

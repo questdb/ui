@@ -538,7 +538,7 @@ describe("draw settings drawer", () => {
     await chooseSetting(drawer, /^Partition by:/, "None")
     expect(drawer.getByRole("button", { name: purple })).toBeVisible()
     await userEvent.click(
-      drawer.getByRole("button", { name: "Reset all settings" }),
+      drawer.getByRole("button", { name: "Reset query settings" }),
     )
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() =>
@@ -862,7 +862,7 @@ describe("draw settings drawer", () => {
       drawer.getByRole("button", { name: "Color scale: Color 4" }),
     ).toBeVisible()
     await userEvent.click(
-      drawer.getByRole("button", { name: "Reset all settings" }),
+      drawer.getByRole("button", { name: "Reset query settings" }),
     )
     expect(drawer.queryByRole("button", { name: /^Color scale:/ })).toBeNull()
     await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
@@ -979,7 +979,7 @@ describe("draw settings drawer", () => {
     expect(controls.getByText(tabs[0].query)).toBeVisible()
     await userEvent.click(q2)
     expect(
-      controls.getByRole("button", { name: "Reset all settings" }),
+      controls.getByRole("button", { name: "Reset query settings" }),
     ).toBeVisible()
     const sql = controls.getByText(second.query)
     expect(sql).toBeVisible()
@@ -1564,6 +1564,54 @@ describe("draw settings drawer", () => {
     },
   )
 
+  it("keeps an invalid dormant axis editable and resets only the query settings", async () => {
+    // Given two queries on opposite sides and saved shared scales
+    const query = { ...effective.queries[0]!, name: "Custom series" }
+    const chart: ChartConfig = {
+      ...effective,
+      queries: [query, { ...query, axis: "right" }],
+      leftAxis: { min: 0, max: 20 },
+      rightAxis: { min: 0, max: 75 },
+    }
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        effectiveOverride={chart}
+        tabsOverride={[0, 1].map((index) => ({ ...tabs[0], index }))}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When the last right series is disabled with invalid bounds pending
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 2" }))
+    const rightMinimum = () =>
+      drawer.getByRole("spinbutton", { name: "Right Y-axis minimum" })
+    fireEvent.change(rightMinimum(), { target: { value: "100" } })
+    await userEvent.click(
+      drawer.getByRole("checkbox", { name: "Include in chart" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then the author can repair the blocked input without re-enabling the query
+    expect(onSave).not.toHaveBeenCalled()
+    expect(rightMinimum()).toBeVisible()
+    fireEvent.change(rightMinimum(), { target: { value: "10" } })
+    expect(drawer.queryByRole("heading", { name: "Right Y-axis" })).toBeNull()
+    await userEvent.click(drawer.getByRole("tab", { name: "Query 1" }))
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Reset query settings" }),
+    )
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    expect(savedOf(onSave).chartConfig).toMatchObject({
+      queries: [{ type: "line", yColumns: ["price"] }, { enabled: false }],
+      leftAxis: { min: 0, max: 20 },
+      rightAxis: { min: 10, max: 75 },
+    })
+    expect(savedOf(onSave).chartConfig.queries[0]?.name).toBeUndefined()
+  })
+
   it.each(["uptime", "stateTimeline"] as const)(
     "shows the optional state end time immediately after the state start time in %s",
     async (type) => {
@@ -1791,7 +1839,7 @@ describe("draw settings drawer", () => {
     ).toBeTruthy()
     const points = controls.getByRole("button", { name: /^Point size column:/ })
     const reset = controls.getByRole("button", {
-      name: "Reset all settings",
+      name: "Reset query settings",
     })
     expect(
       axis.compareDocumentPosition(sql) & Node.DOCUMENT_POSITION_FOLLOWING,

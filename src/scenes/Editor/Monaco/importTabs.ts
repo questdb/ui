@@ -19,7 +19,6 @@ import type {
   NotebookViewState,
 } from "../../../store/notebook"
 import {
-  axisBoundsProblem,
   CHART_TYPES,
   PIE_SHAPES,
   type ChartConfig,
@@ -273,10 +272,6 @@ const sanitizeValueAxis = (value: unknown): ValueAxisConfig | undefined => {
     ...(typeof name === "string" && { name }),
     ...(typeof min === "number" && Number.isFinite(min) && { min }),
     ...(typeof max === "number" && Number.isFinite(max) && { max }),
-  }
-  if (axisBoundsProblem(axis)) {
-    delete axis.min
-    delete axis.max
   }
   return Object.keys(axis).length ? axis : undefined
 }

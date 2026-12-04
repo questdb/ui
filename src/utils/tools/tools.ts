@@ -18,9 +18,33 @@ if (runQueryLimit?.maximum !== RUN_QUERY_MAX_LIMIT) {
 
 const _DEF_BY_NAME = new Map(ALL_DEFINITIONS.map((d) => [d.name, d]))
 
+type ObjectSchema = {
+  properties?: Record<string, ObjectSchema>
+  items?: ObjectSchema
+  required?: string[]
+}
+
+// Old MCP clients omit left_axis. Model tool schemas still use the strict
+// convention of explicitly sending null for an unused field.
+const withExplicitAxis = (tool: ToolDefinition): ToolDefinition => {
+  if (
+    tool.name !== "set_cell_chart_config" &&
+    tool.name !== "apply_notebook_state"
+  )
+    return tool
+  const inputSchema = structuredClone(tool.inputSchema)
+  const root = inputSchema as ObjectSchema
+  const chart =
+    tool.name === "set_cell_chart_config"
+      ? root
+      : root.properties?.cells?.items?.properties?.chart_config
+  if (chart?.required) chart.required.push("left_axis")
+  return { ...tool, inputSchema }
+}
+
 export const aiTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("ai"),
-)
+).map(withExplicitAxis)
 export const mcpTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("mcp"),
 )

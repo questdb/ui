@@ -1621,6 +1621,23 @@ describe("dispatchTool — dashboard tools", () => {
       expect(cellById(state, "auto")?.mode).toBe("draw")
       expect(cellById(state, "auto")?.chartConfig).toBeUndefined()
     }
+
+    // Older bridge clients send the chart config without the new axis field.
+    const { left_axis: _omitted, ...olderChart } = saved.chart_config as Record<
+      string,
+      unknown
+    >
+    const oldClient = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [
+        { id: "saved", preserve_value: true, chart_config: olderChart },
+        { id: "auto", preserve_value: true, chart_config: null },
+      ],
+    })
+    expect(oldClient.is_error, oldClient.content).not.toBe(true)
+    expect(cellById(state, "saved")?.chartConfig?.leftAxis).toEqual(
+      chartConfig.leftAxis,
+    )
   })
 
   it("sets or clears either axis independently and rejects reversed limits through notebook tools", async () => {

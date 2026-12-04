@@ -1120,7 +1120,8 @@ describe("sanitizeBuffer", () => {
         xColumn: "ts",
         singleQuery: 0,
         leftAxis: { min: -20, max: 20 },
-        rightAxis: { name: "Load", min: 0, max: 100 },
+        // Earlier notebook exports could intentionally reverse the right scale.
+        rightAxis: { name: "Load", min: 100, max: 0 },
         queries: [
           { type: "heatmap", yColumns: [], colorScale: "purple" },
           {

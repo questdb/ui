@@ -121,6 +121,7 @@ export const chartSaveProblem = (
 type PresetFieldsProps = {
   tabs: QueryTab[]
   draft: ChartConfig
+  initialChart?: ChartConfig
   onChange: (next: ChartConfig, pendingPieIndex?: number) => void
   pendingPieIndex?: number
   activeIndex: number
@@ -140,6 +141,7 @@ type PresetFieldsProps = {
 export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   tabs,
   draft,
+  initialChart,
   onChange,
   pendingPieIndex,
   activeIndex,
@@ -236,7 +238,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
     notebook &&
     query &&
     activeTab &&
-    offered.valueAxes.length > 0 &&
+    offered.hasCartesianAxes &&
     query.type !== "events" &&
     !drawsAlone({
       type: query.type,
@@ -251,6 +253,25 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       ...draft,
       queries: draft.queries.map((q, i) => (i === index ? { ...next } : q)),
     })
+  const resetQuery = activeTab && query && (
+    <Button
+      type="button"
+      variant="secondary"
+      onClick={() => {
+        telemetry?.onResetAuto?.(query.type)
+        setQuery(activeTab.index, activeTab.inferredChart)
+      }}
+    >
+      {notebook ? "Reset query settings" : "Reset all settings"}
+    </Button>
+  )
+  const editableAxes = (["left", "right"] as const).filter((side) => {
+    const key = side === "left" ? "leftAxis" : "rightAxis"
+    return (
+      offered.valueAxes.includes(side) ||
+      Boolean(axisBoundsProblem(draft[key], initialChart?.[key]))
+    )
+  })
 
   return (
     <>
@@ -345,6 +366,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           telemetry={telemetry}
         />
       )}
+      {notebook && resetQuery}
       {!notebook &&
         activeTab &&
         activeTab.index === offered.rightAxisQueryIndex && (
@@ -375,7 +397,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         </SettingsSection>
       )}
       {notebook &&
-        offered.valueAxes.map((side) => {
+        editableAxes.map((side) => {
           const key = side === "left" ? "leftAxis" : "rightAxis"
           const title = horizontal
             ? side === "left"
@@ -395,18 +417,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
             />
           )
         })}
-      {activeTab && query && (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => {
-            telemetry?.onResetAuto?.(query.type)
-            setQuery(activeTab.index, activeTab.inferredChart)
-          }}
-        >
-          Reset all settings
-        </Button>
-      )}
+      {!notebook && resetQuery}
     </>
   )
 }

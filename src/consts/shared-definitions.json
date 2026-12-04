@@ -941,7 +941,7 @@
         "left_axis": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "description": "Shared left value axis (bottom for horizontal bars). Null preserves. Send all bounds as null to restore automatic limits.",
+          "description": "Shared left value axis (bottom for horizontal bars). Omitted or null preserves. Send all bounds as null to restore automatic limits. This field requires a Console that supports left-axis settings.",
           "properties": {
             "name": {
               "type": ["string", "null"]
@@ -1100,7 +1100,6 @@
         "cell_id",
         "x_column",
         "queries",
-        "left_axis",
         "right_axis",
         "horizontal",
         "scatter_color_scales",
@@ -2218,7 +2217,7 @@
               "chart_config": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Chart configuration. This replaces the cell's saved chart settings. With mode='draw', use null to infer a chart from the results. To keep saved settings, copy `chart_config` from get_cell or get_notebook_state. Set left_axis and right_axis for shared value-axis limits. The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
+                "description": "Chart configuration. This replaces the cell's saved chart settings. With mode='draw', use null to infer a chart from the results. To keep saved settings, copy `chart_config` from get_cell or get_notebook_state. Set left_axis and right_axis for shared value-axis limits. Omit left_axis to retain saved left limits, or send null to clear them. The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
                 "properties": {
                   "x_column": {
                     "type": ["string", "null"]
@@ -3064,7 +3063,6 @@
                 "required": [
                   "x_column",
                   "queries",
-                  "left_axis",
                   "right_axis",
                   "visual",
                   "custom_option_json",

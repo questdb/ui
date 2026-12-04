@@ -851,6 +851,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           {draft.kind === "chart" && (
             <PresetChartFields
               notebook
+              initialChart={draft.initialChart}
               seriesColorPreviews={previews?.series}
               pieCategoryPreviews={previews?.pie}
               timeline={timelineSelected}

@@ -197,7 +197,7 @@ export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
 export const sharesXAxis = (anchor: ColumnRole, role: ColumnRole): boolean =>
   (anchor === "temporal" || anchor === "categorical") && role === anchor
 
-const resolveOhlc = (
+export const resolveOhlc = (
   qc: QueryChart,
   columns: ColumnDefinition[],
 ): QueryChart["ohlc"] | undefined => {
