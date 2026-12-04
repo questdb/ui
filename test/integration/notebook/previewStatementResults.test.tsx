@@ -247,7 +247,7 @@ it.each([
     const header = () => screen.getByRole("columnheader", { name: /^x int/ })
     expect(header()).toHaveStyle({ width: "313px" })
     const selectValue = async () => {
-      const value = screen.getByRole("gridcell", { name: "11" })
+      const value = await screen.findByRole("gridcell", { name: "11" })
       await userEvent.click(value)
       expect(value).toHaveAttribute("aria-selected", "true")
       expect(screen.getByRole("grid")).toHaveFocus()
@@ -297,7 +297,7 @@ it.each([
 
     // When the reader enters Preview and selects the second result if present.
     fireEvent.click(screen.getByRole("button", { name: "Preview" }))
-    expect(screen.getByRole("gridcell", { name: "11" })).toBeVisible()
+    expect(await screen.findByRole("gridcell", { name: "11" })).toBeVisible()
     expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1)
     expect(screen.queryAllByRole("tab")).toHaveLength(tabCount)
     if (tabCount > 0) {
@@ -305,7 +305,7 @@ it.each([
       second.focus()
       await userEvent.keyboard("{Enter}")
       expect(second).toHaveAttribute("aria-selected", "true")
-      expect(screen.getByRole("gridcell", { name: "22" })).toBeVisible()
+      expect(await screen.findByRole("gridcell", { name: "22" })).toBeVisible()
       expect(
         screen.queryByRole("gridcell", { name: "11" }),
       ).not.toBeInTheDocument()
@@ -371,7 +371,7 @@ it.each([
     if (hasChooser) {
       fireEvent.click(populatedTab())
       expect(populatedTab()).toHaveAttribute("aria-selected", "true")
-      expect(screen.getByRole("gridcell", { name: "1" })).toBeVisible()
+      expect(await screen.findByRole("gridcell", { name: "1" })).toBeVisible()
       expect(screen.queryByText("No rows")).not.toBeInTheDocument()
       expect(screen.queryByText("(truncated)")).not.toBeInTheDocument()
       fireEvent.click(emptyTab())
@@ -419,6 +419,6 @@ it("keeps Preview tabs read-only while a statement runs and when it fails", asyn
     /\[\d{1,2}:\d{2}:\d{2}/,
   )
   fireEvent.click(screen.getByRole("tab", { name: READ_A }))
-  expect(screen.getByRole("gridcell", { name: "11" })).toBeVisible()
+  expect(await screen.findByRole("gridcell", { name: "11" })).toBeVisible()
   expect(server.queries).toEqual([READ_A, READ_B])
 })
