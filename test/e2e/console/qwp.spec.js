@@ -5,6 +5,7 @@
 
 const baseUrl = Cypress.config("baseUrl")
 const table = `qwp_e2e_${Date.now()}`
+const typesTable = `qwp_e2e_types_${Date.now()}`
 const sleepQuery = "sleep(30.0) /* qwp_cancel_journey */"
 
 let httpQueries = []
@@ -48,6 +49,7 @@ const describeQwp =
 describeQwp("SQL over QWP", () => {
   after(() => {
     cy.execAdminQuery(`DROP TABLE IF EXISTS ${table};`)
+    cy.execAdminQuery(`DROP TABLE IF EXISTS ${typesTable};`)
     cy.execAdminQuery(
       "select query_id from query_activity() where query like '%qwp_cancel_journey%'",
     ).then(({ body }) => {
@@ -114,6 +116,27 @@ describeQwp("SQL over QWP", () => {
     // `/exec` reports the type of the NULL literal as STRING.
     cy.get("[role='columnheader']").eq(3).should("contain", "string")
     sentOverHttp("1:3 r").should("be.empty")
+  })
+
+  it("names column types as /exec does", () => {
+    // Given: a DOUBLE[][] column that is NULL in every row, so no value tells
+    // its dimensions
+    cy.execAdminQuery(
+      `CREATE TABLE ${typesTable} (s STRING, d DECIMAL(10, 2), arr DOUBLE[][]);`,
+    )
+    cy.execAdminQuery(`INSERT INTO ${typesTable} VALUES ('a', 12.34m, NULL);`)
+    loadConsole(`select * from ${typesTable}`)
+
+    // When
+    cy.clickRunQuery()
+
+    // Then
+    cy.getGridCellAt(0, 0).should("have.text", "a")
+    cy.getGridCellAt(0, 1).should("have.text", "12.34")
+    cy.get("[role='columnheader']").eq(0).should("contain", "string")
+    cy.get("[role='columnheader']").eq(1).should("contain", "decimal(10,2)")
+    cy.get("[role='columnheader']").eq(2).should("contain", "double[][]")
+    sentOverHttp(typesTable).should("be.empty")
   })
 
   it("shows BINARY values as /exec does, without streaming their bytes", () => {

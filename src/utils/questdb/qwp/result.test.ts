@@ -108,6 +108,66 @@ describe("QwpResultCollector", () => {
     expect(collector.dataset).toEqual([[null], [[[1, 2]]]])
   })
 
+  it("describes columns as a version 3 schema declares them, as /exec does", () => {
+    // CREATE TABLE t (s STRING, d DECIMAL(10,2), arr DOUBLE[][]), with a NULL
+    // array in every row, where `/exec` reports string, decimal(10,2) and
+    // double[][]
+    const collector = new QwpResultCollector()
+    collector.add(
+      batch([
+        { name: "s", type: QWP_COLUMN_TYPE.STRING, values: ["a", null] },
+        {
+          name: "d",
+          type: QWP_COLUMN_TYPE.DECIMAL64,
+          precision: 10,
+          scale: 2,
+          values: [{ unscaled: BigInt(-1), scale: 2 }, null],
+        },
+        {
+          name: "arr",
+          type: QWP_COLUMN_TYPE.DOUBLE_ARRAY,
+          dimensionality: 2,
+          values: [null, null],
+        },
+      ]),
+    )
+    expect(collector.columns).toEqual([
+      { name: "s", type: "STRING" },
+      { name: "d", type: "DECIMAL(10,2)" },
+      { name: "arr", type: "ARRAY", dim: 2, elemType: "DOUBLE" },
+    ])
+    expect(collector.dataset).toEqual([
+      ["a", "-0.01", null],
+      [null, null, null],
+    ])
+  })
+
+  it("keeps a version 3 schema's dimensions over those of the arrays", () => {
+    const collector = new QwpResultCollector()
+    collector.add(
+      batch([
+        {
+          name: "a",
+          type: QWP_COLUMN_TYPE.DOUBLE_ARRAY,
+          dimensionality: 3,
+          values: [{ dimensions: [1], values: [1] }],
+        },
+        {
+          name: "open",
+          type: QWP_COLUMN_TYPE.DOUBLE_ARRAY,
+          dimensionality: 0,
+          values: [{ dimensions: [1, 1], values: [2] }],
+        },
+      ]),
+    )
+    // the schema decides; for a type that leaves the dimensions open, the
+    // first array
+    expect(collector.columns).toEqual([
+      { name: "a", type: "ARRAY", dim: 3, elemType: "DOUBLE" },
+      { name: "open", type: "ARRAY", dim: 2, elemType: "DOUBLE" },
+    ])
+  })
+
   it("has no columns before a batch", () => {
     const collector = new QwpResultCollector()
     expect(collector.columns).toEqual([])

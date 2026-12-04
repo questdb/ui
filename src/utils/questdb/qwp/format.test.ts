@@ -160,6 +160,8 @@ describe("cells", () => {
     expect(format(QWP_COLUMN_TYPE.BOOLEAN, true)).toBe(true)
     expect(format(QWP_COLUMN_TYPE.INT, null)).toBe(null)
     expect(format(QWP_COLUMN_TYPE.VARCHAR, "vc ✓")).toBe("vc ✓")
+    expect(format(QWP_COLUMN_TYPE.STRING, "st ✓")).toBe("st ✓")
+    expect(format(QWP_COLUMN_TYPE.STRING, null)).toBe(null)
     expect(format(QWP_COLUMN_TYPE.SYMBOL, "")).toBe("")
   })
 
@@ -335,6 +337,27 @@ describe("column definitions", () => {
     [{ type: QWP_COLUMN_TYPE.IPV4 }, "IPv4"],
     [{ type: QWP_COLUMN_TYPE.GEOHASH, precisionBits: 25 }, "GEOHASH(5c)"],
     [{ type: QWP_COLUMN_TYPE.GEOHASH, precisionBits: 7 }, "GEOHASH(7b)"],
+    [{ type: QWP_COLUMN_TYPE.VARCHAR }, "VARCHAR"],
+    // QWP version 3 keeps STRING apart from VARCHAR
+    [{ type: QWP_COLUMN_TYPE.STRING }, "STRING"],
+    // and names each DECIMAL column's precision
+    [
+      { type: QWP_COLUMN_TYPE.DECIMAL64, precision: 1, scale: 0 },
+      "DECIMAL(1,0)",
+    ],
+    [
+      { type: QWP_COLUMN_TYPE.DECIMAL64, precision: 10, scale: 2 },
+      "DECIMAL(10,2)",
+    ],
+    [
+      { type: QWP_COLUMN_TYPE.DECIMAL128, precision: 19, scale: 0 },
+      "DECIMAL(19,0)",
+    ],
+    [
+      { type: QWP_COLUMN_TYPE.DECIMAL256, precision: 76, scale: 76 },
+      "DECIMAL(76,76)",
+    ],
+    // which version 1 does not: the widest precision of each width stands in
     [{ type: QWP_COLUMN_TYPE.DECIMAL64, scale: 3 }, "DECIMAL(18,3)"],
     [{ type: QWP_COLUMN_TYPE.DECIMAL128, scale: 10 }, "DECIMAL(38,10)"],
     [{ type: QWP_COLUMN_TYPE.DECIMAL256, scale: 20 }, "DECIMAL(76,20)"],
@@ -352,5 +375,35 @@ describe("column definitions", () => {
     expect(
       columnDefinition({ name: "a", type: QWP_COLUMN_TYPE.LONG_ARRAY }),
     ).toEqual({ name: "a", type: "ARRAY", dim: 1, elemType: "LONG" })
+  })
+
+  it("takes an array column's dimensions from a version 3 schema", () => {
+    // over those its values show, which an all-NULL column has none of
+    expect(
+      columnDefinition(
+        { name: "a", type: QWP_COLUMN_TYPE.DOUBLE_ARRAY, dimensionality: 2 },
+        undefined,
+      ),
+    ).toEqual({ name: "a", type: "ARRAY", dim: 2, elemType: "DOUBLE" })
+    expect(
+      columnDefinition(
+        { name: "a", type: QWP_COLUMN_TYPE.LONG_ARRAY, dimensionality: 32 },
+        1,
+      ),
+    ).toEqual({ name: "a", type: "ARRAY", dim: 32, elemType: "LONG" })
+    // A type that leaves the dimensions open names 0: the values decide.
+    expect(
+      columnDefinition(
+        { name: "a", type: QWP_COLUMN_TYPE.DOUBLE_ARRAY, dimensionality: 0 },
+        3,
+      ),
+    ).toEqual({ name: "a", type: "ARRAY", dim: 3, elemType: "DOUBLE" })
+    expect(
+      columnDefinition({
+        name: "a",
+        type: QWP_COLUMN_TYPE.DOUBLE_ARRAY,
+        dimensionality: 0,
+      }),
+    ).toEqual({ name: "a", type: "ARRAY", dim: 1, elemType: "DOUBLE" })
   })
 })

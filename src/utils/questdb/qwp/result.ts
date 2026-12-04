@@ -8,7 +8,7 @@ import type { ColumnDefinition, DatasetType, Timings } from "../types"
 import {
   cellFormatter,
   columnDefinition,
-  isArrayColumn,
+  hasDimensionsInValues,
   sameAsExec,
   type CellFormatter,
 } from "./format"
@@ -80,10 +80,13 @@ export class QwpResultCollector {
       this.dataset.push(new Array(columns.length) as DatasetType)
     }
     for (let index = 0; index < columns.length; index++) {
-      const { type, values } = columns[index]
+      const column = columns[index]
+      const { values } = column
+      // A QWP version 3 schema names the dimensions of most array columns, so
+      // only the rest look for an array among their values.
       if (
         this.arrayDimensions[index] === undefined &&
-        isArrayColumn(type) &&
+        hasDimensionsInValues(column) &&
         rowCount > 0
       ) {
         this.arrayDimensions[index] = firstArrayDimensions(values)

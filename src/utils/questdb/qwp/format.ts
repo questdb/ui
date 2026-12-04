@@ -44,8 +44,9 @@ const FRACTION_DIGITS = { millis: 3, micros: 6, nanos: 9 }
 
 export type EpochUnit = keyof typeof UNITS_PER_SECOND
 
-// QuestDB stores DECIMAL8 to DECIMAL64 as DECIMAL64 on the wire, which carries
-// the scale but not the precision; report the widest precision of each width.
+// A QWP version 3 schema names the precision of a DECIMAL column. Version 1
+// carries the scale alone, and sends DECIMAL8 to DECIMAL64 as DECIMAL64: there
+// the widest precision of each width stands in.
 const DECIMAL_PRECISION: Partial<Record<QwpColumnType, number>> = {
   [QWP_COLUMN_TYPE.DECIMAL64]: 18,
   [QWP_COLUMN_TYPE.DECIMAL128]: 38,
@@ -63,6 +64,8 @@ const TYPE_NAMES: Partial<Record<QwpColumnType, string>> = {
   [QWP_COLUMN_TYPE.DOUBLE]: "DOUBLE",
   [QWP_COLUMN_TYPE.SYMBOL]: "SYMBOL",
   [QWP_COLUMN_TYPE.VARCHAR]: "VARCHAR",
+  // QWP version 3 only; version 1 sends STRING columns as VARCHAR
+  [QWP_COLUMN_TYPE.STRING]: "STRING",
   [QWP_COLUMN_TYPE.TIMESTAMP]: "TIMESTAMP",
   [QWP_COLUMN_TYPE.TIMESTAMP_NANOS]: "TIMESTAMP_NS",
   [QWP_COLUMN_TYPE.DATE]: "DATE",
@@ -303,6 +306,7 @@ export const cellFormatter = (column: QwpResultColumnSchema): CellFormatter => {
     case QWP_COLUMN_TYPE.SHORT:
     case QWP_COLUMN_TYPE.INT:
     case QWP_COLUMN_TYPE.VARCHAR:
+    case QWP_COLUMN_TYPE.STRING:
     case QWP_COLUMN_TYPE.SYMBOL:
       return sameAsExec
     case QWP_COLUMN_TYPE.CHAR:
@@ -365,8 +369,10 @@ export type QwpColumnShape = QwpResultColumnSchema & {
 }
 
 /**
- * The `/exec` column definition. `arrayDimensions` is the dimension count seen
- * in the column's values; QWP's schema does not carry it.
+ * The `/exec` column definition. An array column takes the dimensions its type
+ * declares from a QWP version 3 schema; `arrayDimensions`, the dimension count
+ * seen in the column's values, stands in where the schema names none: on a
+ * version 1 connection, or for a type that leaves them open.
  */
 export const columnDefinition = (
   column: QwpColumnShape,
@@ -391,14 +397,16 @@ export const columnDefinition = (
     case QWP_COLUMN_TYPE.DECIMAL256:
       return {
         name,
-        type: `DECIMAL(${DECIMAL_PRECISION[type]},${column.scale ?? 0})`,
+        type: `DECIMAL(${column.precision ?? DECIMAL_PRECISION[type]},${column.scale ?? 0})`,
       }
     case QWP_COLUMN_TYPE.DOUBLE_ARRAY:
     case QWP_COLUMN_TYPE.LONG_ARRAY:
       return {
         name,
         type: "ARRAY",
-        dim: arrayDimensions ?? 1,
+        // 0 says the type leaves the dimensions open; `/exec` would say -1,
+        // which the grid cannot render
+        dim: column.dimensionality || (arrayDimensions ?? 1),
         elemType: type === QWP_COLUMN_TYPE.DOUBLE_ARRAY ? "DOUBLE" : "LONG",
       }
     default:
@@ -406,5 +414,13 @@ export const columnDefinition = (
   }
 }
 
-export const isArrayColumn = (type: QwpColumnType) =>
+const isArrayColumn = (type: QwpColumnType) =>
   type === QWP_COLUMN_TYPE.DOUBLE_ARRAY || type === QWP_COLUMN_TYPE.LONG_ARRAY
+
+/**
+ * Whether the column's dimensions come from its values: an array column whose
+ * schema names none, as on a QWP version 1 connection, or names 0, for a type
+ * that leaves them open.
+ */
+export const hasDimensionsInValues = (column: QwpResultColumnSchema) =>
+  isArrayColumn(column.type) && !column.dimensionality

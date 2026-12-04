@@ -86,9 +86,12 @@ The console runs SQL over QWP, QuestDB's binary WebSocket protocol, through
 Until a connection has worked, queries go to `exec` while the console opens
 one in the background. A query also goes to `exec` when QWP cannot serve it,
 such as a result with an `INTERVAL` column from a QuestDB that speaks only
-version 1 of QWP. When QWP connections keep failing while `exec` works, for
-example behind a proxy without WebSocket support, the console uses `exec` until
-the page reloads. To use `exec` only, run
+version 1 of QWP. Version 1 does not send the declared types of `STRING`,
+`DECIMAL` and array columns either: there the console names `STRING` columns
+`VARCHAR`, gives a `DECIMAL` the widest precision of its storage, and takes an
+array's dimensions from its first value. When QWP connections keep failing
+while `exec` works, for example behind a proxy without WebSocket support, the
+console uses `exec` until the page reloads. To use `exec` only, run
 `localStorage.setItem("feature.qwp", "false")` in the browser and reload.
 
 The development and preview servers forward `/read/v1` to QuestDB too.
