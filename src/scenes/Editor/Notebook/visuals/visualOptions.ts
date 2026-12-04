@@ -366,6 +366,16 @@ const hierarchy = (
   }
 }
 
+const exactHierarchyValue = (node: TreeNode) =>
+  node.exactValue === undefined ? undefined : comparableText(node.exactValue)
+
+type HierarchyFormatterParams = {
+  name: string
+  value: number | number[]
+  data?: { exactValue?: string }
+  treePathInfo?: { name: string }[]
+}
+
 // A node is drawn from the rows under it, by its level's path column.
 const hierarchyData = (
   nodes: TreeNode[],
@@ -383,12 +393,14 @@ const hierarchyData = (
   parentGroup?: number,
 ): unknown[] =>
   nodes.map((node, index) => {
+    const exactValue = exactHierarchyValue(node)
     return {
       name: node.name,
       value:
         node.colorValue !== undefined
           ? [node.value, node.colorValue]
           : node.value,
+      ...(exactValue !== undefined && { exactValue }),
       pick: pickOf(source, node.rows, node.column),
       ...styleNode(node, parentGroup ?? index),
       ...(node.children && {
@@ -422,17 +434,14 @@ const hierarchyView = (ctx: VisualContext) => {
   }
   const tooltip = {
     formatter: (p: unknown) => {
-      const { name, value, treePathInfo } = p as {
-        name: string
-        value: number | number[]
-        treePathInfo?: { name: string }[]
-      }
+      const { name, value, data, treePathInfo } = p as HierarchyFormatterParams
       const [v, c] = Array.isArray(value) ? value : [value, undefined]
+      const reading = formatValue(data?.exactValue ?? v, valueFormat)
       const path = (treePathInfo ?? [])
         .map((t) => t.name)
         .filter(Boolean)
         .join(" › ")
-      return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(formatValue(v, valueFormat))}${
+      return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(reading)}${
         c !== undefined &&
         h.colorName &&
         (h.colorName !== h.valueName || c !== v)
@@ -457,8 +466,12 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
     // Fixed token widths make ECharts omit a line that would lose digits or
     // units. Requiring the name to fit also prevents an unidentified value.
     const nameWidth = Math.ceil(getWidth(node.name, `600 13px ${CHART_FONT}`))
+    const displayValue = exactHierarchyValue(node) ?? node.value
     const valueWidth = Math.ceil(
-      getWidth(formatValue(node.value, valueFormat), `400 12px ${CHART_FONT}`),
+      getWidth(
+        formatValue(displayValue, valueFormat),
+        `400 12px ${CHART_FONT}`,
+      ),
     )
     return {
       itemStyle,
@@ -491,12 +504,9 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
             overflow: "truncate",
             textBorderWidth: 0,
             formatter: (p: unknown) => {
-              const { name, value } = p as {
-                name: string
-                value: number | number[]
-              }
+              const { name, value, data } = p as HierarchyFormatterParams
               const size = Array.isArray(value) ? value[0] : value
-              return `{name|${name}}\n{value|${formatValue(size, valueFormat)}}`
+              return `{name|${name}}\n{value|${formatValue(data?.exactValue ?? size, valueFormat)}}`
             },
             // ECharts fits these lines in order to the padded tile as it resizes.
             rich: {

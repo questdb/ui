@@ -1072,41 +1072,61 @@ it("selects NULL for an unbound click on a World map point with a NULL label", (
 })
 
 it.each(["treemap", "sunburst"] as const)(
-  "selects NULL for an unbound click on a %s node with a NULL path value",
+  "retains NULL selections and exact LONG totals in %s nodes",
   (type) => {
-    // Given sectors, one of them NULL
+    // Given a NULL sector and a sector whose desks sum to more than 2^53
     const build = type === "treemap" ? treemapOption : sunburstOption
     const statements = [
       rows(
         [
           ["sector", "SYMBOL"],
-          ["volume", "DOUBLE"],
+          ["desk", "SYMBOL"],
+          ["volume", "LONG"],
         ],
         [
-          [null, 7],
-          ["tech", 3],
+          [null, "other", 7],
+          ["tech", "main", "9007199254740993"],
+          ["tech", "main", 4],
+          ["tech", "side", 6],
         ],
       ),
     ]
     const { option } = build({
-      visual: { type, columns: { path: ["sector"], value: "volume" } },
-      formats: {},
+      visual: { type, columns: { path: ["sector", "desk"], value: "volume" } },
+      formats: { volume: { kind: "number", compact: false, decimals: 0 } },
       colors: lightColors,
       statements,
     })
     const [tree] = series(option)
-    const nodes = tree.data as { name: string }[]
+    type Node = { name: string; value: number; children: Node[] }
+    const [nullSector, tech] = tree.data as Node[]
+    const [main] = tech.children
+    const params = (data: Node) => ({
+      name: data.name,
+      value: data.value,
+      data,
+    })
+    const tooltip = (option!.tooltip as { formatter: (p: unknown) => string })
+      .formatter
 
-    // When the user clicks the NULL node, named "" and sized 7
-    const written = clickWrites(
-      statements,
-      undefined,
-      nodes.find((node) => node.name === ""),
-      { name: "", value: 7 },
-    )
+    // When a reader clicks the NULL sector or inspects the LONG measure
+    const written = clickWrites(statements, undefined, nullSector, {
+      name: "",
+      value: 7,
+    })
 
-    // Then the variable is NULL, not the size
+    // Then the selection is NULL and the labels and tooltips display the exact sums.
     expect(written).toBe("null")
+    expect(main.value).toBe(9007199254740996)
+    expect(tech.value).toBe(9007199254741002)
+    if (type === "treemap") {
+      const label = tree.label as { formatter: (p: unknown) => string }
+      expect(label.formatter(params(main))).toBe(
+        "{name|main}\n{value|9,007,199,254,740,997}",
+      )
+    }
+    expect(tooltip(params(main))).toBe("<b>main</b><br/>9,007,199,254,740,997")
+    expect(tooltip(params(tech))).toBe("<b>tech</b><br/>9,007,199,254,741,003")
   },
 )
 

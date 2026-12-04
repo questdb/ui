@@ -8,6 +8,11 @@ import type { RenderProblem } from "../renderReports"
 import { hasPendingResult } from "../statementIdentity"
 import { pickOf, type Pick } from "../interactions/selection"
 import { toFiniteNumber } from "../../../../utils/values"
+import {
+  asNumeric,
+  sumOf,
+  type Decimal,
+} from "../../../../components/ResultGrid/highlight/comparable"
 
 // Statement results for visuals and custom charts: one entry per statement,
 // in statement order, including statements that returned no rows (an empty
@@ -94,6 +99,8 @@ export const toTime = (value: unknown): number | null => {
 export type TreeNode = {
   name: string
   value?: number
+  // The exact LONG sum for display, alongside the numeric layout weight.
+  exactValue?: Decimal
   children?: TreeNode[]
   // The row's value of a colour column, when given.
   colorValue?: number
@@ -115,6 +122,7 @@ export const treeFromPath = (
 ): TreeNode[] => {
   const root: TreeNode = { name: "", children: [], rows: [], column: -1 }
   const childrenByName = new WeakMap<TreeNode, Map<string, TreeNode>>()
+  const exactLong = rows.columns[valueIdx]?.type.toUpperCase() === "LONG"
   rows.rows.forEach((row, rowIndex) => {
     let node = root
     pathIdx.forEach((p, level) => {
@@ -132,7 +140,18 @@ export const treeFromPath = (
       }
       child.rows.push(rowIndex)
       if (level === pathIdx.length - 1) {
-        child.value = (child.value ?? 0) + (toNumber(row[valueIdx]) ?? 0)
+        const rawValue = row[valueIdx]
+        const value = toNumber(rawValue)
+        child.value = (child.value ?? 0) + (value ?? 0)
+        if (exactLong && value !== null) {
+          const exact =
+            typeof rawValue === "string"
+              ? (asNumeric(rawValue) ?? value)
+              : typeof rawValue === "bigint"
+                ? rawValue
+                : value
+          child.exactValue = sumOf([child.exactValue ?? 0, exact])
+        }
         if (colorIdx >= 0) {
           const c = toNumber(row[colorIdx])
           if (c !== null) child.colorValue = c
@@ -144,6 +163,8 @@ export const treeFromPath = (
   const sum = (node: TreeNode): number => {
     if (!node.children || node.children.length === 0) return node.value ?? 0
     node.value = node.children.reduce((total, c) => total + sum(c), 0)
+    if (exactLong)
+      node.exactValue = sumOf(node.children.map((c) => c.exactValue ?? 0))
     return node.value
   }
   sum(root)
