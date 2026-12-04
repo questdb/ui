@@ -14,6 +14,7 @@ import {
 } from "./chartTypes"
 import { drawsAlone } from "./buildEchartsOption"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
+import type { PresetQueryEdit } from "./drawSettings"
 import {
   groupColumns,
   isBooleanColumn,
@@ -122,7 +123,11 @@ type PresetFieldsProps = {
   tabs: QueryTab[]
   draft: ChartConfig
   initialChart?: ChartConfig
-  onChange: (next: ChartConfig, pendingPieIndex?: number) => void
+  onChange: (
+    next: ChartConfig,
+    pendingPieIndex?: number,
+    queryEdit?: PresetQueryEdit,
+  ) => void
   pendingPieIndex?: number
   activeIndex: number
   onActiveIndexChange: (index: number) => void
@@ -187,22 +192,30 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
 
   // An edit to the query that was waiting for a Pie value cancels the
   // conversion. Changes to other queries and chart-wide options keep it.
-  const updateDraft = (next: ChartConfig) =>
+  const updateDraft = (next: ChartConfig, queryEdit?: PresetQueryEdit) =>
     onChange(
       next,
       pendingPieIndex != null &&
         next.queries[pendingPieIndex] === draft.queries[pendingPieIndex]
         ? pendingPieIndex
         : undefined,
+      queryEdit,
     )
 
-  const updateQuery = (index: number, patch: Partial<QueryChart>) =>
-    updateDraft({
-      ...draft,
-      queries: draft.queries.map((q, i) =>
-        i === index && q ? { ...q, ...patch } : q,
-      ),
-    })
+  const updateQuery = (
+    index: number,
+    patch: Partial<QueryChart>,
+    chart = draft,
+  ) =>
+    updateDraft(
+      {
+        ...chart,
+        queries: chart.queries.map((q, i) =>
+          i === index && q ? { ...q, ...patch } : q,
+        ),
+      },
+      { index, patch },
+    )
 
   const changeXColumn = (xColumn: string | null) => {
     const defaultSeries =
@@ -212,24 +225,27 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
             .slice(0, MAX_DEFAULT_SERIES)
             .map((c) => c.name)
         : []
-    updateDraft({
-      ...draft,
-      xColumn,
-      queries: draft.queries.map((q, i) => {
-        if (i !== anchorTab?.index || q === null) return q
-        const setSeries =
-          q.type === "bar" &&
-          q.yColumns.length === 0 &&
-          defaultSeries.length > 0
-        const dropPartition = q.partitionByColumn === xColumn
-        if (!setSeries && !dropPartition) return q
-        return {
-          ...q,
-          ...(setSeries && { yColumns: defaultSeries }),
-          ...(dropPartition && { partitionByColumn: undefined }),
-        }
-      }),
-    })
+    const chart = { ...draft, xColumn }
+    const anchorQuery = anchorTab && draft.queries[anchorTab.index]
+    if (anchorTab && anchorQuery) {
+      const setSeries =
+        anchorQuery.type === "bar" &&
+        anchorQuery.yColumns.length === 0 &&
+        defaultSeries.length > 0
+      const dropPartition = anchorQuery.partitionByColumn === xColumn
+      if (setSeries || dropPartition) {
+        updateQuery(
+          anchorTab.index,
+          {
+            ...(setSeries && { yColumns: defaultSeries }),
+            ...(dropPartition && { partitionByColumn: undefined }),
+          },
+          chart,
+        )
+        return
+      }
+    }
+    updateDraft(chart)
   }
 
   const offered = chartOptionsOffered(draft, tabs)
@@ -249,10 +265,13 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       : undefined
 
   const setQuery = (index: number, next: QueryChart) =>
-    updateDraft({
-      ...draft,
-      queries: draft.queries.map((q, i) => (i === index ? { ...next } : q)),
-    })
+    updateDraft(
+      {
+        ...draft,
+        queries: draft.queries.map((q, i) => (i === index ? { ...next } : q)),
+      },
+      { index },
+    )
   const resetQuery = activeTab && query && (
     <Button
       type="button"

@@ -75,6 +75,7 @@ import { classifyColumn, guessRoleColumns } from "./inferChartConfig"
 import type { NotebookVariable } from "../../../../store/notebook"
 import {
   draftOf,
+  editPreset,
   guideOnlyMask,
   queriesForControls,
   sameDrawSettings,
@@ -82,6 +83,7 @@ import {
   supportsInteractions,
   type DrawDraft,
   type DrawSettings,
+  type PresetQueryEdit,
 } from "./drawSettings"
 
 // The custom option editor checks options with the chart code, which loads
@@ -418,10 +420,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           ? draft.chart.xColumn
           : (tab?.xColumn ?? null)
     const patch = chartTypePatch(type, prev, columns, xColumn)
-    const next = patch ? { ...prev, ...patch } : { ...prev }
-    delete next.enabled
-    if (forceSingle && index !== standalone)
-      Object.assign(next, slotColors(index))
+    const changes: Partial<QueryChart> = { ...patch, enabled: undefined }
 
     if (!forceSingle && type === "rangeBar") {
       const group = columns.filter(
@@ -430,9 +429,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       )
       if (
         timeline ||
-        !group.some((column) => column.name === next.range?.start)
+        !group.some(
+          (column) => column.name === (changes.range ?? prev.range)?.start,
+        )
       ) {
-        next.range = guessRoleColumns(
+        changes.range = guessRoleColumns(
           "rangeBar",
           group,
           null,
@@ -444,24 +445,33 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const chart = { ...draft.chart, queries: [...draft.chart.queries], xColumn }
     if (alone) chart.singleQuery = index
     else delete chart.singleQuery
+    const next = { ...prev, ...changes }
+    delete next.enabled
+    const movesSource = forceSingle && index !== standalone
+    if (movesSource) Object.assign(next, slotColors(index))
+    const edits: PresetQueryEdit[] = [
+      movesSource ? { index } : { index, patch: changes },
+    ]
     chart.queries[index] = next
     if (
       alone &&
       index !== standalone &&
       standalone !== undefined &&
       standalone < queries.length
-    )
+    ) {
       chart.queries[standalone] = inferredWithColors(standalone)
-    if (!alone && index !== anchorIndex && mainQuery && ownType)
+      edits.push({ index: standalone })
+    }
+    if (!alone && index !== anchorIndex && mainQuery && ownType) {
       chart.queries[anchorIndex] = inferredWithColors(anchorIndex)
+      edits.push({ index: anchorIndex })
+    }
     telemetry?.onTypeChange?.(prev.type, type)
     setActiveIndex(index)
     updateDraft({
-      ...draft,
+      ...editPreset(draft, chart, edits),
       kind: "chart",
       visual: null,
-      chart,
-      chartEdited: true,
       rangeKind:
         type === "rangeBar" ? (timeline ? "temporal" : "numeric") : undefined,
       pendingPieIndex: !patch && type === "pie" ? index : undefined,
@@ -858,7 +868,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
               tabs={fieldTabs}
               draft={chartControls}
               pendingPieIndex={draft.pendingPieIndex}
-              onChange={(chart, pendingPieIndex) => {
+              onChange={(chart, pendingPieIndex, queryEdit) => {
+                if (chart === chartControls) {
+                  updateDraft({ ...draft, pendingPieIndex })
+                  return
+                }
                 // Keep the temporary checkbox state out of the series override.
                 const queries = chart.queries.map((q, i) => {
                   if (q === chartControls.queries[i])
@@ -873,12 +887,11 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
                   return q
                 })
                 updateDraft({
-                  ...draft,
-                  chart:
-                    chart === chartControls
-                      ? draft.chart
-                      : { ...chart, queries },
-                  chartEdited: draft.chartEdited || chart !== chartControls,
+                  ...editPreset(
+                    draft,
+                    { ...chart, queries },
+                    queryEdit ? [queryEdit] : [],
+                  ),
                   pendingPieIndex,
                 })
               }}

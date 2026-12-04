@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import { clearRenderReport } from "../renderReports"
 import { serializeCell } from "../../../../utils/ai/notebookSnapshot"
+import { db } from "../../../../store/db"
+import { eventBus } from "../../../../modules/EventBus"
+import { EventType } from "../../../../modules/EventBus/types"
+import { applyCellSettings } from "../cellSettings"
+import type { DrawSettings } from "../CellChart/drawSettings"
+import {
+  CellOverlayProvider,
+  CellOverlaySlot,
+} from "../settingsDrawer/CellOverlayContext"
+import { resultOf } from "./chartTestHarness"
 
 const BUFFER_ID = 46
 
@@ -61,7 +71,13 @@ vi.mock("../CellChart/lazyCharts", () => ({
   ChartSuspense: ({ children }: { children: React.ReactNode }) => (
     <>{children}</>
   ),
-  LazyChartRenderer: React.forwardRef(() => <div data-hook="stub-chart" />),
+  LazyChartRenderer: React.forwardRef<HTMLDivElement, { option: unknown }>(
+    ({ option }, ref) => (
+      <div aria-label="Renderer option" data-hook="stub-chart" ref={ref}>
+        {JSON.stringify(option)}
+      </div>
+    ),
+  ),
   LazyCustomChart: () => <div />,
   LazyVisualCanvas: (props: {
     events?: Record<string, unknown>
@@ -77,8 +93,9 @@ vi.mock("../CellChart/lazyCharts", () => ({
   },
   preloadChartCode: () => undefined,
 }))
-vi.mock("../CellChart/DrawSettingsDrawer", () => ({
-  DrawSettingsDrawer: () => null,
+vi.mock("@monaco-editor/react", () => ({
+  loader: { init: () => new Promise(() => undefined), config: () => undefined },
+  Editor: () => null,
 }))
 
 import { DrawCanvas } from "./index"
@@ -120,12 +137,15 @@ const cellWith = (result: CellResult): NotebookCell => ({
   result,
 })
 
-const ui = (cell: NotebookCell) => (
+const ui = (
+  cell: NotebookCell,
+  onSettingsChange: (patch: Partial<DrawSettings>) => void = () => undefined,
+) => (
   <DrawCanvas
     cell={cell}
     isFocused={false}
     refreshIntervalMs={undefined}
-    onSettingsChange={() => undefined}
+    onSettingsChange={onSettingsChange}
     onRetryUnmountWhileFocused={() => undefined}
   />
 )
@@ -145,7 +165,124 @@ afterEach(() => {
   state.settings = {}
   clearRenderReport(BUFFER_ID, "c1")
   ;(globalThis as unknown as { __fetch?: unknown }).__fetch = undefined
+  vi.unstubAllGlobals()
 })
+
+it.each([
+  {
+    action: "changing a series color",
+    edit: async (drawer: Pick<typeof screen, "getByRole">) => {
+      await userEvent.click(
+        drawer.getByRole("button", { name: /^Color for a:/ }),
+      )
+      await userEvent.click(
+        screen.getByRole("menuitemradio", { name: "Color 4" }),
+      )
+    },
+    expectedQuery: {
+      type: "line",
+      yColumns: ["a", "b"],
+      partitionByColumn: "desk",
+      seriesColors: [{ column: "a", color: "purple" }],
+    },
+  },
+  {
+    action: "resetting query settings",
+    edit: async (drawer: Pick<typeof screen, "getByRole">) => {
+      await userEvent.click(
+        drawer.getByRole("button", { name: "Reset query settings" }),
+      )
+    },
+    expectedQuery: { type: "scatter", yColumns: ["a"] },
+  },
+])(
+  "persists only the intended bindings when $action with a missing series",
+  async ({ edit, expectedQuery }) => {
+    // Given a Line chart whose current SELECT temporarily omits a saved series
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const fullSql = "SELECT x, a, b FROM readings"
+    const reducedSql = "SELECT x, a FROM readings"
+    const columns = ["x", "a", "b"].map((name) => ({ name, type: "DOUBLE" }))
+    const cell: NotebookCell = {
+      ...cellWith(
+        resultOf([
+          { query: reducedSql, columns: columns.slice(0, 2), rows: [[1, 2]] },
+        ]),
+      ),
+      value: reducedSql,
+      chartConfig: {
+        xColumn: "x",
+        queries: [
+          { type: "line", yColumns: ["a", "b"], partitionByColumn: "desk" },
+        ],
+      },
+    }
+    const bufferId = await db.buffers.add({
+      label: "Line chart",
+      value: "",
+      position: 0,
+      notebookViewState: { cells: [cell] },
+    })
+    const save = vi.fn((patch: Partial<DrawSettings>) =>
+      db.buffers.update(bufferId, {
+        notebookViewState: { cells: [applyCellSettings(cell, patch)] },
+      }),
+    )
+    const Pane = ({ cell }: { cell: NotebookCell }) => {
+      const [overlay, setOverlay] = React.useState<HTMLDivElement | null>(null)
+      ;(globalThis as unknown as { __sql: string }).__sql = cell.value
+      return (
+        <>
+          <CellOverlaySlot ref={setOverlay} />
+          <CellOverlayProvider value={overlay}>
+            {ui(cell, save)}
+          </CellOverlayProvider>
+        </>
+      )
+    }
+    const drawnSeries = () => {
+      const option = JSON.parse(
+        screen.getByLabelText("Renderer option").textContent ?? "{}",
+      ) as {
+        series: { name: string }[]
+      }
+      return option.series.map(({ name }) => name)
+    }
+    const view = renderComponent(<Pane cell={cell} />)
+    expect(drawnSeries()).toEqual(["a"])
+
+    // When the author edits and saves through the actual drawer
+    act(() =>
+      eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_CHART_SETTINGS, {
+        cellId: cell.id,
+      }),
+    )
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "Chart settings" }),
+    )
+    await edit(drawer)
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    await save.mock.results[0].value
+
+    // Then the storage and the draw after restoring SQL both reflect the edit
+    const persisted = (await db.buffers.get(bufferId))?.notebookViewState
+      ?.cells[0]
+    await db.buffers.delete(bufferId)
+    expect(persisted?.chartConfig?.queries[0]).toEqual(expectedQuery)
+    view.rerender(
+      <Pane
+        cell={{
+          ...cell,
+          chartConfig: persisted?.chartConfig,
+          value: fullSql,
+          result: resultOf([{ query: fullSql, columns, rows: [[1, 2, 3]] }]),
+        }}
+      />,
+    )
+    expect(drawnSeries()).toEqual(expectedQuery.yColumns)
+  },
+)
 
 describe("DrawCanvas render report", () => {
   it.each(["pie", "area", "stepArea", "stackedBar"] as const)(

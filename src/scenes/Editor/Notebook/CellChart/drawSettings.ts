@@ -15,6 +15,7 @@ import {
   stateMappingProblem,
   supportsVisualClick,
   type ChartConfig,
+  type QueryChart,
   type VisualConfig,
 } from "./chartTypes"
 import {
@@ -59,6 +60,8 @@ export type DrawDraft = {
   savedChart: ChartConfig
   // The effective chart before editing, including inferred settings.
   initialChart: ChartConfig
+  // Saved query mappings with the edits made during this session.
+  authoredQueries: ChartConfig["queries"]
   visual: VisualConfig | null
   // The custom option as the user types it, so it can be invalid JSON while
   // they edit.
@@ -151,6 +154,7 @@ export const draftOf = (
     initialChart: chart,
     chartEdited: false,
     savedChart: presetOnly(saved.chartConfig),
+    authoredQueries: saved.chartConfig.queries,
     visual: saved.chartConfig.visual ?? null,
     customJson: custom
       ? JSON.stringify(custom.option, null, 2)
@@ -202,13 +206,33 @@ export const supportsInteractions = (
 const customJsonOf = (config: ChartConfig): string =>
   config.custom ? JSON.stringify(config.custom.option, null, 2) : ""
 
-const authorQueries = ({ chart, initialChart, savedChart }: DrawDraft) =>
+export type PresetQueryEdit = {
+  index: number
+  // Omitted when replacing the query, as with Reset query settings.
+  patch?: Partial<QueryChart>
+}
+
+/** Keep the preview's projection separate from the authored query edits. */
+export const editPreset = (
+  draft: DrawDraft,
+  chart: ChartConfig,
+  edits: PresetQueryEdit[],
+): DrawDraft => {
+  const authoredQueries = [...draft.authoredQueries]
+  for (const { index, patch } of edits) {
+    const authored = authoredQueries[index]
+    authoredQueries[index] =
+      authored && patch
+        ? { ...authored, ...patch }
+        : (chart.queries[index] ?? null)
+  }
+  return { ...draft, chart, authoredQueries, chartEdited: true }
+}
+
+const authorQueries = ({ chart, authoredQueries }: DrawDraft) =>
   Array.from(
-    { length: Math.max(chart.queries.length, savedChart.queries.length) },
-    (_, i) =>
-      chart.queries[i] === initialChart.queries[i]
-        ? (savedChart.queries[i] ?? null)
-        : (chart.queries[i] ?? null),
+    { length: Math.max(chart.queries.length, authoredQueries.length) },
+    (_, i) => authoredQueries[i] ?? null,
   )
 
 /** An inferred source can supply guides without enabling its series. */

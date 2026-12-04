@@ -294,12 +294,8 @@ export const chartTypePatch = (
     if (value === undefined) {
       return
     }
-    if (value !== query.yColumns[0]) {
-      patch.yColumns = [
-        value,
-        ...query.yColumns.filter((name) => name !== value),
-      ]
-    }
+    // The visible first value may differ from the saved first series.
+    patch.yColumns = [value, ...query.yColumns.filter((name) => name !== value)]
   }
   if (type === "events" && !query.events) patch.events = eventColumnsOf(columns)
   if (type === "candlestick" && !query.ohlc) {
