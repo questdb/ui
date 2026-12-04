@@ -12,8 +12,9 @@ type WireProblem = {
 }
 
 export type RenderProblem = WireProblem & {
-  // Opt in only for messages and paths derived from settings or static text.
-  structural?: true
+  // True shares the complete setting or static diagnostic, including its path.
+  // A string shares only that configuration message; the detail needs read access.
+  structural?: true | string
 }
 
 export const structuralProblem = (problem: WireProblem): RenderProblem => ({
@@ -90,11 +91,13 @@ export const renderReportWire = (
     ? { drawn: report.drawn }
     : { drawn_withheld: DRAWN_NEEDS_READ }),
   problems: report.problems.map(({ structural, severity, message, path }) =>
-    canReadResults || structural
+    canReadResults || structural === true
       ? { severity, message, ...(path !== undefined && { path }) }
       : {
           severity,
-          message: "Read permission is required for this drawing detail.",
+          message:
+            structural ??
+            "Read permission is required for this drawing detail.",
         },
   ),
   seconds_ago: Math.round((Date.now() - report.at) / 1000),

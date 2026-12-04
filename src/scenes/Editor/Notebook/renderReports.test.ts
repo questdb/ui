@@ -102,6 +102,26 @@ describe("render report on the agent wire", () => {
     }
   })
 
+  it("returns only the authored portion of a mixed diagnostic without read access", () => {
+    // Given an example with only fixed text and no results
+    const structural = "Choose a column."
+    const message = `${structural} Additional explanation.`
+    setRenderReport(BUFFER_ID, cell.id, {
+      kind: "visual",
+      status: "refused",
+      drawn: {},
+      problems: [{ message, structural, severity: "error" }],
+    })
+    // When inspecting the same diagnostic at either permission level
+    // Then each receives exactly the permitted text.
+    expect(getCell(cell, false)?.problems).toEqual([
+      { message: structural, severity: "error" },
+    ])
+    expect(getCell(cell, true)?.problems).toEqual([
+      { message, severity: "error" },
+    ])
+  })
+
   it.each(["chart", "custom", "visual"] as const)(
     "requires read by default for an unclassified %s diagnostic",
     (kind) => {

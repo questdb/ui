@@ -501,6 +501,7 @@ export const drawProblems = (
     .map((t) => ({
       message: `${t.label} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
       severity: "warning" as const,
+      structural: `${t.label} was left out: its x-axis does not match the first query's.`,
     }))
   ;(config?.queries ?? []).forEach((q, index) => {
     const tab = resolution.tabs.find((t) => t.index === index)
@@ -520,6 +521,7 @@ export const drawProblems = (
           problems.push({
             message: `${tab.label}: column "${y}" is not in the result and was left out.`,
             severity: "warning",
+            structural: true,
           })
     if (q.type === "scatter")
       for (const c of [q.scatter?.size, q.scatter?.color])
@@ -527,6 +529,7 @@ export const drawProblems = (
           problems.push({
             message: `${tab.label}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
             severity: "warning",
+            structural: true,
           })
     if (!isRoleChartType(q.type)) return
     const saved = q[ROLE_FIELD[q.type]] as Record<string, string> | undefined
@@ -540,12 +543,18 @@ export const drawProblems = (
       problems.push({
         message: `${tab.label}: ${detail} Cannot draw ${q.type}.`,
         severity: "error",
+        structural: true,
       })
     }
   })
   const drawnQueries = resolution.renderQueries
   const stackProblem = sharesProblem(drawnQueries)
-  if (stackProblem) problems.push({ message: stackProblem, severity: "error" })
+  if (stackProblem)
+    problems.push({
+      message: stackProblem,
+      severity: "error",
+      structural: true,
+    })
   const notBars = drawnQueries.filter(
     (q) => !(["bar", "stackedBar", "rangeBar"] as string[]).includes(q.type),
   )
@@ -555,6 +564,7 @@ export const drawProblems = (
         .map((q) => `Q${q.index + 1} is ${q.type}`)
         .join(", ")}.`,
       severity: "warning",
+      structural: true,
     })
   // Types on axes of their own draw alone: the first query decides.
   const [anchor, ...rest] = resolution.renderQueries
@@ -570,6 +580,7 @@ export const drawProblems = (
       problems.push({
         message: `${labelOf(q.index)} was left out: the ${anchor.type} chart of ${labelOf(anchor.index)} draws alone.`,
         severity: "warning",
+        structural: true,
       })
   else
     for (const q of resolution.renderQueries)
@@ -580,6 +591,7 @@ export const drawProblems = (
               ? `${labelOf(q.index)} was left out: a pie chart only shows as the only query.`
               : `${labelOf(q.index)} was left out: a ${q.type} chart draws alone, so it only shows as the first query.`,
           severity: "warning",
+          structural: true,
         })
   return problems
 }

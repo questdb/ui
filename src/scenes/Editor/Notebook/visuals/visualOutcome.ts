@@ -174,9 +174,7 @@ const readVisual = (
   switch (visual.type) {
     case "stat": {
       const read = statTiles(visual, statements)
-      const problems = read.problems.map((message) =>
-        structuralProblem(error(message)),
-      )
+      const problems = [...read.problems]
       if (read.tiles.length === 0)
         return {
           outcome: notDrawn("refused", problems[0]?.message ?? NO_ROWS, {

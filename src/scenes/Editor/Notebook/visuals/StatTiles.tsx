@@ -20,11 +20,13 @@ import {
 } from "../../../../utils/formats/columnFormat"
 import {
   columnIndex,
+  missingColumnProblem,
   toLabel,
   toNumber,
   toTime,
   type StatementRows,
 } from "./statementRows"
+import type { RenderProblem } from "../renderReports"
 import type { StatSeries, VisualConfig } from "../CellChart/chartTypes"
 
 type Tile = {
@@ -227,7 +229,7 @@ export type StatTilesRead = {
   tiles: Tile[]
   valueName: string | null
   changeName?: string
-  problems: string[]
+  problems: RenderProblem[]
   // Why some rows have no tile.
   limitNotice?: string
 }
@@ -344,7 +346,14 @@ function seriesTiles(
     limitNotice: statTileLimitNotice(groups.size),
     problems: tiles.length
       ? []
-      : ["No numeric readings to display. Check the value and time columns."],
+      : [
+          {
+            message:
+              "No numeric readings to display. Check the value and time columns.",
+            severity: "error",
+            structural: true,
+          },
+        ],
   }
 }
 
@@ -358,7 +367,13 @@ export const statTiles = (
     return {
       tiles: [],
       valueName: null,
-      problems: ["The query returned no rows."],
+      problems: [
+        {
+          message: "The query returned no rows.",
+          severity: "error",
+          structural: true,
+        },
+      ],
     }
   const c = visualColumnsOf(visual, rows.columns)
   const valueIdx = columnIndex(rows, c.value)
@@ -371,8 +386,12 @@ export const statTiles = (
       valueName: null,
       problems: [
         c.value === undefined
-          ? "Choose a value column."
-          : `value: column ${JSON.stringify(c.value)} not found. Columns: ${rows.columns.map((x) => x.name).join(", ")}.`,
+          ? {
+              message: "Choose a value column.",
+              severity: "error",
+              structural: true,
+            }
+          : missingColumnProblem(rows, "value", c.value),
       ],
     }
 
@@ -387,7 +406,11 @@ export const statTiles = (
           tiles: [],
           valueName: null,
           problems: [
-            `Column ${JSON.stringify(name)} is missing from the result.`,
+            {
+              message: `Column ${JSON.stringify(name)} is missing from the result.`,
+              severity: "error",
+              structural: true,
+            },
           ],
         }
     }

@@ -19,6 +19,7 @@ import { ensureMaps } from "../customChart/maps"
 import { createQuestdbTheme } from "../CellChart/questdbTheme"
 import { fitGauge } from "./fitGauge"
 import { sparklineGeometry, statTiles } from "./StatTiles"
+import { visualDraw } from "./visualOutcome"
 import { bulletRows } from "./Bullets"
 import { interactionEvents } from "../interactions/chartInteractions"
 import type { StatementRows } from "./statementRows"
@@ -30,6 +31,40 @@ const rows = (
   columns: columns.map(([name, type]) => ({ name, type })),
   rows: data,
 })
+
+it.each([
+  ["stat", "value", "value"],
+  ["gauge", "value", "value"],
+  ["map", "region", "Country"],
+  ["liquidityHeatmap", "time", "time"],
+  ["volumeProfile", "price", "Price"],
+  ["footprint", "time", "time"],
+] as const)(
+  "keeps the authored %s mapping separate from the local column list",
+  (type, role, label) => {
+    // Given a local author viewing a stale mapping
+    const configured = `${label}: column "previous" not found.`
+    const visual = { type, columns: { [role]: "previous" } }
+    const statements = [rows([["current", "DOUBLE"]], [[1]])]
+
+    // When the visual reports which part of the configuration needs attention
+    const { outcome } = visualDraw({
+      visual,
+      statements,
+      mapStatus: "ready",
+      colors: lightColors,
+      formats: {},
+    })
+
+    // Then the console retains the full explanation and records the authored part separately.
+    expect(outcome.message).toBe(`${configured} Columns: current.`)
+    expect(outcome.problems[0]).toEqual({
+      message: outcome.message,
+      severity: "error",
+      structural: configured,
+    })
+  },
+)
 
 const series = (option: unknown) =>
   (option as { series: Record<string, unknown>[] }).series
@@ -1641,9 +1676,9 @@ describe("statTiles", () => {
     expect(
       statTiles(visual, [{ ...data, rows: [[5]] }]).tiles[0].change,
     ).toBeNull()
-    expect(statTiles({ ...visual, columns }, [data]).problems[0]).toMatch(
-      /missing/,
-    )
+    expect(
+      statTiles({ ...visual, columns }, [data]).problems[0].message,
+    ).toMatch(/missing/)
   })
   it("caps tiles after grouping and includes later readings of displayed stations", () => {
     const data = rows(

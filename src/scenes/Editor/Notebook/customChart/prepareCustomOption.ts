@@ -1,6 +1,6 @@
 import type { ColorShape } from "../../../../types/styled"
 import type { StatementRows } from "../visuals/statementRows"
-import type { RenderProblem } from "../renderReports"
+import { structuralProblem, type RenderProblem } from "../renderReports"
 import { BUILTIN_RENDER_ITEMS } from "../CellChart/customSeriesNames"
 import {
   sanitizeOption,
@@ -72,6 +72,6 @@ export const problemsOf = ({
   sanitized,
   built,
 }: PreparedCustomOption): RenderProblem[] => [
-  ...sanitized.problems,
+  ...sanitized.problems.map(structuralProblem),
   ...built.problems,
 ]

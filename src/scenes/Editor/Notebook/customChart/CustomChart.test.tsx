@@ -10,7 +10,11 @@ import { echarts } from "../CellChart/echartsSetup"
 import { primaryXControls } from "../CellChart/liveZoom"
 import { joinChartSync, setChartSync } from "../interactions/chartSync"
 import { interactionEvents } from "../interactions/chartInteractions"
-import { clearRenderReport, getRenderReport } from "../renderReports"
+import {
+  clearRenderReport,
+  getRenderReport,
+  renderReportWire,
+} from "../renderReports"
 import { clearNotebookChartZooms } from "../cellVirtualization/chartZoomStore"
 import type { StatementRows } from "../visuals/statementRows"
 import { CustomChart } from "./CustomChart"
@@ -203,14 +207,18 @@ it("reports a world map that could not be loaded", async () => {
     />,
   )
 
-  // Then the agent's report says so, as the pane does
-  await waitFor(() =>
-    expect(getRenderReport(BUFFER_ID, "a")?.problems).toContainEqual({
-      path: "",
-      message: "Could not load the world map. Reload the console to try again.",
-      severity: "error",
-    }),
-  )
+  // When the download fails, the pane explains what happened.
+  const message =
+    "Could not load the world map. Reload the console to try again."
+  expect(await screen.findByRole("alert")).toHaveTextContent(message)
+
+  // Then both readers see the same configuration-only error on the wire.
+  const report = getRenderReport(BUFFER_ID, "a")!
+  for (const canReadResults of [false, true]) {
+    expect(renderReportWire(report, canReadResults).problems).toEqual([
+      { path: "", message, severity: "error" },
+    ])
+  }
 })
 
 it("keeps a zoomed category chart's window across a remount and an unchanged save", async () => {

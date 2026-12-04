@@ -48,6 +48,7 @@ import {
 import type { CellValue } from "../../../../components/ResultGrid/types"
 import {
   columnIndex,
+  missingColumnProblem,
   linksFrom,
   nodesFrom,
   toLabel,
@@ -82,10 +83,21 @@ export type VisualContext = {
   formats: ColumnFormats
 }
 
-const missing = (message: string, structural?: true): VisualBuild => ({
+const missing = (
+  reason: string | RenderProblem,
+  structural?: true,
+): VisualBuild => ({
   option: null,
   drawn: {},
-  problems: [{ message, severity: "error", ...(structural && { structural }) }],
+  problems: [
+    typeof reason === "string"
+      ? {
+          message: reason,
+          severity: "error",
+          ...(structural && { structural }),
+        }
+      : reason,
+  ],
 })
 
 const columnNames = (rows: StatementRows) =>
@@ -96,12 +108,16 @@ const need = (
   index: number,
   role: string,
   name: string | undefined,
-): string | null =>
+): RenderProblem | null =>
   index >= 0
     ? null
     : name
-      ? `${role}: column ${JSON.stringify(name)} not found. Columns: ${columnNames(rows)}.`
-      : `Choose a column for ${role}.`
+      ? missingColumnProblem(rows, role, name)
+      : {
+          message: `Choose a column for ${role}.`,
+          severity: "error",
+          structural: true,
+        }
 
 // ── Gauge ─────────────────────────────────────────────────────────────────
 
@@ -118,7 +134,7 @@ export const gaugeOption = ({
   const valueColumn = c.value
   const valueIdx = columnIndex(rows, valueColumn)
   const err = need(rows, valueIdx, "value", c.value)
-  if (err) return missing(err, true)
+  if (err) return missing(err)
   const valueName = rows.columns[valueIdx].name
   const format = formats[valueName]
   const rawValue = rows.rows[0][valueIdx]
@@ -634,7 +650,7 @@ const MAX_FORCE_GRAPH_NODES = 500
 
 export const graphOption = (ctx: VisualContext): VisualBuild => {
   const e = edges(ctx)
-  if (typeof e === "string") return missing(e)
+  if (typeof e === "string" || "message" in e) return missing(e)
   const { colors, formats } = ctx
   const weight = new Map<string, number>()
   for (const l of e.links) {
@@ -706,7 +722,7 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
 
 export const sankeyOption = (ctx: VisualContext): VisualBuild => {
   const e = edges(ctx)
-  if (typeof e === "string") return missing(e)
+  if (typeof e === "string" || "message" in e) return missing(e)
   if (e.links.length > MAX_SANKEY_LINKS)
     return missing(SANKEY_LINK_LIMIT_MESSAGE)
   // Labels sit right of their node, except on the last column, where they
@@ -772,7 +788,7 @@ export const sankeyOption = (ctx: VisualContext): VisualBuild => {
 
 export const chordOption = (ctx: VisualContext): VisualBuild => {
   const e = edges(ctx)
-  if (typeof e === "string") return missing(e)
+  if (typeof e === "string" || "message" in e) return missing(e)
   const { colors, formats } = ctx
   const format = e.valueName ? formats[e.valueName] : undefined
   return {
@@ -834,7 +850,7 @@ export const mapOption = ({
     const err =
       need(rows, latIdx, "Latitude", c.lat) ??
       need(rows, lonIdx, "Longitude", c.lon)
-    if (err) return missing(err, true)
+    if (err) return missing(err)
 
     // A NULL value stays missing: it is not a reading of 0.
     const values = rows.rows.map((r) =>
@@ -904,7 +920,7 @@ export const mapOption = ({
   const err =
     need(rows, regionIdx, "Country", c.region) ??
     need(rows, valueIdx, "Color by", c.value)
-  if (err) return missing(err, true)
+  if (err) return missing(err)
   const matches = matchCountryValues(rows.rows, regionIdx)
   if (!matches.matched)
     return missing(
@@ -1049,7 +1065,7 @@ export const liquidityHeatmapOption = ({
     need(rows, timeIdx, "time", c.time) ??
     need(rows, priceIdx, "price", c.price) ??
     need(rows, valueIdx, "value", c.value)
-  if (err) return missing(err, true)
+  if (err) return missing(err)
   const cells = rows.rows.flatMap((row, index) => {
     const time = toTime(row[timeIdx])
     const price = toNumber(row[priceIdx])
@@ -1177,7 +1193,7 @@ export const volumeProfileOption = ({
     need(rows, priceIdx, "Price", c.price) ??
     need(rows, volumeIndex, "Volume", c.value) ??
     (c.group ? need(rows, splitIndex, "Split by", c.group) : null)
-  if (err) return missing(err, true)
+  if (err) return missing(err)
   if (
     visual.priceInterval !== undefined &&
     !(Number.isFinite(visual.priceInterval) && visual.priceInterval > 0)
@@ -1380,11 +1396,12 @@ export const footprintOption = ({
     need(rows, priceIdx, "price", c.price) ??
     (trades
       ? (need(rows, buyIdx, "quantity", c.value) ??
-        need(rows, sideIdx, "side", c.group) ??
-        footprintTradeProblem(trades))
+        need(rows, sideIdx, "side", c.group))
       : (need(rows, buyIdx, "buy", c.buy) ??
         need(rows, sellIdx, "sell", c.sell)))
-  if (err) return missing(err, true)
+  if (err) return missing(err)
+  const tradeProblem = trades && footprintTradeProblem(trades)
+  if (tradeProblem) return missing(tradeProblem, true)
   let levels: FootprintLevel[]
   let candles: number[][]
   const interval = trades ? visual.priceInterval : undefined

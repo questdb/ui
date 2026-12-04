@@ -4,6 +4,7 @@ import {
   toExecResult,
   resultMatchesQueries,
 } from "../DrawCanvas/drawCanvasUtils"
+import type { RenderProblem } from "../renderReports"
 import { hasPendingResult } from "../statementIdentity"
 import { pickOf, type Pick } from "../interactions/selection"
 import { toFiniteNumber } from "../../../../utils/values"
@@ -54,6 +55,21 @@ export const columnIndex = (
   rows: StatementRows,
   name: string | undefined,
 ): number => rows.columns.findIndex((column) => column.name === name)
+
+/** The saved mapping is shareable; the list of current columns comes from the result. */
+export const missingColumnProblem = (
+  rows: StatementRows,
+  role: string,
+  name: string,
+): RenderProblem => {
+  const structural = `${role}: column ${JSON.stringify(name)} not found.`
+  const columns = rows.columns.map((column) => column.name).join(", ")
+  return {
+    message: `${structural} Columns: ${columns}.`,
+    severity: "error",
+    structural,
+  }
+}
 
 /** A number to draw: numbers, numeric text and bigints, and booleans as 1/0. */
 export const toNumber = (value: unknown): number | null =>

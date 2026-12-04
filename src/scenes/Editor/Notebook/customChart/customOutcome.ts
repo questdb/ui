@@ -1,4 +1,4 @@
-import { structuralProblem, type RenderProblem } from "../renderReports"
+import type { RenderProblem } from "../renderReports"
 import type { StatementRows } from "../visuals/statementRows"
 import {
   LOADING_MAP,
@@ -11,7 +11,7 @@ import {
   type DrawOutcome,
 } from "../drawOutcome"
 import { customSeriesCount, partialDatasetWarnings } from "./buildCustomOption"
-import type { PreparedCustomOption } from "./prepareCustomOption"
+import { problemsOf, type PreparedCustomOption } from "./prepareCustomOption"
 import type { OptionProblem } from "./sanitizeOption"
 
 export type CustomDraw = {
@@ -47,11 +47,8 @@ const draw = ({
   statementErrors,
   mapStatus,
 }: CustomDrawInput): CustomDraw => {
-  const { sanitized, built } = prepared
-  const problems: RenderProblem[] = [
-    ...sanitized.problems.map(structuralProblem),
-    ...built.problems,
-  ]
+  const { built } = prepared
+  const problems = problemsOf(prepared)
   const partial = partialDatasetWarnings(statements)
   // No statement settled with rows or none: the first failure says why.
   const error = statements.every((s) => s === null)

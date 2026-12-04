@@ -130,7 +130,7 @@ const draw = ({
         : notDrawn("empty", NO_ROWS, { structural: true }),
     }
   const problems = [
-    ...drawProblems(resolution, config).map(structuralProblem),
+    ...drawProblems(resolution, config),
     ...guideWarnings.map((message) => ({
       message,
       severity: "warning" as const,
