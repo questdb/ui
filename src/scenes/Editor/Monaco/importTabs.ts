@@ -625,8 +625,20 @@ export const createBufferContentKey = (
       canonicalSettings,
     )}`
   }
-  if (buffer.metricsViewState) {
-    return `${buffer.label}|${JSON.stringify(buffer.metricsViewState)}`
+  const metricsViewState = buffer.metricsViewState
+  if (metricsViewState) {
+    const { metrics } = metricsViewState
+    const normalized = Array.isArray(metrics)
+      ? {
+          ...metricsViewState,
+          metrics: metrics.map((metric) =>
+            typeof metric?.color === "string"
+              ? { ...metric, color: toMetricColorToken(metric.color) }
+              : metric,
+          ),
+        }
+      : metricsViewState
+    return `${buffer.label}|${JSON.stringify(normalized)}`
   }
   return `${buffer.label}|${buffer.value}`
 }

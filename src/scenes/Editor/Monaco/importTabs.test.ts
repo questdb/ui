@@ -2035,16 +2035,44 @@ describe("deduplication", () => {
       expect(createBufferContentKey(buffer)).toBe("Tab1|SELECT 1")
     })
 
-    it("creates key from label and metricsViewState for metrics tabs", () => {
-      const buffer = {
+    it("deduplicates a legacy Metrics export against an unopened saved tab", () => {
+      // Given a tab saved by the old importer and the original export
+      const legacyColors = ["dataSeries1", "dataSeries7"]
+      const exported = {
         label: "Metrics",
         value: "",
-        metricsViewState: { viewMode: MetricViewMode.LIST },
+        position: 0,
+        metricsViewState: {
+          viewMode: MetricViewMode.LIST,
+          metrics: legacyColors.map((color, position) => ({
+            metricType: MetricType.WAL_ROW_THROUGHPUT,
+            position,
+            color,
+            removed: false,
+          })),
+        },
       }
-      const key = createBufferContentKey(buffer)
-      expect(key).toContain("Metrics|")
-      expect(key).toContain("viewMode")
-      expect(key).toContain(MetricViewMode.LIST)
+      const stored = { ...structuredClone(exported), id: 1 }
+
+      // When comparing the saved tab with the sanitized import
+      const imported = sanitizeBuffer(exported)
+      const key = createBufferContentKey(stored)
+
+      // Then the keys match, the saved colors survive, and different settings
+      // still distinguish otherwise identical tabs
+      expect(key).toBe(createBufferContentKey(imported))
+      expect(stored.metricsViewState.metrics.map(({ color }) => color)).toEqual(
+        legacyColors,
+      )
+      expect(
+        createBufferContentKey({
+          ...stored,
+          metricsViewState: {
+            ...stored.metricsViewState,
+            viewMode: MetricViewMode.GRID,
+          },
+        }),
+      ).not.toBe(key)
     })
 
     it("uses value when metricsViewState is undefined", () => {
