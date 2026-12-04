@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../test/component"
 import React from "react"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import type { EChartsOption } from "echarts"
+import {
+  instanceIn,
+  stubChartLayout,
+} from "../../Editor/Notebook/DrawCanvas/chartTestHarness"
 import { Client, Type } from "../../../utils/questdb"
 import { QuestContext } from "../../../providers"
 import { ResultChart } from "."
@@ -15,21 +18,6 @@ vi.mock("../../../providers", async () => {
   return { QuestContext: createContext({}) }
 })
 vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
-vi.mock("../../Editor/Notebook/CellChart/ChartRenderer", async () => {
-  const React = await import("react")
-  return {
-    ChartRenderer: React.forwardRef(function RendererInput(
-      { option }: { option: EChartsOption },
-      _ref,
-    ) {
-      return (
-        <output aria-label="Renderer input">
-          {JSON.stringify(option.series)}
-        </output>
-      )
-    }),
-  }
-})
 vi.mock(
   "../../Editor/Notebook/CellChart/lazyCharts",
   async (importOriginal) => ({
@@ -60,41 +48,57 @@ const result = {
   notice: undefined,
   timings: { compiler: 0, authentication: 0, count: 0, execute: 0, fetch: 0 },
 }
-const series = () =>
-  JSON.parse(screen.getByLabelText("Renderer input").textContent || "[]") as {
-    type: string
-    data: unknown[]
-  }[]
+type Result = NonNullable<React.ComponentProps<typeof ResultChart>["result"]>
+
+const renderResult = (first: Result) => {
+  stubChartLayout()
+  const value = {
+    quest: new Client(),
+    questExecution: {} as React.ContextType<
+      typeof QuestContext
+    >["questExecution"],
+    buildVersion: { type: "oss" as const, version: "test" },
+    commitHash: "test",
+  }
+  let response = first
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify(response))),
+  )
+  const view = (seed: Result) => (
+    <QuestContext.Provider value={value}>
+      <ResultChart result={seed} visible onResetZoomFocus={() => undefined} />
+    </QuestContext.Provider>
+  )
+  const { container, rerender } = renderComponent(view(first))
+  const instance = () => instanceIn(container)
+  const options = () =>
+    instance()?.getOption() as
+      | {
+          series?: { type: string; name: string; data: unknown[] }[]
+          legend?: {
+            selected: Record<string, boolean>
+            scrollDataIndex: number
+          }[]
+          dataZoom?: { start: number; end: number }[]
+        }
+      | undefined
+  return {
+    instance,
+    options,
+    run(next: Result) {
+      response = next
+      rerender(view(next))
+    },
+  }
+}
 
 describe("result chart settings", () => {
   it("keeps Line until Apply commits Bar with the fetched values", async () => {
     // Given
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() =>
-        Promise.resolve(new Response(JSON.stringify(result), { status: 200 })),
-      ),
-    )
-    renderComponent(
-      <QuestContext.Provider
-        value={{
-          quest: new Client(),
-          questExecution: {} as React.ContextType<
-            typeof QuestContext
-          >["questExecution"],
-          buildVersion: { type: "oss", version: "test" },
-          commitHash: "test",
-        }}
-      >
-        <ResultChart
-          result={result}
-          visible
-          onResetZoomFocus={() => undefined}
-        />
-      </QuestContext.Provider>,
-    )
-    await screen.findByLabelText("Renderer input")
-    expect(series()[0].type).toBe("line")
+    const { options } = renderResult(result)
+    const series = () => options()?.series ?? []
+    await waitFor(() => expect(series()[0]?.type).toBe("line"))
     // When
     fireEvent.keyDown(screen.getByRole("button", { name: /^Chart type/ }), {
       key: "Enter",
@@ -118,31 +122,8 @@ describe("result chart settings", () => {
       ]),
       count: 31,
     }
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() =>
-        Promise.resolve(new Response(JSON.stringify(dense), { status: 200 })),
-      ),
-    )
-    renderComponent(
-      <QuestContext.Provider
-        value={{
-          quest: new Client(),
-          questExecution: {} as React.ContextType<
-            typeof QuestContext
-          >["questExecution"],
-          buildVersion: { type: "oss", version: "test" },
-          commitHash: "test",
-        }}
-      >
-        <ResultChart
-          result={dense}
-          visible
-          onResetZoomFocus={() => undefined}
-        />
-      </QuestContext.Provider>,
-    )
-    await screen.findByLabelText("Renderer input")
+    const { options, instance } = renderResult(dense)
+    await waitFor(() => expect(options()?.series?.[0].type).toBe("line"))
     await userEvent.click(screen.getByRole("button", { name: /^Chart type/ }))
     await userEvent.click(
       await screen.findByRole("menuitemradio", { name: "Area" }),
@@ -160,7 +141,53 @@ describe("result chart settings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "supports up to 30 partitions",
     )
-    expect(screen.queryByLabelText("Renderer input")).not.toBeInTheDocument()
+    expect(instance()).toBeUndefined()
+  })
+
+  it("keeps the legend and zoom on a refresh and clears both for different SQL", async () => {
+    // Given a result chart with a hidden metric, a scrolled legend and a zoom window
+    const from = (table: string, offset: number) => ({
+      ...result,
+      query: `select ts, bid, ask from ${table}`,
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "bid", type: "DOUBLE" },
+        { name: "ask", type: "DOUBLE" },
+      ],
+      dataset: Array.from({ length: 300 }, (_, i) => [
+        new Date(i * 1000).toISOString(),
+        i + offset,
+        i + offset + 1,
+      ]),
+      count: 300,
+    })
+    const { options, instance, run } = renderResult(from("quotes", 1))
+    await waitFor(() => expect(options()?.series?.[0].name).toBe("bid"))
+    act(() => {
+      instance()!.dispatchAction({ type: "legendUnSelect", name: "bid" })
+      instance()!.dispatchAction({ type: "legendScroll", scrollDataIndex: 1 })
+      instance()!.dispatchAction({ type: "dataZoom", start: 20, end: 80 })
+    })
+
+    // When the same SQL runs again, its new values retain those choices
+    run(from("quotes", 10))
+    const firstPoint = () => options()?.series?.[0].data[0]
+    await waitFor(() => expect(firstPoint()).toContain(10))
+    expect(options()?.legend?.[0]).toMatchObject({
+      selected: { bid: false },
+      scrollDataIndex: 1,
+    })
+    expect(options()?.dataZoom?.[0]).toMatchObject({ start: 20, end: 80 })
+
+    // Then the next statement opens on its own full view, even with identical aliases
+    run(from("trades", 20))
+    await waitFor(() => expect(firstPoint()).toContain(20))
+    expect(options()?.legend?.[0]).toMatchObject({
+      selected: {},
+      scrollDataIndex: 0,
+    })
+    expect(options()?.legend?.[0].selected.bid).not.toBe(false)
+    expect(options()?.dataZoom?.[0]).toMatchObject({ start: 0, end: 100 })
   })
 
   it("starts loading the chart code once the chart view shows", () => {

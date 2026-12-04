@@ -167,15 +167,15 @@ export const ResultChart: React.FC<Props> = ({
     if (visible) preloadChartCode()
   }, [visible])
   const [savedConfig, setSavedConfig] = useState<SavedConfig | null>(null)
+  const queryKey = result ? normalizeQueryText(result.query) : ""
   const chartId = useId()
   const zoomScope = useMemo(
-    () => ({ bufferId: RESULT_CHARTS, cellId: chartId }),
-    [chartId],
+    () => ({ bufferId: RESULT_CHARTS, cellId: `${chartId}:${queryKey}` }),
+    [chartId, queryKey],
   )
   useEffect(() => () => clearChartZoom(zoomScope), [zoomScope])
   const trackedChartResultRef = useRef<QueryExecResult | null>(null)
 
-  const queryKey = result ? normalizeQueryText(result.query) : ""
   const config =
     savedConfig?.queryKey === queryKey ? savedConfig.value : undefined
 
@@ -216,11 +216,6 @@ export const ResultChart: React.FC<Props> = ({
   const totalRowCount = chartResult?.count ?? 0
   const isTruncated = totalRowCount > shownRowCount
   const isZoomed = useChartZoomed(zoomScope.bufferId, zoomScope.cellId)
-
-  // Another query starts on its own window.
-  useEffect(() => {
-    resetChartZoom(zoomScope, { localOnly: true })
-  }, [queryKey, zoomScope])
 
   const handleResetZoom = (e: React.MouseEvent) => {
     resetChartZoom(zoomScope)
