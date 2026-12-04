@@ -263,6 +263,76 @@ describe("draw settings drawer", () => {
     ).toBeVisible()
   })
 
+  it("shows a drawn category's color and offers a palette color for a future category", async () => {
+    // Given a graph with two categories already drawn
+    const chart: ChartConfig = {
+      xColumn: null,
+      queries: [],
+      visual: {
+        type: "graph",
+        columns: { from: "origin", to: "destination", value: "frames" },
+      },
+    }
+    const results = [
+      {
+        columns: [
+          { name: "origin", type: "SYMBOL" },
+          { name: "destination", type: "SYMBOL" },
+          { name: "frames", type: "LONG" },
+        ],
+        rows: [["North", "South", 7]],
+      },
+    ]
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: chart }}
+        effectiveOverride={chart}
+        statementsOverride={results}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When opening the color menu before or after entering a category value
+    await userEvent.click(drawer.getByRole("button", { name: "Add color" }))
+    const field = drawer.getByRole("textbox", { name: "Category value" })
+    const openColor = (choice: number) =>
+      userEvent.click(
+        drawer.getByRole("button", {
+          name: `New category color: Color ${choice}`,
+        }),
+      )
+    const selectedColor = (choice: number) =>
+      screen.getByRole("menuitemradio", {
+        name: `Color ${choice}`,
+        checked: true,
+      })
+
+    // Then a blank or future category has a palette color, and a drawn one shows its current color
+    await openColor(1)
+    expect(selectedColor(1)).toBeVisible()
+    await userEvent.keyboard("{Escape}")
+    await userEvent.type(field, "South")
+    await openColor(2)
+    expect(selectedColor(2)).toBeVisible()
+    await userEvent.keyboard("{Escape}")
+    await userEvent.clear(field)
+    await userEvent.type(field, "Future")
+    await openColor(1)
+    await userEvent.click(selectedColor(1))
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    expect(savedOf(onSave).chartConfig.visual?.categoryColors).toEqual([
+      {
+        source: 0,
+        column: "origin",
+        to: "destination",
+        value: "Future",
+        color: "blue",
+      },
+    ])
+  })
+
   it("offers a metric only for a multi-metric partition and keeps dormant pins out of the active editor", async () => {
     // Given a Scatter with two selected Y columns, two grouping fields and an optional numeric scale
     const available = [

@@ -114,9 +114,6 @@ const SeriesColors = styled(FieldGroup)`
 const SeriesColorList = styled.div`
   display: grid;
   gap: 0.6rem;
-  padding: 0.8rem 1.2rem;
-  border-radius: 0.6rem;
-  background: ${({ theme }) => theme.color.controlSurface};
 `
 
 const SeriesColorRow = styled(SeriesRow)`
