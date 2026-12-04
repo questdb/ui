@@ -600,21 +600,34 @@ describe("role chart types", () => {
   })
 
   it.each([undefined, "Latency <ms>"])(
-    "shows and escapes the box plot name %s and category in the tooltip",
+    "escapes the box plot name %s and category and formats each tooltip statistic",
     (name) => {
-      const option = buildEchartsOption({ xColumn: "venue" }, [
-        query({
-          type: "boxplot",
-          name,
-          columns: [
-            col("venue", "SYMBOL"),
-            ...["a", "b", "c", "d", "e"].map((n) => col(n, "DOUBLE")),
-          ],
-          dataset: [["<img src=x>", 1, 2, 3, 4, 5]],
-          xColumn: "venue",
-          roles: { min: "a", q1: "b", median: "c", q3: "d", max: "e" },
-        }),
-      ])
+      // Given columns with distinct formats and an unformatted quartile
+      const values = [1.001, 2.126, 3.25, 4.5, 5.789]
+      const option = buildEchartsOption(
+        { xColumn: "venue" },
+        [
+          query({
+            type: "boxplot",
+            name,
+            columns: [
+              col("venue", "SYMBOL"),
+              ...["a", "b", "c", "d", "e"].map((n) => col(n, "DOUBLE")),
+            ],
+            dataset: [["<img src=x>", ...values]],
+            xColumn: "venue",
+            roles: { min: "a", q1: "b", median: "c", q3: "d", max: "e" },
+          }),
+        ],
+        {
+          formats: {
+            a: { suffix: " <ms>" },
+            b: { decimals: 2 },
+            c: { decimals: 0 },
+            e: { decimals: 3 },
+          },
+        },
+      )
 
       // When
       const formatter = (
@@ -622,7 +635,7 @@ describe("role chart types", () => {
       ).formatter
       const html = formatter({
         name: "<img src=x>",
-        value: [0, 1, 2, 3, 4, 5],
+        value: [0, ...values],
       })
 
       // Then
@@ -632,8 +645,12 @@ describe("role chart types", () => {
         ? "Latency &lt;ms&gt; · &lt;img src=x&gt;"
         : "&lt;img src=x&gt;"
       expect(html).toBe(
-        `<b>${heading}</b><br/>max 5<br/>q3 4<br/>median 3<br/>q1 2<br/>min 1`,
+        `<b>${heading}</b><br/>max 5.789<br/>q3 4.5<br/>median 3<br/>q1 2.13<br/>min 1.001 &lt;ms&gt;`,
       )
+      const axis = option.yAxis as {
+        axisLabel: { formatter: (v: number) => string }
+      }
+      expect(axis.axisLabel.formatter(5.789)).toBe("6")
     },
   )
 

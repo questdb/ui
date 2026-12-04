@@ -1213,9 +1213,18 @@ const buildBoxplotOption = (
 ): EChartsOption => {
   const idx = buildColumnIndexMap(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
-  const boxes = roleIndexes(q, ["min", "q1", "median", "q3", "max"])
+  const roles = ["min", "q1", "median", "q3", "max"]
+  const boxes = roleIndexes(q, roles)
   if (xIdx === undefined || !boxes) return { tooltip: { textStyle: chartText } }
-  const format = formatterOf(context, q.roles?.median)
+  const formatAxis = formatterOf(context, q.roles?.median)
+  const tooltipRows = roles
+    .map((role, index) => ({
+      role,
+      // ECharts puts the category index first.
+      valueIndex: index + 1,
+      format: formatterOf(context, q.roles?.[role]),
+    }))
+    .reverse()
   const colors = context.colors
   const hue =
     colors &&
@@ -1232,15 +1241,10 @@ const buildBoxplotOption = (
       textStyle: chartText,
       formatter: (p: unknown) => {
         const { name, value } = p as { name: string; value: unknown[] }
-        // ECharts puts the category index first.
-        const [, min, q1, median, q3, max] = value
-        const lines = [
-          ["max", max],
-          ["q3", q3],
-          ["median", median],
-          ["q1", q1],
-          ["min", min],
-        ].map(([label, v]) => `${label} ${escapeHtml(format(v))}`)
+        const lines = tooltipRows.map(
+          ({ role, valueIndex, format }) =>
+            `${role} ${escapeHtml(format(value[valueIndex]))}`,
+        )
         const heading = q.name ? `${q.name} · ${name}` : name
         return `<b>${escapeHtml(heading)}</b><br/>${lines.join("<br/>")}`
       },
@@ -1261,7 +1265,7 @@ const buildBoxplotOption = (
     yAxis: {
       type: "value",
       scale: true,
-      axisLabel: { ...axisLabel, formatter: (v: number) => format(v) },
+      axisLabel: { ...axisLabel, formatter: (v: number) => formatAxis(v) },
       nameTextStyle: axisName,
     },
     series: [
