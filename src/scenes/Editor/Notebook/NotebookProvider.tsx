@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -78,7 +79,10 @@ import {
   statementKeysFor,
 } from "./statementIdentity"
 import type { RunCellGate } from "../../../utils/tools/permissions"
-import { signalUserEdit } from "../../../utils/notebooks/notebookAIBridge"
+import {
+  emitUserAction,
+  signalUserEdit,
+} from "../../../utils/notebooks/notebookAIBridge"
 import {
   notebookRunOutcome,
   trackNotebookExecution,
@@ -153,6 +157,7 @@ type BatchProgress = {
 }
 
 const BATCH_SUMMARY_DURATION_MS = 3000
+const SQL_EDIT_DIGEST_DEBOUNCE_MS = 500
 
 export type NotebookState = {
   cells: NotebookCell[]
@@ -173,6 +178,7 @@ export type NotebookActions = {
   addCell: (afterCellId?: string, value?: string, type?: CellType) => string
   deleteCell: (cellId: string) => void
   updateCell: (cellId: string, updates: Partial<NotebookCell>) => void
+  scheduleSqlEditDigest: (cellId: string) => void
   moveCellUp: (cellId: string) => void
   moveCellDown: (cellId: string) => void
   duplicateCell: (cellId: string) => Promise<string>
@@ -218,6 +224,7 @@ const NOOP_ACTIONS: NotebookActions = {
   addCell: () => "",
   deleteCell: () => undefined,
   updateCell: () => undefined,
+  scheduleSqlEditDigest: () => undefined,
   moveCellUp: () => undefined,
   moveCellDown: () => undefined,
   duplicateCell: () => Promise.resolve(""),
@@ -371,6 +378,36 @@ export const NotebookProvider: React.FC<{
   const activeCellQueryKeysRef = useRef<Map<string, QueryKey>>(new Map())
   const notebookRunIdRef = useRef(0)
   const liveActionsRef = useRef<LiveNotebookActions>(NOOP_LIVE_ACTIONS)
+
+  // One digest event per cell per typing burst, even if switching to Preview
+  // replaces the editor before the burst settles.
+  const sqlEditDigestTimersRef = useRef(new Map<string, number>())
+  const cancelSqlEditDigest = useCallback((cellId: string) => {
+    const timers = sqlEditDigestTimersRef.current
+    const timer = timers.get(cellId)
+    if (timer === undefined) return
+    window.clearTimeout(timer)
+    timers.delete(cellId)
+  }, [])
+  const scheduleSqlEditDigest = useCallback(
+    (cellId: string) => {
+      cancelSqlEditDigest(cellId)
+      const timers = sqlEditDigestTimersRef.current
+      const timer = window.setTimeout(() => {
+        timers.delete(cellId)
+        emitUserAction({ kind: "user_updated_cell", bufferId, cellId })
+      }, SQL_EDIT_DIGEST_DEBOUNCE_MS)
+      timers.set(cellId, timer)
+    },
+    [bufferId, cancelSqlEditDigest],
+  )
+  useLayoutEffect(() => {
+    const timers = sqlEditDigestTimersRef.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [bufferId])
 
   const { executeSingle } = useQueryExecution(settings.variables)
 
@@ -651,12 +688,12 @@ export const NotebookProvider: React.FC<{
       setNotebookModeState(parts.notebookMode)
       setFullscreenState(parts.fullscreen)
       const persisted = persistImmediately(parts.cells, true)
-      // A deleted cell's in-flight run is discarded, not cancelled: superseding
-      // it makes a late completion report the deletion instead of a cleared
-      // result. The transition reports deleted cells via cleanup, so every
-      // delete route (UI or agent) lands here rather than at each call site.
+      // The transition reports deleted cells via cleanup, so every delete
+      // route (UI or agent) clears pending work here. Supersede a deleted
+      // cell's run so a late completion reports deletion, not a cleared result.
       if (out.cleanup) {
         for (const cellId of out.cleanup.cellIds) {
+          cancelSqlEditDigest(cellId)
           abortCellRun(cellId, "cell_deleted")
           removeNotebookCellLayouts(bufferId, cellId)
           clearChartZoom(cellId)
@@ -693,6 +730,7 @@ export const NotebookProvider: React.FC<{
       readDocument,
       persistImmediately,
       bufferId,
+      cancelSqlEditDigest,
       abortCellRun,
       noteResultMissing,
     ],
@@ -1109,6 +1147,7 @@ export const NotebookProvider: React.FC<{
     addCell,
     deleteCell,
     updateCell: store.updateCell,
+    scheduleSqlEditDigest,
     moveCellUp,
     moveCellDown,
     duplicateCell,
