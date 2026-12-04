@@ -171,7 +171,7 @@ const chooseHue = async (
   hue: string,
 ) => {
   await userEvent.click(drawer.getByRole("button", { name: label }))
-  await userEvent.click(screen.getByRole("button", { name: hue }))
+  await userEvent.click(screen.getByRole("menuitemradio", { name: hue }))
 }
 
 describe("draw settings drawer", () => {
@@ -436,7 +436,7 @@ describe("draw settings drawer", () => {
     })
     expect(trigger).toHaveStyle({ background: darkTheme.color.chartSeries1 })
     trigger.focus()
-    await userEvent.keyboard("{Enter}{Tab}{Tab}{Tab}{Tab}{Tab}{Tab}{Enter}")
+    await userEvent.keyboard("{Enter}pur{Enter}")
     const purple = "Color for price: Purple"
     expect(drawer.getByRole("button", { name: purple })).toHaveFocus()
     await chooseSetting(drawer, /^Point colour column:/, "price")
@@ -1495,8 +1495,12 @@ describe("draw settings drawer", () => {
 
   it.each([
     ["stat", "Tile", ["Label", "Value"]],
-    ["gauge", "Metric", ["Label", "Value"]],
-    ["bullet", "Measure and target", ["Label", "Value", "Target"]],
+    ["gauge", "Metric", ["Label", "Value", "Base color"]],
+    [
+      "bullet",
+      "Measure and target",
+      ["Label", "Value", "Base color", "Target"],
+    ],
     ["uptime", "State transitions", ["Split into rows by", "State"]],
     ["stateTimeline", "State transitions", ["Split into rows by", "State"]],
   ] as const)(

@@ -22,6 +22,7 @@ import {
 } from "../../../../utils/formats/columnFormat"
 import {
   CheckboxRow,
+  ColorOptionSwatch,
   Field,
   SettingsFields,
   FieldLabel,
@@ -45,14 +46,6 @@ const Row = styled.div`
     flex: 1 1 0;
     min-width: 0;
   }
-`
-
-const Swatch = styled.span<{ $color: string }>`
-  display: inline-block;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 50%;
-  background: ${({ $color }) => $color};
 `
 
 const ThresholdRow = styled.div`
@@ -141,7 +134,7 @@ export const ToneSelect: React.FC<{
         ...TONES.map((tone) => ({
           label: TONE_LABELS[tone],
           value: tone,
-          icon: <Swatch $color={toneColor(tone, theme.color)} />,
+          icon: <ColorOptionSwatch $color={toneColor(tone, theme.color)} />,
         })),
       ]}
     />

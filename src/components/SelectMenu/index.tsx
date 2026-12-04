@@ -409,6 +409,7 @@ export const SelectMenuControl = ({
 export const SelectMenu = {
   Root: SelectMenuRoot,
   Trigger,
+  CustomTrigger: RadixDropdownMenu.Trigger,
   TriggerButton: SelectMenuTriggerButton,
   Portal: RadixDropdownMenu.Portal,
   Content,

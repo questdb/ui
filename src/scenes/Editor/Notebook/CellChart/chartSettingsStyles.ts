@@ -74,3 +74,13 @@ export const CheckboxRow = styled.label`
   color: ${({ theme }) => theme.color.contentPrimary};
   cursor: pointer;
 `
+
+export const ColorOptionSwatch = styled.span.attrs({ "aria-hidden": true })<{
+  $color: string
+}>`
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 0.15rem;
+  background: ${({ $color }) => $color};
+`

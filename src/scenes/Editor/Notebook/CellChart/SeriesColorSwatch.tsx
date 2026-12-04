@@ -1,14 +1,14 @@
-import React, { useState } from "react"
+import React from "react"
 import styled, { useTheme } from "styled-components"
-import { ColorPalette, Popover } from "../../../../components"
+import { SelectMenu } from "../../../../components"
 import { ButtonBase } from "../../../../components/Button"
 import {
-  highlightColorTokens,
-  hueOfToken,
+  highlightHues,
   isHighlightHue,
   tokenOfHue,
   type HighlightHue,
 } from "../../../../components/ResultGrid/highlight/types"
+import { ColorOptionSwatch } from "./chartSettingsStyles"
 
 const Swatch = styled(ButtonBase)<{ $color: string }>`
   flex: none;
@@ -20,9 +20,7 @@ const Swatch = styled(ButtonBase)<{ $color: string }>`
   background: ${({ $color }) => $color};
 `
 
-const Palette = styled.div`
-  width: 18.5rem;
-`
+const hueLabel = (hue: HighlightHue) => hue[0].toUpperCase() + hue.slice(1)
 
 type Props = {
   label: string
@@ -38,39 +36,43 @@ export const SeriesColorSwatch = ({
   onChange,
 }: Props) => {
   const { color: theme } = useTheme()
-  const [open, setOpen] = useState(false)
   const hue = isHighlightHue(value) ? value : undefined
-  const name = hue ? hue[0].toUpperCase() + hue.slice(1) : "Default"
-  const choose = (next: HighlightHue | undefined) => {
-    onChange(next)
-    setOpen(false)
-  }
+  const name = hue ? hueLabel(hue) : "Default"
   return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      align="start"
-      trigger={
+    <SelectMenu.Root>
+      <SelectMenu.CustomTrigger asChild>
         <Swatch
           type="button"
           aria-label={`${label}: ${name}`}
           title={hue ? `${label}: ${name}` : label}
           $color={hue ? theme[tokenOfHue(hue)] : defaultColor}
         />
-      }
-    >
-      <Palette>
-        <ColorPalette
-          automatic={{ color: defaultColor, onSelect: () => choose(undefined) }}
-          tokens={highlightColorTokens}
-          selectedToken={hue && tokenOfHue(hue)}
-          labelFor={(token) => {
-            const color = hueOfToken(token)
-            return color[0].toUpperCase() + color.slice(1)
-          }}
-          onSelect={(token) => choose(hueOfToken(token))}
-        />
-      </Palette>
-    </Popover>
+      </SelectMenu.CustomTrigger>
+      <SelectMenu.Portal>
+        <SelectMenu.Content align="start" sideOffset={4} minWidth="13rem">
+          <SelectMenu.RadioGroup value={hue ?? ""}>
+            <SelectMenu.Item
+              value=""
+              aria-label="Default"
+              textValue="Default"
+              icon={<ColorOptionSwatch $color={defaultColor} />}
+              onSelect={() => onChange(undefined)}
+            >
+              {null}
+            </SelectMenu.Item>
+            {highlightHues.map((choice) => (
+              <SelectMenu.Item
+                key={choice}
+                value={choice}
+                icon={<ColorOptionSwatch $color={theme[tokenOfHue(choice)]} />}
+                onSelect={() => onChange(choice)}
+              >
+                {hueLabel(choice)}
+              </SelectMenu.Item>
+            ))}
+          </SelectMenu.RadioGroup>
+        </SelectMenu.Content>
+      </SelectMenu.Portal>
+    </SelectMenu.Root>
   )
 }
