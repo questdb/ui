@@ -423,6 +423,14 @@ const editInteractions = async (h: Harness, drawer: HTMLElement) => {
     fireEvent.change(within(drawer).getByPlaceholderText(/^e\.g\. '/), {
       target: { value },
     })
+    if (drawer.getAttribute("aria-label") === "Chart settings") {
+      await userEvent.click(
+        within(drawer).getByRole("button", { name: /^Set it to:/ }),
+      )
+      await userEvent.click(
+        screen.getByRole("menuitemradio", { name: "symbol" }),
+      )
+    }
     draft.click = name
     draft.created = { name, value }
     return "create a variable"

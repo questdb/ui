@@ -231,7 +231,7 @@ it("saves a guide on the chosen category and draws it at that category's positio
 
 it("edits the click binding of an older time chart while preserving its variables", async () => {
   // Given a saved time chart with both interactions
-  const click = { variable: "picked", column: "price" }
+  const click = { variable: "picked" }
   const interactions = { click, brush: { from: "start", to: "end" } }
   const variables = [
     { name: "picked", value: "0" },
@@ -265,10 +265,10 @@ it("edits the click binding of an older time chart while preserving its variable
   })
   expect(drawer.getAllByRole("checkbox")).toEqual([checkbox])
   expect(checkbox).toBeChecked()
-  await userEvent.click(drawer.getByRole("button", { name: /^Set it to:/ }))
   await userEvent.click(
-    screen.getByRole("menuitemradio", { name: "The ts of the clicked row" }),
+    drawer.getByRole("button", { name: "Set it to: Choose a column" }),
   )
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "ts" }))
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
   // Then the click edit is saved and the existing variable values are preserved
@@ -362,12 +362,19 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
   fireEvent.change(drawer.getByPlaceholderText("e.g. 'BTC'"), {
     target: { value: "'rates'" },
   })
+  await userEvent.click(
+    drawer.getByRole("button", { name: "Set it to: Choose a column" }),
+  )
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "desk" }))
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
   // Then the same saved notebook contains both the binding and the authored value
   await waitFor(() => {
     const saved = updateBuffer.mock.lastCall?.[1].notebookViewState
-    expect(saved?.cells[0].interactions?.click).toEqual({ variable: "desk" })
+    expect(saved?.cells[0].interactions?.click).toEqual({
+      variable: "desk",
+      column: "desk",
+    })
     expect(saved?.settings?.variables).toEqual([
       { name: "desk", value: "'rates'", valueAuthored: true },
     ])

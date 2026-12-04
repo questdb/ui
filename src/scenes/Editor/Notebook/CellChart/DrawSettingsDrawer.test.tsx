@@ -2022,12 +2022,12 @@ describe("draw settings drawer", () => {
     await userEvent.click(drawer.getByRole("button", { name: /^Set it to:/ }))
     expect(
       screen.getByRole("menuitemradio", {
-        name: "The desk of the clicked row",
+        name: "desk",
       }),
     ).toBeVisible()
     expect(
       screen.queryByRole("menuitemradio", {
-        name: "The region of the clicked row",
+        name: "region",
       }),
     ).toBeNull()
     await userEvent.keyboard("{Escape}")
@@ -2043,7 +2043,7 @@ describe("draw settings drawer", () => {
     )
     expect(
       drawer.getByRole("button", {
-        name: "Set it to: The desk of the clicked row (unavailable)",
+        name: "Set it to: desk",
       }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
@@ -2074,11 +2074,7 @@ describe("draw settings drawer", () => {
     )
     expect(validate).not.toHaveBeenCalled()
     expect(onSave).not.toHaveBeenCalled()
-    await chooseSetting(
-      reopened,
-      /^Set it to:/,
-      "The region of the clicked row",
-    )
+    await chooseSetting(reopened, /^Set it to:/, "region")
     await userEvent.click(reopened.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     const repaired = savedOf(onSave)
@@ -2144,9 +2140,13 @@ describe("draw settings drawer", () => {
       expect(drawer.getAllByRole("checkbox")).toEqual([checkbox])
       await userEvent.click(checkbox)
       expect(drawer.getByRole("button", { name: /^Variable:/ })).toBeVisible()
+      const column = drawer.getByRole("button", {
+        name: "Set it to: Choose a column",
+      })
+      await userEvent.click(column)
       expect(
-        drawer.getByRole("button", { name: /^Set it to:/ }),
-      ).toHaveTextContent("The clicked item's own value")
+        screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+      ).toEqual(["ts", "symbol", "price"])
     },
   )
 
@@ -2906,6 +2906,14 @@ describe("draw settings drawer", () => {
     fireEvent.change(within(drawer).getByPlaceholderText("e.g. 'BTC'"), {
       target: { value: "'BTC'" },
     })
+    // A valid variable still needs an explicit source column.
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      "Choose a column.",
+    )
+    expect(validate).not.toHaveBeenCalled()
+    expect(onSave).not.toHaveBeenCalled()
+    await chooseSetting(within(drawer), /^Set it to:/, "symbol")
     expect(within(drawer).queryByRole("alert")).toBeNull()
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
 
@@ -2918,7 +2926,7 @@ describe("draw settings drawer", () => {
     expect(onSave).toHaveBeenCalledWith(
       {
         chartConfig: effective,
-        interactions: { click: { variable: "symbol" } },
+        interactions: { click: { variable: "symbol", column: "symbol" } },
       },
       [{ name: "symbol", value: "'BTC'" }],
     )
@@ -2956,6 +2964,8 @@ describe("draw settings drawer", () => {
     fireEvent.change(within(drawer).getByPlaceholderText("e.g. 'BTC'"), {
       target: { value: "'BTC'" },
     })
+
+    await chooseSetting(within(drawer), /^Set it to:/, "symbol")
 
     // When the user saves, then cancels before the database answers
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))

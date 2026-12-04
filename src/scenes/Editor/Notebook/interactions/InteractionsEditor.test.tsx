@@ -59,7 +59,7 @@ describe("interactions editor", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Set it to:/ }))
     await userEvent.click(
       screen.getByRole("menuitemradio", {
-        name: "The symbol of the clicked row",
+        name: "symbol",
       }),
     )
 

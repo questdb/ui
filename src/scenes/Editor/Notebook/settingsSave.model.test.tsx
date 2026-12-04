@@ -809,11 +809,19 @@ const editInteractions = async (
   fireEvent.click(
     within(drawer).getByRole("checkbox", { name: "Set a variable on click" }),
   )
-  if (!interactions?.click)
+  if (!interactions?.click) {
     await pickMenuItem(
       within(drawer).getByRole("button", { name: /^Variable/ }),
       /^@sym_v/,
     )
+    if (drawer.getAttribute("aria-label") === "Chart settings") {
+      const column = within(drawer).getByRole("button", { name: /^Set it to:/ })
+      if (!(column as HTMLButtonElement).disabled) {
+        await userEvent.click(column)
+        await userEvent.click(screen.getAllByRole("menuitemradio")[0])
+      }
+    }
+  }
   return {
     section: "interactions",
     name: interactions?.click ? "turn the click off" : "turn the click on",

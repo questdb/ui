@@ -386,9 +386,7 @@ describe("highlight settings validation", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Variable/ }))
     await userEvent.click(screen.getByRole("menuitemradio", { name: /^@sym/ }))
     await userEvent.click(screen.getByRole("button", { name: /^Set it to/ }))
-    await userEvent.click(
-      screen.getByRole("menuitemradio", { name: "The k of the clicked row" }),
-    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "k" }))
     expect(screen.getByText(/stays highlighted/)).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 

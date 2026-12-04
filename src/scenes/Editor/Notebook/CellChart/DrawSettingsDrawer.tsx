@@ -542,11 +542,22 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       ? `Column "${click.column}" is unavailable in the Pie source.`
       : undefined
   const savedClick = saved.interactions?.click
+  const clickEdited =
+    click?.column !== savedClick?.column ||
+    click?.variable !== savedClick?.variable ||
+    draft.created.click !== undefined
+  // A saved binding can predate explicit column selection.
+  const clickColumnRequired =
+    click !== undefined && !click.column && clickEdited
   const clickColumnInvalid =
-    clickColumnWarning !== undefined &&
-    (click?.column !== savedClick?.column ||
-      click?.variable !== savedClick?.variable ||
-      draft.created.click !== undefined)
+    clickColumnRequired || (clickColumnWarning !== undefined && clickEdited)
+  const clickColumnProblem =
+    clickColumnWarning ??
+    (clickColumnRequired && interactionsChecked && !interactionProblems
+      ? clickColumns.length > 0
+        ? "Choose a column."
+        : "Run the query to choose a column."
+      : undefined)
   const interactionProps: React.ComponentProps<typeof InteractionsEditor> = {
     draft,
     onChange: ({ interactions, created }) => {
@@ -555,9 +566,9 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     },
     variables,
     columns: clickColumns,
-    clickColumnProblem: clickColumnWarning
+    clickColumnProblem: clickColumnProblem
       ? {
-          message: clickColumnWarning,
+          message: clickColumnProblem,
           invalid: interactionsChecked && clickColumnInvalid,
         }
       : undefined,

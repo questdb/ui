@@ -223,7 +223,7 @@ type Props = {
   variables: NotebookVariable[]
   columns: { name: string }[]
   clickColumnProblem?: { message: string; invalid: boolean }
-  // What a click picks when no column is chosen.
+  // Grids can use the clicked cell directly.
   clickTarget: "item" | "cell"
   errors: Partial<Record<VariableSlot, string>> | null
 }
@@ -276,11 +276,8 @@ export const InteractionsEditor: React.FC<Props> = ({
                 clickColumnProblem ? clickColumnProblemId : undefined
               }
               value={click.column ?? ""}
-              placeholder={
-                clickColumnProblem && click.column
-                  ? `The ${click.column} of the clicked row (unavailable)`
-                  : undefined
-              }
+              placeholder={click.column ?? "Choose a column"}
+              disabled={clickTarget === "item" && columns.length === 0}
               onValueChange={(column) =>
                 setClick({
                   variable: click.variable,
@@ -288,15 +285,11 @@ export const InteractionsEditor: React.FC<Props> = ({
                 })
               }
               options={[
-                {
-                  label:
-                    clickTarget === "cell"
-                      ? "The clicked cell's value"
-                      : "The clicked item's own value (bar, slice, node, tile)",
-                  value: "",
-                },
+                ...(clickTarget === "cell"
+                  ? [{ label: "The clicked cell's value", value: "" }]
+                  : []),
                 ...columns.map((c) => ({
-                  label: `The ${c.name} of the clicked row`,
+                  label: c.name,
                   value: c.name,
                 })),
               ]}
