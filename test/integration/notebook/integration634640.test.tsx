@@ -42,7 +42,7 @@ import { requestImportedNotebookRuns } from "../../../src/utils/notebooks/import
 import { toTransferResult } from "../../../src/utils/notebooks/notebookTransfer"
 import { runConsoleCells } from "../../../src/utils/notebooks/runConsoleCells"
 import { getController } from "../../../src/utils/notebooks/notebookController"
-import { Type, type QueryRawResult } from "../../../src/utils/questdb/types"
+import { Type } from "../../../src/utils/questdb/types"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { clearStatementClassCache } from "../../../src/utils/tools/permissions"
 import {
@@ -72,28 +72,12 @@ const SCRIPT = `${READ_A};\n${READ_B}`
 // Keep the existing held-request/abort server; each response has its own value
 // so the test detects both cell swaps and accidental reuse of stale results.
 const resultServer = () => {
-  const server = holdServer()
-  // holdServer implements the cancellable overload for all requests.
-  const transport = server.quest as unknown as {
-    queryRaw: (sql: string) => {
-      promise: Promise<QueryRawResult>
-      queryId: string
-    }
-  }
-  const raw = transport.queryRaw.bind(transport)
   const rows = new Map<number, number[][]>()
-  vi.spyOn(transport, "queryRaw").mockImplementation((sql) => {
-    const index = server.queries.length
-    const { promise, queryId } = raw(sql)
-    return {
-      queryId,
-      promise: promise.then((result) => {
-        if (result.type !== Type.DQL) return result
-        if (sql === WRITE) return { type: Type.DDL, query: sql }
-        const dataset = rows.get(index) ?? [[-1]]
-        return { ...result, dataset, count: dataset.length }
-      }),
-    }
+  const server = holdServer((result, index) => {
+    if (result.type !== Type.DQL) return result
+    if (result.query === WRITE) return { type: Type.DDL, query: result.query }
+    const dataset = rows.get(index) ?? [[-1]]
+    return { ...result, dataset, count: dataset.length }
   })
   const validate = server.quest.validateQuery.bind(server.quest)
   const validateQuery = vi
@@ -283,7 +267,7 @@ it("runs eligible automatic cells together and retries only authoritative result
   expect(outcomes.map(({ cellId }) => cellId)).toEqual(["c0", "c1", "c2"])
   expect(outcomes[1]).toMatchObject({ summary: { success: false } })
   expect(server.abortedQueryIds()).toContain(
-    `q${server.queries.lastIndexOf(READ_B) + 1}`,
+    server.queries.lastIndexOf(READ_B) + 1,
   )
   await expectRows(notebook, 0, READ_A, [[711], [713]])
   expect((await snapshot(notebook, 1))?.results).toMatchObject([
@@ -387,7 +371,7 @@ it.each([
     await waitFor(() => expect(button("Stop run")).not.toBeInTheDocument())
     expect(requests).toEqual([READ_A])
     if (phase === "query") {
-      expect(server.abortedQueryIds()).toEqual(["q1"])
+      expect(server.abortedQueryIds()).toEqual([1])
       await waitFor(async () =>
         expect((await snapshot(notebook, 0))?.results).toMatchObject([
           { type: "error", error: "Aborted" },
@@ -448,7 +432,7 @@ it.each([
       await waitFor(() => expect(server.queries).toEqual([READ_A, READ_A]))
     }
     const oldIndex = settled ? 1 : 0
-    const oldId = `q${oldIndex + 1}`
+    const oldId = oldIndex + 1
     const abort = vi.mocked(server.quest.abort).getMockImplementation()!
     vi.mocked(server.quest.abort).mockImplementation((id) => {
       if (id !== oldId) abort(id)
@@ -505,7 +489,7 @@ it.each([
     await waitFor(() => expect(button("Stop")).not.toBeInTheDocument())
     expect(button("Stop run")).not.toBeInTheDocument()
     const replacementIds = statements.map(
-      (_, index) => `q${server.queries.length - statements.length + index + 1}`,
+      (_, index) => server.queries.length - statements.length + index + 1,
     )
     expect(server.abortedQueryIds()).toEqual(
       expect.arrayContaining([oldId, ...replacementIds]),
