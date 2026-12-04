@@ -4,6 +4,8 @@ import {
   chartZoomState,
   chartSyncOf,
   chartLegendSelected,
+  chartTreemapRoots,
+  setChartTreemapRoots,
   chartLegendPages,
   setChartLegendPage,
   setChartLegendSelected,
@@ -84,6 +86,35 @@ const scrollLegends = (instance: EChartsType, target?: LegendTarget) =>
   )
     .getModel()
     .findComponents({ mainType: "legend", subType: "scroll", query: target })
+
+type TreemapNode = {
+  name: string
+  children: TreemapNode[]
+  getAncestors(includeSelf: boolean): TreemapNode[]
+  getModel(): { option: { id?: string | number } }
+}
+
+type Treemap = {
+  id: string
+  getViewRoot(): TreemapNode
+  getData(): { tree: { root: TreemapNode } }
+}
+
+const treemaps = (instance: EChartsType) =>
+  (
+    instance as unknown as {
+      getModel(): { getSeriesByType(type: "treemap"): Treemap[] }
+    }
+  )
+    .getModel()
+    .getSeriesByType("treemap")
+
+// ECharts generates IDs for repeated names in traversal order. A path of
+// authored IDs or sibling names also follows branches when rows are reordered.
+const branchKey = (node: TreemapNode): string => {
+  const id = node.getModel().option.id
+  return id == null ? `name:${node.name}` : `id:${id}`
+}
 
 export type ChartZoomBinding = {
   /** The chart was drawn with these states written into its option. */
@@ -212,6 +243,52 @@ export const bindChartZoom = (
       instance.dispatchAction({ type: "legendScroll", batch }, { silent: true })
   }
 
+  const onDrill = () => {
+    const roots = new Map<string, string[]>()
+    for (const series of treemaps(instance)) {
+      const path = series
+        .getViewRoot()
+        .getAncestors(true)
+        .slice(1)
+        .map(branchKey)
+      if (path.length) roots.set(series.id, path)
+    }
+    setChartTreemapRoots(scope, roots)
+  }
+
+  const restoreTreemapRoots = () => {
+    instance.off("updated", restoreTreemapRoots)
+    const roots = chartTreemapRoots(scope)
+    if (!roots || instance.isDisposed()) return
+    const valid = new Map<string, string[]>()
+    const batch = []
+    for (const series of treemaps(instance)) {
+      const path = roots.get(series.id)
+      if (!path) continue
+      let node: TreemapNode | undefined = series.getData().tree.root
+      for (const key of path) {
+        const matches: TreemapNode[] = node.children.filter(
+          (child) => branchKey(child) === key,
+        )
+        if (matches.length !== 1) {
+          node = undefined
+          break
+        }
+        node = matches[0]
+      }
+      if (!node?.children.length) continue
+      valid.set(series.id, path)
+      if (series.getViewRoot() !== node)
+        batch.push({ seriesId: series.id, targetNode: node })
+    }
+    setChartTreemapRoots(scope, valid)
+    if (batch.length)
+      instance.dispatchAction(
+        { type: "treemapRootToNode", batch },
+        { silent: true },
+      )
+  }
+
   // Pans and zooms of roaming maps and graphs: kept as the chart reports
   // them, so a redraw (which replaces the whole option) puts them back.
   const onRoam = () => {
@@ -236,6 +313,7 @@ export const bindChartZoom = (
 
   instance.on("datazoom", onZoom)
   instance.on("legendscroll", onLegendScroll)
+  instance.on("treemaproottonode", onDrill)
   for (const name of LEGEND_EVENTS) instance.on(name, onLegend)
   for (const name of ROAM_EVENTS) instance.on(name, onRoam)
   const unsubscribe = subscribeChartZoom(scope, apply)
@@ -247,12 +325,17 @@ export const bindChartZoom = (
       // The store may have moved on while the option was being drawn.
       apply()
       restoreLegendPages()
+      // A lazy draw creates its tree model before it lays it out. The model
+      // can take a drill action after ECharts finishes that update.
+      if (chartTreemapRoots(scope)) instance.on("updated", restoreTreemapRoots)
     },
     dispose() {
       unsubscribe()
       if (instance.isDisposed()) return
       instance.off("datazoom", onZoom)
       instance.off("legendscroll", onLegendScroll)
+      instance.off("treemaproottonode", onDrill)
+      instance.off("updated", restoreTreemapRoots)
       for (const name of LEGEND_EVENTS) instance.off(name, onLegend)
       for (const name of ROAM_EVENTS) instance.off(name, onRoam)
     },

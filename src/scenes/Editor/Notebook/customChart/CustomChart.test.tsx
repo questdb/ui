@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import { darkTheme, lightTheme } from "../../../../theme"
 import { echarts } from "../CellChart/echartsSetup"
+import { instanceIn } from "../DrawCanvas/chartTestHarness"
 import { primaryXControls } from "../CellChart/liveZoom"
 import { joinChartSync, setChartSync } from "../interactions/chartSync"
 import { interactionEvents } from "../interactions/chartInteractions"
@@ -193,6 +194,103 @@ it.each([false, true])(
     leaves.forEach((leave) => leave())
   },
 )
+
+it("keeps the drilled treemap branch on a theme change and forgets a missing branch", async () => {
+  // Given two regions with identically named desks in a three-level treemap
+  sizeCharts()
+  const rawOption = {
+    series: [
+      {
+        name: "Assets",
+        type: "treemap",
+        leafDepth: 1,
+        nodeClick: "zoomToNode",
+        data: {
+          $rows: {
+            query: 0,
+            shape: "tree",
+            path: ["region", "desk", "symbol"],
+            value: "amount",
+          },
+        },
+      },
+    ],
+  }
+  const chart = (dark: boolean, regions: string[]) =>
+    themed(
+      dark,
+      <CustomChart
+        bufferId={BUFFER_ID}
+        cellId="a"
+        rawOption={rawOption}
+        statements={[
+          {
+            columns: [
+              ...["region", "desk", "symbol"].map((name) => ({
+                name,
+                type: "SYMBOL",
+              })),
+              { name: "amount", type: "DOUBLE" },
+            ],
+            rows: regions.map((region) => [region, "Equities", "ABC", 5]),
+          },
+        ]}
+        live={false}
+        isFocused
+      />,
+    )
+  const { container, rerender } = renderComponent(
+    chart(false, ["West", "East"]),
+  )
+  type Node = {
+    name: string
+    children: Node[]
+    getAncestors(self: boolean): Node[]
+  }
+  const model = () =>
+    (
+      instanceIn(container) as unknown as
+        | {
+            getModel(): {
+              getSeriesByIndex(index: number): { getViewRoot(): Node }
+            }
+          }
+        | undefined
+    )
+      ?.getModel()
+      ?.getSeriesByIndex(0)
+  const path = () =>
+    model()
+      ?.getViewRoot()
+      .getAncestors(true)
+      .map((node) => node.name)
+  await waitFor(() => expect(path()).toEqual(["Assets"]))
+  const desk = model()!
+    .getViewRoot()
+    .children.find((node) => node.name === "East")!.children[0]
+  act(() =>
+    instanceIn(container)!.dispatchAction({
+      type: "treemapRootToNode",
+      seriesIndex: 0,
+      targetNode: desk,
+    }),
+  )
+  expect(path()).toEqual(["Assets", "East", "Equities"])
+
+  // When the theme changes while the rows refresh in a different order
+  rerender(chart(true, ["East", "West"]))
+  await waitFor(() => expect(path()).toEqual(["Assets", "East", "Equities"]))
+
+  // Then removing that branch shows the root even though the other desk has the same name
+  const updated = new Promise<void>((resolve) => {
+    instanceIn(container)!.on("updated", () => resolve())
+  })
+  rerender(chart(true, ["West"]))
+  await updated
+  expect(path()).toEqual(["Assets"])
+  rerender(chart(false, ["West", "East"]))
+  await waitFor(() => expect(path()).toEqual(["Assets"]))
+})
 
 it("reports a world map that could not be loaded", async () => {
   // Given a custom map chart whose world map fails to download

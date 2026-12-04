@@ -30,6 +30,7 @@ type CellZoom = {
   // Series the user hid in the legend.
   legend?: Record<string, boolean>
   legendPages?: Map<string, number>
+  treemapRoots?: Map<string, string[]>
   // Where the user panned and zoomed a roaming map or graph, by component
   // ("series.0", "geo.0").
   roam?: ChartRoam
@@ -218,6 +219,17 @@ export const setChartLegendPage = (
   const cell = cellOf(scope)
   cell.legendPages ??= new Map()
   cell.legendPages.set(id, index)
+}
+
+/** The drilled branch of each treemap series, by its path from the root. */
+export const chartTreemapRoots = (scope: ZoomScope) =>
+  cells.get(keyOf(scope))?.treemapRoots
+
+export const setChartTreemapRoots = (
+  scope: ZoomScope,
+  roots: Map<string, string[]>,
+) => {
+  cellOf(scope).treemapRoots = roots.size ? roots : undefined
 }
 
 /** Where the user panned and zoomed the chart's roaming maps and graphs. */
