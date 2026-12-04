@@ -278,7 +278,8 @@ export const ComponentSettings: React.FC<Props> = ({
           column={mappedColumns.region}
         />
       )}
-      {colorRulesColumn !== undefined &&
+      {visual.type !== "stat" &&
+        colorRulesColumn !== undefined &&
         (spec.path ? role.role === "change" : role.role === "value") && (
           <>
             <ColorControls>

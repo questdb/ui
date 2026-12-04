@@ -25,7 +25,6 @@ import { getWidth } from "zrender/lib/contain/text.js"
 import { withAlpha } from "../../../../theme"
 import {
   formatValue,
-  thresholdBands,
   toneColor,
   toneOf,
   type ColumnFormats,
@@ -150,21 +149,11 @@ export const gaugeOption = ({
     visual.max ?? (format?.kind === "percent" ? 1 : Math.max(100, value))
   if (min >= max)
     return missing("Gauge maximum must be greater than its minimum.", true)
-  const span = max - min
   const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
   const valueColor = tone
     ? toneColor(tone, colors)
     : seriesHue(colors, visual.baseColor, colors.chartSeries1)
-  // Keep threshold bands on the track, visible along the inner edge of the fill.
-  const bands = thresholdBands(format, min, max)
-  const zones: [number, string][] =
-    bands.length > 0
-      ? bands.map((b) => [
-          (b.to - min) / span,
-          withAlpha(toneColor(b.tone, colors), 0.55),
-        ])
-      : [[1, colors.dataGrid]]
   const label = labelIdx >= 0 ? toLabel(rows.rows[0][labelIdx]) : valueName
   // The reading is drawn from the first row: named by its label column.
   const datum = {
@@ -191,11 +180,14 @@ export const gaugeOption = ({
           max,
           startAngle: 180,
           endAngle: 0,
-          axisLine: { roundCap: true, lineStyle: { width: 18, color: zones } },
+          axisLine: {
+            roundCap: true,
+            lineStyle: { width: 18, color: [[1, colors.controlTrack]] },
+          },
           progress: {
             show: true,
             roundCap: true,
-            width: bands.length ? 14 : 18,
+            width: 18,
             itemStyle: { color: valueColor },
           },
           pointer: { show: false },
@@ -217,7 +209,6 @@ export const gaugeOption = ({
       value: typeof rawValue === "string" ? rawValue : value,
       min,
       max,
-      bands: bands.length,
     },
     problems:
       value < min || value > max
@@ -1264,7 +1255,9 @@ export const volumeProfileOption = ({
     itemStyle: {
       color: seriesHue(
         colors,
-        pins ? pins.get(group) : barHue,
+        pins
+          ? (pins.get(group) ?? (group === null ? pins.get("") : undefined))
+          : barHue,
         tones[index % tones.length],
       ),
     },

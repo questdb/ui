@@ -86,6 +86,7 @@ const NUMBER_CELL_VISUALS = CELL_VISUALS.filter((v) => v !== "sparkline")
 
 const COLOUR_LABELS: Record<ColourMode, string> = {
   none: "None",
+  fixed: "Fixed",
   sign: "Green when positive, red when negative",
   thresholds: "By thresholds",
 }
@@ -339,6 +340,18 @@ export const ColumnFormatFields: React.FC<Props> = ({
               label: COLOUR_LABELS[m],
               value: m,
             }))}
+          />
+        </Field>
+      )}
+
+      {showColour && mode === "fixed" && (
+        <Field as="div">
+          <FieldLabel>Fixed colour</FieldLabel>
+          <ToneSelect
+            name={id("fixed-tone")}
+            ariaLabel={`${column}: fixed colour`}
+            value={format.baseTone}
+            onChange={(tone) => tone && set("baseTone", tone)}
           />
         </Field>
       )}

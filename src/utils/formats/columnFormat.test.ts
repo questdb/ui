@@ -4,7 +4,6 @@ import {
   formatsNumbers,
   formatValue,
   sanitizeColumnFormats,
-  thresholdBands,
   toneOf,
 } from "./columnFormat"
 
@@ -128,48 +127,24 @@ describe("toneOf", () => {
     expect(toneOf(99, format)).toBe("negative")
   })
 
+  it("uses a fixed tone for every numeric value", () => {
+    const fixed = { baseTone: "warning" as const }
+    expect([-1, 0, 1].map((value) => toneOf(value, fixed))).toEqual([
+      "warning",
+      "warning",
+      "warning",
+    ])
+    expect(toneOf(null, fixed)).toBeUndefined()
+    expect(sanitizeColumnFormats({ reading: fixed })).toEqual({
+      reading: fixed,
+    })
+  })
+
   it("colours by sign when asked", () => {
     // Given / When / Then
     expect(toneOf(0.2, { signTone: true })).toBe("positive")
     expect(toneOf(-0.2, { signTone: true })).toBe("negative")
     expect(toneOf(0, { signTone: true })).toBeUndefined()
-  })
-})
-
-describe("thresholdBands", () => {
-  it("starts with the tone at the lower visible bound", () => {
-    expect(
-      thresholdBands(
-        {
-          baseTone: "positive",
-          thresholds: [
-            { value: 10, tone: "warning" },
-            { value: 90, tone: "negative" },
-          ],
-        },
-        10,
-        100,
-      ),
-    ).toEqual([
-      { from: 10, to: 90, tone: "warning" },
-      { from: 90, to: 100, tone: "negative" },
-    ])
-  })
-  it("splits the range at each threshold", () => {
-    // Given
-    const format = {
-      baseTone: "positive" as const,
-      thresholds: [{ value: 70, tone: "negative" as const }],
-    }
-
-    // When
-    const bands = thresholdBands(format, 0, 100)
-
-    // Then
-    expect(bands).toEqual([
-      { from: 0, to: 70, tone: "positive" },
-      { from: 70, to: 100, tone: "negative" },
-    ])
   })
 })
 

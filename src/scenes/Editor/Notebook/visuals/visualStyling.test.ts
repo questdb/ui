@@ -1562,7 +1562,7 @@ describe("sankeyOption", () => {
 
 describe("gaugeOption", () => {
   it.each([lightColors, darkColors])(
-    "uses the base hue or a matching rule for the arc while preserving the zones",
+    "keeps the track neutral and fills it with the base hue or matching rule",
     (colors) => {
       // Given a Gauge with a threshold at 80 and an explicit base hue
       const formats = {
@@ -1582,23 +1582,19 @@ describe("gaugeOption", () => {
       const below = render(79)
       const at = render(80)
 
-      // Then only the progress hue changes; the threshold zones keep their colors
+      // Then the filled arc changes hue while the empty track remains neutral
       expect(below.progress).toMatchObject({
         itemStyle: { color: colors.dataSeries6 },
       })
       expect(at.progress).toMatchObject({
         itemStyle: { color: colors.statusWarning },
       })
-      const zones = {
-        lineStyle: {
-          color: [
-            [0.9, withAlpha(colors.contentMuted, 0.55)],
-            [1, withAlpha(colors.statusWarning, 0.55)],
-          ],
-        },
+      const track = {
+        lineStyle: { width: 18, color: [[1, colors.controlTrack]] },
       }
-      expect(below.axisLine).toMatchObject(zones)
-      expect(at.axisLine).toMatchObject(zones)
+      expect(below.axisLine).toMatchObject(track)
+      expect(at.axisLine).toMatchObject(track)
+      expect(at.progress).toMatchObject({ width: track.lineStyle.width })
     },
   )
 

@@ -113,6 +113,30 @@ describe("column formats editor", () => {
     },
   )
 
+  it("sets and clears a fixed colour without changing number formatting", async () => {
+    renderComponent(
+      <Editor initial={{ price: { decimals: 2, signTone: true } }} />,
+    )
+    const selectColour = async (name: string) => {
+      await userEvent.click(
+        screen.getByRole("button", { name: /^price: colour:/ }),
+      )
+      await userEvent.click(screen.getByRole("menuitemradio", { name }))
+    }
+    await selectColour("Fixed")
+    await userEvent.click(
+      screen.getByRole("button", { name: /^price: fixed colour:/ }),
+    )
+    await userEvent.click(
+      screen.getByRole("menuitemradio", { name: "Warning" }),
+    )
+    expect(formatsToSave(undefined, latest)).toEqual({
+      price: { decimals: 2, baseTone: "warning" },
+    })
+    await selectColour("None")
+    expect(formatsToSave(undefined, latest)).toEqual({ price: { decimals: 2 } })
+  })
+
   it("colours by thresholds the user adds", async () => {
     // Given a formatted change column
     renderComponent(<Editor initial={{ change: { kind: "percent" } }} />)

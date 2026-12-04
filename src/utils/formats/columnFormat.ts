@@ -64,7 +64,7 @@ export type ColumnFormat = {
   suffix?: string
   /** Ascending: a value at or above `value` takes `tone`. */
   thresholds?: Threshold[]
-  /** Tone below the first threshold. */
+  /** Fixed tone, or the fallback for thresholds and sign colouring. */
   baseTone?: Tone
   /** Positive values take the positive tone, negative the negative one. */
   signTone?: boolean
@@ -264,7 +264,7 @@ export const formatsNumbers = (format: ColumnFormat | undefined): boolean =>
     Boolean(format.prefix) ||
     Boolean(format.suffix))
 
-/** The tone a value takes from the format's thresholds or sign colouring. */
+/** The tone applied by the column's colour format. */
 export const toneOf = (
   value: unknown,
   format: ColumnFormat | undefined,
@@ -328,35 +328,6 @@ export const toneTextColor = (
     : tone === "negative"
       ? colors.dataNegative
       : undefined
-
-/**
- * Colour bands for a range from `min` to `max`, from the thresholds: each band
- * runs from its threshold to the next. Gauges and bullets draw these.
- */
-export const thresholdBands = (
-  format: ColumnFormat | undefined,
-  min: number,
-  max: number,
-): { from: number; to: number; tone: Tone }[] => {
-  const thresholds = (format?.thresholds ?? [])
-    .filter((t) => t.value < max)
-    .sort((a, b) => a.value - b.value)
-  if (thresholds.length === 0) return []
-  const bands: { from: number; to: number; tone: Tone }[] = []
-  let from = min
-  let tone: Tone = format?.baseTone ?? "muted"
-  for (const threshold of thresholds) {
-    if (threshold.value <= min) {
-      tone = threshold.tone
-      continue
-    }
-    bands.push({ from, to: threshold.value, tone })
-    from = threshold.value
-    tone = threshold.tone
-  }
-  bands.push({ from, to: max, tone })
-  return bands
-}
 
 // Limits shared by the format editor, the agent tools and the importer, so
 // what one accepts the others keep.

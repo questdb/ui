@@ -12,30 +12,16 @@ import {
 
 const Swatch = styled(ButtonBase)<{ $color: string }>`
   flex: none;
-  width: 2.2rem;
-  height: 2.2rem;
+  width: 2.4rem;
+  height: 1.7rem;
   padding: 0;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
+  border-radius: 0.3rem;
   background: ${({ $color }) => $color};
 `
 
 const Palette = styled.div`
-  width: 16rem;
-`
-
-const Default = styled(ButtonBase)`
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem;
-  width: 100%;
-`
-
-const Preview = styled.span<{ $color: string }>`
-  width: 1.6rem;
-  height: 1.6rem;
-  border-radius: 0.2rem;
-  background: ${({ $color }) => $color};
+  width: 18.5rem;
 `
 
 type Props = {
@@ -68,21 +54,14 @@ export const SeriesColorSwatch = ({
         <Swatch
           type="button"
           aria-label={`${label}: ${name}`}
-          title={`${label}: ${name}`}
+          title={hue ? `${label}: ${name}` : label}
           $color={hue ? theme[tokenOfHue(hue)] : defaultColor}
         />
       }
     >
       <Palette>
-        <Default
-          type="button"
-          aria-pressed={hue === undefined}
-          onClick={() => choose(undefined)}
-        >
-          <Preview aria-hidden="true" $color={defaultColor} />
-          Default
-        </Default>
         <ColorPalette
+          automatic={{ color: defaultColor, onSelect: () => choose(undefined) }}
           tokens={highlightColorTokens}
           selectedToken={hue && tokenOfHue(hue)}
           labelFor={(token) => {

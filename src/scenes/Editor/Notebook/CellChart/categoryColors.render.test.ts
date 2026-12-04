@@ -337,6 +337,18 @@ describe.each([
       expect(series[3].markLine).toMatchObject({
         lineStyle: { color: colors.statusWarning },
       })
+      // A new blank pin works on NULL too. Older explicit NULL pins still win.
+      set({
+        ...visual,
+        categoryColors: visual.categoryColors?.filter(
+          (pin) => pin.value !== null,
+        ),
+      })
+      expect([0, 1, 2].map(actual)).toEqual([
+        colors.dataSeries2,
+        colors.dataSeries2,
+        colors.dataSeries5,
+      ])
       set({ ...visual, columns: { ...visual.columns, group: undefined } })
       expect(actual(0)).toBe(colors.dataNegative)
       set({

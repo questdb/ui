@@ -43,14 +43,16 @@ export const CELL_VISUAL_LABELS: Record<CellVisual, string> = {
   sparkline: "Sparkline, for array values",
 }
 
-export type ColourMode = "none" | "sign" | "thresholds"
+export type ColourMode = "none" | "sign" | "thresholds" | "fixed"
 
 export const colourModeOf = (format: ColumnFormat): ColourMode =>
   format.thresholds && format.thresholds.length > 0
     ? "thresholds"
     : format.signTone
       ? "sign"
-      : "none"
+      : format.baseTone
+        ? "fixed"
+        : "none"
 
 /** The format with its colouring switched to `mode`. */
 export const withColourMode = (
@@ -61,9 +63,10 @@ export const withColourMode = (
   delete next.signTone
   if (mode !== "thresholds") {
     delete next.thresholds
-    delete next.baseTone
+    if (mode !== "fixed") delete next.baseTone
   }
   if (mode === "sign") next.signTone = true
+  if (mode === "fixed") next.baseTone ??= "accent"
   if (mode === "thresholds" && !next.thresholds?.length)
     next.thresholds = [{ value: 0, tone: "positive" }]
   return next
@@ -90,6 +93,7 @@ export const summarise = (
         .join(" … "),
     )
   const mode = showColour ? colourModeOf(format) : "none"
+  if (mode === "fixed") parts.push("fixed colour")
   if (mode === "sign") parts.push("coloured by sign")
   if (mode === "thresholds") {
     const n = format.thresholds?.length ?? 0
@@ -110,7 +114,7 @@ export const tidyFormat = (format: ColumnFormat): ColumnFormat => {
   if (format.thresholds && format.thresholds.length > 0)
     next.thresholds = [...format.thresholds].sort((a, b) => a.value - b.value)
   else if (format.signTone) next.signTone = true
-  // Below the first threshold, or for zero when coloured by sign.
+  // Fixed colour, or the fallback for thresholds and sign.
   if (format.baseTone) next.baseTone = format.baseTone
   if (format.visual) next.visual = format.visual
   return next

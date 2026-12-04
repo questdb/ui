@@ -108,12 +108,14 @@ const SeriesRow = styled.div`
 
 const SeriesColors = styled.div`
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem 1rem;
+  flex-direction: column;
+  gap: 0.7rem;
 `
 
 const SeriesName = styled.span`
+  flex: 1;
+  color: ${({ theme }) => theme.color.contentPrimary};
+  font-size: ${({ theme }) => theme.fontSize.sm};
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -396,6 +398,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     if (!defaultColor) return null
     return (
       <SeriesRow key={column}>
+        <SeriesName title={column}>{column}</SeriesName>
         <SeriesColorSwatch
           label={`Color for ${column}`}
           defaultColor={defaultColor}
@@ -410,7 +413,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
             onUpdateQuery({ seriesColors: next.length ? next : undefined })
           }}
         />
-        <SeriesName title={column}>{column}</SeriesName>
       </SeriesRow>
     )
   }
@@ -666,7 +668,10 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
               dataHookBase="chart-series"
             />
             {metricSwatches.length > 0 && (
-              <SeriesColors>{metricSwatches}</SeriesColors>
+              <SeriesColors role="group" aria-label="Colors">
+                <FieldLabel as="span">Colors</FieldLabel>
+                {metricSwatches}
+              </SeriesColors>
             )}
           </Field>
         )}

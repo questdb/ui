@@ -175,7 +175,7 @@ const chooseHue = async (
 }
 
 describe("draw settings drawer", () => {
-  it("keeps typed Pie categories in their source slots through Save, Default and Cancel", async () => {
+  it("keeps typed Pie categories in their source slots through Save, removal and Cancel", async () => {
     // Given two statements with the same category binding and a high-cardinality result
     const pie: ChartConfig = {
       xColumn: "symbol",
@@ -244,10 +244,12 @@ describe("draw settings drawer", () => {
       ]),
     )
 
-    // Then Default clears only one pin in the draft and cancelling restores it
+    // Then removing one pin only changes the draft and cancelling restores it
     drawer = within(await openDrawer())
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
-    await chooseHue(drawer, "Color for future BTC: Purple", "Default")
+    await userEvent.click(
+      drawer.getByRole("button", { name: "Remove color for future BTC" }),
+    )
     expect(
       drawer.queryByRole("button", { name: "Color for future BTC: Purple" }),
     ).toBeNull()
@@ -357,21 +359,24 @@ describe("draw settings drawer", () => {
       drawer.getByRole("button", { name: "Bar color: Purple" }),
     ).toBeVisible()
 
-    // When choosing a separate SQL NULL pin for the split
+    // When choosing a color for blank values without a separate NULL setting
     await chooseSetting(drawer, /^Split by:/, "symbol")
     expect(drawer.queryByRole("button", { name: /^Bar color:/ })).toBeNull()
     await userEvent.click(drawer.getByRole("button", { name: "Add color" }))
     expect(drawer.queryByRole("button", { name: /^Metric:/ })).toBeNull()
-    await userEvent.click(drawer.getByRole("checkbox", { name: "SQL NULL" }))
+    expect(drawer.queryByRole("checkbox", { name: "SQL NULL" })).toBeNull()
+    expect(drawer.getByRole("textbox", { name: "Category value" })).toHaveValue(
+      "",
+    )
     await chooseHue(drawer, "New category color: Default", "Teal")
     expect(
-      drawer.getByRole("button", { name: "Color for SQL NULL: Teal" }),
+      drawer.getByRole("button", { name: "Color for Blank: Teal" }),
     ).toBeVisible()
 
     // Then moving to a different slot with the same columns does not reuse the pin
     await chooseSetting(drawer, /^Source:/, /^Query 2/)
     expect(
-      drawer.queryByRole("button", { name: "Color for SQL NULL: Teal" }),
+      drawer.queryByRole("button", { name: "Color for Blank: Teal" }),
     ).toBeNull()
     await chooseSetting(drawer, /^Split by:/, "None")
     expect(
@@ -383,13 +388,13 @@ describe("draw settings drawer", () => {
     ).toBeVisible()
     await chooseSetting(drawer, /^Split by:/, "symbol")
     expect(
-      drawer.getByRole("button", { name: "Color for SQL NULL: Teal" }),
+      drawer.getByRole("button", { name: "Color for Blank: Teal" }),
     ).toBeVisible()
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
     await waitFor(() =>
       expect(savedOf(onSave).chartConfig.visual).toMatchObject({
         categoryColors: [
-          { source: 0, column: "symbol", value: null, color: "teal" },
+          { source: 0, column: "symbol", value: "", color: "teal" },
         ],
         barColors: config.visual?.barColors,
       }),
@@ -1046,12 +1051,6 @@ describe("draw settings drawer", () => {
   it.each([
     ["gauge", undefined, "None", "81.25"],
     ["bullet", { decimals: 1 }, "None", "81.3"],
-    [
-      "stat",
-      { signTone: true },
-      "Green when positive, red when negative",
-      "81.25",
-    ],
     ["treemap", undefined, "None", "81.25"],
     ["sunburst", undefined, "None", "81.25"],
   ] as const)(
@@ -2387,6 +2386,9 @@ describe("draw settings drawer", () => {
       settings.getByRole("checkbox", { name: "Show percentage change" }),
     )
     expect(settings.queryByText("Caption")).toBeNull()
+    expect(
+      settings.queryByRole("button", { name: /Edit color rules/ }),
+    ).toBeNull()
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }))
 
     // Then stat tiles are saved, the preset kept underneath

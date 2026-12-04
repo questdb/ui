@@ -62,10 +62,10 @@ export const visualCategoryHues = (
   )
 
 export const categoryLabel = (value: string | null, separateNull = false) => {
-  if (value === null) return "SQL NULL"
-  if (value === "") return separateNull ? "Empty text" : "Blank"
+  if (value === null) return "Missing value"
+  if (value === "") return "Blank"
   const reserved = separateNull
-    ? ["Empty text", "SQL NULL", "(NULL)", "(empty text)"]
+    ? ["Blank", "Missing value", "SQL NULL", "(NULL)", "(empty text)"]
     : ["Blank"]
   return reserved.includes(value) ||
     value.trim() !== value ||
