@@ -13,7 +13,6 @@ const Preview = styled.span<{ $stops: string[] }>`
   display: block;
   width: 5.6rem;
   height: 1.6rem;
-  border: 1px solid ${({ theme }) => theme.color.borderDefault};
   border-radius: 0.2rem;
   background: linear-gradient(to right, ${({ $stops }) => $stops.join(", ")});
 `
