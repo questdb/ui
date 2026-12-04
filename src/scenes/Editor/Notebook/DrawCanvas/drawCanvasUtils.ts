@@ -325,6 +325,7 @@ export const resolveDraw = (
     index: it.idx,
     columns: it.r.columns,
     dataset: it.r.dataset,
+    ...(it.r.count > it.r.dataset.length && { partial: true }),
     columnsRole: it.qc.events ?? eventColumnsOf(it.r.columns),
   }))
 
@@ -456,7 +457,15 @@ export const resolveDraw = (
         ? {
             guideSources: statements.map((_, i) => {
               const it = items.find((it) => it.idx === i)
-              return it ? { columns: it.r.columns, rows: it.r.dataset } : null
+              return it
+                ? {
+                    columns: it.r.columns,
+                    rows: it.r.dataset,
+                    ...(it.r.count > it.r.dataset.length && {
+                      partial: true as const,
+                    }),
+                  }
+                : null
             }),
           }
         : {}),

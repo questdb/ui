@@ -922,6 +922,63 @@ describe("the draw-outcome contract", () => {
     })
   })
 
+  it.each(["preset", "visual", "saved Events"] as const)(
+    "shows a capped %s guide in the pane and report, and restores it on refresh",
+    (kind) => {
+      // Given a complete primary chart with a secondary event source
+      const statements = [kind === "visual" ? STATES : MAIN, EVENTS]
+      const config: ChartConfig =
+        kind === "saved Events"
+          ? PRESETS.events.config
+          : {
+              ...(kind === "visual"
+                ? VISUALS.stateTimeline.config
+                : PRESETS.line.config),
+              references: [
+                {
+                  type: "line",
+                  axis: "x",
+                  kind: "time",
+                  source: 1,
+                  value: "ts",
+                },
+              ],
+            }
+      Object.assign(engine, { sql: sqlOf(statements) })
+      const complete = resultOf(statements)
+      const capped = {
+        ...complete,
+        results: complete.results.map((result, i) =>
+          i === 1 ? { ...result, count: EVENTS.rows.length + 1 } : result,
+        ),
+      }
+
+      // When the event source is capped, the main chart remains on screen.
+      const view = renderComponent(ui(cellOf(config, statements, capped)))
+      const message =
+        "Guide 1: Query 2 returned only part of its rows. Narrow the query to draw this guide."
+      expect(view.getByText(message)).toBeVisible()
+      expect(getRenderReport(BUFFER_ID, CELL_ID)).toMatchObject({
+        status: "drawn",
+        problems: [{ severity: "warning", message }],
+      })
+      const rendered = () =>
+        view.container.querySelector('[data-hook="echarts-chart"]')
+      const mainSeries = Number(rendered()?.getAttribute("data-series"))
+      expect(mainSeries).toBeGreaterThan(0)
+      if (kind === "saved Events")
+        expect(getRenderReport(BUFFER_ID, CELL_ID)?.drawn.events).toBe(0)
+
+      // Then a complete refresh restores the guide alongside the same chart.
+      view.rerender(ui(cellOf(config, statements, complete)))
+      expect(view.queryByText(message)).toBeNull()
+      expect(getRenderReport(BUFFER_ID, CELL_ID)?.problems).toEqual([])
+      expect(rendered()).toHaveAttribute("data-series", String(mainSeries + 1))
+      if (kind === "saved Events")
+        expect(getRenderReport(BUFFER_ID, CELL_ID)?.drawn.events).toBe(2)
+    },
+  )
+
   describe("a failed statement the drawing goes on without", () => {
     // The pane draws the rest as it is; the report says what was left out.
     const failing = (statements: Statement[], index: number): CellResult => {

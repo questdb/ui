@@ -278,6 +278,21 @@ describe("chart guides", () => {
         queries: [config.queries[0], config.queries[0]],
       }).outcome.drawn,
     ).toMatchObject({ series: 2, points: 2 })
+    const cappedGuide = draw([result(0), { ...result(1), count: 2 }], {
+      ...config,
+      references: [...config.references!, { type: "line", value: 5 }],
+    })
+    expect(cappedGuide.outcome.problems).toEqual([
+      {
+        message:
+          "Guide 1: Query 2 returned only part of its rows. Narrow the query to draw this guide.",
+        severity: "warning",
+      },
+    ])
+    expect(cappedGuide.option.series).toMatchObject([
+      { type: "line" },
+      { markLine: { data: [{ yAxis: 5 }] } },
+    ])
     const firstGuide: ChartConfig = {
       ...config,
       references: [{ ...config.references![0], source: 0 }],

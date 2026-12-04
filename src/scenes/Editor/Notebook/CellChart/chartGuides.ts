@@ -104,8 +104,15 @@ export function resolveGuide(
       message: `Requires a ${kind === "number" ? "numeric" : kind} axis`,
     }
   const source = ref.source !== undefined ? statements[ref.source] : undefined
-  if (ref.source !== undefined && !source)
-    return { marks, message: `${queryLabel(ref.source)} is unavailable` }
+  if (ref.source !== undefined) {
+    if (!source)
+      return { marks, message: `${queryLabel(ref.source)} is unavailable` }
+    if (source.partial)
+      return {
+        marks,
+        message: `${queryLabel(ref.source)} returned only part of its rows. Narrow the query to draw this guide.`,
+      }
+  }
   const fields =
     ref.type === "line" ? (["value"] as const) : (["from", "to"] as const)
   const columns = new Map(source?.columns.map((c, i) => [c.name, i]))

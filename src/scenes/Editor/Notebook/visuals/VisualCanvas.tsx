@@ -12,7 +12,7 @@ import {
   type ChartEventHandler,
 } from "../CellChart/ChartRenderer"
 import { useReportOutcome } from "../drawOutcome"
-import { DrawOutcomePane } from "../DrawOutcomePane"
+import { DrawOutcomePane, GuideWarnings } from "../DrawOutcomePane"
 import type { SetVariables } from "../interactions/chartInteractions"
 import { pickLiteral, type Pick } from "../interactions/selection"
 import type { StatementRows } from "./statementRows"
@@ -30,7 +30,7 @@ const Fill = styled.div`
   min-height: 0;
 `
 
-const MapWithNotice = styled.div`
+const ChartWithNotice = styled.div`
   display: flex;
   flex-direction: column;
   > ${Fill} {
@@ -220,11 +220,12 @@ export const VisualCanvas = ({
       const warning =
         visual.type === "map" &&
         outcome.problems.find((p) => p.severity === "warning")
-      return visual.type === "map" ? (
-        <MapWithNotice>
+      return visual.type === "map" || read.guideWarnings.length > 0 ? (
+        <ChartWithNotice>
+          <GuideWarnings messages={read.guideWarnings} />
           {warning && <CountryMatchStatus warning message={warning.message} />}
           {chart}
-        </MapWithNotice>
+        </ChartWithNotice>
       ) : (
         chart
       )

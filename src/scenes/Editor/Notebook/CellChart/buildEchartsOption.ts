@@ -64,6 +64,7 @@ export type ResolvedEvents = {
   index: number
   columns: ColumnDefinition[]
   dataset: Dataset
+  partial?: true
   columnsRole: EventColumns
 }
 
@@ -1857,7 +1858,11 @@ export const buildEchartsOption = (
   const sources = [...(chart.guideSources ?? [])]
   const references = [...(chart.references ?? [])]
   for (const event of chart.events ?? []) {
-    sources[event.index] = { columns: event.columns, rows: event.dataset }
+    sources[event.index] = {
+      columns: event.columns,
+      rows: event.dataset,
+      partial: event.partial,
+    }
     const { time, end, label } = event.columnsRole
     references.push({
       axis: "x",

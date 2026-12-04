@@ -16,6 +16,23 @@ export const VisuallyHiddenStatus = styled.span`
   white-space: nowrap;
 `
 
+const WarningList = styled.div`
+  color: ${({ theme }) => theme.color.statusWarning};
+  font-size: ${({ theme }) => theme.fontSize.xs};
+  padding: 0.4rem 0.8rem;
+  max-height: 30%;
+  overflow-y: auto;
+`
+
+export const GuideWarnings = ({ messages }: { messages: string[] }) =>
+  messages.length > 0 ? (
+    <WarningList role="status">
+      {messages.map((message) => (
+        <div key={message}>{message}</div>
+      ))}
+    </WarningList>
+  ) : null
+
 const OutcomeState = styled(PaneEmptyState)`
   height: 100%;
   padding: 0 1.6rem;

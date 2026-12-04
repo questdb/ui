@@ -37,10 +37,14 @@ export type PresetDrawInput = {
   interactions: CellInteractions | undefined
 }
 
+type PresetDraw = {
+  option: EChartsOption
+  outcome: DrawOutcome
+  guideWarnings?: string[]
+}
+
 /** A preset chart's option, and what drawing it shows: the pane and report. */
-export const presetDraw = (
-  input: PresetDrawInput,
-): { option: EChartsOption; outcome: DrawOutcome } => {
+export const presetDraw = (input: PresetDrawInput): PresetDraw => {
   const drawn = draw(input)
   if (input.config?.singleQuery !== undefined) return drawn
   return {
@@ -58,7 +62,7 @@ const draw = ({
   formats,
   context,
   interactions,
-}: PresetDrawInput): { option: EChartsOption; outcome: DrawOutcome } => {
+}: PresetDrawInput): PresetDraw => {
   const source = config?.singleQuery
   const error =
     source !== undefined
@@ -183,12 +187,13 @@ const draw = ({
   }
   return {
     option,
+    guideWarnings,
     outcome: drawnOutcome(
       {
         series: dataSeries.length,
         points: dataSeries.reduce((n, s) => n + (s.data?.length ?? 0), 0),
         events: (resolution.chart.events ?? []).reduce(
-          (n, e) => n + e.dataset.length,
+          (n, e) => n + (e.partial ? 0 : e.dataset.length),
           0,
         ),
       },

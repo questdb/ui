@@ -48,7 +48,11 @@ import {
 import { armBrush, interactionEvents } from "../interactions/chartInteractions"
 import { joinChartSync } from "../interactions/chartSync"
 import { fetchOutcome, useReportOutcome } from "../drawOutcome"
-import { DrawOutcomePane, VisuallyHiddenStatus } from "../DrawOutcomePane"
+import {
+  DrawOutcomePane,
+  GuideWarnings,
+  VisuallyHiddenStatus,
+} from "../DrawOutcomePane"
 import { registerCellChart } from "../cellChartImages"
 import { PaneEmptyState } from "../PaneEmptyState"
 import { withNewVariables } from "../interactions/InteractionsEditor"
@@ -384,6 +388,9 @@ export const DrawCanvas: React.FC<Props> = ({
           ? shown.message
           : ""}
       </VisuallyHiddenStatus>
+      {!shown && preset?.guideWarnings && (
+        <GuideWarnings messages={preset.guideWarnings} />
+      )}
       {shown?.status === "cancelled" ? (
         <CancelledState data-hook="draw-canvas-cancelled">
           <span aria-hidden="true">{shown.message}</span>

@@ -67,7 +67,7 @@ const UNCLICKABLE_VISUALS: ReadonlySet<VisualConfig["type"]> = new Set([
 
 /** What a visual's pane draws once it is drawn. */
 export type VisualRead =
-  | { kind: "echarts"; option: EChartsOption }
+  | { kind: "echarts"; option: EChartsOption; guideWarnings: string[] }
   | { kind: "stat"; read: StatTilesRead }
   | { kind: "bullet"; read: BulletRows }
   | { kind: "uptime"; read: StateSegments }
@@ -153,7 +153,7 @@ const readVisual = (
         read: null,
       }
     }
-    const problems = [...build.problems]
+    const guideWarnings: string[] = []
     const option =
       build.option.xAxis && build.option.yAxis
         ? applyChartGuides(
@@ -162,13 +162,19 @@ const readVisual = (
             statements,
             colors,
             false,
-            (message) => problems.push({ message, severity: "warning" }),
+            (message) => guideWarnings.push(message),
             visual.type === "footprint",
           )
         : build.option
     return {
-      outcome: drawnOutcome({ ...drawn, ...build.drawn }, problems),
-      read: { kind: "echarts", option },
+      outcome: drawnOutcome({ ...drawn, ...build.drawn }, [
+        ...build.problems,
+        ...guideWarnings.map((message) => ({
+          message,
+          severity: "warning" as const,
+        })),
+      ]),
+      read: { kind: "echarts", option, guideWarnings },
     }
   }
   switch (visual.type) {
