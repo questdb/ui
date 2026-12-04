@@ -106,10 +106,37 @@ const SeriesRow = styled.div`
   min-width: 0;
 `
 
-const SeriesColors = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
+const SeriesColors = styled(FieldGroup)`
+  gap: 0.8rem;
+  margin-top: 0.8rem;
+`
+
+const SeriesColorList = styled.div`
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.8rem 1.2rem;
+  border-radius: 0.6rem;
+  background: ${({ theme }) => theme.color.controlSurface};
+`
+
+const SeriesColorRow = styled(SeriesRow)`
+  min-height: 2.8rem;
+  gap: 1rem;
+`
+
+const StackOptions = styled(FieldGroup)`
+  gap: 0.8rem;
+  margin-top: 0.8rem;
+  padding-top: 1.4rem;
+`
+
+const StackToggle = styled(CheckboxRow)`
+  gap: 0.8rem;
+  font-size: ${({ theme }) => theme.fontSize.sm};
+`
+
+const StackHelp = styled(Text)`
+  padding-left: 2.6rem;
 `
 
 const SeriesName = styled.span`
@@ -397,8 +424,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     )
     if (!defaultColor) return null
     return (
-      <SeriesRow key={column}>
-        <SeriesName title={column}>{column}</SeriesName>
+      <SeriesColorRow key={column}>
         <SeriesColorSwatch
           label={`Color for ${column}`}
           defaultColor={defaultColor}
@@ -413,7 +439,8 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
             onUpdateQuery({ seriesColors: next.length ? next : undefined })
           }}
         />
-      </SeriesRow>
+        <SeriesName title={column}>{column}</SeriesName>
+      </SeriesColorRow>
     )
   }
 
@@ -667,13 +694,13 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
               noMatchLabel="No columns matched"
               dataHookBase="chart-series"
             />
-            {metricSwatches.length > 0 && (
-              <SeriesColors role="group" aria-label="Colors">
-                <FieldLabel as="span">Colors</FieldLabel>
-                {metricSwatches}
-              </SeriesColors>
-            )}
           </Field>
+        )}
+        {metricSwatches.length > 0 && (
+          <SeriesColors role="group" aria-label="Colors">
+            <FieldLabel>Colors</FieldLabel>
+            <SeriesColorList>{metricSwatches}</SeriesColorList>
+          </SeriesColors>
         )}
 
         {!isAnchorTab && query.type !== "events" && (
@@ -712,24 +739,27 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         )}
 
         {canStackToPercent && (
-          <Field as="div">
-            <CheckboxRow>
+          <StackOptions>
+            <StackToggle>
               <Checkbox
-                aria-describedby={percentDescription}
+                aria-describedby={
+                  query.percentStack ? percentDescription : undefined
+                }
                 checked={query.percentStack === true}
                 onChange={(e) =>
                   onUpdateQuery({ percentStack: e.target.checked || undefined })
                 }
               />
-              Stack series as percentages of the total at each point
-            </CheckboxRow>
-            <Text color="contentSecondary" size="xs" lineHeight="1.3">
-              <span id={percentDescription}>
-                The total is the sum of absolute values. Tooltips show the net
-                contribution when the stack includes negative values.
-              </span>
-            </Text>
-          </Field>
+              Stack to 100% at each point
+            </StackToggle>
+            {query.percentStack && (
+              <StackHelp color="contentSecondary" size="xs" lineHeight="1.45">
+                <span id={percentDescription}>
+                  Shares use absolute values. Tooltips keep the sign.
+                </span>
+              </StackHelp>
+            )}
+          </StackOptions>
         )}
 
         {nameField && (

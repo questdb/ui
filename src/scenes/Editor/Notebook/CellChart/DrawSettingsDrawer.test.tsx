@@ -2991,7 +2991,7 @@ describe("draw settings drawer", () => {
     await userEvent.click(screen.getByRole("menuitemradio", { name: "Area" }))
     await userEvent.click(
       within(drawer).getByRole("checkbox", {
-        name: "Stack series as percentages of the total at each point",
+        name: "Stack to 100% at each point",
       }),
     )
 

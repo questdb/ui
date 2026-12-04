@@ -6,11 +6,11 @@ import { pickReadableTextColor } from "../../utils"
 
 export type ThemeColorToken = keyof DefaultTheme["color"]
 
-const Root = styled.div<{ $rectangular: boolean }>`
+const Root = styled.div<{ $spacious: boolean }>`
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: ${({ $rectangular }) => ($rectangular ? "0.8rem" : "0.5rem")};
+  padding: ${({ $spacious }) => ($spacious ? "0.8rem" : "0.5rem")};
 `
 
 const ColorBox = styled(ButtonBase)`
@@ -22,9 +22,9 @@ const ColorBox = styled(ButtonBase)`
   cursor: pointer;
 `
 
-const RectangularColorBox = styled(ColorBox)`
-  width: 2.4rem;
-  height: 1.7rem;
+const SpacedColorBox = styled(ColorBox)`
+  width: 2rem;
+  height: 2rem;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
   border-radius: 0.3rem;
   display: grid;
@@ -57,7 +57,7 @@ export const ColorPalette = <Token extends ThemeColorToken>({
 }: Props<Token>) => {
   const theme = useTheme()
 
-  const Choice = automatic ? RectangularColorBox : ColorBox
+  const Choice = automatic ? SpacedColorBox : ColorBox
   const swatch = (
     label: string,
     color: string,
@@ -87,7 +87,7 @@ export const ColorPalette = <Token extends ThemeColorToken>({
   )
 
   return (
-    <Root $rectangular={automatic !== undefined}>
+    <Root $spacious={automatic !== undefined}>
       {automatic &&
         swatch(
           "Default",

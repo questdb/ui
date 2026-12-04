@@ -12,8 +12,8 @@ import {
 
 const Swatch = styled(ButtonBase)<{ $color: string }>`
   flex: none;
-  width: 2.4rem;
-  height: 1.7rem;
+  width: 1.8rem;
+  height: 1.8rem;
   padding: 0;
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
   border-radius: 0.3rem;
