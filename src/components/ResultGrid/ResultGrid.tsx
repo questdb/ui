@@ -607,17 +607,11 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           onYieldFocus?.()
           return
         }
-        // stopPropagation so "/" doesn't reach DocSearch's global shortcut.
-        if (
-          e.key === "/" &&
-          !e.metaKey &&
-          !e.ctrlKey &&
-          focusedCell &&
-          !lockColumnLayout
-        ) {
+        // Keep "/" from reaching DocSearch even when column moves are locked.
+        if (e.key === "/" && !e.metaKey && !e.ctrlKey && focusedCell) {
           e.preventDefault()
           e.stopPropagation()
-          shuffleFocusedColumnToFront()
+          if (!lockColumnLayout) shuffleFocusedColumnToFront()
           return
         }
         // preventDefault stops the browser's bookmark shortcut.

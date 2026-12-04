@@ -12,13 +12,31 @@ import {
   useEditor,
 } from "../../../src/providers/EditorProvider"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
+import Menu from "../../../src/scenes/Editor/Menu"
 import { Notebook } from "../../../src/scenes/Editor/Notebook"
+import {
+  loadNotebookColumnLayout,
+  saveNotebookColumnLayout,
+} from "../../../src/scenes/Editor/Notebook/notebookColumnLayoutStore"
+import { queryKeyFor } from "../../../src/scenes/Editor/Notebook/queryKey"
+import {
+  ConsoleChrome,
+  FullscreenProvider,
+} from "../../../src/scenes/Layout/fullscreen"
 import { makeBuffer } from "../../../src/store/buffers"
 import { db } from "../../../src/store/db"
 import { loadCellSnapshot } from "../../../src/store/notebookResults"
 import { StoreKey } from "../../../src/utils/localStorage/types"
-import { Type, type DatasetType } from "../../../src/utils/questdb/types"
-import { holdServer, ServerConnection } from "./support/openNotebook"
+import {
+  Type,
+  type ColumnDefinition,
+  type DatasetType,
+} from "../../../src/utils/questdb/types"
+import {
+  holdServer,
+  ServerConnection,
+  type HeldServer,
+} from "./support/openNotebook"
 
 vi.mock("@monaco-editor/react", async (original) => ({
   ...(await original<typeof import("@monaco-editor/react")>()),
@@ -82,8 +100,12 @@ const ActiveNotebook = () => {
 const mount = async (
   statements: string[],
   responses: Partial<
-    Record<string, { dataset: DatasetType[]; count: number }>
+    Record<
+      string,
+      { dataset: DatasetType[]; count: number; columns?: ColumnDefinition[] }
+    >
   > = {},
+  chrome?: React.ReactNode,
 ) => {
   const value = statements.join("; ")
   const id = await db.buffers.add(
@@ -124,7 +146,10 @@ const mount = async (
         <EditorProvider>
           <AIConversationProvider>
             <AIStatusProvider>
-              <ActiveNotebook />
+              <FullscreenProvider>
+                {chrome && <ConsoleChrome>{chrome}</ConsoleChrome>}
+                <ActiveNotebook />
+              </FullscreenProvider>
             </AIStatusProvider>
           </AIConversationProvider>
         </EditorProvider>
@@ -137,6 +162,115 @@ const mount = async (
 
 const answer = (complete: () => void) =>
   act(() => Promise.resolve().then(complete))
+
+const runSingleStatement = async (server: HeldServer, statement: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Run cell" }))
+  await waitFor(() => expect(server.queries).toEqual([statement]))
+  await answer(() => server.completeQuery(0))
+}
+
+it.each([
+  { mode: "Preview", preview: true, fullscreen: false },
+  { mode: "Fullscreen Preview", preview: true, fullscreen: true },
+  { mode: "Edit", preview: false, fullscreen: false },
+])(
+  "keeps selected-cell slash local in $mode",
+  async ({ preview, fullscreen }) => {
+    // Given a two-column result and the real console Docs shortcut.
+    vi.spyOn(window, "scrollTo").mockImplementation(() => undefined)
+    const sql = "SELECT 11 AS a, 22 AS b"
+    const { id, server } = await mount(
+      [sql],
+      {
+        [sql]: {
+          columns: [
+            { name: "a", type: "INT" },
+            { name: "b", type: "INT" },
+          ],
+          dataset: [[11, 22]],
+          count: 1,
+        },
+      },
+      <Menu />,
+    )
+    await runSingleStatement(server, sql)
+    const docsLauncher = screen.getByRole("button", { name: /^Search \(/ })
+    if (preview)
+      await userEvent.click(screen.getByRole("button", { name: "Preview" }))
+    if (fullscreen) {
+      await userEvent.click(screen.getByRole("button", { name: "Fullscreen" }))
+      await waitFor(() => expect(docsLauncher).not.toBeVisible())
+    } else {
+      expect(docsLauncher).toBeVisible()
+    }
+    const docsSearch = () => screen.queryByPlaceholderText("Search docs")
+    const secondValue = await screen.findByRole("gridcell", { name: "22" })
+    const grid = screen.getByRole("grid")
+    await userEvent.click(secondValue)
+    expect(grid).toHaveFocus()
+    expect(secondValue).toHaveAttribute("aria-selected", "true")
+    expect(secondValue).toHaveAttribute("aria-colindex", "2")
+
+    // When the selected value's column receives the slash shortcut.
+    await userEvent.keyboard("/")
+
+    // Then Docs stays closed; only Edit moves the selected column.
+    expect(docsSearch()).not.toBeInTheDocument()
+    expect(grid).toHaveFocus()
+    const selected = screen.getByRole("gridcell", {
+      name: "22",
+      selected: true,
+    })
+    expect(selected).toHaveAttribute("aria-colindex", preview ? "2" : "1")
+    expect(loadNotebookColumnLayout(id, CELL_ID, queryKeyFor(sql))).toEqual(
+      preview ? null : { columnOrder: ["col_1", "col_0"] },
+    )
+
+    // Without a selection the same key still opens Docs, even in Fullscreen.
+    await userEvent.keyboard("{Escape}/")
+    expect(docsSearch()).toHaveFocus()
+  },
+)
+
+it.each([
+  { shortcut: "Ctrl+B", keys: "{Control>}b{/Control}" },
+  { shortcut: "Cmd+B", keys: "{Meta>}b{/Meta}" },
+])(
+  "preserves the saved width on $shortcut in Preview but resets it in Edit",
+  async ({ keys }) => {
+    // Given a saved width for the result about to be opened.
+    const { id, server } = await mount([READ_A])
+    const queryKey = queryKeyFor(READ_A)
+    const layout = { columnSizing: { col_0: 313 } }
+    saveNotebookColumnLayout(id, CELL_ID, queryKey, layout)
+    await runSingleStatement(server, READ_A)
+    const header = () => screen.getByRole("columnheader", { name: /^x int/ })
+    expect(header()).toHaveStyle({ width: "313px" })
+    const selectValue = async () => {
+      const value = screen.getByRole("gridcell", { name: "11" })
+      await userEvent.click(value)
+      expect(value).toHaveAttribute("aria-selected", "true")
+      expect(screen.getByRole("grid")).toHaveFocus()
+    }
+
+    // When the reader selects the value in Preview and presses reset.
+    await userEvent.click(screen.getByRole("button", { name: "Preview" }))
+    await selectValue()
+    await userEvent.keyboard(keys)
+
+    // Then both the rendered and saved widths survive, including back in Edit.
+    expect(header()).toHaveStyle({ width: "313px" })
+    expect(loadNotebookColumnLayout(id, CELL_ID, queryKey)).toEqual(layout)
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }))
+    expect(header()).toHaveStyle({ width: "313px" })
+
+    // The same shortcut in Edit really does reset the grid and saved layout.
+    await selectValue()
+    await userEvent.keyboard(keys)
+    expect(header()).not.toHaveStyle({ width: "313px" })
+    expect(loadNotebookColumnLayout(id, CELL_ID, queryKey)).toBeNull()
+  },
+)
 
 it.each([
   { name: "one statement", statements: [READ_A], tabCount: 0 },
