@@ -17,8 +17,12 @@ import type {
   CellMode,
   CellType,
   NotebookCell,
+  NotebookMode,
   NotebookVariable,
 } from "../../store/notebook"
+import { isNotebookMode } from "../../store/notebook"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
@@ -55,7 +59,10 @@ import {
   notebookErrorHint,
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
-import { captureReadSeq } from "../notebooks/notebookFreshness"
+import {
+  captureReadSeq,
+  NotebookStateChangedError,
+} from "../notebooks/notebookFreshness"
 
 type ToolResult = { content: string; is_error?: boolean }
 
@@ -203,6 +210,7 @@ export const dispatchApplyNotebookState = async (
     layout_mode,
     auto_refresh_default,
     maximized_cell_id,
+    notebook_mode,
     variables,
     cells,
   } =
@@ -211,6 +219,7 @@ export const dispatchApplyNotebookState = async (
       layout_mode?: "list" | "grid" | null
       auto_refresh_default?: boolean | string | null
       maximized_cell_id?: string | null
+      notebook_mode?: NotebookMode | null
       variables?: NotebookVariable[] | null
       cells: Array<{
         id?: string | null
@@ -232,11 +241,13 @@ export const dispatchApplyNotebookState = async (
         grid?: { x: number; y: number; w: number } | null
       }>
     }) || {}
-  setStatus(AIOperationStatus.BuildingNotebook)
   // The MCP freshness gate is checked once before dispatch, but the
   // per-variable/per-cell validation below awaits server round-trips.
-  // Snapshot user edits now and re-check before the destructive commit.
-  const userActionSeqAtStart = captureReadSeq(buffer_id)
+  // Pin this request's baseline and re-check before the destructive commit.
+  const staleBaseline =
+    toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
+    captureReadSeq(buffer_id)
+  setStatus(AIOperationStatus.BuildingNotebook)
   if (!Array.isArray(cells)) {
     return validationErrorResult(
       "cells must be an array of desired cell states.",
@@ -380,6 +391,7 @@ export const dispatchApplyNotebookState = async (
       : null,
     maximizedCellId:
       maximized_cell_id === undefined ? undefined : maximized_cell_id,
+    notebookMode: isNotebookMode(notebook_mode) ? notebook_mode : null,
     variables:
       variables === undefined || variables === null ? undefined : variables,
     cells: cells.map<ApplyNotebookStateCellRequest>((c) => {
@@ -449,26 +461,37 @@ export const dispatchApplyNotebookState = async (
       is_error: true,
     }
   }
-  const staleBaseline =
-    toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
-    userActionSeqAtStart
   if (getBufferActionSeq(buffer_id) !== staleBaseline) {
-    return applyStaleNotebookResult(toolContext)
+    return applyStaleNotebookResult(buffer_id)
   }
   let committed: AppliedNotebookState | undefined
+  let modeBefore: NotebookMode | undefined
   try {
     committed = await withBoundNotebook(
       buffer_id,
       (ctrl) =>
-        ctrl.mutateWithResultStatus((parts, resultStatusOf) =>
-          applyNotebookStateTransition(
+        ctrl.mutateWithResultStatus((parts, resultStatusOf) => {
+          // Binding the controller or waiting in the buffer queue can yield
+          // after the check above. Check again against the actual mutation.
+          if (getBufferActionSeq(buffer_id) !== staleBaseline) {
+            throw new NotebookStateChangedError()
+          }
+          modeBefore = parts.notebookMode
+          return applyNotebookStateTransition(
             parts,
             withHighlightConfigs(parts.cells),
             resultStatusOf,
-          ),
-        ),
+          )
+        }),
       signal,
     )
+    if (request.notebookMode && request.notebookMode !== modeBefore) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+        notebookId: buffer_id,
+        mode: request.notebookMode,
+        trigger: "agent",
+      })
+    }
     const out = committed
     // New-cell ids arrive in request order via `applied.added`.
     const resolved: ResolvedRun[] = []
@@ -517,6 +540,9 @@ export const dispatchApplyNotebookState = async (
       }),
     }
   } catch (e) {
+    if (e instanceof NotebookStateChangedError) {
+      return applyStaleNotebookResult(buffer_id)
+    }
     // Once withBoundNotebook resolved the mutation is durably committed, so an
     // abort during the post-apply read/auto-run must report the state as applied
     // — a generic failure would invite an ambiguous full re-PUT that duplicates

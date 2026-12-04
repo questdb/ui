@@ -71,7 +71,7 @@ const ToolbarWrapper = styled.div<{
         `}
 `
 
-const CellIconButton = styled(IconButton)`
+export const CellIconButton = styled(IconButton)`
   &&:hover:not(:disabled):not([aria-disabled="true"]) {
     background: ${({ theme }) =>
       theme.mode === "light"

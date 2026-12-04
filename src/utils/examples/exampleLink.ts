@@ -9,16 +9,18 @@ import { hasExampleDashboards } from "./hasExampleDashboards"
 import { tabLimitReachedMessage } from "../buffers/tabLimit"
 
 const TEMPLATE_PARAM = "templateId"
+const FULLSCREEN_PARAM = "fullscreen"
 
 export const EXAMPLE_LINK_NOT_FOUND =
   "The example dashboard in this link was not found."
 
-// The search string after a template link is consumed: only `templateId` is
-// removed, every other parameter keeps its value and order.
-export const withoutTemplateParam = (search: string): string => {
+// The search string after a template link is consumed: only `templateId` and
+// its `fullscreen` are removed, every other parameter keeps its value and order.
+export const withoutExampleLinkParams = (search: string): string => {
   const params = new URLSearchParams(search)
   if (!params.has(TEMPLATE_PARAM)) return search
   params.delete(TEMPLATE_PARAM)
+  params.delete(FULLSCREEN_PARAM)
   const rest = params.toString()
   return rest ? `?${rest}` : ""
 }
@@ -31,6 +33,8 @@ export type ExampleLink = {
   hasQuery: boolean
   // The configured example the link names.
   linkedExample?: ExampleDashboard
+  // The linked example opens in Fullscreen (`&fullscreen=true`).
+  fullscreen: boolean
   // The example to fetch while the workspace loads, if any: the linked one, or
   // the first one for a browser that has never had an example auto-opened.
   fetchExample?: ExampleDashboard
@@ -71,8 +75,10 @@ export const readExampleLink = ({
     templateId,
     hasQuery,
     linkedExample,
+    fullscreen:
+      linkedExample !== undefined && params.get(FULLSCREEN_PARAM) === "true",
     fetchExample,
-    search: withoutTemplateParam(search),
+    search: withoutExampleLinkParams(search),
   }
 }
 
@@ -134,11 +140,11 @@ export const planExampleStartup = (
   }
 }
 
-// Removes `templateId` from the address bar, keeping the path, the other
+// Removes the template link from the address bar, keeping the path, the other
 // parameters and the hash.
 export const clearExampleLinkParams = () => {
   const { pathname, search, hash } = window.location
-  const next = withoutTemplateParam(search)
+  const next = withoutExampleLinkParams(search)
   if (next === search) return
   history.replaceState(null, "", pathname + next + hash)
 }

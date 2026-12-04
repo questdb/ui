@@ -43,7 +43,7 @@ export const CELL_BASE_CHROME_PX = 44
 
 // The in-flow editor/result divider (the split ResizeHandle's $doubleView
 // variant) — rendered only when the editor and a bottom slot are both visible.
-const SPLIT_HANDLE_PX = 6
+export const SPLIT_HANDLE_PX = 6
 
 // Monaco's reported content height for an empty editor (one line + padding).
 // The editor auto-grows with content up to the shared pane ceiling and scrolls
@@ -595,6 +595,12 @@ export const computeCellHeights = (
 export const NOTEBOOK_GRID_COLS = 12
 export const NOTEBOOK_GRID_ROW_HEIGHT = 10
 export const NOTEBOOK_GRID_MARGIN_Y = 20
+// Preview tightens the gaps between grid cells but keeps the Edit row pitch,
+// so every cell edge stays where it is in Edit and stacked cells stay aligned
+// with a tall neighbour. Each cell grows into the part of the gap it gives up.
+export const NOTEBOOK_PREVIEW_GRID_GAP = 8
+export const NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT =
+  NOTEBOOK_GRID_ROW_HEIGHT + NOTEBOOK_GRID_MARGIN_Y - NOTEBOOK_PREVIEW_GRID_GAP
 
 export const cellGridBoundsError = (pos: {
   x: number

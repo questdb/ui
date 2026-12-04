@@ -36,6 +36,12 @@ const ran = (): RunCellSummary => ({
   queryCount: 1,
   results: ["OK"],
 })
+const openedMidRun = (): RunCellSummary => ({
+  success: false,
+  queryCount: 0,
+  results: [],
+  interruption: "mounted",
+})
 const denied = (): RunCellSummary => ({
   success: false,
   queryCount: 0,
@@ -274,6 +280,22 @@ describe("runCellsAutomatically", () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
+  it("runs a cell again in the notebook opened while it ran", async () => {
+    // Given a cell whose background run the user interrupts by opening the
+    // notebook, and which then runs in the open notebook
+    const outcomes = [openedMidRun(), ran()]
+    const runCell = bindNotebook({
+      a: () => Promise.resolve(outcomes.shift() ?? ran()),
+    })
+
+    // When the cell is run automatically
+    await runCellsAutomatically(1, ["a"])
+
+    // Then it runs a second time, and nothing is reported
+    expect(runCell).toHaveBeenCalledTimes(2)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
   it("starts every cell's run before any of them ends", async () => {
     // Given two cells whose runs the server holds
     const finish: Array<(summary: RunCellSummary) => void> = []
@@ -434,10 +456,10 @@ describe("runCellsAutomatically", () => {
   })
 
   it("reports nothing when the notebook is closed meanwhile", async () => {
-    // Given a notebook closed while its first cell runs
+    // Given a notebook closed while its cells run
     const runCell = bindNotebook({
       a: () => Promise.reject(new NotebookToolError("archived", "closed")),
-      b: () => Promise.resolve(ran()),
+      b: () => Promise.reject(new NotebookToolError("deleted", "gone")),
     })
 
     // When the cells are run automatically

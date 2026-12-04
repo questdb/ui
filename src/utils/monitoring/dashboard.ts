@@ -153,6 +153,7 @@ export const buildMonitoringDashboard = ({
   )
   return {
     cells,
+    notebookMode: "preview",
     settings: {
       layoutMode: "grid",
       layout,

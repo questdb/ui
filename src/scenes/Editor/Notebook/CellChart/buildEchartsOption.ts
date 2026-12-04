@@ -573,12 +573,25 @@ export const buildEchartsOption = (
   }
 }
 
+// The legend shows the series the user left shown or hidden.
+export const withLegendSelection = (
+  option: EChartsOption,
+  selected: Record<string, boolean> | undefined,
+): EChartsOption =>
+  selected && option.legend && !Array.isArray(option.legend)
+    ? { ...option, legend: { ...option.legend, selected } }
+    : option
+
 // Every cartesian chart embeds both zoom components, and density only toggles
 // their visibility — never the option's structure, which would remount the
-// chart through its structural key. Wheel zoom arms while marks are merely
+// chart through its structural key. In-plot zoom arms while marks are merely
 // tight (it costs no plot space); the slider costs plot height, so it waits
 // until marks fall under the readable floor. The renderer measures the density
 // from its own width.
+//
+// In-plot zoom never takes a plain wheel, which scrolls the page: a drag
+// selects the range to zoom into, and Ctrl + wheel (a trackpad pinch) zooms.
+// The drag selection is the toolbox's dataZoom feature, its icons hidden.
 export const withZoomDensity = (
   option: EChartsOption,
   density: ChartZoomDensity,
@@ -590,8 +603,20 @@ export const withZoomDensity = (
       ...(option.grid as object),
       bottom: density.slider ? GRID_BOTTOM_WITH_ZOOM : GRID_BOTTOM_NO_ZOOM,
     },
+    toolbox: {
+      show: true,
+      itemSize: 0,
+      showTitle: false,
+      feature: { dataZoom: { yAxisIndex: "none" } },
+    },
     dataZoom: [
-      { type: "inside", disabled: !density.wheel },
+      {
+        type: "inside",
+        disabled: !density.wheel,
+        zoomOnMouseWheel: "ctrl",
+        moveOnMouseWheel: false,
+        moveOnMouseMove: false,
+      },
       {
         type: "slider",
         show: density.slider,

@@ -59,14 +59,16 @@ const firstRunFailureMessage = (failures: { reason: string }[]) => {
     ({ reason }) => reason === VALIDATION_FAILED,
   ).length
 
-  // Validation blocks the query before the cell can record an error.
+  // Validation blocks the query before the cell can record an error, and
+  // monitoring dashboards open in Preview, where Run cell is hidden.
+  const retry = "then use Edit → Run cell in the notebook to retry."
   if (validationFailures === count)
-    return `${status} Check your connection to QuestDB, then run the affected ${cell} again in the notebook.`
+    return `${status} Check your connection to QuestDB, ${retry}`
 
   // Other failures may or may not have left a diagnostic in the cell.
   const review = `${status} Review the affected ${cell} in the notebook for any errors.`
   return validationFailures > 0
-    ? `${review} For cells that could not be validated, check your connection to QuestDB and run them again.`
+    ? `${review} For cells that could not be validated, check your connection to QuestDB, ${retry}`
     : review
 }
 

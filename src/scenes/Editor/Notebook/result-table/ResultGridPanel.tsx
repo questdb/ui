@@ -20,7 +20,7 @@ import { HighlightSettingsDrawer } from "../CellHighlight/HighlightSettingsDrawe
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
-import { useNotebookActions } from "../NotebookProvider"
+import { useNotebookActions, useNotebookMode } from "../NotebookProvider"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { EventType } from "../../../../modules/EventBus/types"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
@@ -119,6 +119,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
   })
   const { maxColumnWidth } = useLocalStorage()
   const { setCellHighlightConfig } = useNotebookActions()
+  const previewing = useNotebookMode() === "preview"
   const trendStore = useResultTrendStore()
   const highlightDrawer = useSettingsDrawerSession({
     sessions: highlightSettingsSessions,
@@ -199,15 +200,17 @@ const ResultGridPanelInner: React.FC<Props> = ({
 
   return (
     <>
-      <ResultActionsBar
-        cellId={cellId}
-        data={data}
-        gridRef={gridRef}
-        isFrozen={pinnedCount > 0}
-        hasSelection={hasSelection}
-        isRunning={isRunning}
-        onReRun={onReRun && (() => onReRun(statementKey))}
-      />
+      {!previewing && (
+        <ResultActionsBar
+          cellId={cellId}
+          data={data}
+          gridRef={gridRef}
+          isFrozen={pinnedCount > 0}
+          hasSelection={hasSelection}
+          isRunning={isRunning}
+          onReRun={onReRun && (() => onReRun(statementKey))}
+        />
+      )}
       <ResultGrid
         ref={gridRef}
         dataSource={dataSource}
@@ -217,7 +220,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
         flashParity={revision % 2 === 0 ? 0 : 1}
         flashStartedAt={capturedAt}
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
-        isFocused={isFocused}
+        // Preview has no cell focus, so its grids always take the wheel.
+        isFocused={previewing || isFocused}
+        lockColumnLayout={previewing}
         initialColumnSizing={columnLayout?.columnSizing}
         registerColumnSizingFlush={registerColumnSizingFlush}
         initialColumnOrder={columnLayout?.columnOrder}
@@ -254,20 +259,22 @@ const ResultGridPanelInner: React.FC<Props> = ({
           })
         }
       />
-      <HighlightSettingsDrawer
-        key={highlightDrawer.generation}
-        open={highlightDrawer.open}
-        appearInPlace={highlightDrawer.appearInPlace}
-        initialDraft={highlightDrawer.initialDraft}
-        onDraftChange={highlightDrawer.keepDraft}
-        columns={cellColumns}
-        columnRange={columnRange}
-        config={highlightConfig}
-        duplicateCountOf={duplicateCountOf}
-        onSave={saveHighlight}
-        onClear={clearHighlight}
-        onCancel={highlightDrawer.cancel}
-      />
+      {!previewing && (
+        <HighlightSettingsDrawer
+          key={highlightDrawer.generation}
+          open={highlightDrawer.open}
+          appearInPlace={highlightDrawer.appearInPlace}
+          initialDraft={highlightDrawer.initialDraft}
+          onDraftChange={highlightDrawer.keepDraft}
+          columns={cellColumns}
+          columnRange={columnRange}
+          config={highlightConfig}
+          duplicateCountOf={duplicateCountOf}
+          onSave={saveHighlight}
+          onClear={clearHighlight}
+          onCancel={highlightDrawer.cancel}
+        />
+      )}
     </>
   )
 }

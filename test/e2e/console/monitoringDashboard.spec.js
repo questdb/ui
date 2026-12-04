@@ -61,6 +61,19 @@ const statementsOf = (view) => {
     )
 }
 
+// The dashboard opens in Preview, where a grid shows its rows without the
+// status line above them; an error would still show.
+const expectHealthRow = (name) => {
+  cy.getByDataHook("notebook-cell-result-pane").within(() => {
+    cy.get('[data-hook="grid-row"]', { timeout: 20000 }).should(
+      "have.length",
+      1,
+    )
+    cy.contains(name).should("be.visible")
+  })
+  cy.getByDataHook("error-notification").should("not.exist")
+}
+
 const exec = (sql, limit = "0,5", variables) =>
   cy.request({
     method: "GET",
@@ -152,12 +165,7 @@ describe("monitoring dashboards on a real server", () => {
       .click()
     cy.contains("[data-notebook-cell]", "Live table health", {
       timeout: 20000,
-    }).within(() => {
-      cy.getByDataHook("success-notification", { timeout: 20000 }).should(
-        "be.visible",
-      )
-      cy.contains(TABLE).should("be.visible")
-    })
+    }).within(() => expectHealthRow(TABLE))
   })
 
   for (const [name, kind] of [
@@ -180,16 +188,12 @@ describe("monitoring dashboards on a real server", () => {
         "have.attr",
         "active",
       )
-      // What the user sees first: the live health panel runs and shows the row.
+      // What the user sees first: the dashboard in Preview, and the live
+      // health panel showing the row.
+      cy.getByDataHook("notebook-edit").should("be.visible")
       cy.contains("[data-notebook-cell]", /Live (table|view) health/, {
         timeout: 20000,
-      }).within(() => {
-        cy.getByDataHook("success-notification", { timeout: 20000 }).should(
-          "be.visible",
-        )
-        cy.getByDataHook("error-notification").should("not.exist")
-        cy.contains(name).should("be.visible")
-      })
+      }).within(() => expectHealthRow(name))
 
       // The console sends each panel's statement as written, its variables
       // in the `variables` parameter.

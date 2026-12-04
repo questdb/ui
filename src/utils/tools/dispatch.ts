@@ -14,10 +14,12 @@ import type {
   AgentCellView,
   CellMode,
   NotebookCell,
+  NotebookMode,
 } from "../../store/notebook"
 import {
   MAX_CELL_NAME_LENGTH,
   exceedsCellNameLimit,
+  isNotebookMode,
 } from "../../store/notebook"
 import {
   BufferType,
@@ -52,6 +54,8 @@ import {
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
 import { buildRunQueryPayload, RUN_QUERY_DEFAULT_LIMIT } from "./runQuery"
 import { eventBus } from "../../modules/EventBus"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { EventType } from "../../modules/EventBus/types"
 import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
@@ -78,7 +82,10 @@ import {
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
 import { toolArgumentsError } from "./toolArguments"
-import { captureReadSeq } from "../notebooks/notebookFreshness"
+import {
+  captureReadSeq,
+  NotebookStateChangedError,
+} from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
@@ -96,6 +103,7 @@ import {
   setCellModeTransition,
   setLayoutModeTransition,
   setNotebookAutoRefreshTransition,
+  setNotebookModeTransition,
   updateCellTransition,
   type ViewParts,
   type NotebookTransitionResult,
@@ -116,7 +124,6 @@ import {
 // Runs a transition on the bound notebook (live or passive) — the one path
 // every mutation takes. The transition validates and throws typed errors
 // identically on both routes.
-class NotebookStateChangedError extends Error {}
 class DuplicateSourceChangedError extends Error {}
 
 const requireUnchangedSince = (
@@ -1187,6 +1194,37 @@ export const dispatchTool = async (
             signal,
           ),
         )
+      }
+      case "set_notebook_mode": {
+        const { buffer_id, mode } =
+          (input as { buffer_id: number; mode: NotebookMode }) || {}
+        if (!isNotebookMode(mode)) {
+          return {
+            content: `Invalid mode: ${String(mode)}. Use "edit" or "preview".`,
+            is_error: true,
+          }
+        }
+        const baseline =
+          toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
+          captureReadSeq(buffer_id)
+        setStatus(AIOperationStatus.ConfiguringLayout)
+        return routeNotebookTool(async () => {
+          const changed = await runTransition(
+            buffer_id,
+            (parts) => {
+              requireUnchangedSince(buffer_id, baseline)
+              return setNotebookModeTransition(parts, mode)
+            },
+            signal,
+          )
+          if (changed) {
+            void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+              notebookId: buffer_id,
+              mode,
+              trigger: "agent",
+            })
+          }
+        }, toolContext)
       }
       case "run_query": {
         return dispatchRunQuery(

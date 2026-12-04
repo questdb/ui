@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import type {
   CellPaneView,
   CellResult,
   NotebookCell,
+  NotebookMode,
   NotebookVariable,
   NotebookViewState,
   NotebookSettings,
@@ -52,6 +54,8 @@ import {
   setCellMaximizedTransition,
   setCellModeTransition,
   setCellPaneViewTransition,
+  setFullscreenTransition,
+  setNotebookModeTransition,
   unregisterController,
   type NotebookControllerActions,
   type NotebookTransitionResult,
@@ -75,7 +79,10 @@ import {
   statementKeysFor,
 } from "./statementIdentity"
 import type { RunCellGate } from "../../../utils/tools/permissions"
-import { signalUserEdit } from "../../../utils/notebooks/notebookAIBridge"
+import {
+  emitUserAction,
+  signalUserEdit,
+} from "../../../utils/notebooks/notebookAIBridge"
 import {
   notebookRunOutcome,
   trackNotebookExecution,
@@ -99,7 +106,10 @@ import {
   pinNotebookSnapshots,
   pruneToRecentNotebooks,
 } from "../../../store/notebookResults"
-import { removeNotebookCellLayouts } from "./notebookColumnLayoutStore"
+import {
+  flushNotebookColumnSizing,
+  removeNotebookCellLayouts,
+} from "./notebookColumnLayoutStore"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
@@ -117,9 +127,11 @@ import {
   clearChartZoom,
   clearChartZooms,
 } from "./cellVirtualization/chartZoomStore"
+import { clearChartLegends } from "./cellVirtualization/chartLegendStore"
 import { clearSettingsDrawerSessions } from "./settingsDrawer/settingsDrawerSessions"
 import { createResultTrendStore } from "./result-table/resultTrendStore"
 import { captureResultTrends } from "./result-table/resultTrendCapture"
+import { NotebookViewportScope } from "./result-table/CellViewportScope"
 import { ResultTrendProvider } from "./result-table/ResultTrendContext"
 import type { CellVirtualizationEngine } from "./cellVirtualization/cellVirtualizationEngine"
 import {
@@ -145,13 +157,17 @@ type BatchProgress = {
 }
 
 const BATCH_SUMMARY_DURATION_MS = 3000
+const SQL_EDIT_DIGEST_DEBOUNCE_MS = 500
 
 export type NotebookState = {
   cells: NotebookCell[]
   settings: NotebookSettings
   focusedCellId: string | null
   maximizedCellId: string | null
+  notebookMode: NotebookMode
+  fullscreen: boolean
   runningCellIds: Set<string>
+  firstRunCellIds: Set<string>
   batchRun: BatchProgress | null
   batchSummary: string | null
 }
@@ -162,6 +178,7 @@ export type NotebookActions = {
   addCell: (afterCellId?: string, value?: string, type?: CellType) => string
   deleteCell: (cellId: string) => void
   updateCell: (cellId: string, updates: Partial<NotebookCell>) => void
+  scheduleSqlEditDigest: (cellId: string) => void
   moveCellUp: (cellId: string) => void
   moveCellDown: (cellId: string) => void
   duplicateCell: (cellId: string) => Promise<string>
@@ -172,6 +189,7 @@ export type NotebookActions = {
     expectFullValue?: boolean,
     gate?: RunCellGate,
   ) => Promise<CellRunOutcome>
+  runCellFromEdit: (cellId: string, sql?: string) => Promise<CellRunOutcome>
   validateForDraw: (cellId: string) => Promise<DrawGateOutcome>
   reRunResultAt: (cellId: string, index: number) => Promise<boolean>
   cancelCell: (cellId: string) => void
@@ -191,6 +209,8 @@ export type NotebookActions = {
   setCellPaneView: (cellId: string, view: CellPaneView) => void
   setFocusedCell: (cellId: string | null) => void
   setMaximizedCellId: (cellId: string | null) => void
+  setNotebookMode: (notebookMode: NotebookMode) => boolean
+  setFullscreen: (fullscreen: boolean) => void
   getCellsSnapshot: () => NotebookCell[]
 }
 
@@ -204,10 +224,12 @@ const NOOP_ACTIONS: NotebookActions = {
   addCell: () => "",
   deleteCell: () => undefined,
   updateCell: () => undefined,
+  scheduleSqlEditDigest: () => undefined,
   moveCellUp: () => undefined,
   moveCellDown: () => undefined,
   duplicateCell: () => Promise.resolve(""),
   runCell: () => Promise.resolve({ ok: false, superseded: false }),
+  runCellFromEdit: () => Promise.resolve({ ok: false, superseded: false }),
   validateForDraw: () => Promise.resolve({ granted: false }),
   reRunResultAt: () => Promise.resolve(false),
   cancelCell: () => undefined,
@@ -224,26 +246,28 @@ const NOOP_ACTIONS: NotebookActions = {
   setCellPaneView: () => undefined,
   setFocusedCell: () => undefined,
   setMaximizedCellId: () => undefined,
+  setNotebookMode: () => false,
+  setFullscreen: () => undefined,
   getCellsSnapshot: () => [],
+}
+
+const EMPTY_DOCUMENT: Omit<ViewParts, "cells"> = {
+  settings: {},
+  maximizedCellId: null,
+  focusedCellId: null,
+  notebookMode: "edit",
+  fullscreen: false,
 }
 
 const NOOP_LIVE_ACTIONS: LiveNotebookActions = {
   ...NOOP_ACTIONS,
-  getSettings: () => ({}),
-  getMaximizedCellId: () => null,
+  readDocument: () => EMPTY_DOCUMENT,
   readRefreshState: () => new Map(),
   readResultStatus: () => "unrequested",
   noteResultMissing: () => undefined,
   flushChartSnapshots: () => Promise.resolve(),
   applyTransition: (run) =>
-    Promise.resolve(
-      run({
-        cells: [],
-        settings: {},
-        maximizedCellId: null,
-        focusedCellId: null,
-      }).result,
-    ),
+    Promise.resolve(run({ ...EMPTY_DOCUMENT, cells: [] }).result),
 }
 
 const NOTEBOOK_ACTION_KEYS = Object.keys(NOOP_ACTIONS) as Array<
@@ -266,7 +290,10 @@ const EMPTY_STATE: NotebookState = {
   settings: {},
   focusedCellId: null,
   maximizedCellId: null,
+  notebookMode: "edit",
+  fullscreen: false,
   runningCellIds: new Set(),
+  firstRunCellIds: new Set(),
   batchRun: null,
   batchSummary: null,
 }
@@ -287,10 +314,14 @@ const createNotebookScopeKey = (bufferId: number, cellId: string): string =>
 const NotebookStateContext = createContext<NotebookState>(EMPTY_STATE)
 const NotebookActionsContext = createContext<NotebookActions>(NOOP_ACTIONS)
 const NotebookBufferIdContext = createContext<number>(0)
+// Separate from the state so a cell reads its mode without re-rendering on
+// every notebook change.
+const NotebookModeContext = createContext<NotebookMode>("edit")
 
 export const useNotebookState = () => useContext(NotebookStateContext)
 export const useNotebookActions = () => useContext(NotebookActionsContext)
 export const useNotebookBufferId = () => useContext(NotebookBufferIdContext)
+export const useNotebookMode = () => useContext(NotebookModeContext)
 
 export const NotebookProvider: React.FC<{
   initialState: NotebookViewState
@@ -331,17 +362,67 @@ export const NotebookProvider: React.FC<{
   const [settings, setSettingsState] = useState<NotebookSettings>(
     initialState.settings ?? {},
   )
+  // A closed tab shows its SQL, so it opens in Edit and never in Fullscreen.
+  const [notebookMode, setNotebookModeState] = useState<NotebookMode>(
+    preview ? "edit" : (initialState.notebookMode ?? "edit"),
+  )
+  const [fullscreen, setFullscreenState] = useState(
+    !preview && (initialState.fullscreen ?? false),
+  )
 
   const focusedCellIdRef = useRef(focusedCellId)
   const maximizedCellIdRef = useRef(maximizedCellId)
   const settingsRef = useRef(settings)
+  const notebookModeRef = useRef(notebookMode)
+  const fullscreenRef = useRef(fullscreen)
   const activeCellQueryKeysRef = useRef<Map<string, QueryKey>>(new Map())
   const notebookRunIdRef = useRef(0)
   const liveActionsRef = useRef<LiveNotebookActions>(NOOP_LIVE_ACTIONS)
 
+  // One digest event per cell per typing burst, even if switching to Preview
+  // replaces the editor before the burst settles.
+  const sqlEditDigestTimersRef = useRef(new Map<string, number>())
+  const cancelSqlEditDigest = useCallback((cellId: string) => {
+    const timers = sqlEditDigestTimersRef.current
+    const timer = timers.get(cellId)
+    if (timer === undefined) return
+    window.clearTimeout(timer)
+    timers.delete(cellId)
+  }, [])
+  const scheduleSqlEditDigest = useCallback(
+    (cellId: string) => {
+      cancelSqlEditDigest(cellId)
+      const timers = sqlEditDigestTimersRef.current
+      const timer = window.setTimeout(() => {
+        timers.delete(cellId)
+        emitUserAction({ kind: "user_updated_cell", bufferId, cellId })
+      }, SQL_EDIT_DIGEST_DEBOUNCE_MS)
+      timers.set(cellId, timer)
+    },
+    [bufferId, cancelSqlEditDigest],
+  )
+  useLayoutEffect(() => {
+    const timers = sqlEditDigestTimersRef.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [bufferId])
+
   const { executeSingle } = useQueryExecution(settings.variables)
 
   const cellRefreshEngineRef = useRef<CellRefreshEngine | null>(null)
+
+  const readDocument = useCallback(
+    (): Omit<ViewParts, "cells"> => ({
+      settings: settingsRef.current,
+      maximizedCellId: maximizedCellIdRef.current,
+      focusedCellId: focusedCellIdRef.current,
+      notebookMode: notebookModeRef.current,
+      fullscreen: fullscreenRef.current,
+    }),
+    [],
+  )
 
   const {
     persistCells,
@@ -351,9 +432,7 @@ export const NotebookProvider: React.FC<{
   } = useNotebookPersistence({
     bufferId,
     updateBuffer,
-    focusedCellIdRef,
-    maximizedCellIdRef,
-    settingsRef,
+    readDocument,
     preview,
     flushRefreshSnapshots: () => {
       void cellRefreshEngineRef.current
@@ -575,18 +654,24 @@ export const NotebookProvider: React.FC<{
       run: (parts: ViewParts) => NotebookTransitionResult<T>,
     ): { result: T; persisted: Promise<void> } => {
       const cellsBefore = store.cellsRef.current
-      const out = run({
-        cells: cellsBefore,
-        settings: settingsRef.current,
-        maximizedCellId: maximizedCellIdRef.current,
-        focusedCellId: focusedCellIdRef.current,
-      })
+      const before = { ...readDocument(), cells: cellsBefore }
+      const out = run(before)
       const { parts } = out
+      if (parts === before) {
+        return { result: out.result, persisted: Promise.resolve() }
+      }
+      // The replacement grid reads its initial widths during render, before
+      // the old grid's unmount cleanup would commit a pending resize.
+      if (parts.notebookMode !== notebookModeRef.current) {
+        flushNotebookColumnSizing(bufferId)
+      }
       // Sync refs so a second transition in the same tick composes on top of
       // this one (cells is kept current by the store's setters).
       settingsRef.current = parts.settings
       maximizedCellIdRef.current = parts.maximizedCellId
       focusedCellIdRef.current = parts.focusedCellId
+      notebookModeRef.current = parts.notebookMode
+      fullscreenRef.current = parts.fullscreen
       // Close the old view's drawer before publishing cells, so a mode
       // change cannot remount a panel with an obsolete session. Maximizing
       // or restoring the same view keeps its draft.
@@ -600,16 +685,19 @@ export const NotebookProvider: React.FC<{
       setSettingsState(parts.settings)
       setMaximizedCellIdState(parts.maximizedCellId)
       setFocusedCellState(parts.focusedCellId)
+      setNotebookModeState(parts.notebookMode)
+      setFullscreenState(parts.fullscreen)
       const persisted = persistImmediately(parts.cells, true)
-      // A deleted cell's in-flight run is discarded, not cancelled: superseding
-      // it makes a late completion report the deletion instead of a cleared
-      // result. The transition reports deleted cells via cleanup, so every
-      // delete route (UI or agent) lands here rather than at each call site.
+      // The transition reports deleted cells via cleanup, so every delete
+      // route (UI or agent) clears pending work here. Supersede a deleted
+      // cell's run so a late completion reports deletion, not a cleared result.
       if (out.cleanup) {
         for (const cellId of out.cleanup.cellIds) {
+          cancelSqlEditDigest(cellId)
           abortCellRun(cellId, "cell_deleted")
           removeNotebookCellLayouts(bufferId, cellId)
           clearChartZoom(cellId)
+          clearChartLegends([cellId])
           clearSettingsDrawerSessions(cellId)
         }
       }
@@ -637,7 +725,15 @@ export const NotebookProvider: React.FC<{
       )
       return { result: out.result, persisted }
     },
-    [store, persistImmediately, bufferId, abortCellRun, noteResultMissing],
+    [
+      store,
+      readDocument,
+      persistImmediately,
+      bufferId,
+      cancelSqlEditDigest,
+      abortCellRun,
+      noteResultMissing,
+    ],
   )
 
   // A gesture sees its transition land at once; a failed document write only
@@ -676,6 +772,22 @@ export const NotebookProvider: React.FC<{
         ),
       ),
     [applyTransition, bufferId],
+  )
+
+  const setNotebookMode = useCallback(
+    (mode: NotebookMode) =>
+      applyTransition((parts) => {
+        const out = setNotebookModeTransition(parts, mode)
+        if (out.result && !preview) signalUserEdit(bufferId)
+        return out
+      }),
+    [applyTransition, bufferId, preview],
+  )
+
+  const setFullscreen = useCallback(
+    (enabled: boolean) =>
+      applyTransition((parts) => setFullscreenTransition(parts, enabled)),
+    [applyTransition],
   )
 
   const addCell = useCallback(
@@ -774,6 +886,7 @@ export const NotebookProvider: React.FC<{
     () => () => {
       resetChartEntryAnimation(bufferId)
       clearChartZooms(cellsRef.current.map((c) => c.id))
+      clearChartLegends(cellsRef.current.map((c) => c.id))
       cellsRef.current.forEach((c) => clearSettingsDrawerSessions(c.id))
     },
     [bufferId, cellsRef],
@@ -788,6 +901,7 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ) => {
       activeCellQueryKeysRef.current.set(cellId, queryKey)
       // A manual run always wins: cancel the cell's refresh round up front so
@@ -801,6 +915,7 @@ export const NotebookProvider: React.FC<{
           signal,
           expectFullValue,
           gate,
+          fromEdit,
         )
         if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
@@ -851,6 +966,7 @@ export const NotebookProvider: React.FC<{
       signal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ): Promise<CellRunOutcome> => {
       if (isBatchOwned(cellId, signal))
         return {
@@ -900,6 +1016,7 @@ export const NotebookProvider: React.FC<{
                 signal,
                 expectFullValue,
                 gate,
+                fromEdit,
               ).then(finish, (error: unknown) => {
                 track("error")
                 reject(error)
@@ -1030,10 +1147,13 @@ export const NotebookProvider: React.FC<{
     addCell,
     deleteCell,
     updateCell: store.updateCell,
+    scheduleSqlEditDigest,
     moveCellUp,
     moveCellDown,
     duplicateCell,
     runCell,
+    runCellFromEdit: (cellId, sql) =>
+      runCell(cellId, sql, undefined, false, undefined, true),
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
       if (isBatchOwned(cellId)) return Promise.resolve(false)
@@ -1078,9 +1198,10 @@ export const NotebookProvider: React.FC<{
     setCellPaneView,
     setFocusedCell,
     setMaximizedCellId,
+    setNotebookMode,
+    setFullscreen,
     getCellsSnapshot: () => store.cellsRef.current.slice(),
-    getSettings: () => ({ ...settingsRef.current }),
-    getMaximizedCellId: () => maximizedCellIdRef.current,
+    readDocument,
     readRefreshState: () => cellRefreshEngine.readRefreshState(),
     readResultStatus: (cellId) => resultHydration.statusOf(cellId),
     noteResultMissing,
@@ -1359,7 +1480,10 @@ export const NotebookProvider: React.FC<{
       settings,
       focusedCellId,
       maximizedCellId,
+      notebookMode,
+      fullscreen,
       runningCellIds: execution.runningCellIds,
+      firstRunCellIds: execution.firstRunCellIds,
       batchRun,
       batchSummary,
     }),
@@ -1368,7 +1492,10 @@ export const NotebookProvider: React.FC<{
       settings,
       focusedCellId,
       maximizedCellId,
+      notebookMode,
+      fullscreen,
       execution.runningCellIds,
+      execution.firstRunCellIds,
       batchRun,
       batchSummary,
     ],
@@ -1404,20 +1531,24 @@ export const NotebookProvider: React.FC<{
     <NotebookBufferIdContext.Provider value={bufferId}>
       <NotebookActionsContext.Provider value={actionsValue}>
         <NotebookStateContext.Provider value={stateValue}>
-          <CellRefreshProvider value={cellRefreshEngine}>
-            <CellVirtualizationProvider value={cellVirtualizationEngine}>
-              <CellResultHydrationProvider value={resultHydration}>
-                <ResultTrendProvider value={resultTrendStore}>
-                  {children}
-                  <SharedSqlConfirmationDialog
-                    confirmation={sharedConfirmation}
-                    onConfirm={() => sharedConfirmation?.respond(true)}
-                    onCancel={() => sharedConfirmation?.respond(false)}
-                  />
-                </ResultTrendProvider>
-              </CellResultHydrationProvider>
-            </CellVirtualizationProvider>
-          </CellRefreshProvider>
+          <NotebookModeContext.Provider value={notebookMode}>
+            <CellRefreshProvider value={cellRefreshEngine}>
+              <CellVirtualizationProvider value={cellVirtualizationEngine}>
+                <CellResultHydrationProvider value={resultHydration}>
+                  <ResultTrendProvider value={resultTrendStore}>
+                    <NotebookViewportScope cells={store.cells}>
+                      {children}
+                    </NotebookViewportScope>
+                    <SharedSqlConfirmationDialog
+                      confirmation={sharedConfirmation}
+                      onConfirm={() => sharedConfirmation?.respond(true)}
+                      onCancel={() => sharedConfirmation?.respond(false)}
+                    />
+                  </ResultTrendProvider>
+                </CellResultHydrationProvider>
+              </CellVirtualizationProvider>
+            </CellRefreshProvider>
+          </NotebookModeContext.Provider>
         </NotebookStateContext.Provider>
       </NotebookActionsContext.Provider>
     </NotebookBufferIdContext.Provider>

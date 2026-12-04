@@ -15,6 +15,7 @@ import {
 import {
   NotebookProvider,
   useNotebookActions,
+  useNotebookMode,
   type NotebookActions,
 } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
 import { db } from "../../../src/store/db"
@@ -36,6 +37,7 @@ import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
 import {
   beginNotebookMount,
   getController,
+  setNotebookModeTransition,
 } from "../../../src/utils/notebooks/notebookController"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
 import {
@@ -68,6 +70,13 @@ let editor!: EditorContext
 let actions!: NotebookActions
 let view!: NotebookViewState
 
+// Edit and Preview mount different cell trees in Notebook. Preserve that
+// remount boundary here while using the real grid and persistence.
+const ModeGrid = (props: React.ComponentProps<typeof ResultGridPanel>) => {
+  const mode = useNotebookMode()
+  return <ResultGridPanel key={mode} {...props} />
+}
+
 const stored = () => db.buffers.get(DASHBOARD)
 const panelId = () => view.cells.find((cell) => cell.name === PANEL)!.id
 const storedPanelValue = async () =>
@@ -94,7 +103,7 @@ const mount = async (result?: DqlQueryResult) => {
           <NotebookProvider bufferId={DASHBOARD} initialState={seed}>
             <Actions />
             {result && (
-              <ResultGridPanel
+              <ModeGrid
                 data={result}
                 statementKey="health"
                 runToken={1}
@@ -147,6 +156,14 @@ const mountHealthGrid = async () => {
     dataset: [[12]],
     count: 1,
   })
+  // Monitoring now opens in read-only Preview. Exercise the same grid and
+  // resize flush after switching to Edit, where resizing is allowed.
+  expect(
+    screen.queryByRole("separator", { name: "Resize column Rows" }),
+  ).not.toBeInTheDocument()
+  act(() => actions.setNotebookMode("edit"))
+  await enqueueBufferTask(DASHBOARD, () => Promise.resolve())
+  expect((await stored())?.templateId).toBe(monitoringTemplateId("table"))
   const resizer = await screen.findByRole("separator", {
     name: "Resize column Rows",
   })
@@ -229,6 +246,64 @@ beforeEach(async () => {
     },
   ])
   await db.editor_settings.add({ key: "activeBufferId", value: DASHBOARD })
+})
+
+describe("switching a notebook to Preview", () => {
+  it.each(["toolbar", "controller"] as const)(
+    "shows the pending keyboard resize on the first Preview render via %s",
+    async (route) => {
+      // Given an Edit-mode grid with a visible but not yet committed resize
+      const grid = await mountHealthGrid()
+      const timer = holdResizeDebounce()
+      const resizedWidth = grid.width() + 10
+      act(() => grid.resizer.focus())
+      fireEvent.keyDown(grid.resizer, { key: "ArrowRight" })
+      expect(grid.width()).toBe(resizedWidth)
+      expect(grid.savedWidth()).toBeUndefined()
+      expect(timer.isPending()).toBe(true)
+
+      // When Preview replaces Edit before the debounce fires
+      await act(async () => {
+        if (route === "toolbar") actions.setNotebookMode("preview")
+        else {
+          await getController(DASHBOARD)!.mutate((parts) =>
+            setNotebookModeTransition(parts, "preview"),
+          )
+        }
+      })
+
+      // Then the first read-only grid sees the new width, without a remount
+      expect(grid.resizer).not.toBeInTheDocument()
+      expect(grid.savedWidth()).toBe(resizedWidth)
+      expect(grid.width()).toBe(resizedWidth)
+      expect(timer.isPending()).toBe(false)
+    },
+  )
+
+  it("does not write a grid layout when no resize is pending", async () => {
+    // Given an untouched dashboard grid in Edit
+    const grid = await mountHealthGrid()
+    const initialWidth = grid.width()
+    const write = vi.spyOn(Storage.prototype, "setItem")
+    try {
+      // When switching to Preview without touching the grid
+      await act(async () => {
+        actions.setNotebookMode("preview")
+        await enqueueBufferTask(DASHBOARD, () => Promise.resolve())
+      })
+
+      // Then the layout and reusable template stay untouched
+      expect(grid.resizer).not.toBeInTheDocument()
+      expect(grid.width()).toBe(initialWidth)
+      expect(write).not.toHaveBeenCalledWith(
+        "notebook.grid.layout",
+        expect.anything(),
+      )
+      expect((await stored())?.templateId).toBe(monitoringTemplateId("table"))
+    } finally {
+      write.mockRestore()
+    }
+  })
 })
 
 // Closing an unedited dashboard deletes it for good, so the close must see an

@@ -5,12 +5,13 @@ description: Write and run tests for a QuestDB Web Console change so that its be
 
 # Web Console tests
 
-The goal: every behavior the change adds or alters against BASE is covered by a test that
+The goal: the behavior the change or finding names is covered by a test that
 fails when that behavior breaks, at the cheapest layer that can observe it,
 so a regression fails a test.
 
-Write the tests while you write the change. Use the dimensions below to
-choose meaningful cases for the behavior the change adds or alters.
+Write the tests while you write the change. The dimensions below are a
+reminder of risks to consider, not a checklist. A test covers only the
+case the change or finding names.
 
 ## Layers: which test for what
 
@@ -93,10 +94,7 @@ tests.
      QuestDB is running, use the jar from `test/e2e/questdb`; build the
      submodule only if its jar is missing. The isolated fallback is to build
      this checkout and run `node scripts/review-browser-env.mjs start --app . --dir <fresh-state-dir>`.
-     It starts QuestDB and preview on free ports. CI runs the console specs with HTTP auth
-     on, and specs that log in need it: to match, put
-     `QDB_HTTP_USER=admin QDB_HTTP_PASSWORD=quest` in the start command's environment
-     (the script's readiness checks send them). When done, run
+     It starts QuestDB and preview on free ports. When done, run
      `node scripts/review-browser-env.mjs stop --dir <same-state-dir>`.
      Never stop a server you reused.
   3. Set `CONSOLE_URL` to the checkout's dev URL or the script's `PREVIEW_URL`,
@@ -111,7 +109,9 @@ tests.
 
 ## Dimensions
 
-review-pr's Step 2.6 uses this list too.
+A reminder of risks to consider, not a checklist. A test covers only the
+case the change or finding names. review-pr's Step 2.6 uses this list
+the same way.
 
 - **Happy path.**
 - **Error:** a failed request, a server error, a rejected tool call.
@@ -132,8 +132,9 @@ review-pr's Step 2.6 uses this list too.
 ## Coverage
 
 When checking for gaps, run Vitest with its built-in coverage once and look
-at the reported uncovered files and lines. Check them against the Git diff
-and add tests for meaningful changed behavior that lacks a useful assertion.
+at the reported uncovered files and lines. Check them against the Git diff.
+Add a test only for a Critical gap (review-pr Step 2.6). Moderate and minor
+gaps are listed, not filled.
 No custom report, percentage target, or explanation for each uncovered line.
 Run the tests you add or change; do not rerun the full suite just for coverage.
 Cypress is not included in the Vitest report.
@@ -150,16 +151,29 @@ under test into the expectation.
 Write each test before the code it covers and see it fail. Assert the exact
 result - the rendered value, the rows, the SQL sent, the message, the
 persisted state - never only that something ran or did not throw. A test
-added to reach an uncovered line asserts what that line does, so that
+added for a Critical gap asserts what that line does, so that
 breaking the line fails the test.
 
 ## Class fixes
 
 A fix of a class of bug - every visual, every tool, every persisted field -
-comes with a table-driven or model-based test that iterates the registry or
-catalog, so that a new case without coverage fails. Write it against the old
-code first: the failing cases are marked `it.fails`, and the fix flips them
-to `it`.
+comes with one `it.each` table over the registry or catalog, in an existing
+test file, so that a new case without coverage fails. Do not add a new test
+file unless none covers the registry. Do not add a first `it.fails` stage.
+
+## Budget
+
+Zero or one test per fix. Prefer extending an existing test file,
+`describe`, or `it.each` table over creating a new file. A new feature
+gets the fewest tests that cover its main behavior and main error path.
+Across the PR, test lines should not exceed production lines without a
+stated reason.
+
+Before writing a test, ask: would a regression here be caught by an
+existing test or typecheck, or be obvious to a user at once? Would it
+cost data, money, security, or a broken console? Write a test only when
+a regression would slip through silently and matter. Otherwise write
+none and say why in one line.
 
 ## Style
 

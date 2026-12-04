@@ -4,6 +4,7 @@ import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import { buildEchartsOption } from "../CellChart/buildEchartsOption"
+import { FULL_ZOOM_WINDOW, type ZoomValues } from "../CellChart/chartZoomWindow"
 import {
   ChartRenderer,
   type ChartRendererHandle,
@@ -29,12 +30,21 @@ import { useChartLoading } from "../cells/useChartLoading"
 import {
   getChartZoom,
   setChartZoom,
+  type StoredChartZoom,
 } from "../cellVirtualization/chartZoomStore"
+import {
+  getChartLegend,
+  setChartLegend,
+} from "../cellVirtualization/chartLegendStore"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import type { ChartSettingsTelemetry } from "../CellChart/chartSettingsTelemetry"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookMode,
+} from "../NotebookProvider"
 import { PaneEmptyState } from "../PaneEmptyState"
 
 const NO_RESULTS: QueryExecResult[] = []
@@ -99,7 +109,6 @@ const VisuallyHiddenStatus = styled.span`
 
 type Props = {
   cell: NotebookCell
-  isFocused: boolean
   refreshIntervalMs: number | undefined
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
@@ -107,7 +116,6 @@ type Props = {
 
 export const DrawCanvas: React.FC<Props> = ({
   cell,
-  isFocused,
   refreshIntervalMs,
   onConfigChange,
   onRetryUnmountWhileFocused,
@@ -156,14 +164,12 @@ export const DrawCanvas: React.FC<Props> = ({
       "Chart settings were updated by the assistant. Reopen chart configuration to edit.",
   })
   const bufferId = useNotebookBufferId()
+  const previewing = useNotebookMode() === "preview"
   const drawState = useCellFetchSelector(cell.id, selectDrawState, shallowEqual)
   const { loading } = useChartLoading(cell)
 
-  const [zoomStart, setZoomStart] = useState(
-    () => getChartZoom(cell.id)?.start ?? 0,
-  )
-  const [zoomEnd, setZoomEnd] = useState(
-    () => getChartZoom(cell.id)?.end ?? 100,
+  const [zoom, setZoom] = useState<StoredChartZoom>(
+    () => getChartZoom(cell.id) ?? FULL_ZOOM_WINDOW,
   )
 
   const chartRendererRef = useRef<ChartRendererHandle | null>(null)
@@ -191,26 +197,37 @@ export const DrawCanvas: React.FC<Props> = ({
     if (drawnOnce) updateCell(cell.id, { deferInitialDraw: undefined })
   }, [drawnOnce, cell.id, updateCell])
 
-  const handleZoomChange = useCallback(
-    (start: number, end: number) => {
-      setZoomStart(start)
-      setZoomEnd(end)
-      setChartZoom(cell.id, start, end)
-    },
-    [cell.id],
-  )
-
-  const handleResetZoom = useCallback(() => {
-    chartRendererRef.current?.resetZoom()
-    setZoomStart(0)
-    setZoomEnd(100)
-    setChartZoom(cell.id, 0, 100)
-  }, [cell.id])
-
   const resolution = useMemo(
     () => resolveDraw(queries, results, cell.chartConfig),
     [queries, results, cell.chartConfig],
   )
+  const option = useMemo(
+    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
+    [resolution],
+  )
+  const xAxis = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
+  const xAxisKey = JSON.stringify([resolution.chart.xColumn, xAxis?.type])
+  // Raw drag bounds belong to the axis that produced them. For a new axis,
+  // start a fresh ECharts instance and carry over only the percentage window.
+  const zoomToRestore =
+    zoom.values && zoom.xAxisKey !== xAxisKey
+      ? { start: zoom.start, end: zoom.end }
+      : zoom
+
+  const handleZoomChange = useCallback(
+    (start: number, end: number, values?: ZoomValues) => {
+      const axisValues = values ? { values, xAxisKey } : undefined
+      setZoom({ start, end, ...axisValues })
+      setChartZoom(cell.id, start, end, axisValues)
+    },
+    [cell.id, xAxisKey],
+  )
+
+  const handleResetZoom = useCallback(() => {
+    chartRendererRef.current?.resetZoom()
+    setZoom(FULL_ZOOM_WINDOW)
+    setChartZoom(cell.id, 0, 100)
+  }, [cell.id])
 
   // The refresh replaces the cancelled state, and Retry with it; a focused
   // Retry hands its focus on first, like the Stop button does on unmount.
@@ -224,9 +241,13 @@ export const DrawCanvas: React.FC<Props> = ({
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
-  const option = useMemo(
-    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
-    [resolution],
+  const getLegendSelection = useCallback(
+    () => getChartLegend(cell.id),
+    [cell.id],
+  )
+  const handleLegendSelect = useCallback(
+    (selected: Record<string, boolean>) => setChartLegend(cell.id, selected),
+    [cell.id],
   )
 
   const hasSeries =
@@ -307,26 +328,30 @@ export const DrawCanvas: React.FC<Props> = ({
       ) : (
         <Canvas data-hook="draw-canvas">
           <ChartRenderer
+            key={xAxisKey}
             ref={chartRendererRef}
             option={option}
             onZoomChange={handleZoomChange}
-            isFocused={isFocused}
+            getLegendSelection={getLegendSelection}
+            onLegendSelect={handleLegendSelect}
             animate={animatesAt(refreshIntervalMs)}
-            zoomWindow={{ start: zoomStart, end: zoomEnd }}
+            zoomWindow={zoomToRestore}
           />
         </Canvas>
       )}
-      <ChartSettingsDrawer
-        open={settingsDrawer.open}
-        appearInPlace={settingsDrawer.appearInPlace}
-        onClose={settingsDrawer.close}
-        initialDraft={settingsDrawer.initialDraft}
-        onDraftChange={settingsDrawer.keepDraft}
-        tabs={resolution.tabs}
-        config={resolution.effectiveConfig}
-        onSave={onConfigChange}
-        telemetry={notebookChartSettingsTelemetry}
-      />
+      {!previewing && (
+        <ChartSettingsDrawer
+          open={settingsDrawer.open}
+          appearInPlace={settingsDrawer.appearInPlace}
+          onClose={settingsDrawer.close}
+          initialDraft={settingsDrawer.initialDraft}
+          onDraftChange={settingsDrawer.keepDraft}
+          tabs={resolution.tabs}
+          config={resolution.effectiveConfig}
+          onSave={onConfigChange}
+          telemetry={notebookChartSettingsTelemetry}
+        />
+      )}
     </Wrapper>
   )
 }

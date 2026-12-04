@@ -110,6 +110,7 @@ export const openMonitoringDashboard = (
       cellsToRunAfterApply(buffer.notebookViewState?.cells ?? []).map(
         (cell) => cell.id,
       ),
+      abort.signal,
     )
     return { buffer, outcome: "created", runs }
   }

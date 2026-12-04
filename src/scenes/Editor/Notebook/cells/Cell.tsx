@@ -27,10 +27,7 @@ import { exceedsCellLineLimit } from "../../../../store/notebook"
 import { useCellSelectionDecoration } from "./useCellSelectionDecoration"
 import { useMonacoCellEditor } from "./useMonacoCellEditor"
 import { useCellReveal } from "./useCellReveal"
-import {
-  emitUserAction,
-  signalUserEdit,
-} from "../../../../utils/notebooks/notebookAIBridge"
+import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { toast } from "../../../../components/Toast"
 import {
   autoRefreshIntervalMs,
@@ -92,7 +89,7 @@ const EditorContainer = styled.div<{ $spotlight: boolean }>`
         `}
 `
 
-const BottomSlot = styled.div<{ $spotlight: boolean }>`
+export const BottomSlot = styled.div<{ $spotlight: boolean }>`
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -143,9 +140,15 @@ const CellInner: React.FC<Props> = ({
   isMaximized,
   isRunning,
 }) => {
-  const { setCellChartConfig, clearCellResult, updateCell, setFocusedCell } =
-    useNotebookActions()
-  const { batchRun } = useNotebookState()
+  const {
+    setCellChartConfig,
+    clearCellResult,
+    updateCell,
+    scheduleSqlEditDigest,
+    setFocusedCell,
+  } = useNotebookActions()
+  const { batchRun, firstRunCellIds } = useNotebookState()
+  const isGridLoading = firstRunCellIds.has(cell.id)
   const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
   const inBatch = batchIndex !== -1
   const theme = useTheme()
@@ -305,19 +308,14 @@ const CellInner: React.FC<Props> = ({
       editorRef.current?.getContentHeight() ?? null
   }, [editorRef])
 
-  const {
-    runAll,
-    runSingleFromEditor,
-    runSingleFromResult,
-    handleDrawClick,
-    isGridLoading,
-  } = useCellRunActions({
-    cell,
-    isRunning,
-    editorRef,
-    applyHighlight,
-    clearHighlight,
-  })
+  const { runAll, runSingleFromEditor, runSingleFromResult, handleDrawClick } =
+    useCellRunActions({
+      cell,
+      isRunning,
+      editorRef,
+      applyHighlight,
+      clearHighlight,
+    })
 
   // Stop exists for the first run or the first chart fetch only: a refresh
   // keeps its rows or frame on screen and never locks the cell.
@@ -325,29 +323,6 @@ const CellInner: React.FC<Props> = ({
     !inBatch && (isDrawMode ? chartStopVisible : isGridLoading)
 
   const isExternalSyncRef = useRef(false)
-
-  // 500 ms-debounced — one event per cell per typing burst keeps the digest tiny.
-  const updateEmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const scheduleUpdateEvent = useCallback(() => {
-    if (updateEmitTimerRef.current !== null) {
-      clearTimeout(updateEmitTimerRef.current)
-    }
-    updateEmitTimerRef.current = setTimeout(() => {
-      updateEmitTimerRef.current = null
-      emitUserAction({
-        kind: "user_updated_cell",
-        bufferId: bufferIdForEvents,
-        cellId: cell.id,
-      })
-    }, 500)
-  }, [bufferIdForEvents, cell.id])
-  useEffect(() => {
-    return () => {
-      if (updateEmitTimerRef.current !== null) {
-        clearTimeout(updateEmitTimerRef.current)
-      }
-    }
-  }, [])
 
   const handleEditorChange = useCallback(
     (value: string | undefined) => {
@@ -363,9 +338,9 @@ const CellInner: React.FC<Props> = ({
       const viewState = editorRef.current?.saveViewState() ?? undefined
       updateCell(cell.id, { value, editorViewState: viewState })
       signalUserEdit(bufferIdForEvents)
-      scheduleUpdateEvent()
+      scheduleSqlEditDigest(cell.id)
     },
-    [cell.id, bufferIdForEvents, updateCell, editorRef, scheduleUpdateEvent],
+    [cell.id, bufferIdForEvents, updateCell, editorRef, scheduleSqlEditDigest],
   )
 
   // <Editor defaultValue> only seeds on mount — push external edits (AI

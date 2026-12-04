@@ -17,7 +17,7 @@ import {
   cancelNotebookMount,
 } from "../../../../src/utils/notebooks/notebookController"
 import { questExecution } from "../../../../src/utils/questdb/queryExecution"
-import type { Client } from "../../../../src/utils/questdb/client"
+import { Client, type QueryId } from "../../../../src/utils/questdb/client"
 import * as QuestDB from "../../../../src/utils/questdb/types"
 
 // The console's open notebook, mounted the way scenes/Editor/Notebook mounts
@@ -41,10 +41,15 @@ export type HeldServer = {
   completeQuery: (index: number, error?: string) => void
 }
 
-export const holdServer = (): HeldServer => {
+export const holdServer = (
+  mapResult?: (
+    result: QuestDB.QueryRawResult,
+    index: number,
+  ) => QuestDB.QueryRawResult,
+): HeldServer => {
   const validationAnswers: Array<() => void> = []
   const queryAnswers: Array<(error?: string) => void> = []
-  const queryFailures = new Map<string, () => void>()
+  const queryFailures = new Map<QueryId, () => void>()
   const validations: string[] = []
   const queries: string[] = []
   let validationsAnswered = false
@@ -53,44 +58,72 @@ export const holdServer = (): HeldServer => {
     columns: [{ name: "x", type: "INT" }],
     timestamp: -1,
   })
-  const quest = {
-    validateQuery: (sql: string, signal?: AbortSignal) =>
-      new Promise((resolve, reject) => {
-        validations.push(sql)
-        if (validationsAnswered) {
-          resolve(dql(sql))
-          return
-        }
-        validationAnswers.push(() => resolve(dql(sql)))
-        signal?.addEventListener("abort", () => reject(aborted()), {
-          once: true,
-        })
-      }),
-    queryRaw: (sql: string) => {
-      const queryId = `q${queries.length + 1}`
-      queries.push(sql)
-      const promise = new Promise((resolve, reject) => {
-        queryAnswers.push((error) =>
-          resolve(
-            error === undefined
-              ? {
-                  type: QuestDB.Type.DQL,
-                  query: sql,
-                  columns: [{ name: "x", type: "INT" }],
-                  dataset: [[1]],
-                  count: 1,
-                  timings: { compiler: 0, count: 0, execute: 0, fetch: 0 },
-                }
-              : { type: QuestDB.Type.ERROR, query: sql, error, position: 0 },
-          ),
-        )
-        // The client fails the request once it is aborted, as a fetch does.
-        queryFailures.set(queryId, () => reject(aborted()))
+  const quest = new Client()
+  quest.validateQuery = (sql, signal) =>
+    new Promise((resolve, reject) => {
+      validations.push(sql)
+      if (validationsAnswered) {
+        resolve(dql(sql))
+        return
+      }
+      validationAnswers.push(() => resolve(dql(sql)))
+      signal?.addEventListener("abort", () => reject(aborted()), {
+        once: true,
       })
-      return { promise, queryId }
-    },
-    abort: vi.fn((queryId: string) => queryFailures.get(queryId)?.()),
-  } as unknown as Client
+    })
+
+  function queryRaw(
+    sql: string,
+    options: QuestDB.Options & { cancellable: true },
+  ): { promise: Promise<QuestDB.QueryRawResult>; queryId: QueryId }
+  function queryRaw(
+    sql: string,
+    options?: QuestDB.Options,
+  ): Promise<QuestDB.QueryRawResult>
+  function queryRaw(sql: string, options?: QuestDB.Options) {
+    const index = queries.length
+    const queryId: QueryId = index + 1
+    queries.push(sql)
+    const held = new Promise<QuestDB.QueryRawResult>((resolve, reject) => {
+      queryAnswers.push((error) => {
+        queryFailures.delete(queryId)
+        resolve(
+          error === undefined
+            ? {
+                type: QuestDB.Type.DQL,
+                query: sql,
+                columns: [{ name: "x", type: "INT" }],
+                dataset: [[1]],
+                count: 1,
+                error: undefined,
+                notice: undefined,
+                timings: {
+                  compiler: 0,
+                  authentication: 0,
+                  count: 0,
+                  execute: 0,
+                  fetch: 0,
+                },
+              }
+            : { type: QuestDB.Type.ERROR, query: sql, error, position: 0 },
+        )
+      })
+      // The client fails the request once it is aborted, as a fetch does.
+      queryFailures.set(queryId, () => {
+        queryFailures.delete(queryId)
+        reject(aborted())
+      })
+    })
+    const promise = mapResult
+      ? held.then((result) => mapResult(result, index))
+      : held
+    return options?.cancellable ? { promise, queryId } : promise
+  }
+  quest.queryRaw = queryRaw
+  quest.abort = vi.fn((queryId?: QueryId) => {
+    if (queryId === undefined) queryFailures.forEach((fail) => fail())
+    else queryFailures.get(queryId)?.()
+  })
   return {
     quest,
     validations,

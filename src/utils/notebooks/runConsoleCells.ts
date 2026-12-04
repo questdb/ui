@@ -88,24 +88,25 @@ export const consoleRunVerdict = (
 // user (requestCellRun), and nothing is announced as the agent's.
 const CONSOLE_RUN_GATE: RunCellGate = { kind: "autoRun", initiator: "user" }
 
-const runOnce = (bufferId: number, cellIds: string[]) =>
+const runOnce = (bufferId: number, cellIds: string[], signal?: AbortSignal) =>
   runCellsAfterApply(
     bufferId,
     cellIds.map((cellId) => ({ cellId })),
-    undefined,
+    signal,
     CONSOLE_RUN_GATE,
   )
 
 // The console's own automatic run of a notebook's cells (example dashboards,
-// the Schema "Query" notebook, imported notebooks): every cell runs at once,
+// the Schema "Query" notebook, imported notebooks, monitoring dashboards): every cell runs at once,
 // in the open notebook or in the background, and a cell whose verdict is
 // "retry" runs once more, in the notebook as it is by then. Resolves each
 // cell's final outcome, in the order asked.
 export const runConsoleCells = async (
   bufferId: number,
   cellIds: string[],
+  signal?: AbortSignal,
 ): Promise<CellRunOutcome[]> => {
-  const outcomes = await runOnce(bufferId, cellIds)
+  const outcomes = await runOnce(bufferId, cellIds, signal)
   const retryAt = outcomes.flatMap((outcome, index) =>
     consoleRunVerdict(outcome) === "retry" ? [index] : [],
   )
@@ -113,6 +114,7 @@ export const runConsoleCells = async (
   const retried = await runOnce(
     bufferId,
     retryAt.map((index) => outcomes[index].cellId),
+    signal,
   )
   const final = [...outcomes]
   retryAt.forEach((index, at) => {

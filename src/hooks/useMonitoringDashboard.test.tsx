@@ -360,7 +360,7 @@ describe("monitoring telemetry", () => {
     )
     expect(mocks.error.mock.calls).toEqual([
       [
-        "5 monitoring cells could not run. Review the affected cells in the notebook for any errors. For cells that could not be validated, check your connection to QuestDB and run them again.",
+        "5 monitoring cells could not run. Review the affected cells in the notebook for any errors. For cells that could not be validated, check your connection to QuestDB, then use Edit → Run cell in the notebook to retry.",
       ],
     ])
     expect(mocks.editor.setActiveBuffer).toHaveBeenCalledTimes(1)
@@ -393,7 +393,7 @@ describe("monitoring telemetry", () => {
         deniedCode: "classify_failed" as const,
       })),
       toast:
-        "2 monitoring cells could not run. Check your connection to QuestDB, then run the affected cells again in the notebook.",
+        "2 monitoring cells could not run. Check your connection to QuestDB, then use Edit → Run cell in the notebook to retry.",
     },
   ])(
     "reports $label without assuming the cell has an error",
