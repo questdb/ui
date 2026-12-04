@@ -26,10 +26,7 @@ import {
   isRefreshable,
   tokenRefresh,
 } from "../../../src/utils/questdb/tokenRefresh"
-import type {
-  QwpQueryOutcome,
-  QwpQueryRequest,
-} from "../../../src/utils/questdb/qwp/transport"
+import { createBrowserQwpTransport } from "../../../src/utils/questdb/qwp"
 import {
   SettingsProvider,
   useSettings,
@@ -37,6 +34,17 @@ import {
 import { ThemeProvider } from "styled-components"
 import { darkTheme } from "../../../src/theme"
 import { UNFINISHED_WRITES_TOAST_ID } from "../../../src/modules/OAuth2/views/unfinishedWritesWarning"
+
+const { connectQwpBrowserEgress } = vi.hoisted(() => ({
+  connectQwpBrowserEgress: vi.fn<
+    [options: Record<string, unknown>, signal?: AbortSignal],
+    Promise<unknown>
+  >(),
+}))
+vi.mock("@questdb/browser-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@questdb/browser-client")>()),
+  connectQwpBrowserEgress,
+}))
 
 const mocks = vi.hoisted(() => ({
   settings: {} as Settings,
@@ -1886,14 +1894,6 @@ describe("AuthProvider bearer expiry", () => {
 
 describe("AuthProvider cookie session at sign-in", () => {
   const startSession = "exec?query=select 2&session=true"
-  const sentQueries = () =>
-    vi
-      .mocked(fetch)
-      .mock.calls.map(([url]) =>
-        typeof url === "string" && url.startsWith("exec?")
-          ? new URLSearchParams(url.split("?")[1]).get("query")
-          : null,
-      )
   const asksForSession = ([url]: unknown[]) =>
     url !== startSession &&
     String(url).startsWith("exec?") &&
@@ -1936,9 +1936,10 @@ describe("AuthProvider cookie session at sign-in", () => {
     },
   )
 
-  it("sends SQL over QWP only once the server has answered the sign-in's session request", async () => {
+  it("authenticates QWP connections with the sign-in's bearer, not the cookie the browser holds", async () => {
     // Given a sign-in whose session request the server has not answered yet,
-    // while the browser may still hold the cookie of another session
+    // while the browser may hold the cookie of another user's session, as
+    // after a sign-in in another tab
     const session = Promise.withResolvers<Response>()
     vi.mocked(fetch).mockImplementation((url) =>
       url === "/token"
@@ -1947,49 +1948,29 @@ describe("AuthProvider cookie session at sign-in", () => {
           ? session.promise
           : Promise.resolve(new Response(JSON.stringify({ ddl: "OK" }))),
     )
-    const qwp = {
-      execute: vi.fn((request: QwpQueryRequest) => {
-        request.onSend()
-        return Promise.resolve<QwpQueryOutcome>({
-          kind: "statement",
-          operationType: 0,
-        })
-      }),
-      noteHttpSuccess: vi.fn(),
-      reset: vi.fn(),
-    }
-    questClient.setQwpTransport(qwp)
+    connectQwpBrowserEgress.mockReturnValue(new Promise(() => {}))
+    questClient.setQwpTransport(
+      createBrowserQwpTransport(() => questClient.currentAuthorization()),
+    )
     try {
       await mount()
       expect(fetch).toHaveBeenCalledWith(startSession, expect.anything())
 
-      // When the console sends SQL
-      await act(async () => {
-        await questClient.queryRaw("SELECT 98")
-      })
-
-      // Then it goes over HTTP, which sends the sign-in's bearer: a QWP
-      // connection would authenticate with whatever cookie the browser holds
-      expect(qwp.execute).not.toHaveBeenCalled()
-      expect(sentQueries()).toContain("SELECT 98")
-
-      // When the server opens the session, and the console sends SQL
-      await act(async () => {
-        session.resolve(new Response(JSON.stringify({ ddl: "OK" })))
-        await session.promise
-      })
+      // When the console sends SQL, and opens its first QWP connection
       await act(async () => {
         await questClient.queryRaw("SELECT 99")
       })
 
-      // Then QWP runs it
-      expect(qwp.execute).toHaveBeenCalledOnce()
-      expect(qwp.execute).toHaveBeenCalledWith(
-        expect.objectContaining({ sql: "SELECT 99" }),
-      )
-      expect(sentQueries()).not.toContain("SELECT 99")
+      // Then the connection offers the sign-in's bearer, which the server
+      // authenticates instead of any cookie
+      expect(connectQwpBrowserEgress).toHaveBeenCalledOnce()
+      expect(connectQwpBrowserEgress.mock.calls[0][0]).toMatchObject({
+        auth: { type: "bearer", token: initialToken.access_token },
+      })
+      session.resolve(new Response(JSON.stringify({ ddl: "OK" })))
     } finally {
       questClient.setQwpTransport(undefined)
+      connectQwpBrowserEgress.mockReset()
     }
   })
 })

@@ -170,9 +170,6 @@ export class Client {
   // queries sent together don't open sessions that immediately replace each
   // other.
   private _lostCookieSession?: { sessionId: number; reopening: boolean }
-  // The SSO sign-in's request that opens its cookie session, until the server
-  // answers it.
-  private _openingCookieSession?: { sessionId: number }
   private commonHeaders: Record<string, string> = {}
   // SQL runs over QWP when set, and over `/exec` where QWP cannot serve it.
   private qwp?: QwpQueryTransport
@@ -192,7 +189,10 @@ export class Client {
     this.refreshTokenMethod = undefined
   }
 
-  private currentAuthorization() {
+  // The Authorization value this tab's requests carry: the bearer of its SSO
+  // sign-in, or the credential of its password sign-in, which another tab's
+  // sign-in does not change. QWP connections authenticate with it as well.
+  currentAuthorization() {
     const payload = authSessionState.getAuthPayload()
     return payload
       ? getBearerAuthorization(payload)
@@ -505,48 +505,19 @@ export class Client {
     }
   }
 
-  // An SSO sign-in opens its cookie session with a request of its own. If
-  // the server did not authorize it, no session was opened, and the console
-  // may renew its bearer before any SQL request is rejected: the next SQL
-  // request of this login asks for one, as after any other 401.
+  // AuthProvider opens the cookie session of an SSO sign-in with a request of
+  // its own. If the server did not authorize it, no session was opened, and
+  // the console may renew its bearer before any SQL request is rejected: the
+  // next SQL request of this login asks for one, as after any other 401.
   noteCookieSessionNotOpened(session: AuthSession) {
     this.noteCookieSessionLost(session)
   }
 
-  // Opens the cookie session of an SSO sign-in with the sign-in's bearer.
-  // Downloads and QWP connections authenticate with that session alone. Until
-  // the server answers, the browser holds no session cookie, or the cookie of
-  // an earlier session, which may be another user's, so SQL goes over HTTP,
-  // with the bearer. Call it in the task that installs the sign-in's token,
-  // before the console sends SQL.
-  async startCookieSession(authorization: string) {
-    const session = authSessionState.capture()
-    const opening = { sessionId: authSessionState.getSessionId() }
-    this._openingCookieSession = opening
-    // The server opens the session once it has authorized the request, even
-    // if the SQL then fails.
-    const opened = await fetch(`exec?query=select 2&session=true`, {
-      headers: { Authorization: authorization },
-    }).then(
-      (response) => response.ok || response.status === 400,
-      () => false,
-    )
-    if (!opened) this.noteCookieSessionNotOpened(session)
-    if (this._openingCookieSession === opening)
-      this._openingCookieSession = undefined
-  }
-
-  private isOpeningCookieSession() {
-    return (
-      this._openingCookieSession?.sessionId === authSessionState.getSessionId()
-    )
-  }
-
   // Downloads authenticate with the cookie session alone. QuestDB extends the
-  // session with each HTTP request that carries the cookie, but a QWP
-  // connection carries it only when it opens, so the session can expire while
-  // the console runs SQL. Before a download, a request with the login's
-  // credential extends the session, or opens a new one if it has expired.
+  // session with each HTTP request that carries the cookie, but not with SQL
+  // over QWP, so the session can expire while the console runs SQL. Before a
+  // download, a request with the login's credential extends the session, or
+  // opens a new one if it has expired.
   async ensureCookieSession() {
     // Without authentication, downloads need no session.
     if (!authSessionState.isAuthenticated()) return
@@ -861,15 +832,13 @@ export class Client {
     let reopenSession = false
     // A column projection, the `variables` parameter and the cookie session
     // are `/exec` features. A lost cookie session is reopened by the next SQL
-    // request over HTTP; downloads depend on it. A QWP connection opened
-    // before the sign-in's cookie session would authenticate with another.
+    // request over HTTP; downloads depend on it.
     if (
       this.qwp &&
       queryOptions.cols === undefined &&
       queryOptions.variables === undefined &&
       queryOptions.session === undefined &&
-      !this.canReopenCookieSession() &&
-      !this.isOpeningCookieSession()
+      !this.canReopenCookieSession()
     ) {
       const qwp = await this._executeQwp(
         this.qwp,
@@ -893,8 +862,8 @@ export class Client {
       timings: true,
       version: API_VERSION,
       ...queryOptions,
-      // QWP connections authenticate with the cookie session; a failed
-      // connection may have found it gone.
+      // QWP connections without a token authenticate with the cookie session;
+      // a failed connection may have found it gone.
       ...(reopenSession && authSessionState.isAuthenticated()
         ? { session: true }
         : {}),

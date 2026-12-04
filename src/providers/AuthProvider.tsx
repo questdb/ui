@@ -372,8 +372,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           "authorization_code",
         )
         if (installed) {
-          // With no await before it: the console renders after this task,
-          // and sends no SQL over QWP until this request is answered.
           await startServerSession(installed)
         }
       } else if (oauth2Error.error) {
@@ -441,9 +439,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }
 
   const startServerSession = async (tokenResponse: AuthPayload) => {
+    // execute a simple query with session=true
     const authorization = getBearerAuthorization(tokenResponse)
     if (!authorization) return
-    await questClient.startCookieSession(authorization)
+    const session = authSessionState.capture()
+    // Downloads authenticate only with this cookie session. The server opens
+    // it once it has authorized the request, even if the SQL then fails.
+    const opened = await fetch(`exec?query=select 2&session=true`, {
+      headers: { Authorization: authorization },
+    }).then(
+      (response) => response.ok || response.status === 400,
+      () => false,
+    )
+    if (!opened) questClient.noteCookieSessionNotOpened(session)
   }
 
   const destroyServerSession = () => {

@@ -40,8 +40,8 @@ export type QwpQueryOutcome =
   /**
    * Nothing reached the server, or the console cannot render the result:
    * run the request over HTTP. After a failed QWP connection, the request
-   * reopens the cookie session that authenticates QWP connections, and
-   * reports its success with `noteHttpSuccess()`.
+   * reopens the cookie session, which authenticates the QWP connections that
+   * offer no token, and reports its success with `noteHttpSuccess()`.
    */
   | { kind: "unavailable"; reopenSession: boolean }
 
@@ -118,7 +118,8 @@ type State =
   | "probing"
   | "ready"
   // A connection failed. Requests use HTTP and reopen the cookie session
-  // until one succeeds; a stale session cookie fails QWP upgrades.
+  // until one succeeds; a stale session cookie fails the QWP upgrades that
+  // offer no token.
   | "reopening"
   // QWP does not work here, while HTTP does: a proxy without WebSocket
   // support, or a server without QUERY_DETAILS.

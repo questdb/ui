@@ -362,34 +362,20 @@ describe("Client over QWP", () => {
     expect(requestedUrl(fetchMock).searchParams.get("session")).toBe("true")
   })
 
-  it("uses QWP for a later login while an ended sign-in's session request is pending", async () => {
-    // Given an SSO sign-in whose session request the server has not answered
+  it("gives QWP connections the credential of this tab's sign-in", () => {
+    // Given a tab signed in with a password, whose requests carry its REST token
+    const client = new Client()
+    client.setCommonHeaders({ Authorization: "Bearer rest-token" })
+    expect(client.currentAuthorization()).toBe("Bearer rest-token")
+
+    // When the tab signs in with SSO instead
     authSessionState.setAuthPayload({
-      access_token: "token",
+      access_token: "sso-token",
       token_type: "Bearer",
     } as AuthPayload)
-    const sessionRequest = Promise.withResolvers<Response>()
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => sessionRequest.promise),
-    )
-    const qwp = transport(() =>
-      Promise.resolve({ kind: "statement", operationType: 0 }),
-    )
-    const client = clientWith(qwp)
-    const started = client.startCookieSession("Bearer token")
 
-    // When that login ends, and the next one sends SQL
-    authSessionState.endSession()
-    authSessionState.markNonSSOAuthenticated()
-    await client.queryRaw("select 1")
-
-    // Then QWP runs it: the pending request opens no session of this login
-    expect(qwp.execute).toHaveBeenCalledWith(
-      expect.objectContaining({ sql: "select 1" }),
-    )
-    sessionRequest.resolve(execResponse({ ddl: "OK" }))
-    await started
+    // Then its connections carry the SSO bearer, as its HTTP requests do
+    expect(client.currentAuthorization()).toBe("Bearer sso-token")
   })
 
   it("ends a query with the session that started it", async () => {

@@ -81,7 +81,11 @@ app build or QuestDB server. Each category also has its own command above.
 
 The console runs SQL over QWP, QuestDB's binary WebSocket protocol, through
 `@questdb/browser-client`. The connections use the `/read/v1` endpoint beside
-`exec`, and authenticate with the cookie session that sign-in opens.
+`exec`, and each one authenticates as the login of its tab. An SSO sign-in's
+token, or the REST token of a password sign-in, travels in the WebSocket
+subprotocol, so a session cookie, which every tab shares, cannot decide who the
+SQL runs as. The browser's own Basic authentication and the password sign-in
+of the open-source edition, which has a single user, use the cookie session.
 
 Until a connection has worked, queries go to `exec` while the console opens
 one in the background. A query also goes to `exec` when QWP cannot serve it,

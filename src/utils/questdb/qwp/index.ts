@@ -13,16 +13,29 @@ export const qwpEgressUrl = (base: string) => {
   return url
 }
 
+const BEARER = /^Bearer (\S+)$/i
+
 /**
- * Opens QWP query connections from the console's page. The browser sends the
- * console's cookie session with each upgrade, as it does with `exec`
- * requests, so a connection runs as the signed-in user.
+ * Opens QWP query connections from the console's page, each authenticated as
+ * the login of this tab. `authorization` returns the `Authorization` value its
+ * SQL carries over HTTP, read again for every connection, so it can be renewed.
+ *
+ * A token, the SSO sign-in's or the REST token of a password sign-in, travels
+ * in the WebSocket subprotocol, and the server ignores the session cookie. Every
+ * tab of the console's origin shares that cookie, and another tab may have
+ * signed in as another user. Without a token, under the browser's own Basic
+ * authentication and the single user of the open-source edition, the browser
+ * sends the cookie session with each upgrade, as it does with `exec` requests.
  */
-export const createBrowserQwpTransport = () =>
-  new QwpTransport((signal) =>
-    connectQwpBrowserEgress(
+export const createBrowserQwpTransport = (
+  authorization: () => string | undefined,
+) =>
+  new QwpTransport((signal) => {
+    const token = BEARER.exec(authorization() ?? "")?.[1]
+    return connectQwpBrowserEgress(
       {
         url: qwpEgressUrl(document.baseURI),
+        ...(token ? { auth: { type: "bearer" as const, token } } : {}),
         // A lost connection fails its query rather than running it again:
         // a statement the console sent must not execute twice.
         reconnect: false,
@@ -32,5 +45,5 @@ export const createBrowserQwpTransport = () =>
         connectTimeoutMs: 10_000,
       },
       signal,
-    ),
-  )
+    )
+  })

@@ -65,8 +65,12 @@ import {
   ThemeModeProvider,
 } from "./providers"
 
-// Console SQL runs over QWP, and over HTTP where QWP is not available.
-if (isQwpEnabled()) questClient.setQwpTransport(createBrowserQwpTransport())
+// Console SQL runs over QWP, and over HTTP where QWP is not available. QWP
+// connections authenticate with the credential this tab's HTTP requests carry.
+if (isQwpEnabled())
+  questClient.setQwpTransport(
+    createBrowserQwpTransport(() => questClient.currentAuthorization()),
+  )
 
 const epicMiddleware = createEpicMiddleware<
   StoreAction,

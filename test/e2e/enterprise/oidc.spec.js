@@ -40,10 +40,9 @@ const recordSqlSentOverHttp = () => {
 }
 
 // Checks who the console's SQL runs as. QWP connections authenticate with the
-// cookie session of the sign-in, and the console sends SQL over HTTP until one
-// has opened. It may open after the console's last read, so the check waits
-// for its first message, SERVER_INFO, which counts in qwpBytes, and not for a
-// QWP answer. Logging out reloads the page and SSO sign-in loads it, so the
+// sign-in's token, and the console sends SQL over HTTP until one has opened.
+// It may open after the console's last read, so the check waits for its first
+// message, SERVER_INFO, which counts in qwpBytes, and not for a QWP answer. Logging out reloads the page and SSO sign-in loads it, so the
 // page counts only this sign-in's connections. The import panel sends a
 // current_user() query of its own at startup, so this one names its column.
 const expectCurrentUser = (user, sqlSentOverHttp) => {
