@@ -1901,7 +1901,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set a notebook variable when someone clicks an item in a preset chart, visual, custom chart, or run-mode grid. Cells whose SQL uses @variable refresh with the new value. Set click to null to clear the binding. Declare the variable with a default in apply_notebook_state `variables` to give dependent cells a value before the first click.",
+    "description": "Set a notebook variable when someone clicks an item in a preset chart, visual, custom chart, or run-mode grid. Cells whose SQL uses @variable refresh with the new value. Bullet bars and Query plan do not support click bindings. Set click to null to clear the binding. Declare the variable with a default in apply_notebook_state `variables` to give dependent cells a value before the first click.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1922,7 +1922,7 @@
             },
             "column": {
               "type": ["string", "null"],
-              "description": "Column whose value the click sets, read from the row(s) the clicked item was drawn from. Null = the column the item is drawn from (a bar's or slice's category, a lane, a node, a tile's label, a price level) or, in a grid, the clicked cell's column. An item drawn from several rows sets the value only when they all agree; a link sets nothing."
+              "description": "Column whose value the click sets, read from the row(s) the clicked item was drawn from. Choose a result column for chart bindings. For Pie, choose a column from its source query. Null uses the clicked cell's column in a grid or preserves an unchanged legacy chart binding. An item drawn from several rows sets the value only when they all agree; a link sets nothing."
             }
           },
           "required": ["variable", "column"],
@@ -2055,7 +2055,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (a draw cell with one of them may send queries:[]); formats, interactions and grid_mode are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it).",
+    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (`queries:[]` leaves per-statement series on automatic settings); formats, interactions and grid_mode are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it).",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2198,14 +2198,14 @@
               "chart_config": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Chart configuration; required when mode='draw'. apply_notebook_state is a full PUT — this REPLACES the cell's chart entirely; null/omitted means NO chart (it is NOT preserved). To keep an existing chart unchanged, re-send its full config (shown as `chart_config` on the cell in <notebook_context> / get_notebook_state). The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
+                "description": "Chart configuration. This replaces the cell's saved chart settings. With mode='draw', use null to infer a chart from the results. To keep saved settings, copy `chart_config` from get_cell or get_notebook_state. The cell's `;`-separated SELECTs auto-combine into one chart sharing the first query's x-axis; `queries` holds one config per statement (each keeps its own type; axis:'right' for a second scale).",
                 "properties": {
                   "x_column": {
                     "type": ["string", "null"]
                   },
                   "queries": {
                     "type": ["array", "null"],
-                    "description": "One config per `;`-split query, index-aligned — send the FULL array, exactly one entry per statement (its length must equal the cell's `;`-split statement count, else REJECTED). These entries are the chart's per-query configs in full (apply is a PUT); a `null` entry infers that statement. To keep a chart unchanged, re-send its full config from <notebook_context>.",
+                    "description": "Use [] or null to infer all series. When configuring preset series explicitly, send one entry per `;`-split statement in order. A null entry infers that statement. To keep saved settings, copy the full chart_config from get_cell or get_notebook_state.",
                     "items": {
                       "anyOf": [
                         {
@@ -3040,7 +3040,7 @@
               "highlight_config": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Highlight rules for the cell's result grids, applied to every statement's grid by column name. Omitting clears the cell's rules (full PUT) — copy the current `highlight_config` from <notebook_context> to keep them.",
+                "description": "Highlight rules for the cell's result grids, applied to every statement's grid by column name. Omitting clears the cell's rules (full PUT) — copy the current `highlight_config` from get_cell or get_notebook_state to keep them.",
                 "properties": {
                   "identity_columns": {
                     "type": "array",
@@ -3402,7 +3402,7 @@
                       },
                       "column": {
                         "type": ["string", "null"],
-                        "description": "Column whose value the click sets, read from the row(s) the clicked item was drawn from. Null = the column the item is drawn from (a bar's or slice's category, a lane, a node, a tile's label, a price level) or, in a grid, the clicked cell's column. An item drawn from several rows sets the value only when they all agree; a link sets nothing."
+                        "description": "Column whose value the click sets, read from the row(s) the clicked item was drawn from. Choose a result column for chart bindings. For Pie, choose a column from its source query. Null uses the clicked cell's column in a grid or preserves an unchanged legacy chart binding. An item drawn from several rows sets the value only when they all agree; a link sets nothing."
                       }
                     },
                     "required": ["variable", "column"],

@@ -11,7 +11,10 @@ import { NotebookToolError } from "../notebookToolError"
 import type { ViewParts } from "../notebookDexieView"
 import { requireCellIn, requireCellWithinLineLimit } from "../notebookDexieView"
 import type { ApplyNotebookStateRequest } from "./notebookController"
-import type { ChartConfig } from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  supportsVisualClick,
+  type ChartConfig,
+} from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { withHighlightConfig } from "../../../scenes/Editor/Notebook/result-table/highlightConfig"
 import {
@@ -492,11 +495,16 @@ export const setCellChartConfigTransition = (
   patch: Partial<ChartConfig>,
 ): NotebookTransitionResult => {
   const cell = requireCellIn(parts.cells, cellId, bufferId)
+  const chartConfig = mergeCellChartConfig(cell, patch)
+  const visualType = chartConfig?.visual?.type
   return {
     parts: {
       ...parts,
       cells: patchCellIn(parts.cells, cellId, {
-        chartConfig: mergeCellChartConfig(cell, patch),
+        chartConfig,
+        ...(cell.mode === "draw" &&
+          visualType !== cell.chartConfig?.visual?.type &&
+          !supportsVisualClick(visualType) && { interactions: undefined }),
       }),
     },
     result: undefined,

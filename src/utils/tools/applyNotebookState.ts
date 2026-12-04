@@ -66,6 +66,7 @@ import {
   wireUsesPatterns,
 } from "./highlightConfigWire"
 import { loadCellSnapshot } from "../../store/notebookResults"
+import { chartClickSettingsFor } from "./notebookInteractionsWire"
 import {
   applyStaleNotebookResult,
   notebookErrorHint,
@@ -460,7 +461,7 @@ export const dispatchApplyNotebookState = async (
   }
   const snapshots = await Promise.all(
     cells.map(async (c) =>
-      c.highlight_config && c.id
+      (c.highlight_config || c.interactions?.click?.column) && c.id
         ? loadCellSnapshot(buffer_id, c.id)
         : undefined,
     ),
@@ -566,16 +567,32 @@ export const dispatchApplyNotebookState = async (
           referencesNeedRead(savedRefs)
         )
           next.chartConfig = { ...cell.chartConfig, references: savedRefs }
+        // A new cell or an SQL rewrite has no previous columns to validate against.
+        const sameSql =
+          wire.preserve_value === true || wire.value === live?.value
+        const shown = shownResultsOf(
+          sameSql ? live : undefined,
+          snapshots[index],
+        )
         if (wire.highlight_config) {
-          // A new cell or an SQL rewrite has no previous columns to validate against.
-          const sameSql =
-            wire.preserve_value === true || wire.value === live?.value
           next.highlightConfig = parseHighlightConfigFor(
             wire.highlight_config,
-            shownResultsOf(sameSql ? live : undefined, snapshots[index]),
+            shown,
             `cells[${index}].highlight_config`,
           )
         }
+        const mode =
+          next.view === "editor" ? undefined : (next.mode ?? live?.mode)
+        next.interactions = chartClickSettingsFor(
+          {
+            chartConfig: next.chartConfig ?? undefined,
+            interactions: next.interactions ?? undefined,
+            mode: mode === "draw" ? mode : undefined,
+            value: next.value ?? live?.value ?? "",
+          },
+          live,
+          shown,
+        )
         return next
       }),
     }

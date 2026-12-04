@@ -87,6 +87,7 @@ import {
   wireUsesPatterns,
 } from "./highlightConfigWire"
 import { loadCellSnapshot } from "../../store/notebookResults"
+import { chartClickSettingsFor } from "./notebookInteractionsWire"
 import {
   WireError,
   parseChartSync,
@@ -1319,15 +1320,24 @@ export const dispatchTool = async (
         }
         return routeNotebookTool(async () => {
           const settings = await readSettings(buffer_id, signal)
+          const snapshot = interactions?.click?.column
+            ? await loadCellSnapshot(buffer_id, cell_id)
+            : undefined
           const variable = interactions?.click?.variable
           const missing =
             variable && !findVariable(settings.variables, variable)
           await runTransition(
             buffer_id,
-            (parts) =>
-              setCellDashboardTransition(parts, buffer_id, cell_id, {
-                interactions,
-              }),
+            (parts) => {
+              const cell = requireCellIn(parts.cells, cell_id, buffer_id)
+              return setCellDashboardTransition(parts, buffer_id, cell_id, {
+                interactions: chartClickSettingsFor(
+                  { ...cell, interactions },
+                  cell,
+                  shownResultsOf(cell, snapshot),
+                ),
+              })
+            },
             signal,
             baseline,
           )

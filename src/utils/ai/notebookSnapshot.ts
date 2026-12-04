@@ -39,6 +39,7 @@ import {
   type HighlightConfigWire,
 } from "../tools/highlightConfigWire"
 import { cellDashboardWire, visualToWire } from "../tools/dashboardWire"
+import { writableSetting } from "../tools/notebookSettingsWire"
 import {
   getRenderReport,
   renderReportWire,
@@ -105,7 +106,7 @@ export type NotebookContextCell = {
   editor_height: number | "auto"
   result_height: number | "auto" | null
   view: AgentCellView | null
-  chart_config?: ChartConfigWire
+  chart_config?: ChartConfigWire | null
   highlight_config?: HighlightConfigWire
   // The dashboard fields (see cellDashboardWire): apply_notebook_state
   // replaces them, so they are shown to be sent back.
@@ -601,7 +602,7 @@ export type NotebookCellDetails = {
   editor_height: number | "auto"
   result_height: number | "auto" | null
   view: AgentCellView | null
-  chart_config?: ChartConfigWire
+  chart_config?: ChartConfigWire | null
   // What the cell's chart last drew and what went wrong (mounted notebooks).
   render_report?: RenderReportWire
   formats?: unknown
@@ -691,8 +692,35 @@ export const serializeCell = (
   Object.assign(out, cellDashboardWire(cell))
   const report = getRenderReport(bufferId, cell.id)
   if (report) out.render_report = renderReportWire(report, canReadResults)
-  return out
+  return withWritableSettings(out)
 }
+
+const withWritableSettings = <
+  T extends Pick<
+    NotebookCellDetails,
+    "mode" | "chart_config" | "highlight_config"
+  >,
+>(
+  cell: T,
+): T => ({
+  ...cell,
+  ...(cell.chart_config || cell.mode === "draw"
+    ? {
+        chart_config: writableSetting(
+          "chart_config",
+          cell.chart_config ?? null,
+        ),
+      }
+    : {}),
+  ...(cell.highlight_config
+    ? {
+        highlight_config: writableSetting(
+          "highlight_config",
+          cell.highlight_config,
+        ),
+      }
+    : {}),
+})
 
 // buildSnapshot + the not-a-notebook / deleted / archived guards get_notebook_state
 // enforces. Returns the "ok" snapshot; throws typed errors otherwise.
@@ -707,19 +735,19 @@ export const readNotebookState = async (
       `Buffer ${bufferId} has no notebook state.`,
     )
   }
+  if (snap.status === "ok") {
+    return { ...snap, cells: snap.cells.map(withWritableSettings) }
+  }
   if (snap.status === "deleted") {
     throw new NotebookToolError(
       "deleted",
       `Notebook ${bufferId} no longer exists.`,
     )
   }
-  if (snap.status === "archived") {
-    throw new NotebookToolError(
-      "archived",
-      `Notebook "${snap.label ?? bufferId}" is archived.`,
-    )
-  }
-  return snap
+  throw new NotebookToolError(
+    "archived",
+    `Notebook "${snap.label ?? bufferId}" is archived.`,
+  )
 }
 
 // Order matters: workspace first (label resolution), then snapshot, then digest.

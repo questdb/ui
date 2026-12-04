@@ -1005,25 +1005,9 @@ export const buildAppliedCells = (
       }
     }
 
-    if (resolvedMode === "draw" && !chartConfig) {
-      throw new ApplyNotebookStateError(
-        `Cell at index ${index} has mode='draw' but no chart_config. apply replaces the cell wholesale — send the full chart_config (read the current one from <notebook_context> / get_notebook_state).`,
-        "cells",
-      )
-    }
     const drawsOwnChart = Boolean(
       req.chartConfig?.visual || req.chartConfig?.custom,
     )
-    if (
-      req.chartConfig &&
-      req.chartConfig.queries.length === 0 &&
-      !drawsOwnChart
-    ) {
-      throw new ApplyNotebookStateError(
-        `Cell at index ${index} has a chart_config with no queries. Provide one entry per ;-split query (apply replaces the chart wholesale).`,
-        "cells",
-      )
-    }
     if (
       req.chartConfig &&
       !drawsOwnChart &&

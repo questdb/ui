@@ -1501,12 +1501,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(ApplyNotebookStateError)
   })
 
-  it("throws when a draw-mode cell has no chart_config", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [{ value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+  it("infers a chart when a draw-mode cell has no chart config", () => {
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("throws when candlestick has no ohlc", () => {
@@ -1545,18 +1545,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(/ohlc/)
   })
 
-  it("throws when a sent chart_config has no queries (null or empty)", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [
-          {
-            value: "SELECT 1",
-            mode: "draw",
-            chartConfig: { xColumn: "ts", queries: [] },
-          },
-        ],
-      }),
-    ).toThrow(/no queries/)
+  it("keeps chart-wide settings while inferring series from an empty queries list", () => {
+    const chartConfig = { xColumn: "ts", queries: [] }
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw", chartConfig }],
+    })
+    expect(nextCells[0].chartConfig).toEqual(chartConfig)
   })
 
   it("throws when chart queries count != the cell's ;-split statement count", () => {
@@ -1804,7 +1798,7 @@ describe("buildAppliedCells", () => {
     ).toThrow(/markdown cell and cannot have a mode/)
   })
 
-  it("apply is a PUT: mode='draw' with no chart_config throws even when the existing cell had one (no merge)", () => {
+  it("resets a saved chart to automatic settings when apply omits its config", () => {
     const prev: NotebookCell[] = [
       {
         id: "a",
@@ -1817,13 +1811,11 @@ describe("buildAppliedCells", () => {
         },
       },
     ]
-    // Re-send as draw but omit chart_config. The old `?? existing` merge would
-    // have silently inherited the saved chart; under PUT this must fail.
-    expect(() =>
-      buildAppliedCells(prev, {
-        cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+    const { nextCells } = buildAppliedCells(prev, {
+      cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("preserves existing mode and editor visibility while clearing omitted PUT fields", () => {

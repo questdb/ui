@@ -336,6 +336,9 @@ export const storesVisualColorScale = (type: VisualType) =>
 export const hasVisualBaseColor = (type: VisualType) =>
   type === "gauge" || type === "bullet"
 
+export const supportsVisualClick = (type: VisualType | undefined) =>
+  type !== "bullet" && type !== "planTree"
+
 export const CANDLE_ROLES = ["open", "high", "low", "close"] as const
 
 export const footprintMappingProblem = (

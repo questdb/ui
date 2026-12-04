@@ -542,7 +542,10 @@ describe("dispatchTool — dashboard tools", () => {
       expect(invalidBase.content).toContain("base_color")
       const clearBase = await patchReading({ type: "gauge", base_color: null })
       expect(clearBase.is_error, clearBase.content).not.toBe(true)
-      expect((await chartOf("reading")).visual).not.toHaveProperty("base_color")
+      expect((await chartOf("reading")).visual).toHaveProperty(
+        "base_color",
+        null,
+      )
       expect(
         parsed(await dispatch("get_cell", target("reading"))).formats,
       ).toEqual(priorCell.formats)
@@ -556,8 +559,9 @@ describe("dispatchTool — dashboard tools", () => {
       expect(clearPartitionPins.is_error, clearPartitionPins.content).not.toBe(
         true,
       )
-      expect((await chartOf("series")).queries[0]).not.toHaveProperty(
+      expect((await chartOf("series")).queries[0]).toHaveProperty(
         "category_colors",
+        null,
       )
 
       const duplicate = await dispatch("duplicate_cell", target("profile"))
@@ -584,7 +588,7 @@ describe("dispatchTool — dashboard tools", () => {
       })
       expect(clearProfilePins.is_error, clearProfilePins.content).not.toBe(true)
       const updated = await chartOf("profile")
-      expect(updated.visual).not.toHaveProperty("category_colors")
+      expect(updated.visual).toHaveProperty("category_colors", null)
       expect(updated.visual?.bar_colors).toEqual(
         priorProfile.visual?.bar_colors,
       )
@@ -698,9 +702,10 @@ describe("dispatchTool — dashboard tools", () => {
       const details = await read("get_cell", { buffer_id: 1, cell_id: "c" })
       const context = await read("get_workspace_state", {})
       // Then the replace-only list is withheld while the chart stays editable
-      expect(parsed(details).chart_config).toEqual({
+      expect(parsed(details).chart_config).toMatchObject({
         x_column: "step",
         queries: [null],
+        references: null,
       })
       expect(context.content).toContain(
         'chart_config: {"x_column":"step","queries":[null]}',
@@ -866,7 +871,7 @@ describe("dispatchTool — dashboard tools", () => {
       (
         await call("set_cell_interactions", {
           ...target,
-          click: { variable: "desk" },
+          click: { variable: "desk", column: "desk" },
         })
       ).is_error,
     ).not.toBe(true)
@@ -875,14 +880,14 @@ describe("dispatchTool — dashboard tools", () => {
     expect(persisted?.cells[0]).toMatchObject({
       mode: "draw",
       chartConfig: { visual },
-      interactions: { click: { variable: "desk" } },
+      interactions: { click: { variable: "desk", column: "desk" } },
     })
     expect(persisted?.settings?.variables).toEqual([
       { name: "desk", value: "'London'" },
     ])
     expect(parsed(await call("get_cell", target))).toMatchObject({
       chart_config: { visual },
-      interactions: { click: { variable: "desk" } },
+      interactions: { click: { variable: "desk", column: "desk" } },
     })
   })
 
@@ -1065,7 +1070,7 @@ describe("dispatchTool — dashboard tools", () => {
     const click = { variable: "desk" }
     const legacy = { click, brush: { from: "start", to: "end" } }
     const { state } = mountLive(1, [
-      cell("c", "SELECT 1", { interactions: legacy }),
+      cell("c", "SELECT 1", { mode: "draw", interactions: legacy }),
     ])
     // When the agent reuses the chart's bindings alongside its name change
     const { interactions } = parsed(
@@ -1099,6 +1104,87 @@ describe("dispatchTool — dashboard tools", () => {
     })
     expect(parsed(result).note).toContain("@symbol")
   })
+
+  it.each(["individual tools", "bulk apply"])(
+    "enforces chart click bindings through %s",
+    async (path) => {
+      const first = "SELECT desk, volume FROM market"
+      const second = "SELECT region, volume FROM market"
+      const { state } = mountLive(1, [
+        cell("c", `${first}; ${second}`, {
+          mode: "draw",
+          chartConfig: {
+            xColumn: "desk",
+            singleQuery: 0,
+            queries: [{ type: "pie", yColumns: ["volume"] }, null],
+          },
+          result: {
+            activeResultIndex: 1,
+            timestamp: 1,
+            results: [
+              [first, "desk"],
+              [second, "region"],
+            ].map(([query, column]) => ({
+              type: "dql",
+              query,
+              columns: [
+                { name: column, type: "SYMBOL" },
+                { name: "volume", type: "DOUBLE" },
+              ],
+              dataset: [["North", 1]],
+              count: 1,
+            })),
+          },
+        }),
+      ])
+      const target = { buffer_id: 1, cell_id: "c" }
+      const { chart_config } = parsed(await call("get_cell", target))
+      const apply = (settings: Record<string, unknown>) =>
+        call("apply_notebook_state", {
+          buffer_id: 1,
+          cells: [{ id: "c", preserve_value: true, chart_config, ...settings }],
+        })
+      const setClick = async (column: string | null) => {
+        const click = { variable: "selection", column }
+        return path === "bulk apply"
+          ? apply({
+              chart_config: parsed(await call("get_cell", target)).chart_config,
+              interactions: { click },
+            })
+          : call("set_cell_interactions", { ...target, click })
+      }
+      const visual = { type: path === "bulk apply" ? "planTree" : "bullet" }
+
+      const implicit = await setClick(null)
+      expect(implicit.is_error).toBe(true)
+      expect(implicit.content).toContain("Choose a result column")
+      const otherQuery = await setClick("region")
+      expect(otherQuery.is_error).toBe(true)
+      expect(otherQuery.content).toContain("unavailable in the Pie source")
+      expect(cellById(state, "c")?.interactions).toBeUndefined()
+
+      const selected = await setClick("desk")
+      expect(selected.is_error, selected.content).not.toBe(true)
+      expect(cellById(state, "c")?.interactions).toEqual({
+        click: { variable: "selection", column: "desk" },
+      })
+
+      const switched =
+        path === "bulk apply"
+          ? await apply({
+              chart_config: { ...(chart_config as object), visual },
+              interactions: {
+                click: { variable: "selection", column: "desk" },
+              },
+            })
+          : await call("set_cell_visual", { ...target, visual })
+      expect(switched.is_error, switched.content).not.toBe(true)
+      expect(cellById(state, "c")?.interactions).toBeUndefined()
+      const unsupported = await setClick("desk")
+      expect(unsupported.is_error).toBe(true)
+      expect(unsupported.content).toContain("does not support click bindings")
+    },
+  )
 
   it("set_notebook_chart_sync stores the setting and clears it when off", async () => {
     // Given
@@ -1192,7 +1278,7 @@ describe("dispatchTool — dashboard tools", () => {
     // When a client copies the saved chart to a second cell
     const saved = await readChart("source")
     const query = { type: "events", y_columns: [], events }
-    expect(saved.queries).toEqual([null, query])
+    expect(saved.queries).toMatchObject([null, query])
     const patch = await call("set_cell_chart_config", {
       buffer_id: 1,
       cell_id: "target",
@@ -1246,6 +1332,95 @@ describe("dispatchTool — dashboard tools", () => {
     expect(details.formats).toMatchObject([
       { column: "p", kind: "price", decimals: 2 },
     ])
+  })
+
+  it("reuses saved chart and highlight settings and automatic charts from either read tool", async () => {
+    const chartConfig: NotebookCell["chartConfig"] = {
+      xColumn: "task",
+      singleQuery: 0,
+      queries: [
+        {
+          type: "rangeBar",
+          yColumns: [],
+          range: { start: "start", end: "end" },
+          roleColors: { range: "purple" },
+        },
+      ],
+      rightAxis: { min: 0 },
+      references: [{ type: "line", value: 10 }],
+    }
+    const { state } = mountLive(1, [
+      cell("saved", "SELECT 1", { mode: "draw", chartConfig }),
+      cell("auto", "SELECT 2", { mode: "draw" }),
+    ])
+    const configured = await call("set_cell_highlight_config", {
+      buffer_id: 1,
+      cell_id: "saved",
+      highlight_config: {
+        identity_columns: [],
+        rules: [
+          { kind: "value", column: "end", op: "gt", value: 20, color: "red" },
+        ],
+      },
+    })
+    expect(configured.is_error, configured.content).not.toBe(true)
+    const readCell = async (cell_id: string) =>
+      parsed(await call("get_cell", { buffer_id: 1, cell_id }))
+    const saved = await readCell("saved")
+    const auto = await readCell("auto")
+    const notebook = parsed(await call("get_notebook_state", { buffer_id: 1 }))
+    expect(saved.chart_config).toMatchObject({
+      queries: [
+        { role_colors: { band: null, range: "purple", box: null }, ohlc: null },
+      ],
+      visual: null,
+      right_axis: { name: null, min: 0, max: null },
+      references: [
+        { type: "line", value: 10, from: null, to: null, source: null },
+      ],
+    })
+    expect(saved.highlight_config).toMatchObject({
+      rules: [
+        {
+          kind: "value",
+          value: 20,
+          steps: null,
+          high_color: null,
+          threshold: null,
+        },
+      ],
+    })
+    expect(auto).toMatchObject({ mode: "draw", chart_config: null })
+    expect(notebook.cells).toMatchObject([
+      {
+        chart_config: saved.chart_config,
+        highlight_config: saved.highlight_config,
+      },
+      { mode: "draw", chart_config: null },
+    ])
+
+    for (const source of [
+      [saved, auto],
+      notebook.cells as Record<string, unknown>[],
+    ]) {
+      const applied = await call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: source.map(({ id, mode, chart_config, highlight_config }) => ({
+          id,
+          mode,
+          chart_config,
+          highlight_config,
+          preserve_value: true,
+        })),
+      })
+      expect(applied.is_error, applied.content).not.toBe(true)
+      expect(cellById(state, "saved")?.chartConfig).toEqual(chartConfig)
+      expect((await readCell("saved")).highlight_config).toEqual(
+        saved.highlight_config,
+      )
+      expect(cellById(state, "auto")?.mode).toBe("draw")
+      expect(cellById(state, "auto")?.chartConfig).toBeUndefined()
+    }
   })
 
   it.each([

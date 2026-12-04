@@ -11,6 +11,7 @@ import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import {
   footprintMappingProblem,
   stateMappingProblem,
+  supportsVisualClick,
   type ChartConfig,
   type VisualConfig,
 } from "./chartTypes"
@@ -193,8 +194,7 @@ export type SaveResult =
 export const supportsInteractions = (
   draft: Pick<DrawDraft, "kind" | "visual">,
 ): boolean =>
-  draft.kind !== "component" ||
-  (draft.visual?.type !== "bullet" && draft.visual?.type !== "planTree")
+  draft.kind !== "component" || supportsVisualClick(draft.visual?.type)
 
 const customJsonOf = (config: ChartConfig): string =>
   config.custom ? JSON.stringify(config.custom.option, null, 2) : ""
