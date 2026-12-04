@@ -411,11 +411,12 @@ export const sanitizeColumnFormats = (
   value: unknown,
 ): ColumnFormats | undefined => {
   if (!isRecord(value)) return undefined
-  const out: ColumnFormats = {}
+  const entries: [string, ColumnFormat][] = []
   for (const [column, raw] of Object.entries(value)) {
-    if (column === "__proto__" || column === "constructor") continue
+    if (column === "__proto__") continue
     const format = sanitizeColumnFormat(raw)
-    if (format) out[column] = format
+    if (format) entries.push([column, format])
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  // Define column names as own data properties, including "constructor".
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }

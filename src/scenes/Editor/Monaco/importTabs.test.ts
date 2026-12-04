@@ -4,6 +4,7 @@ import {
   MAX_NOTEBOOK_CELLS,
 } from "../../../store/notebook"
 import {
+  formatValue,
   MAX_FORMAT_AFFIX,
   MAX_FORMAT_DECIMALS,
 } from "../../../utils/formats/columnFormat"
@@ -782,6 +783,45 @@ describe("sanitizeBuffer", () => {
   })
 
   describe("notebookViewState sanitization", () => {
+    it("round-trips the saved numeric format for a constructor column", () => {
+      // Given a notebook that formats two numeric result columns
+      const input = {
+        label: "Race results",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "race",
+              position: 0,
+              value: 'SELECT 7 AS "constructor", 7 AS team_id',
+              formats: {
+                constructor: { kind: "number", decimals: 3 },
+                team_id: { kind: "number", decimals: 1 },
+              },
+            },
+          ],
+        },
+      }
+
+      // When the notebook is serialized and imported
+      const exported = JSON.parse(JSON.stringify(input)) as typeof input
+      expect(validateBufferSchema([exported])).toBe(true)
+      const formats =
+        sanitizeBuffer(exported).notebookViewState?.cells[0]?.formats
+
+      // Then both saved column formats still apply their precision
+      expect(
+        Object.entries(formats ?? {}).map(([column, format]) => [
+          column,
+          formatValue(7, format),
+        ]),
+      ).toEqual([
+        ["constructor", "7.000"],
+        ["team_id", "7.0"],
+      ])
+    })
+
     it("preserves every treemap path column saved in an exported notebook", () => {
       const path = Array.from({ length: 9 }, (_, index) => `level_${index}`)
       const imported = sanitizeBuffer({
