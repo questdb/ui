@@ -174,6 +174,48 @@ it("keeps all links in a large graph without scheduling force layout", () => {
 })
 
 describe("stateTimelineOption", () => {
+  it.each([
+    [
+      "2024-01-12T12:00:05Z",
+      "2024-01-12T12:00:25Z",
+      "12:00:05–12:00:25 UTC · 20 s",
+    ],
+    [
+      "2024-01-12T12:00:00.000000001Z",
+      "2024-01-12T12:00:00.000000002Z",
+      "12:00:00.000000001–12:00:00.000000002 UTC · 1 ns",
+    ],
+  ])(
+    "shows the UTC bounds and measured duration from %s to %s",
+    (start, end, detail) => {
+      // Given a short outage with explicit timestamp bounds
+      const { option } = stateTimelineOption({
+        visual: {
+          type: "stateTimeline",
+          columns: { time: "ts", end: "end", state: "state" },
+        },
+        statements: [
+          rows(
+            [
+              ["ts", "TIMESTAMP_NS"],
+              ["end", "TIMESTAMP_NS"],
+              ["state", "SYMBOL"],
+            ],
+            [[start, end, "Down"]],
+          ),
+        ],
+        colors: lightColors,
+        formats: {},
+      })
+      // When hovering the actual segment
+      const data = (series(option)[0].data as { value: number[] }[])[0]
+      const formatter = (
+        option as { tooltip: { formatter: (params: unknown) => string } }
+      ).tooltip.formatter
+      // Then the interval retains its clock precision and unit.
+      expect(formatter({ data, value: data.value })).toContain(detail)
+    },
+  )
   it("carries each segment's bound source value through time sorting", () => {
     // Given two readings for the same lane with different selection values
     const statements = [
@@ -246,7 +288,7 @@ describe("stateTimelineOption", () => {
     const formatter = (
       option as { tooltip: { formatter: (p: unknown) => string } }
     ).tooltip.formatter
-    const html = formatter({ value: [0, 60000, 0, 0] })
+    const html = formatter((series(option)[0].data as unknown[])[0])
 
     // Then
     expect(html).not.toContain("<img")
@@ -290,10 +332,10 @@ describe("stateTimelineOption", () => {
         (s.data as { value: number[] }[])[0].value.slice(2),
       ),
     ).toEqual([
-      [1, 0],
-      [2, 1],
-      [0, 2],
-      [0, 3],
+      [1, 0, 1],
+      [2, 1, 0],
+      [0, 2, 3],
+      [0, 3, 2],
     ])
     const colorOf = (name: string) =>
       (
@@ -311,9 +353,9 @@ describe("stateTimelineOption", () => {
     }
     expect(chart.legend.formatter("charging")).toBe("Battery <charging>")
     expect(chart.legend.formatter("moving")).toBe("moving")
-    expect(chart.tooltip.formatter({ value: [0, 60000, 1, 0] })).toContain(
-      "Battery &lt;charging&gt;",
-    )
+    expect(
+      chart.tooltip.formatter((stateSeries[0].data as unknown[])[0]),
+    ).toContain("Battery &lt;charging&gt;")
   })
 })
 

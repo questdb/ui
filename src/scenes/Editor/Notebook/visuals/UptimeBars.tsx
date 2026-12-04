@@ -10,6 +10,7 @@ import styled, { useTheme } from "styled-components"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { pickOf, type Pick } from "../interactions/selection"
+import { milliseconds, stateClock, stateDuration } from "./stateTime"
 import {
   stateColor,
   bucketLanes,
@@ -111,6 +112,16 @@ const Foot = styled.div`
   color: ${({ theme }) => theme.color.contentMuted};
   white-space: nowrap;
 
+  span:first-child,
+  span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  span:last-child {
+    text-align: right;
+  }
+
   hr {
     flex: 1;
     height: 0;
@@ -187,45 +198,17 @@ const Dot = styled.span<{ $color: string }>`
   background: ${({ $color }) => $color};
 `
 
-export const formatDuration = (ms: number): string => {
-  const minutes = Math.round(ms / 60_000)
-  if (minutes < 1) return `${Math.max(1, Math.round(ms / 1000))} s`
-  if (minutes < 60) return `${minutes} min`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 48) {
-    const rest = minutes % 60
-    return rest > 0 ? `${hours} h ${rest} min` : `${hours} h`
-  }
-  return `${Math.round(hours / 24)} days`
-}
-
-const spanLabel = (ms: number): string => {
+const spanLabel = (duration: bigint): string => {
+  const ms = milliseconds(duration)
+  if (ms < 60_000) return stateDuration(duration)
   const hours = ms / 3_600_000
   if (hours >= 48) return `${Math.round(hours / 24)} days`
   if (hours >= 1.5) return `${Math.round(hours)} hours`
   return `${Math.max(1, Math.round(ms / 60_000))} minutes`
 }
 
-const DAY = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-})
-const MOMENT = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-})
-const CLOCK = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-})
-
 const bucketTitle = (bucket: Bucket): string =>
-  bucket.to - bucket.from >= 86_400_000
-    ? DAY.format(bucket.from)
-    : `${MOMENT.format(bucket.from)} – ${CLOCK.format(bucket.to)}`
+  `${stateClock(bucket.from, true)} – ${stateClock(bucket.to, true)} UTC`
 
 const useWidth = () => {
   const [node, setNode] = useState<HTMLDivElement | null>(null)
@@ -270,7 +253,7 @@ const LaneBars = memo(function LaneBars({
         const state = bucketState(bucket, mappings)
         return (
           <Bar
-            key={bucket.from}
+            key={String(bucket.from)}
             $active={activeIndex === index}
             $color={
               state === null
@@ -329,8 +312,12 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
     : laneNames.map((_, index) => ({ index, offset: undefined }))
   const barsWidth = Math.max(width - 32, 0)
   const count = Math.max(
-    10,
-    Math.min(MAX_BARS, Math.floor(barsWidth / MIN_SLOT_PX) || MAX_BARS),
+    1,
+    Math.min(
+      Number(read.to - read.from),
+      MAX_BARS,
+      Math.max(10, Math.floor(barsWidth / MIN_SLOT_PX) || MAX_BARS),
+    ),
   )
   const firstVisibleLane = visible[0]?.index ?? 0
   const lastVisibleLane = visible.at(-1)?.index ?? -1
@@ -377,7 +364,9 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   const span = spanLabel(read.to - read.from)
   const slot = barsWidth / count
   const gap = Math.max(1, Math.min(3, Math.round(slot * 0.4)))
-  const nearNow = Date.now() - read.to < (read.to - read.from) / count + 60_000
+  const nearNow =
+    Date.now() - milliseconds(read.to) <
+    milliseconds(read.to - read.from) / count + 60_000
 
   return (
     <Root ref={ref} data-hook="uptime-bars">
@@ -447,7 +436,9 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
               />
               <Foot>
                 <span>
-                  {nearNow ? `${span} ago` : MOMENT.format(read.from)}
+                  {nearNow
+                    ? `${span} ago`
+                    : `${stateClock(read.from, true)} UTC`}
                 </span>
                 <hr />
                 <span>
@@ -456,7 +447,9 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
                     : `${(uptime * 100).toFixed(uptime === 1 ? 0 : 2)} % uptime`}
                 </span>
                 <hr />
-                <span>{nearNow ? "Now" : MOMENT.format(read.to)}</span>
+                <span>
+                  {nearNow ? "Now" : `${stateClock(read.to, true)} UTC`}
+                </span>
               </Foot>
               {uptime === null && (
                 <small>Map a state to Up or Down to calculate uptime.</small>
@@ -483,7 +476,7 @@ const BucketDetail = ({
   mappings: StateMappings
 }) => {
   const { color: colors } = useTheme()
-  const entries = [...bucket.time.entries()].sort((a, b) => b[1] - a[1])
+  const entries = [...bucket.time.entries()].sort((a, b) => Number(b[1] - a[1]))
   if (entries.length === 0) return <p>No data recorded.</p>
   return (
     <ul>
@@ -491,7 +484,7 @@ const BucketDetail = ({
         <li key={state}>
           <Dot $color={stateColor(mappings.get(state), colors)} />
           <span>{mappings.get(state)?.label || state}</span>
-          <span>{formatDuration(duration)}</span>
+          <span>{stateDuration(duration)}</span>
         </li>
       ))}
     </ul>

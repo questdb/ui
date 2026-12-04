@@ -31,6 +31,7 @@ import {
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
 import { volumeLevels, volumeGroupName } from "./volumeLevels"
+import { milliseconds, stateClock, stateDuration } from "./stateTime"
 import { naturalOrder, readStateSegments, stateColor } from "./stateSegments"
 import {
   MAX_SANKEY_LINKS,
@@ -282,30 +283,35 @@ export const stateTimelineOption = ({
   const stateIndex = new Map(states.map((state, index) => [state, index]))
   type Item = { value: number[]; pick: MarkPick }
   const seriesData = states.map((): Item[] => [])
-  for (const segment of segs) {
+  for (const [segmentIndex, segment] of segs.entries()) {
     const lane = laneIndex.get(segment.lane)
     const state = stateIndex.get(segment.state)
     if (lane === undefined || state === undefined) continue
-    // A segment is drawn from its row, in its lane.
+    // The axis uses milliseconds; the tooltip reads the exact bounds by segment index.
     seriesData[state].push({
-      value: [segment.start, segment.end, lane, state],
+      value: [
+        milliseconds(segment.start),
+        milliseconds(segment.end),
+        lane,
+        state,
+        segmentIndex,
+      ],
       pick: pickOf(visual.source ?? 0, [segment.row], read.laneColumn),
     })
   }
-  const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16)
   return {
     option: {
       useUTC: true,
       tooltip: {
         formatter: (p: unknown) => {
-          const v = (p as { value: [number, number, number, number] }).value
-          const s = states[v[3]]
-          const minutes = Math.round((v[1] - v[0]) / 60000)
-          return `${escapeHtml(lanes[v[2]] ?? "")}<br/><b>${escapeHtml(labelFor(s))}</b><br/>${clock(v[0])}–${clock(v[1])} · ${minutes} min`
+          const { value } = p as Item
+          const { start, end, lane, state } = segs[value[4]]
+          const range = `${stateClock(start)}–${stateClock(end)} UTC`
+          return `${escapeHtml(lane)}<br/><b>${escapeHtml(labelFor(state))}</b><br/>${range} · ${stateDuration(end - start)}`
         },
       },
-      grid: { left: 12, right: 24, top: 12, bottom: 36, containLabel: true },
-      xAxis: { type: "time" },
+      grid: { left: 12, right: 32, top: 12, bottom: 36, containLabel: true },
+      xAxis: { type: "time", name: "UTC", nameGap: 4 },
       yAxis: {
         type: "category",
         data: lanes,

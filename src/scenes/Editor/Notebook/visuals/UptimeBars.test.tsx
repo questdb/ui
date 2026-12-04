@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { StatementRows } from "./statementRows"
@@ -94,3 +94,54 @@ it("opens a lower lane's bucket card above its bars, inside the pane", () => {
   const card = bottom.lastElementChild
   expect(card && getComputedStyle(card).top).toBe("auto")
 })
+
+it.each([
+  ["TIMESTAMP", "000000", "000500", "001000"],
+  ["TIMESTAMP_NS", "000000001", "000000002", "000000003"],
+])(
+  "counts short Down and Up intervals equally for %s",
+  (type, first, middle, last) => {
+    // Given two equal intervals, with an explicit end or one inferred from the next observation
+    const visual = {
+      ...VISUAL,
+      stateMappings: [
+        { value: "Down", countsAs: "down" as const },
+        { value: "Up", countsAs: "up" as const },
+      ],
+    }
+    const timestamp = (fraction: string) => `2024-01-12T12:00:00.${fraction}Z`
+    for (const explicit of [false, true]) {
+      const config = {
+        ...visual,
+        columns: {
+          time: "ts",
+          state: "state",
+          ...(explicit && { end: "end" }),
+        },
+      }
+      const read = readStateSegments(config, {
+        columns: [
+          { name: "ts", type },
+          { name: "state", type: "SYMBOL" },
+          ...(explicit ? [{ name: "end", type }] : []),
+        ],
+        rows: [
+          [timestamp(middle), "Up", ...(explicit ? [timestamp(last)] : [])],
+          [timestamp(first), "Down", ...(explicit ? [timestamp(middle)] : [])],
+        ],
+      })
+      if (typeof read === "string") throw new Error(read)
+      // When reading the historical lane
+      const view = renderComponent(<UptimeBars visual={visual} read={read} />)
+      // Then half the covered time was available and both endpoints use the UTC clock.
+      expect(screen.getByText("50.00 % uptime")).toBeVisible()
+      const digits = first.replace(/0+$/, "")
+      expect(
+        screen.getByText(
+          `2024-01-12 12:00:00${digits ? `.${digits}` : ""} UTC`,
+        ),
+      ).toBeVisible()
+      view.unmount()
+    }
+  },
+)
