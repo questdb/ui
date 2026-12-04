@@ -229,6 +229,18 @@ export const inferChartConfig = (
     }
   }
 
+  if (
+    surface === "result" &&
+    groups.temporal.length > 1 &&
+    groups.numeric.length === 1
+  ) {
+    // Keep the measure selected while the user chooses an X-axis.
+    return {
+      xColumn: null,
+      chart: { type: "bar", yColumns: [groups.numeric[0].name] },
+    }
+  }
+
   const x = time ?? category ?? numericX ?? uniqueColumn(columns)
   return {
     xColumn: x?.name ?? null,

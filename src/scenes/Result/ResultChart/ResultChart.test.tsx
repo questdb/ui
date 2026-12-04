@@ -177,6 +177,53 @@ describe("result chart settings", () => {
     expect(instance()).toBeUndefined()
   })
 
+  it("keeps the only measure when choosing between two timestamps", async () => {
+    // Given a query with two event times and one numeric measure.
+    const first = "1970-01-01T00:00:00.000000Z"
+    const second = "1970-01-01T00:00:01.000000Z"
+    const { options, instance } = renderResult({
+      ...result,
+      query: `select timestamp_sequence(0, 1000000) as received_at,
+        timestamp_sequence(1000000, 1000000) as processed_at,
+        x as trades from long_sequence(2)`,
+      columns: [
+        { name: "received_at", type: "TIMESTAMP" },
+        { name: "processed_at", type: "TIMESTAMP" },
+        { name: "trades", type: "LONG" },
+      ],
+      dataset: [
+        [first, second, 1],
+        [second, "1970-01-01T00:00:02.000000Z", 2],
+      ],
+      count: 2,
+    })
+    expect(
+      await screen.findByText("Choose an X-axis column in Chart settings."),
+    ).toBeVisible()
+    expect(instance()).toBeUndefined()
+
+    // When the user chooses a timestamp and applies without changing Series.
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: /^X-axis/ }))
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "received_at" }),
+    )
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+
+    // Then the chart plots the original measure against the chosen timestamp.
+    await waitFor(() =>
+      expect(options()?.series).toMatchObject([
+        {
+          name: "trades",
+          data: [
+            [first, 1],
+            [second, 2],
+          ],
+        },
+      ]),
+    )
+  })
+
   it("plots Boolean measures after choosing an X-axis and lets the user change the selection", async () => {
     // Given an application-named category and a Boolean measure, with no inferred X.
     const { options, instance } = renderResult({
