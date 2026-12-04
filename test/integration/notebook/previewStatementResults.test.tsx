@@ -63,20 +63,32 @@ beforeEach(async () => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
-  // The one cell is on screen; provide layout signals jsdom cannot supply.
+  // The cell is on screen. Deliver visibility asynchronously like a browser:
+  // an inline callback fires before the virtualization engine registers it.
   vi.stubGlobal(
     "IntersectionObserver",
     class {
+      private observed = new Set<Element>()
+
       constructor(
         private callback: (
           entries: Partial<IntersectionObserverEntry>[],
         ) => void,
       ) {}
       observe(target: Element) {
-        this.callback([{ target, isIntersecting: true }])
+        this.observed.add(target)
+        queueMicrotask(() => {
+          if (this.observed.has(target) && target.isConnected) {
+            this.callback([{ target, isIntersecting: true }])
+          }
+        })
       }
-      unobserve() {}
-      disconnect() {}
+      unobserve(target: Element) {
+        this.observed.delete(target)
+      }
+      disconnect() {
+        this.observed.clear()
+      }
     },
   )
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
