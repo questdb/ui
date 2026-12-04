@@ -100,7 +100,7 @@ it("stacks traded volumes on the same price interval", () => {
           const i = 4 * (y * width + x)
           if (data[i] === 139 && data[i + 1] === 233 && data[i + 2] === 253)
             buy++
-          if (data[i] === 209 && data[i + 1] === 70 && data[i + 2] === 113)
+          if (data[i] === 217 && data[i + 1] === 77 && data[i + 2] === 88)
             sell++
         }
         if (buy + sell < 25) continue

@@ -162,19 +162,21 @@ function visitCountryMap(theme, autoRefresh, unmatched) {
   )
 }
 
+const darkMapMaxFill = [255, 121, 198]
+
 for (const { theme, water, land, normal, hover } of [
   {
     theme: "light",
     water: [243, 247, 250],
     land: [186, 199, 209],
-    normal: [189, 15, 88],
+    normal: [204, 20, 126],
     hover: [77, 65, 145],
   },
   {
     theme: "dark",
     water: [18, 19, 23],
     land: [59, 74, 88],
-    normal: [240, 66, 139],
+    normal: darkMapMaxFill,
     hover: [181, 168, 240],
   },
 ])
@@ -260,7 +262,7 @@ it("returns to the fitted map on every reset before the next refresh", () => {
       .getImageData(0, 0, c.width, Math.floor(c.height * 0.85)).data
     let count = 0
     for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i] === 240 && pixels[i + 1] === 66 && pixels[i + 2] === 139)
+      if (darkMapMaxFill.every((channel, j) => pixels[i + j] === channel))
         count++
     }
     return count

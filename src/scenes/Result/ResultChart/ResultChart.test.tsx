@@ -340,7 +340,7 @@ describe("result chart settings", () => {
     )
     await userEvent.click(
       screen.getByRole("checkbox", {
-        name: "Stack series as percentages of the total at each point",
+        name: "Stack to 100% at each point",
       }),
     )
     await userEvent.click(screen.getByRole("button", { name: "Apply" }))

@@ -166,7 +166,7 @@ describe("notebook highlight rules with the assistant (e2e)", () => {
       .should("contain", "< value")
 
     cy.getByDataHook("highlight-rule")
-      .find("button[aria-label='Rule color: blue']")
+      .find("button[aria-label='Rule color: Color 1']")
       .should("be.visible")
     cy.get("@bufferId")
       .then((bufferId) =>

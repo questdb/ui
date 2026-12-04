@@ -94,16 +94,16 @@ describe("Treemap and Sunburst", () => {
             const { data } = canvas
               .getContext("2d")
               .getImageData(0, 0, width, height)
-            // Expected 20% mixes of the negative and positive theme colors over surfaceInset.
+            // Expected 20% mixes of the shared palette's red and green over surfaceInset.
             const [below, above] =
               theme === "dark"
                 ? [
-                    [64, 29, 36],
-                    [24, 53, 45],
+                    [58, 31, 36],
+                    [23, 49, 42],
                   ]
                 : [
-                    [242, 209, 214],
-                    [201, 230, 224],
+                    [231, 205, 208],
+                    [199, 218, 212],
                   ]
             const matches = (index, expected) =>
               data[index + 3] === 255 &&
