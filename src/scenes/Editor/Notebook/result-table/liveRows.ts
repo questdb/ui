@@ -20,6 +20,8 @@ export type LiveRows = {
   data: DqlQueryResult
   // Whether the row at a display index is new since the previous result.
   isNew: ((row: number) => boolean) | null
+  // Rows past the first with each key. Null when live matching is unavailable.
+  duplicateCount: number | null
   // When this result arrived and how many have, so new rows flash from now.
   at: number
   revision: number
@@ -71,7 +73,7 @@ export const useLiveRows = (
       state.previousKeys = null
       state.revision = 0
       state.frames = new WeakMap()
-      return { data, isNew: null, at: 0, revision: 0 }
+      return { data, isNew: null, duplicateCount: null, at: 0, revision: 0 }
     }
     const identity = JSON.stringify(identityColumns)
     const cached = state.frames.get(data)
@@ -85,20 +87,21 @@ export const useLiveRows = (
       mode === "stable" && before
         ? orderStably(data.dataset, data.dataset.map(keyOf), before)
         : data.dataset
-    const keys = dataset.map(keyOf)
-    const fresh =
-      before === null || sameFrame
-        ? new Set<number>()
-        : new Set(keys.flatMap((key, i) => (before.has(key) ? [] : [i])))
+    const current = new Map<string, number>()
+    const fresh = new Set<number>()
+    for (let i = 0; i < dataset.length; i++) {
+      const key = keyOf(dataset[i])
+      current.set(key, i)
+      if (before && !sameFrame && !before.has(key)) fresh.add(i)
+    }
     // A truncated result is a restored snapshot prefix: rows past it are not
     // gone, so it must not become what the next result is compared with.
-    state.previousKeys = data.truncated
-      ? before
-      : new Map(keys.map((key, i) => [key, i]))
+    state.previousKeys = data.truncated ? before : current
     state.last = { mode, identity }
     const live: LiveRows = {
       data: dataset === data.dataset ? data : { ...data, dataset },
       isNew: fresh.size > 0 ? (row) => fresh.has(row) : null,
+      duplicateCount: dataset.length - current.size,
       at: Date.now(),
       revision: ++state.revision,
     }

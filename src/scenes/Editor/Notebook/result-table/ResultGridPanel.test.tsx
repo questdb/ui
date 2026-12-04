@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { fireEvent, screen, within } from "@testing-library/react"
+import { VirtuosoMockContext } from "react-virtuoso"
 import { ThemeProvider } from "styled-components"
 import { lightTheme } from "../../../../theme"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -180,6 +181,108 @@ describe("dashboard grid", () => {
     } finally {
       notebook.actions = {}
     }
+  })
+
+  it("warns when new rows share a key and keeps flashing rows with a new key", async () => {
+    // Given an event grid whose inferred row key is the symbol
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+    const eventColumns = [
+      { name: "id", type: "LONG" },
+      { name: "symbol", type: "SYMBOL" },
+    ]
+    const store = createResultTrendStore()
+    const viewportStore = createResultGridViewportStore()
+    const panel = (dataset: DqlQueryResult["dataset"]) => (
+      <VirtuosoMockContext.Provider
+        value={{ viewportHeight: 256, itemHeight: 32 }}
+      >
+        <ResultTrendProvider value={store}>
+          <ResultGridPanel
+            data={{
+              type: "dql",
+              query: "select id, symbol from events order by id",
+              columns: eventColumns,
+              dataset,
+              count: dataset.length,
+            }}
+            statementKey="events"
+            runToken={1}
+            cellId="events"
+            bufferId={1}
+            isFocused
+            isRunning={false}
+            onReRun={vi.fn()}
+            onYieldFocus={vi.fn()}
+            cellColumns={eventColumns}
+            viewportStore={viewportStore}
+            highlightConfig={undefined}
+            refreshIntervalMs={1000}
+            gridMode="stream"
+          />
+        </ResultTrendProvider>
+      </VirtuosoMockContext.Provider>
+    )
+    const { rerender } = renderComponent(panel([["1", "X"]]))
+    const normalBadge = () =>
+      screen.getByRole("button", {
+        name: "Live updates: New rows flash. Open grid settings",
+      })
+    expect(normalBadge()).toBeVisible()
+
+    // When a refresh brings another X event and the first Y event
+    rerender(
+      panel([
+        ["1", "X"],
+        ["2", "X"],
+        ["3", "Y"],
+      ]),
+    )
+
+    // Then the badge warns about shared keys and the Y event still flashes
+    const warning = screen.getByRole("button", {
+      name: "Live updates: Rows that share a key may not flash. Open Highlights and update Match rows using so each row has a unique key",
+    })
+    expect(warning).toHaveTextContent("Rows share a key")
+    expect(screen.getByRole("gridcell", { name: "2" })).not.toHaveAttribute(
+      "data-highlight",
+    )
+    expect(screen.getByRole("gridcell", { name: "3" })).toHaveAttribute(
+      "data-highlight",
+      "temporary",
+    )
+
+    // When the user opens the warning
+    fireEvent.click(warning)
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "Grid settings" }),
+    )
+
+    // Then Highlights shows the offending key and its duplicate count
+    expect(
+      drawer.getByRole("tab", { name: "Highlights", selected: true }),
+    ).toBeVisible()
+    expect(
+      drawer.getByRole("button", { name: "Match rows using: symbol" }),
+    ).toBeVisible()
+    expect(
+      drawer.getByText("1 row shares a key with another row."),
+    ).toBeVisible()
+
+    // When the next result has unique keys again
+    fireEvent.click(drawer.getByRole("button", { name: "Cancel" }))
+    rerender(
+      panel([
+        ["2", "X"],
+        ["3", "Y"],
+      ]),
+    )
+
+    // Then the duplicate-key warning clears
+    expect(normalBadge()).toBeVisible()
   })
 
   it.each(["stable", "stream"] as const)(

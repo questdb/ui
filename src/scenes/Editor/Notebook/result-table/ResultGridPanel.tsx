@@ -54,7 +54,6 @@ import { pickLiteral, pickOf } from "../interactions/selection"
 import { useLiveRows } from "./liveRows"
 import { withNewVariables } from "../interactions/InteractionsEditor"
 import { findVariable, normalizeVariables } from "../declareUtils"
-import { identityColumnIndexes } from "../../../../components/ResultGrid/highlight/identityIndex"
 
 const SELECTED_ROW_HIGHLIGHT: CellHighlight = {
   color: "dataSeries9",
@@ -183,6 +182,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
   const {
     data,
     isNew,
+    duplicateCount,
     at: liveAt,
     revision: liveRevision,
   } = useLiveRows(
@@ -234,9 +234,17 @@ const ResultGridPanelInner: React.FC<Props> = ({
     [data],
   )
   const duplicateCountOf = useCallback(
-    (identityColumns: string[]) =>
-      duplicateRowCount(data.columns, data.dataset, identityColumns),
-    [data],
+    (identityColumns: string[]) => {
+      const current = highlightConfig.identityColumns
+      if (
+        duplicateCount !== null &&
+        identityColumns.length === current.length &&
+        identityColumns.every((column, i) => column === current[i])
+      )
+        return duplicateCount
+      return duplicateRowCount(data.columns, data.dataset, identityColumns)
+    },
+    [data, duplicateCount, highlightConfig.identityColumns],
   )
   // Pattern rules match nothing until RE2 has loaded, then evaluate again.
   const re2Ready = useRe2Ready(usesPatterns(highlightConfig))
@@ -366,13 +374,8 @@ const ResultGridPanelInner: React.FC<Props> = ({
         isRunning={isRunning}
         onReRun={() => onReRun(statementKey)}
         gridMode={gridMode}
-        liveInactive={
-          gridMode !== undefined &&
-          identityColumnIndexes(
-            data.columns,
-            highlightConfig.identityColumns,
-          ) === null
-        }
+        liveInactive={gridMode !== undefined && duplicateCount === null}
+        liveDuplicateKeys={gridMode === "stream" && (duplicateCount ?? 0) > 0}
         onOpenLiveUpdates={openLiveUpdates}
       />
       <ResultGrid
