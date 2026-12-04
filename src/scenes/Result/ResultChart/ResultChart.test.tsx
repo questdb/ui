@@ -3,6 +3,7 @@ import { renderComponent } from "../../../test/component"
 import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { VirtuosoMockContext } from "react-virtuoso"
 import { describe, expect, it, vi } from "vitest"
 import {
   instanceIn,
@@ -71,9 +72,13 @@ const renderResult = (first: Result) => {
     vi.fn(() => Promise.resolve(new Response(JSON.stringify(response)))),
   )
   const view = (seed: Result) => (
-    <QuestContext.Provider value={value}>
-      <ResultChart result={seed} visible onResetZoomFocus={() => undefined} />
-    </QuestContext.Provider>
+    <VirtuosoMockContext.Provider
+      value={{ viewportHeight: 256, itemHeight: 32 }}
+    >
+      <QuestContext.Provider value={value}>
+        <ResultChart result={seed} visible onResetZoomFocus={() => undefined} />
+      </QuestContext.Provider>
+    </VirtuosoMockContext.Provider>
   )
   const { container, rerender } = renderComponent(view(first))
   const instance = () => instanceIn(container)
@@ -170,6 +175,116 @@ describe("result chart settings", () => {
       await screen.findByText("Choose an X-axis column in Chart settings."),
     ).toBeVisible()
     expect(instance()).toBeUndefined()
+  })
+
+  it("plots Boolean measures after choosing an X-axis and lets the user change the selection", async () => {
+    // Given an application-named category and a Boolean measure, with no inferred X.
+    const { options, instance } = renderResult({
+      ...result,
+      query:
+        "select cast(x as varchar) as device, x % 2 = 0 as online from long_sequence(4)",
+      columns: [
+        { name: "device", type: "VARCHAR" },
+        { name: "online", type: "BOOLEAN" },
+      ],
+      dataset: [
+        ["1", false],
+        ["2", true],
+        ["3", false],
+        ["4", true],
+      ],
+      count: 4,
+    })
+    expect(
+      await screen.findByText("Choose an X-axis column in Chart settings."),
+    ).toBeVisible()
+    const user = userEvent.setup()
+    const series = () => screen.getByRole("button", { name: /^Series/ })
+    const apply = () =>
+      user.click(screen.getByRole("button", { name: "Apply" }))
+
+    // When the user chooses device as X and applies the chart settings.
+    await user.click(screen.getByRole("button", { name: /^X-axis/ }))
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "device" }),
+    )
+    expect(instance()).toBeUndefined()
+    await apply()
+
+    // Then the Boolean plots as zeros and ones and remains available in the picker.
+    const expected = [{ type: "bar", name: "online", data: [0, 1, 0, 1] }]
+    await waitFor(() => expect(options()?.series).toMatchObject(expected))
+    await user.click(series())
+    await user.click(
+      screen.getByRole("option", { name: "online", selected: true }),
+    )
+    await user.keyboard("{Escape}")
+    await apply()
+    expect(
+      await screen.findByText("This result has no chartable columns."),
+    ).toBeVisible()
+
+    await user.click(series())
+    await user.click(
+      screen.getByRole("option", { name: "online", selected: false }),
+    )
+    await user.keyboard("{Escape}")
+    await apply()
+    await waitFor(() => expect(options()?.series).toMatchObject(expected))
+  })
+
+  it("offers a Boolean alongside an existing numeric series", async () => {
+    // Given a result whose time axis and numeric series are already inferred.
+    const first = "2026-01-01T00:00:00Z"
+    const second = "2026-01-01T00:00:01Z"
+    const { options } = renderResult({
+      ...result,
+      query: "select ts, latency, device, online from pings",
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "latency", type: "DOUBLE" },
+        { name: "device", type: "VARCHAR" },
+        { name: "online", type: "BOOLEAN" },
+      ],
+      dataset: [
+        [first, 5, "a", false],
+        [second, 7, "b", true],
+      ],
+      count: 2,
+    })
+    const latency = {
+      type: "line",
+      name: "latency",
+      data: [
+        [first, 5],
+        [second, 7],
+      ],
+    }
+    await waitFor(() => expect(options()?.series).toMatchObject([latency]))
+
+    // When the user adds the Boolean from Series and applies the setting.
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: /^Series/ }))
+    await user.click(
+      screen.getByRole("option", { name: "online", selected: false }),
+    )
+    await user.keyboard("{Escape}")
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+
+    // Then the chart keeps the original series and plots Boolean values on the same axis.
+    await waitFor(() =>
+      expect(options()?.series).toMatchObject([
+        latency,
+        {
+          type: "line",
+          name: "online",
+          data: [
+            [first, 0],
+            [second, 1],
+          ],
+        },
+      ]),
+    )
   })
 
   it.each(Object.keys(ROLE_COLUMNS) as RoleChartType[])(

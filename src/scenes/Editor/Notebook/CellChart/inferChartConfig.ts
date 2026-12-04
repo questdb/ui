@@ -32,6 +32,9 @@ const PIE_THRESHOLD = 12
 export const MAX_AUTO_PARTITION_CARDINALITY = 20
 export const MAX_PARTITION_SERIES = 30
 
+export const isBooleanColumn = (column: ColumnDefinition): boolean =>
+  column.type?.toUpperCase() === "BOOLEAN"
+
 export const classifyColumn = (col: ColumnDefinition): ColumnRole => {
   const t = col.type?.toUpperCase()
   if (!t) return "other"

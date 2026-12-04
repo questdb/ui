@@ -23,6 +23,7 @@ import {
   groupColumns,
   guessRoleColumns,
   eventColumnsOf,
+  isBooleanColumn,
 } from "./inferChartConfig"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
@@ -357,12 +358,15 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     label: c.name,
     value: c.name,
   }))
+  const hasXAxis = activeTab.columns.some((c) => c.name === xColumn)
   const seriesOptions = activeTab.columns
     .filter(
       (c) =>
         classifyColumn(c) === "numeric" ||
-        (c.type?.toUpperCase() === "BOOLEAN" &&
-          activeTab.inferredChart.yColumns.includes(c.name)),
+        (isBooleanColumn(c) &&
+          (notebook
+            ? activeTab.inferredChart.yColumns.includes(c.name)
+            : hasXAxis)),
     )
     .map((c) => ({ label: c.name, value: c.name }))
   const selectedSeries = [...new Set(query.yColumns)]
@@ -657,7 +661,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
               onReset={() => onUpdateQuery({ yColumns: [] })}
               placeholder="None selected"
               searchPlaceholder="Column name"
-              emptyLabel="No numeric columns"
+              emptyLabel={notebook ? "No numeric columns" : "No series columns"}
               noMatchLabel="No columns matched"
               dataHookBase="chart-series"
             />

@@ -5,7 +5,11 @@ import { LiteEditor } from "../../../../components/LiteEditor"
 import { Button, Checkbox, Input } from "../../../../components"
 import { type ChartConfig, type QueryChart } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
-import { groupColumns } from "./inferChartConfig"
+import {
+  groupColumns,
+  isBooleanColumn,
+  MAX_DEFAULT_SERIES,
+} from "./inferChartConfig"
 import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
@@ -142,16 +146,33 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       ),
     })
 
-  const changeXColumn = (xColumn: string | null) =>
+  const changeXColumn = (xColumn: string | null) => {
+    const defaultSeries =
+      !notebook && draft.xColumn === null && xColumn !== null
+        ? anchorGroups.categorical
+            .filter((c) => c.name !== xColumn && isBooleanColumn(c))
+            .slice(0, MAX_DEFAULT_SERIES)
+            .map((c) => c.name)
+        : []
     updateDraft({
       ...draft,
       xColumn,
-      queries: draft.queries.map((q, i) =>
-        i === anchorTab?.index && q?.partitionByColumn === xColumn
-          ? { ...q, partitionByColumn: undefined }
-          : q,
-      ),
+      queries: draft.queries.map((q, i) => {
+        if (i !== anchorTab?.index || q === null) return q
+        const setSeries =
+          q.type === "bar" &&
+          q.yColumns.length === 0 &&
+          defaultSeries.length > 0
+        const dropPartition = q.partitionByColumn === xColumn
+        if (!setSeries && !dropPartition) return q
+        return {
+          ...q,
+          ...(setSeries && { yColumns: defaultSeries }),
+          ...(dropPartition && { partitionByColumn: undefined }),
+        }
+      }),
     })
+  }
 
   const offered = chartOptionsOffered(draft, tabs)
 
