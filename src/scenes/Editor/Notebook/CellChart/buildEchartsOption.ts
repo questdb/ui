@@ -1,3 +1,4 @@
+import { stateTime, stateDuration } from "../visuals/stateTime"
 import { applyChartGuides, withCategoryNames } from "./chartGuides"
 import type { StatementRows } from "../visuals/statementRows"
 import type { CustomSeriesRenderItem, EChartsOption } from "echarts"
@@ -997,10 +998,12 @@ const formatterOf = (context: ChartContext, column: string | undefined) => {
 // "09:00 → 10:30 · 1h 30m": a span's ends, as time labels, and its length.
 export const spanLabel = (from: unknown, to: unknown): string => {
   const [a, b] = timeCategoryLabels([from, to])
-  const ms = Date.parse(String(to)) - Date.parse(String(from))
-  return Number.isFinite(ms)
-    ? `${a} → ${b} · ${formatValue(ms, { kind: "duration" })}`
-    : `${a} → ${b}`
+  const start = stateTime(from)
+  const end = stateTime(to)
+  if (start === null || end === null) return `${a} → ${b}`
+  const duration =
+    end >= start ? stateDuration(end - start) : `-${stateDuration(start - end)}`
+  return `${a} → ${b} · ${duration}`
 }
 
 // Adjacent time slots meet along the row. Leave a fifth of each row

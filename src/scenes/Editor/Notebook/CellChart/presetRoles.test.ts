@@ -761,6 +761,45 @@ describe("role chart types", () => {
     })
   })
 
+  it.each([
+    ["TIMESTAMP", "000900", "001100", "200 µs"],
+    ["TIMESTAMP_NS", "000000999", "000001001", "2 ns"],
+    ["TIMESTAMP", "000100", "020600", "20.5 ms"],
+  ])(
+    "preserves %s job durations in the plotted bar's tooltip",
+    (type, start, end, duration) => {
+      // Given a job with precise endpoints
+      const option = buildEchartsOption({ xColumn: "job" }, [
+        query({
+          type: "rangeBar",
+          columns: [
+            col("job", "SYMBOL"),
+            col("started", type),
+            col("finished", type),
+          ],
+          dataset: [
+            [
+              "ingest",
+              `2026-01-01T00:00:00.${start}Z`,
+              `2026-01-01T00:00:00.${end}Z`,
+            ],
+          ],
+          xColumn: "job",
+          roles: { start: "started", end: "finished" },
+        }),
+      ])
+      // When the operator hovers the rendered bar
+      const [bar] = seriesOf(option)[0].data as { value: unknown[] }[]
+      const tooltip = option.tooltip as { formatter: (item: unknown) => string }
+      const label = tooltip.formatter({
+        componentType: "series",
+        value: bar.value,
+      })
+      // Then the duration includes the difference between the original fractions.
+      expect(label.split(" · ").at(-1)).toBe(duration)
+    },
+  )
+
   it("labels a span with its ends and its length", () => {
     // Given / When / Then
     expect(
