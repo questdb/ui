@@ -1,4 +1,7 @@
-import { isValidVariableName } from "../scenes/Editor/Notebook/variableName"
+import {
+  isValidVariableName,
+  sameVariableName,
+} from "../scenes/Editor/Notebook/variableName"
 import type {
   ChartSync,
   CellInteractions,
@@ -435,7 +438,8 @@ export const sanitizeInteractions = (
   if (
     isRecord(value.brush) &&
     isVariableName(value.brush.from) &&
-    isVariableName(value.brush.to)
+    isVariableName(value.brush.to) &&
+    !sameVariableName(value.brush.from, value.brush.to)
   ) {
     out.brush = { from: value.brush.from, to: value.brush.to }
   }

@@ -4,11 +4,20 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { renderComponent, requestUrl } from "../../../src/test/component"
-import type { NotebookViewState } from "../../../src/store/notebook"
+import type {
+  NotebookCell,
+  NotebookViewState,
+} from "../../../src/store/notebook"
 import { db } from "../../../src/store/db"
 import { eventBus } from "../../../src/modules/EventBus"
 import { EventType } from "../../../src/modules/EventBus/types"
 import { DrawCanvas } from "../../../src/scenes/Editor/Notebook/DrawCanvas"
+import {
+  instanceIn,
+  resultOf,
+  stubChartLayout,
+  type Statement,
+} from "../../../src/scenes/Editor/Notebook/DrawCanvas/chartTestHarness"
 import { Button } from "../../../src/components/Button"
 import {
   NotebookProvider,
@@ -132,6 +141,160 @@ const ChartAndDependentCell = () => {
     </>
   )
 }
+
+const openChartSettings = async (
+  bufferId: number,
+  source: Statement,
+  config: Pick<NotebookCell, "chartConfig" | "interactions">,
+  settings?: NotebookViewState["settings"],
+) => {
+  await db.open()
+  stubChartLayout()
+  vi.stubGlobal("matchMedia", () => ({ matches: false }))
+  const { container } = renderComponent(
+    <NotebookProvider
+      bufferId={bufferId}
+      initialState={{
+        settings,
+        cells: [
+          {
+            id: "chart",
+            position: 0,
+            value: source.query,
+            mode: "draw",
+            autoRefresh: false,
+            ...config,
+            result: resultOf([source]),
+          },
+          { id: "dependent", position: 1, value: "select 1" },
+        ],
+      }}
+    >
+      <ChartAndDependentCell />
+    </NotebookProvider>,
+  )
+  act(() =>
+    eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_CHART_SETTINGS, {
+      cellId: "chart",
+    }),
+  )
+  const drawer = within(
+    await screen.findByRole("dialog", { name: "Chart settings" }),
+  )
+  return { container, drawer }
+}
+
+it("saves a guide on the chosen category and draws it at that category's position", async () => {
+  // Given a local chart over two plotted categories
+  const { container, drawer } = await openChartSettings(
+    95,
+    {
+      query: "select stage, count from jobs",
+      columns: [
+        { name: "stage", type: "SYMBOL" },
+        { name: "count", type: "LONG" },
+      ],
+      rows: [
+        ["Queued", 2],
+        ["Done", 5],
+      ],
+    },
+    {
+      chartConfig: {
+        xColumn: "stage",
+        queries: [{ type: "bar", yColumns: ["count"] }],
+      },
+    },
+  )
+
+  // When the author picks the second category as a line guide
+  await userEvent.click(drawer.getByRole("tab", { name: "Guides" }))
+  await userEvent.click(
+    await drawer.findByRole("button", { name: "Add guide" }),
+  )
+  await userEvent.click(drawer.getByRole("button", { name: /^Value:/ }))
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Done" }))
+  await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+  // Then the saved guide retains the name while the chart draws its slot
+  await waitFor(() => {
+    expect(
+      updateBuffer.mock.lastCall?.[1].notebookViewState.cells[0].chartConfig
+        ?.references,
+    ).toEqual([{ type: "line", axis: "x", kind: "category", value: "Done" }])
+    expect(instanceIn(container)?.getOption().series).toMatchObject([
+      { type: "bar" },
+      { id: "chart-references-x", markLine: { data: [{ xAxis: 1 }] } },
+    ])
+  })
+})
+
+it("saves a corrected time window and persists both timestamps under their declared names", async () => {
+  // Given a chart whose existing start binding predates a case-only rename
+  const { container, drawer } = await openChartSettings(
+    94,
+    {
+      query: "select ts, price from prices",
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "price", type: "DOUBLE" },
+      ],
+      rows: [
+        ["2026-01-01T00:00:00Z", 3],
+        ["2026-01-02T00:00:00Z", 5],
+      ],
+    },
+    {
+      chartConfig: {
+        xColumn: "ts",
+        queries: [{ type: "line", yColumns: ["price"] }],
+      },
+      interactions: { brush: { from: "start", to: "previousEnd" } },
+    },
+    { variables: ["Start", "End"].map((name) => ({ name, value: "now()" })) },
+  )
+  await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
+  const pickEnd = async (option: RegExp) => {
+    await userEvent.click(
+      drawer.getByRole("button", { name: /^End of the window/ }),
+    )
+    await userEvent.click(screen.getByRole("menuitemradio", { name: option }))
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+  }
+
+  // When the author tries the renamed start for the end, then chooses a distinct end
+  await pickEnd(/^@Start/)
+  expect(drawer.getByRole("alert")).toHaveTextContent(
+    "Choose a different variable",
+  )
+  await pickEnd(/^@End/)
+  const saved = () => updateBuffer.mock.lastCall?.[1].notebookViewState
+  await waitFor(() =>
+    expect(saved()?.cells[0].interactions?.brush).toEqual({
+      from: "start",
+      to: "End",
+    }),
+  )
+
+  // Then dragging right to left sets both bounds in one persisted update
+  const chart = await waitFor(() => {
+    const instance = instanceIn(container)
+    expect(instance?.getOption().brush).toBeDefined()
+    return instance!
+  })
+  act(() =>
+    chart.dispatchAction({
+      type: "brushEnd",
+      areas: [{ coordRange: [Date.UTC(2026, 0, 2), Date.UTC(2026, 0, 1)] }],
+    }),
+  )
+  await waitFor(() =>
+    expect(saved()?.settings?.variables).toEqual([
+      { name: "Start", value: "'2026-01-01T00:00:00.000Z'" },
+      { name: "End", value: "'2026-01-02T00:00:00.000Z'" },
+    ]),
+  )
+})
 
 it("saves a chart variable's initial expression and sends it to dependent SQL before the first selection", async () => {
   // Given a chart with no notebook variables and a query that reads @desk

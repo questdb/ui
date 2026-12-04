@@ -1,6 +1,7 @@
 import type { EChartsOption, EChartsType } from "echarts"
 import type { CellInteractions } from "../../../../store/notebook"
 import type { ChartEventHandler } from "../CellChart/ChartRenderer"
+import { sameVariableName } from "../variableName"
 import { pickLiteral, pickOfParams, type PickSources } from "./selection"
 
 export { sqlLiteral } from "./selection"
@@ -15,6 +16,12 @@ export const timeLiteral = (ms: number): string =>
   `'${new Date(ms).toISOString()}'`
 
 export type SetVariables = (values: Record<string, string>) => void
+
+// Older bindings may name the same variable at both ends of the drag.
+const activeBrush = (interactions: CellInteractions | undefined) => {
+  const brush = interactions?.brush
+  return brush && !sameVariableName(brush.from, brush.to) ? brush : undefined
+}
 
 /**
  * ECharts event handlers for a cell's interactions. A click reads the cell's
@@ -42,7 +49,7 @@ export const interactionEvents = (
       setVariables({ [click.variable]: literal })
     }
   }
-  const brush = interactions?.brush
+  const brush = activeBrush(interactions)
   if (brush) {
     events.brushEnd = (params, instance) => {
       const areas = (params as { areas?: { coordRange?: unknown }[] }).areas
@@ -65,7 +72,7 @@ export const withBrush = (
   option: EChartsOption,
   interactions: CellInteractions | undefined,
 ): EChartsOption => {
-  if (!interactions?.brush) return option
+  if (!activeBrush(interactions)) return option
   const x = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
   if ((x as { type?: string } | undefined)?.type !== "time") return option
   const zooms = Array.isArray(option.dataZoom)
@@ -101,7 +108,7 @@ export const armBrush = (
   instance: EChartsType,
   interactions: CellInteractions | undefined,
 ): void => {
-  if (!interactions?.brush) return
+  if (!activeBrush(interactions)) return
   instance.dispatchAction({
     type: "takeGlobalCursor",
     key: "brush",

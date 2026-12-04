@@ -1,8 +1,10 @@
 import {
+  sanitizeInteractions,
   sanitizeVisualCategoryColors,
   sanitizeVolumeBarColors,
 } from "../../store/notebookFormat"
 import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
+import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
 import {
   CELL_VISUALS,
   FORMAT_KINDS,
@@ -507,6 +509,10 @@ export const parseInteractions = (
     const to = wire.brush.to_variable.replace(/^@/, "")
     if (!isVariableName(from) || !isVariableName(to))
       fail(`${at}.brush variables must be variable names (letters, digits, _).`)
+    if (sameVariableName(from, to))
+      fail(
+        `${at}.brush requires two distinct variable names (case-insensitive).`,
+      )
     out.brush = { from, to }
   }
   return out.click || out.brush ? out : undefined
@@ -566,8 +572,8 @@ export const parseChartSync = (wire: {
 export const cellDashboardWire = (cell: NotebookCell) => {
   const out: Record<string, unknown> = {}
   if (cell.formats) out.formats = formatsToWire(cell.formats)
-  if (cell.interactions)
-    out.interactions = interactionsToWire(cell.interactions)
+  const interactions = sanitizeInteractions(cell.interactions)
+  if (interactions) out.interactions = interactionsToWire(interactions)
   if (cell.gridMode) out.grid_mode = cell.gridMode
   return out
 }

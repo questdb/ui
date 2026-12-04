@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import type { EChartsType } from "echarts"
-import { interactionEvents, sqlLiteral, withBrush } from "./chartInteractions"
+import {
+  armBrush,
+  interactionEvents,
+  sqlLiteral,
+  withBrush,
+} from "./chartInteractions"
 
 it("keeps a Custom chart's single zoom slider while adding a brush", () => {
   const slider = { type: "slider" as const, start: 15, end: 75 }
@@ -127,6 +132,28 @@ describe("interactionEvents", () => {
     // Then
     expect(setVariables).not.toHaveBeenCalled()
   })
+
+  it.each(["start", "Start"])(
+    "leaves a saved drag from start to %s inactive",
+    (to) => {
+      // Given an old binding and an independent click on a time chart
+      const interactions = {
+        brush: { from: "start", to },
+        click: { variable: "symbol" },
+      }
+      const option = { xAxis: { type: "time" as const } }
+      const dispatchAction = vi.fn()
+
+      // When the chart is drawn and its input handlers are installed
+      const events = interactionEvents(interactions, vi.fn(), () => [])
+      armBrush({ dispatchAction } as unknown as EChartsType, interactions)
+
+      // Then normal clicks and panning remain available without a one-variable drag
+      expect(Object.keys(events)).toEqual(["click"])
+      expect(withBrush(option, interactions)).toBe(option)
+      expect(dispatchAction).not.toHaveBeenCalled()
+    },
+  )
 
   it("sets the time window variables from a drag and clears the brush", () => {
     // Given

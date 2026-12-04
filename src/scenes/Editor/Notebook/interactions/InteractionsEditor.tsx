@@ -106,7 +106,7 @@ export const interactionErrors = (
     draft.interactions?.brush &&
     !errors.to &&
     draft.interactions.brush.from &&
-    draft.interactions.brush.from === draft.interactions.brush.to
+    sameVariableName(draft.interactions.brush.from, draft.interactions.brush.to)
   )
     errors.to = "Choose a different variable from the start's."
   return Object.keys(errors).length > 0 ? errors : null

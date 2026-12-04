@@ -30,6 +30,7 @@ import type {
   ChartConfig,
   QueryChart,
 } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import { referencesNeedRead } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
 import { isHighlightHue } from "../../components/ResultGrid/highlight/types"
 import { loadPassiveResultStatusReader } from "../notebooks/notebookResultStatus"
 
@@ -163,7 +164,10 @@ const escapeNewlines = (s: string): string => s.replace(/\n/g, "\\n")
 const preview = (value: string): string =>
   escapeNewlines(truncate(value, PREVIEW_MAX))
 
-export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
+export const toChartConfigWire = (
+  cfg: ChartConfig,
+  canReadResults = false,
+): ChartConfigWire => ({
   x_column: cfg.xColumn,
   queries: cfg.queries.map((q) =>
     q == null
@@ -203,7 +207,10 @@ export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
   ...(cfg.scatterColorScales?.length && {
     scatter_color_scales: cfg.scatterColorScales,
   }),
-  ...(cfg.references?.length ? { references: cfg.references } : {}),
+  ...(cfg.references?.length &&
+  (canReadResults || !referencesNeedRead(cfg.references))
+    ? { references: cfg.references }
+    : {}),
   ...(cfg.visual ? { visual: visualToWire(cfg.visual) } : {}),
   ...(cfg.custom
     ? { custom_option_json: JSON.stringify(cfg.custom.option) }
@@ -262,6 +269,7 @@ const buildCell = (
   layoutMode: "list" | "grid",
   refreshState: ReadonlyMap<string, CellRefreshView> | undefined,
   resultStatus: CellResultStatus,
+  canReadResults: boolean,
 ): NotebookContextCell => {
   const dimensions = agentCellPaneDimensions(cell)
   const presentation = agentCellPresentation(cell, resultStatus)
@@ -283,7 +291,7 @@ const buildCell = (
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
   const chartConfig = cell.chartConfig
   if (chartConfig && Array.isArray(chartConfig.queries)) {
-    out.chart_config = toChartConfigWire(chartConfig)
+    out.chart_config = toChartConfigWire(chartConfig, canReadResults)
   }
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
@@ -344,6 +352,7 @@ export const buildSnapshot = async (
         layoutMode,
         refreshState,
         resultStatusOf(c.id),
+        canReadResults,
       ),
     ),
   }
@@ -636,8 +645,7 @@ export const serializeCell = (
   getFullContent: boolean,
   refreshState: ReadonlyMap<string, CellRefreshView> | undefined,
   resultStatus: CellResultStatus,
-  // Whether the reader may see query results ('read'): the render report
-  // describes them.
+  // Guides and render reports may contain selected result values.
   canReadResults: boolean,
 ): NotebookCellDetails => {
   const cell = cells.find((c) => c.id === cellId)
@@ -677,7 +685,7 @@ export const serializeCell = (
   if (cell.type === "markdown") out.type = "markdown"
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
   if (cell.chartConfig && Array.isArray(cell.chartConfig.queries))
-    out.chart_config = toChartConfigWire(cell.chartConfig)
+    out.chart_config = toChartConfigWire(cell.chartConfig, canReadResults)
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
   Object.assign(out, cellDashboardWire(cell))

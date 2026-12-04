@@ -168,6 +168,21 @@ describe("sanitizers", () => {
     )
   })
 
+  it("imports only the independent click when a saved brush repeats one variable", () => {
+    // Given an exported cell with an ambiguous drag and a valid click
+    const click = { variable: "desk" }
+    // When / Then only the usable interaction is imported
+    expect(
+      sanitizeInteractions({ click, brush: { from: "start", to: "Start" } }),
+    ).toEqual({ click })
+    expect(
+      sanitizeInteractions({ click, brush: { from: "start", to: "End" } }),
+    ).toEqual({
+      click,
+      brush: { from: "start", to: "End" },
+    })
+  })
+
   it("drops a chart sync that does nothing", () => {
     // Given / When / Then
     expect(sanitizeChartSync({ crosshair: "off", zoom: false })).toBe(undefined)

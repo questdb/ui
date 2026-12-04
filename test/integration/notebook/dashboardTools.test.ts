@@ -187,6 +187,11 @@ const ALL_GRANTED: Permissions = {
   read: true,
   write: true,
 }
+const SCHEMA_ONLY: Permissions = {
+  grantSchemaAccess: true,
+  read: false,
+  write: false,
+}
 const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
 
@@ -211,8 +216,43 @@ beforeEach(async () => {
   mountLive(1)
 })
 
-const call = (tool: string, input: Record<string, unknown>) =>
-  dispatchTool(tool, input, makeClient(), noopStatus, ALL_GRANTED, dqlValidator)
+const call = (
+  tool: string,
+  input: Record<string, unknown>,
+  permissions = ALL_GRANTED,
+) =>
+  dispatchTool(tool, input, makeClient(), noopStatus, permissions, dqlValidator)
+
+const mcpClient = (permissions: Permissions) => {
+  const ctx: DispatchContext = {
+    modelToolsClient: makeClient(),
+    freshness: createNotebookFreshness(),
+    metaToolContext: {
+      getActiveBufferId: () => 1,
+      getWorkspace: () => null,
+      getDigest: () => null,
+    },
+    permissions: { get: () => permissions, consumeDirty: () => false },
+    validateSql: dqlValidator,
+  }
+  return async (name: string, args: Record<string, unknown>) => {
+    const result = await dispatchMCPTool(
+      {
+        v: EXPECTED_MCP_VERSION,
+        type: "tool_call",
+        requestId: name,
+        name,
+        arguments: args,
+        deadlineMs: 15_000,
+      },
+      ctx,
+    )
+    return {
+      content: textOf(result.content[0]) ?? "",
+      is_error: result.isError,
+    }
+  }
+}
 
 const parsed = (result: { content: string }) =>
   JSON.parse(result.content) as Record<string, unknown>
@@ -387,37 +427,7 @@ describe("dispatchTool — dashboard tools", () => {
           formats: { value: { thresholds: [{ value: 80, tone: "warning" }] } },
         }),
       ])
-      const ctx: DispatchContext = {
-        modelToolsClient: makeClient(),
-        freshness: createNotebookFreshness(),
-        metaToolContext: {
-          getActiveBufferId: () => 1,
-          getWorkspace: () => null,
-          getDigest: () => null,
-        },
-        permissions: { get: () => ALL_GRANTED, consumeDirty: () => false },
-        validateSql: dqlValidator,
-      }
-      const dispatch =
-        route === "AI"
-          ? call
-          : async (name: string, args: Record<string, unknown>) => {
-              const result = await dispatchMCPTool(
-                {
-                  v: EXPECTED_MCP_VERSION,
-                  type: "tool_call",
-                  requestId: name,
-                  name,
-                  arguments: args,
-                  deadlineMs: 15_000,
-                },
-                ctx,
-              )
-              return {
-                content: textOf(result.content[0]) ?? "",
-                is_error: result.isError,
-              }
-            }
+      const dispatch = route === "AI" ? call : mcpClient(ALL_GRANTED)
       const target = (cell_id: string) => ({ buffer_id: 1, cell_id })
       const chartOf = async (id: string) =>
         parsed(await dispatch("get_cell", target(id))).chart_config as {
@@ -670,6 +680,107 @@ describe("dispatchTool — dashboard tools", () => {
     })
     expect(applied.is_error, applied.content).not.toBe(true)
   })
+  it.each(["line", "band"] as const)(
+    "omits an unfinished fixed category %s from both structural reads",
+    async (type) => {
+      // Given a draft with only guide metadata and no endpoint or result
+      mountLive(1, [
+        cell("c", "SELECT 1", {
+          chartConfig: {
+            xColumn: "step",
+            queries: [null],
+            references: [{ type, kind: "category" }],
+          },
+        }),
+      ])
+      // When MCP reads the cell and the automatic notebook context
+      const read = mcpClient(SCHEMA_ONLY)
+      const details = await read("get_cell", { buffer_id: 1, cell_id: "c" })
+      const context = await read("get_workspace_state", {})
+      // Then the replace-only list is withheld while the chart stays editable
+      expect(parsed(details).chart_config).toEqual({
+        x_column: "step",
+        queries: [null],
+      })
+      expect(context.content).toContain(
+        'chart_config: {"x_column":"step","queries":[null]}',
+      )
+    },
+  )
+
+  it("keeps a mixed guide list for unrelated edits to a fixed category overlay", async () => {
+    // Given an author-configured chart with no query results
+    const guides = [
+      { type: "line", value: 10 },
+      { type: "band", kind: "category", from: null, to: "Planned" },
+    ] satisfies NonNullable<NotebookCell["chartConfig"]>["references"]
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        chartConfig: { xColumn: "step", queries: [null], references: guides },
+      }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    const details = parsed(await call("get_cell", target))
+    const notebook = parsed(await call("get_notebook_state", { buffer_id: 1 }))
+    expect(details.chart_config).toMatchObject({ references: guides })
+    expect(notebook.cells).toMatchObject([
+      { chart_config: { references: guides } },
+    ])
+
+    // When an agent edits the chart with only its structural configuration
+    const apply = (options: Record<string, unknown>) =>
+      call(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          cells: [
+            {
+              id: "c",
+              preserve_value: true,
+              name: "Renamed",
+              chart_config: {
+                x_column: "step",
+                queries: [null],
+                horizontal: true,
+                ...options,
+              },
+            },
+          ],
+        },
+        SCHEMA_ONLY,
+      )
+    for (const options of [{}, { references: null }]) {
+      const applied = await apply(options)
+      // Then both kinds of guide keep their order and the unrelated edit is saved
+      expect(applied.is_error, applied.content).not.toBe(true)
+      expect(cellById(state, "c")).toMatchObject({
+        name: "Renamed",
+        chartConfig: { references: guides, horizontal: true },
+      })
+    }
+
+    // Explicit guide replacement and clearing keep their usual meaning.
+    const cleared = await apply({ references: [] })
+    expect(cleared.is_error, cleared.content).not.toBe(true)
+    expect(cellById(state, "c")?.chartConfig?.references).toBeUndefined()
+    const structural = [
+      { type: "line", source: 0, kind: "category", value: "step" },
+    ]
+    const patch = await call(
+      "set_cell_chart_config",
+      { ...target, references: structural },
+      SCHEMA_ONLY,
+    )
+    expect(patch.is_error, patch.content).not.toBe(true)
+    expect(
+      parsed(await call("get_cell", target, SCHEMA_ONLY)).chart_config,
+    ).toMatchObject({ references: structural })
+    expect(
+      parsed(await call("get_notebook_state", { buffer_id: 1 }, SCHEMA_ONLY))
+        .cells,
+    ).toMatchObject([{ chart_config: { references: structural } }])
+  })
+
   it("round-trips chart references, rejects invalid bands and clears references on request", async () => {
     const { state } = mountLive(1, [
       cell("c", "SELECT 1 volume", { mode: "draw" }),
@@ -944,6 +1055,58 @@ describe("dispatchTool — dashboard tools", () => {
     })
     // Then the authored variables are recognized without a creation advisory
     expect(parsed(response)).toEqual({ ok: true })
+  })
+
+  it.each(["start", "Start"])(
+    "rejects a window from @start to %s through either tool",
+    async (to) => {
+      // Given a chart with an existing working binding
+      const initial = { brush: { from: "start", to: "end" } }
+      const { state } = mountLive(1, [
+        cell("c", "SELECT 1", { interactions: initial }),
+      ])
+      const brush = { from_variable: "@start", to_variable: to }
+      // When a patch or a bulk apply tries to collapse the window onto one variable
+      for (const [tool, args] of [
+        ["set_cell_interactions", { buffer_id: 1, cell_id: "c", brush }],
+        [
+          "apply_notebook_state",
+          {
+            buffer_id: 1,
+            cells: [{ id: "c", preserve_value: true, interactions: { brush } }],
+          },
+        ],
+      ] as const) {
+        const result = await call(tool, args)
+        // Then the invalid edit leaves the saved configuration intact
+        expect(result.is_error).toBe(true)
+        expect(parsed(result).error_code).toBe("validation")
+        expect(result.content).toContain("distinct")
+        expect(cellById(state, "c")?.interactions).toEqual(initial)
+      }
+    },
+  )
+
+  it("round-trips active interactions when an older chart has an ambiguous brush", async () => {
+    // Given a saved chart with a working click and one variable at both ends of the brush
+    const click = { variable: "desk" }
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        interactions: { click, brush: { from: "start", to: "Start" } },
+      }),
+    ])
+    // When the agent reuses the chart's bindings alongside its name change
+    const { interactions } = parsed(
+      await call("get_cell", { buffer_id: 1, cell_id: "c" }),
+    )
+    const applied = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [{ id: "c", preserve_value: true, name: "Summary", interactions }],
+    })
+    // Then the inactive brush does not block the edit or remove the click
+    expect(applied.is_error, applied.content).not.toBe(true)
+    expect(cellById(state, "c")).toMatchObject({ name: "Summary" })
+    expect(cellById(state, "c")?.interactions).toEqual({ click })
   })
 
   it("set_cell_interactions stores click and brush variables", async () => {

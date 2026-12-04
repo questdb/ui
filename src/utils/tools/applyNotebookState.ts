@@ -17,10 +17,10 @@ import type {
   AgentCellView,
   CellMode,
   CellType,
-  NotebookCell,
   NotebookVariable,
 } from "../../store/notebook"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import { referencesNeedRead } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
   denyReasonUnresolvedSql,
@@ -539,47 +539,47 @@ export const dispatchApplyNotebookState = async (
     if (e instanceof WireError) return validationError(e.message)
     throw e
   }
-  // Rules are checked against the columns the cell's results have shown, in
-  // memory or in its snapshot, so the parse waits for the live cells. A new
-  // cell, or one whose SQL this request rewrites, has no columns to check
-  // against yet.
-  const shownCellFor = (
-    existing: NotebookCell[],
-    c: (typeof cells)[number],
-  ): NotebookCell | undefined => {
-    const live = existing.find((cell) => cell.id === c.id)
-    const sameSql = c.preserve_value === true || c.value === live?.value
-    return sameSql ? live : undefined
-  }
   const requestFor = ({
     cells: existing,
     settings,
-  }: ViewParts): ApplyNotebookStateRequest => ({
-    ...request,
-    variables:
-      request.variables == null
-        ? undefined
-        : agentVariableAssignments(
-            request.variables,
-            settings.variables,
-            perms.read,
-          ),
-    cells: request.cells.map((cell, index) => {
-      const wire = cells[index].highlight_config
-      if (!wire) return cell
-      return {
-        ...cell,
-        highlightConfig: parseHighlightConfigFor(
-          wire,
-          shownResultsOf(
-            shownCellFor(existing, cells[index]),
-            snapshots[index],
-          ),
-          `cells[${index}].highlight_config`,
-        ),
-      }
-    }),
-  })
+  }: ViewParts): ApplyNotebookStateRequest => {
+    const byId = new Map(existing.map((cell) => [cell.id, cell]))
+    return {
+      ...request,
+      variables:
+        request.variables == null
+          ? undefined
+          : agentVariableAssignments(
+              request.variables,
+              settings.variables,
+              perms.read,
+            ),
+      cells: request.cells.map((cell, index) => {
+        const wire = cells[index]
+        const live = cell.id ? byId.get(cell.id) : undefined
+        const next = { ...cell }
+        const savedRefs = live?.chartConfig?.references
+        if (
+          !perms.read &&
+          cell.chartConfig &&
+          wire.chart_config?.references == null &&
+          referencesNeedRead(savedRefs)
+        )
+          next.chartConfig = { ...cell.chartConfig, references: savedRefs }
+        if (wire.highlight_config) {
+          // A new cell or an SQL rewrite has no previous columns to validate against.
+          const sameSql =
+            wire.preserve_value === true || wire.value === live?.value
+          next.highlightConfig = parseHighlightConfigFor(
+            wire.highlight_config,
+            shownResultsOf(sameSql ? live : undefined, snapshots[index]),
+            `cells[${index}].highlight_config`,
+          )
+        }
+        return next
+      }),
+    }
+  }
   if (signal?.aborted) {
     return {
       content: JSON.stringify({

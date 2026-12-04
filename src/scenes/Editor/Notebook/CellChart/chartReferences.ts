@@ -31,6 +31,13 @@ export const guideTime = (value: unknown): number | undefined => {
   if (Number.isFinite(time)) return time
 }
 
+// Fixed category endpoints are selected from plotted rows. The tool edits the
+// references as one list, so a partial list cannot be safely echoed back.
+export const referencesNeedRead = (
+  refs: ChartReference[] | undefined,
+): boolean =>
+  refs?.some((ref) => ref?.kind === "category" && ref.source == null) ?? false
+
 export const parseReference = (r: unknown): ChartReference | string => {
   if (!isRecord(r) || (r.type !== "line" && r.type !== "band"))
     return "Choose Line or Band."
