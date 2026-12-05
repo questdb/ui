@@ -407,6 +407,129 @@ describe("QwpTransport", () => {
     expect(transport.disabled).toBe(true)
   })
 
+  it("reopens the cookie session over HTTP when a new connection fails after QWP worked", async () => {
+    // Given a working connection, which the server then closes, as when it
+    // restarts or the cookie session it was opened with expires
+    const first = fakeSession([
+      () =>
+        Promise.resolve(
+          egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
+        ),
+    ])
+    const second = fakeSession([
+      () =>
+        Promise.resolve(
+          egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
+        ),
+    ])
+    const opens = [
+      () => Promise.resolve(first as QwpEgressSession),
+      () => Promise.reject(new Error("upgrade failed")),
+      () => Promise.resolve(second as QwpEgressSession),
+    ]
+    const connect = vi.fn(() =>
+      (opens.shift() as () => Promise<QwpEgressSession>)(),
+    )
+    const transport = new QwpTransport(connect)
+    await transport.execute(request())
+    await flush()
+    await expect(transport.execute(request())).resolves.toMatchObject({
+      kind: "result",
+    })
+    await first.close()
+    await flush()
+
+    // When the next request opens a new connection, and it fails
+    const failed = transport.execute(request())
+
+    // Then HTTP serves it, and reopens the cookie session
+    await expect(failed).resolves.toEqual({
+      kind: "unavailable",
+      reopenSession: true,
+    })
+    expect(connect).toHaveBeenCalledTimes(2)
+
+    // When HTTP has worked, QWP connects again and serves the next requests
+    transport.noteHttpSuccess()
+    await expect(transport.execute(request())).resolves.toEqual({
+      kind: "unavailable",
+      reopenSession: false,
+    })
+    await flush()
+    await expect(transport.execute(request())).resolves.toMatchObject({
+      kind: "result",
+    })
+    expect(connect).toHaveBeenCalledTimes(3)
+    expect(transport.disabled).toBe(false)
+  })
+
+  it("counts no failure for a connection that a reset closed while it opened", async () => {
+    // Given a working connection that the server has closed
+    const first = fakeSession([])
+    const second = fakeSession([])
+    const opening = deferred<QwpEgressSession>()
+    const opens = [
+      () => Promise.resolve(first as QwpEgressSession),
+      () => opening.promise,
+      () => Promise.resolve(fakeSession([]) as QwpEgressSession),
+    ]
+    const connect = vi.fn(() =>
+      (opens.shift() as () => Promise<QwpEgressSession>)(),
+    )
+    const transport = new QwpTransport(connect)
+    await transport.execute(request())
+    await flush()
+    await first.close()
+    await flush()
+
+    // When the session ends while a request opens a new connection
+    const running = transport.execute(request())
+    await flush()
+    transport.reset()
+    opening.resolve(second)
+
+    // Then the request goes over HTTP without reopening the cookie session,
+    // the connection is closed, and the next request opens another one
+    await expect(running).resolves.toEqual({
+      kind: "unavailable",
+      reopenSession: false,
+    })
+    expect(second.wasClosed()).toBe(true)
+    expect(transport.disabled).toBe(false)
+    await transport.execute(request())
+    expect(connect).toHaveBeenCalledTimes(3)
+  })
+
+  it("releases a request aborted while its connection opens", async () => {
+    // Given a working connection that the server has closed
+    const first = fakeSession([])
+    const second = fakeSession([])
+    const opening = deferred<QwpEgressSession>()
+    const opens = [
+      () => Promise.resolve(first as QwpEgressSession),
+      () => opening.promise,
+    ]
+    const transport = new QwpTransport(
+      vi.fn(() => (opens.shift() as () => Promise<QwpEgressSession>)()),
+    )
+    await transport.execute(request())
+    await flush()
+    await first.close()
+    await flush()
+
+    // When the request is aborted while its new connection opens
+    const controller = new AbortController()
+    const running = transport.execute(request({ signal: controller.signal }))
+    await flush()
+    controller.abort()
+    opening.resolve(second)
+
+    // Then it ends as aborted, and the connection stays for the next request
+    await expect(running).rejects.toMatchObject({ name: "AbortError" })
+    expect(second.wasClosed()).toBe(false)
+    expect(transport.disabled).toBe(false)
+  })
+
   it("keeps trying while HTTP fails as well", async () => {
     const connect = vi.fn(() => Promise.reject(new Error("refused")))
     const transport = new QwpTransport(connect)
