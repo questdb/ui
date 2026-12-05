@@ -23,6 +23,12 @@ import { visualDraw } from "./visualOutcome"
 import { bulletRows } from "./Bullets"
 import { interactionEvents } from "../interactions/chartInteractions"
 import type { StatementRows } from "./statementRows"
+import {
+  VISUAL_TYPES,
+  type VisualConfig,
+  type VisualType,
+} from "../CellChart/chartTypes"
+import { columnToneColor } from "../../../../utils/formats/columnFormat"
 
 const rows = (
   columns: [string, string][],
@@ -68,6 +74,244 @@ it.each([
 
 const series = (option: unknown) =>
   (option as { series: Record<string, unknown>[] }).series
+
+const fixedPoint = [["value", "DECIMAL(20,2)"]] as [string, string][]
+const decimalRows = ["0.70", "0.35"]
+const preciseLong = "9007199254740993"
+const fractions = (
+  columns: [string, string][],
+  prefix: (i: number) => unknown[],
+) =>
+  rows(
+    [...columns, ...fixedPoint],
+    decimalRows.map(
+      (v, i) => [...prefix(i), v] as StatementRows["rows"][number],
+    ),
+  )
+const hierarchyRows = fractions(
+  [
+    ["group", "SYMBOL"],
+    ["leaf", "SYMBOL"],
+  ],
+  () => ["group", "leaf"],
+)
+const flowRows = fractions(
+  [
+    ["source", "SYMBOL"],
+    ["target", "SYMBOL"],
+  ],
+  (i) => ["origin", `destination ${i}`],
+)
+const wallTime = "2026-01-01T10:00:00.000Z"
+const timeRows = fractions(
+  [
+    ["time", "TIMESTAMP"],
+    ["price", "DOUBLE"],
+  ],
+  () => [wallTime, 100],
+)
+const longRows = rows([["value", "LONG"]], [[preciseLong]])
+
+type PrecisionCase = {
+  visual?: Omit<VisualConfig, "type">
+  result: StatementRows
+  expect: string
+}
+const visualCases = {
+  stat: "Stat Tiles were excluded from this change",
+  gauge: { result: longRows, expect: preciseLong },
+  bullet: { result: longRows, expect: preciseLong },
+  orderBook: {
+    result: rows(
+      [
+        ["side", "SYMBOL"],
+        ["price", "DOUBLE"],
+        ["size", "LONG"],
+      ],
+      [["buy", 100, preciseLong]],
+    ),
+    expect: preciseLong,
+  },
+  stateTimeline: "states and timestamps have their own display formats",
+  uptime: "state percentages are computed from time spans",
+  treemap: {
+    visual: { columns: { path: ["group", "leaf"], value: "value" } },
+    result: hierarchyRows,
+    expect: "1.05",
+  },
+  sunburst: {
+    visual: { columns: { path: ["group", "leaf"], value: "value" } },
+    result: hierarchyRows,
+    expect: "1.05",
+  },
+  graph: { result: flowRows, expect: "1.05" },
+  sankey: { result: flowRows, expect: "1.05" },
+  chord: { result: flowRows, expect: "1.05" },
+  map: {
+    visual: { columns: { region: "country", value: "value" } },
+    result: fractions([["country", "SYMBOL"]], (i) => [
+      i === 0 ? "DE" : "Germany",
+    ]),
+    expect: "1.05",
+  },
+  liquidityHeatmap: { result: timeRows, expect: "0.70" },
+  volumeProfile: {
+    visual: { columns: { price: "price", value: "value" } },
+    result: timeRows,
+    expect: "1.05",
+  },
+  footprint: {
+    result: rows(
+      [
+        ["time", "TIMESTAMP"],
+        ["price", "LONG"],
+        ["buy", "INT"],
+        ["sell", "INT"],
+      ],
+      [[wallTime, preciseLong, 4, 5]],
+    ),
+    expect: "9,007,199,254,740,993",
+  },
+  planTree: "query plans display text",
+} satisfies Record<VisualType, PrecisionCase | string>
+
+it.each(VISUAL_TYPES.filter((type) => typeof visualCases[type] !== "string"))(
+  "reads %s numbers without the plotting conversion",
+  (type) => {
+    // Given a fixed-point result with exact totals or a LONG above the double boundary.
+    const fixture: PrecisionCase | string = visualCases[type]
+    if (typeof fixture === "string") return
+    // When the configured visual builds the marks and their display.
+    const { read, outcome } = visualDraw({
+      visual: { type, ...fixture.visual },
+      statements: [fixture.result],
+      mapStatus: "ready",
+      colors: lightColors,
+      formats: { value: { kind: "text" } },
+    })
+    expect(outcome.status).toBe("drawn")
+    if (read?.kind === "bullet") {
+      expect(read.read.rows.rows[0][read.read.valueIdx]).toBe(fixture.expect)
+      return
+    }
+    if (read?.kind === "orderBook") {
+      expect(read.read.bids.levels[0].rawSize).toBe(fixture.expect)
+      return
+    }
+    if (read?.kind !== "echarts") throw new Error("Expected an ECharts visual")
+    const [draw] = series(read.option)
+    const [mark] = draw.data as {
+      name: string
+      value: unknown
+      tip?: string
+      children?: { value: number }[]
+    }[]
+    const tooltip = read.option.tooltip as {
+      formatter?: (p: unknown) => string
+    }
+    const label = draw.label as
+      | { formatter?: (p: unknown) => string }
+      | undefined
+    const datum = {
+      name: mark.name,
+      data: mark,
+      value: mark.value,
+      dataType: "node",
+    }
+    const detail = draw.detail as
+      | { formatter?: (v: unknown) => string }
+      | undefined
+    const itemTooltip = draw.tooltip as
+      | { valueFormatter?: (v: unknown, index: number) => string }
+      | undefined
+    // Then the chart's tooltip or label shows the exact digits (and keeps the plot numeric).
+    const text =
+      mark.tip ??
+      detail?.formatter?.(mark.value) ??
+      tooltip?.formatter?.(datum) ??
+      itemTooltip?.valueFormatter?.(mark.value, 0)
+    expect(text).toContain(fixture.expect)
+    if (type === "treemap" || type === "sunburst") {
+      const leaf = mark.children![0]
+      expect(
+        tooltip.formatter?.({ ...datum, value: leaf.value, data: leaf }),
+      ).toContain("1.05")
+      expect(mark.value).toBe(1.0499999999999998)
+      if (type === "treemap")
+        expect(
+          label?.formatter?.({ ...datum, value: leaf.value, data: leaf }),
+        ).toContain("1.05")
+    }
+    if (type === "graph" || type === "chord" || type === "sankey") {
+      const [edge] = draw.links as { value: number }[]
+      expect(edge.value).toBe(0.7)
+      expect(
+        tooltip.formatter?.({
+          ...datum,
+          data: edge,
+          value: edge.value,
+          dataType: "edge",
+        }),
+      ).toContain("0.70")
+    }
+  },
+)
+
+it.each([treemapOption, sunburstOption])(
+  "compares a hierarchy color reading before conversion",
+  (build) => {
+    // Given a DECIMAL just below a threshold that rounds to the threshold when plotted.
+    const statements = [
+      rows(
+        [
+          ["group", "SYMBOL"],
+          ["value", "DOUBLE"],
+          ["change", "DECIMAL(24,20)"],
+        ],
+        [
+          ["lower", 1, "0.99999999999999999999"],
+          ["equal", 1, "1.00000000000000000000"],
+        ],
+      ),
+    ]
+    const { option } = build({
+      visual: {
+        type: build === treemapOption ? "treemap" : "sunburst",
+        columns: { path: ["group"], value: "value", change: "change" },
+      },
+      statements,
+      colors: lightColors,
+      formats: {
+        change: {
+          kind: "text",
+          baseTone: "blue",
+          thresholds: [{ value: 1, tone: "red" }],
+        },
+      },
+    })
+    // When both tiles are plotted at the same numeric value.
+    const data = series(option)[0].data as {
+      name: string
+      itemStyle: { color: string }
+      value: number[]
+    }[]
+    // Then the threshold applies only to the exact value that reaches it.
+    expect(data.map((d) => d.value)).toEqual([
+      [1, 1],
+      [1, 1],
+    ])
+    const tint = (tone: "red" | "blue") => {
+      const hue = columnToneColor(tone, lightColors)
+      return build === treemapOption
+        ? withAlpha(hue, 0.2)
+        : echarts.color.lerp(0.2, [lightColors.surfaceInset, hue])
+    }
+    expect(data.map((d) => d.itemStyle.color)).toEqual([
+      tint("blue"),
+      tint("red"),
+    ])
+  },
+)
 
 // What a click on a data item writes, bound to `column`: that column (else
 // the item's drawn column) of the rows the item was drawn from.
@@ -434,12 +678,20 @@ it("keeps a named liquidity bucket selection with the rendered row", () => {
   expect(cells.data).toEqual([
     {
       value: [1767225600000, 9007199254740992, 10],
+      exactReadings: ["9007199254740993", undefined],
       pick: { statement: 0, rows: [0], column: 0 },
     },
   ])
   expect(clickWrites(statements, "price", cells.data[0])).toBe(
     "9007199254740993",
   )
+  const tooltip = built.option?.tooltip as { formatter: (p: unknown) => string }
+  expect(
+    tooltip.formatter({
+      data: cells.data[0],
+      value: [1767225600000, 9007199254740992, 10],
+    }),
+  ).toContain("9,007,199,254,740,993")
 })
 
 it("retains exact leaf selections but doesn't pick among conflicting rows", () => {

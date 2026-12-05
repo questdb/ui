@@ -1,5 +1,16 @@
 import * as echarts from "echarts/core"
 import {
+  asDecimal,
+  quotientToFixed,
+  toDecimal,
+} from "../../../../components/ResultGrid/highlight/comparable"
+import {
+  percentSeats,
+  piePercentByMark,
+  precisePieLabel,
+  readingOf,
+} from "./preciseReadings"
+import {
   BarChart,
   BoxplotChart,
   CandlestickChart,
@@ -57,7 +68,7 @@ import {
 } from "echarts/features"
 import { CanvasRenderer } from "echarts/renderers"
 import { lum } from "zrender/lib/tool/color.js"
-import type { CustomSeriesRenderItem } from "echarts"
+import type { CustomSeriesRenderItem, PieSeriesOption } from "echarts"
 import lineRange from "@echarts-x/custom-line-range"
 import stage from "@echarts-x/custom-stage"
 import violin from "@echarts-x/custom-violin"
@@ -309,14 +320,22 @@ type FootprintPayload = {
   color0?: string
   borderColor?: string
   label?: { color?: string }
+  readings?: [string | undefined, string | undefined][]
 }
 
-const volumeText = (v: number): string => {
+const volumeText = (v: number, raw: string | undefined): string => {
   const a = Math.abs(v)
-  if (a === 0) return "0"
-  if (a >= 1e6) return `${(v / 1e6).toFixed(1)}M`
-  if (a >= 1e4) return `${(v / 1e3).toFixed(1)}K`
-  return String(Number(v.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)))
+  const divisor = a >= 1e6 ? 1e6 : a >= 1e4 ? 1e3 : 1
+  const decimals = divisor > 1 ? 1 : a >= 100 ? 0 : a >= 10 ? 1 : 2
+  const exact = raw === undefined ? null : asDecimal(raw)
+  const text =
+    (exact && quotientToFixed(exact, toDecimal(divisor), decimals)) ??
+    (v / divisor).toFixed(decimals)
+  if (divisor === 1)
+    return text.includes(".")
+      ? text.replace(/0+$/, "").replace(/\.$/, "").replace(/^-0$/, "0")
+      : text
+  return `${text}${divisor === 1e6 ? "M" : "K"}`
 }
 
 // A volume, or null when the side reported none (NULL).
@@ -328,6 +347,7 @@ const volumeOf = (v: unknown): number | null => {
 export const footprintRenderItem: CustomSeriesRenderItem = (params, api) => {
   const payload =
     (params as unknown as { itemPayload?: FootprintPayload }).itemPayload ?? {}
+  const readings = payload.readings?.[params.dataIndex]
   const encode = (params as unknown as { encode: { x: number[]; y: number[] } })
     .encode
   const x = api.value(encode.x[0]) as number
@@ -368,8 +388,9 @@ export const footprintRenderItem: CustomSeriesRenderItem = (params, api) => {
     volume: number | null,
     opposite: number | null,
     color?: string,
+    reading?: string,
   ) => {
-    const text = volume === null ? "–" : volumeText(volume)
+    const text = volume === null ? "–" : volumeText(volume, reading)
     const fits = height >= 10 && text.length * fontSize * 0.65 <= sideWidth - 4
     const dominant =
       volume !== null &&
@@ -416,13 +437,36 @@ export const footprintRenderItem: CustomSeriesRenderItem = (params, api) => {
   return {
     type: "group",
     children: [
-      side(left + margin, sell, buy, payload.color0),
-      side(center + halfGap, buy, sell, payload.color),
+      side(left + margin, sell, buy, payload.color0, readings?.[0]),
+      side(center + halfGap, buy, sell, payload.color, readings?.[1]),
     ],
   }
 }
 
 echarts.registerCustomSeries("footprint", footprintRenderItem)
+
+// After Pie filters hidden and negative slices, compute its label percentages
+// from the visible SQL readings. The layout continues to use its numeric data.
+echarts.registerProcessor(echarts.PRIORITY.PROCESSOR.STATISTIC, {
+  seriesType: "pie",
+  reset(series) {
+    if ((series.option as PieSeriesOption).label?.formatter !== precisePieLabel)
+      return
+    const data = series.getData()
+    const marks = Array.from({ length: data.count() }, (_, i) =>
+      data.getRawDataItem(i),
+    )
+    const amounts = marks.map((mark, i) => {
+      const value = readingOf(mark) ?? data.get("value", i)
+      return asDecimal(value) ?? toDecimal(0)
+    })
+    const percentages = percentSeats(amounts)
+    marks.forEach((mark, i) => {
+      if (typeof mark === "object" && mark !== null)
+        piePercentByMark.set(mark, percentages[i])
+    })
+  },
+})
 
 // Pair with `echarts-for-react/lib/core` — importing the default wrapper
 // instead would pull the full echarts catalog and undo the tree-shaking.

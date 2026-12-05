@@ -15,6 +15,7 @@ import { toTime, type StatementRows } from "./statementRows"
 export type FootprintLevel = {
   time: number
   price: number
+  priceText?: string
   buy: number | null
   sell: number | null
   buyText: unknown
@@ -112,12 +113,13 @@ export function aggregateFootprintTrades(
   const candles: number[][] = []
   for (const [time, bar] of bars) {
     if (config.showCandle !== false) candles.push(bar.candle)
-    for (const bucket of bar.levels.values()) {
+    for (const [priceText, bucket] of bar.levels) {
       const buyText = comparableText(bucket.buy)
       const sellText = comparableText(bucket.sell)
       levels.push({
         time,
         price: bucket.price,
+        priceText,
         buy: Number(buyText),
         sell: Number(sellText),
         buyText,

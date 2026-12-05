@@ -161,6 +161,9 @@ it.each(["SQL", "binding"])(
     expect(JSON.parse(cached.content)).toMatchObject({
       render_report: { drawn: { tiles: 2 } },
     })
+    expect(JSON.parse((await call("get_cell")).content)).toMatchObject({
+      render_report: { status: "drawn", drawn: { tiles: 2 } },
+    })
     expect(reveal).not.toHaveBeenCalled()
 
     // When the SQL or a referenced variable changes while the cell is hidden
@@ -170,6 +173,12 @@ it.each(["SQL", "binding"])(
         expect(update.is_error).toBeFalsy()
       })
     else fireEvent.click(screen.getByRole("button", { name: "Filter" }))
+    const queryCount = queryRaw.mock.calls.length
+    expect(JSON.parse((await call("get_cell")).content)).toMatchObject({
+      render_report: { status: "waiting", drawn: {} },
+    })
+    expect(reveal).not.toHaveBeenCalled()
+    expect(queryRaw).toHaveBeenCalledTimes(queryCount)
     const request = call("get_cell_image")
     await waitFor(() =>
       expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(1),
@@ -188,5 +197,15 @@ it.each(["SQL", "binding"])(
         variables: edit === "SQL" ? "@cutoff := 0" : "@cutoff := 3",
       }),
     )
+    await act(async () => {
+      expect(
+        (await call("set_cell_mode", { mode: "run" })).is_error,
+      ).toBeFalsy()
+    })
+    const table = JSON.parse((await call("get_cell")).content) as {
+      mode?: string
+    }
+    expect(table.mode).toBe("run")
+    expect(table).not.toHaveProperty("render_report")
   },
 )

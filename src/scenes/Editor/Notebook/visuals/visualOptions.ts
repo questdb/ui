@@ -28,6 +28,7 @@ import {
   formatValue,
   columnToneColor,
   toneOf,
+  type ColumnFormat,
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
 import { volumeLevels, volumeGroupName } from "./volumeLevels"
@@ -62,6 +63,14 @@ import {
 import { maxOf, minOf } from "../../../../utils/values"
 import type { RenderProblem } from "../renderReports"
 import { colorRamp } from "../CellChart/colorRamp"
+import {
+  addReading,
+  exactReading,
+  exactText,
+  hasExactReadings,
+  readingOf,
+  readingsOf,
+} from "../CellChart/preciseReadings"
 
 // Visuals drawn with ECharts: each builds an option from the cell's statements,
 // in the console's style, and reports what it drew or what it could not find.
@@ -164,13 +173,15 @@ export const gaugeOption = ({
   }
   const plain = format ? { ...format, prefix: "", suffix: "" } : undefined
   const valueText = formatValue(rawValue, format)
+  const autoMax =
+    visual.max === undefined && format?.kind !== "percent" && value >= 100
   return {
     option: {
       graphic: [min, max].map((bound) => ({
         type: "text" as const,
         silent: true,
         style: {
-          text: formatValue(bound, plain),
+          text: formatValue(bound === max && autoMax ? rawValue : bound, plain),
           fill: colors.contentSecondary,
         },
       })),
@@ -372,7 +383,7 @@ const exactHierarchyValue = (node: TreeNode) =>
 type HierarchyFormatterParams = {
   name: string
   value: number | number[]
-  data?: { exactValue?: string }
+  data?: { exactValue?: string; colorReading?: string }
   treePathInfo?: { name: string }[]
 }
 
@@ -401,6 +412,9 @@ const hierarchyData = (
           ? [node.value, node.colorValue]
           : node.value,
       ...(exactValue !== undefined && { exactValue }),
+      ...(node.colorReading !== undefined && {
+        colorReading: node.colorReading,
+      }),
       pick: pickOf(source, node.rows, node.column),
       ...styleNode(node, parentGroup ?? index),
       ...(node.children && {
@@ -429,7 +443,7 @@ const hierarchyView = (ctx: VisualContext) => {
     seriesHue(colors, pins.get(name), groupColors[index % groupColors.length]),
   )
   const hueFor = (node: TreeNode, group: number) => {
-    const tone = toneOf(node.colorValue, colorFormat)
+    const tone = toneOf(node.colorReading ?? node.colorValue, colorFormat)
     return tone ? columnToneColor(tone, colors) : hues[group]
   }
   const tooltip = {
@@ -437,15 +451,17 @@ const hierarchyView = (ctx: VisualContext) => {
       const { name, value, data, treePathInfo } = p as HierarchyFormatterParams
       const [v, c] = Array.isArray(value) ? value : [value, undefined]
       const reading = formatValue(data?.exactValue ?? v, valueFormat)
+      const colorReading = data?.colorReading ?? c
       const path = (treePathInfo ?? [])
         .map((t) => t.name)
         .filter(Boolean)
         .join(" › ")
       return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(reading)}${
-        c !== undefined &&
+        colorReading !== undefined &&
         h.colorName &&
-        (h.colorName !== h.valueName || c !== v)
-          ? `<br/>${escapeHtml(h.colorName)}: ${escapeHtml(formatValue(c, colorFormat))}`
+        (h.colorName !== h.valueName ||
+          String(colorReading) !== String(data?.exactValue ?? v))
+          ? `<br/>${escapeHtml(h.colorName)}: ${escapeHtml(formatValue(colorReading, colorFormat))}`
           : ""
       }`
     },
@@ -647,7 +663,79 @@ const edges = (ctx: VisualContext) => {
   return {
     links,
     nodes,
+    exact: hasExactReadings(rows.columns[valueIdx]?.type),
     valueName: valueIdx >= 0 ? rows.columns[valueIdx].name : undefined,
+  }
+}
+
+// Graph and Chord weigh a node by both ends. Sankey uses the greater
+// of the incoming and outgoing flow. Keep the drawing's own layout weights.
+const exactNodeWeights = (
+  links: ReturnType<typeof linksFrom>,
+  sankey = false,
+) => {
+  const incoming = new Map<string, Decimal>()
+  const outgoing = sankey ? new Map<string, Decimal>() : incoming
+  const add = (
+    map: Map<string, Decimal>,
+    name: string,
+    value: string | number,
+  ) => {
+    const sum = addReading(map.get(name), value)
+    if (sum !== undefined) map.set(name, sum)
+  }
+  for (const { source, target, exactReading, value } of links) {
+    add(outgoing, source, exactReading ?? value)
+    add(incoming, target, exactReading ?? value)
+  }
+  if (!sankey) return incoming
+  for (const [name, value] of outgoing) {
+    const other = incoming.get(name)
+    if (other === undefined || compareValues(value, other) > 0)
+      incoming.set(name, value)
+  }
+  for (const [name, value] of incoming)
+    if (compareValues(value, 0) < 0) incoming.set(name, toDecimal(0))
+  return incoming
+}
+
+type WeightedMark = {
+  name?: string
+  source?: string
+  target?: string
+  value?: number
+  exactReading?: string
+}
+
+const flowTooltip = (
+  e: Exclude<ReturnType<typeof edges>, string | RenderProblem>,
+  format: ColumnFormat | undefined,
+  sankey: boolean,
+) => {
+  if (!e.exact)
+    return {
+      trigger: "item" as const,
+      valueFormatter: (v: unknown) => formatValue(v, format),
+    }
+  const weights = exactNodeWeights(e.links, sankey)
+  return {
+    trigger: "item" as const,
+    formatter: (p: unknown) => {
+      const { dataType, data, name, marker, value } = p as {
+        dataType: string
+        data?: WeightedMark
+        name: string
+        marker?: string
+        value: unknown
+      }
+      const edge = dataType === "edge"
+      const label =
+        edge && data
+          ? `${data.source} ${sankey ? "--" : ">"} ${data.target}`
+          : name
+      const reading = edge ? readingOf(data) : exactText(weights.get(name))
+      return `${marker ?? ""}${escapeHtml(label)}<b style="margin-left: 1em">${escapeHtml(formatValue(reading ?? value, format))}</b>`
+    },
   }
 }
 
@@ -669,23 +757,19 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
   const maxLink = Math.max(maxOf(e.links.map((l) => l.value)), 1)
   const force = e.nodes.length <= MAX_FORCE_GRAPH_NODES
   const format = e.valueName ? formats[e.valueName] : undefined
+  const exactWeights = e.exact ? exactNodeWeights(e.links) : undefined
   return {
     option: {
       tooltip: {
         formatter: (p: unknown) => {
           const { dataType, data } = p as {
             dataType: string
-            data: {
-              name?: string
-              source?: string
-              target?: string
-              value?: number
-            }
+            data: WeightedMark
           }
           const esc = (t: string | undefined) => escapeHtml(t ?? "")
           return dataType === "edge"
-            ? `${esc(data.source)} → ${esc(data.target)}<br/>${esc(formatValue(data.value, format))}`
-            : `${esc(data.name)}<br/>${esc(formatValue(weight.get(data.name ?? ""), format))}`
+            ? `${esc(data.source)} → ${esc(data.target)}<br/>${esc(formatValue(readingOf(data) ?? data.value, format))}`
+            : `${esc(data.name)}<br/>${esc(formatValue(exactText(exactWeights?.get(data.name ?? "")) ?? weight.get(data.name ?? ""), format))}`
         },
       },
       series: [
@@ -766,10 +850,7 @@ export const sankeyOption = (ctx: VisualContext): VisualBuild => {
   const format = e.valueName ? formats[e.valueName] : undefined
   return {
     option: {
-      tooltip: {
-        trigger: "item",
-        valueFormatter: (v: unknown) => formatValue(v, format),
-      },
+      tooltip: flowTooltip(e, format, true),
       series: [
         {
           type: "sankey",
@@ -801,10 +882,7 @@ export const chordOption = (ctx: VisualContext): VisualBuild => {
   const format = e.valueName ? formats[e.valueName] : undefined
   return {
     option: {
-      tooltip: {
-        trigger: "item",
-        valueFormatter: (v: unknown) => formatValue(v, format),
-      },
+      tooltip: flowTooltip(e, format, false),
       series: [
         {
           type: "chord",
@@ -875,10 +953,16 @@ export const mapOption = ({
         backgroundColor: colors.chartMapWater,
         tooltip: {
           formatter: (p: unknown) => {
-            const { name, value } = p as { name: string; value: number[] }
-            const title = name || `${value[1]}, ${value[0]}`
+            const { name, value, data } = p as {
+              name: string
+              value: number[]
+              data?: unknown
+            }
+            const readings = readingsOf(data)
+            const title =
+              name || `${readings[1] ?? value[1]}, ${readings[2] ?? value[0]}`
             return valueIdx >= 0
-              ? `${escapeHtml(title)}<br/>${escapeHtml(formatValue(value[2], format))}`
+              ? `${escapeHtml(title)}<br/>${escapeHtml(formatValue(readings[0] ?? value[2], format))}`
               : escapeHtml(title)
           },
         },
@@ -899,6 +983,13 @@ export const mapOption = ({
                       : 6 + 18 * Math.sqrt(Math.abs(v[2]) / max),
             data: rows.rows.map((r, i) => ({
               name: labelIdx >= 0 ? toLabel(r[labelIdx]) : "",
+              exactReadings: [
+                values[i] === null
+                  ? undefined
+                  : exactReading(r[valueIdx], rows.columns[valueIdx]?.type),
+                exactReading(r[latIdx], rows.columns[latIdx]?.type),
+                exactReading(r[lonIdx], rows.columns[lonIdx]?.type),
+              ],
               // A point is drawn from its row, named by its label column;
               // without one an unbound click selects nothing.
               pick: pickOf(visual.source ?? 0, [i], labelIdx),
@@ -938,18 +1029,27 @@ export const mapOption = ({
   // interactions use exactly the same country totals as the drawing.
   const regions = new Map<
     string,
-    { value: number | null; rowIndices: number[] }
+    { value: number | null; exact?: Decimal; rowIndices: number[] }
   >()
+  const exact = hasExactReadings(rows.columns[valueIdx].type)
   rows.rows.forEach((row, index) => {
     const name = matches.byValue.get(row[regionIdx])
     if (!name) return
     const value = toNumber(row[valueIdx])
     const region = regions.get(name)
     if (region) {
-      if (value !== null) region.value = (region.value ?? 0) + value
+      if (value !== null) {
+        region.value = (region.value ?? 0) + value
+        if (exact) region.exact = addReading(region.exact, row[valueIdx])
+      }
       region.rowIndices.push(index)
     } else {
-      regions.set(name, { value, rowIndices: [index] })
+      regions.set(name, {
+        value,
+        ...(exact &&
+          value !== null && { exact: addReading(undefined, row[valueIdx]) }),
+        rowIndices: [index],
+      })
     }
   })
   const data = Array.from(regions, ([name, { value, rowIndices }]) => ({
@@ -960,14 +1060,26 @@ export const mapOption = ({
   // The colour scale spans the real values: a NULL region is not a 0.
   const known = data.flatMap((d) => (d.value === null ? [] : [d.value]))
   const values = known.length > 0 ? known : [0]
+  const formatRegion = (v: unknown) =>
+    formatValue(Number.isNaN(v) ? null : v, format)
   return {
     option: {
       backgroundColor: colors.chartMapWater,
       tooltip: {
         trigger: "item",
         // The map series aggregates NULL and absent regions to NaN.
-        valueFormatter: (v: unknown) =>
-          formatValue(Number.isNaN(v) ? null : v, format),
+        valueFormatter: formatRegion,
+        ...(exact && {
+          formatter: (p: unknown) => {
+            const { name, marker, value } = p as {
+              name: string
+              marker?: string
+              value: unknown
+            }
+            const reading = exactText(regions.get(name)?.exact) ?? value
+            return `${marker ?? ""}${escapeHtml(name)}<b style="margin-left: 1em">${escapeHtml(formatRegion(reading))}</b>`
+          },
+        }),
       },
       visualMap: {
         min: minOf(values),
@@ -1100,10 +1212,16 @@ export const liquidityHeatmapOption = ({
       encode: { x: 0, y: 1 },
       // A cell is drawn from its row's time, not the epoch milliseconds it
       // is drawn at.
-      data: cells.map(({ value, index }) => ({
-        value,
-        pick: pickOf(visual.source ?? 0, [index], timeIdx),
-      })),
+      data: cells.map(({ value, index }) => {
+        const exactReadings = [priceIdx, valueIdx].map((i) =>
+          exactReading(rows.rows[index][i], rows.columns[i]?.type),
+        )
+        return {
+          value,
+          ...(exactReadings.some((v) => v !== undefined) && { exactReadings }),
+          pick: pickOf(visual.source ?? 0, [index], timeIdx),
+        }
+      }),
       progressive: 0,
     },
   ]
@@ -1111,14 +1229,16 @@ export const liquidityHeatmapOption = ({
   if (lineIdx >= 0) {
     const byTime = new Map<
       number,
-      { value: [number, number]; pick: MarkPick }
+      { value: [number, number]; pick: MarkPick; exactReadings?: string[] }
     >()
     rows.rows.forEach((row, i) => {
       const t = toTime(row[timeIdx])
       const price = toNumber(row[lineIdx])
+      const exact = exactReading(row[lineIdx], rows.columns[lineIdx]?.type)
       if (t !== null && price !== null)
         byTime.set(t, {
           value: [t, price],
+          ...(exact !== undefined && { exactReadings: [exact] }),
           pick: pickOf(visual.source ?? 0, [i], timeIdx),
         })
     })
@@ -1149,8 +1269,9 @@ export const liquidityHeatmapOption = ({
       tooltip: {
         trigger: "item",
         formatter: (p: unknown) => {
-          const v = (p as { value: number[] }).value
-          return `${escapeHtml(formatValue(v[1], priceFormat))}<br/>${escapeHtml(formatValue(v[2], valueFormat))}`
+          const { value: v, data } = p as { value: number[]; data?: unknown }
+          const exact = readingsOf(data)
+          return `${escapeHtml(formatValue(exact[0] ?? v[1], priceFormat))}<br/>${escapeHtml(formatValue(exact[1] ?? v[2], valueFormat))}`
         },
       },
       grid: { left: 12, right: 72, top: 12, bottom: 32, containLabel: true },
@@ -1457,6 +1578,7 @@ export const footprintOption = ({
         {
           time,
           price,
+          priceText: exactReading(row[priceIdx], rows.columns[priceIdx]?.type),
           buy,
           sell,
           buyText: row[buyIdx],
@@ -1509,20 +1631,27 @@ export const footprintOption = ({
   const priceFormat = formats[priceName] ?? { kind: "number" as const }
   const buyFormat = formats[rows.columns[buyIdx].name]
   const sellFormat = formats[rows.columns[sellIdx].name]
-  const tip = (level: (typeof levels)[number]) =>
-    [
+  const tip = (level: (typeof levels)[number]) => {
+    const price = level.priceText ?? level.price
+    const upper =
+      interval &&
+      (level.priceText === undefined
+        ? level.price + interval
+        : exactText(addReading(addReading(undefined, price), interval)))
+    return [
       timeText(
         trades
           ? new Date(level.time).toISOString()
           : rows.rows[level.indices[0]][timeIdx],
       ),
       interval
-        ? `${formatValue(level.price, priceFormat)} ≤ price < ${formatValue(level.price + interval, priceFormat)}`
-        : formatValue(level.price, priceFormat),
+        ? `${formatValue(price, priceFormat)} ≤ price < ${formatValue(upper, priceFormat)}`
+        : formatValue(price, priceFormat),
       `${trades ? "Sell" : rows.columns[sellIdx].name} ${formatValue(level.sellText, sellFormat)} · ${trades ? "Buy" : rows.columns[buyIdx].name} ${formatValue(level.buyText, buyFormat)}`,
     ]
       .map(escapeHtml)
       .join("<br/>")
+  }
 
   const cells = {
     type: "custom",
@@ -1536,6 +1665,14 @@ export const footprintOption = ({
       sell: 2,
       buy: 3,
       poc: 4,
+      ...((trades ||
+        hasExactReadings(rows.columns[buyIdx]?.type) ||
+        hasExactReadings(rows.columns[sellIdx]?.type)) && {
+        readings: levels.map(({ sellText, buyText }) => [
+          typeof sellText === "string" ? sellText : undefined,
+          typeof buyText === "string" ? buyText : undefined,
+        ]),
+      }),
       hasCandle: candles.length > 0,
       centerPrice: interval === undefined,
       maxVolume: levels.reduce(

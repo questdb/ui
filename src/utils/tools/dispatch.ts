@@ -691,6 +691,7 @@ export const dispatchTool = async (
                 controller?.readRefreshState?.(),
                 resultStatusOf(cell_id),
                 perms.read,
+                view.settings?.variables,
               )
             },
             signal,

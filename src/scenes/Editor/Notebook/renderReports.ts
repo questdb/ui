@@ -59,6 +59,7 @@ export type VisualReportSource = {
   formats: NotebookCell["formats"]
   references: NonNullable<NotebookCell["chartConfig"]>["references"]
   clickColumn?: string
+  chartConfig?: NotebookCell["chartConfig"]
 }
 
 export const visualReportSource = (
@@ -88,7 +89,55 @@ export const visualReportSource = (
   formats: cell.formats,
   references: cell.chartConfig?.references,
   clickColumn: cell.interactions?.click?.column,
+  chartConfig: cell.chartConfig,
 })
+
+const matchesStatements = (
+  source: VisualReportSource,
+  cell: NotebookCell,
+  variables: NotebookVariable[] | undefined,
+): boolean => {
+  const queries = getQueriesFromText(cell.value)
+  return (
+    source.statements.length === queries.length &&
+    queries.every(
+      (query, i) =>
+        source.statements[i].sql === normalizeQueryText(query) &&
+        source.statements[i].binding === bindingKeys.current(query, variables),
+    )
+  )
+}
+
+export const currentRenderReport = (
+  bufferId: number,
+  cell: NotebookCell,
+  variables: NotebookVariable[] | undefined,
+): RenderReport | undefined => {
+  if (cell.mode !== "draw" || cell.type === "markdown") return undefined
+  const report = getRenderReport(bufferId, cell.id)
+  const source = report?.visualSource
+  if (!report || !source) return report
+  if (
+    isEqual(source.chartConfig, cell.chartConfig) &&
+    isEqual(source.formats, cell.formats) &&
+    source.clickColumn === cell.interactions?.click?.column &&
+    (!cell.result || source.frame?.rows.has(cell.result.results)) &&
+    matchesStatements(source, cell, variables)
+  )
+    return report
+
+  return {
+    kind: cell.chartConfig?.visual
+      ? "visual"
+      : cell.chartConfig?.custom
+        ? "custom"
+        : "chart",
+    status: "waiting",
+    drawn: {},
+    problems: [],
+    at: Date.now(),
+  }
+}
 
 export const matchesVisualReport = (
   report: RenderReport | undefined,
@@ -118,15 +167,7 @@ export const matchesVisualReport = (
       frame.rows.has(cell.result.results)
     : isEqual(frame?.version, savedFrameVersion)
   if (!sameFrame) return false
-  const queries = getQueriesFromText(cell.value)
-  return (
-    source.statements.length === queries.length &&
-    queries.every(
-      (query, i) =>
-        source.statements[i].sql === normalizeQueryText(query) &&
-        source.statements[i].binding === bindingKeys.current(query, variables),
-    )
-  )
+  return matchesStatements(source, cell, variables)
 }
 
 export type RenderReport = {

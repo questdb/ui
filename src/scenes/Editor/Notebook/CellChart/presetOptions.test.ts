@@ -16,6 +16,7 @@ import { drawProblems, resolveDraw } from "../DrawCanvas/drawCanvasUtils"
 import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
 import { chartZoomDensity } from "./chartDensity"
 import { echarts } from "./echartsSetup"
+import { CHART_TYPES, type ChartType } from "./chartTypes"
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
 
@@ -43,6 +44,229 @@ const venues = query({
   ],
   xColumn: "venue",
   yColumns: ["volume"],
+})
+
+const adjacentLongs = ["9007199254740992", "9007199254740993"]
+const candle = { open: "value", close: "value", low: "value", high: "value" }
+const precisionCases = {
+  line: {},
+  area: {},
+  stepLine: {},
+  stepArea: {},
+  bar: {},
+  stackedBar: {},
+  scatter: { scatter: { size: "value" }, xColumn: "position" },
+  pie: {},
+  candlestick: { ohlc: candle },
+  heatmap: { roles: { y: "group", value: "value" } },
+  band: { roles: { lower: "value", upper: "value" } },
+  boxplot: {
+    roles: {
+      min: "value",
+      q1: "value",
+      median: "value",
+      q3: "value",
+      max: "value",
+    },
+  },
+  rangeBar: "time ranges have timestamp text rather than numeric readings",
+  events: "event labels are already SQL text",
+} satisfies Record<ChartType, Partial<ResolvedQuery> | string>
+
+it.each(CHART_TYPES.filter((type) => typeof precisionCases[type] !== "string"))(
+  "keeps the displayed %s reading separate from its plot number",
+  (type) => {
+    // Given two distinct SQL readings that occupy the same numeric height.
+    const fixture = precisionCases[type]
+    if (typeof fixture === "string") return
+    const q = query({
+      type,
+      columns: [
+        col("group", "SYMBOL"),
+        col("value", "LONG"),
+        col("position", "DOUBLE"),
+      ],
+      xColumn: "group",
+      yColumns: ["value"],
+      dataset: adjacentLongs.map((v, i) => [`mark ${i}`, v, i]),
+      ...fixture,
+    })
+    // When the notebook formats each plotted mark's tooltip.
+    const option = buildEchartsOption({ xColumn: q.xColumn }, [q], {
+      notebook: true,
+      formats: { value: { kind: "text" } },
+    })
+    const item = seriesOf(option)[0]
+    const root = option.tooltip as Loose
+    const local = (item.tooltip ?? {}) as Loose
+    const points = item.data as Loose[]
+    // Then each tooltip identifies its own row, with the same numeric geometry.
+    expect(
+      points[0].value === points[1].value ||
+        JSON.stringify(points[1].value).includes("9007199254740992"),
+    ).toBe(true)
+    const format = (local.formatter ?? root.formatter) as
+      | ((v: unknown) => string)
+      | undefined
+    const valueFormatter = (local.valueFormatter ?? root.valueFormatter) as
+      | ((v: unknown, i: number) => string)
+      | undefined
+    for (const [index, expected] of adjacentLongs.entries()) {
+      const data = points[index]
+      const value =
+        type === "boxplot" ? [index, ...(data.value as unknown[])] : data.value
+      const datum = {
+        seriesName: "value",
+        seriesIndex: 0,
+        name: `mark ${index}`,
+        dataIndex: index,
+        value,
+        data,
+      }
+      const text = format
+        ? format(root.trigger === "axis" ? [datum] : datum)
+        : valueFormatter?.(value, index)
+      expect(text).toContain(expected)
+      expect(text).not.toContain(adjacentLongs[1 - index])
+    }
+  },
+)
+
+it("keeps exact stacked Bar tooltips attached to raw marks after zoom", () => {
+  // Given two partitions, each with the same two rounded heights.
+  const option = buildEchartsOption(
+    { xColumn: "group" },
+    [
+      query({
+        type: "stackedBar",
+        xColumn: "group",
+        yColumns: ["value"],
+        partitionByColumn: "side",
+        columns: [
+          col("group", "SYMBOL"),
+          col("value", "LONG"),
+          col("side", "SYMBOL"),
+        ],
+        dataset: [
+          ["first", adjacentLongs[0], "asks"],
+          ["second", adjacentLongs[1], "asks"],
+          ["second", adjacentLongs[0], "bids"],
+        ],
+      }),
+    ],
+    { notebook: true, formats: { value: { kind: "text" } } },
+  )
+  const chart = echarts.init(null, undefined, {
+    renderer: "svg",
+    ssr: true,
+    width: 400,
+    height: 260,
+  })
+  try {
+    // When zoom leaves the second category as the first visible point.
+    chart.setOption({
+      ...option,
+      dataZoom: [
+        { type: "inside", startValue: 1, endValue: 1, filterMode: "filter" },
+      ],
+    })
+    type TooltipBlock = {
+      blocks: { rawDataIndex: number; value: unknown }[]
+    }
+    const model = (
+      chart as unknown as {
+        getModel(): {
+          getSeriesByIndex(i: number): {
+            formatTooltip(i: number, multiple: boolean): TooltipBlock
+            getData(): { count(): number }
+          }
+        }
+      }
+    )
+      .getModel()
+      .getSeriesByIndex(0)
+    const block = model.formatTooltip(0, true)
+    const { rawDataIndex, value } = block.blocks[0]
+    // Then the formatter resolves by raw series index, never by SQL or visible index.
+    expect(rawDataIndex).toBe(1)
+    expect(model.getData().count()).toBe(1)
+    const tooltip = seriesOf(option)[0].tooltip as {
+      valueFormatter: (v: unknown, i: number) => string
+    }
+    expect(tooltip.valueFormatter(value, rawDataIndex)).toBe(adjacentLongs[1])
+  } finally {
+    chart.dispose()
+  }
+})
+
+it("uses exact Pie totals in the slice labels after legend filtering", () => {
+  // Given three slices, with the slightly larger third slice rounded to the other heights.
+  const option = buildEchartsOption(
+    { xColumn: "venue" },
+    [
+      {
+        ...venues,
+        type: "pie",
+        columns: [col("venue", "SYMBOL"), col("volume", "LONG")],
+        dataset: [
+          ["A", adjacentLongs[0]],
+          ["B", adjacentLongs[0]],
+          ["C", adjacentLongs[1]],
+        ],
+      },
+    ],
+    { notebook: true },
+  )
+  const chart = echarts.init(null, undefined, {
+    renderer: "svg",
+    ssr: true,
+    width: 640,
+    height: 400,
+  })
+  try {
+    // When all slices are visible, then the extra hundredth goes to the largest.
+    chart.setOption(option)
+    expect(chart.renderToSVGString()).toContain("C: 33.34%")
+    // When the user hides a slice, then the labels use the two remaining readings.
+    chart.dispatchAction({ type: "legendUnSelect", name: "B" })
+    const svg = chart.renderToSVGString()
+    expect(svg).toContain("C: 50%")
+    expect(svg).not.toContain("B: 33.33%")
+  } finally {
+    chart.dispose()
+  }
+})
+
+it("uses the source value in a numeric X tooltip header", () => {
+  // Given an X value that rounds to the preceding integer for plotting.
+  const exact = adjacentLongs[1]
+  const option = buildEchartsOption(
+    { xColumn: "sample" },
+    [
+      query({
+        xColumn: "sample",
+        yColumns: ["reading"],
+        columns: [col("sample", "LONG"), col("reading", "DOUBLE")],
+        dataset: [[exact, 1]],
+      }),
+    ],
+    { notebook: true },
+  )
+  const [mark] = seriesOf(option)[0].data as { value: number[] }[]
+  // When the chart receives the rounded axis heading, then it reads the mark's exact X.
+  const { formatter } = option.tooltip as { formatter: (p: unknown) => string }
+  expect(mark.value).toEqual([9007199254740992, 1])
+  expect(
+    formatter([
+      {
+        seriesIndex: 0,
+        seriesName: "reading",
+        data: mark,
+        value: mark.value,
+        axisValueLabel: adjacentLongs[0],
+      },
+    ]),
+  ).toContain(exact)
 })
 
 describe("preset options", () => {

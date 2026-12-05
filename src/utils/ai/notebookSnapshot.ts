@@ -16,6 +16,7 @@ import type {
   CellLayoutItem,
   NotebookCell,
   NotebookSettings,
+  NotebookVariable,
 } from "../../store/notebook"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
 import type { WorkspaceInfo } from "./executeAIFlow"
@@ -41,7 +42,7 @@ import {
 import { cellDashboardWire, visualToWire } from "../tools/dashboardWire"
 import { writableSetting } from "../tools/notebookSettingsWire"
 import {
-  getRenderReport,
+  currentRenderReport,
   renderReportWire,
   type RenderReportWire,
 } from "../../scenes/Editor/Notebook/renderReports"
@@ -650,6 +651,7 @@ export const serializeCell = (
   resultStatus: CellResultStatus,
   // Guides and render reports may contain selected result values.
   canReadResults: boolean,
+  variables?: NotebookVariable[],
 ): NotebookCellDetails => {
   const cell = cells.find((c) => c.id === cellId)
   if (!cell) {
@@ -692,7 +694,7 @@ export const serializeCell = (
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
   Object.assign(out, cellDashboardWire(cell))
-  const report = getRenderReport(bufferId, cell.id)
+  const report = currentRenderReport(bufferId, cell, variables)
   if (report) out.render_report = renderReportWire(report, canReadResults)
   return withWritableSettings(out)
 }

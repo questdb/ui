@@ -14,6 +14,7 @@ import {
 } from "../CellChart/ChartRenderer"
 import type { StatementRows } from "../visuals/statementRows"
 import { useReportOutcome } from "../drawOutcome"
+import type { VisualReportSource } from "../renderReports"
 import { DrawOutcomePane } from "../DrawOutcomePane"
 import { datasetPick } from "./buildCustomOption"
 import { ensureMaps, isMapLoaded, mapsUsedBy } from "./maps"
@@ -32,6 +33,7 @@ type Props = {
   bufferId: number
   cellId: string
   rawOption: Record<string, unknown>
+  reportSource?: VisualReportSource
   statements: (StatementRows | null)[]
   // Each statement's error, null for one that succeeded.
   statementErrors?: (string | null)[]
@@ -47,6 +49,7 @@ export const CustomChart = ({
   bufferId,
   cellId,
   rawOption,
+  reportSource,
   statements,
   statementErrors,
   live,
@@ -154,7 +157,7 @@ export const CustomChart = ({
     () => customDraw({ prepared, statements, statementErrors, mapStatus }),
     [prepared, statements, statementErrors, mapStatus],
   )
-  useReportOutcome(bufferId, cellId, "custom", outcome)
+  useReportOutcome(bufferId, cellId, "custom", outcome, undefined, reportSource)
 
   if (outcome.status !== "drawn") return <DrawOutcomePane outcome={outcome} />
   return (
