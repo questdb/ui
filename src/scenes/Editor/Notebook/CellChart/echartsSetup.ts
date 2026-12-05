@@ -1,14 +1,15 @@
 import * as echarts from "echarts/core"
 import {
   asDecimal,
-  quotientToFixed,
   toDecimal,
 } from "../../../../components/ResultGrid/highlight/comparable"
 import {
   percentSeats,
   piePercentByMark,
   precisePieLabel,
-  readingOf,
+  displayReading,
+  scaledReading,
+  trimReadingFraction,
 } from "./preciseReadings"
 import {
   BarChart,
@@ -327,13 +328,10 @@ const volumeText = (v: number, raw: string | undefined): string => {
   const a = Math.abs(v)
   const divisor = a >= 1e6 ? 1e6 : a >= 1e4 ? 1e3 : 1
   const decimals = divisor > 1 ? 1 : a >= 100 ? 0 : a >= 10 ? 1 : 2
-  const exact = raw === undefined ? null : asDecimal(raw)
-  const text =
-    (exact && quotientToFixed(exact, toDecimal(divisor), decimals)) ??
-    (v / divisor).toFixed(decimals)
+  const text = scaledReading(v, raw, divisor, decimals)
   if (divisor === 1)
     return text.includes(".")
-      ? text.replace(/0+$/, "").replace(/\.$/, "").replace(/^-0$/, "0")
+      ? trimReadingFraction(text).replace(/^-0$/, "0")
       : text
   return `${text}${divisor === 1e6 ? "M" : "K"}`
 }
@@ -457,7 +455,7 @@ echarts.registerProcessor(echarts.PRIORITY.PROCESSOR.STATISTIC, {
       data.getRawDataItem(i),
     )
     const amounts = marks.map((mark, i) => {
-      const value = readingOf(mark) ?? data.get("value", i)
+      const value = displayReading(mark, data.get("value", i))
       return asDecimal(value) ?? toDecimal(0)
     })
     const percentages = percentSeats(amounts)

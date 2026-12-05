@@ -296,7 +296,7 @@ const precisionCases = {
   stepArea: {},
   bar: {},
   stackedBar: {},
-  scatter: { scatter: { size: "value" }, xColumn: "position" },
+  scatter: { scatter: { size: "value", color: "value" }, xColumn: "position" },
   pie: {},
   candlestick: { ohlc: candle },
   heatmap: { roles: { y: "group", value: "value" } },
@@ -341,6 +341,15 @@ it.each(CHART_TYPES.filter((type) => typeof precisionCases[type] !== "string"))(
     const root = option.tooltip as Loose
     const local = (item.tooltip ?? {}) as Loose
     const points = item.data as Loose[]
+    if (type === "scatter" || type === "heatmap")
+      expect(option.visualMap).toMatchObject({
+        min: Number(adjacentLongs[0]),
+        max: Number(adjacentLongs[0]),
+        text: [
+          adjacentLongs[1],
+          type === "scatter" ? `value  ${adjacentLongs[0]}` : adjacentLongs[0],
+        ],
+      })
     // Then each tooltip identifies its own row, with the same numeric geometry.
     expect(
       points[0].value === points[1].value ||

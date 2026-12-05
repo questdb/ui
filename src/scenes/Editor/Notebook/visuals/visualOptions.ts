@@ -79,11 +79,16 @@ import {
 import { measurementScale } from "./measurementScale"
 import {
   addReading,
+  displayReading,
   exactReading,
   exactText,
+  formatReading,
+  formatReadingExtent,
   hasExactReadings,
-  readingOf,
-  readingsOf,
+  markReadings,
+  readingExtent,
+  trimReadingFraction,
+  type MarkReadings,
 } from "../CellChart/preciseReadings"
 
 // Visuals drawn with ECharts: each builds an option from the cell's statements,
@@ -183,19 +188,27 @@ export const gaugeOption = ({
   const datum = {
     value: scale.clamp(value),
     name: label,
+    ...markReadings(typeof rawValue === "string" ? rawValue : undefined),
     pick: pickOf(visual.source ?? 0, [0], labelIdx),
   }
   const plain = format ? { ...format, prefix: "", suffix: "" } : undefined
-  const valueText = formatValue(rawValue, format)
+  const valueText = formatReading(datum, rawValue, format)
   const autoMax =
     visual.max === undefined && format?.kind !== "percent" && value >= 100
+  const maxReading =
+    autoMax && hasExactReadings(rows.columns[valueIdx].type)
+      ? displayReading(datum, max)
+      : max
   return {
     option: {
       graphic: [min, max].map((bound) => ({
         type: "text" as const,
         silent: true,
         style: {
-          text: formatValue(bound === max && autoMax ? rawValue : bound, plain),
+          text:
+            bound === max && autoMax
+              ? formatReading(datum, bound, plain)
+              : formatValue(bound, plain),
           fill: colors.contentSecondary,
         },
       })),
@@ -232,9 +245,9 @@ export const gaugeOption = ({
       ],
     },
     drawn: {
-      value: typeof rawValue === "string" ? rawValue : value,
+      value: displayReading(datum, value),
       min,
-      max,
+      max: maxReading,
     },
     problems:
       value < min || value > max
@@ -400,13 +413,10 @@ const hierarchy = (
   }
 }
 
-const exactHierarchyValue = (node: TreeNode) =>
-  node.exactValue === undefined ? undefined : comparableText(node.exactValue)
-
 type HierarchyFormatterParams = {
   name: string
   value: number | number[]
-  data?: { exactValue?: string; colorReading?: string }
+  data?: MarkReadings
   treePathInfo?: { name: string }[]
 }
 
@@ -417,6 +427,7 @@ const hierarchyData = (
   styleNode: (
     node: TreeNode,
     index: number,
+    readings: MarkReadings,
   ) => {
     itemStyle?: { color: string }
     label?: {
@@ -427,19 +438,19 @@ const hierarchyData = (
   parentGroup?: number,
 ): unknown[] =>
   nodes.map((node, index) => {
-    const exactValue = exactHierarchyValue(node)
+    const readings = markReadings([
+      exactText(node.exactValue),
+      node.colorReading,
+    ])
     return {
       name: node.name,
       value:
         node.colorValue !== undefined
           ? [node.value, node.colorValue]
           : node.value,
-      ...(exactValue !== undefined && { exactValue }),
-      ...(node.colorReading !== undefined && {
-        colorReading: node.colorReading,
-      }),
+      ...readings,
       pick: pickOf(source, node.rows, node.column),
-      ...styleNode(node, parentGroup ?? index),
+      ...styleNode(node, parentGroup ?? index, readings),
       ...(node.children && {
         children: hierarchyData(
           node.children,
@@ -477,17 +488,17 @@ const hierarchyView = (ctx: VisualContext) => {
     formatter: (p: unknown) => {
       const { name, value, data, treePathInfo } = p as HierarchyFormatterParams
       const [v, c] = Array.isArray(value) ? value : [value, undefined]
-      const reading = formatValue(data?.exactValue ?? v, valueFormat)
-      const colorReading = data?.colorReading ?? c
+      const reading = displayReading(data, v, 0)
+      const colorReading = displayReading(data, c, 1)
       const path = (treePathInfo ?? [])
         .map((t) => t.name)
         .filter(Boolean)
         .join(" › ")
-      return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(reading)}${
+      return `<b>${escapeHtml(path || name)}</b><br/>${escapeHtml(formatValue(reading, valueFormat))}${
         colorReading !== undefined &&
         h.colorName &&
         (h.colorName !== h.valueName ||
-          String(colorReading) !== String(data?.exactValue ?? v))
+          String(colorReading) !== String(reading))
           ? `<br/>${escapeHtml(h.colorName)}: ${escapeHtml(formatValue(colorReading, colorFormat))}`
           : ""
       }`
@@ -502,30 +513,33 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
   const { colors } = ctx
   const { valueFormat } = h
   const grouped = h.tree.some((n) => n.children?.length)
-  const data = hierarchyData(h.tree, ctx.visual.source ?? 0, (node, index) => {
-    const itemStyle = { color: withAlpha(h.hueFor(node, index), 0.2) }
-    if (node.children) return { itemStyle }
+  const data = hierarchyData(
+    h.tree,
+    ctx.visual.source ?? 0,
+    (node, index, readings) => {
+      const itemStyle = { color: withAlpha(h.hueFor(node, index), 0.2) }
+      if (node.children) return { itemStyle }
 
-    // Fixed token widths make ECharts omit a line that would lose digits or
-    // units. Requiring the name to fit also prevents an unidentified value.
-    const nameWidth = Math.ceil(getWidth(node.name, `600 13px ${CHART_FONT}`))
-    const displayValue = exactHierarchyValue(node) ?? node.value
-    const valueWidth = Math.ceil(
-      getWidth(
-        formatValue(displayValue, valueFormat),
-        `400 12px ${CHART_FONT}`,
-      ),
-    )
-    return {
-      itemStyle,
-      label: {
-        rich: {
-          name: { width: nameWidth },
-          value: { width: Math.max(nameWidth, valueWidth) },
+      // Fixed token widths make ECharts omit a line that would lose digits or
+      // units. Requiring the name to fit also prevents an unidentified value.
+      const nameWidth = Math.ceil(getWidth(node.name, `600 13px ${CHART_FONT}`))
+      const valueWidth = Math.ceil(
+        getWidth(
+          formatReading(readings, node.value, valueFormat, 0),
+          `400 12px ${CHART_FONT}`,
+        ),
+      )
+      return {
+        itemStyle,
+        label: {
+          rich: {
+            name: { width: nameWidth },
+            value: { width: Math.max(nameWidth, valueWidth) },
+          },
         },
-      },
-    }
-  })
+      }
+    },
+  )
   return {
     option: {
       tooltip: h.tooltip,
@@ -549,7 +563,7 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
             formatter: (p: unknown) => {
               const { name, value, data } = p as HierarchyFormatterParams
               const size = Array.isArray(value) ? value[0] : value
-              return `{name|${name}}\n{value|${formatValue(data?.exactValue ?? size, valueFormat)}}`
+              return `{name|${name}}\n{value|${formatReading(data, size, valueFormat, 0)}}`
             },
             // ECharts fits these lines in order to the padded tile as it resizes.
             rich: {
@@ -665,8 +679,9 @@ const edges = (ctx: VisualContext) => {
   // A link is drawn from its row, but from no column: an unbound click on it
   // selects nothing.
   const links = linksFrom(rows, fromIdx, toIdx, valueIdx).map(
-    (link, index) => ({
+    ({ exactReading, ...link }, index) => ({
       ...link,
+      ...markReadings(exactReading),
       pick: pickOf(ctx.visual.source ?? 0, [index]),
     }),
   )
@@ -698,7 +713,7 @@ const edges = (ctx: VisualContext) => {
 // Graph and Chord weigh a node by both ends. Sankey uses the greater
 // of the incoming and outgoing flow. Keep the drawing's own layout weights.
 const exactNodeWeights = (
-  links: ReturnType<typeof linksFrom>,
+  links: Exclude<ReturnType<typeof edges>, string | RenderProblem>["links"],
   sankey = false,
 ) => {
   const incoming = new Map<string, Decimal>()
@@ -711,9 +726,10 @@ const exactNodeWeights = (
     const sum = addReading(map.get(name), value)
     if (sum !== undefined) map.set(name, sum)
   }
-  for (const { source, target, exactReading, value } of links) {
-    add(outgoing, source, exactReading ?? value)
-    add(incoming, target, exactReading ?? value)
+  for (const link of links) {
+    const value = displayReading(link, link.value)
+    add(outgoing, link.source, value)
+    add(incoming, link.target, value)
   }
   if (!sankey) return incoming
   for (const [name, value] of outgoing) {
@@ -732,7 +748,6 @@ type WeightedMark = {
   source?: string
   target?: string
   value?: number
-  exactReading?: string
 }
 
 const flowTooltip = (
@@ -761,10 +776,10 @@ const flowTooltip = (
         edge && data
           ? `${categoryLabelOfKey(data.source ?? "")} ${sankey ? "--" : ">"} ${categoryLabelOfKey(data.target ?? "")}`
           : name
-      const reading = edge
-        ? readingOf(data)
-        : exactText(weights?.get(data?.id ?? name))
-      return `${marker ?? ""}${escapeHtml(label)}<b style="margin-left: 1em">${escapeHtml(formatValue(reading ?? value, format))}</b>`
+      const mark = edge
+        ? data
+        : markReadings(exactText(weights?.get(data?.id ?? name)))
+      return `${marker ?? ""}${escapeHtml(label)}<b style="margin-left: 1em">${escapeHtml(formatReading(mark, value, format))}</b>`
     },
   }
 }
@@ -797,9 +812,11 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
             data: WeightedMark
           }
           const esc = (t: string | undefined) => escapeHtml(t ?? "")
-          return dataType === "edge"
-            ? `${esc(categoryLabelOfKey(data.source ?? ""))} → ${esc(categoryLabelOfKey(data.target ?? ""))}<br/>${esc(formatValue(readingOf(data) ?? data.value, format))}`
-            : `${esc(data.name)}<br/>${esc(formatValue(exactText(exactWeights?.get(data.id ?? data.name ?? "")) ?? weight.get(data.id ?? data.name ?? ""), format))}`
+          if (dataType === "edge")
+            return `${esc(categoryLabelOfKey(data.source ?? ""))} → ${esc(categoryLabelOfKey(data.target ?? ""))}<br/>${esc(formatReading(data, data.value, format))}`
+          const id = data.id ?? data.name ?? ""
+          const reading = markReadings(exactText(exactWeights?.get(id)))
+          return `${esc(data.name)}<br/>${esc(formatReading(reading, weight.get(id), format))}`
         },
       },
       series: [
@@ -989,11 +1006,11 @@ export const mapOption = ({
               value: number[]
               data?: unknown
             }
-            const readings = readingsOf(data)
             const title =
-              name || `${readings[1] ?? value[1]}, ${readings[2] ?? value[0]}`
+              name ||
+              `${displayReading(data, value[1], 1)}, ${displayReading(data, value[0], 2)}`
             return valueIdx >= 0
-              ? `${escapeHtml(title)}<br/>${escapeHtml(formatValue(readings[0] ?? value[2], format))}`
+              ? `${escapeHtml(title)}<br/>${escapeHtml(formatReading(data, value[2], format, 0))}`
               : escapeHtml(title)
           },
         },
@@ -1014,13 +1031,13 @@ export const mapOption = ({
                       : 6 + 18 * Math.sqrt(Math.abs(v[2]) / max),
             data: rows.rows.map((r, i) => ({
               name: labelIdx >= 0 ? toLabel(r[labelIdx]) : "",
-              exactReadings: [
+              ...markReadings([
                 values[i] === null
                   ? undefined
                   : exactReading(r[valueIdx], rows.columns[valueIdx]?.type),
                 exactReading(r[latIdx], rows.columns[latIdx]?.type),
                 exactReading(r[lonIdx], rows.columns[lonIdx]?.type),
-              ],
+              ]),
               // A point is drawn from its row, named by its label column;
               // without one an unbound click selects nothing.
               pick: pickOf(visual.source ?? 0, [i], labelIdx),
@@ -1083,14 +1100,18 @@ export const mapOption = ({
       })
     }
   })
-  const data = Array.from(regions, ([name, { value, rowIndices }]) => ({
+  const data = Array.from(regions, ([name, { value, exact, rowIndices }]) => ({
     name,
     value,
+    ...markReadings(exactText(exact)),
     pick: pickOf(visual.source ?? 0, rowIndices, regionIdx),
   }))
   // The colour scale spans the real values: a NULL region is not a 0.
   const known = data.flatMap((d) => (d.value === null ? [] : [d.value]))
   const values = known.length > 0 ? known : [0]
+  const extent = exact
+    ? readingExtent(data, (mark) => displayReading(mark, mark.value))
+    : undefined
   const formatRegion = (v: unknown) =>
     formatValue(Number.isNaN(v) ? null : v, format)
   return {
@@ -1102,12 +1123,13 @@ export const mapOption = ({
         valueFormatter: formatRegion,
         ...(exact && {
           formatter: (p: unknown) => {
-            const { name, marker, value } = p as {
+            const { name, marker, value, data } = p as {
               name: string
               marker?: string
               value: unknown
+              data?: unknown
             }
-            const reading = exactText(regions.get(name)?.exact) ?? value
+            const reading = displayReading(data, value)
             return `${marker ?? ""}${escapeHtml(name)}<b style="margin-left: 1em">${escapeHtml(formatRegion(reading))}</b>`
           },
         }),
@@ -1121,6 +1143,7 @@ export const mapOption = ({
         calculable: false,
         textStyle: { color: colors.contentSecondary, fontSize: 11 },
         formatter: (v: unknown) => formatValue(v, format),
+        ...(extent && { text: formatReadingExtent(extent, format) }),
         // The lowest value is tinted: plain surface is how a country with
         // no data (or a NULL value) is drawn.
         inRange: {
@@ -1234,6 +1257,16 @@ export const liquidityHeatmapOption = ({
     kind: "number" as const,
   }
   const valueFormat = formats[rows.columns[valueIdx].name]
+  // The click uses the underlying timestamp even though the mark uses milliseconds.
+  const seriesData = cells.map(({ value, index }) => ({
+    value,
+    ...markReadings(
+      [priceIdx, valueIdx].map((i) =>
+        exactReading(rows.rows[index][i], rows.columns[i]?.type),
+      ),
+    ),
+    pick: pickOf(visual.source ?? 0, [index], timeIdx),
+  }))
   const series: unknown[] = [
     {
       type: "custom",
@@ -1241,18 +1274,7 @@ export const liquidityHeatmapOption = ({
       renderItem: HEAT_CELLS,
       itemPayload: { dt, dp },
       encode: { x: 0, y: 1 },
-      // A cell is drawn from its row's time, not the epoch milliseconds it
-      // is drawn at.
-      data: cells.map(({ value, index }) => {
-        const exactReadings = [priceIdx, valueIdx].map((i) =>
-          exactReading(rows.rows[index][i], rows.columns[i]?.type),
-        )
-        return {
-          value,
-          ...(exactReadings.some((v) => v !== undefined) && { exactReadings }),
-          pick: pickOf(visual.source ?? 0, [index], timeIdx),
-        }
-      }),
+      data: seriesData,
       progressive: 0,
     },
   ]
@@ -1260,7 +1282,7 @@ export const liquidityHeatmapOption = ({
   if (lineIdx >= 0) {
     const byTime = new Map<
       number,
-      { value: [number, number]; pick: MarkPick; exactReadings?: string[] }
+      { value: [number, number]; pick: MarkPick } & MarkReadings
     >()
     rows.rows.forEach((row, i) => {
       const t = toTime(row[timeIdx])
@@ -1269,7 +1291,7 @@ export const liquidityHeatmapOption = ({
       if (t !== null && price !== null)
         byTime.set(t, {
           value: [t, price],
-          ...(exact !== undefined && { exactReadings: [exact] }),
+          ...markReadings([exact]),
           pick: pickOf(visual.source ?? 0, [i], timeIdx),
         })
     })
@@ -1294,6 +1316,12 @@ export const liquidityHeatmapOption = ({
       })
     }
   }
+  const legendFormat = valueFormat ?? { compact: true }
+  const extent = hasExactReadings(rows.columns[valueIdx].type)
+    ? readingExtent(seriesData, (mark) =>
+        displayReading(mark, mark.value[2], 1),
+      )
+    : undefined
   return {
     option: {
       useUTC: true,
@@ -1301,8 +1329,7 @@ export const liquidityHeatmapOption = ({
         trigger: "item",
         formatter: (p: unknown) => {
           const { value: v, data } = p as { value: number[]; data?: unknown }
-          const exact = readingsOf(data)
-          return `${escapeHtml(formatValue(exact[0] ?? v[1], priceFormat))}<br/>${escapeHtml(formatValue(exact[1] ?? v[2], valueFormat))}`
+          return `${escapeHtml(formatReading(data, v[1], priceFormat, 0))}<br/>${escapeHtml(formatReading(data, v[2], valueFormat, 1))}`
         },
       },
       grid: { left: 12, right: 72, top: 12, bottom: 32, containLabel: true },
@@ -1323,8 +1350,8 @@ export const liquidityHeatmapOption = ({
         itemHeight: 120,
         calculable: false,
         textStyle: { color: colors.contentSecondary, fontSize: 10 },
-        formatter: (v: unknown) =>
-          formatValue(v, valueFormat ?? { compact: true }),
+        formatter: (v: unknown) => formatValue(v, legendFormat),
+        ...(extent && { text: formatReadingExtent(extent, legendFormat) }),
         inRange: {
           color: colorRamp("liquidityHeatmap", colors, visual.colorScale),
         },
@@ -1374,18 +1401,28 @@ export const volumeProfileOption = ({
   const priceFormat = formats[rows.columns[priceIdx].name] ?? {
     kind: "number" as const,
   }
-  const prices = levels.map(({ labelValue, lower }) => {
-    const start = formatValue(labelValue, priceFormat)
-    if (!interval) return start
-    const upper = comparableText(sumOf([lower, interval]))
-    const end = formatValue(upper, priceFormat)
-    return start === end ? `${labelValue}–${upper}` : `${start}–${end}`
-  })
+  const priceRanges = levels.map(({ labelValue, lower }) => ({
+    lower: labelValue,
+    upper: interval ? exactText(sumOf([lower, interval])) : undefined,
+  }))
+  const priceLabel = (
+    { lower, upper }: (typeof priceRanges)[number],
+    format?: ColumnFormat,
+  ) => {
+    const start = formatValue(lower, format)
+    if (upper === undefined) return start
+    const end = formatValue(upper, format)
+    return start === end ? `${lower}–${upper}` : `${start}–${end}`
+  }
+  const prices = priceRanges.map((range) => priceLabel(range, priceFormat))
   const poc = busiestIndex(levels.map((level) => level.total))
+  const pointOfControl =
+    hasExactReadings(rows.columns[priceIdx].type) && poc >= 0
+      ? priceLabel(priceRanges[poc])
+      : (prices[poc] ?? "")
   const highlighted = visual.highlightHighest !== false ? poc : -1
-  type BarItem = {
+  type BarItem = MarkReadings & {
     value: number | null | [number | null, number]
-    exactVolume: string | null
     pick: MarkPick
   }
   const dataByGroup = new Map(groups.map((group) => [group, [] as BarItem[]]))
@@ -1396,7 +1433,9 @@ export const volumeProfileOption = ({
       const value = exactVolume === null ? null : Number(exactVolume)
       dataByGroup.get(group)!.push({
         value: splitIndex >= 0 ? [value, index] : value,
-        exactVolume,
+        ...markReadings(
+          exactVolume === null ? undefined : trimReadingFraction(exactVolume),
+        ),
         pick: pickOf(visual.source ?? 0, segment.rows, priceIdx),
       })
     }
@@ -1423,13 +1462,10 @@ export const volumeProfileOption = ({
       tooltip: {
         // ECharts supplies the raw index within this series, even for sparse stacks.
         valueFormatter: (_value: unknown, dataIndex: number) => {
-          const exact = data[dataIndex]?.exactVolume
-          if (exact == null) return "-"
-          return echarts.format.addCommas(
-            exact.includes(".")
-              ? exact.replace(/0+$/, "").replace(/\.$/, "")
-              : exact,
-          )
+          const mark = data[dataIndex]
+          return mark?.readings
+            ? formatReading(mark, null, { kind: "number" })
+            : "-"
         },
       },
       itemStyle: {
@@ -1491,7 +1527,7 @@ export const volumeProfileOption = ({
           : s,
       ) as EChartsOption["series"],
     },
-    drawn: { levels: levels.length, pointOfControl: prices[poc] ?? "" },
+    drawn: { levels: levels.length, pointOfControl },
     problems: [],
   }
 }

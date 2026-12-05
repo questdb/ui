@@ -53,13 +53,16 @@ import { notebookSeriesId, seriesHue } from "./seriesColors"
 import { PARTITION_TYPES, queryCategoryKey } from "./categoryColors"
 import {
   addReading,
+  displayReading,
   exactReading,
   exactText,
+  formatReading,
+  formatReadingExtent,
   hasExactReadings,
+  markReadings,
   precisePieLabel,
   readingExtent,
   readingOf,
-  readingsOf,
 } from "./preciseReadings"
 import type { Decimal } from "../../../../components/ResultGrid/highlight/comparable"
 
@@ -127,7 +130,6 @@ type Series = Record<string, unknown>
 const Y_COLUMN = "__yColumn"
 const PARTITION_VALUE = "__partitionValue"
 const READING_COLUMNS = "__readingColumns"
-const EXACT_X = "exactX"
 
 type XMode = "time" | "value" | "category"
 
@@ -246,29 +248,15 @@ const pickedPoint = (
   exact?: string | (string | undefined)[],
   exactX?: string,
 ): unknown => {
-  const display =
-    typeof exact === "string"
-      ? { exactReading: exact }
-      : exact?.some((v) => v !== undefined)
-        ? { exactReadings: exact }
-        : undefined
-  return pick || display || exactX !== undefined
+  const display = markReadings(exact, exactX)
+  return pick || display.readings
     ? {
         value,
         ...display,
         ...(pick && { pick }),
-        ...(exactX !== undefined && { [EXACT_X]: exactX }),
       }
     : value
 }
-
-const exactXOf = (point: unknown): string | undefined =>
-  typeof point === "object" &&
-  point !== null &&
-  EXACT_X in point &&
-  typeof point[EXACT_X] === "string"
-    ? point[EXACT_X]
-    : undefined
 
 // The pick of a query's row, drawn from `column`, when clicks are enabled.
 const rowPick = (
@@ -355,18 +343,17 @@ const pointTooltip =
       value: unknown[]
       data?: unknown
     }
-    const exact = readingsOf(data)
     const lines = (
       [
         [
           columns.x,
           columns.categorical && typeof value[0] === "string"
             ? categoryLabelOfKey(value[0])
-            : (exact[0] ?? value[0]),
+            : displayReading(data, value[0], 0),
         ],
-        [columns.y, exact[1] ?? value[1]],
-        [columns.size, exact[2] ?? value[2]],
-        [columns.color, exact[3] ?? value[3]],
+        [columns.y, displayReading(data, value[1], 1)],
+        [columns.size, displayReading(data, value[2], 2)],
+        [columns.color, displayReading(data, value[3], 3)],
       ] as const
     )
       .filter(([column]) => column !== undefined)
@@ -390,7 +377,7 @@ const MIN_POINT = 6
 const MAX_POINT = 32
 
 // Points sized and coloured by columns: [x, y, size, colour] per row.
-const scatterEncoding = (q: ResolvedQuery) => {
+const scatterEncoding = (q: ResolvedQuery, notebook?: boolean) => {
   if (q.type !== "scatter" || !q.scatter) return null
   const idx = buildColumnIndexMap(q.columns)
   const sizeIdx = q.scatter.size ? idx.get(q.scatter.size) : undefined
@@ -400,6 +387,17 @@ const scatterEncoding = (q: ResolvedQuery) => {
     i === undefined ? [] : q.dataset.map((row) => toNumberOrNull(row[i]))
   const sizes = numericExtent(valuesOf(sizeIdx))
   const colors = numericExtent(valuesOf(colorIdx))
+  const colorReadings =
+    notebook &&
+    colorIdx !== undefined &&
+    hasExactReadings(q.columns[colorIdx]?.type)
+      ? readingExtent(
+          q.dataset,
+          (row) =>
+            exactReading(row[colorIdx], q.columns[colorIdx].type) ??
+            toNumberOrNull(row[colorIdx]),
+        )
+      : undefined
   // Area grows with the value, so the radius with its square root.
   const symbolSize = (value: unknown) => {
     const v = Array.isArray(value) ? toNumberOrNull(value[2]) : null
@@ -444,7 +442,13 @@ const scatterEncoding = (q: ResolvedQuery) => {
         ...(colorIdx !== undefined ? { color: q.scatter?.color } : {}),
       } satisfies PointColumns,
       ...(colorIdx !== undefined && colors
-        ? { [COLOR_SCALE]: { extent: colors, column: q.scatter?.color } }
+        ? {
+            [COLOR_SCALE]: {
+              extent: colors,
+              column: q.scatter?.color,
+              readings: colorReadings,
+            },
+          }
         : {}),
       // Sized points overlap; let the ones behind show through.
       itemStyle: { opacity: 0.8 },
@@ -571,7 +575,7 @@ const aggregateContinuousShares = (series: Series[]) => {
     s.data = [...byX].map(([x, { sum, signedTotal, exactTotal, pick }]) => ({
       value: [x, sum],
       signedTotal,
-      exactReading: exactText(exactTotal),
+      ...markReadings(exactText(exactTotal)),
       ...(pick && { pick }),
     }))
   }
@@ -686,7 +690,7 @@ const buildCartesianSeries = (
 const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   const { seriesType, lineExtras, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type, ctx.clickEnabled === true)
-  const scatter = scatterEncoding(q)
+  const scatter = scatterEncoding(q, ctx.notebook)
   const metrics = ctx.notebook ? [...new Set(q.yColumns)] : q.yColumns
   // A sized or coloured point carries its x in every mode.
   const xValue = (row: Dataset[number], xIdx: number) =>
@@ -741,10 +745,12 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         signedTotal:
           value === null ? null : (leftSigned ?? 0) + (rightSigned ?? 0),
         ...((exactLeft !== undefined || exactRight !== undefined) && {
-          exactReading: exactText(
-            addReading(
-              addReading(undefined, exactLeft ?? leftSigned),
-              exactRight ?? rightSigned,
+          ...markReadings(
+            exactText(
+              addReading(
+                addReading(undefined, exactLeft ?? leftSigned),
+                exactRight ?? rightSigned,
+              ),
             ),
           ),
         }),
@@ -1203,7 +1209,7 @@ const buildPieChartOption = (
         value: value ?? 0,
         ...(context.notebook &&
           value !== null && {
-            exactReading: exactReading(row[yIdx], q.columns[yIdx]?.type),
+            ...markReadings(exactReading(row[yIdx], q.columns[yIdx]?.type)),
           }),
         ...(colors &&
           defaults && {
@@ -1223,7 +1229,7 @@ const buildPieChartOption = (
     context.notebook &&
     data.some(({ name }) => name !== categoryLabelOfKey(name))
   const format = (v: unknown, index: number) =>
-    formatValue(readingOf(data[index]) ?? v, context.formats?.[q.yColumns[0]])
+    formatReading(data[index], v, context.formats?.[q.yColumns[0]])
   return {
     tooltip: {
       trigger: "item",
@@ -1343,7 +1349,9 @@ const buildHeatmapOption = (
       ...rowItem(q, context, i, xIdx, value, toCategoryLabel(row[xIdx])),
       ...(context.notebook &&
         value[2] !== null && {
-          exactReading: exactReading(row[valueIdx], q.columns[valueIdx]?.type),
+          ...markReadings(
+            exactReading(row[valueIdx], q.columns[valueIdx]?.type),
+          ),
         }),
     })
   })
@@ -1353,9 +1361,8 @@ const buildHeatmapOption = (
     .filter((v): v is number => typeof v === "number")
   const extent =
     context.notebook && hasExactReadings(q.columns[valueIdx]?.type)
-      ? readingExtent(
-          data,
-          (d) => readingOf(d) ?? (d.value[2] as number | null),
+      ? readingExtent(data, (d) =>
+          displayReading(d, d.value[2] as number | null),
         )
       : undefined
   const format = formatterOf(context, q.roles?.value)
@@ -1370,7 +1377,7 @@ const buildHeatmapOption = (
           value: [number, number, number | null]
           data?: unknown
         }
-        return `${escapeHtml(`${x.labels[v[0]] ?? ""} · ${y.labels[v[1]] ?? ""}`)}<br/><b>${escapeHtml(format(readingOf(data) ?? v[2]))}</b>`
+        return `${escapeHtml(`${x.labels[v[0]] ?? ""} · ${y.labels[v[1]] ?? ""}`)}<br/><b>${escapeHtml(format(displayReading(data, v[2])))}</b>`
       },
     },
     grid: { ...STANDALONE_GRID, top: 36 },
@@ -1418,10 +1425,10 @@ const buildHeatmapOption = (
       formatter: (v: unknown) => format(v),
       // A slider without handles shows no numbers, so label its ends.
       text: values.length
-        ? [
-            format(extent?.[1] ?? maxOf(values)),
-            format(extent?.[0] ?? minOf(values)),
-          ]
+        ? formatReadingExtent(
+            extent ?? [minOf(values), maxOf(values)],
+            q.roles?.value ? context.formats?.[q.roles.value] : undefined,
+          )
         : undefined,
       ...(colors
         ? { inRange: { color: colorRamp("heatmap", colors, q.colorScale) } }
@@ -1484,10 +1491,9 @@ const buildBoxplotOption = (
           value: unknown[]
           data?: unknown
         }
-        const exact = readingsOf(data)
         const lines = tooltipRows.map(
           ({ role, valueIndex, format }) =>
-            `${role} ${escapeHtml(format(exact[valueIndex - 1] ?? value[valueIndex]))}`,
+            `${role} ${escapeHtml(format(displayReading(data, value[valueIndex], valueIndex - 1)))}`,
         )
         const label = categorical ? categoryLabelOfKey(name) : name
         const heading = q.name ? `${q.name} · ${label}` : label
@@ -1543,8 +1549,8 @@ const buildBoxplotOption = (
             boxes.map((i) => toNumberOrNull(row[i])),
           ),
           ...(context.notebook && {
-            exactReadings: boxes.map((i) =>
-              exactReading(row[i], q.columns[i]?.type),
+            ...markReadings(
+              boxes.map((i) => exactReading(row[i], q.columns[i]?.type)),
             ),
           }),
         })),
@@ -2069,17 +2075,18 @@ const buildPresetOption = (
         context.notebook &&
         data.some(
           (item) =>
-            readingOf(item) !== undefined || exactXOf(item) !== undefined,
+            readingOf(item) !== undefined || readingOf(item, "x") !== undefined,
         )
       )
         s.tooltip = {
           valueFormatter: (value: unknown, index: number) => {
-            const raw = readingOf(data[index])
-            const x = exactXOf(data[index])
             const reading =
               Array.isArray(value) && value.length === 2
-                ? [x ?? (value as unknown[])[0], raw ?? (value as unknown[])[1]]
-                : (raw ?? value)
+                ? [
+                    displayReading(data[index], (value as unknown[])[0], "x"),
+                    displayReading(data[index], (value as unknown[])[1]),
+                  ]
+                : displayReading(data[index], value)
             return valueFormatterFor(format ?? { kind: "number" })(reading)
           },
         }
@@ -2090,7 +2097,8 @@ const buildPresetOption = (
         context.notebook === true &&
         data.some(
           (item) =>
-            (roles && readingsOf(item).length) || exactXOf(item) !== undefined,
+            (roles && roles.some((_, i) => readingOf(item, i) !== undefined)) ||
+            readingOf(item, "x") !== undefined,
         )
       const valueFormatter = (
         s.tooltip as
@@ -2102,12 +2110,11 @@ const buildPresetOption = (
         const label = `${datum.marker ?? ""}${escapeHtml(datum.seriesName)}`
         const { value } = datum
         if (roles && Array.isArray(value)) {
-          const exact = readingsOf(datum.data)
           const lines = roles.flatMap((name, i) =>
             name === undefined
               ? []
               : [
-                  `${escapeHtml(name)} <b>${escapeHtml(formatValue(exact[i] ?? value[i], formatOf(name)))}</b>`,
+                  `${escapeHtml(name)} <b>${escapeHtml(formatReading(datum.data, value[i], formatOf(name), i))}</b>`,
                 ],
           )
           return `${label}<br/>${lines.join("<br/>")}`
@@ -2124,7 +2131,11 @@ const buildPresetOption = (
       const entries = params as AxisTooltipDatum[]
       return [
         escapeHtml(
-          exactXOf(entries[0]?.data) ?? entries[0]?.axisValueLabel ?? "",
+          displayReading(
+            entries[0]?.data,
+            entries[0]?.axisValueLabel ?? "",
+            "x",
+          ),
         ),
         ...entries.map(
           (entry) => axisReadings[entry.seriesIndex]?.(entry) ?? "",
@@ -2289,28 +2300,46 @@ const colorScalesOf = (
 ) => {
   const groups = new Map<
     string,
-    { indices: number[]; min: number; max: number }
+    {
+      indices: number[]
+      min: number
+      max: number
+      readings?: [number | string, number | string]
+    }
   >()
   series.forEach((item, index) => {
     const scale = item[COLOR_SCALE] as
-      | { extent: [number, number]; column: string }
+      | {
+          extent: [number, number]
+          column: string
+          readings?: [number | string, number | string]
+        }
       | undefined
     delete item[COLOR_SCALE]
     if (!scale) return
     const {
       extent: [min, max],
       column,
+      readings,
     } = scale
     const group = groups.get(column)
     if (group) {
       group.indices.push(index)
+      if (readings || group.readings)
+        group.readings = readingExtent(
+          [
+            ...(group.readings ?? [group.min, group.max]),
+            ...(readings ?? [min, max]),
+          ],
+          (value) => value,
+        )
       group.min = Math.min(group.min, min)
       group.max = Math.max(group.max, max)
-    } else groups.set(column, { indices: [index], min, max })
+    } else groups.set(column, { indices: [index], min, max, readings })
   })
   const colors = context.colors
   const hues = new Map(overrides?.map(({ column, color }) => [column, color]))
-  return [...groups].map(([column, { indices, min, max }], index) => {
+  return [...groups].map(([column, { indices, min, max, readings }], index) => {
     const format = context.formats?.[column]
     return {
       type: "continuous" as const,
@@ -2326,8 +2355,8 @@ const colorScalesOf = (
       itemHeight: 100,
       textStyle: { fontSize: CHART_FONT_SIZE },
       text: [
-        readableValue(max, format),
-        `${column}  ${readableValue(min, format)}`,
+        readableValue(readings?.[1] ?? max, format),
+        `${column}  ${readableValue(readings?.[0] ?? min, format)}`,
       ],
       ...(colors
         ? { inRange: { color: colorRamp("scatter", colors, hues.get(column)) } }

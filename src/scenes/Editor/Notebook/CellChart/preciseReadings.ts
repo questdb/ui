@@ -2,10 +2,17 @@ import {
   asDecimal,
   comparableText,
   compareValues,
+  quotientToFixed,
   sumOf,
+  toDecimal,
   type Decimal,
 } from "../../../../components/ResultGrid/highlight/comparable"
 import { categoryLabelOfKey } from "./categories"
+import {
+  formatValue,
+  type ColumnFormat,
+} from "../../../../utils/formats/columnFormat"
+import { isRecord } from "../../../../utils/values"
 
 export const hasExactReadings = (type: string | undefined): boolean =>
   /^(?:LONG|DECIMAL(?:\(.*\))?)$/i.test(type ?? "")
@@ -17,21 +24,68 @@ export const exactReading = (
 ): string | undefined =>
   typeof raw === "string" && hasExactReadings(type) ? raw : undefined
 
-export const readingOf = (mark: unknown): string | undefined =>
-  typeof mark === "object" &&
-  mark !== null &&
-  "exactReading" in mark &&
-  typeof mark.exactReading === "string"
-    ? mark.exactReading
-    : undefined
+type ReadingSlot = "value" | "x" | number
+export type MarkReadings = {
+  readings?: Partial<Record<ReadingSlot, string>>
+}
 
-export const readingsOf = (mark: unknown): (string | undefined)[] =>
-  typeof mark === "object" &&
-  mark !== null &&
-  "exactReadings" in mark &&
-  Array.isArray(mark.exactReadings)
-    ? (mark.exactReadings as (string | undefined)[])
-    : []
+// Keep authored values on the mark, separate from the tuple used by ECharts.
+export const markReadings = (
+  value?: string | readonly (string | undefined)[],
+  x?: string,
+): MarkReadings => {
+  if (
+    x === undefined &&
+    typeof value !== "string" &&
+    !value?.some((v) => v !== undefined)
+  )
+    return {}
+  return {
+    readings: {
+      ...(typeof value === "string" ? { value } : { ...value }),
+      ...(x !== undefined && { x }),
+    },
+  }
+}
+
+export const readingOf = (
+  mark: unknown,
+  slot: ReadingSlot = "value",
+): string | undefined => {
+  const reading =
+    isRecord(mark) && isRecord(mark.readings) ? mark.readings[slot] : undefined
+  return typeof reading === "string" ? reading : undefined
+}
+
+export const displayReading = <T>(
+  mark: unknown,
+  plotted: T,
+  slot?: ReadingSlot,
+): T | string => readingOf(mark, slot) ?? plotted
+
+export const formatReading = (
+  mark: unknown,
+  plotted: unknown,
+  format: ColumnFormat | undefined,
+  slot?: ReadingSlot,
+): string => formatValue(displayReading(mark, plotted, slot), format)
+
+export const trimReadingFraction = (value: string): string =>
+  value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value
+
+/** Fixed precision for labels that show a scaled reading (for example K lots). */
+export const scaledReading = (
+  plotted: number,
+  raw: string | undefined,
+  divisor: number,
+  decimals: number,
+): string => {
+  const reading = raw === undefined ? null : asDecimal(raw)
+  return (
+    (reading && quotientToFixed(reading, toDecimal(divisor), decimals)) ??
+    (plotted / divisor).toFixed(decimals)
+  )
+}
 
 /** Add a reading from a fixed-point column, retaining its scale. */
 export const addReading = (
@@ -67,6 +121,11 @@ export const readingExtent = <T>(
   }
   return low && high ? [low.raw, high.raw] : undefined
 }
+
+export const formatReadingExtent = (
+  [min, max]: [number | string, number | string],
+  format: ColumnFormat | undefined,
+): string[] => [formatValue(max, format), formatValue(min, format)]
 
 /** Allocate hundredths of a percent, largest remainders first as in Pie. */
 export const percentSeats = (values: Decimal[]): number[] => {

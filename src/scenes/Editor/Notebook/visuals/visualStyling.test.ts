@@ -29,6 +29,7 @@ import {
   type VisualType,
 } from "../CellChart/chartTypes"
 import { columnToneColor } from "../../../../utils/formats/columnFormat"
+import { renderReportWire } from "../renderReports"
 
 const rows = (
   columns: [string, string][],
@@ -285,7 +286,13 @@ const visualCases = {
   liquidityHeatmap: { result: timeRows, expect: "0.70" },
   volumeProfile: {
     visual: { columns: { price: "price", value: "value" } },
-    result: timeRows,
+    result: fractions(
+      [
+        ["time", "TIMESTAMP"],
+        ["price", "LONG"],
+      ],
+      () => [wallTime, preciseLong],
+    ),
     expect: "1.05",
   },
   footprint: {
@@ -315,7 +322,12 @@ it.each(VISUAL_TYPES.filter((type) => typeof visualCases[type] !== "string"))(
       statements: [fixture.result],
       mapStatus: "ready",
       colors: lightColors,
-      formats: { value: { kind: "text" } },
+      formats: {
+        value: { kind: "text" },
+        ...(type === "volumeProfile" && {
+          price: { kind: "number", compact: true },
+        }),
+      },
     })
     expect(outcome.status).toBe("drawn")
     if (read?.kind === "bullet") {
@@ -359,6 +371,28 @@ it.each(VISUAL_TYPES.filter((type) => typeof visualCases[type] !== "string"))(
       tooltip?.formatter?.(datum) ??
       itemTooltip?.valueFormatter?.(mark.value, 0)
     expect(text).toContain(fixture.expect)
+    const report = renderReportWire(
+      { ...outcome, kind: "visual", at: Date.now() },
+      true,
+    )
+    if (type === "gauge") {
+      expect(mark.value).toBe(Number(preciseLong))
+      expect(report.drawn).toMatchObject({
+        max: preciseLong,
+        value: preciseLong,
+      })
+      expect(read.option.graphic).toMatchObject([
+        {},
+        { style: { text: preciseLong } },
+      ])
+    }
+    if (type === "liquidityHeatmap" || type === "map") {
+      expect(read.option.visualMap).toMatchObject({
+        text: type === "map" ? ["1.05", "1.05"] : ["0.70", "0.35"],
+      })
+    }
+    if (type === "volumeProfile")
+      expect(report.drawn?.pointOfControl).toBe(preciseLong)
     if (type === "treemap" || type === "sunburst") {
       const leaf = mark.children![0]
       expect(
@@ -806,7 +840,7 @@ it("keeps a named liquidity bucket selection with the rendered row", () => {
   expect(cells.data).toEqual([
     {
       value: [1767225600000, 9007199254740992, 10],
-      exactReadings: ["9007199254740993", undefined],
+      readings: { 0: "9007199254740993", 1: undefined },
       pick: { statement: 0, rows: [0], column: 0 },
     },
   ])
