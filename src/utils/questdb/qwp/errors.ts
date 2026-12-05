@@ -1,0 +1,29 @@
+// What the query client needs to tell the outcomes of a QWP request apart. It
+// loads with the console, so it imports nothing from the QWP client, which
+// loads later and only when SQL runs over QWP.
+
+/**
+ * `QWP_STATUS.SECURITY_ERROR` of `@questdb/browser-client`: the server refused
+ * the query for lack of permission. `/exec` answers it with HTTP 403.
+ */
+export const QWP_STATUS_SECURITY_ERROR = 8
+
+/** The server ended the query with an error. */
+export class QwpQueryFailure extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly position?: number,
+  ) {
+    super(message)
+    this.name = "QwpQueryFailure"
+  }
+}
+
+/** The connection was lost after the request was sent: it may have run. */
+export class QwpConnectionLostError extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : "QWP connection lost")
+    this.name = "QwpConnectionLostError"
+  }
+}

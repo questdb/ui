@@ -80,7 +80,7 @@ export const ResultActionsBar: React.FC<Props> = ({
         : ConsoleEvent.GRID_CSV_DOWNLOAD,
       { source: "notebook" },
     )
-    downloadQueryResult(
+    void downloadQueryResult(
       data.query,
       format,
       renderVariablesParameter(getVariables())?.text,

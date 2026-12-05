@@ -1,16 +1,26 @@
 import * as QuestDB from "./questdb"
+import { questClient } from "./questdb/queryClient"
+import { authSessionState } from "../modules/OAuth2/authSessionState"
 import { toast } from "../components/Toast"
 import { API_VERSION } from "../consts"
 
 // Streams a query's full result from the server's `/exp` endpoint into a file
-// download. Uses a hidden iframe GET so the browser session carries auth — no
-// header token needed. Shared by the console Result toolbar and notebook cells.
-export const downloadQueryResult = (
+// download. Uses a hidden iframe GET, which authenticates with the cookie
+// session alone — no header token needed. Shared by the console Result toolbar
+// and notebook cells.
+export const downloadQueryResult = async (
   query: string,
   format: "csv" | "parquet",
   // the notebook variables, see renderVariablesParameter()
   variables?: string,
-): void => {
+): Promise<void> => {
+  const session = authSessionState.capture()
+  // SQL over QWP does not keep the cookie session alive. If it cannot be
+  // renewed, the download still starts, and reports its own error.
+  await questClient.ensureCookieSession().catch(() => undefined)
+  // The login that asked for the download has ended.
+  if (!session.isCurrent()) return
+
   const url = `exp?${QuestDB.Client.encodeParams({
     query,
     variables,

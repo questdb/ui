@@ -4,6 +4,9 @@ import { resizeGridColumn, freezeGridThrough } from "../utils/gridInteractions"
 const loadGridConsole = (query) =>
   cy.loadConsoleWithAuth(false, {}, { buffers: [{ value: query }] })
 
+// A run with `--expose sqlTransport=http` sends the console's SQL over HTTP.
+const sqlOverHttp = Cypress.expose("sqlTransport") === "http"
+
 const rowHeight = 30
 const headerHeight = 44
 const threeColumnQuery = "select x a, x b, x c from long_sequence(20)"
@@ -36,6 +39,7 @@ const expectColumnWidth = (name, width) =>
 
 describe("questdb grid", () => {
   it("keeps loaded rows after a server page fails and can run another query", () => {
+    cy.useSqlOverHttp()
     // Given
     const query =
       "select case when x > 1000 then simulate_crash('0') else false end crash from long_sequence(1200)"
@@ -73,6 +77,7 @@ describe("questdb grid", () => {
   })
 
   it("loads deep pages into the correct cells through the server", () => {
+    cy.useSqlOverHttp()
     // Given
     const query = "select x a, x * 10 b from long_sequence(5000)"
     loadGridConsole(query)
@@ -213,6 +218,7 @@ describe("questdb grid", () => {
 
     it("colors only the timestamp designated by the server", () => {
       // Given
+      const query = `select * from ${table}`
       cy.execAdminQuery(`drop table if exists ${table}`)
       cy.execAdminQuery(
         `create table ${table} (ts timestamp, ts2 timestamp, val long) timestamp(ts)`,
@@ -220,20 +226,19 @@ describe("questdb grid", () => {
       cy.execAdminQuery(
         `insert into ${table} values('2024-01-01T00:00:00.000000Z','2024-01-01T00:00:00.000000Z',1)`,
       )
-      loadGridConsole(`select * from ${table}`)
-      cy.intercept("**/exec*", (request) => {
-        if (request.query.query === `select * from ${table}`) {
-          request.alias = "designatedResult"
-        }
+      const httpQueries = []
+      cy.intercept("GET", "**/exec*", (request) => {
+        httpQueries.push(new URL(request.url).searchParams.get("query"))
       })
+      loadGridConsole(query)
+      // The console sends SQL over HTTP until a QWP connection has worked.
+      if (!sqlOverHttp)
+        cy.window().its("__sqlRequests.qwp").should("be.above", 0)
 
       // When
       cy.runLine()
 
       // Then
-      cy.wait("@designatedResult")
-        .its("response.body.timestamp")
-        .should("eq", 0)
       cy.getGridCellAt(0, 0).should("have.attr", "data-timestamp", "true")
       cy.getGridCellAt(0, 1).should("not.have.attr", "data-timestamp")
       for (const [column, token] of [
@@ -250,6 +255,13 @@ describe("questdb grid", () => {
           expect(getComputedStyle($cell[0]).color).to.equal(color)
         })
       }
+      // QWP answered the query, unless the run sends its SQL over HTTP.
+      cy.then(() =>
+        expect(
+          httpQueries.some((sent) => sent?.includes(table)),
+          "sent over HTTP",
+        ).to.equal(sqlOverHttp),
+      )
     })
   })
 
@@ -259,6 +271,7 @@ describe("questdb grid", () => {
     afterEach(() => cy.execAdminQuery(`drop table if exists ${table}`))
 
     it("refreshes the displayed SQL and replaces old values with changed server data", () => {
+      cy.useSqlOverHttp()
       // Given
       const query = `select value from ${table}`
       cy.execAdminQuery(`drop table if exists ${table}`)
@@ -413,6 +426,7 @@ describe("questdb grid", () => {
   })
 
   it("delays a clipped cell preview and clears it when results are replaced", () => {
+    cy.useSqlOverHttp()
     // Given
     const query = "select rpad('a', 500, 'b') wide from long_sequence(1)"
     loadGridConsole(query)

@@ -11,6 +11,7 @@ const search = () => cy.getByDataHook("chart-series-input")
 
 describe("chart Series picker", () => {
   it("works from the keyboard and keeps keys after a click on empty space", () => {
+    cy.useSqlOverHttp()
     // Given: a result chart with three numeric series.
     cy.loadConsoleWithAuth(false, {}, { buffers: [{ value: QUERY }] })
     cy.intercept("**/exec*", (request) => {
