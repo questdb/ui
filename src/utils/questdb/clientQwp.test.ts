@@ -8,12 +8,11 @@ import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import type { AuthPayload } from "../../modules/OAuth2/types"
-import {
-  QwpConnectionLostError,
-  QwpQueryFailure,
-  type QwpQueryOutcome,
-  type QwpQueryRequest,
-  type QwpQueryTransport,
+import { QwpConnectionLostError, QwpQueryFailure } from "./qwp/errors"
+import type {
+  QwpQueryOutcome,
+  QwpQueryRequest,
+  QwpQueryTransport,
 } from "./qwp/transport"
 
 const stats = {

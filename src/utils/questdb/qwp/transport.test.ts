@@ -9,12 +9,8 @@ import {
   type QwpQueryCompletion,
   type QwpResultBatch,
 } from "@questdb/browser-client"
-import {
-  QwpConnectionLostError,
-  QwpQueryFailure,
-  QwpTransport,
-  type QwpQueryRequest,
-} from "./transport"
+import { QwpConnectionLostError, QwpQueryFailure } from "./errors"
+import { QwpTransport, type QwpQueryRequest } from "./transport"
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void

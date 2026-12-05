@@ -8,8 +8,10 @@ import {
   type QwpQueryStats,
 } from "@questdb/browser-client"
 import type { ColumnDefinition, DatasetType } from "../types"
+import { QwpConnectionLostError, QwpQueryFailure } from "./errors"
+import type { RowWindow } from "./exec"
 import { QwpUnsupportedColumnError } from "./format"
-import { QwpResultCollector, type RowWindow } from "./result"
+import { QwpResultCollector } from "./result"
 import {
   QwpSessionPool,
   type QwpLease,
@@ -44,26 +46,6 @@ export type QwpQueryOutcome =
    * offer no token, and reports its success with `noteHttpSuccess()`.
    */
   | { kind: "unavailable"; reopenSession: boolean }
-
-/** The server ended the query with an error. */
-export class QwpQueryFailure extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly position?: number,
-  ) {
-    super(message)
-    this.name = "QwpQueryFailure"
-  }
-}
-
-/** The connection was lost after the request was sent: it may have run. */
-export class QwpConnectionLostError extends Error {
-  constructor(readonly cause: unknown) {
-    super(cause instanceof Error ? cause.message : "QWP connection lost")
-    this.name = "QwpConnectionLostError"
-  }
-}
 
 /** The server does not offer what the console needs from QWP. */
 class QwpCapabilityError extends Error {

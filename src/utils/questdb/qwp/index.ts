@@ -1,49 +1,20 @@
-import { connectQwpBrowserEgress } from "@questdb/browser-client"
+// What the console needs from QWP when it starts. It imports nothing from the
+// QWP client, which loadQwpTransport() loads as a chunk of its own.
 import { getValue } from "../../localStorage"
 import { StoreKey } from "../../localStorage/types"
-import { QwpTransport } from "./transport"
+import type { QwpQueryTransport } from "./transport"
 
 /** QWP is on unless this browser turned it off, to use HTTP only. */
 export const isQwpEnabled = () => getValue(StoreKey.USE_QWP) !== "false"
 
-/** The QWP query endpoint beside the console's `exec`, on the same origin. */
-export const qwpEgressUrl = (base: string) => {
-  const url = new URL("read/v1", base)
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-  return url
-}
-
-const BEARER = /^Bearer (\S+)$/i
-
 /**
- * Opens QWP query connections from the console's page, each authenticated as
- * the login of this tab. `authorization` returns the `Authorization` value its
- * SQL carries over HTTP, read again for every connection, so it can be renewed.
- *
- * A token, the SSO sign-in's or the REST token of a password sign-in, travels
- * in the WebSocket subprotocol, and the server ignores the session cookie. Every
- * tab of the console's origin shares that cookie, and another tab may have
- * signed in as another user. Without a token, under the browser's own Basic
- * authentication and the single user of the open-source edition, the browser
- * sends the cookie session with each upgrade, as it does with `exec` requests.
+ * Loads the QWP client and creates the QWP transport of the console's page,
+ * whose connections authenticate with what `authorization` returns: the
+ * `Authorization` value this tab's SQL carries over HTTP.
  */
-export const createBrowserQwpTransport = (
+export const loadQwpTransport = async (
   authorization: () => string | undefined,
-) =>
-  new QwpTransport((signal) => {
-    const token = BEARER.exec(authorization() ?? "")?.[1]
-    return connectQwpBrowserEgress(
-      {
-        url: qwpEgressUrl(document.baseURI),
-        ...(token ? { auth: { type: "bearer" as const, token } } : {}),
-        // A lost connection fails its query rather than running it again:
-        // a statement the console sent must not execute twice.
-        reconnect: false,
-        // Zstd decompression runs on the page's main thread, and costs more
-        // than it saves on a local network.
-        compression: "raw",
-        connectTimeoutMs: 10_000,
-      },
-      signal,
-    )
-  })
+): Promise<QwpQueryTransport> => {
+  const { createBrowserQwpTransport } = await import("./browser")
+  return createBrowserQwpTransport(authorization)
+}

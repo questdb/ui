@@ -50,13 +50,14 @@ import {
   REFRESH_WAIT_TIMEOUT_MS,
   tokenRefresh,
 } from "./tokenRefresh"
-import { QWP_STATUS } from "@questdb/browser-client"
 import {
+  QWP_STATUS_SECURITY_ERROR,
   QwpConnectionLostError,
   QwpQueryFailure,
-  type QwpQueryTransport,
-} from "./qwp/transport"
-import { parseLimit, timingsFromStats } from "./qwp/result"
+} from "./qwp/errors"
+import { parseLimit, timingsFromStats } from "./qwp/exec"
+// A type only: the QWP client loads later, and only when SQL runs over QWP.
+import type { QwpQueryTransport } from "./qwp/transport"
 
 export type QueryId = number
 
@@ -776,7 +777,7 @@ export class Client {
         eventBus.publish(EventType.MSG_CONNECTION_OK)
         if (!session.isCurrent()) return Promise.reject(sessionEndedResult())
         // `/exec` answers an authorization failure with HTTP 403.
-        if (error.status === QWP_STATUS.SECURITY_ERROR) {
+        if (error.status === QWP_STATUS_SECURITY_ERROR) {
           const forbidden = { status: 403, error: error.message }
           eventBus.publish(EventType.MSG_CONNECTION_FORBIDDEN, forbidden)
           return Promise.reject(forbidden)

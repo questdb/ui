@@ -26,7 +26,7 @@ import {
   isRefreshable,
   tokenRefresh,
 } from "../../../src/utils/questdb/tokenRefresh"
-import { createBrowserQwpTransport } from "../../../src/utils/questdb/qwp"
+import { createBrowserQwpTransport } from "../../../src/utils/questdb/qwp/browser"
 import {
   SettingsProvider,
   useSettings,
