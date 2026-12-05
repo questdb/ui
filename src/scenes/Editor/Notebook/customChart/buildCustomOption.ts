@@ -361,8 +361,14 @@ const bindRows = (
       // A link is drawn from its row but no column; a node from the rows it
       // is the source (else the target) of, by that column.
       return spec.shape === "links"
-        ? linksFrom(rows, fromIdx, toIdx, valueIdx).map((link, r) =>
-            picked(link, [r]),
+        ? linksFrom(rows, fromIdx, toIdx, valueIdx).map(
+            ({ readings, ...link }, r) =>
+              picked(
+                readings?.value === undefined
+                  ? link
+                  : { ...link, exactReading: readings.value },
+                [r],
+              ),
           )
         : nodesFrom(rows, query, fromIdx, toIdx).map(({ pick, ...node }) =>
             picked(node, pick.rows, pick.column),

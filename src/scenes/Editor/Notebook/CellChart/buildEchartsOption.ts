@@ -319,21 +319,6 @@ type AxisTooltipDatum = {
   axisValueLabel?: string
 }
 
-// A value in its format; a number whose format sets no rounding reads with
-// at most two decimals, not with every digit of a double.
-const readableValue = (value: unknown, format: ColumnFormat | undefined) => {
-  const rounds =
-    format?.decimals !== undefined ||
-    format?.compact === true ||
-    (format?.kind !== undefined && format.kind !== "number")
-  return formatValue(
-    !rounds && typeof value === "number"
-      ? Math.round(value * 100) / 100
-      : value,
-    format,
-  )
-}
-
 // A point's tooltip: each of its values in its own column's format.
 const pointTooltip =
   (columns: PointColumns, formats: ColumnFormats) => (params: unknown) => {
@@ -343,24 +328,17 @@ const pointTooltip =
       value: unknown[]
       data?: unknown
     }
-    const lines = (
-      [
-        [
-          columns.x,
-          columns.categorical && typeof value[0] === "string"
-            ? categoryLabelOfKey(value[0])
-            : displayReading(data, value[0], 0),
-        ],
-        [columns.y, displayReading(data, value[1], 1)],
-        [columns.size, displayReading(data, value[2], 2)],
-        [columns.color, displayReading(data, value[3], 3)],
-      ] as const
+    const lines = [columns.x, columns.y, columns.size, columns.color].flatMap(
+      (column, i) => {
+        if (column === undefined) return []
+        const v: unknown = value[i]
+        const reading =
+          i === 0 && columns.categorical && typeof v === "string"
+            ? formatValue(categoryLabelOfKey(v), formats[column], "short")
+            : formatReading(data, v, formats[column], i, "short")
+        return [`${escapeHtml(column)} <b>${escapeHtml(reading)}</b>`]
+      },
     )
-      .filter(([column]) => column !== undefined)
-      .map(
-        ([column, v]) =>
-          `${escapeHtml(column ?? "")} <b>${escapeHtml(readableValue(v, formats[column ?? ""]))}</b>`,
-      )
     return `${marker ?? ""}${escapeHtml(seriesName ?? "")}<br/>${lines.join("<br/>")}`
   }
 
@@ -2341,6 +2319,11 @@ const colorScalesOf = (
   const hues = new Map(overrides?.map(({ column, color }) => [column, color]))
   return [...groups].map(([column, { indices, min, max, readings }], index) => {
     const format = context.formats?.[column]
+    const [high, low] = formatReadingExtent(
+      readings ?? [min, max],
+      format,
+      "short",
+    )
     return {
       type: "continuous" as const,
       seriesIndex: indices,
@@ -2354,10 +2337,7 @@ const colorScalesOf = (
       itemWidth: 10,
       itemHeight: 100,
       textStyle: { fontSize: CHART_FONT_SIZE },
-      text: [
-        readableValue(readings?.[1] ?? max, format),
-        `${column}  ${readableValue(readings?.[0] ?? min, format)}`,
-      ],
+      text: [high, `${column}  ${low}`],
       ...(colors
         ? { inRange: { color: colorRamp("scatter", colors, hues.get(column)) } }
         : {}),

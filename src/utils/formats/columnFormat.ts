@@ -1,3 +1,8 @@
+/** Build user-visible readings from raw SQL values or exact display totals.
+ * Charts, grid cells and reports share this rule. Plot coordinates, grouping
+ * and ratios can use Number and have known precision limits. Generated ticks
+ * and configured bounds are readings of the scale itself. */
+
 import {
   isPaletteHue,
   paletteColor,
@@ -6,15 +11,15 @@ import {
 } from "../../theme/chartPalette"
 import type { ColorShape } from "../../types/styled"
 import {
+  asDecimal,
   asNumeric,
   compareValues,
+  magnitudeOf,
+  quotientToFixed,
+  toDecimal,
+  type Decimal,
 } from "../../components/ResultGrid/highlight/comparable"
 import { isRecord, toFiniteNumber as toNumber } from "../values"
-
-// One way to format and colour a column's values, shared by the result grid,
-// charts, stat tiles, gauges, the order book and every other visual. A format
-// is keyed by column name on the cell, so the same column looks the same
-// wherever the cell shows it.
 
 const LEGACY_TONES = [
   "positive",
@@ -145,59 +150,74 @@ const significant = (digits: number): Intl.NumberFormat => {
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
 
-const formatBytes = (n: number, decimals: number | undefined): string => {
-  let value = Math.abs(n)
+const roundedUnits = (value: Decimal, unit: number, digits = 0): string =>
+  quotientToFixed(value, toDecimal(unit), digits)!
+
+const groupFixed = (text: string): string => {
+  const [whole, fraction] = text.split(".")
+  const tail = fraction?.replace(/0+$/, "")
+  return grouped(0, 0).format(BigInt(whole)) + (tail ? `.${tail}` : "")
+}
+
+const formatBytes = (value: Decimal, decimals: number | undefined): string => {
+  const abs = magnitudeOf(value)
   let unit = 0
-  while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
-    value /= 1000
+  let divisor = 1
+  while (
+    unit < BYTE_UNITS.length - 1 &&
+    compareValues(abs, divisor * 1000) >= 0
+  ) {
+    divisor *= 1000
     unit++
   }
   const digits = decimals ?? (unit === 0 ? 0 : 1)
-  return `${n < 0 ? "-" : ""}${grouped(0, digits).format(value)} ${BYTE_UNITS[unit]}`
+  const sign = value.unscaled < BigInt(0) ? "-" : ""
+  return `${sign}${groupFixed(roundedUnits(abs, divisor, digits))} ${BYTE_UNITS[unit]}`
 }
 
-const formatDuration = (ms: number, decimals: number | undefined): string => {
-  const sign = ms < 0 ? "-" : ""
-  const abs = Math.abs(ms)
-  if (abs < 1)
-    return `${sign}${grouped(0, decimals ?? 3).format(abs * 1000)} µs`
-  if (abs < 1000) return `${sign}${grouped(0, decimals ?? 1).format(abs)} ms`
+const formatDuration = (
+  value: Decimal,
+  decimals: number | undefined,
+): string => {
+  const sign = value.unscaled < BigInt(0) ? "-" : ""
+  const abs = magnitudeOf(value)
+  if (compareValues(abs, 1) < 0) {
+    const micros = { unscaled: abs.unscaled * BigInt(1000), scale: abs.scale }
+    return `${sign}${groupFixed(roundedUnits(micros, 1, decimals ?? 3))} µs`
+  }
+  if (compareValues(abs, 1000) < 0)
+    return `${sign}${groupFixed(roundedUnits(abs, 1, decimals ?? 1))} ms`
   // Each unit is rounded before it is split, so a remainder that rounds up
   // carries into the larger unit (2 m 0 s, not 1 m 60 s).
-  if (Number((abs / 1000).toFixed(decimals ?? 2)) < 60)
-    return `${sign}${grouped(0, decimals ?? 2).format(abs / 1000)} s`
-  const seconds = Math.round(abs / 1000)
-  if (seconds < 3600)
-    return `${sign}${Math.floor(seconds / 60)} m ${seconds % 60} s`
-  const minutes = Math.round(abs / 60_000)
-  return `${sign}${Math.floor(minutes / 60)} h ${minutes % 60} m`
+  const secondsText = roundedUnits(abs, 1000, decimals ?? 2)
+  if (BigInt(secondsText.split(".")[0]) < BigInt(60))
+    return `${sign}${groupFixed(secondsText)} s`
+  const seconds = BigInt(roundedUnits(abs, 1000))
+  if (seconds < BigInt(3600))
+    return `${sign}${seconds / BigInt(60)} m ${seconds % BigInt(60)} s`
+  const minutes = BigInt(roundedUnits(abs, 60_000))
+  return `${sign}${minutes / BigInt(60)} h ${minutes % BigInt(60)} m`
 }
 
-type DecimalScale = "preserve" | "auto"
+export type ReadingPrecision = "preserve" | "auto" | "short"
 
 const formatNumberBody = (
   n: number,
   format: ColumnFormat,
   exact: bigint | `${number}` | undefined,
-  decimalScale: DecimalScale,
+  precision: ReadingPrecision,
 ): string => {
   const value = exact ?? n
   const kind = format.kind ?? "number"
   switch (kind) {
     case "percent": {
       const digits = format.decimals ?? 2
-      return exact === undefined
-        ? `${grouped(digits, digits, format.compact).format(n * 100)}%`
-        : grouped(digits, digits, format.compact, "percent").format(exact)
+      return grouped(digits, digits, format.compact, "percent").format(value)
     }
     case "price": {
       const digits = format.decimals ?? 2
       return grouped(digits, digits, format.compact).format(value)
     }
-    case "bytes":
-      return formatBytes(n, format.decimals)
-    case "duration":
-      return formatDuration(n, format.decimals)
     default: {
       if (format.decimals !== undefined)
         return grouped(format.decimals, format.decimals, format.compact).format(
@@ -207,7 +227,7 @@ const formatNumberBody = (
       if (Number.isInteger(n) && typeof exact !== "string")
         return grouped(0, 0).format(value)
       // Decimal text (a DECIMAL column) keeps its scale: 2.00 stays 2.00.
-      if (typeof exact === "string" && decimalScale === "preserve") {
+      if (typeof exact === "string" && precision !== "auto") {
         const scale = exact.split(".")[1]?.length ?? 0
         return grouped(scale, scale).format(exact)
       }
@@ -236,12 +256,33 @@ const supportsExactDecimal =
 export const formatValue = (
   value: unknown,
   format: ColumnFormat | undefined,
-  decimalScale: DecimalScale = "preserve",
+  precision: ReadingPrecision = "preserve",
 ): string => {
   if (value === null || value === undefined) return DASH
-  const n = format && format.kind !== "text" ? toNumber(value) : null
+  // Short labels round ordinary floating-point readings to two places. Huge
+  // doubles already have no fractional digits at this scale.
+  if (
+    precision === "short" &&
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    !Number.isInteger(value) &&
+    format?.decimals === undefined &&
+    !format?.compact &&
+    (format?.kind === undefined || format.kind === "number")
+  )
+    value = Math.round(value * 100) / 100
+  if (!format || format.kind === "text") return asText(value)
+  const { kind, prefix = "", suffix = "" } = format
+  const n = toNumber(value)
   if (n === null) return asText(value)
-  const f = format as ColumnFormat
+  if (kind === "bytes" || kind === "duration") {
+    const reading = asDecimal(
+      typeof value === "string" || typeof value === "bigint" ? value : n,
+    )
+    if (!reading) return asText(value)
+    const formatUnits = kind === "bytes" ? formatBytes : formatDuration
+    return `${prefix}${formatUnits(reading, format.decimals)}${suffix}`
+  }
   let exact: bigint | `${number}` | undefined
   // QuestDB sends LONG and DECIMAL values as strings. Do not round them to
   // doubles before Intl applies the user's decimal/compact formatting.
@@ -251,11 +292,10 @@ export const formatValue = (
       exact = BigInt(value)
     else if (/^[+-]?\d+\.\d+$/.test(value)) {
       if (supportsExactDecimal) exact = value as `${number}`
-      else if (String(n) !== value)
-        return `${f.prefix ?? ""}${value}${f.suffix ?? ""}`
+      else if (String(n) !== value) return `${prefix}${value}${suffix}`
     }
   }
-  return `${f.prefix ?? ""}${formatNumberBody(n, f, exact, decimalScale)}${f.suffix ?? ""}`
+  return `${prefix}${formatNumberBody(n, format, exact, precision)}${suffix}`
 }
 
 /**

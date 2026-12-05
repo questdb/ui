@@ -17,6 +17,8 @@ import {
   addReading,
   exactReading,
   hasExactReadings,
+  markReadings,
+  type MarkReadings,
 } from "../CellChart/preciseReadings"
 
 // Statement results for visuals and custom charts: one entry per statement,
@@ -183,11 +185,10 @@ export const treeFromPath = (
   return root.children ?? []
 }
 
-export type Link = {
+export type Link = MarkReadings & {
   source: string
   target: string
   value: number
-  exactReading?: string
 }
 
 export const linksFrom = (
@@ -206,7 +207,7 @@ export const linksFrom = (
       source: categoryKey(row[fromIdx]),
       target: categoryKey(row[toIdx]),
       value: value ?? 0,
-      ...(exact !== undefined && { exactReading: exact }),
+      ...markReadings(exact),
     }
   })
 

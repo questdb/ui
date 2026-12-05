@@ -378,8 +378,9 @@ it.each(VISUAL_TYPES.filter((type) => typeof visualCases[type] !== "string"))(
     if (type === "gauge") {
       expect(mark.value).toBe(Number(preciseLong))
       expect(report.drawn).toMatchObject({
-        max: preciseLong,
-        value: preciseLong,
+        max: Number(preciseLong),
+        value: Number(preciseLong),
+        rawValue: preciseLong,
       })
       expect(read.option.graphic).toMatchObject([
         {},
@@ -2068,7 +2069,7 @@ describe("gaugeOption", () => {
       expect(series(rendered.option)[0].data).toMatchObject([
         { value: position },
       ])
-      expect(rendered.drawn.value).toBe(value)
+      expect(rendered.drawn).toMatchObject({ value: position, rawValue: value })
       expect(rendered.problems.length > 0).toBe(outside)
     },
   )
@@ -2125,7 +2126,7 @@ describe("gaugeOption", () => {
         ),
       ],
     })
-    expect(rendered.drawn.value).toBe("12.34")
+    expect(rendered.drawn).toMatchObject({ value: 12.34, rawValue: "12.34" })
   })
   it("rejects inverted effective bounds and formats the original LONG on a valid scale", () => {
     const build = (value: string, max?: number) =>
@@ -2139,7 +2140,10 @@ describe("gaugeOption", () => {
       "maximum must be greater",
     )
     const rendered = build("9007199254740993")
-    expect(rendered.drawn.value).toBe("9007199254740993")
+    expect(rendered.drawn).toMatchObject({
+      value: 9007199254740992,
+      rawValue: "9007199254740993",
+    })
     const series = rendered.option?.series as
       | { detail: { formatter?: () => string } }[]
       | undefined

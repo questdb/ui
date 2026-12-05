@@ -193,12 +193,12 @@ export const gaugeOption = ({
   }
   const plain = format ? { ...format, prefix: "", suffix: "" } : undefined
   const valueText = formatReading(datum, rawValue, format)
+  const sourceReading = displayReading(datum, value)
+  const magnitude = asNumeric(sourceReading) ?? value
   const autoMax =
-    visual.max === undefined && format?.kind !== "percent" && value >= 100
-  const maxReading =
-    autoMax && hasExactReadings(rows.columns[valueIdx].type)
-      ? displayReading(datum, max)
-      : max
+    visual.max === undefined &&
+    format?.kind !== "percent" &&
+    compareValues(magnitude, 100) >= 0
   return {
     option: {
       graphic: [min, max].map((bound) => ({
@@ -245,9 +245,10 @@ export const gaugeOption = ({
       ],
     },
     drawn: {
-      value: displayReading(datum, value),
+      value: datum.value,
       min,
-      max: maxReading,
+      max,
+      rawValue: sourceReading,
     },
     problems:
       value < min || value > max
@@ -679,9 +680,8 @@ const edges = (ctx: VisualContext) => {
   // A link is drawn from its row, but from no column: an unbound click on it
   // selects nothing.
   const links = linksFrom(rows, fromIdx, toIdx, valueIdx).map(
-    ({ exactReading, ...link }, index) => ({
+    (link, index) => ({
       ...link,
-      ...markReadings(exactReading),
       pick: pickOf(ctx.visual.source ?? 0, [index]),
     }),
   )

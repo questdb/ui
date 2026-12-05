@@ -11,6 +11,7 @@ import { categoryLabelOfKey } from "./categories"
 import {
   formatValue,
   type ColumnFormat,
+  type ReadingPrecision,
 } from "../../../../utils/formats/columnFormat"
 import { isRecord } from "../../../../utils/values"
 
@@ -68,7 +69,8 @@ export const formatReading = (
   plotted: unknown,
   format: ColumnFormat | undefined,
   slot?: ReadingSlot,
-): string => formatValue(displayReading(mark, plotted, slot), format)
+  precision?: ReadingPrecision,
+): string => formatValue(displayReading(mark, plotted, slot), format, precision)
 
 export const trimReadingFraction = (value: string): string =>
   value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value
@@ -125,7 +127,11 @@ export const readingExtent = <T>(
 export const formatReadingExtent = (
   [min, max]: [number | string, number | string],
   format: ColumnFormat | undefined,
-): string[] => [formatValue(max, format), formatValue(min, format)]
+  precision?: ReadingPrecision,
+): [string, string] => [
+  formatValue(max, format, precision),
+  formatValue(min, format, precision),
+]
 
 /** Allocate hundredths of a percent, largest remainders first as in Pie. */
 export const percentSeats = (values: Decimal[]): number[] => {
