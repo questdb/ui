@@ -100,37 +100,99 @@ describe("draw settings", () => {
     expect(isVariableName("9lives")).toBe(false)
   })
 
-  it("opens a minimal custom example independently of the preset", () => {
-    const pie: ChartConfig = {
-      xColumn: "symbol",
-      queries: [{ type: "pie", yColumns: ["price"] }],
-    }
-    const draft = draftOf({ chartConfig: pie }, pie, [
-      { name: "price", type: "DOUBLE" },
-      { name: "symbol", type: "SYMBOL" },
+  it.each([
+    {
+      label: "one category and one measure",
+      x: "station",
+      type: "category",
+      measures: ["temperature"],
+      columns: [
+        ["temperature", "DOUBLE"],
+        ["station", "SYMBOL"],
+      ],
+    },
+    {
+      label: "one category and several measures",
+      x: "station",
+      type: "category",
+      measures: ["temperature", "humidity"],
+      columns: [
+        ["temperature", "DOUBLE"],
+        ["station", "VARCHAR"],
+        ["humidity", "DECIMAL(9,2)"],
+      ],
+    },
+    {
+      label: "a timestamp and a category",
+      x: "time",
+      type: "time",
+      measures: ["bids", "asks"],
+      columns: [
+        ["station", "SYMBOL"],
+        ["time", "TIMESTAMP_NS"],
+        ["bids", "LONG"],
+        ["asks", "INT"],
+      ],
+    },
+    {
+      label: "several categories",
+      measures: [],
+      columns: [
+        ["station", "SYMBOL"],
+        ["region", "VARCHAR"],
+        ["reading", "FLOAT"],
+      ],
+    },
+    {
+      label: "no axis",
+      measures: [],
+      columns: [
+        ["a", "INT"],
+        ["b", "INT"],
+      ],
+    },
+    { label: "no measure", measures: [], columns: [["time", "TIMESTAMP"]] },
+    { label: "no result columns", measures: [], columns: [] },
+  ])(
+    "opens a Custom starter for $label independently of the preset",
+    ({ x, type, measures, columns }) => {
+      const pie: ChartConfig = {
+        xColumn: "symbol",
+        queries: [{ type: "pie", yColumns: ["price"] }],
+      }
+      const draft = draftOf(
+        { chartConfig: pie },
+        pie,
+        columns.map(([name, type]) => ({ name, type })),
+      )
+      expect(parseCustomJson(draft.customJson)).toMatchObject({
+        ok: true,
+        option: {
+          ...(x && { xAxis: { type } }),
+          series: measures.map((y) => ({
+            type: "line",
+            datasetId: "q0",
+            encode: { x, y },
+          })),
+        },
+      })
+    },
+  )
+
+  it("limits a wide Custom starter to the default chart series budget", () => {
+    const measures = Array.from(
+      { length: 11 },
+      (_, i) => `measure_${String(i).padStart(2, "0")}`,
+    )
+    const draft = draftOf({ chartConfig: preset }, preset, [
+      { name: "ts", type: "TIMESTAMP" },
+      ...[...measures].reverse().map((name) => ({ name, type: "DOUBLE" })),
     ])
     expect(parseCustomJson(draft.customJson)).toMatchObject({
       ok: true,
       option: {
-        series: [
-          {
-            type: "line",
-            datasetId: "q0",
-            encode: { x: "symbol", y: "price" },
-          },
-        ],
+        series: measures.slice(0, 10).map((y) => ({ encode: { x: "ts", y } })),
       },
-    })
-  })
-
-  it("starts with no custom series when the result has no unambiguous named axes", () => {
-    const draft = draftOf({ chartConfig: preset }, preset, [
-      { name: "a", type: "INT" },
-      { name: "b", type: "INT" },
-    ])
-    expect(parseCustomJson(draft.customJson)).toMatchObject({
-      ok: true,
-      option: { series: [] },
     })
   })
 

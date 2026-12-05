@@ -2018,6 +2018,27 @@ describe("sankeyOption", () => {
 })
 
 describe("gaugeOption", () => {
+  it.each([
+    [10, 50, true],
+    [75, 75, false],
+    [125, 100, true],
+  ])(
+    "bounds the Gauge arc for %s and keeps the original reading",
+    (value, position, outside) => {
+      const rendered = gaugeOption({
+        visual: { type: "gauge", min: 50, max: 100 },
+        statements: [rows([["reading", "DOUBLE"]], [[value]])],
+        colors: lightColors,
+        formats: {},
+      })
+      expect(series(rendered.option)[0].data).toMatchObject([
+        { value: position },
+      ])
+      expect(rendered.drawn.value).toBe(value)
+      expect(rendered.problems.length > 0).toBe(outside)
+    },
+  )
+
   it.each([lightColors, darkColors])(
     "keeps the track neutral and fills it with the base hue or matching rule",
     (colors) => {

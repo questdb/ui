@@ -17,6 +17,7 @@ import {
   problemsOf,
 } from "../customChart/prepareCustomOption"
 import type { RenderProblem } from "../renderReports"
+import { customSeriesCount } from "../customChart/buildCustomOption"
 
 const Help = styled.span`
   display: grid;
@@ -126,19 +127,25 @@ export const CustomOptionSettings: React.FC<Props> = ({
 }) => {
   const theme = useTheme()
   const parsed = useMemo(() => parseCustomJson(json), [json])
-  const problems: RenderProblem[] = useMemo(
-    () =>
-      parsed.ok
-        ? problemsOf(
-            prepareCustomOption(parsed.option, {
-              colors: theme.color,
-              statements,
-              live: false,
-            }),
-          )
-        : [],
-    [parsed, theme.color, statements],
-  )
+  const problems = useMemo((): RenderProblem[] => {
+    if (!parsed.ok) return []
+    const prepared = prepareCustomOption(parsed.option, {
+      colors: theme.color,
+      statements,
+      live: false,
+    })
+    const diagnostics = problemsOf(prepared)
+    if (
+      customSeriesCount(prepared.built.option) === 0 &&
+      !diagnostics.some(({ severity }) => severity === "error")
+    )
+      diagnostics.push({
+        path: "series",
+        severity: "warning",
+        message: "Add a series to plot data.",
+      })
+    return diagnostics
+  }, [parsed, theme.color, statements])
 
   return (
     <>

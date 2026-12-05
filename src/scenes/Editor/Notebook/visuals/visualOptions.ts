@@ -76,6 +76,7 @@ import {
   withCategoryNames,
   withTimeCoordinates,
 } from "../CellChart/chartGuides"
+import { measurementScale } from "./measurementScale"
 import {
   addReading,
   exactReading,
@@ -170,9 +171,9 @@ export const gaugeOption = ({
   const min = visual.min ?? 0
   const max =
     visual.max ?? (format?.kind === "percent" ? 1 : Math.max(100, value))
-  if (min >= max)
+  const scale = measurementScale(min, max)
+  if (!scale)
     return missing("Gauge maximum must be greater than its minimum.", true)
-  const clamped = Math.min(Math.max(value, min), max)
   const tone = toneOf(rawValue, format)
   const valueColor = tone
     ? columnToneColor(tone, colors)
@@ -180,7 +181,7 @@ export const gaugeOption = ({
   const label = labelIdx >= 0 ? toLabel(rows.rows[0][labelIdx]) : valueName
   // The reading is drawn from the first row: named by its label column.
   const datum = {
-    value: clamped,
+    value: scale.clamp(value),
     name: label,
     pick: pickOf(visual.source ?? 0, [0], labelIdx),
   }

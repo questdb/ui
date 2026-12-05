@@ -2746,6 +2746,41 @@ describe("draw settings drawer", () => {
     expect(onSave).toHaveBeenCalledWith({ chartConfig: effective }, [])
   })
 
+  it("checks the multi-measure Custom starter and lets the author save an empty series with a warning", async () => {
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: effective }}
+        statementsOverride={[
+          {
+            columns: [
+              { name: "station", type: "SYMBOL" },
+              { name: "temperature", type: "DOUBLE" },
+              { name: "humidity", type: "DOUBLE" },
+            ],
+            rows: [["A", 12, 8]],
+          },
+        ]}
+        onSave={onSave}
+      />,
+    )
+    const drawer = await openDrawer()
+    await chooseVisualization(drawer, customLabel)
+    const ui = within(drawer)
+    const editor = await ui.findByLabelText("ECharts option")
+    expect(
+      ui.getByText("No problems: the option draws as written."),
+    ).toBeVisible()
+    expect((editor as HTMLTextAreaElement).value).toContain('"humidity"')
+
+    fireEvent.change(editor, { target: { value: '{"series":[]}' } })
+    expect(
+      ui.getByRole("list", { name: "Problems with the option" }),
+    ).toHaveTextContent("Add a series to plot data.")
+    await userEvent.click(ui.getByRole("button", { name: "Save" }))
+    expect(savedOf(onSave).chartConfig.custom?.option).toEqual({ series: [] })
+  })
+
   it("lists what the sanitizer will change in a custom option", async () => {
     // Given a custom option with a literal colour
     renderComponent(

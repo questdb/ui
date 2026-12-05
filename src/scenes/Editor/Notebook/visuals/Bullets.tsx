@@ -27,6 +27,7 @@ import {
 } from "./statementRows"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { seriesHue } from "../CellChart/seriesColors"
+import { measurementScale } from "./measurementScale"
 
 // Each row's value against its target (a limit, a budget) on a shared scale:
 // a bar coloured by the value format's thresholds, a marker for the target,
@@ -286,7 +287,7 @@ export const Bullets = ({ read, visual, formats }: Props) => {
     for (const row of rows.rows) {
       const value = toNumber(row[valueIdx]) ?? 0
       const target = targetIdx >= 0 ? (toNumber(row[targetIdx]) ?? 0) * 1.1 : 0
-      max = Math.max(max, value, target)
+      max = Math.max(max, value, Math.min(target, Number.MAX_VALUE))
     }
     return max
   }, [read, visual.max])
@@ -305,9 +306,8 @@ export const Bullets = ({ read, visual, formats }: Props) => {
   )
   const min = visual.min ?? 0
   const max = extent
-  const span = max - min || 1
-  const pct = (v: number) =>
-    `${Math.max(0, Math.min(100, ((v - min) / span) * 100))}%`
+  const scale = measurementScale(min, max)
+  const pct = (value: number) => `${100 * (scale?.fraction(value) ?? 0)}%`
   const notches = (format?.thresholds ?? []).filter(
     (t) => t.value > min && t.value < max,
   )

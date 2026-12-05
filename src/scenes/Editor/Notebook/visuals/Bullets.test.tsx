@@ -12,10 +12,12 @@ function renderBullet(
   value: string | number | boolean | null,
   limit: string | number | boolean | null,
   format?: ColumnFormat,
+  bounds?: Pick<VisualConfig, "min" | "max">,
 ) {
   const visual: VisualConfig = {
     type: "bullet",
     columns: { value: "reading", target: "budget" },
+    ...bounds,
   }
   const read = bulletRows(visual, {
     columns: [
@@ -33,6 +35,33 @@ function renderBullet(
     />,
   )
 }
+
+it.each([
+  { min: 50, value: 10, target: 20, width: "0%", marker: "0%" },
+  { min: 50, value: 50, target: null, width: "0%" },
+  { min: 50, max: 100, value: 75, target: 25, width: "50%", marker: "0%" },
+  { min: 50, max: 100, value: 125, target: 125, width: "100%", marker: "100%" },
+  { min: -100, max: -20, value: -60, target: null, width: "50%" },
+  { min: -1e308, max: 1e308, value: 0, target: null, width: "50%" },
+  { min: 0, value: 0, target: 1.7e308, width: "0%", marker: "94.5656%" },
+])(
+  "bounds the painted Bullet for $value with min $min and max $max",
+  ({ min, max, value, target, width, marker }) => {
+    const { container } = renderBullet("DOUBLE", value, target, undefined, {
+      min,
+      max,
+    })
+    expect(container.querySelector("i[style*='width']")).toHaveStyle({ width })
+    if (marker !== undefined) {
+      const targetMarker =
+        container.querySelector<HTMLElement>("i[style*='left']")
+      expect(Number.parseFloat(targetMarker?.style.left ?? "")).toBeCloseTo(
+        Number.parseFloat(marker),
+        3,
+      )
+    }
+  },
+)
 
 it.each([
   ["LONG", "9007199254740992", "9007199254740993", "100.0%", "1"],

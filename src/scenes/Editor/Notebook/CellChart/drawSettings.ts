@@ -1,6 +1,10 @@
 import { parseReference } from "./chartReferences"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
-import { classifyColumn, groupColumns } from "./inferChartConfig"
+import {
+  classifyColumn,
+  groupColumns,
+  MAX_DEFAULT_SERIES,
+} from "./inferChartConfig"
 import isEqual from "lodash.isequal"
 import type {
   CellInteractions,
@@ -80,23 +84,21 @@ const customExample = (columns: ColumnDefinition[]) => {
       : groups.categorical.length === 1
         ? groups.categorical[0]
         : undefined
-  const y = groups.numeric.length === 1 ? groups.numeric[0] : undefined
+  const measures = groups.numeric.map((column) => column.name)
+  if (measures.length > MAX_DEFAULT_SERIES) measures.sort()
   return JSON.stringify(
     {
       xAxis: {
         type: x && classifyColumn(x) === "temporal" ? "time" : "category",
       },
       yAxis: { type: "value" },
-      series:
-        x && y
-          ? [
-              {
-                type: "line",
-                datasetId: "q0",
-                encode: { x: x.name, y: y.name },
-              },
-            ]
-          : [],
+      series: x
+        ? measures.slice(0, MAX_DEFAULT_SERIES).map((y) => ({
+            type: "line",
+            datasetId: "q0",
+            encode: { x: x.name, y },
+          }))
+        : [],
     },
     null,
     2,
