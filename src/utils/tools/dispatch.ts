@@ -365,6 +365,22 @@ export const withPicture = (
     ? out
     : { ...out, images: [{ data: picture.data, mimeType: "image/png" }] }
 
+const savedReportFrameVersion: CellImageDeps["savedFrameVersion"] = async (
+  bufferId,
+  cellId,
+) => {
+  const snapshot = await loadCellSnapshot(bufferId, cellId)
+  if (
+    !snapshot ||
+    getController(bufferId)?.readResultStatus?.(cellId) === "missing"
+  )
+    return undefined
+  return reportFrameVersion(
+    snapshot.runToken ?? snapshot.savedAt,
+    snapshot.results,
+  )
+}
+
 // The page side of get_cell_image (see cellImageTool).
 const cellImageDeps: CellImageDeps = {
   readView: (bufferId, signal) =>
@@ -374,18 +390,7 @@ const cellImageDeps: CellImageDeps = {
       signal,
     ),
   liveView: (bufferId) => getController(bufferId)?.readLiveView?.() ?? null,
-  savedFrameVersion: async (bufferId, cellId) => {
-    const snapshot = await loadCellSnapshot(bufferId, cellId)
-    if (
-      !snapshot ||
-      getController(bufferId)?.readResultStatus?.(cellId) === "missing"
-    )
-      return undefined
-    return reportFrameVersion(
-      snapshot.runToken ?? snapshot.savedAt,
-      snapshot.results,
-    )
-  },
+  savedFrameVersion: savedReportFrameVersion,
   chartOf: cellChartInstance,
   bringIntoView: bringCellIntoView,
   waitForChart: (bufferId, cellId, signal) =>
@@ -679,10 +684,19 @@ export const dispatchTool = async (
           withBoundNotebookReadOnly(
             buffer_id,
             async (view, controller) => {
+              const cell = requireCellIn(view.cells, cell_id, buffer_id)
               const resultStatusOf = await loadNotebookResultStatusReader(
                 buffer_id,
                 controller,
               )
+              const frame =
+                cell.mode === "draw" &&
+                !cell.result &&
+                getRenderReport(buffer_id, cell_id)?.visualSource?.frame
+                  ? await savedReportFrameVersion(buffer_id, cell_id).catch(
+                      () => undefined,
+                    )
+                  : undefined
               return serializeCell(
                 view.cells,
                 cell_id,
@@ -692,6 +706,7 @@ export const dispatchTool = async (
                 resultStatusOf(cell_id),
                 perms.read,
                 view.settings?.variables,
+                frame,
               )
             },
             signal,

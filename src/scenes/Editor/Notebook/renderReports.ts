@@ -108,10 +108,21 @@ const matchesStatements = (
   )
 }
 
+const matchesReportFrame = (
+  frame: VisualReportSource["frame"],
+  result: NotebookCell["result"],
+  savedFrameVersion: ReportFrameVersion | undefined,
+): boolean =>
+  result
+    ? frame?.version.runToken === result.timestamp &&
+      frame.rows.has(result.results)
+    : isEqual(frame?.version, savedFrameVersion)
+
 export const currentRenderReport = (
   bufferId: number,
   cell: NotebookCell,
   variables: NotebookVariable[] | undefined,
+  savedFrameVersion?: ReportFrameVersion,
 ): RenderReport | undefined => {
   if (cell.mode !== "draw" || cell.type === "markdown") return undefined
   const report = getRenderReport(bufferId, cell.id)
@@ -121,7 +132,7 @@ export const currentRenderReport = (
     isEqual(source.chartConfig, cell.chartConfig) &&
     isEqual(source.formats, cell.formats) &&
     source.clickColumn === cell.interactions?.click?.column &&
-    (!cell.result || source.frame?.rows.has(cell.result.results)) &&
+    matchesReportFrame(source.frame, cell.result, savedFrameVersion) &&
     matchesStatements(source, cell, variables)
   )
     return report
@@ -161,13 +172,10 @@ export const matchesVisualReport = (
     source.clickColumn !== cell.interactions?.click?.column
   )
     return false
-  const frame = source.frame
-  const sameFrame = cell.result
-    ? frame?.version.runToken === cell.result.timestamp &&
-      frame.rows.has(cell.result.results)
-    : isEqual(frame?.version, savedFrameVersion)
-  if (!sameFrame) return false
-  return matchesStatements(source, cell, variables)
+  return (
+    matchesReportFrame(source.frame, cell.result, savedFrameVersion) &&
+    matchesStatements(source, cell, variables)
+  )
 }
 
 export type RenderReport = {

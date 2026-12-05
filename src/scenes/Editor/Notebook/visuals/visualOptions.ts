@@ -32,7 +32,7 @@ import {
   type ColumnFormats,
 } from "../../../../utils/formats/columnFormat"
 import { volumeLevels, volumeGroupName } from "./volumeLevels"
-import { milliseconds, stateClock, stateDuration } from "./stateTime"
+import { milliseconds, stateClock, stateDuration, stateTime } from "./stateTime"
 import {
   naturalOrder,
   readStateSegments,
@@ -72,7 +72,10 @@ import {
 import { maxOf, minOf } from "../../../../utils/values"
 import type { RenderProblem } from "../renderReports"
 import { colorRamp } from "../CellChart/colorRamp"
-import { withCategoryNames } from "../CellChart/chartGuides"
+import {
+  withCategoryNames,
+  withTimeCoordinates,
+} from "../CellChart/chartGuides"
 import {
   addReading,
   exactReading,
@@ -1580,6 +1583,8 @@ export const footprintOption = ({
   if (tradeProblem) return missing(tradeProblem, true)
   let levels: FootprintLevel[]
   let candles: number[][]
+  let preciseOrigin: bigint | undefined
+  let exactBarTimes: (bigint | null)[] | undefined
   const interval = trades ? visual.priceInterval : undefined
   if (trades) {
     if (interval !== undefined && !(Number.isFinite(interval) && interval > 0))
@@ -1594,8 +1599,28 @@ export const footprintOption = ({
     levels = built.levels
     candles = built.candles
   } else {
+    const barTimes = rows.rows.map((row) => stateTime(row[timeIdx]))
+    let earliest: bigint | undefined
+    let hasSubmillisecondBars = false
+    for (const time of barTimes) {
+      if (time === null) continue
+      if (earliest === undefined || time < earliest) earliest = time
+      if (time % BigInt(1_000_000) !== BigInt(0)) hasSubmillisecondBars = true
+    }
+    if (hasSubmillisecondBars) {
+      preciseOrigin = earliest
+      exactBarTimes = barTimes
+    }
+
+    // When fractional milliseconds are present, use offsets to retain them
+    // through both the grouping and ECharts' numeric coordinate calculations.
+    const timeAt = (row: unknown[], index: number): number | null => {
+      if (preciseOrigin === undefined) return toTime(row[timeIdx])
+      const time = barTimes[index]
+      return time === null ? null : milliseconds(time - preciseOrigin)
+    }
     levels = rows.rows.flatMap((row, index) => {
-      const time = toTime(row[timeIdx])
+      const time = timeAt(row, index)
       const price = toNumber(row[priceIdx])
       const buy = toNumber(row[buyIdx])
       const sell = toNumber(row[sellIdx])
@@ -1617,13 +1642,13 @@ export const footprintOption = ({
     })
     // Preserve candles explicitly mapped in older price-level configurations.
     const ohlc = CANDLE_ROLES.map((role) => columnIndex(rows, c[role]))
-    const candleByTime = new Map<number, number[]>()
+    const candleByTime = new Map<number | bigint, number[]>()
     if (new Set(ohlc).size === 4 && !ohlc.includes(-1)) {
-      for (const row of rows.rows) {
-        const time = toTime(row[timeIdx])
+      for (const [index, row] of rows.rows.entries()) {
+        const time = timeAt(row, index)
         const values = ohlc.map((i) => toNumber(row[i]))
         if (time !== null && values.every((v): v is number => v !== null))
-          candleByTime.set(time, [time, ...values])
+          candleByTime.set(exactBarTimes?.[index] ?? time, [time, ...values])
       }
     }
     candles = [...candleByTime.values()]
@@ -1634,18 +1659,22 @@ export const footprintOption = ({
 
   // A bar's point of control: its level with the most volume, on exact
   // totals.
-  const levelsOf = new Map<number, number[]>()
+  const levelsOf = new Map<number | bigint, number[]>()
   levels.forEach((level, i) => {
-    const bar = levelsOf.get(level.time)
+    const time = exactBarTimes?.[level.indices[0]] ?? level.time
+    const bar = levelsOf.get(time)
     if (bar) bar.push(i)
-    else levelsOf.set(level.time, [i])
+    else levelsOf.set(time, [i])
   })
   const pocs = new Set<number>()
   for (const bar of levelsOf.values()) {
     const best = busiestIndex(bar.map((i) => levels[i].total))
     if (best >= 0) pocs.add(bar[best])
   }
-  const times = [...levelsOf.keys()]
+  const times = [...levelsOf.values()].map(([index]) => levels[index].time)
+  const origin = preciseOrigin
+  const minTime = minOf(times)
+  const maxTime = maxOf(times)
   const prices = levels.map((l) => l.price)
   // One bar or one level has no spacing to read: a minute, a price unit.
   const dt = trades
@@ -1660,17 +1689,20 @@ export const footprintOption = ({
   const sellFormat = formats[rows.columns[sellIdx].name]
   const tip = (level: (typeof levels)[number]) => {
     const price = level.priceText ?? level.price
+    const time = exactBarTimes?.[level.indices[0]]
     const upper =
       interval &&
       (level.priceText === undefined
         ? level.price + interval
         : exactText(addReading(addReading(undefined, price), interval)))
     return [
-      timeText(
-        trades
-          ? new Date(level.time).toISOString()
-          : rows.rows[level.indices[0]][timeIdx],
-      ),
+      time != null
+        ? stateClock(time, true)
+        : timeText(
+            trades
+              ? new Date(level.time).toISOString()
+              : rows.rows[level.indices[0]][timeIdx],
+          ),
       interval
         ? `${formatValue(price, priceFormat)} ≤ price < ${formatValue(upper, priceFormat)}`
         : formatValue(price, priceFormat),
@@ -1753,11 +1785,27 @@ export const footprintOption = ({
           (p as { data?: { tip?: string } }).data?.tip ?? "",
       },
       grid: { left: 12, right: 16, top: 12, bottom: 28, containLabel: true },
-      xAxis: {
-        type: "time",
-        min: minOf(times),
-        max: maxOf(times) + dt,
-      },
+      xAxis:
+        origin === undefined
+          ? { type: "time", min: minTime, max: maxTime + dt }
+          : withTimeCoordinates(
+              {
+                type: "value",
+                min: minTime,
+                max: maxTime + dt,
+                axisLabel: {
+                  formatter: (value: number) =>
+                    stateClock(
+                      origin + BigInt(Math.round(value * 1_000_000)),
+                      maxTime - minTime >= 86_400_000,
+                    ),
+                },
+              },
+              (value) => {
+                const time = stateTime(value)
+                return time === null ? undefined : milliseconds(time - origin)
+              },
+            ),
       yAxis: {
         type: "value",
         min: minOf(lows),

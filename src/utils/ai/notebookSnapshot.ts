@@ -44,6 +44,7 @@ import { writableSetting } from "../tools/notebookSettingsWire"
 import {
   currentRenderReport,
   renderReportWire,
+  type ReportFrameVersion,
   type RenderReportWire,
 } from "../../scenes/Editor/Notebook/renderReports"
 
@@ -652,6 +653,7 @@ export const serializeCell = (
   // Guides and render reports may contain selected result values.
   canReadResults: boolean,
   variables?: NotebookVariable[],
+  savedFrameVersion?: ReportFrameVersion,
 ): NotebookCellDetails => {
   const cell = cells.find((c) => c.id === cellId)
   if (!cell) {
@@ -694,7 +696,12 @@ export const serializeCell = (
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
   Object.assign(out, cellDashboardWire(cell))
-  const report = currentRenderReport(bufferId, cell, variables)
+  const report = currentRenderReport(
+    bufferId,
+    cell,
+    variables,
+    savedFrameVersion,
+  )
   if (report) out.render_report = renderReportWire(report, canReadResults)
   return withWritableSettings(out)
 }

@@ -216,12 +216,14 @@ it("saves a guide on the chosen category and draws it at that category's positio
   await userEvent.click(screen.getByRole("menuitemradio", { name: "Done" }))
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
-  // Then the saved guide retains the name while the chart draws its slot
+  // Then the saved guide keeps the exact category identity and draws its slot
   await waitFor(() => {
     expect(
       updateBuffer.mock.lastCall?.[1].notebookViewState.cells[0].chartConfig
         ?.references,
-    ).toEqual([{ type: "line", axis: "x", kind: "category", value: "Done" }])
+    ).toEqual([
+      { type: "line", axis: "x", kind: "category", value: "\u241ffixed:Done" },
+    ])
     expect(instanceIn(container)?.getOption().series).toMatchObject([
       { type: "bar" },
       { id: "chart-references-x", markLine: { data: [{ xAxis: 1 }] } },

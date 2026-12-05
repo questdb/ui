@@ -21,6 +21,7 @@ export type GuideAxis = {
   index: number
   categories: string[]
   categoryKeys?: string[]
+  timeCoordinate?: (value: unknown) => number | undefined
   minimum?: number
   maximum?: number
 }
@@ -31,6 +32,20 @@ const categoryNames = new WeakMap<
   object,
   Pick<GuideAxis, "categories" | "categoryKeys">
 >()
+
+// A value axis can retain submillisecond times that ECharts rounds on a time axis.
+const timeCoordinates = new WeakMap<
+  object,
+  NonNullable<GuideAxis["timeCoordinate"]>
+>()
+export const withTimeCoordinates = <const T extends object>(
+  axis: T,
+  coordinate: NonNullable<GuideAxis["timeCoordinate"]>,
+): T => {
+  timeCoordinates.set(axis, coordinate)
+  return axis
+}
+
 export function withCategoryNames<const T extends object>(
   axis: T,
   names: string[],
@@ -94,11 +109,12 @@ export function guideAxes(
     const measures = horizontal ? dim === "xAxis" : dim === "yAxis"
     for (const [index, axis] of (Array.isArray(raw) ? raw : [raw]).entries()) {
       if (!axis || axis.show === false || (index > 0 && !measures)) continue
+      const timeCoordinate = timeCoordinates.get(axis)
       const kind =
-        axis.type === "value"
-          ? "number"
-          : axis.type === "time"
-            ? "time"
+        timeCoordinate || axis.type === "time"
+          ? "time"
+          : axis.type === "value"
+            ? "number"
             : axis.type === "category"
               ? "category"
               : undefined
@@ -120,6 +136,7 @@ export function guideAxes(
         name: [side, axis.name].filter(Boolean).join(" · "),
         dim,
         index,
+        ...(timeCoordinate && { timeCoordinate }),
         ...(categoryNames.get(axis) ?? {
           categories:
             axis.type === "category"
@@ -241,7 +258,7 @@ export function resolveGuide(
       typeof raw !== "boolean"
     )
       return
-    if (kind === "time") return guideTime(raw)
+    if (kind === "time") return (axis.timeCoordinate ?? guideTime)(raw)
     if (kind === "category") {
       const position = categorySlots.get(String(raw))
       if (position === undefined) missing = String(raw)

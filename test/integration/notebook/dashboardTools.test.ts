@@ -26,10 +26,12 @@ import type {
   NotebookSettings,
 } from "../../../src/store/notebook"
 import { db } from "../../../src/store/db"
+import { saveCellSnapshot } from "../../../src/store/notebookResults"
 import {
   clearRenderReport,
   DRAWN_NEEDS_READ,
   setRenderReport,
+  visualReportSource,
 } from "../../../src/scenes/Editor/Notebook/renderReports"
 import { __resetNotebookBufferQueuesForTests } from "../../../src/utils/notebooks/notebookBufferQueue"
 import {
@@ -1745,6 +1747,78 @@ describe("dispatchTool — dashboard tools", () => {
       }
     },
   )
+
+  it("reports a newer saved Gauge result as awaiting redraw in an inactive notebook", async () => {
+    const bufferId = 82
+    const sql = "select reading from metrics"
+    const visual = { type: "gauge", columns: { value: "reading" } } as const
+    const gauge = cell("gauge", sql, {
+      mode: "draw",
+      lastRunStatus: "success",
+      chartConfig: { xColumn: null, queries: [], visual },
+    })
+    const run = (timestamp: number, reading: number) => ({
+      timestamp,
+      activeResultIndex: 0,
+      results: [
+        {
+          type: "dql" as const,
+          query: sql,
+          columns: [{ name: "reading", type: "INT" }],
+          dataset: [[reading]],
+          count: 1,
+        },
+      ],
+    })
+    const save = ({ timestamp, results }: ReturnType<typeof run>) =>
+      saveCellSnapshot({
+        bufferId,
+        cellId: gauge.id,
+        runToken: timestamp,
+        savedAt: timestamp,
+        results,
+      })
+    await db.buffers.put({
+      id: bufferId,
+      label: "Inactive notebook",
+      value: "",
+      position: 1,
+      notebookViewState: { cells: [gauge] },
+    })
+    const original = run(100, 10)
+    await save(original)
+    setRenderReport(bufferId, gauge.id, {
+      kind: "visual",
+      visualConfig: visual,
+      visualSource: visualReportSource(
+        [sql],
+        { ...gauge, result: original },
+        undefined,
+        () => undefined,
+      ),
+      status: "drawn",
+      drawn: { type: "gauge", value: 10 },
+      problems: [],
+    })
+
+    try {
+      const inspect = async () =>
+        parsed(
+          await call("get_cell", { buffer_id: bufferId, cell_id: gauge.id }),
+        )
+      expect(await inspect()).toMatchObject({
+        last_run_status: "success",
+        render_report: { status: "drawn", drawn: { value: 10 } },
+      })
+      await save(run(101, 20))
+      expect(await inspect()).toMatchObject({
+        last_run_status: "success",
+        render_report: { status: "waiting", drawn: {} },
+      })
+    } finally {
+      clearRenderReport(bufferId, gauge.id)
+    }
+  })
 
   it("get_cell says whether a chart is drawn, pending or why not", async () => {
     // Given a draw cell whose chart is waiting for its query

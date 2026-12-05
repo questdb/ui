@@ -2687,6 +2687,54 @@ describe("footprintOption", () => {
     expect(cells.data[1].tip).toContain("2026-01-01 10:00")
   })
 
+  it("draws distinct SQL bars and points of control within the same millisecond", () => {
+    const first = "2026-01-01T10:00:00.000100Z"
+    const second = "2026-01-01T10:00:00.000200Z"
+    const { outcome, read } = visualDraw({
+      visual: { type: "footprint" },
+      statements: [
+        {
+          ...levels,
+          rows: levels.rows.map((row, i) => [
+            i < 2 ? first : second,
+            ...row.slice(1),
+          ]),
+        },
+      ],
+      references: [{ type: "line", axis: "x", kind: "time", value: second }],
+      mapStatus: "ready",
+      colors: lightColors,
+      formats: {},
+    })
+    expect(outcome.drawn).toMatchObject({ bars: 2, levels: 4 })
+    expect(read?.kind).toBe("echarts")
+    if (read?.kind !== "echarts") throw new Error("Expected Footprint options")
+    expect(read.guideWarnings).toEqual([])
+
+    const [cells, guide] = read.option.series as [Cells, unknown]
+    const [start, , next] = cells.data.map(({ value }) => value[0])
+    expect(next).toBeGreaterThan(start)
+    expect(cells.data.map(({ value }) => value[4])).toEqual([0, 1, 1, 0])
+    expect(cells.data[0].tip).toContain("10:00:00.0001")
+    expect(cells.data[2].tip).toContain("10:00:00.0002")
+    expect(guide).toMatchObject({ markLine: { data: [{ xAxis: next }] } })
+
+    const chart = echarts.init(null, undefined, {
+      renderer: "svg",
+      ssr: true,
+      width: 420,
+      height: 270,
+    })
+    try {
+      chart.setOption(read.option)
+      expect(chart.convertToPixel({ xAxisIndex: 0 }, next)).toBeGreaterThan(
+        chart.convertToPixel({ xAxisIndex: 0 }, start),
+      )
+    } finally {
+      chart.dispose()
+    }
+  })
+
   it("draws each bar's candle between the sell and buy columns at the same bar time", () => {
     // Given the bars' open, high, low and close as a second statement
     const candles = rows(
