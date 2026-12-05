@@ -3,7 +3,8 @@ import type { ColorShape } from "../../../../types/styled"
 import { stateTime } from "./stateTime"
 import { visualColumnsOf } from "./visualCatalog"
 import type { StateMapping, VisualConfig } from "../CellChart/chartTypes"
-import { columnIndex, toLabel, type StatementRows } from "./statementRows"
+import { columnIndex, type StatementRows } from "./statementRows"
+import { categoryKey, legacyCategoryOfKey } from "../CellChart/categories"
 
 // States over time, per lane, as the state timeline and the uptime bars read
 // them: rows of (time, lane, state[, end]). Without an end column a state
@@ -17,7 +18,12 @@ export const stateColor = (
 ) => paletteColor(colors, mapping?.color ?? "blue")
 
 export type StateMappings = ReadonlyMap<string, StateMapping>
-export type StateLane = string | number | boolean | null
+export type StateLane = string
+
+// Saved state mappings keep their text key. A legacy blank mapping applies
+// to both NULL and empty text even though their buckets stay separate.
+export const stateMapping = (mappings: StateMappings, state: string) =>
+  mappings.get(legacyCategoryOfKey(state))
 
 // A lane's state from start to end, in epoch nanoseconds.
 export type Span = {
@@ -74,20 +80,15 @@ export const readStateSegments = (
   rows.rows.forEach((row, index) => {
     const start = stateTime(row[timeIdx])
     if (start === null) return
-    const rawLane = row[laneIdx]
-    // Uptime groups by the value, so NULL and empty text are separate lanes.
-    const lane =
-      laneIdx < 0
-        ? rows.columns[stateIdx].name
-        : visual.type === "uptime" && !Array.isArray(rawLane)
-          ? (rawLane ?? null)
-          : toLabel(rawLane)
+    const lane = categoryKey(
+      laneIdx < 0 ? rows.columns[stateIdx].name : row[laneIdx],
+    )
     const read = laneRows.get(lane)
     if (read) read.push(index)
     else laneRows.set(lane, [index])
     open.push({
       lane,
-      state: toLabel(row[stateIdx]),
+      state: categoryKey(row[stateIdx]),
       start,
       end: endIdx >= 0 ? stateTime(row[endIdx]) : null,
       row: index,
@@ -119,7 +120,7 @@ export const readStateSegments = (
   }
   return {
     lanes: [...byLane.keys()].sort((a, b) =>
-      naturalOrder(toLabel(a), toLabel(b)),
+      naturalOrder(legacyCategoryOfKey(a), legacyCategoryOfKey(b)),
     ),
     states: [...new Set(segments.map((s) => s.state))],
     segments,
@@ -227,7 +228,7 @@ export const bucketState = (
   let hasOutage = false
   for (const [state, duration] of bucket.time) {
     if (duration <= 0) continue
-    const outage = mappings.get(state)?.countsAs === "down"
+    const outage = stateMapping(mappings, state)?.countsAs === "down"
     if (
       (outage && !hasOutage) ||
       (outage === hasOutage && duration > longest)
@@ -252,7 +253,7 @@ export const uptimeByLane = (
   for (const { lane, state, start, end } of [...segments].sort((a, b) =>
     compareTime(a.start, b.start),
   )) {
-    const countsAs = mappings.get(state)?.countsAs
+    const countsAs = stateMapping(mappings, state)?.countsAs
     if (end <= start || (countsAs !== "up" && countsAs !== "down")) continue
     const total = totals.get(lane) ?? {
       covered: BigInt(0),

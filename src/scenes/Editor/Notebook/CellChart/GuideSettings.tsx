@@ -25,12 +25,19 @@ import {
   SettingsFields,
   SettingsSelect,
 } from "./chartSettingsStyles"
-import { guideAxes, resolveGuide, type GuideAxis } from "./chartGuides"
+import {
+  guideAxes,
+  guideCategoryChoices,
+  resolveGuide,
+  savedGuideCategoryKey,
+  type GuideAxis,
+} from "./chartGuides"
 import { buildEchartsOption, rotatedGuideAxes } from "./buildEchartsOption"
 import { classifyColumn } from "./inferChartConfig"
 import type { ChartReference } from "./chartTypes"
 import type { DrawDraft } from "./drawSettings"
 import { guideTime } from "./chartReferences"
+import { categoryLabelOfKey } from "./categories"
 
 const visualBuilders = {
   stateTimeline: stateTimelineOption,
@@ -107,14 +114,16 @@ function GuideValue({
   const edge =
     field !== "value" && (val === null || (!guide.kind && val === undefined))
   const categories =
-    kind === "category" && !query
-      ? Array.from(
-          new Set([
-            ...(axis?.categories ?? []),
-            ...(typeof val === "string" ? [val] : []),
-          ]),
-        )
-      : []
+    kind === "category" && !query ? guideCategoryChoices(axis) : []
+  const selected =
+    kind === "category" && !query && val != null
+      ? savedGuideCategoryKey(axis, String(val))
+      : undefined
+  if (
+    selected !== undefined &&
+    !categories.some(({ value }) => value === selected)
+  )
+    categories.push({ value: selected, label: categoryLabelOfKey(selected) })
   return (
     <>
       {field !== "value" && (
@@ -142,10 +151,10 @@ function GuideValue({
         ) : kind === "category" ? (
           <SelectField
             name={title}
-            value={val != null ? "c" + val : ""}
-            options={categories.map((v) => ({
-              value: "c" + v,
-              label: v || "(empty)",
+            value={selected === undefined ? "" : "c" + selected}
+            options={categories.map(({ value, label }) => ({
+              value: "c" + value,
+              label,
             }))}
             onChange={(v) => update({ [field]: v.slice(1) })}
           />
@@ -251,6 +260,7 @@ export function GuideSettings({
     const option = buildEchartsOption(
       { ...chart, references: undefined, events: undefined },
       renderQueries,
+      { notebook: true },
     )
     return guideAxes(option, rotatedGuideAxes(chart, option))
   }, [

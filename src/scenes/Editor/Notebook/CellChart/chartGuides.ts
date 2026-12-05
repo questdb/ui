@@ -11,6 +11,7 @@ import type { StatementRows } from "../visuals/statementRows"
 import type { ChartReference } from "./chartTypes"
 import { guideTime } from "./chartReferences"
 import { classifyColumn } from "./inferChartConfig"
+import { categoryKey, categoryLabelOfKey } from "./categories"
 
 export type GuideAxis = {
   id: NonNullable<ChartReference["axis"]>
@@ -19,19 +20,51 @@ export type GuideAxis = {
   dim: "xAxis" | "yAxis"
   index: number
   categories: string[]
+  categoryKeys?: string[]
   minimum?: number
   maximum?: number
 }
 
 // Some category axes display shortened ticks or encode their categories as indices.
 // Keep the original identities alongside the option without exporting ECharts internals.
-const categoryNames = new WeakMap<object, string[]>()
+const categoryNames = new WeakMap<
+  object,
+  Pick<GuideAxis, "categories" | "categoryKeys">
+>()
 export function withCategoryNames<const T extends object>(
   axis: T,
   names: string[],
+  keys?: string[],
 ): T {
-  categoryNames.set(axis, names)
+  categoryNames.set(axis, {
+    categories: names,
+    ...(keys && { categoryKeys: keys }),
+  })
   return axis
+}
+
+export const copyCategoryNames = <T extends object>(from: object, to: T): T => {
+  const categories = categoryNames.get(from)
+  if (categories) categoryNames.set(to, categories)
+  return to
+}
+
+export const guideCategoryChoices = (axis: GuideAxis | undefined) => {
+  const keys = axis?.categoryKeys
+  return [...new Set(keys ?? axis?.categories)].map((key) => ({
+    value: key,
+    label: keys ? categoryLabelOfKey(key) : key || "(empty)",
+  }))
+}
+
+export const savedGuideCategoryKey = (
+  axis: GuideAxis | undefined,
+  value: string,
+) => {
+  const keys = axis?.categoryKeys
+  if (!keys || keys.includes(value)) return value
+  const index = axis.categories.indexOf(value)
+  return keys[index] ?? value
 }
 
 export function guideAxes(
@@ -71,17 +104,18 @@ export function guideAxes(
         name: [side, axis.name].filter(Boolean).join(" · "),
         dim,
         index,
-        categories:
-          categoryNames.get(axis) ??
-          (axis.type === "category"
-            ? (axis.data ?? []).map((v) =>
-                String(
-                  typeof v === "object" && v !== null && "value" in v
-                    ? v.value
-                    : v,
-                ),
-              )
-            : []),
+        ...(categoryNames.get(axis) ?? {
+          categories:
+            axis.type === "category"
+              ? (axis.data ?? []).map((v) =>
+                  String(
+                    typeof v === "object" && v !== null && "value" in v
+                      ? v.value
+                      : v,
+                  ),
+                )
+              : [],
+        }),
         minimum: typeof axis.min === "number" ? axis.min : undefined,
         maximum: typeof axis.max === "number" ? axis.max : undefined,
       })
@@ -123,8 +157,12 @@ export function resolveGuide(
     ref.type === "line" ? (["value"] as const) : (["from", "to"] as const)
   const columns = new Map(source?.columns.map((c, i) => [c.name, i]))
   const categorySlots = new Map<string, number>()
-  axis.categories.forEach((c, i) => {
+  const legacySlots = new Map<string, number>()
+  const keys = axis.categoryKeys ?? axis.categories
+  keys.forEach((c, i) => {
     if (!categorySlots.has(c)) categorySlots.set(c, i)
+    const legacy = axis.categories[i]
+    if (!legacySlots.has(legacy)) legacySlots.set(legacy, i)
   })
   if (source) {
     for (const field of fields) {
@@ -164,6 +202,15 @@ export function resolveGuide(
           ? Infinity
           : undefined
     const raw = row ? row[columns.get(String(input))!] : input
+    if (kind === "category" && axis.categoryKeys) {
+      const position = row
+        ? raw === undefined
+          ? undefined
+          : categorySlots.get(categoryKey(raw))
+        : (categorySlots.get(String(raw)) ?? legacySlots.get(String(raw)))
+      if (position === undefined) missing = String(raw)
+      return position
+    }
     if (
       typeof raw !== "string" &&
       typeof raw !== "number" &&

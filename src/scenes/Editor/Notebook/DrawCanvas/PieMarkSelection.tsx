@@ -2,6 +2,7 @@ import React, { useMemo } from "react"
 import styled from "styled-components"
 import type { EChartsOption } from "echarts"
 import { SearchableSelect } from "../../../../components/SearchableSelect"
+import { categoryLabelOfKey } from "../CellChart/categories"
 import type { CellInteractions } from "../../../../store/notebook"
 import {
   pickLiteral,
@@ -36,7 +37,7 @@ const choicesOf = (
       item !== null &&
       "name" in item &&
       typeof item.name === "string"
-        ? item.name
+        ? categoryLabelOfKey(item.name)
         : undefined
     const drawnColumn =
       pick.column === undefined

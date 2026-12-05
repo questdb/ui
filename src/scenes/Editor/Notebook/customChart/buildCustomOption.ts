@@ -349,8 +349,8 @@ const bindRows = (
         ? linksFrom(rows, fromIdx, toIdx, valueIdx).map((link, r) =>
             picked(link, [r]),
           )
-        : nodesFrom(rows, query, fromIdx, toIdx).map(({ name, pick }) =>
-            picked({ name }, pick.rows, pick.column),
+        : nodesFrom(rows, query, fromIdx, toIdx).map(({ pick, ...node }) =>
+            picked(node, pick.rows, pick.column),
           )
     }
     default:

@@ -38,6 +38,134 @@ const rows = (
   rows: data,
 })
 
+const rawCategories = [null, "", "NULL", "desk"]
+const distinctLabels = ["(null)", "(empty)", "NULL", "desk"]
+const hierarchies = { treemap: treemapOption, sunburst: sunburstOption }
+const flowsByType = {
+  graph: graphOption,
+  sankey: sankeyOption,
+  chord: chordOption,
+}
+const groupedVisuals = [
+  ...Object.keys(hierarchies),
+  ...Object.keys(flowsByType),
+  "stateTimeline",
+  "uptime",
+]
+
+it.each(VISUAL_TYPES.filter((type) => groupedVisuals.includes(type)))(
+  "keeps %s groups distinct for NULL, empty text, and ordinary text",
+  (type) => {
+    // Given independent SQL values that previously shared a display string.
+    if (type === "treemap" || type === "sunburst") {
+      const statements = [
+        rows(
+          [
+            ["kind", "VARCHAR"],
+            ["amount", "INT"],
+          ],
+          rawCategories.map((v, i) => [v, i + 1]),
+        ),
+      ]
+      const { option } = hierarchies[type]({
+        visual: { type, columns: { path: ["kind"], value: "amount" } },
+        statements,
+        colors: lightColors,
+        formats: {},
+      })
+      // Then each group keeps its own total and selection.
+      const nodes = series(option)[0].data as { name: string; value: number }[]
+      expect(nodes.map(({ name, value }) => [name, value])).toEqual(
+        distinctLabels.map((label, i) => [label, i + 1]),
+      )
+      expect(
+        nodes.map((node) => clickWrites(statements, undefined, node)),
+      ).toEqual(["null", "''", "'NULL'", "'desk'"])
+    } else if (type === "graph" || type === "sankey" || type === "chord") {
+      const statements = [
+        rows(
+          [
+            ["src", "VARCHAR"],
+            ["dst", "VARCHAR"],
+            ["amount", "INT"],
+          ],
+          rawCategories.map((v, i) => [
+            v,
+            i === 3 ? "end" : rawCategories[i + 1],
+            i + 1,
+          ]),
+        ),
+      ]
+      const { option } = flowsByType[type]({
+        visual: { type, columns: { from: "src", to: "dst", value: "amount" } },
+        statements,
+        colors: lightColors,
+        formats: {},
+      })
+      // Then the NULL-to-empty edge joins distinct nodes and is not a cycle.
+      const [flow] = series(option)
+      const nodes = flow.data as { name: string; id?: string }[]
+      const links = flow.links as {
+        source: string
+        target: string
+        value: number
+      }[]
+      expect(nodes.map(({ name }) => name)).toEqual([...distinctLabels, "end"])
+      expect(links[0]).toMatchObject({
+        source: nodes[0].id,
+        target: nodes[1].id,
+        value: 1,
+      })
+      expect(links[0].source).not.toBe(links[0].target)
+    } else {
+      const statements = [
+        rows(
+          [
+            ["ts", "TIMESTAMP"],
+            ["end", "TIMESTAMP"],
+            ["lane", "VARCHAR"],
+            ["state", "VARCHAR"],
+          ],
+          rawCategories.map((v) => [
+            wallTime,
+            "2026-01-01T11:00:00.000Z",
+            v,
+            v,
+          ]),
+        ),
+      ]
+      const result = visualDraw({
+        visual: {
+          type,
+          columns: { time: "ts", end: "end", lane: "lane", state: "state" },
+        },
+        statements,
+        colors: lightColors,
+        formats: {},
+        mapStatus: "ready",
+      })
+      // Then all four interval identities survive in both lanes and state groups.
+      if (type === "uptime") {
+        if (result.read?.kind !== "uptime")
+          throw new Error("Missing Uptime lanes")
+        expect(result.read.read.states).toHaveLength(4)
+        expect([...result.read.read.laneRows.values()]).toEqual([
+          [0],
+          [1],
+          [2],
+          [3],
+        ])
+      } else {
+        expect(result.outcome.drawn).toMatchObject({
+          lanes: 4,
+          states: 4,
+          segments: 4,
+        })
+      }
+    }
+  },
+)
+
 it.each([
   ["stat", "value", "value"],
   ["gauge", "value", "value"],
@@ -2307,8 +2435,8 @@ describe("unbound clicks on flow visuals", () => {
       const written = clickWrites(
         statements,
         undefined,
-        nodes.find((node) => node.name === ""),
-        { dataType: "node", name: "", value: 7 },
+        nodes.find((node) => node.name === "(null)"),
+        { dataType: "node", name: "(null)", value: 7 },
       )
 
       // Then the variable is NULL
@@ -2316,8 +2444,8 @@ describe("unbound clicks on flow visuals", () => {
     },
   )
 
-  it("does not claim NULL for a node that also stands for empty text", () => {
-    // Given NULL and '' endpoints, which share one unlabelled node
+  it("selects the original NULL or empty endpoint independently", () => {
+    // Given NULL and empty text in the source column
     const statements = [flows("")]
     const { option } = sankeyOption({
       visual: { type: "sankey" },
@@ -2326,10 +2454,12 @@ describe("unbound clicks on flow visuals", () => {
       statements,
     })
 
-    // Then that node, whose rows disagree, selects nothing
+    // Then each node selects the SQL value it represents
     const nodes = series(option)[0].data as Record<string, unknown>[]
-    const empty = nodes.find((node) => node.name === "")
-    expect(clickWrites(statements, undefined, empty)).toBeUndefined()
+    const empty = nodes.find((node) => node.name === "(empty)")
+    const missing = nodes.find((node) => node.name === "(null)")
+    expect(clickWrites(statements, undefined, empty)).toBe("''")
+    expect(clickWrites(statements, undefined, missing)).toBe("null")
     // And a node that is a source selects its source column
     const a = nodes.find((node) => node.name === "a")
     expect(clickWrites(statements, undefined, a)).toBe("'a'")

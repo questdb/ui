@@ -13,6 +13,7 @@ import { pickOf, type Pick } from "../interactions/selection"
 import { milliseconds, stateClock, stateDuration } from "./stateTime"
 import {
   stateColor,
+  stateMapping,
   bucketLanes,
   bucketState,
   latestStateByLane,
@@ -23,7 +24,7 @@ import {
   type StateMappings,
   type StateSegments,
 } from "./stateSegments"
-import { toLabel } from "./statementRows"
+import { categoryLabelOfKey } from "../CellChart/categories"
 
 // Uptime as a status page draws it: one row per lane with its current state,
 // a bar per time bucket coloured by the worst state inside it, and the share
@@ -260,7 +261,7 @@ const LaneBars = memo(function LaneBars({
             $color={
               state === null
                 ? colors.borderDefault
-                : stateColor(mappings.get(state), colors)
+                : stateColor(stateMapping(mappings, state), colors)
             }
             onMouseEnter={() => onEnter(lane, index)}
           />
@@ -296,7 +297,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   )
   const lanesRef = useRef<HTMLDivElement>(null)
   const laneNames = read.lanes
-  const laneKey = (index: number) => JSON.stringify(laneNames[index])
+  const laneKey = (index: number) => laneNames[index]
   const windowLanes = laneNames.length > 50
   const virtual = useVirtualizer({
     count: laneNames.length,
@@ -384,7 +385,9 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
           const lane = laneNames[laneIndex]
           const buckets = lanes.get(lane) ?? []
           const uptime = uptimes.get(lane) ?? null
-          const state = current.get(lane) ?? ""
+          const state = current.get(lane)
+          const mapping =
+            state === undefined ? undefined : stateMapping(mappings, state)
           const active = hover?.lane === lane ? buckets[hover.index] : null
           const left =
             hover?.lane === lane
@@ -422,10 +425,11 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
               onMouseLeave={() => setHover(null)}
             >
               <Head>
-                <Name>{toLabel(lane)}</Name>
+                <Name>{categoryLabelOfKey(lane)}</Name>
                 <Current>
-                  <Dot $color={stateColor(mappings.get(state), colors)} />
-                  {mappings.get(state)?.label || state}
+                  <Dot $color={stateColor(mapping, colors)} />
+                  {mapping?.label ||
+                    (state === undefined ? "" : categoryLabelOfKey(state))}
                 </Current>
               </Head>
               <LaneBars
@@ -485,8 +489,10 @@ const BucketDetail = ({
     <ul>
       {entries.map(([state, duration]) => (
         <li key={state}>
-          <Dot $color={stateColor(mappings.get(state), colors)} />
-          <span>{mappings.get(state)?.label || state}</span>
+          <Dot $color={stateColor(stateMapping(mappings, state), colors)} />
+          <span>
+            {stateMapping(mappings, state)?.label || categoryLabelOfKey(state)}
+          </span>
           <span>{stateDuration(duration)}</span>
         </li>
       ))}

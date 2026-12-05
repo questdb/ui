@@ -5,6 +5,7 @@ import {
   sumOf,
   type Decimal,
 } from "../../../../components/ResultGrid/highlight/comparable"
+import { categoryLabelOfKey } from "./categories"
 
 export const hasExactReadings = (type: string | undefined): boolean =>
   /^(?:LONG|DECIMAL(?:\(.*\))?)$/i.test(type ?? "")
@@ -100,5 +101,5 @@ export const precisePieLabel = (params: unknown): string => {
     data: object
     percent?: number
   }
-  return `${name}: ${piePercentByMark.get(data) ?? percent ?? 0}%`
+  return `${categoryLabelOfKey(name)}: ${piePercentByMark.get(data) ?? percent ?? 0}%`
 }

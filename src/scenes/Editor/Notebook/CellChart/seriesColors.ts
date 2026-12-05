@@ -14,7 +14,7 @@ export const seriesHue = (
 ) => (isHighlightHue(hue) ? colors[tokenOfHue(hue)] : fallback)
 
 type SeriesBinding =
-  | { column: string; partition?: string; group?: string }
+  | { column: string; partition?: string; group?: string | null }
   | { role: SeriesColorRole | "candle" }
 
 const SERIES_PREFIX = "notebook-series:"

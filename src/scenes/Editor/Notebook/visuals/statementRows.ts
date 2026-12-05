@@ -5,6 +5,7 @@ import {
   resultMatchesQueries,
 } from "../DrawCanvas/drawCanvasUtils"
 import type { RenderProblem } from "../renderReports"
+import { categoryKey, categoryLabelOfKey } from "../CellChart/categories"
 import { hasPendingResult } from "../statementIdentity"
 import { pickOf, type Pick } from "../interactions/selection"
 import { toFiniteNumber } from "../../../../utils/values"
@@ -101,6 +102,7 @@ export const toTime = (value: unknown): number | null => {
 }
 
 export type TreeNode = {
+  key: string
   name: string
   value?: number
   // The exact fixed-point sum for display, alongside the numeric layout weight.
@@ -125,22 +127,28 @@ export const treeFromPath = (
   valueIdx: number,
   colorIdx = -1,
 ): TreeNode[] => {
-  const root: TreeNode = { name: "", children: [], rows: [], column: -1 }
-  const childrenByName = new WeakMap<TreeNode, Map<string, TreeNode>>()
+  const root: TreeNode = {
+    key: "",
+    name: "",
+    children: [],
+    rows: [],
+    column: -1,
+  }
+  const childrenByKey = new WeakMap<TreeNode, Map<string, TreeNode>>()
   const exact = hasExactReadings(rows.columns[valueIdx]?.type)
   rows.rows.forEach((row, rowIndex) => {
     let node = root
     pathIdx.forEach((p, level) => {
-      const name = toLabel(row[p])
-      let children = childrenByName.get(node)
+      const key = categoryKey(row[p])
+      let children = childrenByKey.get(node)
       if (!children) {
         children = new Map()
-        childrenByName.set(node, children)
+        childrenByKey.set(node, children)
       }
-      let child = children.get(name)
+      let child = children.get(key)
       if (!child) {
-        child = { name, rows: [], column: p }
-        children.set(name, child)
+        child = { key, name: categoryLabelOfKey(key), rows: [], column: p }
+        children.set(key, child)
         ;(node.children ??= []).push(child)
       }
       child.rows.push(rowIndex)
@@ -195,8 +203,8 @@ export const linksFrom = (
         ? undefined
         : exactReading(row[valueIdx], rows.columns[valueIdx]?.type)
     return {
-      source: toLabel(row[fromIdx]),
-      target: toLabel(row[toIdx]),
+      source: categoryKey(row[fromIdx]),
+      target: categoryKey(row[toIdx]),
       value: value ?? 0,
       ...(exact !== undefined && { exactReading: exact }),
     }
@@ -212,7 +220,7 @@ export const nodesFrom = (
   statement: number,
   fromIdx: number,
   toIdx: number,
-): { name: string; pick: Pick }[] => {
+): { name: string; id?: string; pick: Pick }[] => {
   const sources = new Map<string, number[]>()
   const targets = new Map<string, number[]>()
   const add = (into: Map<string, number[]>, name: string, row: number) => {
@@ -222,20 +230,22 @@ export const nodesFrom = (
   }
   const names = new Set<string>()
   rows.rows.forEach((row, i) => {
-    const source = toLabel(row[fromIdx])
-    const target = toLabel(row[toIdx])
+    const source = categoryKey(row[fromIdx])
+    const target = categoryKey(row[toIdx])
     names.add(source)
     names.add(target)
     add(sources, source, i)
     add(targets, target, i)
   })
-  return [...names].map((name) => {
-    const from = sources.get(name)
+  return [...names].map((key) => {
+    const name = categoryLabelOfKey(key)
+    const from = sources.get(key)
     return {
       name,
+      ...(key !== name && { id: key }),
       pick: from
         ? pickOf(statement, from, fromIdx)
-        : pickOf(statement, targets.get(name) ?? [], toIdx),
+        : pickOf(statement, targets.get(key) ?? [], toIdx),
     }
   })
 }

@@ -36,6 +36,7 @@ import { OrderBook, orderBookRead } from "../visuals/OrderBook"
 import { UptimeBars } from "../visuals/UptimeBars"
 import { readStateSegments } from "../visuals/stateSegments"
 import { toLabel, toTime, type StatementRows } from "../visuals/statementRows"
+import { categoryOfKey } from "../CellChart/categories"
 import {
   buildCustomOption,
   datasetPick,
@@ -101,6 +102,8 @@ const rowsWhere = (
 ): number[] => statement.rows.flatMap((row, i) => (match(row) ? [i] : []))
 
 const rowsWithV = (v: unknown) => rowsWhere(fixture, (row) => row[V] === v)
+const plottedLabel = (raw: unknown) =>
+  raw === null ? "(null)" : raw === "" ? "(empty)" : toLabel(raw)
 
 // A clickable mark: what ECharts gives a click on it, and the rows the test
 // reads off it, with the column it is drawn from (none for an edge).
@@ -323,12 +326,15 @@ const flowMarks = (item: unknown, series: Record<string, unknown>) => {
   const name = (item as { name: string }).name
   const sources = rowsWhere(
     fixture,
-    (row) => toLabel(row[col("lane")]) === name,
+    (row) => plottedLabel(row[col("lane")]) === name,
   )
   return sources.length > 0
     ? { rows: sources, drawn: "lane" }
     : {
-        rows: rowsWhere(fixture, (row) => toLabel(row[col("dst")]) === name),
+        rows: rowsWhere(
+          fixture,
+          (row) => plottedLabel(row[col("dst")]) === name,
+        ),
         drawn: "dst",
       }
 }
@@ -350,7 +356,9 @@ const treeMarks = (path: string[]) => (item: unknown) => {
   search(treeRoots, [])
   return {
     rows: rowsWhere(fixture, (row) =>
-      found.every((name, level) => toLabel(row[col(path[level])]) === name),
+      found.every(
+        (name, level) => plottedLabel(row[col(path[level])]) === name,
+      ),
     ),
     drawn: path[found.length - 1],
   }
@@ -502,7 +510,10 @@ const VISUALS: Record<VisualType, Case | typeof NOT_CLICKABLE> = {
     (lane) => {
       const name = uptimeRead().lanes[Number(lane.dataset.laneIndex)]
       return {
-        rows: rowsWhere(fixture, (row) => row[col("lane")] === name),
+        rows: rowsWhere(
+          fixture,
+          (row) => row[col("lane")] === categoryOfKey(name),
+        ),
         drawn: "lane",
       }
     },

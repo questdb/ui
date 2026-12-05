@@ -33,7 +33,16 @@ import {
 } from "../../../../utils/formats/columnFormat"
 import { volumeLevels, volumeGroupName } from "./volumeLevels"
 import { milliseconds, stateClock, stateDuration } from "./stateTime"
-import { naturalOrder, readStateSegments, stateColor } from "./stateSegments"
+import {
+  naturalOrder,
+  readStateSegments,
+  stateColor,
+  stateMapping,
+} from "./stateSegments"
+import {
+  categoryLabelOfKey,
+  legacyCategoryOfKey,
+} from "../CellChart/categories"
 import {
   MAX_SANKEY_LINKS,
   SANKEY_LINK_LIMIT_MESSAGE,
@@ -63,6 +72,7 @@ import {
 import { maxOf, minOf } from "../../../../utils/values"
 import type { RenderProblem } from "../renderReports"
 import { colorRamp } from "../CellChart/colorRamp"
+import { withCategoryNames } from "../CellChart/chartGuides"
 import {
   addReading,
   exactReading,
@@ -276,12 +286,16 @@ export const stateTimelineOption = ({
   const read = readStateSegments(visual, statements[visual.source ?? 0])
   if (typeof read === "string") return missing(read)
   const { lanes, segments: segs } = read
-  const states = [...read.states].sort(naturalOrder)
+  const states = [...read.states].sort((a, b) =>
+    naturalOrder(legacyCategoryOfKey(a), legacyCategoryOfKey(b)),
+  )
   const mappings = new Map(
     visual.stateMappings?.map((entry) => [entry.value, entry]),
   )
-  const colorFor = (state: string) => stateColor(mappings.get(state), colors)
-  const labelFor = (state: string) => mappings.get(state)?.label || state
+  const colorFor = (state: string) =>
+    stateColor(stateMapping(mappings, state), colors)
+  const labelFor = (state: string) =>
+    stateMapping(mappings, state)?.label || categoryLabelOfKey(state)
   const laneIndex = new Map(lanes.map((lane, index) => [lane, index]))
   const stateIndex = new Map(states.map((state, index) => [state, index]))
   type Item = { value: number[]; pick: MarkPick }
@@ -310,20 +324,25 @@ export const stateTimelineOption = ({
           const { value } = p as Item
           const { start, end, lane, state } = segs[value[4]]
           const range = `${stateClock(start)}–${stateClock(end)} UTC`
-          return `${escapeHtml(toLabel(lane))}<br/><b>${escapeHtml(labelFor(state))}</b><br/>${range} · ${stateDuration(end - start)}`
+          return `${escapeHtml(categoryLabelOfKey(lane))}<br/><b>${escapeHtml(labelFor(state))}</b><br/>${range} · ${stateDuration(end - start)}`
         },
       },
       grid: { left: 12, right: 32, top: 12, bottom: 36, containLabel: true },
       xAxis: { type: "time", name: "UTC", nameGap: 4 },
-      yAxis: {
-        type: "category",
-        data: lanes.map(toLabel),
-        inverse: true,
-        axisTick: { show: false },
-        axisLine: { show: false },
-        splitLine: { show: false },
-        splitArea: { show: true },
-      },
+      yAxis: withCategoryNames(
+        {
+          type: "category" as const,
+          data: lanes,
+          axisLabel: { formatter: categoryLabelOfKey },
+          inverse: true,
+          axisTick: { show: false },
+          axisLine: { show: false },
+          splitLine: { show: false },
+          splitArea: { show: true },
+        },
+        lanes.map(legacyCategoryOfKey),
+        lanes,
+      ),
       legend: { bottom: 0, data: states, formatter: labelFor },
       series: states.map((state, index) => ({
         type: "custom",
@@ -439,8 +458,12 @@ const hierarchyView = (ctx: VisualContext) => {
     source: ctx.visual.source ?? 0,
     column: h.groupColumn,
   })
-  const hues = h.tree.map(({ name }, index) =>
-    seriesHue(colors, pins.get(name), groupColors[index % groupColors.length]),
+  const hues = h.tree.map(({ key }, index) =>
+    seriesHue(
+      colors,
+      pins.get(legacyCategoryOfKey(key)),
+      groupColors[index % groupColors.length],
+    ),
   )
   const hueFor = (node: TreeNode, group: number) => {
     const tone = toneOf(node.colorReading ?? node.colorValue, colorFormat)
@@ -655,7 +678,7 @@ const edges = (ctx: VisualContext) => {
     itemStyle: {
       color: seriesHue(
         ctx.colors,
-        pins.get(node.name),
+        pins.get(legacyCategoryOfKey(node.id ?? node.name)),
         tones[i % tones.length],
       ),
     },
@@ -700,6 +723,7 @@ const exactNodeWeights = (
 }
 
 type WeightedMark = {
+  id?: string
   name?: string
   source?: string
   target?: string
@@ -712,12 +736,12 @@ const flowTooltip = (
   format: ColumnFormat | undefined,
   sankey: boolean,
 ) => {
-  if (!e.exact)
+  if (!e.exact && !e.nodes.some(({ id }) => id !== undefined))
     return {
       trigger: "item" as const,
       valueFormatter: (v: unknown) => formatValue(v, format),
     }
-  const weights = exactNodeWeights(e.links, sankey)
+  const weights = e.exact ? exactNodeWeights(e.links, sankey) : undefined
   return {
     trigger: "item" as const,
     formatter: (p: unknown) => {
@@ -731,9 +755,11 @@ const flowTooltip = (
       const edge = dataType === "edge"
       const label =
         edge && data
-          ? `${data.source} ${sankey ? "--" : ">"} ${data.target}`
+          ? `${categoryLabelOfKey(data.source ?? "")} ${sankey ? "--" : ">"} ${categoryLabelOfKey(data.target ?? "")}`
           : name
-      const reading = edge ? readingOf(data) : exactText(weights.get(name))
+      const reading = edge
+        ? readingOf(data)
+        : exactText(weights?.get(data?.id ?? name))
       return `${marker ?? ""}${escapeHtml(label)}<b style="margin-left: 1em">${escapeHtml(formatValue(reading ?? value, format))}</b>`
     },
   }
@@ -768,8 +794,8 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
           }
           const esc = (t: string | undefined) => escapeHtml(t ?? "")
           return dataType === "edge"
-            ? `${esc(data.source)} → ${esc(data.target)}<br/>${esc(formatValue(readingOf(data) ?? data.value, format))}`
-            : `${esc(data.name)}<br/>${esc(formatValue(exactText(exactWeights?.get(data.name ?? "")) ?? weight.get(data.name ?? ""), format))}`
+            ? `${esc(categoryLabelOfKey(data.source ?? ""))} → ${esc(categoryLabelOfKey(data.target ?? ""))}<br/>${esc(formatValue(readingOf(data) ?? data.value, format))}`
+            : `${esc(data.name)}<br/>${esc(formatValue(exactText(exactWeights?.get(data.id ?? data.name ?? "")) ?? weight.get(data.id ?? data.name ?? ""), format))}`
         },
       },
       series: [
@@ -798,7 +824,8 @@ export const graphOption = (ctx: VisualContext): VisualBuild => {
           data: e.nodes.map((n) => ({
             ...n,
             symbolSize:
-              10 + 26 * Math.sqrt((weight.get(n.name) ?? 0) / maxWeight),
+              10 +
+              26 * Math.sqrt((weight.get(n.id ?? n.name) ?? 0) / maxWeight),
           })),
           links: e.links.map((l) => ({
             ...l,
@@ -821,16 +848,16 @@ export const sankeyOption = (ctx: VisualContext): VisualBuild => {
   // would run off the chart.
   const depth = new Map<string, number>()
   const outgoing = new Map<string, string[]>()
-  const incoming = new Map(e.nodes.map(({ name }) => [name, 0]))
+  const incoming = new Map(e.nodes.map(({ id, name }) => [id ?? name, 0]))
   for (const { source, target } of e.links) {
     const targets = outgoing.get(source) ?? []
     targets.push(target)
     outgoing.set(source, targets)
     incoming.set(target, (incoming.get(target) ?? 0) + 1)
   }
-  const ready = e.nodes
-    .filter(({ name }) => incoming.get(name) === 0)
-    .map(({ name }) => name)
+  const ready = [...incoming]
+    .filter(([, count]) => count === 0)
+    .map(([id]) => id)
   let lastDepth = 0
   for (const source of ready) {
     const nextDepth = (depth.get(source) ?? 0) + 1

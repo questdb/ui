@@ -3,6 +3,8 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { lightColors } from "../../../../theme"
 import {
   buildEchartsOption,
+  pieColorPreviews,
+  seriesColorPreviews,
   sharesProblem,
   withZoomDensity,
   type ResolvedQuery,
@@ -17,6 +19,8 @@ import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
 import { chartZoomDensity } from "./chartDensity"
 import { echarts } from "./echartsSetup"
 import { CHART_TYPES, type ChartType } from "./chartTypes"
+import { guideAxes, guideCategoryChoices, resolveGuide } from "./chartGuides"
+import { tokenOfHue } from "../../../../components/ResultGrid/highlight/types"
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
 
@@ -45,6 +49,195 @@ const venues = query({
   xColumn: "venue",
   yColumns: ["volume"],
 })
+
+const categoryValues = [null, "", "NULL", "desk"]
+const categoryLabels = ["(null)", "(empty)", "NULL", "desk"]
+const categoryFixture = query({
+  columns: [
+    col("kind", "VARCHAR"),
+    col("group", "VARCHAR"),
+    col("amount", "INT"),
+  ],
+  dataset: categoryValues.map((value, i) => [value, value, i + 1]),
+  xColumn: "kind",
+  yColumns: ["amount"],
+})
+const cartesianCategories = [
+  "line",
+  "area",
+  "stepLine",
+  "stepArea",
+  "bar",
+  "stackedBar",
+  "scatter",
+] as ChartType[]
+
+it.each(CHART_TYPES.filter((type) => cartesianCategories.includes(type)))(
+  "keeps %s category slots and partitions distinct",
+  (type) => {
+    // Given four SQL values on the shared X and as partition values.
+    const q = { ...categoryFixture, type, partitionByColumn: "group" }
+    const props = { xColumn: "kind" }
+    const option = buildEchartsOption(props, [q, { ...q, index: 1 }], {
+      notebook: true,
+    })
+    const axis = first(option.xAxis)
+    const keys = axis.data as string[]
+    const { formatter } = axis.axisLabel as {
+      formatter: (key: string) => string
+    }
+
+    // Then four slots and four series per query survive, with the two legacy-blank series still separate.
+    expect(new Set(keys).size).toBe(4)
+    expect(keys.map(formatter)).toEqual(categoryLabels)
+    const items = seriesOf(option)
+    expect(items).toHaveLength(8)
+    expect(items.slice(0, 4).map(({ data }) => data)).toEqual([
+      [1, null, null, null],
+      [null, 2, null, null],
+      [null, null, 3, null],
+      [null, null, null, 4],
+    ])
+    expect(items[1].id).toBe('notebook-series:[0,"amount","group",""]')
+    expect(items[2].id).toBe('notebook-series:[0,"amount","group","NULL"]')
+    if (type === "stackedBar") {
+      const shares = buildEchartsOption(props, [{ ...q, percentStack: true }], {
+        notebook: true,
+      })
+      expect(seriesOf(shares).map(({ data }) => data)).toEqual([
+        [100, null, null, null],
+        [null, 100, null, null],
+        [null, null, 100, null],
+        [null, null, null, 100],
+      ])
+    }
+  },
+)
+
+it("keeps one legacy blank color across independent Pie legend entries and partitioned series", () => {
+  // Given a saved pin for the formerly shared blank category.
+  const context = { notebook: true, colors: lightColors } as const
+  const q = { ...categoryFixture, type: "pie" as const }
+  const chart = { xColumn: "kind" }
+  const pinned = buildEchartsOption(
+    chart,
+    [{ ...q, categoryColors: [{ column: "kind", value: "", color: "red" }] }],
+    context,
+  )
+  const pie = seriesOf(pinned)[0]
+  const slices = pie.data as { name: string; itemStyle: { color: string } }[]
+  const { formatter } = pinned.legend as { formatter: (name: string) => string }
+  expect(slices.map(({ name }) => formatter(name))).toEqual(categoryLabels)
+  expect(slices.map(({ itemStyle }) => itemStyle.color).slice(0, 2)).toEqual([
+    lightColors[tokenOfHue("red")],
+    lightColors[tokenOfHue("red")],
+  ])
+  expect(slices[2].itemStyle.color).toBe(
+    lightColors[tokenOfHue(pieColorPreviews(q, lightColors).get("NULL")!)],
+  )
+
+  // When toggling the NULL slice, then the empty-text slice stays selected.
+  const rendered = echarts.init(null, undefined, {
+    renderer: "svg",
+    ssr: true,
+    width: 600,
+    height: 400,
+  })
+  try {
+    rendered.setOption(pinned)
+    rendered.dispatchAction({ type: "legendUnSelect", name: slices[0].name })
+    const selected = rendered.getOption().legend as {
+      selected: Record<string, boolean>
+    }[]
+    expect(selected[0].selected[slices[0].name]).toBe(false)
+    expect(selected[0].selected[slices[1].name]).not.toBe(false)
+    expect(rendered.renderToSVGString()).toContain("(empty):")
+  } finally {
+    rendered.dispose()
+  }
+
+  const partition = { ...q, type: "line" as const, partitionByColumn: "group" }
+  const preview = seriesColorPreviews(chart, [partition], lightColors)
+  const [_, blank, literal] = seriesOf(
+    buildEchartsOption(
+      chart,
+      [
+        {
+          ...partition,
+          categoryColors: [
+            { column: "group", value: "", metric: "amount", color: "red" },
+          ],
+        },
+      ],
+      context,
+    ),
+  )
+  expect(blank.itemStyle).toMatchObject({
+    color: lightColors[tokenOfHue("red")],
+  })
+  expect(literal.itemStyle).toMatchObject({
+    color: lightColors[tokenOfHue(preview.get(String(literal.id))!)],
+  })
+})
+
+it.each(["heatmap", "gantt", "horizontal bar"] as const)(
+  "matches %s guides to the raw category",
+  (type) => {
+    // Given the same four categories as chart rows and query-backed guide values.
+    const q =
+      type === "gantt"
+        ? query({
+            type: "rangeBar",
+            columns: [
+              ...categoryFixture.columns,
+              col("start", "TIMESTAMP"),
+              col("end", "TIMESTAMP"),
+            ],
+            dataset: categoryFixture.dataset.map((row) => [
+              ...row,
+              "2025-01-01T00:00:00Z",
+              "2025-01-01T01:00:00Z",
+            ]),
+            xColumn: "kind",
+            roles: { start: "start", end: "end" },
+          })
+        : {
+            ...categoryFixture,
+            type: type === "heatmap" ? ("heatmap" as const) : ("bar" as const),
+            roles: { y: "group", value: "amount" },
+          }
+    const horizontal = type === "horizontal bar"
+    const option = buildEchartsOption({ xColumn: "kind", horizontal }, [q], {
+      notebook: true,
+    })
+    const axis = guideAxes(option, horizontal).find(
+      ({ kind }) => kind === "category",
+    )!
+    // Then each query value points to its own plotted slot, across axis encodings.
+    expect(
+      resolveGuide(
+        { type: "line", kind: "category", source: 0, value: "kind" },
+        axis,
+        [{ columns: q.columns, rows: q.dataset }],
+      ).marks.map(({ from }) => from),
+    ).toEqual([0, 1, 2, 3])
+    if (type === "heatmap")
+      expect(
+        resolveGuide(
+          { type: "line", kind: "category", value: "(empty)" },
+          axis,
+          [],
+        ).marks,
+      ).toMatchObject([{ from: 1, to: 1 }])
+    expect(
+      guideCategoryChoices(axis).map(({ label, value }) => [
+        label,
+        resolveGuide({ type: "line", kind: "category", value }, axis, [])
+          .marks[0]?.from,
+      ]),
+    ).toEqual(categoryLabels.map((label, i) => [label, i]))
+  },
+)
 
 const adjacentLongs = ["9007199254740992", "9007199254740993"]
 const candle = { open: "value", close: "value", low: "value", high: "value" }

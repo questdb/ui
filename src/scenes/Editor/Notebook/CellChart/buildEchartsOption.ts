@@ -4,7 +4,18 @@ import {
   type PaletteHue,
 } from "../../../../theme/chartPalette"
 import { stateTime, stateDuration } from "../visuals/stateTime"
-import { applyChartGuides, withCategoryNames } from "./chartGuides"
+import {
+  applyChartGuides,
+  copyCategoryNames,
+  withCategoryNames,
+} from "./chartGuides"
+import {
+  categoryKey,
+  categoryLabelOfKey,
+  categoryOfKey,
+  legacyCategoryOfKey,
+  legacyCategoryValue as toCategoryLabel,
+} from "./categories"
 import type { StatementRows } from "../visuals/statementRows"
 import type { CustomSeriesRenderItem, EChartsOption } from "echarts"
 import type { ChartZoomDensity } from "./chartDensity"
@@ -152,12 +163,27 @@ const toNumberOrNull = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null
 }
 
-const toCategoryLabel = (v: unknown): string => {
-  if (v === null || v === undefined) return ""
-  if (typeof v === "string") return v
-  if (typeof v === "number" || typeof v === "boolean") return String(v)
-  return JSON.stringify(v)
+const plotCategory = (raw: unknown, context: { notebook?: boolean }): string =>
+  context.notebook ? categoryKey(raw) : toCategoryLabel(raw)
+
+const compareCategoryKeys = (a: string, b: string) => {
+  const left = legacyCategoryOfKey(a)
+  const right = legacyCategoryOfKey(b)
+  return left < right ? -1 : left > right ? 1 : 0
 }
+
+const categoryAxisLabels = (keys: string[], axisLabel: object) =>
+  keys.some((key) => key !== categoryLabelOfKey(key))
+    ? {
+        axisLabel: { ...axisLabel, formatter: categoryLabelOfKey },
+        axisPointer: {
+          label: {
+            formatter: ({ value }: { value: unknown }) =>
+              categoryLabelOfKey(String(value)),
+          },
+        },
+      }
+    : { axisLabel }
 
 const extractColumnValues = (dataset: Dataset, idx: number): unknown[] =>
   dataset.map((row) => row[idx])
@@ -262,12 +288,13 @@ const alignPointsToCategoryUnion = (
   rows: number[],
   xIdx: number,
   union: string[],
+  ctx: SeriesContext,
   toPoint: (row: number) => unknown,
   combine?: (a: unknown, b: unknown) => unknown,
 ): unknown[] => {
   const byCategory = new Map<string, unknown>()
   for (const row of rows) {
-    const key = toCategoryLabel(q.dataset[row][xIdx])
+    const key = plotCategory(q.dataset[row][xIdx], ctx)
     const point = toPoint(row)
     byCategory.set(
       key,
@@ -286,7 +313,13 @@ const COLOR_SCALE = "__colorScale"
 // Marks a scatter series sized or coloured by columns: what each value is.
 const POINT_COLUMNS = "__pointColumns"
 
-type PointColumns = { x: string; y: string; size?: string; color?: string }
+type PointColumns = {
+  x: string
+  y: string
+  size?: string
+  color?: string
+  categorical?: boolean
+}
 
 type AxisTooltipDatum = {
   seriesIndex: number
@@ -325,7 +358,12 @@ const pointTooltip =
     const exact = readingsOf(data)
     const lines = (
       [
-        [columns.x, exact[0] ?? value[0]],
+        [
+          columns.x,
+          columns.categorical && typeof value[0] === "string"
+            ? categoryLabelOfKey(value[0])
+            : (exact[0] ?? value[0]),
+        ],
         [columns.y, exact[1] ?? value[1]],
         [columns.size, exact[2] ?? value[2]],
         [columns.color, exact[3] ?? value[3]],
@@ -381,7 +419,7 @@ const scatterEncoding = (q: ResolvedQuery) => {
       sizeIdx === undefined ? null : toNumberOrNull(row[sizeIdx]),
       colorIdx === undefined ? null : toNumberOrNull(row[colorIdx]),
     ],
-    extras: (yName: string): Series => ({
+    extras: (yName: string, categorical: boolean): Series => ({
       dimensions: [
         q.xColumn ?? "x",
         yName,
@@ -401,6 +439,7 @@ const scatterEncoding = (q: ResolvedQuery) => {
       [POINT_COLUMNS]: {
         x: q.xColumn ?? "x",
         y: yName,
+        categorical,
         ...(sizeIdx !== undefined ? { size: q.scatter?.size } : {}),
         ...(colorIdx !== undefined ? { color: q.scatter?.color } : {}),
       } satisfies PointColumns,
@@ -443,6 +482,7 @@ type PresetDrawing = ReturnType<typeof presetDrawing>
 // whole. A partitioned 100% stack also has a dense allocation limit.
 const contributorSharesProblem = (
   queries: ResolvedQuery[],
+  notebook = true,
 ): string | undefined => {
   for (const q of queries) {
     const pie = q.type === "pie"
@@ -463,8 +503,8 @@ const contributorSharesProblem = (
     const partitions = new Set<string>()
     const xs = new Set<string>()
     for (const row of q.dataset) {
-      partitions.add(toCategoryLabel(row[partIdx]))
-      xs.add(String(row[xIdx]))
+      partitions.add(plotCategory(row[partIdx], { notebook }))
+      xs.add(notebook ? categoryKey(row[xIdx]) : String(row[xIdx]))
     }
     if (partitions.size > MAX_PARTITION_SERIES)
       return `Q${q.index + 1}: a 100% stack supports up to ${MAX_PARTITION_SERIES} partitions. Group partitions or narrow the query so the stack can show the full total.`
@@ -654,7 +694,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       ? row[xIdx]
       : ctx.xMode === "value"
         ? toNumberOrNull(row[xIdx])
-        : toCategoryLabel(row[xIdx])
+        : plotCategory(row[xIdx], ctx)
   const yAxisIndex = q.axis === "right" ? 1 : 0
   const idx = buildColumnIndexMap(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
@@ -717,6 +757,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           rows,
           xIdx,
           ctx.categoryUnion,
+          ctx,
           toPoint,
           isPercentStack(q) ? combineShare : undefined,
         )
@@ -732,7 +773,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     // Long → wide pivot: each distinct partition value → its own series.
     const groups = new Map<string, Map<string, number[]>>()
     q.dataset.forEach((row, rowIndex) => {
-      const partVal = toCategoryLabel(row[partIdx])
+      const partVal = plotCategory(row[partIdx], ctx)
       let metricMap = groups.get(partVal)
       if (!metricMap) {
         metricMap = new Map()
@@ -749,8 +790,11 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         rows.push(rowIndex)
       }
     })
-    const sortedKeys = [...groups.keys()].sort().slice(0, MAX_PARTITION_SERIES)
+    const sortedKeys = [...groups.keys()]
+      .sort(ctx.notebook ? compareCategoryKeys : undefined)
+      .slice(0, MAX_PARTITION_SERIES)
     for (const partVal of sortedKeys) {
+      const label = ctx.notebook ? categoryLabelOfKey(partVal) : partVal
       const metricMap = groups.get(partVal)
       if (!metricMap) continue
       for (const [yName, rows] of metricMap) {
@@ -758,13 +802,16 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         if (yIdx === undefined) continue
         const data = pointsFor(rows, yIdx)
         out.push({
-          name: metrics.length > 1 ? `${partVal} · ${yName}` : partVal,
+          name: metrics.length > 1 ? `${label} · ${yName}` : label,
           ...(ctx.notebook && {
-            [PARTITION_VALUE]: partVal,
+            [PARTITION_VALUE]: legacyCategoryOfKey(partVal),
             id: notebookSeriesId(q.index, {
               column: yName,
               partition: q.partitionByColumn,
-              group: partVal,
+              group:
+                categoryOfKey(partVal) === null
+                  ? null
+                  : legacyCategoryOfKey(partVal),
             }),
           }),
           [Y_COLUMN]: yName,
@@ -773,7 +820,12 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           data,
           ...lineExtras,
           ...perfExtras,
-          ...(scatter ? scatter.extras(yName) : {}),
+          ...(scatter
+            ? scatter.extras(
+                yName,
+                ctx.notebook === true && ctx.xMode === "category",
+              )
+            : {}),
           ...(stack ? { stack } : {}),
         })
       }
@@ -797,7 +849,12 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       data,
       ...lineExtras,
       ...perfExtras,
-      ...(scatter ? scatter.extras(name) : {}),
+      ...(scatter
+        ? scatter.extras(
+            name,
+            ctx.notebook === true && ctx.xMode === "category",
+          )
+        : {}),
       ...(stack ? { stack } : {}),
     })
   }
@@ -819,7 +876,7 @@ const alignedRows = (
         ? row[xIdx]
         : ctx.xMode === "value"
           ? toNumberOrNull(row[xIdx])
-          : toCategoryLabel(row[xIdx])
+          : plotCategory(row[xIdx], ctx)
     const value = [x, ...valueIdxs.map((i) => toNumberOrNull(row[i]))]
     return pickedPoint(
       value,
@@ -841,6 +898,7 @@ const alignedRows = (
       rows,
       xIdx,
       ctx.categoryUnion,
+      ctx,
       toPoint,
     ).filter((value) => value !== null)
   return rows.map(toPoint)
@@ -979,7 +1037,7 @@ const categoryLabelsOf = (q: ResolvedQuery, xIdx: number): string[] => {
 
 // Keep raw categories distinct. A GROUP BY without ORDER BY can return
 // numbers or times out of order; text stays in result order.
-const heatmapAxis = (q: ResolvedQuery, index: number) => {
+const heatmapAxis = (q: ResolvedQuery, index: number, notebook?: boolean) => {
   const kind = classifyColumn(q.columns[index])
   const categories = [...new Set(q.dataset.map((row) => row[index]))]
   if (kind === "numeric")
@@ -992,17 +1050,21 @@ const heatmapAxis = (q: ResolvedQuery, index: number) => {
     })
   if (kind === "temporal")
     categories.sort((a, b) => String(a).localeCompare(String(b)))
-  const labels = categories.map((value) =>
+  const keys = categories.map(categoryKey)
+  const legacyLabels = categories.map((value) =>
     value === null
       ? "(null)"
       : value === ""
         ? "(empty)"
         : toCategoryLabel(value),
   )
+  const labels = notebook ? keys.map(categoryLabelOfKey) : legacyLabels
   const ticks = kind === "temporal" ? timeCategoryLabels(labels) : labels
   return {
     data: categories.map((_, i) => String(i)),
-    positions: new Map(categories.map((value, i) => [value, i])),
+    positions: new Map(keys.map((key, i) => [key, i])),
+    keys,
+    legacyLabels,
     labels,
     tick: (key: string) => ticks[Number(key)] ?? "",
   }
@@ -1069,9 +1131,14 @@ const buildCandlestickSeries = (
   const rows = q.dataset.map((_, i) => i)
   const data =
     ctx.xMode === "category" && ctx.categoryUnion
-      ? alignPointsToCategoryUnion(q, rows, xIdx, ctx.categoryUnion, point).map(
-          (value) => value ?? EMPTY_CANDLE,
-        )
+      ? alignPointsToCategoryUnion(
+          q,
+          rows,
+          xIdx,
+          ctx.categoryUnion,
+          ctx,
+          point,
+        ).map((value) => value ?? EMPTY_CANDLE)
       : rows.map(point)
   return [
     {
@@ -1128,7 +1195,7 @@ const buildPieChartOption = (
   // Reserve the palette from the raw slice names in row order. ECharts skips
   // explicitly colored slices, and uses the raw index for a blank slice name.
   const data = q.dataset.map((row, i) => {
-    const name = toCategoryLabel(row[xIdx])
+    const name = plotCategory(row[xIdx], context)
     const value = toNumberOrNull(row[yIdx])
     return withPick(
       {
@@ -1143,7 +1210,7 @@ const buildPieChartOption = (
             itemStyle: {
               color: seriesHue(
                 colors,
-                pins.get(name),
+                pins.get(legacyCategoryOfKey(name)),
                 defaults(name || String(i)),
               ),
             },
@@ -1152,17 +1219,31 @@ const buildPieChartOption = (
       rowPick(q, context, i, xIdx),
     )
   })
+  const hasCategoryLabels =
+    context.notebook &&
+    data.some(({ name }) => name !== categoryLabelOfKey(name))
+  const format = (v: unknown, index: number) =>
+    formatValue(readingOf(data[index]) ?? v, context.formats?.[q.yColumns[0]])
   return {
     tooltip: {
       trigger: "item",
       textStyle: chartText,
-      valueFormatter: (v: unknown, index: number) =>
-        formatValue(
-          readingOf(data[index]) ?? v,
-          context.formats?.[q.yColumns[0]],
-        ),
+      valueFormatter: format,
+      ...(hasCategoryLabels && {
+        formatter: (p: unknown) => {
+          const { name, value, dataIndex, marker } = p as {
+            name: string
+            value: unknown
+            dataIndex: number
+            marker?: string
+          }
+          return `${escapeHtml(q.yColumns[0])}<br/>${marker ?? ""}${escapeHtml(categoryLabelOfKey(name))} <b>${escapeHtml(format(value, dataIndex))}</b>`
+        },
+      }),
     },
-    legend,
+    legend: hasCategoryLabels
+      ? { ...legend, formatter: categoryLabelOfKey }
+      : legend,
     series: [
       {
         name: q.yColumns[0],
@@ -1173,7 +1254,10 @@ const buildPieChartOption = (
           show: true,
           formatter: data.some((item) => readingOf(item) !== undefined)
             ? precisePieLabel
-            : "{b}: {d}%",
+            : hasCategoryLabels
+              ? ({ name, percent }: { name: string; percent?: number }) =>
+                  `${categoryLabelOfKey(name)}: ${percent ?? 0}%`
+              : "{b}: {d}%",
           fontSize: CHART_FONT_SIZE,
           // Labels sit at the sides, using the width the circle leaves.
           alignTo: "edge",
@@ -1248,12 +1332,12 @@ const buildHeatmapOption = (
   const roles = roleIndexes(q, ["y", "value"])
   if (xIdx === undefined || !roles) return { tooltip: { textStyle: chartText } }
   const [yIdx, valueIdx] = roles
-  const x = heatmapAxis(q, xIdx)
-  const y = heatmapAxis(q, yIdx)
+  const x = heatmapAxis(q, xIdx, context.notebook)
+  const y = heatmapAxis(q, yIdx, context.notebook)
   const cells = new Map<string, ReturnType<typeof rowItem>>()
   q.dataset.forEach((row, i) => {
-    const xPosition = x.positions.get(row[xIdx])
-    const yPosition = y.positions.get(row[yIdx])
+    const xPosition = x.positions.get(categoryKey(row[xIdx]))
+    const yPosition = y.positions.get(categoryKey(row[yIdx]))
     const value = [xPosition, yPosition, toNumberOrNull(row[valueIdx])]
     cells.set(`${xPosition},${yPosition}`, {
       ...rowItem(q, context, i, xIdx, value, toCategoryLabel(row[xIdx])),
@@ -1301,7 +1385,8 @@ const buildHeatmapOption = (
         nameTextStyle: axisName,
         splitArea: { show: false },
       },
-      x.labels,
+      x.legacyLabels,
+      context.notebook ? x.keys : undefined,
     ),
     yAxis: withCategoryNames(
       {
@@ -1312,7 +1397,8 @@ const buildHeatmapOption = (
         nameTextStyle: axisName,
         splitArea: { show: false },
       },
-      y.labels,
+      y.legacyLabels,
+      context.notebook ? y.keys : undefined,
     ),
     visualMap: {
       type: "continuous",
@@ -1366,6 +1452,10 @@ const buildBoxplotOption = (
   const boxes = roleIndexes(q, roles)
   if (xIdx === undefined || !boxes) return { tooltip: { textStyle: chartText } }
   const formatAxis = formatterOf(context, q.roles?.median)
+  const categoryKeys = context.notebook
+    ? q.dataset.map((row) => categoryKey(row[xIdx]))
+    : undefined
+  const categorical = categoryKeys && !isTimeColumn(q, q.xColumn)
   const tooltipRows = roles
     .map((role, index) => ({
       role,
@@ -1399,7 +1489,8 @@ const buildBoxplotOption = (
           ({ role, valueIndex, format }) =>
             `${role} ${escapeHtml(format(exact[valueIndex - 1] ?? value[valueIndex]))}`,
         )
-        const heading = q.name ? `${q.name} · ${name}` : name
+        const label = categorical ? categoryLabelOfKey(name) : name
+        const heading = q.name ? `${q.name} · ${label}` : label
         return `<b>${escapeHtml(heading)}</b><br/>${lines.join("<br/>")}`
       },
     },
@@ -1407,14 +1498,16 @@ const buildBoxplotOption = (
     xAxis: withCategoryNames(
       {
         type: "category",
-        data: categoryLabelsOf(q, xIdx),
+        data: categorical ? categoryKeys : categoryLabelsOf(q, xIdx),
         name: q.xColumn ?? "",
         nameLocation: "middle",
         nameGap: X_AXIS_NAME_GAP,
         axisLabel,
+        ...(categorical && categoryAxisLabels(categoryKeys, axisLabel)),
         nameTextStyle: axisName,
       },
       q.dataset.map((row) => toCategoryLabel(row[xIdx])),
+      categoryKeys,
     ),
     yAxis: {
       type: "value",
@@ -1470,7 +1563,9 @@ const buildGanttOption = (
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const ends = roleIndexes(q, ["start", "end"])
   if (xIdx === undefined || !ends) return { tooltip: { textStyle: chartText } }
-  const lanes = [...new Set(q.dataset.map((row) => toCategoryLabel(row[xIdx])))]
+  const lanes = [
+    ...new Set(q.dataset.map((row) => plotCategory(row[xIdx], context))),
+  ]
   const colors = context.colors
   const hue =
     colors &&
@@ -1491,7 +1586,8 @@ const buildGanttOption = (
           componentType?: string
         }
         if (componentType !== "series") return ""
-        const heading = q.name ? `${q.name} · ${value[0]}` : value[0]
+        const lane = context.notebook ? categoryLabelOfKey(value[0]) : value[0]
+        const heading = q.name ? `${q.name} · ${lane}` : lane
         return `<b>${escapeHtml(heading)}</b><br/>${escapeHtml(spanLabel(value[1], value[2]))}`
       },
     },
@@ -1511,14 +1607,19 @@ const buildGanttOption = (
     },
     // Wheel to zoom, and linked charts zoom it; bars partly in view stay.
     dataZoom: [{ type: "inside", xAxisIndex: 0, filterMode: "weakFilter" }],
-    yAxis: {
-      type: "category",
-      data: lanes,
-      inverse: true,
-      axisLabel,
-      axisTick: { show: false },
-      nameTextStyle: axisName,
-    },
+    yAxis: withCategoryNames(
+      {
+        type: "category",
+        data: lanes,
+        inverse: true,
+        axisLabel,
+        ...(context.notebook && categoryAxisLabels(lanes, axisLabel)),
+        axisTick: { show: false },
+        nameTextStyle: axisName,
+      },
+      context.notebook ? lanes.map(legacyCategoryOfKey) : lanes,
+      context.notebook ? lanes : undefined,
+    ),
     series: [
       {
         name: q.name ?? q.xColumn ?? "",
@@ -1532,7 +1633,7 @@ const buildGanttOption = (
         // A bar is drawn from its row's lane.
         data: q.dataset.map((row, i) =>
           rowItem(q, context, i, xIdx, [
-            toCategoryLabel(row[xIdx]),
+            plotCategory(row[xIdx], context),
             row[ends[0]],
             row[ends[1]],
           ]),
@@ -1605,9 +1706,10 @@ export const pieColorPreviews = (q: ResolvedQuery, colors: ColorShape) => {
   const previews = new Map<string, PaletteHue>()
   if (at < 0) return previews
   const defaultColor = notebookPalette(colors)
-  q.dataset.forEach((row, index) => {
-    const name = toCategoryLabel(row[at])
-    const hue = paletteHueForColor(colors, defaultColor(name || String(index)))
+  q.dataset.forEach((row) => {
+    const key = categoryKey(row[at])
+    const name = legacyCategoryOfKey(key)
+    const hue = paletteHueForColor(colors, defaultColor(key))
     if (hue && !previews.has(name)) previews.set(name, hue)
   })
   return previews
@@ -1734,7 +1836,9 @@ const buildPresetOption = (
   if (positionalCategory) {
     const xIdx = anchor.columns.findIndex((c) => c.name === anchor.xColumn)
     categoryAxisData =
-      xIdx < 0 ? [] : anchor.dataset.map((row) => toCategoryLabel(row[xIdx]))
+      xIdx < 0
+        ? []
+        : anchor.dataset.map((row) => plotCategory(row[xIdx], context))
   } else if (xMode === "category") {
     const seen = new Set<string>()
     const union: string[] = []
@@ -1742,7 +1846,7 @@ const buildPresetOption = (
       const xIdx = q.columns.findIndex((c) => c.name === q.xColumn)
       if (xIdx < 0) continue
       for (const v of extractColumnValues(q.dataset, xIdx)) {
-        const lbl = toCategoryLabel(v)
+        const lbl = plotCategory(v, context)
         if (seen.has(lbl)) continue
         seen.add(lbl)
         union.push(lbl)
@@ -1902,12 +2006,20 @@ const buildPresetOption = (
         }
       : xMode === "value"
         ? { type: "value", scale: true, ...xAxisName }
-        : {
-            type: "category",
-            data: categoryAxisData,
-            ...xAxisName,
-            boundaryGap: hasBar || hasCandle,
-          }
+        : withCategoryNames(
+            {
+              type: "category" as const,
+              data: categoryAxisData,
+              ...xAxisName,
+              ...(context.notebook &&
+                categoryAxisLabels(categoryAxisData, axisLabel)),
+              boundaryGap: hasBar || hasCandle,
+            },
+            context.notebook
+              ? categoryAxisData.map(legacyCategoryOfKey)
+              : categoryAxisData,
+            context.notebook ? categoryAxisData : undefined,
+          )
 
   // Points are read one at a time; everything else across x.
   const tooltip: EChartsOption["tooltip"] = {
@@ -2115,13 +2227,13 @@ const rowsForPalette = (q: ResolvedQuery): Dataset => {
   if (at < 0) return []
   const groups = new Map<string, Dataset[number]>()
   for (const row of q.dataset) {
-    const label = toCategoryLabel(row[at])
-    if (!groups.has(label)) groups.set(label, row)
+    const key = categoryKey(row[at])
+    if (!groups.has(key)) groups.set(key, row)
   }
   return [...groups.keys()]
-    .sort()
+    .sort(compareCategoryKeys)
     .slice(0, MAX_PARTITION_SERIES)
-    .map((label) => groups.get(label)!)
+    .map((key) => groups.get(key)!)
 }
 
 export const seriesColorPreviews = (
@@ -2149,6 +2261,18 @@ export const seriesColorPreviews = (
     const hue =
       typeof color === "string" ? paletteHueForColor(colors, color) : undefined
     if (typeof series.id === "string" && hue) previews.set(series.id, hue)
+  }
+  // The existing blank color control also represents NULL when there is no
+  // empty-text series to preview. There is still only one saved color pin.
+  for (const q of samples) {
+    if (!q.partitionByColumn) continue
+    for (const column of q.yColumns) {
+      const binding = { column, partition: q.partitionByColumn }
+      const blank = notebookSeriesId(q.index, { ...binding, group: "" })
+      const missing = notebookSeriesId(q.index, { ...binding, group: null })
+      const hue = previews.get(missing)
+      if (hue && !previews.has(blank)) previews.set(blank, hue)
+    }
   }
   return previews
 }
@@ -2232,7 +2356,10 @@ export const buildPresetChart = (
   context: ChartContext = {},
 ) => {
   const drawing = presetDrawing(queries)
-  const refusal = contributorSharesProblem(drawing.contributors)
+  const refusal = contributorSharesProblem(
+    drawing.contributors,
+    context.notebook === true,
+  )
   const option = refusal
     ? { tooltip: { textStyle: { fontSize: CHART_FONT_SIZE } } }
     : buildPresetOption(chart, queries, drawing, context)
@@ -2285,13 +2412,13 @@ const layDown = (option: EChartsOption): EChartsOption => {
   ) as Record<string, unknown>[]
   const across = values.map((a, i) => (i === 1 ? { ...a, position: "top" } : a))
   const side = option.xAxis as Record<string, unknown>
-  const down = {
+  const down = copyCategoryNames(side, {
     ...side,
     // The axis labels name the rows; a title beside them only crowds them.
     name: "",
     // Rows read top to bottom in the result's order.
     ...(side.type === "category" ? { inverse: true } : {}),
-  }
+  })
   const series = (option.series as Series[]).map((s) => {
     const { yAxisIndex, ...rest } = s as Series & { yAxisIndex?: number }
     const next: Series = { ...rest, xAxisIndex: yAxisIndex ?? 0 }
