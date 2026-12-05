@@ -72,6 +72,17 @@ const readings: {
     raw: 1e308,
     text: "1e+308",
   },
+  {
+    type: "DOUBLE",
+    raw: 0.0031,
+    text: "0.0031",
+  },
+  {
+    type: "DOUBLE",
+    raw: -0.0031,
+    format: { kind: "number", suffix: " ms" },
+    text: "-0.0031 ms",
+  },
 ]
 
 it.each(readings)(

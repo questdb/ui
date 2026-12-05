@@ -493,7 +493,13 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       if (!selected) chart.xColumn = null
     }
     setActiveIndex(index ?? selected?.index ?? 0)
-    updateDraft({ ...draft, chart, chartEdited: true, rangeKind: undefined })
+    updateDraft({
+      ...draft,
+      chart,
+      chartEdited: true,
+      presetFieldsEdited: true,
+      rangeKind: undefined,
+    })
   }
   const chooseVisualization = (value: string) => {
     if (value === selectedType) return
@@ -892,6 +898,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
                     { ...chart, queries },
                     queryEdit ? [queryEdit] : [],
                   ),
+                  presetFieldsEdited: true,
                   pendingPieIndex,
                 })
               }}

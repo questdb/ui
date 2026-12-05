@@ -456,6 +456,74 @@ it("counts materialized rows after a transform independently of legend and zoom"
   expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("empty")
 })
 
+it.each([false, true])(
+  "handles a renamed SQL filter column and restores the series when its binding is fixed (companion: %s)",
+  async (withCompanion) => {
+    sizeCharts()
+    const from = bars("A", 15)
+    const renamed = {
+      ...from,
+      columns: [from.columns[0], { name: "renamed", type: "DOUBLE" }],
+    }
+    const companion = withCompanion ? [bars("B", 20)] : []
+    const option = (column: string) => ({
+      ...barOption([
+        { datasetId: "filtered", encode: { x: "label", y: column } },
+        ...(withCompanion ? [{ datasetId: "q1" }] : []),
+      ]),
+      dataset: [
+        {
+          id: "sorted",
+          fromDatasetId: "q0",
+          transform: { type: "sort", config: { dimension: 1, order: "asc" } },
+        },
+        {
+          id: "filtered",
+          fromDatasetId: "sorted",
+          transform: {
+            type: "filter",
+            config: {
+              and: [
+                { dimension: 1, ">": 0 },
+                { not: { dimension: column, "<": 10 } },
+              ],
+            },
+          },
+        },
+      ],
+    })
+    const initial = option("amount")
+    const chart = (raw: typeof initial, source: StatementRows) =>
+      customBars(
+        raw,
+        [source, ...companion],
+        withCompanion ? [null, null] : [null],
+      )
+    const { container, rerender } = renderComponent(chart(initial, from))
+    await waitFor(() => expect(barCount(container, 0)).toBe(1))
+
+    rerender(chart(initial, renamed))
+    expect(
+      await screen.findByText(
+        /Filter column "amount" was not found in dataset "q0"/,
+      ),
+    ).toBeVisible()
+    expect(getRenderReport(BUFFER_ID, "a")?.status).toBe(
+      withCompanion ? "drawn" : "refused",
+    )
+    if (withCompanion) {
+      await waitFor(() => expect(barCount(container, 1)).toBe(1))
+      expect(barCount(container, 0)).toBe(0)
+    } else {
+      expect(instanceIn(container)).toBeUndefined()
+    }
+
+    rerender(chart(option("renamed"), renamed))
+    await waitFor(() => expect(barCount(container, 0)).toBe(1))
+    expect(screen.queryByText(/Filter column/)).not.toBeInTheDocument()
+  },
+)
+
 it("reports an authored graphic even when the option has no series", async () => {
   sizeCharts()
   renderComponent(

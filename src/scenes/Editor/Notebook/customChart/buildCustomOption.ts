@@ -555,7 +555,9 @@ const DATASET_SERIES = new Set([
   "custom",
 ])
 
-type DatasetBinding = { dataset: number; root: number } | { missing: string }
+type DatasetBinding =
+  | { dataset: number; root: number; derived: Record<string, unknown>[] }
+  | { missing: string }
 
 const datasetName = (id: unknown, index: unknown) =>
   typeof index === "number"
@@ -582,11 +584,13 @@ const seriesDataset = (
   let name = datasetName(series.datasetId, series.datasetIndex)
   if (!explicit && datasets.length === 0) return undefined
   const seen = new Set<number>()
+  const derived: Record<string, unknown>[] = []
   while (index >= 0 && index < datasets.length && !seen.has(index)) {
     const dataset = datasets[index]
     if (!isRecord(dataset)) break
     if (dataset.transform == null && dataset.fromTransformResult == null)
-      return { dataset: effective, root: index }
+      return { dataset: effective, root: index, derived }
+    derived.push(dataset)
     seen.add(index)
     name = datasetName(dataset.fromDatasetId, dataset.fromDatasetIndex)
     index = datasetIndexOf(
@@ -634,6 +638,50 @@ const plottedData = (
 
 const GRAPH_SERIES = new Set(["graph", "chord", "sankey"])
 
+const filterDimensions = (condition: unknown): (string | number)[] => {
+  if (!isRecord(condition)) return []
+  const branches = condition.and || condition.or
+  if (branches) return asList(branches).flatMap(filterDimensions)
+  if (condition.not) return filterDimensions(condition.not)
+  const { dimension } = condition
+  return typeof dimension === "number" || typeof dimension === "string"
+    ? [dimension]
+    : []
+}
+
+/** The built-in filter and sort preserve their input schema. Validate filter
+ * bindings while the upstream schema is known, before ECharts applies them. */
+const missingFilterDimension = (
+  derived: Record<string, unknown>[],
+  rows: StatementRows,
+): string | number | undefined => {
+  const names = new Set(rows.columns.map(({ name }) => name))
+  for (let i = derived.length - 1; i >= 0; i--) {
+    const dataset = derived[i]
+    if (
+      dataset.fromTransformResult != null &&
+      dataset.fromTransformResult !== 0
+    )
+      return
+    for (const transform of asList(dataset.transform)) {
+      if (!isRecord(transform)) return
+      if (transform.type === "sort") continue
+      if (transform.type !== "filter") return
+      for (const dimension of filterDimensions(transform.config)) {
+        if (typeof dimension === "string" && names.has(dimension)) continue
+        const position = Number(dimension)
+        if (
+          !Number.isInteger(position) ||
+          position < 0 ||
+          position >= rows.columns.length ||
+          String(position) !== String(dimension)
+        )
+          return dimension
+      }
+    }
+  }
+}
+
 const plotSourcesOf = (
   series: unknown,
   authoredSeries: unknown,
@@ -660,6 +708,18 @@ const plotSourcesOf = (
         statements.add(binding.root)
         inline = false
         const rows = results[binding.root]
+        const missing =
+          rows && binding.derived.length > 0
+            ? missingFilterDimension(binding.derived, rows)
+            : undefined
+        if (missing != null) {
+          report(
+            `series[${index}].dataset`,
+            `Filter column ${JSON.stringify(missing)} was not found in dataset ${JSON.stringify(datasetId(binding.root))}. Update the filter or restore the column in SQL.`,
+            "error",
+          )
+          return { statements: [], inline: false, missing: true }
+        }
         if (binding.dataset === binding.root && rows)
           checkEncodes(entry, index, rows, datasetId(binding.root), report)
       } else {

@@ -1928,6 +1928,27 @@ describe("draw settings drawer", () => {
     })
   })
 
+  it("keeps the grid click binding when editing the existing Bullet scale", async () => {
+    const onSave = vi.fn()
+    const interactions = { click: { variable: "target", column: "symbol" } }
+    const saved: DrawSettings = {
+      chartConfig: {
+        ...effective,
+        visual: { type: "bullet", columns: { value: "price" }, min: 0 },
+      },
+      interactions,
+    }
+    renderComponent(<Fixture saved={saved} onSave={onSave} />)
+    const ui = within(await openDrawer())
+    fireEvent.change(ui.getByRole("spinbutton", { name: "Min" }), {
+      target: { value: "1" },
+    })
+    await userEvent.click(ui.getByRole("button", { name: "Save" }))
+
+    expect(savedOf(onSave).chartConfig.visual?.min).toBe(1)
+    expect(savedOf(onSave).interactions).toEqual(interactions)
+  })
+
   beforeEach(() => {
     // The kind switch is a segmented control, which reads the motion
     // preference and draws its lens on a canvas.
@@ -2373,6 +2394,29 @@ describe("draw settings drawer", () => {
       },
       [],
     )
+  })
+
+  it("keeps the stored preset when visiting a different type and saving Gauge", async () => {
+    const onSave = vi.fn()
+    const bar: ChartConfig = {
+      xColumn: "symbol",
+      queries: [{ type: "bar", yColumns: ["price"] }],
+      horizontal: true,
+    }
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: { ...bar, visual: { type: "gauge", min: 5 } } }}
+        effectiveOverride={bar}
+        onSave={onSave}
+      />,
+    )
+    const drawer = await openDrawer()
+    await chooseVisualization(drawer, "Line")
+    await chooseVisualization(drawer, "Gauge")
+    await userEvent.click(within(drawer).getByRole("button", { name: "Save" }))
+
+    expect(savedOf(onSave).chartConfig).toMatchObject(bar)
+    expect(savedOf(onSave).chartConfig.visual?.min).toBeUndefined()
   })
 
   it.each(["Individual trades", "Aggregated price levels"])(

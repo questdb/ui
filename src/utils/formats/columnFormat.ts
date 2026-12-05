@@ -259,8 +259,8 @@ export const formatValue = (
   precision: ReadingPrecision = "preserve",
 ): string => {
   if (value === null || value === undefined) return DASH
-  // Short labels round ordinary floating-point readings to two places. Huge
-  // doubles already have no fractional digits at this scale.
+  // Short labels round ordinary floating-point readings to two places.
+  // Keep the source reading when rounding would hide a nonzero value.
   if (
     precision === "short" &&
     typeof value === "number" &&
@@ -269,8 +269,10 @@ export const formatValue = (
     format?.decimals === undefined &&
     !format?.compact &&
     (format?.kind === undefined || format.kind === "number")
-  )
-    value = Math.round(value * 100) / 100
+  ) {
+    const rounded = Math.round(value * 100) / 100
+    if (rounded !== 0) value = rounded
+  }
   if (!format || format.kind === "text") return asText(value)
   const { kind, prefix = "", suffix = "" } = format
   const n = toNumber(value)

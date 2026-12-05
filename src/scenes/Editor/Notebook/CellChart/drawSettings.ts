@@ -58,6 +58,9 @@ export type DrawDraft = {
   // inferred defaults are not frozen into it.
   guidesEdited?: boolean
   chartEdited: boolean
+  // A type selection previews a preset. Its fields have to be edited to
+  // replace a dormant preset when saving another kind.
+  presetFieldsEdited?: true
   // A Pie conversion waiting for an explicit numeric value in this query.
   pendingPieIndex?: number
   rangeKind?: "numeric" | "temporal"
@@ -337,9 +340,11 @@ export const settingsOf = (
     if (!parsed.ok) return parsed
     custom = parsed.option
   }
+  const presetEdited =
+    draft.chartEdited && (draft.kind === "chart" || draft.presetFieldsEdited)
   const chartEdited =
     draft.kind !== kindOf(savedConfig) ||
-    draft.chartEdited ||
+    presetEdited ||
     (draft.kind === "component" &&
       !isEqual(draft.visual, savedConfig.visual)) ||
     (draft.kind === "custom" &&
@@ -347,7 +352,7 @@ export const settingsOf = (
       !isEqual(custom, savedConfig.custom?.option))
   let chartConfig = savedConfig
   if (chartEdited) {
-    chartConfig = draft.chartEdited
+    chartConfig = presetEdited
       ? editedPresetOf(draft, tabs)
       : { ...draft.savedChart }
     if (draft.kind === "component" && draft.visual)
@@ -387,11 +392,11 @@ export const settingsOf = (
     else delete chartConfig.references
   }
   const formats = formatsToSave(saved.formats, draft.formats)
-  // Changing the chart can make its saved click binding unavailable.
-  // Preserve the saved binding when editing a different settings section.
+  // A switch to a visual without click support clears the binding. The grid
+  // can still use its saved binding when editing a visual of the same type.
   const interactions = supportsInteractions(draft)
     ? interactionsToSave(saved.interactions, draft)
-    : chartEdited
+    : draft.visual?.type !== savedConfig.visual?.type
       ? undefined
       : saved.interactions
   return {
