@@ -1,5 +1,6 @@
 import React, {
   useEffect,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -20,6 +21,7 @@ import { datasetPick } from "./buildCustomOption"
 import { ensureMaps, isMapLoaded, mapsUsedBy } from "./maps"
 import { prepareCustomOption } from "./prepareCustomOption"
 import { customDraw } from "./customOutcome"
+import { customRenderData, type CustomRenderData } from "./customRenderData"
 import { resetChartZoom } from "../cellVirtualization/chartZoomStore"
 
 const PartialNotice = styled.div`
@@ -153,23 +155,45 @@ export const CustomChart = ({
 
   // What the option shows, decided once: the pane draws it and the agent's
   // report carries it.
-  const { outcome, partial } = useMemo(
-    () => customDraw({ prepared, statements, statementErrors, mapStatus }),
-    [prepared, statements, statementErrors, mapStatus],
+  const [observed, setObserved] = useState<{
+    option: EChartsOption
+    data: CustomRenderData
+  }>()
+  const lastObserved = useRef<EChartsOption | undefined>(undefined)
+  const onOptionApplied = useCallback(
+    (instance: EChartsType) => {
+      if (lastObserved.current === option) return
+      const data = customRenderData(instance, built.plots ?? [])
+      lastObserved.current = option
+      setObserved({ option, data })
+    },
+    [built.plots, option],
+  )
+  const { outcome, partial, bindingProblems, render } = useMemo(
+    () =>
+      customDraw({
+        prepared,
+        statements,
+        statementErrors,
+        mapStatus,
+        materialized: observed?.option === option ? observed.data : undefined,
+      }),
+    [prepared, statements, statementErrors, mapStatus, observed, option],
   )
   useReportOutcome(bufferId, cellId, "custom", outcome, undefined, reportSource)
 
-  if (outcome.status !== "drawn") return <DrawOutcomePane outcome={outcome} />
+  if (!render) return <DrawOutcomePane outcome={outcome} />
+  const notices = [...bindingProblems, ...partial]
   return (
     <>
-      {partial.length > 0 && (
+      {notices.length > 0 && (
         <PartialNotice role="status">
-          {partial.map(({ message }) => message).join(" ")}
+          {notices.map(({ message }) => message).join(" ")}
         </PartialNotice>
       )}
       <ChartRenderer
         option={option}
-        height={partial.length > 0 ? "calc(100% - 2.8rem)" : undefined}
+        height={notices.length > 0 ? "calc(100% - 2.8rem)" : undefined}
         isFocused={isFocused}
         animate={!live}
         zoomScope={zoomScope}
@@ -177,6 +201,7 @@ export const CustomChart = ({
         fit
         events={chartEvents}
         onInstance={onInstance}
+        onOptionApplied={onOptionApplied}
       />
     </>
   )

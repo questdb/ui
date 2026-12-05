@@ -2769,9 +2769,19 @@ describe("draw settings drawer", () => {
     const ui = within(drawer)
     const editor = await ui.findByLabelText("ECharts option")
     expect(
-      ui.getByText("No problems: the option draws as written."),
+      ui.getByText(
+        "No binding problems found. Data is evaluated when the chart draws.",
+      ),
     ).toBeVisible()
     expect((editor as HTMLTextAreaElement).value).toContain('"humidity"')
+
+    fireEvent.change(editor, {
+      target: { value: '{"series":[{"type":"bar","datasetId":"missing"}]}' },
+    })
+    expect(
+      ui.getByRole("list", { name: "Problems with the option" }),
+    ).toHaveTextContent('Dataset "missing" was not found.')
+    expect(ui.getByRole("button", { name: "Save" })).toBeEnabled()
 
     fireEvent.change(editor, { target: { value: '{"series":[]}' } })
     expect(

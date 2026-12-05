@@ -102,16 +102,47 @@ vi.mock("./CellChart/ChartRenderer", () => ({
   ChartRenderer: ({
     option,
     onInstance,
+    onOptionApplied,
     zoomable = true,
   }: {
     option: EChartsOption
     onInstance?: (instance: EChartsType) => void
+    onOptionApplied?: (instance: EChartsType) => void
     zoomable?: boolean
   }) => {
+    const series = option.series
     useLayoutEffect(() => {
       if (zoomable) onInstance?.(testChartInstance)
     }, [onInstance, zoomable])
-    const series = option.series
+    useLayoutEffect(() => {
+      if (!onOptionApplied) return
+      const datasets = [option.dataset ?? []].flat()
+      const entries = [series ?? []].flat()
+      onOptionApplied({
+        getModel: () => ({
+          eachRawSeries: (visit: (entry: unknown, index: number) => void) =>
+            entries.forEach((entry, index) => {
+              const dataset = datasets.find(
+                ({ id }) => "datasetId" in entry && id === entry.datasetId,
+              )
+              const data = entry.data ?? dataset?.source
+              const count =
+                (Array.isArray(data) ? data.length : 0) +
+                (entry.type === "treemap" ? 1 : 0)
+              visit(
+                {
+                  subType: entry.type,
+                  getRawData: () => ({
+                    count: () => count,
+                    hasValue: () => true,
+                  }),
+                },
+                index,
+              )
+            }),
+        }),
+      } as unknown as EChartsType)
+    }, [onOptionApplied, option.dataset, series])
     const count = Array.isArray(series) ? series.length : series ? 1 : 0
     return <div data-hook="echarts-chart" data-series={count} />
   },
@@ -586,7 +617,7 @@ const CUSTOM: Record<string, DrawCase> = {
   "bound tree": {
     config: treemap(["region", "desk"]),
     statements: [TREE],
-    missing: { config: treemap(["nope"]), status: "drawn" },
+    missing: { config: treemap(["nope"]), status: "refused" },
     capped: "refused",
   },
 }

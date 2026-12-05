@@ -17,7 +17,11 @@ import {
   problemsOf,
 } from "../customChart/prepareCustomOption"
 import type { RenderProblem } from "../renderReports"
-import { customSeriesCount } from "../customChart/buildCustomOption"
+import {
+  customSeriesCount,
+  hasCustomGraphics,
+} from "../customChart/buildCustomOption"
+import { NO_CUSTOM_SERIES } from "../customChart/customOutcome"
 
 const Help = styled.span`
   display: grid;
@@ -116,6 +120,7 @@ const JsonSpecHelp = () => {
 type Props = {
   json: string
   statements: (StatementRows | null)[]
+  statementCount: number
   onChange: (json: string) => void
 }
 
@@ -123,6 +128,7 @@ type Props = {
 export const CustomOptionSettings: React.FC<Props> = ({
   json,
   statements,
+  statementCount,
   onChange,
 }) => {
   const theme = useTheme()
@@ -132,20 +138,22 @@ export const CustomOptionSettings: React.FC<Props> = ({
     const prepared = prepareCustomOption(parsed.option, {
       colors: theme.color,
       statements,
+      statementCount,
       live: false,
     })
     const diagnostics = problemsOf(prepared)
     if (
       customSeriesCount(prepared.built.option) === 0 &&
+      !hasCustomGraphics(prepared.built.option.graphic) &&
       !diagnostics.some(({ severity }) => severity === "error")
     )
       diagnostics.push({
         path: "series",
         severity: "warning",
-        message: "Add a series to plot data.",
+        message: NO_CUSTOM_SERIES,
       })
     return diagnostics
-  }, [parsed, theme.color, statements])
+  }, [parsed, theme.color, statements, statementCount])
 
   return (
     <>
@@ -174,7 +182,7 @@ export const CustomOptionSettings: React.FC<Props> = ({
           </Problems>
         ) : problems.length === 0 ? (
           <Text color="contentSecondary" size="xs">
-            No problems: the option draws as written.
+            No binding problems found. Data is evaluated when the chart draws.
           </Text>
         ) : (
           <Problems aria-label="Problems with the option">

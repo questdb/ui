@@ -1,6 +1,7 @@
 import type { RenderProblem } from "../renderReports"
 import type { StatementRows } from "../visuals/statementRows"
 import {
+  DRAWING,
   LOADING_MAP,
   MAP_LOAD_FAILED,
   NO_ROWS,
@@ -10,114 +11,114 @@ import {
   withLeftOutStatements,
   type DrawOutcome,
 } from "../drawOutcome"
-import { customSeriesCount, partialDatasetWarnings } from "./buildCustomOption"
+import { hasCustomGraphics, partialDatasetWarnings } from "./buildCustomOption"
+import type { CustomRenderData } from "./customRenderData"
 import { problemsOf, type PreparedCustomOption } from "./prepareCustomOption"
 import type { OptionProblem } from "./sanitizeOption"
 
 export type CustomDraw = {
   outcome: DrawOutcome
-  // Statements drawn from a row-capped result: a notice above a drawn chart.
   partial: OptionProblem[]
-}
-
-/**
- * What an agent-written option shows over the cell's statements: the outcome
- * the pane renders and the report carries. The option drawn is
- * `prepared.built.option`.
- */
-export const customDraw = (input: CustomDrawInput): CustomDraw => {
-  const drawn = draw(input)
-  return {
-    ...drawn,
-    outcome: withLeftOutStatements(drawn.outcome, input.statementErrors),
-  }
+  bindingProblems: RenderProblem[]
+  render: boolean
 }
 
 type CustomDrawInput = {
   prepared: PreparedCustomOption
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
-  // The maps the option draws on.
   mapStatus: "ready" | "loading" | "error"
+  materialized?: CustomRenderData
 }
 
-const draw = ({
+export const NO_CUSTOM_SERIES = "Add a series to plot data."
+
+/** Decide once for the pane and the agent report. Only the renderer can
+ * confirm how many items remain after the option's transforms. */
+export const customDraw = ({
   prepared,
   statements,
   statementErrors,
   mapStatus,
+  materialized,
 }: CustomDrawInput): CustomDraw => {
   const { built } = prepared
   const problems = problemsOf(prepared)
-  const partial = partialDatasetWarnings(statements)
-  const { plotSources } = built
-  // Unused statements cannot provide data to a chart with its own sources.
-  const hasPlotSources =
-    plotSources &&
-    (plotSources.hasInlineData || plotSources.statementIndexes.length > 0)
-  const plotted = hasPlotSources
-    ? plotSources.statementIndexes.map((index) => statements[index] ?? null)
-    : statements
-  const rows = plotted.reduce(
-    (count, statement) => count + (statement?.rows.length ?? 0),
-    0,
+  const bindingProblems = problems.filter(
+    (problem) => problem.severity === "error" && problem.path !== "",
   )
-  const hasData = plotSources?.hasInlineData || rows > 0
-  const errors = hasPlotSources
-    ? plotSources.statementIndexes.map((index) => statementErrors?.[index])
-    : statementErrors
-  const error =
-    !hasData &&
-    (hasPlotSources || plotted.every((statement) => statement === null))
-      ? errors?.find((message): message is string => message != null)
-      : undefined
-  if (error)
-    return {
-      outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
-      partial,
-    }
+  const partial = partialDatasetWarnings(statements)
+  const result = (outcome: DrawOutcome, render = false): CustomDraw => ({
+    outcome: withLeftOutStatements(outcome, statementErrors),
+    partial,
+    bindingProblems,
+    render,
+  })
+  const refuse = (first: RenderProblem) =>
+    result(
+      notDrawn("refused", first.message, {
+        first,
+        rest: problems.filter((problem) => problem !== first),
+      }),
+    )
+
   const fatal = problems.find(
     (problem) => problem.severity === "error" && problem.path === "",
   )
-  if (fatal)
-    return {
-      outcome: notDrawn("refused", fatal.message, {
-        first: fatal,
-        rest: problems.filter((p) => p !== fatal),
-      }),
-      partial,
-    }
+  if (fatal) return refuse(fatal)
   if (mapStatus === "error") {
-    const mapProblem: RenderProblem = {
+    const problem: RenderProblem = {
       path: "",
       structural: true,
       message: MAP_LOAD_FAILED,
       severity: "error",
     }
-    return {
-      outcome: notDrawn("failed", MAP_LOAD_FAILED, {
-        first: mapProblem,
+    return result(notDrawn("failed", MAP_LOAD_FAILED, { first: problem }))
+  }
+  if (mapStatus === "loading") return result(notDrawn("waiting", LOADING_MAP))
+
+  const plots = built.plots ?? []
+  const graphics = hasCustomGraphics(built.option.graphic)
+  const sources = new Set(plots.flatMap((plot) => plot.statements))
+  const queryError = [...sources].map((i) => statementErrors?.[i]).find(Boolean)
+  const hasSources = plots.some(
+    (plot) =>
+      plot.inline ||
+      plot.statements.some((i) => (statements[i]?.rows.length ?? 0) > 0),
+  )
+  // Inline or transformed options may have data independently of the SQL.
+  const needsRenderer = graphics || hasSources
+
+  if (needsRenderer && !materialized)
+    return result(notDrawn("waiting", DRAWING), true)
+
+  if (materialized && (materialized.series > 0 || graphics)) {
+    const { series, datasets, rows } = materialized
+    return result(drawnOutcome({ series, datasets, rows }, problems), true)
+  }
+  if (queryError)
+    return result(
+      notDrawn("failed", queryFailed(queryError), { rest: problems }),
+    )
+  if (bindingProblems.length > 0) return refuse(bindingProblems[0])
+  if (plots.length === 0)
+    return refuse({
+      message: NO_CUSTOM_SERIES,
+      severity: "warning",
+      structural: true,
+    })
+  if (materialized?.hasItems)
+    return refuse({
+      message: "The chart has no drawable values.",
+      severity: "warning",
+    })
+  if (materialized)
+    return result(
+      notDrawn("empty", "No data matched the chart’s dataset.", {
         rest: problems,
       }),
-      partial,
-    }
-  }
-  if (mapStatus === "loading")
-    return { outcome: notDrawn("waiting", LOADING_MAP), partial }
-  if (!hasData)
-    return {
-      outcome: notDrawn("empty", NO_ROWS, { structural: true, rest: problems }),
-      partial,
-    }
-  return {
-    outcome: drawnOutcome(
-      {
-        series: customSeriesCount(built.option),
-        datasets: plotted.length,
-        rows,
-      },
-      problems,
-    ),
-    partial,
-  }
+    )
+  return result(
+    notDrawn("empty", NO_ROWS, { structural: true, rest: problems }),
+  )
 }

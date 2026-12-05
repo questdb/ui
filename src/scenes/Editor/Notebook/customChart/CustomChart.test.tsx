@@ -150,7 +150,7 @@ const barOption = (series: Record<string, unknown>[]) => ({
   })),
 })
 
-const bars = (label: string, amount: number): StatementRows => ({
+const bars = (label: string, amount: number | null): StatementRows => ({
   columns: [
     { name: "label", type: "SYMBOL" },
     { name: "amount", type: "DOUBLE" },
@@ -366,6 +366,112 @@ it("shows the empty state when the plotted statement succeeds without rows", () 
     status: "empty",
     problems: [{ message, severity: "warning", structural: true }],
   })
+})
+
+it("refuses a removed dataset without substituting an unrelated query", () => {
+  const { container } = renderComponent(
+    customBars(barOption([{ datasetId: "q1" }]), [bars("Other", 20)], [null]),
+  )
+  expect(screen.getByText(/Dataset "q1" was not found/)).toBeVisible()
+  expect(instanceIn(container)).toBeUndefined()
+  const report = renderReportWire(getRenderReport(BUFFER_ID, "a")!, false)
+  expect(report.status).toBe("refused")
+  expect(report.problems[0]?.message).toContain('Dataset "q1" was not found')
+})
+
+it("explains a missing transform source while still plotting the healthy series", async () => {
+  sizeCharts()
+  const option = {
+    ...barOption([{ datasetId: "derived" }, { datasetId: "q0" }]),
+    dataset: {
+      id: "derived",
+      fromDatasetId: "removed",
+      transform: { type: "filter", config: { dimension: "amount", ">": 10 } },
+    },
+  }
+  const { container } = renderComponent(
+    customBars(option, [bars("A", 20)], [null]),
+  )
+
+  await waitFor(() => expect(barCount(container, 1)).toBe(1))
+  expect(barCount(container, 0)).toBe(0)
+  expect(screen.getByRole("status")).toHaveTextContent(
+    'Dataset "removed" was not found',
+  )
+  expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    status: "drawn",
+    drawn: { series: 1, datasets: 1, rows: 1 },
+  })
+})
+
+it.each([
+  ["no series", barOption([]), "refused", "Add a series to plot data."],
+  [
+    "only NULL Y values",
+    barOption([{ datasetId: "q0" }]),
+    "refused",
+    "The chart has no drawable values.",
+  ],
+] as const)(
+  "reports %s without counting unrelated rows",
+  async (_, option, status, message) => {
+    sizeCharts()
+    renderComponent(
+      customBars(option, [bars("A", null), bars("Other", 20)], [null, null]),
+    )
+
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(getRenderReport(BUFFER_ID, "a")?.status).toBe(status)
+  },
+)
+
+it("counts materialized rows after a transform independently of legend and zoom", async () => {
+  sizeCharts()
+  const option = {
+    ...barOption([{ datasetId: "filtered", name: "Amounts" }]),
+    dataset: {
+      id: "filtered",
+      fromDatasetId: "q0",
+      transform: { type: "filter", config: { dimension: "amount", ">": 10 } },
+    },
+    legend: { data: ["Amounts"], selected: { Amounts: false } },
+    dataZoom: [{ type: "inside", start: 50 }],
+  }
+  const below = bars("A", 5)
+  const above = { ...below, rows: [...below.rows, ...bars("B", 15).rows] }
+  const { rerender } = renderComponent(customBars(option, [below], [null]))
+  const emptyMessage = "No data matched the chart’s dataset."
+
+  expect(await screen.findByText(emptyMessage)).toBeVisible()
+  expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("empty")
+  rerender(customBars(option, [above], [null]))
+  await waitFor(() =>
+    expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+      status: "drawn",
+      drawn: { series: 1, datasets: 1, rows: 1 },
+    }),
+  )
+  rerender(customBars(option, [below], [null]))
+  expect(await screen.findByText(emptyMessage)).toBeVisible()
+  expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("empty")
+})
+
+it("reports an authored graphic even when the option has no series", async () => {
+  sizeCharts()
+  renderComponent(
+    customBars(
+      { graphic: { elements: [{ type: "text", style: { text: "Heading" } }] } },
+      [],
+      [],
+    ),
+  )
+
+  await waitFor(() =>
+    expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+      status: "drawn",
+      drawn: { series: 0, datasets: 0, rows: 0 },
+    }),
+  )
 })
 
 it.each([false, true])(
@@ -893,6 +999,7 @@ it("writes the clicked dataset row's column after a filter transform", async () 
   click(0)
   click(1)
   rerender(chart("id"))
+  await waitFor(() => expect(barCount(container)).toBe(2))
   click(1)
 
   // Then each writes its own row's desk (NULL for the unnamed one), then its

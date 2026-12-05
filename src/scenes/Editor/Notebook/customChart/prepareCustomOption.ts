@@ -29,6 +29,7 @@ export const prepareCustomOption = (
     colors: ColorShape
     statements: (StatementRows | null)[]
     live: boolean
+    statementCount?: number
     // Clicks set a variable: bound items say which rows they are drawn from.
     pickable?: boolean
   },
@@ -40,7 +41,9 @@ export const prepareCustomOption = (
   })
   const built = buildCustomOption(
     sanitized.option,
-    context.statements,
+    context.statements.length > 0
+      ? context.statements
+      : Array.from({ length: context.statementCount ?? 0 }, () => null),
     context.live,
     context.pickable,
   )
@@ -73,5 +76,11 @@ export const problemsOf = ({
   built,
 }: PreparedCustomOption): RenderProblem[] => [
   ...sanitized.problems.map(structuralProblem),
-  ...built.problems,
+  ...built.problems.map((problem) =>
+    built.plots?.some(
+      ({ missing }, i) => missing && problem.path === `series[${i}].dataset`,
+    )
+      ? structuralProblem(problem)
+      : problem,
+  ),
 ]

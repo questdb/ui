@@ -928,6 +928,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
                 <CustomOptionSettings
                   json={draft.customJson}
                   statements={statements}
+                  statementCount={queries.length}
                   onChange={(customJson) =>
                     updateDraft({ ...draft, customJson })
                   }

@@ -63,6 +63,7 @@ type Props = {
   events?: Record<string, ChartEventHandler>
   // Called with the live instance after it mounts, and with null on unmount.
   onInstance?: (instance: EChartsType | null) => void
+  onOptionApplied?: (instance: EChartsType) => void
 }
 
 const NO_ZOOM: ChartZoomDensity = { slider: false, wheel: false }
@@ -82,6 +83,7 @@ export const ChartRenderer = ({
   fit = false,
   events: extraEvents,
   onInstance,
+  onOptionApplied,
 }: Props) => {
   const bufferId = useNotebookBufferId()
   const theme = useTheme()
@@ -96,6 +98,10 @@ export const ChartRenderer = ({
   )
   const firstInstanceDoneRef = useRef(false)
   const onInstanceRef = useRef(onInstance)
+  const onOptionAppliedRef = useRef(onOptionApplied)
+  useLayoutEffect(() => {
+    onOptionAppliedRef.current = onOptionApplied
+  }, [onOptionApplied])
   useEffect(() => {
     onInstanceRef.current = onInstance
   }, [onInstance])
@@ -242,6 +248,7 @@ export const ChartRenderer = ({
         binding.drew(drawnRef.current.states)
       }
       onInstanceRef.current?.(instance)
+      onOptionAppliedRef.current?.(instance)
       firstInstanceDoneRef.current = true
       if (animateEntryRef.current) {
         const onFinished = () => {
@@ -274,6 +281,7 @@ export const ChartRenderer = ({
     if (resetRoam) instance.setOption(drawn.option, { notMerge: true })
     if (scope) setChartZoomAxes(scope, zoomAxes)
     bindingRef.current?.drew(drawn.states)
+    onOptionAppliedRef.current?.(instance)
   }, [drawn, optionToDraw, scope, zoomAxes, roamResets])
 
   // Capture-phase wheel listener must intercept BEFORE ECharts' inner
