@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import React from "react"
+import React, { useLayoutEffect } from "react"
+import type { EChartsType } from "echarts"
 import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -16,7 +17,7 @@ import {
   CellOverlayProvider,
   CellOverlaySlot,
 } from "../settingsDrawer/CellOverlayContext"
-import { resultOf } from "./chartTestHarness"
+import { resultOf, testChartInstance } from "./chartTestHarness"
 
 const BUFFER_ID = 46
 
@@ -71,13 +72,20 @@ vi.mock("../CellChart/lazyCharts", () => ({
   ChartSuspense: ({ children }: { children: React.ReactNode }) => (
     <>{children}</>
   ),
-  LazyChartRenderer: React.forwardRef<HTMLDivElement, { option: unknown }>(
-    ({ option }, ref) => (
-      <div aria-label="Renderer option" data-hook="stub-chart" ref={ref}>
+  LazyChartRenderer: ({
+    option,
+    onInstance,
+  }: {
+    option: unknown
+    onInstance: (instance: EChartsType) => void
+  }) => {
+    useLayoutEffect(() => onInstance(testChartInstance), [onInstance])
+    return (
+      <div aria-label="Renderer option" data-hook="stub-chart">
         {JSON.stringify(option)}
       </div>
-    ),
-  ),
+    )
+  },
   LazyCustomChart: () => <div />,
   LazyVisualCanvas: (props: {
     events?: Record<string, unknown>

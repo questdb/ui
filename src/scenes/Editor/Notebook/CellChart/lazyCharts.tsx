@@ -3,6 +3,7 @@ import styled from "styled-components"
 import { Button } from "../../../../components"
 import { ChartPlaceholder } from "../cellVirtualization/ChartPlaceholder"
 import { PaneEmptyState } from "../PaneEmptyState"
+import { CHART_CODE_FAILED } from "../drawOutcome"
 
 // The chart code (ECharts, its chart types, the dashboard components and
 // custom options) loads when a chart first draws, so a console that shows no
@@ -51,6 +52,7 @@ type BoundaryProps = {
   children: React.ReactNode
   // What reloading costs where the boundary sits, e.g. a drawer's edits.
   reloadNote?: string
+  failureReport?: React.ReactNode
 }
 
 // What browsers throw when a dynamically imported module does not load.
@@ -85,7 +87,8 @@ export class ChartCodeBoundary extends Component<
         : new Error("A chart failed to draw.", { cause: error })
     return (
       <Failed role="alert" data-hook="chart-code-failed">
-        Could not load the chart code.
+        {CHART_CODE_FAILED}
+        {this.props.failureReport}
         {this.props.reloadNote && <span>{this.props.reloadNote}</span>}
         <Button
           variant="secondary"
@@ -100,10 +103,21 @@ export class ChartCodeBoundary extends Component<
 }
 
 /** Shows the chart placeholder while the chart code loads. */
-export const ChartSuspense: React.FC<{ children: React.ReactNode }> = ({
-  children,
-}) => (
-  <ChartCodeBoundary>
-    <Suspense fallback={<ChartPlaceholder />}>{children}</Suspense>
+export const ChartSuspense: React.FC<{
+  children: React.ReactNode
+  waitingReport?: React.ReactNode
+  failureReport?: React.ReactNode
+}> = ({ children, waitingReport, failureReport }) => (
+  <ChartCodeBoundary failureReport={failureReport}>
+    <Suspense
+      fallback={
+        <>
+          <ChartPlaceholder />
+          {waitingReport}
+        </>
+      }
+    >
+      {children}
+    </Suspense>
   </ChartCodeBoundary>
 )

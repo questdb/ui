@@ -17,10 +17,11 @@ export const stateColor = (
 ) => paletteColor(colors, mapping?.color ?? "blue")
 
 export type StateMappings = ReadonlyMap<string, StateMapping>
+export type StateLane = string | number | boolean | null
 
 // A lane's state from start to end, in epoch nanoseconds.
 export type Span = {
-  lane: string
+  lane: StateLane
   state: string
   start: bigint
   end: bigint
@@ -32,12 +33,12 @@ export type Segment = Span & {
 }
 
 export type StateSegments = {
-  lanes: string[]
+  lanes: StateLane[]
   states: string[]
   segments: Segment[]
   // The lane column, and the rows each lane was read from.
   laneColumn: number
-  laneRows: ReadonlyMap<string, number[]>
+  laneRows: ReadonlyMap<StateLane, number[]>
   from: bigint
   to: bigint
 }
@@ -68,13 +69,19 @@ export const readStateSegments = (
         : `${role}: column ${JSON.stringify(set)} not found. Columns: ${names()}.`
   }
 
-  const laneRows = new Map<string, number[]>()
+  const laneRows = new Map<StateLane, number[]>()
   const open: (Omit<Segment, "end"> & { end: bigint | null })[] = []
   rows.rows.forEach((row, index) => {
     const start = stateTime(row[timeIdx])
     if (start === null) return
+    const rawLane = row[laneIdx]
+    // Uptime groups by the value, so NULL and empty text are separate lanes.
     const lane =
-      laneIdx < 0 ? rows.columns[stateIdx].name : toLabel(row[laneIdx])
+      laneIdx < 0
+        ? rows.columns[stateIdx].name
+        : visual.type === "uptime" && !Array.isArray(rawLane)
+          ? (rawLane ?? null)
+          : toLabel(rawLane)
     const read = laneRows.get(lane)
     if (read) read.push(index)
     else laneRows.set(lane, [index])
@@ -87,7 +94,7 @@ export const readStateSegments = (
     })
   })
   if (open.length === 0) return "No row has a valid time."
-  const byLane = new Map<string, typeof open>()
+  const byLane = new Map<StateLane, typeof open>()
   for (const s of open) {
     const lane = byLane.get(s.lane)
     if (lane) lane.push(s)
@@ -111,7 +118,9 @@ export const readStateSegments = (
     )
   }
   return {
-    lanes: [...byLane.keys()].sort(naturalOrder),
+    lanes: [...byLane.keys()].sort((a, b) =>
+      naturalOrder(toLabel(a), toLabel(b)),
+    ),
     states: [...new Set(segments.map((s) => s.state))],
     segments,
     laneColumn: laneIdx < 0 ? stateIdx : laneIdx,
@@ -127,7 +136,7 @@ const maxTime = (a: bigint, b: bigint) => (a > b ? a : b)
 
 // The median gap between consecutive rows of a lane, over every lane: how
 // long one sample stands for. A single sample of each lane stands for 1 ms.
-const samplingStep = (byLane: Map<string, { start: bigint }[]>): bigint => {
+const samplingStep = (byLane: Map<StateLane, { start: bigint }[]>): bigint => {
   const gaps: bigint[] = []
   for (const list of byLane.values())
     for (let i = 1; i < list.length; i++) {
@@ -139,8 +148,8 @@ const samplingStep = (byLane: Map<string, { start: bigint }[]>): bigint => {
   return gaps[Math.floor(gaps.length / 2)]
 }
 
-export const latestStateByLane = (segments: Span[]): Map<string, string> => {
-  const latest = new Map<string, Span>()
+export const latestStateByLane = (segments: Span[]): Map<StateLane, string> => {
+  const latest = new Map<StateLane, Span>()
   for (const segment of segments) {
     const previous = latest.get(segment.lane)
     if (!previous || segment.start >= previous.start)
@@ -162,13 +171,13 @@ export const bucketLanes = (
     segments: Span[]
   },
   count: number,
-): Map<string, Bucket[]> => {
+): Map<StateLane, Bucket[]> => {
   const duration = maxTime(read.to - read.from, BigInt(1))
   const n = Math.max(1, Math.min(Number(duration), Math.floor(count)))
   const bucketCount = BigInt(n)
   const boundary = (index: number) =>
     read.from + (BigInt(index) * duration) / bucketCount
-  const out = new Map<string, Bucket[]>()
+  const out = new Map<StateLane, Bucket[]>()
   for (const lane of read.lanes) {
     out.set(
       lane,
@@ -179,7 +188,7 @@ export const bucketLanes = (
       })),
     )
   }
-  const coveredUntil = new Map<string, Map<string, bigint>>()
+  const coveredUntil = new Map<StateLane, Map<string, bigint>>()
   for (const s of [...read.segments].sort((a, b) =>
     compareTime(a.start, b.start),
   )) {
@@ -235,9 +244,9 @@ export const bucketState = (
 export const uptimeByLane = (
   segments: Span[],
   mappings: StateMappings,
-): Map<string, number> => {
+): Map<StateLane, number> => {
   const totals = new Map<
-    string,
+    StateLane,
     { covered: bigint; coveredTo: bigint; down: bigint; downTo: bigint }
   >()
   for (const { lane, state, start, end } of [...segments].sort((a, b) =>

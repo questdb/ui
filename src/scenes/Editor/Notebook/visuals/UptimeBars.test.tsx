@@ -65,6 +65,52 @@ it("redraws only the lanes whose hovered bar changed", () => {
   )
 })
 
+it("calculates separate uptime for an SQL NULL lane and an empty VARCHAR lane", () => {
+  // Given simultaneously reported Up and Down states from distinct lane values.
+  const visual = {
+    ...VISUAL,
+    columns: { time: "ts", end: "end", lane: "lane", state: "state" },
+    stateMappings: [
+      { value: "up", countsAs: "up" as const },
+      { value: "down", countsAs: "down" as const },
+    ],
+  }
+  const read = readStateSegments(visual, {
+    columns: [
+      { name: "ts", type: "TIMESTAMP" },
+      { name: "end", type: "TIMESTAMP" },
+      { name: "lane", type: "VARCHAR" },
+      { name: "state", type: "SYMBOL" },
+    ],
+    rows: [
+      ["2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z", null, "up"],
+      ["2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z", "", "down"],
+    ],
+  })
+  if (typeof read === "string") throw new Error(read)
+  const onSelect = vi.fn()
+  // When Uptime renders the result and the operator selects both lanes.
+  renderComponent(
+    <UptimeBars
+      read={read}
+      visual={visual}
+      pickLiteral={() => "selection"}
+      onSelect={onSelect}
+    />,
+  )
+  const lanes = screen.getAllByRole("button")
+  lanes.forEach((lane) => fireEvent.click(lane))
+
+  // Then the values have separate percentages and selections target their own rows.
+  expect(lanes).toHaveLength(2)
+  expect(screen.getByText("100 % uptime")).toBeVisible()
+  expect(screen.getByText("0.00 % uptime")).toBeVisible()
+  expect(onSelect.mock.calls).toEqual([
+    [{ statement: 0, rows: [0], column: 2 }],
+    [{ statement: 0, rows: [1], column: 2 }],
+  ])
+})
+
 it("opens a lower lane's bucket card above its bars, inside the pane", () => {
   // Given two lanes, the second at the bottom of the pane
   renderComponent(<UptimeBars read={segments(2)} visual={VISUAL} />)

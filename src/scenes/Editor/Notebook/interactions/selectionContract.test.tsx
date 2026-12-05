@@ -498,11 +498,11 @@ const VISUALS: Record<VisualType, Case | typeof NOT_CLICKABLE> = {
         onSelect={onSelect}
       />
     ),
-    // A lane holds every row of its lane.
+    // A lane holds every row with its raw SQL lane value.
     (lane) => {
       const name = uptimeRead().lanes[Number(lane.dataset.laneIndex)]
       return {
-        rows: rowsWhere(fixture, (row) => toLabel(row[col("lane")]) === name),
+        rows: rowsWhere(fixture, (row) => row[col("lane")] === name),
         drawn: "lane",
       }
     },

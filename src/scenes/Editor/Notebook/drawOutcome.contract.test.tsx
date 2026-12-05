@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import React from "react"
+import React, { useLayoutEffect } from "react"
 import { act } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { EChartsOption } from "echarts"
+import type { EChartsOption, EChartsType } from "echarts"
 import { renderComponent } from "../../../test/component"
 import type { CellResult, NotebookCell } from "../../../store/notebook"
 import {
@@ -20,6 +20,7 @@ import { VISUAL_CATALOG } from "./visuals/visualCatalog"
 import { clearRenderReport, getRenderReport } from "./renderReports"
 import type { DrawStatus } from "./drawOutcome"
 import { DrawCanvas } from "./DrawCanvas"
+import { testChartInstance } from "./DrawCanvas/chartTestHarness"
 
 // The draw-outcome contract: whatever a draw cell shows, its pane and the
 // agent's render report say the same thing. For every preset chart type,
@@ -98,7 +99,18 @@ vi.mock("./CellChart/DrawSettingsDrawer", () => ({
 }))
 // ECharts itself is not under test: the stand-in shows the option it gets.
 vi.mock("./CellChart/ChartRenderer", () => ({
-  ChartRenderer: ({ option }: { option: EChartsOption }) => {
+  ChartRenderer: ({
+    option,
+    onInstance,
+    zoomable = true,
+  }: {
+    option: EChartsOption
+    onInstance?: (instance: EChartsType) => void
+    zoomable?: boolean
+  }) => {
+    useLayoutEffect(() => {
+      if (zoomable) onInstance?.(testChartInstance)
+    }, [onInstance, zoomable])
     const series = option.series
     const count = Array.isArray(series) ? series.length : series ? 1 : 0
     return <div data-hook="echarts-chart" data-series={count} />

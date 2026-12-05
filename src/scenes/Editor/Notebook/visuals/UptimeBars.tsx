@@ -19,9 +19,11 @@ import {
   uptimeByLane,
   type Bucket,
   type Segment,
+  type StateLane,
   type StateMappings,
   type StateSegments,
 } from "./stateSegments"
+import { toLabel } from "./statementRows"
 
 // Uptime as a status page draws it: one row per lane with its current state,
 // a bar per time bucket coloured by the worst state inside it, and the share
@@ -238,13 +240,13 @@ const LaneBars = memo(function LaneBars({
   mappings,
   onEnter,
 }: {
-  lane: string
+  lane: StateLane
   buckets: Bucket[]
   count: number
   gap: number
   activeIndex: number | null
   mappings: StateMappings
-  onEnter: (lane: string, index: number) => void
+  onEnter: (lane: StateLane, index: number) => void
 }) {
   const { color: colors } = useTheme()
   return (
@@ -280,11 +282,11 @@ type Props = {
 export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   const { color: colors } = useTheme()
   const [ref, scrollElement, width] = useWidth()
-  const [hover, setHover] = useState<{ lane: string; index: number } | null>(
+  const [hover, setHover] = useState<{ lane: StateLane; index: number } | null>(
     null,
   )
   const enterBar = useCallback(
-    (lane: string, index: number) =>
+    (lane: StateLane, index: number) =>
       setHover((previous) =>
         previous?.lane === lane && previous.index === index
           ? previous
@@ -294,12 +296,13 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   )
   const lanesRef = useRef<HTMLDivElement>(null)
   const laneNames = read.lanes
+  const laneKey = (index: number) => JSON.stringify(laneNames[index])
   const windowLanes = laneNames.length > 50
   const virtual = useVirtualizer({
     count: laneNames.length,
     enabled: windowLanes,
     getScrollElement: () => scrollElement,
-    getItemKey: (index) => laneNames[index],
+    getItemKey: laneKey,
     estimateSize: () => 95,
     scrollMargin: lanesRef.current?.offsetTop ?? 36,
     overscan: 3,
@@ -322,7 +325,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   const firstVisibleLane = visible[0]?.index ?? 0
   const lastVisibleLane = visible.at(-1)?.index ?? -1
   const segmentsByLane = useMemo(() => {
-    const grouped = new Map<string, Segment[]>()
+    const grouped = new Map<StateLane, Segment[]>()
     for (const segment of read.segments) {
       const lane = grouped.get(segment.lane)
       if (lane) lane.push(segment)
@@ -353,7 +356,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
   // A lane is drawn from all of its rows, by its lane column; a click on it
   // selects only when they agree, so it is a button only then.
   const clickableLanes = useMemo(() => {
-    const out = new Map<string, Pick>()
+    const out = new Map<StateLane, Pick>()
     if (!pickLiteral) return out
     for (const [lane, rows] of read.laneRows) {
       const pick = pickOf(visual.source ?? 0, rows, read.laneColumn)
@@ -394,7 +397,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
           const activate = onSelect && pick ? () => onSelect(pick) : undefined
           return (
             <Lane
-              key={lane}
+              key={laneKey(laneIndex)}
               data-lane-index={laneIndex}
               data-index={laneIndex}
               ref={windowLanes ? virtual.measureElement : undefined}
@@ -419,7 +422,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
               onMouseLeave={() => setHover(null)}
             >
               <Head>
-                <Name>{lane}</Name>
+                <Name>{toLabel(lane)}</Name>
                 <Current>
                   <Dot $color={stateColor(mappings.get(state), colors)} />
                   {mappings.get(state)?.label || state}

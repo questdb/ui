@@ -310,14 +310,14 @@ export const stateTimelineOption = ({
           const { value } = p as Item
           const { start, end, lane, state } = segs[value[4]]
           const range = `${stateClock(start)}–${stateClock(end)} UTC`
-          return `${escapeHtml(lane)}<br/><b>${escapeHtml(labelFor(state))}</b><br/>${range} · ${stateDuration(end - start)}`
+          return `${escapeHtml(toLabel(lane))}<br/><b>${escapeHtml(labelFor(state))}</b><br/>${range} · ${stateDuration(end - start)}`
         },
       },
       grid: { left: 12, right: 32, top: 12, bottom: 36, containLabel: true },
       xAxis: { type: "time", name: "UTC", nameGap: 4 },
       yAxis: {
         type: "category",
-        data: lanes,
+        data: lanes.map(toLabel),
         inverse: true,
         axisTick: { show: false },
         axisLine: { show: false },

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import styled, { useTheme } from "styled-components"
 import type { EChartsType } from "echarts"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
@@ -52,7 +52,14 @@ import {
   interactionEvents,
 } from "../interactions/chartInteractions"
 import { joinChartSync } from "../interactions/chartSync"
-import { fetchOutcome, useReportOutcome } from "../drawOutcome"
+import {
+  CHART_CODE_FAILED,
+  DRAWING,
+  fetchOutcome,
+  notDrawn,
+  useReportOutcome,
+  type DrawOutcome,
+} from "../drawOutcome"
 import {
   DrawOutcomePane,
   GuideWarnings,
@@ -66,6 +73,42 @@ import type { NotebookVariable } from "../../../../store/notebook"
 import { visualReportSource } from "../renderReports"
 
 const NO_RESULTS: QueryExecResult[] = []
+const WAITING_FOR_RENDERER = notDrawn("waiting", DRAWING)
+const RENDERER_LOAD_FAILED = notDrawn("failed", CHART_CODE_FAILED, {
+  structural: true,
+})
+
+const ReportOutcome = ({
+  args,
+}: {
+  args: Parameters<typeof useReportOutcome>
+}) => {
+  useReportOutcome(...args)
+  return null
+}
+
+const PresetRenderer = ({
+  report,
+  onInstance,
+  ...props
+}: React.ComponentProps<typeof LazyChartRenderer> & {
+  report: (ready: boolean) => React.ReactNode
+}) => {
+  const [ready, setReady] = useState(false)
+  const handleInstance = useCallback(
+    (instance: EChartsType | null) => {
+      onInstance?.(instance)
+      setReady(instance !== null)
+    },
+    [onInstance],
+  )
+  return (
+    <>
+      <LazyChartRenderer {...props} onInstance={handleInstance} />
+      {report(ready)}
+    </>
+  )
+}
 
 const MIN_ANIMATED_REFRESH_INTERVAL_MS = 500
 
@@ -392,15 +435,12 @@ export const DrawCanvas: React.FC<Props> = ({
   const shown =
     fetched ??
     (preset && preset.outcome.status !== "drawn" ? preset.outcome : null)
-  // The report follows the same outcome. Once a visual or custom chart is
-  // drawn from settled rows, it reports what it decided itself.
-  useReportOutcome(
-    bufferId,
-    cell.id,
-    drawKind,
-    fetched ?? preset?.outcome ?? null,
-    visual,
-    reportSource,
+  // When a chart is needed, its loader or renderer reports what is on screen.
+  useReportOutcome(bufferId, cell.id, drawKind, shown, visual, reportSource)
+  const report = (outcome: DrawOutcome) => (
+    <ReportOutcome
+      args={[bufferId, cell.id, drawKind, outcome, visual, reportSource]}
+    />
   )
 
   return (
@@ -439,7 +479,10 @@ export const DrawCanvas: React.FC<Props> = ({
         <DrawOutcomePane outcome={shown} announced />
       ) : (
         <Canvas data-hook="draw-canvas">
-          <ChartSuspense>
+          <ChartSuspense
+            waitingReport={report(WAITING_FOR_RENDERER)}
+            failureReport={report(RENDERER_LOAD_FAILED)}
+          >
             {visual ? (
               <LazyVisualCanvas
                 bufferId={bufferId}
@@ -480,13 +523,16 @@ export const DrawCanvas: React.FC<Props> = ({
               />
             ) : (
               preset && (
-                <LazyChartRenderer
+                <PresetRenderer
                   option={preset.option}
                   zoomScope={zoomScope}
                   isFocused={isFocused}
                   animate={animatesAt(refreshIntervalMs)}
                   events={events}
                   onInstance={handleInstance}
+                  report={(ready) =>
+                    report(ready ? preset.outcome : WAITING_FOR_RENDERER)
+                  }
                 />
               )
             )}

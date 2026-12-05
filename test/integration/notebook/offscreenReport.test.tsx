@@ -28,6 +28,22 @@ vi.mock("../../../src/providers/EditorProvider", () => ({
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
 }))
+let rejectChartLoad: (error: Error) => void
+vi.mock(
+  "../../../src/scenes/Editor/Notebook/CellChart/lazyCharts",
+  async (original) => ({
+    ...(await original<
+      typeof import("../../../src/scenes/Editor/Notebook/CellChart/lazyCharts")
+    >()),
+    preloadChartCode: () => undefined,
+    LazyChartRenderer: React.lazy(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectChartLoad = reject
+        }),
+    ),
+  }),
+)
 vi.hoisted(() => {
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
     configurable: true,
@@ -209,3 +225,100 @@ it.each(["SQL", "binding"])(
     expect(table).not.toHaveProperty("render_report")
   },
 )
+
+it("keeps inspection waiting for the renderer and reports a chart code download failure", async () => {
+  // Given a settled Line query and a chart renderer whose module is still downloading.
+  await db.open()
+  const bufferId = 8079
+  const sql = "select ts, value from metrics"
+  const columns = [
+    { name: "ts", type: "TIMESTAMP" },
+    { name: "value", type: "DOUBLE" },
+  ]
+  const validateQuery = (query: string) =>
+    Promise.resolve({ query, columns, timestamp: 0 })
+  const queryRaw = () => ({
+    queryId: "read",
+    promise: Promise.resolve({
+      type: Type.DQL,
+      columns,
+      dataset: [["2026-01-01T00:00:00.000000Z", 7]],
+      count: 1,
+    }),
+  })
+  const context = {
+    quest: { queryRaw, validateQuery, abort: noop },
+  } as unknown as React.ContextType<typeof QuestContext>
+  renderComponent(
+    <QuestContext.Provider value={context}>
+      <NotebookProvider
+        bufferId={bufferId}
+        initialState={{
+          cells: [
+            {
+              id: cellId,
+              position: 0,
+              value: sql,
+              mode: "draw",
+              chartConfig: {
+                xColumn: "ts",
+                queries: [{ type: "line", yColumns: ["value"] }],
+              },
+            },
+          ],
+          settings: {},
+        }}
+      >
+        <Viewport />
+      </NotebookProvider>
+    </QuestContext.Provider>,
+  )
+  const inspect = async () => {
+    const result = await dispatchTool(
+      "get_cell",
+      { buffer_id: bufferId, cell_id: cellId },
+      {} as Parameters<typeof dispatchTool>[2],
+      noop,
+      { grantSchemaAccess: true, read: true, write: false },
+      validateQuery,
+    )
+    expect(result.is_error).toBeFalsy()
+    return JSON.parse(result.content) as unknown
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Show cell" }))
+  await waitFor(() => expect(rejectChartLoad).toBeTypeOf("function"))
+  const pending = await inspect()
+
+  // When the module import rejects.
+  const reportError = vi.spyOn(console, "error").mockImplementation(noop)
+  try {
+    await act(() =>
+      Promise.resolve().then(() => {
+        rejectChartLoad(
+          new TypeError(
+            "Failed to fetch dynamically imported module: /assets/chart.js",
+          ),
+        )
+      }),
+    )
+  } finally {
+    reportError.mockRestore()
+  }
+
+  // Then the pane and the tool describe the failure, with no drawn points.
+  expect(
+    await screen.findByText("Could not load the chart code."),
+  ).toBeVisible()
+  expect(await inspect()).toMatchObject({
+    render_report: {
+      status: "failed",
+      drawn: {},
+      problems: [
+        { message: "Could not load the chart code.", severity: "error" },
+      ],
+    },
+  })
+  expect(pending).toMatchObject({
+    render_report: { status: "waiting", drawn: {} },
+  })
+})

@@ -64,5 +64,12 @@ export const instanceIn = (root: ParentNode): EChartsType | undefined => {
   return instance && !instance.isDisposed() ? instance : undefined
 }
 
+/** The instance lifecycle methods used when the renderer is a test double. */
+export const testChartInstance = {
+  on: () => undefined,
+  off: () => undefined,
+  isDisposed: () => false,
+} as unknown as EChartsType
+
 export const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms))

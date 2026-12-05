@@ -47,6 +47,7 @@ export const MAP_LOAD_FAILED =
 export const LOADING_MAP = "Loading map…"
 export const LOADING_CHART_DATA = "Loading chart data"
 export const DRAWING = "Drawing…"
+export const CHART_CODE_FAILED = "Could not load the chart code."
 export const DRAW_CANCELLED = "Chart loading was cancelled."
 export const TYPE_A_QUERY = "Type a query to draw."
 
