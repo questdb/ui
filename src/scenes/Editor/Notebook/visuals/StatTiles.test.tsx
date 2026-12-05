@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
-import { expect, it } from "vitest"
+import { fireEvent, screen } from "@testing-library/react"
+import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { ColumnFormat } from "../../../../utils/formats/columnFormat"
 import {
@@ -9,6 +9,7 @@ import {
   type StatCalculation,
   type VisualConfig,
 } from "../CellChart/chartTypes"
+import { pickLiteral, type Pick } from "../interactions/selection"
 import { StatTiles, statTiles } from "./StatTiles"
 import type { StatementRows } from "./statementRows"
 
@@ -125,4 +126,42 @@ it("rounds a repeating DECIMAL mean at the configured percent precision", () => 
 
   // Then the original digits keep the ratio on the 12% side of the boundary
   expect(screen.getByText("12%")).toBeVisible()
+})
+
+it("gives SQL NULL and literal placeholder tiles different accessible labels", () => {
+  const visual: VisualConfig = {
+    type: "stat",
+    columns: { label: "station", value: "reading" },
+    statSeries: { calculation: "latest" },
+  }
+  const statements: StatementRows[] = [
+    {
+      columns: [
+        { name: "station", type: "VARCHAR" },
+        { name: "reading", type: "INT" },
+      ],
+      rows: [
+        [null, 7],
+        ["(null)", 7],
+      ],
+    },
+  ]
+  const literalFor = (pick: Pick) => pickLiteral(pick, "station", statements)
+  const onSelect = vi.fn(literalFor)
+  renderComponent(
+    <StatTiles
+      visual={visual}
+      read={statTiles(visual, statements)}
+      formats={{}}
+      onSelect={onSelect}
+      pickLiteral={literalFor}
+    />,
+  )
+
+  fireEvent.click(screen.getByRole("button", { name: "(null) 7" }))
+  fireEvent.click(screen.getByRole("button", { name: '"(null)" 7' }))
+  expect(onSelect.mock.calls.map(([pick]) => literalFor(pick))).toEqual([
+    "null",
+    "'(null)'",
+  ])
 })

@@ -33,6 +33,7 @@ import {
 } from "./statementRows"
 import type { RenderProblem } from "../renderReports"
 import type { StatSeries, VisualConfig } from "../CellChart/chartTypes"
+import { categoryLabel } from "../CellChart/categories"
 
 type Tile = {
   label: string
@@ -358,7 +359,7 @@ function seriesTiles(
         ? (last.value - first.value) / first.value
         : null
     tiles.push({
-      label: group ?? "(null)",
+      label: groupIdx < 0 ? valueName : categoryLabel(group),
       value,
       caption: null,
       change: change !== null && Number.isFinite(change) ? change : null,

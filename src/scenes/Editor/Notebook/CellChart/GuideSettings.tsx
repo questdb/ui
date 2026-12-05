@@ -28,8 +28,9 @@ import {
 import {
   guideAxes,
   guideCategoryChoices,
+  guideCategoryLabel,
   resolveGuide,
-  savedGuideCategoryKey,
+  savedGuideCategoryChoice,
   type GuideAxis,
 } from "./chartGuides"
 import { buildEchartsOption, rotatedGuideAxes } from "./buildEchartsOption"
@@ -37,7 +38,6 @@ import { classifyColumn } from "./inferChartConfig"
 import type { ChartReference } from "./chartTypes"
 import type { DrawDraft } from "./drawSettings"
 import { guideTime } from "./chartReferences"
-import { categoryLabelOfKey } from "./categories"
 
 const visualBuilders = {
   stateTimeline: stateTimelineOption,
@@ -117,13 +117,13 @@ function GuideValue({
     kind === "category" && !query ? guideCategoryChoices(axis) : []
   const selected =
     kind === "category" && !query && val != null
-      ? savedGuideCategoryKey(axis, String(val))
+      ? savedGuideCategoryChoice(axis, String(val))
       : undefined
   if (
     selected !== undefined &&
     !categories.some(({ value }) => value === selected)
   )
-    categories.push({ value: selected, label: categoryLabelOfKey(selected) })
+    categories.push({ value: selected, label: guideCategoryLabel(selected) })
   return (
     <>
       {field !== "value" && (
@@ -344,10 +344,16 @@ export function GuideSettings({
                   ? "Fixed text"
                   : "None"
             const { message } = resolveGuide(ref, axis, statements)
+            const displayValue = (value: string | number) =>
+              kind === "category" && !query && typeof value === "string"
+                ? guideCategoryLabel(value)
+                : value
             const boundDescription = (value: ChartReference["from"]) =>
               value === null || (!ref.kind && value === undefined)
                 ? "Axis edge"
-                : (value ?? "…")
+                : value === undefined
+                  ? "…"
+                  : displayValue(value)
             const bounds =
               ref.type === "line"
                 ? (["value"] as const)
@@ -383,7 +389,8 @@ export function GuideSettings({
               })
             const description =
               ref.type === "line"
-                ? "Line" + (ref.value != null ? " at " + ref.value : "")
+                ? "Line" +
+                  (ref.value != null ? " at " + displayValue(ref.value) : "")
                 : "Band · " +
                   boundDescription(ref.from) +
                   " to " +

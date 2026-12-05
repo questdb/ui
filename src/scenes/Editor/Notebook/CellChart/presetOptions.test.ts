@@ -19,7 +19,13 @@ import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
 import { chartZoomDensity } from "./chartDensity"
 import { echarts } from "./echartsSetup"
 import { CHART_TYPES, type ChartType } from "./chartTypes"
-import { guideAxes, guideCategoryChoices, resolveGuide } from "./chartGuides"
+import {
+  guideAxes,
+  guideCategoryChoices,
+  resolveGuide,
+  savedGuideCategoryChoice,
+} from "./chartGuides"
+import { parseReference } from "./chartReferences"
 import { tokenOfHue } from "../../../../components/ResultGrid/highlight/types"
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
@@ -238,6 +244,48 @@ it.each(["heatmap", "gantt", "horizontal bar"] as const)(
     ).toEqual(categoryLabels.map((label, i) => [label, i]))
   },
 )
+
+it("pauses newly selected fixed guides when only the legacy label matches", () => {
+  const axisFor = (type: string, value: string | boolean) =>
+    guideAxes(
+      buildEchartsOption(
+        { xColumn: "kind" },
+        [
+          {
+            ...categoryFixture,
+            type: "bar",
+            columns: [col("kind", type), col("amount", "INT")],
+            dataset: [[value, 5]],
+          },
+        ],
+        { notebook: true },
+      ),
+    )[0]
+  const textAxis = axisFor("VARCHAR", "true")
+  const booleanAxis = axisFor("BOOLEAN", true)
+  const picked = guideCategoryChoices(textAxis)[0]
+  const legacy = { type: "line", kind: "category", value: "true" } as const
+  expect(savedGuideCategoryChoice(booleanAxis, picked.value)).toBe(picked.value)
+  expect(savedGuideCategoryChoice(booleanAxis, legacy.value)).toBe(
+    guideCategoryChoices(booleanAxis)[0].value,
+  )
+
+  for (const selected of [
+    { ...legacy, value: picked.value },
+    { type: "band", kind: "category", from: picked.value, to: null },
+  ]) {
+    const saved = parseReference(JSON.parse(JSON.stringify(selected)))
+    if (typeof saved === "string") throw new Error(saved)
+    expect(resolveGuide(saved, booleanAxis, [])).toEqual({
+      marks: [],
+      message: '"true" is missing from X · kind.',
+    })
+    expect(resolveGuide(saved, textAxis, []).marks).toMatchObject([{ from: 0 }])
+  }
+  expect(resolveGuide(legacy, booleanAxis, []).marks).toMatchObject([
+    { from: 0, to: 0 },
+  ])
+})
 
 const adjacentLongs = ["9007199254740992", "9007199254740993"]
 const candle = { open: "value", close: "value", low: "value", high: "value" }

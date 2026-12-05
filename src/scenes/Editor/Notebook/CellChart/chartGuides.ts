@@ -49,22 +49,38 @@ export const copyCategoryNames = <T extends object>(from: object, to: T): T => {
   return to
 }
 
+// The prefix is outside the category key encoding, which uses the same
+// separator followed by a JSON array. Keep legacy strings readable as before.
+const FIXED_CATEGORY_PREFIX = "\u241ffixed:"
+const fixedGuideValue = (key: string) => FIXED_CATEGORY_PREFIX + key
+const fixedGuideKey = (value: string) =>
+  value.startsWith(FIXED_CATEGORY_PREFIX)
+    ? value.slice(FIXED_CATEGORY_PREFIX.length)
+    : undefined
+
 export const guideCategoryChoices = (axis: GuideAxis | undefined) => {
   const keys = axis?.categoryKeys
   return [...new Set(keys ?? axis?.categories)].map((key) => ({
-    value: key,
+    value: fixedGuideValue(key),
     label: keys ? categoryLabelOfKey(key) : key || "(empty)",
   }))
 }
 
-export const savedGuideCategoryKey = (
+export const savedGuideCategoryChoice = (
   axis: GuideAxis | undefined,
   value: string,
 ) => {
+  if (fixedGuideKey(value) !== undefined) return value
   const keys = axis?.categoryKeys
-  if (!keys || keys.includes(value)) return value
-  const index = axis.categories.indexOf(value)
-  return keys[index] ?? value
+  const index = axis?.categories.indexOf(value) ?? -1
+  return fixedGuideValue(
+    keys?.includes(value) ? value : (keys?.[index] ?? value),
+  )
+}
+
+export const guideCategoryLabel = (value: string) => {
+  const key = fixedGuideKey(value)
+  return key === undefined ? value : categoryLabelOfKey(key)
 }
 
 export function guideAxes(
@@ -202,6 +218,14 @@ export function resolveGuide(
           ? Infinity
           : undefined
     const raw = row ? row[columns.get(String(input))!] : input
+    if (kind === "category" && !row && typeof raw === "string") {
+      const key = fixedGuideKey(raw)
+      if (key !== undefined) {
+        const position = categorySlots.get(key)
+        if (position === undefined) missing = categoryLabelOfKey(key)
+        return position
+      }
+    }
     if (kind === "category" && axis.categoryKeys) {
       const position = row
         ? raw === undefined
