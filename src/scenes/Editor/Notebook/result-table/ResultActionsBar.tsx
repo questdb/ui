@@ -58,6 +58,9 @@ export const ResultActionsBar: React.FC<Props> = ({
   const { getVariables } = useNotebookActions()
   const [isCopied, setIsCopied] = useState(false)
   const liveWarning = liveInactive || liveDuplicateKeys
+  const liveLabel =
+    gridMode &&
+    (liveInactive ? "Waiting for match columns" : liveModeBadge(gridMode))
 
   const copyMarkdown = () => {
     void trackEvent(ConsoleEvent.GRID_MARKDOWN_COPY, { source: "notebook" })
@@ -107,7 +110,7 @@ export const ResultActionsBar: React.FC<Props> = ({
 
   return (
     <ActionsBar>
-      {gridMode && (
+      {liveLabel && (
         <Tooltip
           delay={350}
           placement="bottom"
@@ -127,9 +130,7 @@ export const ResultActionsBar: React.FC<Props> = ({
             aria-label={
               liveDuplicateKeys
                 ? `Live updates: ${SHARED_KEY_WARNING}`
-                : `Live updates: ${liveModeBadge(gridMode)}${
-                    liveInactive ? ", waiting for columns that match rows" : ""
-                  }. Open grid settings`
+                : `Live updates: ${liveLabel}. Open grid settings`
             }
           >
             {liveWarning ? (
@@ -137,7 +138,7 @@ export const ResultActionsBar: React.FC<Props> = ({
             ) : (
               <BroadcastIcon size={14} />
             )}
-            {liveDuplicateKeys ? "Rows share a key" : liveModeBadge(gridMode)}
+            {liveDuplicateKeys ? "Rows share a key" : liveLabel}
           </LiveBadge>
         </Tooltip>
       )}

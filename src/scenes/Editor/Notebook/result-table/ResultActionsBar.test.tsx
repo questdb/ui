@@ -96,10 +96,10 @@ describe("result actions bar live badge", () => {
     renderBar({ gridMode: "stable", liveInactive: true })
 
     // Then
-    expect(
-      screen.getByRole("button", {
-        name: "Live updates: Rows kept in place, waiting for columns that match rows. Open grid settings",
-      }),
-    ).toBeVisible()
+    const badge = screen.getByRole("button", {
+      name: "Live updates: Waiting for match columns. Open grid settings",
+    })
+    expect(badge).toBeVisible()
+    expect(badge).toHaveTextContent(/^Waiting for match columns$/)
   })
 })
