@@ -498,6 +498,29 @@ describe("evaluateHighlights: value rules", () => {
       previous: null,
     }).lookup
 
+  it("follows a reordered column and leaves its replacement uncolored after a rename", () => {
+    const configForAmount = config([
+      rule({
+        kind: "value",
+        target: { kind: "column", name: "amount" },
+        condition: { op: "gt", value: 10 },
+        color: "dataSeries4",
+      }),
+    ])
+    for (const name of ["amount", "renamed"]) {
+      const reordered = [{ ...columns[AMOUNT], name }, columns[PRICE]]
+      const { lookup } = evaluateHighlights({
+        columns: reordered,
+        dataset: [[20, 20]],
+        config: configForAmount,
+        previous: null,
+      })
+      if (name === "amount") expect(lookup.background(0, 0)).toBeDefined()
+      else expect(lookup.background(0, 0)).toBeUndefined()
+      expect(lookup.background(0, 1)).toBeUndefined()
+    }
+  })
+
   it("matches numeric comparisons and between", () => {
     // Given a between rule on amount
     const rules = [

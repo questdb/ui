@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
 import {
+  drawProblems,
   resolveDraw,
   resultMatchesQueries,
   resultsEquivalent,
@@ -454,6 +455,53 @@ describe("toChartResult", () => {
 })
 
 describe("resolveDraw — partition on the x column", () => {
+  it("preserves saved series, partition and colors across a temporary schema change", () => {
+    const saved: ChartConfig = {
+      xColumn: "x",
+      queries: [
+        {
+          type: "line",
+          yColumns: ["reading", "missing_value"],
+          partitionByColumn: "desk",
+          seriesColors: [{ column: "missing_value", color: "purple" }],
+          categoryColors: [
+            { column: "desk", metric: "reading", value: "A", color: "teal" },
+          ],
+        },
+      ],
+    }
+    const renamed = dql(
+      [
+        { name: "renamed_desk", type: "SYMBOL" },
+        { name: "reading", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+      ],
+      [["A", 10, "start"]],
+    )
+    const draft = resolveDraw(["q"], [renamed], saved)
+    expect(draft.renderQueries[0].yColumns).toEqual(["reading"])
+    expect(draft.renderQueries[0].partitionByColumn).toBeUndefined()
+    expect(draft.effectiveConfig.queries).toEqual(saved.queries)
+    expect(
+      drawProblems(draft, saved).map((problem) => problem.message),
+    ).toEqual([
+      expect.stringContaining('partition column "desk"'),
+      expect.stringContaining('column "missing_value"'),
+    ])
+    const restored = dql(
+      [
+        { name: "reading", type: "DOUBLE" },
+        { name: "missing_value", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+        { name: "desk", type: "SYMBOL" },
+      ],
+      [[10, 20, "start", "A"]],
+    )
+    const next = resolveDraw(["q"], [restored], draft.effectiveConfig)
+    expect(next.renderQueries[0]).toMatchObject(saved.queries[0]!)
+    expect(drawProblems(next, saved)).toEqual([])
+  })
+
   it("drops a partition that repeats the x column", () => {
     // Given one row per symbol, charted with x = symbol and partitioned by symbol
     const statement =

@@ -16,6 +16,16 @@ import {
   SANKEY_LINK_LIMIT_MESSAGE,
 } from "../visuals/sankeyLayoutLimit"
 import { isRecord } from "../../../../utils/values"
+import {
+  columnIndexOf,
+  dimensionIndexOf,
+} from "../../../../utils/questdb/columnBindings"
+import {
+  asList,
+  missingLabelColumns,
+  missingSeriesColumn,
+  resolveDatasetColumns,
+} from "./datasetBindings"
 
 // Turns a sanitized agent option into the option ECharts draws: the cell's
 // statements become datasets "q0", "q1", …, `{"$rows": …}` placeholders
@@ -233,6 +243,7 @@ const bindRows = (
         return []
       }
       const idx = spec.columns.map((n) => col(n, "column"))
+      if (idx.includes(-1)) return []
       // A tuple is drawn from its row's first column, its x.
       return rows.rows.map((row, r) =>
         pickedValue(
@@ -245,7 +256,9 @@ const bindRows = (
     case "column": {
       // A column's value names nothing: it is drawn from no column.
       const i = col(spec.column, "column")
-      return rows.rows.map((row, r) => pickedValue(cell(row, i), r))
+      return i < 0
+        ? []
+        : rows.rows.map((row, r) => pickedValue(cell(row, i), r))
     }
     case "value": {
       const i = col(spec.column, "column")
@@ -257,11 +270,12 @@ const bindRows = (
       const nameIdx = col(spec.name, "name")
       const values = Array.isArray(spec.value) ? spec.value : [spec.value]
       const valueIdx = values.map((v) => col(v, "value"))
+      if (nameIdx < 0 || valueIdx.includes(-1)) return []
       // An item is drawn from its row's name.
       return rows.rows.map((row, r) =>
         picked(
           {
-            name: nameIdx < 0 ? "" : toLabel(row[nameIdx]),
+            name: toLabel(row[nameIdx]),
             value:
               valueIdx.length === 1
                 ? chartNumber(row[valueIdx[0]])
@@ -288,7 +302,12 @@ const bindRows = (
         report(path, "Choose the hierarchy columns in path.", "error")
         return []
       }
-      if (pathIdx.some((i) => i < 0) || valueIdx < 0) return []
+      if (
+        pathIdx.includes(-1) ||
+        valueIdx < 0 ||
+        (spec.color !== undefined && colorIdx < 0)
+      )
+        return []
       const tree = treeFromPath(rows, pathIdx, valueIdx, colorIdx)
       // `colorValue` becomes the second value so a visualMap can colour by
       // it. A node is drawn from the rows under it, by its level's column.
@@ -321,6 +340,11 @@ const bindRows = (
       const nameIdx = spec.name !== undefined ? col(spec.name, "name") : -1
       const valueIdx =
         typeof spec.value === "string" ? col(spec.value, "value") : -1
+      if (
+        (spec.name !== undefined && nameIdx < 0) ||
+        (typeof spec.value === "string" && valueIdx < 0)
+      )
+        return []
       const [a, b, c, d] = idx
       // A route is drawn from its row, named by its name column.
       return rows.rows.map((row, r) =>
@@ -420,31 +444,6 @@ const fillRows = (
   )
 }
 
-const checkEncodes = (
-  series: Record<string, unknown>,
-  seriesIndex: number,
-  rows: StatementRows,
-  id: string,
-  report: Report,
-) => {
-  if (
-    !isRecord(series.encode) ||
-    series.dimensions ||
-    series.seriesLayoutBy === "row"
-  )
-    return
-  const names = new Set(rows.columns.map((c) => c.name))
-  for (const [dim, value] of Object.entries(series.encode)) {
-    for (const column of Array.isArray(value) ? value : [value]) {
-      if (typeof column === "string" && !names.has(column))
-        report(
-          `series[${seriesIndex}].encode.${dim}`,
-          `Column ${JSON.stringify(column)} is not in dataset ${id} (columns: ${[...names].join(", ")}).`,
-        )
-    }
-  }
-}
-
 const sankeyProblem = (node: unknown): string | undefined => {
   if (Array.isArray(node)) {
     for (const child of node) {
@@ -534,9 +533,6 @@ export const partialDatasetWarnings = (
         ]
       : [],
   )
-
-const asList = (value: unknown): unknown[] =>
-  Array.isArray(value) ? value : value === undefined ? [] : [value]
 
 // Series types that draw a dataset's rows when they have no data of their
 // own.
@@ -638,61 +634,122 @@ const plottedData = (
 
 const GRAPH_SERIES = new Set(["graph", "chord", "sankey"])
 
-const filterDimensions = (condition: unknown): (string | number)[] => {
-  if (!isRecord(condition)) return []
-  const branches = condition.and || condition.or
-  if (branches) return asList(branches).flatMap(filterDimensions)
-  if (condition.not) return filterDimensions(condition.not)
-  const { dimension } = condition
-  return typeof dimension === "number" || typeof dimension === "string"
-    ? [dimension]
-    : []
+const hasFailedBinding = (paths: ReadonlySet<string>, prefix: string) =>
+  [...paths].some(
+    (path) =>
+      path === prefix ||
+      path.startsWith(`${prefix}.`) ||
+      path.startsWith(`${prefix}[`),
+  )
+
+const DEFAULT_COORDINATES: Record<string, string> = {
+  ...Object.fromEntries(
+    [...DATASET_SERIES].map((type) => [type, "cartesian2d"]),
+  ),
+  pie: "none",
+  funnel: "none",
+  parallel: "parallel",
+  radar: "radar",
+  themeRiver: "singleAxis",
 }
 
-/** The built-in filter and sort preserve their input schema. Validate filter
- * bindings while the upstream schema is known, before ECharts applies them. */
-const missingFilterDimension = (
-  derived: Record<string, unknown>[],
-  rows: StatementRows,
-): string | number | undefined => {
-  const names = new Set(rows.columns.map(({ name }) => name))
-  for (let i = derived.length - 1; i >= 0; i--) {
-    const dataset = derived[i]
-    if (
-      dataset.fromTransformResult != null &&
-      dataset.fromTransformResult !== 0
-    )
-      return
-    for (const transform of asList(dataset.transform)) {
-      if (!isRecord(transform)) return
-      if (transform.type === "sort") continue
-      if (transform.type !== "filter") return
-      for (const dimension of filterDimensions(transform.config)) {
-        if (typeof dimension === "string" && names.has(dimension)) continue
-        const position = Number(dimension)
-        if (
-          !Number.isInteger(position) ||
-          position < 0 ||
-          position >= rows.columns.length ||
-          String(position) !== String(dimension)
-        )
-          return dimension
-      }
-    }
+const COMPONENT_DATA: Record<string, [component: string, property: string][]> =
+  {
+    cartesian2d: [
+      ["xAxis", "data"],
+      ["yAxis", "data"],
+    ],
+    radar: [["radar", "indicator"]],
+    singleAxis: [["singleAxis", "data"]],
+    polar: [
+      ["angleAxis", "data"],
+      ["radiusAxis", "data"],
+    ],
+    parallel: [["parallelAxis", "data"]],
   }
+
+/** Explicitly bound categories and radar indicators are part of the series'
+ * data. Do not let a failed binding fall back to inferred categories. */
+const hasFailedComponentData = (
+  series: Record<string, unknown>,
+  option: Record<string, unknown>,
+  failedRows: ReadonlySet<string>,
+) => {
+  if (failedRows.size === 0) return false
+  const coordinate =
+    series.coordinateSystem ?? DEFAULT_COORDINATES[String(series.type)]
+  if (typeof coordinate !== "string") return false
+  return (COMPONENT_DATA[coordinate] ?? []).some(([component, property]) => {
+    const components = asList(option[component])
+    if (coordinate === "polar" || coordinate === "parallel") {
+      return components.some((axis, index) => {
+        if (!isRecord(axis)) return false
+        const axisIndex = axis[`${coordinate}Index`] ?? 0
+        const seriesIndex = series[`${coordinate}Index`] ?? 0
+        const path = Array.isArray(option[component])
+          ? `${component}[${index}]`
+          : component
+        return (
+          axisIndex === seriesIndex &&
+          hasFailedBinding(failedRows, `${path}.${property}`)
+        )
+      })
+    }
+    const id = series[`${component}Id`]
+    const index = series[`${component}Index`]
+    const selected =
+      typeof index === "number"
+        ? index
+        : typeof id === "string"
+          ? components.findIndex((entry) => isRecord(entry) && entry.id === id)
+          : 0
+    const path = Array.isArray(option[component])
+      ? `${component}[${selected}]`
+      : component
+    return (
+      components[selected] !== undefined &&
+      hasFailedBinding(failedRows, `${path}.${property}`)
+    )
+  })
+}
+
+const checkSeriesColumns = (
+  series: Record<string, unknown>,
+  index: number,
+  source: string,
+  columns: { name?: string }[] | undefined,
+  report: Report,
+): boolean => {
+  if (!columns) return true
+  const invalid = missingSeriesColumn(series, columns)
+  if (invalid !== undefined) {
+    report(
+      `series[${index}].dataset`,
+      `Column ${JSON.stringify(invalid)} is not in ${source}. Update the series binding or restore the column in SQL.`,
+      "error",
+    )
+    return false
+  }
+  for (const column of missingLabelColumns(series, columns))
+    report(
+      `series[${index}].label`,
+      `Label column ${JSON.stringify(column)} was not found in ${source}.`,
+    )
+  return true
 }
 
 const plotSourcesOf = (
-  series: unknown,
-  authoredSeries: unknown,
+  option: Record<string, unknown>,
+  authoredOption: Record<string, unknown>,
   datasets: unknown[],
   datasetIds: (string | undefined)[],
-  authoredDatasets: unknown[],
+  authoredDatasets: { authored: unknown; index: number }[],
+  failedRows: ReadonlySet<string>,
   results: (StatementRows | null)[],
   report: Report,
 ): PlotSource[] => {
-  const templates = asList(authoredSeries)
-  return asList(series).map((entry, index) => {
+  const templates = asList(authoredOption.series)
+  return asList(option.series).map((entry, index) => {
     const statements = new Set<number>()
     const template = templates[index]
     if (!isRecord(entry) || !isRecord(template))
@@ -704,27 +761,49 @@ const plotSourcesOf = (
     }
     let inline: boolean
     if (binding) {
+      const root = datasets[binding.root]
       if (binding.root < results.length) {
         statements.add(binding.root)
         inline = false
-        const rows = results[binding.root]
-        const missing =
-          rows && binding.derived.length > 0
-            ? missingFilterDimension(binding.derived, rows)
-            : undefined
-        if (missing != null) {
+      } else {
+        const { authored } = authoredDatasets[binding.root - results.length]
+        inline =
+          isRecord(authored) && plottedData(authored.source, statements, true)
+      }
+      const unavailable = [...statements].some((query) => !results[query])
+      const sourceFailed = [root, ...binding.derived].some((stage) => {
+        const authored =
+          authoredDatasets[datasets.indexOf(stage) - results.length]
+        if (!authored) return false
+        const path = Array.isArray(authoredOption.dataset)
+          ? `dataset[${authored.index}]`
+          : "dataset"
+        return hasFailedBinding(failedRows, path)
+      })
+      if (unavailable || sourceFailed)
+        return { statements: [...statements], inline, missing: true }
+      if (statements.size > 0 && isRecord(root)) {
+        const id =
+          typeof root.id === "string"
+            ? JSON.stringify(root.id)
+            : `at index ${binding.root}`
+        const { columns, missing } = resolveDatasetColumns(
+          root,
+          binding.derived,
+          entry,
+        )
+        if (missing) {
+          const { transform, reference } = missing
+          const label = transform[0].toUpperCase() + transform.slice(1)
           report(
             `series[${index}].dataset`,
-            `Filter column ${JSON.stringify(missing)} was not found in dataset ${JSON.stringify(datasetId(binding.root))}. Update the filter or restore the column in SQL.`,
+            `${label} column ${JSON.stringify(reference)} was not found in dataset ${id}. Update the ${transform} or restore the column in SQL.`,
             "error",
           )
-          return { statements: [], inline: false, missing: true }
+          return { statements: [...statements], inline, missing: true }
         }
-        if (binding.dataset === binding.root && rows)
-          checkEncodes(entry, index, rows, datasetId(binding.root), report)
-      } else {
-        const root = authoredDatasets[binding.root - results.length]
-        inline = isRecord(root) && plottedData(root.source, statements, true)
+        if (!checkSeriesColumns(entry, index, `dataset ${id}`, columns, report))
+          return { statements: [...statements], inline, missing: true }
       }
     } else if (typeof entry.type === "string" && GRAPH_SERIES.has(entry.type)) {
       const nodes = entry.data ? template.data : template.nodes
@@ -732,7 +811,31 @@ const plotSourcesOf = (
       inline = plottedData([nodes, edges], statements)
     } else {
       inline = plottedData(template.data, statements)
+      if (statements.size > 0 && Array.isArray(entry.dimensions)) {
+        const { columns } = resolveDatasetColumns(entry, [], entry)
+        if (
+          !checkSeriesColumns(
+            entry,
+            index,
+            "the series dimensions",
+            columns,
+            report,
+          )
+        )
+          return { statements: [...statements], inline, missing: true }
+      }
     }
+    const dataFailed = ["data", "links", "edges", "nodes"].some(
+      (key) =>
+        hasFailedBinding(failedRows, `series[${index}].${key}`) ||
+        (index === 0 && hasFailedBinding(failedRows, `series.${key}`)),
+    )
+    if (
+      dataFailed ||
+      hasFailedComponentData(entry, authoredOption, failedRows) ||
+      [...statements].some((query) => !results[query])
+    )
+      return { statements: [...statements], inline, missing: true }
     return { statements: [...statements], inline, dataset: binding?.dataset }
   })
 }
@@ -754,24 +857,30 @@ export const datasetSource = (
     isRecord(d) && typeof d.id === "string" ? d.id : undefined,
   )
   const binding = seriesDataset(series, datasets, datasetIds)
-  const statement = binding && "root" in binding ? binding.root : undefined
   if (
-    statement === undefined ||
-    statement >= statements.length ||
+    !binding ||
+    "missing" in binding ||
+    binding.root >= statements.length ||
     !isRecord(series)
   )
     return undefined
+  const statement = binding.root
   const source = (drawnColumn: string | undefined) => ({
     datasetStatement: statement,
     ...(drawnColumn === undefined ? {} : { drawnColumn }),
   })
-  const columns = statements[statement]?.columns ?? []
+  const sqlColumns = statements[statement]?.columns ?? []
+  const dataset = datasets[statement]
+  if (!isRecord(dataset) || series.seriesLayoutBy === "row") return undefined
+  const { columns, missing } = resolveDatasetColumns(
+    dataset,
+    binding.derived,
+    series,
+  )
+  if (missing) return undefined
   const encode = isRecord(series.encode) ? series.encode : {}
-  const nameOf = (value: unknown) => {
-    const dim = asList(value)[0]
-    if (typeof dim === "number") return columns[dim]?.name
-    return columns.some((c) => c.name === dim) ? (dim as string) : undefined
-  }
+  const nameOf = (value: unknown) =>
+    columns && sqlColumns[dimensionIndexOf(columns, asList(value)[0])]?.name
   if (encode.itemName !== undefined) return source(nameOf(encode.itemName))
   const axisType = (key: "xAxis" | "yAxis", index: unknown) => {
     const axis = asList(option[key])[typeof index === "number" ? index : 0]
@@ -807,7 +916,16 @@ export const buildCustomOption = (
       fatal ??= { path, message, severity }
     else if (problems.length < 50) problems.push({ path, message, severity })
   }
-  const bound = fillRows(sanitized, statements, { path: "", pickable }, report)
+  const failedRows = new Set<string>()
+  const bound = fillRows(
+    sanitized,
+    statements,
+    { path: "", pickable },
+    (path, message, severity) => {
+      if (severity === "error") failedRows.add(path)
+      report(path, message, severity)
+    },
+  )
   if (fatal) return { option: {}, problems: [fatal] }
   // Bound rows can carry links and image URLs too: make the drawn option
   // safe, not only the template.
@@ -846,7 +964,7 @@ export const buildCustomOption = (
       )
       return []
     }
-    return [{ dataset, authored: authoredDatasets[index] }]
+    return [{ dataset, authored: authoredDatasets[index], index }]
   })
   const keptDatasets = kept.map(({ dataset }) => dataset)
   const datasetIds = [
@@ -859,11 +977,12 @@ export const buildCustomOption = (
   ]
   const datasets = [...datasetsOf(statements), ...keptDatasets]
   const plots = plotSourcesOf(
-    base.series,
-    sanitized.series,
+    base,
+    sanitized,
     datasets,
     datasetIds,
-    kept.map(({ authored }) => authored),
+    kept,
+    failedRows,
     statements,
     report,
   )
@@ -881,7 +1000,15 @@ export const buildCustomOption = (
       // another dataset or visit their broken transform chains.
       series: asList(base.series).map((series, i) =>
         plots[i]?.missing && isRecord(series)
-          ? { ...series, data: [] }
+          ? {
+              ...series,
+              data: [],
+              ...(GRAPH_SERIES.has(String(series.type)) && {
+                links: [],
+                edges: [],
+                nodes: [],
+              }),
+            }
           : series,
       ),
     }),
@@ -918,6 +1045,6 @@ export const datasetPick = (
   const column =
     source.drawnColumn === undefined
       ? undefined
-      : statement.columns.findIndex((c) => c.name === source.drawnColumn)
+      : columnIndexOf(statement.columns, source.drawnColumn)
   return pickOf(source.datasetStatement, rows, column)
 }

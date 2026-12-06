@@ -604,13 +604,11 @@ const treemap = (treePath: string[]) =>
     ],
   })
 const CUSTOM: Record<string, DrawCase> = {
-  // ECharts draws a dataset-bound series from whatever columns it names:
-  // a missing one is a problem in the report on a drawn chart, and a capped
-  // result a notice on it.
+  // Missing bound columns must never draw a substitute column from the dataset.
   "dataset-bound bars": {
     config: bars("pnl"),
     statements: [DESKS],
-    missing: { config: bars("nope"), status: "drawn" },
+    missing: { config: bars("nope"), status: "refused" },
     capped: "drawn",
   },
   // A bound tree needs every row, and a path that is in the result.

@@ -1,3 +1,4 @@
+import { missingColumnNames } from "../../../../utils/questdb/columnBindings"
 import { applyChartGuides } from "../CellChart/chartGuides"
 import type { ChartReference } from "../CellChart/chartTypes"
 import type { EChartsOption } from "echarts"
@@ -275,15 +276,18 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
       }),
       read: null,
     }
-  if (main && visual.type !== "orderBook" && visual.columns) {
+  let missing: string[] = []
+  if (main && visual.columns) {
     const active =
       visual.type === "map"
         ? visualColumnsOf(visual, main.columns)
         : visual.columns
-    const missing = Object.values(active)
-      .flat()
-      .filter((name) => !main.columns.some((c) => c.name === name))
-    if (missing.length && visual.source !== undefined)
+    missing = missingColumnNames(main.columns, Object.values(active).flat())
+    if (
+      missing.length &&
+      visual.type !== "orderBook" &&
+      visual.source !== undefined
+    )
       return {
         outcome: notDrawn(
           "refused",
@@ -327,18 +331,29 @@ export const visualDraw = (input: VisualDrawInput): VisualDraw => {
   const clickProblem = UNCLICKABLE_VISUALS.has(visual.type)
     ? undefined
     : boundColumnProblem(clickColumn, [main ?? null])
-  if (!clickProblem || incomplete || draw.outcome.status === "failed")
+  const mappingProblem =
+    missing.length > 0 && draw.outcome.status === "drawn"
+      ? `Q${(visual.source ?? 0) + 1} is missing column ${missing.join(", ")}.`
+      : undefined
+  if (
+    (!clickProblem && !mappingProblem) ||
+    incomplete ||
+    draw.outcome.status === "failed"
+  )
     return draw
   const problems = [
     ...draw.outcome.problems,
-    structuralProblem(error(clickProblem)),
+    ...(clickProblem ? [structuralProblem(error(clickProblem))] : []),
+    ...(mappingProblem
+      ? [structuralProblem({ message: mappingProblem, severity: "warning" })]
+      : []),
   ]
   return {
     ...draw,
     outcome: {
       ...draw.outcome,
       problems,
-      message: draw.outcome.message ?? clickProblem,
+      message: draw.outcome.message ?? clickProblem ?? mappingProblem,
     },
   }
 }

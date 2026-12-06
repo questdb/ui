@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../../utils/questdb/columnBindings"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult } from "../../../../store/notebook"
 import {
@@ -66,7 +67,7 @@ export type ShapeProblem = { path: string; message: string }
 export const columnIndex = (
   rows: StatementRows,
   name: string | undefined,
-): number => rows.columns.findIndex((column) => column.name === name)
+): number => columnIndexOf(rows.columns, name)
 
 /** The saved mapping is shareable; the list of current columns comes from the result. */
 export const missingColumnProblem = (

@@ -2862,6 +2862,41 @@ describe("draw settings drawer", () => {
     ).toHaveTextContent(/Colours come from the theme/)
   })
 
+  it("checks Custom sort against the current SQL columns and keeps Save available", async () => {
+    renderComponent(
+      <Fixture
+        saved={{
+          chartConfig: {
+            ...effective,
+            custom: {
+              option: {
+                dataset: {
+                  id: "sorted",
+                  fromDatasetId: "q0",
+                  transform: {
+                    type: "sort",
+                    config: { dimension: "old_price", order: "asc" },
+                  },
+                },
+                series: {
+                  type: "bar",
+                  datasetId: "sorted",
+                  encode: { y: "price" },
+                },
+              },
+            },
+          },
+        }}
+        onSave={vi.fn()}
+      />,
+    )
+    const ui = within(await openDrawer())
+    expect(
+      ui.getByRole("list", { name: "Problems with the option" }),
+    ).toHaveTextContent('Sort column "old_price" was not found in dataset "q0"')
+    expect(ui.getByRole("button", { name: "Save" })).toBeEnabled()
+  })
+
   const savedOf = (onSave: { mock: { calls: unknown[][] } }) =>
     (onSave.mock.calls[0] as [DrawSettings])[0]
 

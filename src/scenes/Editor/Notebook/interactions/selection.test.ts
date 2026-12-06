@@ -48,6 +48,29 @@ describe("pickLiteral", () => {
     expect(pickLiteral(pick, "qty", [trades])).toBe("4")
   })
 
+  it("uses the current named click column and writes nothing after a rename", () => {
+    const pick = pickOf(0, [0], 1)
+    const reordered = statement(
+      [
+        ["qty", "DOUBLE"],
+        ["desk", "SYMBOL"],
+      ],
+      [[42, "A"]],
+    )
+    const renamed = statement(
+      [
+        ["renamed", "DOUBLE"],
+        ["desk", "SYMBOL"],
+      ],
+      [[42, "A"]],
+    )
+    expect(pickLiteral(pick, "qty", [reordered])).toBe("42")
+    expect(pickLiteral(pick, "qty", [renamed])).toBeUndefined()
+    expect(boundColumnProblem("qty", [renamed])).toBe(
+      'Click column "qty" not found.',
+    )
+  })
+
   it("writes the value all rows of a mark agree on", () => {
     // Given a mark drawn from the first two rows
     const pick = pickOf(0, [0, 1], 0)

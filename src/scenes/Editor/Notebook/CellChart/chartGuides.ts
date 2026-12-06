@@ -1,3 +1,4 @@
+import { columnIndexesOf } from "../../../../utils/questdb/columnBindings"
 import { paletteColor } from "../../../../theme/chartPalette"
 import { queryLabel } from "../queryPreview"
 import type {
@@ -188,7 +189,7 @@ export function resolveGuide(
   }
   const fields =
     ref.type === "line" ? (["value"] as const) : (["from", "to"] as const)
-  const columns = new Map(source?.columns.map((c, i) => [c.name, i]))
+  const columns = columnIndexesOf(source?.columns ?? [])
   const categorySlots = new Map<string, number>()
   const legacySlots = new Map<string, number>()
   const keys = axis.categoryKeys ?? axis.categories

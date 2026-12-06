@@ -41,6 +41,33 @@ const rows = (
 
 const rawCategories = [null, "", "NULL", "desk"]
 const distinctLabels = ["(null)", "(empty)", "NULL", "desk"]
+
+it("reports a missing optional column in a saved visual with an implicit source", () => {
+  const visual: VisualConfig = {
+    type: "gauge",
+    columns: { value: "amount", label: "desk" },
+  }
+  const renamed = rows(
+    [
+      ["desk_name", "SYMBOL"],
+      ["amount", "DOUBLE"],
+    ],
+    [["A", 5]],
+  )
+  const draw = visualDraw({
+    statements: [renamed],
+    visual,
+    colors: lightColors,
+    formats: {},
+    mapStatus: "ready",
+  })
+  expect(draw.outcome.status).toBe("drawn")
+  const problem = draw.outcome.problems.find((entry) =>
+    entry.message.includes("desk"),
+  )
+  expect(problem).toMatchObject({ severity: "warning" })
+})
+
 const hierarchies = { treemap: treemapOption, sunburst: sunburstOption }
 const flowsByType = {
   graph: graphOption,

@@ -138,6 +138,19 @@ describe("chart guides", () => {
     expect(parseReference({ ...ref, to: undefined })).toBeTypeOf("string")
     expect(parseReference({ ...ref, to: null })).toMatchObject({ to: null })
     expect(parseReference({ ...ref, label: "fixed" })).toBeTypeOf("string")
+    const renamed = {
+      ...data,
+      columns: [{ name: "new_note", type: "STRING" }, ...data.columns.slice(1)],
+    }
+    expect(resolveGuide(ref, axis, [renamed])).toEqual({
+      marks: [],
+      message: 'Missing label column "note"',
+    })
+    expect(resolveGuide({ ...ref, to: "old_end" }, axis, [data])).toEqual({
+      marks: [],
+      message: 'Query 1 is missing column "old_end"',
+    })
+    expect(resolveGuide(ref, axis, [data]).marks).toEqual(resolved.marks)
   })
   it("extends the UTC time axis beyond the series, preserves existing zoom and respects a pinned maximum", () => {
     const t = Date.UTC(2026, 0, 1),

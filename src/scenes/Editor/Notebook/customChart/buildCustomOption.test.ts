@@ -488,6 +488,238 @@ describe("buildCustomOption", () => {
     expect(problems[0].message).toContain('"qty"')
   })
 
+  it("keeps sort, filter, encodes and click picks bound through a SELECT reorder", () => {
+    const option = {
+      xAxis: { type: "category" },
+      yAxis: { type: "value" },
+      dataset: [
+        {
+          fromDatasetIndex: 0,
+          transform: [
+            { type: "filter", config: { dimension: "amount", ">": 3 } },
+            { type: "sort", config: { dimension: "amount", order: "desc" } },
+          ],
+        },
+      ],
+      series: {
+        type: "bar",
+        datasetIndex: 1,
+        encode: { x: "desk", y: "amount", itemName: "desk" },
+      },
+    }
+    const result = rows(
+      [
+        ["amount", "DOUBLE"],
+        ["desk", "SYMBOL"],
+      ],
+      [
+        [5, "A"],
+        [3, "B"],
+        [8, "C"],
+      ],
+    )
+    const built = buildCustomOption(option, [result], false)
+    expect(built.problems).toEqual([])
+    const chart = echarts.init(null, undefined, {
+      ssr: true,
+      renderer: "svg",
+      width: 400,
+      height: 300,
+    })
+    try {
+      chart.setOption(built.option)
+      type Model = {
+        getSeriesByIndex(i: number): {
+          getData(): { getRawDataItem(i: number): unknown; count(): number }
+        }
+      }
+      const data = (chart as unknown as { getModel(): Model })
+        .getModel()
+        .getSeriesByIndex(0)
+        .getData()
+      expect(data.count()).toBe(2)
+      expect(data.getRawDataItem(0)).toEqual([8, "C"])
+      expect(
+        datasetPick(built.option, [result], 0, data.getRawDataItem(0)),
+      ).toEqual(pickOf(0, [2], 1))
+    } finally {
+      chart.dispose()
+    }
+  })
+
+  it("uses explicit series dimension aliases while reporting missing label fields", () => {
+    const result = rows(
+      [
+        ["desk", "SYMBOL"],
+        ["amount", "DOUBLE"],
+      ],
+      [["A", 5]],
+    )
+    const built = buildCustomOption(
+      {
+        series: {
+          type: "bar",
+          dimensions: ["category", "measure"],
+          encode: {
+            x: "category",
+            y: "measure",
+            itemName: "category",
+            tooltip: -1,
+          },
+          label: { show: true, formatter: "{@measure} / {@retired} / {@[1]}" },
+        },
+      },
+      [result],
+      false,
+    )
+    expect(built.problems).toHaveLength(1)
+    expect(built.problems[0].path).toBe("series[0].label")
+    expect(built.problems[0].message).toContain('"retired"')
+    expect(datasetPick(built.option, [result], 0, ["A", 5])).toEqual(
+      pickOf(0, [0], 0),
+    )
+  })
+
+  it("does not draw Footprint with a missing named payload column", () => {
+    const result = rows(
+      [
+        ["desk", "SYMBOL"],
+        ["amount", "DOUBLE"],
+        ["sell", "DOUBLE"],
+      ],
+      [["A", 5, 1]],
+    )
+    const built = buildCustomOption(
+      {
+        series: {
+          type: "custom",
+          renderItem: "footprint",
+          encode: { x: "desk", y: "amount" },
+          itemPayload: { buy: "old_buy", sell: "sell" },
+        },
+      },
+      [result],
+      false,
+    )
+    expect(built.problems[0]?.message).toContain('"old_buy"')
+    expect(built.option.series).toMatchObject([{ data: [] }])
+  })
+
+  it.each([
+    ["tuples", { columns: ["desk", "old"] }],
+    ["column", { column: "old" }],
+    ["items", { name: "desk", value: ["amount", "old"] }],
+    ["tree", { path: ["desk"], value: "amount", color: "old" }],
+    [
+      "lines",
+      { columns: ["amount", "amount", "amount", "amount"], name: "old" },
+    ],
+    ["links", { source: "desk", target: "desk", value: "old" }],
+    ["nodes", { source: "desk", target: "old" }],
+  ])(
+    "does not substitute data for a missing $rows %s column",
+    (shape, fields) => {
+      const result = rows(
+        [
+          ["desk", "SYMBOL"],
+          ["amount", "DOUBLE"],
+        ],
+        [["A", 5]],
+      )
+      const built = buildCustomOption(
+        { series: { type: "line", data: { $rows: { shape, ...fields } } } },
+        [result],
+        false,
+      )
+      expect(built.problems[0]?.severity).toBe("error")
+      expect(built.problems[0]?.message).toContain('"old"')
+      expect(built.plots?.[0]).toMatchObject({ missing: true })
+      expect(built.option.series).toMatchObject([{ data: [] }])
+    },
+  )
+
+  it("drops dependent series when a bound axis or authored dataset source is missing", () => {
+    const result = rows(
+      [
+        ["desk", "SYMBOL"],
+        ["amount", "DOUBLE"],
+      ],
+      [["A", 5]],
+    )
+    const built = buildCustomOption(
+      {
+        xAxis: [
+          {
+            type: "category",
+            data: { $rows: { shape: "column", column: "old" } },
+          },
+          { type: "category" },
+        ],
+        dataset: {
+          id: "detail",
+          dimensions: ["desk", "amount"],
+          source: { $rows: { columns: ["desk", "old"] } },
+        },
+        series: [
+          { type: "bar", data: [5] },
+          { type: "bar", xAxisIndex: 1, datasetId: "detail" },
+          { type: "bar", xAxisIndex: 1, data: [8] },
+        ],
+      },
+      [result],
+      false,
+    )
+    expect(built.plots?.map((plot) => plot.missing ?? false)).toEqual([
+      true,
+      true,
+      false,
+    ])
+    expect(built.option.series).toMatchObject([
+      { data: [] },
+      { data: [] },
+      { data: [8] },
+    ])
+  })
+
+  it("checks named inline encodes and nested $rows values before drawing", () => {
+    const result = rows(
+      [
+        ["desk", "SYMBOL"],
+        ["amount", "DOUBLE"],
+      ],
+      [["A", 5]],
+    )
+    const built = buildCustomOption(
+      {
+        series: [
+          {
+            type: "scatter",
+            dimensions: ["desk", "amount"],
+            data: { $rows: { columns: ["desk", "amount"] } },
+            encode: { x: "desk", y: "previous" },
+          },
+          {
+            type: "gauge",
+            data: [
+              {
+                name: "Amount",
+                value: { $rows: { shape: "value", column: "previous" } },
+              },
+            ],
+          },
+        ],
+      },
+      [result],
+      false,
+    )
+    expect(built.problems.map((problem) => problem.path)).toEqual([
+      "series[1].data[0].value",
+      "series[0].dataset",
+    ])
+    expect(built.plots?.map((plot) => plot.missing)).toEqual([true, true])
+    expect(built.option.series).toMatchObject([{ data: [] }, { data: [] }])
+  })
+
   it("fills $rows placeholders in the shape a series needs", () => {
     // Given
     const flows = rows(

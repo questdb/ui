@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../../utils/questdb/columnBindings"
 // What a click on a chart mark, a component item or a grid cell selects.
 //
 // The rule: a click writes the value of column X in the row(s) the clicked
@@ -155,9 +156,7 @@ export const pickLiteral = (
   const statement = statements[pick.statement]
   if (!statement) return undefined
   const column =
-    bound === undefined
-      ? pick.column
-      : statement.columns.findIndex((c) => c.name === bound)
+    bound === undefined ? pick.column : columnIndexOf(statement.columns, bound)
   if (column === undefined || column < 0 || column >= statement.columns.length)
     return undefined
   const { type, dim } = statement.columns[column]
@@ -183,6 +182,6 @@ export const boundColumnProblem = (
 ): string | undefined =>
   bound === undefined ||
   statements.every((s) => !s) ||
-  statements.some((s) => s?.columns.some((c) => c.name === bound))
+  statements.some((s) => s && columnIndexOf(s.columns, bound) >= 0)
     ? undefined
     : `Click column ${JSON.stringify(bound)} not found.`

@@ -456,9 +456,16 @@ it("counts materialized rows after a transform independently of legend and zoom"
   expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("empty")
 })
 
-it.each([false, true])(
-  "handles a renamed SQL filter column and restores the series when its binding is fixed (companion: %s)",
-  async (withCompanion) => {
+it.each([
+  ["Filter", false],
+  ["Filter", true],
+  ["Sort", false],
+  ["Sort", true],
+  ["Encode", false],
+  ["Encode", true],
+] as const)(
+  "handles a renamed SQL column in %s and recovers (companion: %s)",
+  async (binding, withCompanion) => {
     sizeCharts()
     const from = bars("A", 15)
     const renamed = {
@@ -475,7 +482,13 @@ it.each([false, true])(
         {
           id: "sorted",
           fromDatasetId: "q0",
-          transform: { type: "sort", config: { dimension: 1, order: "asc" } },
+          transform: {
+            type: "sort",
+            config: [
+              { dimension: "label", order: "asc" },
+              { dimension: binding === "Sort" ? column : 1, order: "desc" },
+            ],
+          },
         },
         {
           id: "filtered",
@@ -485,7 +498,12 @@ it.each([false, true])(
             config: {
               and: [
                 { dimension: 1, ">": 0 },
-                { not: { dimension: column, "<": 10 } },
+                {
+                  not: {
+                    dimension: binding === "Filter" ? column : 1,
+                    "<": 10,
+                  },
+                },
               ],
             },
           },
@@ -503,11 +521,11 @@ it.each([false, true])(
     await waitFor(() => expect(barCount(container, 0)).toBe(1))
 
     rerender(chart(initial, renamed))
-    expect(
-      await screen.findByText(
-        /Filter column "amount" was not found in dataset "q0"/,
-      ),
-    ).toBeVisible()
+    const missing =
+      binding === "Encode"
+        ? 'Column "amount" is not in dataset "q0".'
+        : `${binding} column "amount" was not found in dataset "q0".`
+    expect(await screen.findByText(missing, { exact: false })).toBeVisible()
     expect(getRenderReport(BUFFER_ID, "a")?.status).toBe(
       withCompanion ? "drawn" : "refused",
     )
@@ -520,7 +538,9 @@ it.each([false, true])(
 
     rerender(chart(option("renamed"), renamed))
     await waitFor(() => expect(barCount(container, 0)).toBe(1))
-    expect(screen.queryByText(/Filter column/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(missing, { exact: false }),
+    ).not.toBeInTheDocument()
   },
 )
 

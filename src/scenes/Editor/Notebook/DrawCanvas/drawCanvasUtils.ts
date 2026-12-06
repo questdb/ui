@@ -1,3 +1,7 @@
+import {
+  columnIndexOf,
+  missingColumnNames,
+} from "../../../../utils/questdb/columnBindings"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
@@ -5,6 +9,7 @@ import { hasPendingResult } from "../statementIdentity"
 import { normalizeQueryText } from "../../Monaco/utils"
 import type { RenderProblem } from "../renderReports"
 import {
+  CANDLE_ROLES,
   ROLE_COLUMNS,
   ROLE_FIELD,
   isRoleChartType,
@@ -190,7 +195,7 @@ export type DrawResolution = {
 }
 
 export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
-  const col = name != null ? columns.find((c) => c.name === name) : undefined
+  const col = columns[columnIndexOf(columns, name)]
   return col ? classifyColumn(col) : "other"
 }
 
@@ -202,14 +207,13 @@ export const resolveOhlc = (
   columns: ColumnDefinition[],
 ): QueryChart["ohlc"] | undefined => {
   if (qc.type !== "candlestick") return undefined
-  const names = new Set(columns.map((c) => c.name))
-  const allPresent = (o: NonNullable<QueryChart["ohlc"]>) =>
-    names.has(o.open) &&
-    names.has(o.high) &&
-    names.has(o.low) &&
-    names.has(o.close)
-
-  if (qc.ohlc) return allPresent(qc.ohlc) ? qc.ohlc : undefined
+  const saved = qc.ohlc
+  if (saved)
+    return CANDLE_ROLES.every(
+      (role) => columnIndexOf(columns, saved[role]) >= 0,
+    )
+      ? saved
+      : undefined
 
   return findOhlc(groupColumns(columns).numeric)
 }
@@ -226,8 +230,8 @@ export const resolveRoles = (
   if (!isRoleChartType(qc.type)) return undefined
   const saved = qc[ROLE_FIELD[qc.type]] as Record<string, string> | undefined
   if (saved)
-    return ROLE_COLUMNS[qc.type].every(([role]) =>
-      columns.some((col) => col.name === saved[role]),
+    return ROLE_COLUMNS[qc.type].every(
+      ([role]) => columnIndexOf(columns, saved[role]) >= 0,
     )
       ? saved
       : undefined
@@ -242,14 +246,16 @@ const pruneQuery = (
   qc: QueryChart,
   columns: ColumnDefinition[],
 ): QueryChart => {
-  const names = new Set(columns.map((c) => c.name))
   const next: QueryChart = {
     ...qc,
-    yColumns: (Array.isArray(qc.yColumns) ? qc.yColumns : []).filter((n) =>
-      names.has(n),
+    yColumns: (Array.isArray(qc.yColumns) ? qc.yColumns : []).filter(
+      (n) => columnIndexOf(columns, n) >= 0,
     ),
   }
-  if (next.partitionByColumn && !names.has(next.partitionByColumn))
+  if (
+    next.partitionByColumn &&
+    columnIndexOf(columns, next.partitionByColumn) < 0
+  )
     delete next.partitionByColumn
   return next
 }
@@ -312,10 +318,8 @@ export const resolveDraw = (
       idx,
       r,
       inferred,
-      qc:
-        idx === config?.singleQuery && saved
-          ? saved
-          : pruneQuery(saved ?? inferred.chart, r.columns),
+      qc: saved ?? inferred.chart,
+      hasSavedConfig: !!saved,
     }
   })
 
@@ -367,6 +371,12 @@ export const resolveDraw = (
     }
     if ((single !== undefined && single !== it.idx) || !compatible || !enabled)
       return
+    // Prune the render copy only. A transient SQL result must not erase the
+    // saved mappings when the user changes an unrelated setting.
+    const render =
+      single === it.idx && it.hasSavedConfig
+        ? it.qc
+        : pruneQuery(it.qc, it.r.columns)
     renderQueries.push({
       index: it.idx,
       columns: it.r.columns,
@@ -374,7 +384,7 @@ export const resolveDraw = (
       ...(it.r.count > it.r.dataset.length ? { partial: true } : {}),
       xColumn: ownX,
       type: it.qc.type,
-      yColumns: it.qc.yColumns ?? [],
+      yColumns: render.yColumns ?? [],
       ohlc: resolveOhlc(it.qc, it.r.columns),
       roles: resolveRoles(it.qc, it.r.columns, ownX),
       ...(it.qc.colorScale && { colorScale: it.qc.colorScale }),
@@ -384,7 +394,7 @@ export const resolveDraw = (
       percentStack: it.qc.percentStack,
       pieShape: it.qc.pieShape,
       scatter: it.qc.scatter,
-      partitionByColumn: it.qc.partitionByColumn,
+      partitionByColumn: render.partitionByColumn,
       axis: it.qc.axis ?? "left",
       name: it.qc.name,
     })
@@ -522,12 +532,29 @@ export const drawProblems = (
       (config?.singleQuery !== undefined && config.singleQuery !== index)
     )
       return
-    const names = new Set(tab.columns.map((c) => c.name))
+    const missing = (name: string | undefined) =>
+      name !== undefined && columnIndexOf(tab.columns, name) < 0
+    const axis = config?.xColumn
+    const selected = resolution.renderQueries[0]?.index === index
+    const roles = [
+      ...(selected && axis != null ? [[axis, "X-axis"]] : []),
+      [q.partitionByColumn, "partition"],
+      ...(q.type === "candlestick"
+        ? Object.entries(q.ohlc ?? {}).map(([role, column]) => [column, role])
+        : []),
+    ]
+    for (const [name, role] of roles)
+      if (missing(name))
+        problems.push({
+          message: `${tab.label}: ${role} column ${JSON.stringify(name)} is not in the result.`,
+          severity: "warning",
+          structural: true,
+        })
     // Heatmaps, box plots and range bars read their own columns, not y.
     const readsY = !isRoleChartType(q.type) || q.type === "band"
     if (readsY)
       for (const y of q.yColumns ?? [])
-        if (!names.has(y))
+        if (missing(y))
           problems.push({
             message: `${tab.label}: column "${y}" is not in the result and was left out.`,
             severity: "warning",
@@ -535,7 +562,7 @@ export const drawProblems = (
           })
     if (q.type === "scatter")
       for (const c of [q.scatter?.size, q.scatter?.color])
-        if (c !== undefined && !names.has(c))
+        if (missing(c))
           problems.push({
             message: `${tab.label}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
             severity: "warning",
@@ -543,12 +570,15 @@ export const drawProblems = (
           })
     if (!isRoleChartType(q.type)) return
     const saved = q[ROLE_FIELD[q.type]] as Record<string, string> | undefined
-    const missing = Object.values(saved ?? {}).filter((c) => !names.has(c))
+    const missingRoles = missingColumnNames(
+      tab.columns,
+      Object.values(saved ?? {}),
+    )
     const drawn = resolution.renderQueries.find((r) => r.index === index)
     if (!drawn) return
     if (!drawn.roles) {
-      const detail = missing.length
-        ? `Missing ${missing.map((name) => JSON.stringify(name)).join(", ")}.`
+      const detail = missingRoles.length
+        ? `Missing ${missingRoles.map((name) => JSON.stringify(name)).join(", ")}.`
         : `Choose columns for ${ROLE_COLUMNS[q.type].map(([role]) => role).join(", ")}.`
       problems.push({
         message: `${tab.label}: ${detail} Cannot draw ${q.type}.`,

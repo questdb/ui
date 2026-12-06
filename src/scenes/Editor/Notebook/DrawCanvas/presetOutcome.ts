@@ -17,6 +17,7 @@ import {
   type DrawOutcome,
 } from "../drawOutcome"
 import { drawProblems, type DrawResolution } from "./drawCanvasUtils"
+import { missingColumnNames } from "../../../../utils/questdb/columnBindings"
 
 export const NOTHING_TO_DRAW =
   "Nothing to draw: the chart settings select no column of the result."
@@ -102,8 +103,9 @@ const draw = ({
         ? [query.yColumns[0]]
         : Object.values(roles ?? {})),
     ]
-    const missing = mapped.filter(
-      (name) => name && !tab?.columns.some((c) => c.name === name),
+    const missing = missingColumnNames(
+      tab?.columns ?? [],
+      mapped.filter((name): name is string => !!name),
     )
     if (missing.length)
       return {

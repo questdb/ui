@@ -1,3 +1,4 @@
+import { columnIndexesOf } from "../../../../utils/questdb/columnBindings"
 import {
   paletteHueForColor,
   paletteColor,
@@ -148,14 +149,6 @@ const GRID_BOTTOM_WITH_ZOOM = 86
 const CHART_FONT_SIZE = 12
 const BAR_OVERLAY_OPACITY = 0.45
 const X_AXIS_NAME_GAP = 26
-
-const buildColumnIndexMap = (
-  columns: ColumnDefinition[],
-): Map<string, number> => {
-  const m = new Map<string, number>()
-  columns.forEach((c, i) => m.set(c.name, i))
-  return m
-}
 
 const toNumberOrNull = (v: unknown): number | null => {
   if (v === null || v === undefined) return null
@@ -357,7 +350,7 @@ const MAX_POINT = 32
 // Points sized and coloured by columns: [x, y, size, colour] per row.
 const scatterEncoding = (q: ResolvedQuery, notebook?: boolean) => {
   if (q.type !== "scatter" || !q.scatter) return null
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const sizeIdx = q.scatter.size ? idx.get(q.scatter.size) : undefined
   const colorIdx = q.scatter.color ? idx.get(q.scatter.color) : undefined
   if (sizeIdx === undefined && colorIdx === undefined) return null
@@ -469,7 +462,7 @@ const contributorSharesProblem = (
   for (const q of queries) {
     const pie = q.type === "pie"
     if ((!pie && !isPercentStack(q)) || !q.dataset.length) continue
-    const idx = buildColumnIndexMap(q.columns)
+    const idx = columnIndexesOf(q.columns)
     const xIdx = q.xColumn == null ? undefined : idx.get(q.xColumn)
     const metrics = (pie ? q.yColumns.slice(0, 1) : q.yColumns).filter(
       (column) => idx.has(column),
@@ -678,7 +671,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         ? toNumberOrNull(row[xIdx])
         : plotCategory(row[xIdx], ctx)
   const yAxisIndex = q.axis === "right" ? 1 : 0
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   if (xIdx === undefined) return []
   // A point is drawn from its row's x.
@@ -906,7 +899,7 @@ const roleIndexes = (
   q: ResolvedQuery,
   names: readonly string[],
 ): number[] | null => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const out = names.map((role) => {
     const column = q.roles?.[role]
     return column !== undefined ? idx.get(column) : undefined
@@ -917,7 +910,7 @@ const roleIndexes = (
 // The area between two columns (areaRange), with the query's y columns as
 // lines inside it: forecast bands, percentile ranges, min-max envelopes.
 const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const edges = roleIndexes(q, ["lower", "upper"])
   if (xIdx === undefined || !edges) return []
@@ -946,7 +939,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
 
 // A bar from start to end per x: daily high-low, spreads, any range.
 const buildRangeSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const ends = roleIndexes(q, ["start", "end"])
   if (xIdx === undefined || !ends) return []
@@ -1061,7 +1054,7 @@ const buildCandlestickSeries = (
   ctx: SeriesContext,
 ): Series[] => {
   if (!q.ohlc) return []
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const oIdx = idx.get(q.ohlc.open)
   const cIdx = idx.get(q.ohlc.close)
@@ -1162,7 +1155,7 @@ const buildPieChartOption = (
   legend: object,
   context: ChartContext,
 ): EChartsOption => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const yIdx = q.yColumns[0] != null ? idx.get(q.yColumns[0]) : undefined
   if (xIdx === undefined || yIdx === undefined)
@@ -1311,7 +1304,7 @@ const buildHeatmapOption = (
   q: ResolvedQuery,
   { chartText, axisLabel, axisName, context }: StandaloneContext,
 ): EChartsOption => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const roles = roleIndexes(q, ["y", "value"])
   if (xIdx === undefined || !roles) return { tooltip: { textStyle: chartText } }
@@ -1431,7 +1424,7 @@ const buildBoxplotOption = (
   q: ResolvedQuery,
   { chartText, axisLabel, axisName, context, legend }: StandaloneContext,
 ): EChartsOption => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const roles = ["min", "q1", "median", "q3", "max"]
   const boxes = roleIndexes(q, roles)
@@ -1543,7 +1536,7 @@ const buildGanttOption = (
   q: ResolvedQuery,
   { chartText, axisLabel, axisName, legend, context }: StandaloneContext,
 ): EChartsOption => {
-  const idx = buildColumnIndexMap(q.columns)
+  const idx = columnIndexesOf(q.columns)
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const ends = roleIndexes(q, ["start", "end"])
   if (xIdx === undefined || !ends) return { tooltip: { textStyle: chartText } }

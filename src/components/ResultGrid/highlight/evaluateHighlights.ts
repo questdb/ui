@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../utils/questdb/columnBindings"
 import type { ColumnDefinition } from "../../../utils/questdb/types"
 import type { CellValue, ResultGridRow } from "../types"
 import { columnKindOf, type ColumnKind } from "./columnKind"
@@ -101,7 +102,7 @@ const resolveTargets = (
     return kinds.flatMap((kind, index) => (kind === "numeric" ? [index] : []))
   }
   const name = rule.target.name
-  const index = columns.findIndex((column) => column.name === name)
+  const index = columnIndexOf(columns, name)
   return index === -1 ? [] : [index]
 }
 

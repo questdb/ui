@@ -83,8 +83,9 @@ export const customDraw = ({
   const queryError = [...sources].map((i) => statementErrors?.[i]).find(Boolean)
   const hasSources = plots.some(
     (plot) =>
-      plot.inline ||
-      plot.statements.some((i) => (statements[i]?.rows.length ?? 0) > 0),
+      !plot.missing &&
+      (plot.inline ||
+        plot.statements.some((i) => (statements[i]?.rows.length ?? 0) > 0)),
   )
   // Inline or transformed options may have data independently of the SQL.
   const needsRenderer = graphics || hasSources

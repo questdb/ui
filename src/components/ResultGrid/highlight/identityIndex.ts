@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../utils/questdb/columnBindings"
 import type { ColumnDefinition } from "../../../utils/questdb/types"
 import type { ResultGridRow } from "../types"
 
@@ -13,9 +14,7 @@ export const identityColumnIndexes = (
   identityColumns: string[],
 ): number[] | null => {
   if (identityColumns.length === 0) return null
-  const indexes = identityColumns.map((name) =>
-    columns.findIndex((column) => column.name === name),
-  )
+  const indexes = identityColumns.map((name) => columnIndexOf(columns, name))
   return indexes.some((index) => index === -1) ? null : indexes
 }
 
