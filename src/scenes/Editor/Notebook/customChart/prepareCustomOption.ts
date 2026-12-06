@@ -70,17 +70,13 @@ export const checkCustomOption = (
   return problems.slice(0, 50)
 }
 
-/** What the sanitizer changed, and data that did not bind. */
+/** What the sanitizer changed, and data that did not bind. Binding problems
+ * can name result values; only those the builder made from the author's
+ * configuration alone are structural. */
 export const problemsOf = ({
   sanitized,
   built,
 }: PreparedCustomOption): RenderProblem[] => [
   ...sanitized.problems.map(structuralProblem),
-  ...built.problems.map((problem) =>
-    built.plots?.some(
-      ({ missing }, i) => missing && problem.path === `series[${i}].dataset`,
-    )
-      ? structuralProblem(problem)
-      : problem,
-  ),
+  ...built.problems,
 ]

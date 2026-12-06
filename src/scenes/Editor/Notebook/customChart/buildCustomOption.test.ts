@@ -8,6 +8,11 @@ import { pickOf } from "../interactions/selection"
 import { interactionEvents } from "../interactions/chartInteractions"
 import type { StatementRows } from "../visuals/statementRows"
 import { echarts } from "../CellChart/echartsSetup"
+import { renderReportWire } from "../renderReports"
+import { darkTheme } from "../../../../theme"
+import { prepareCustomOption, problemsOf } from "./prepareCustomOption"
+import { customRenderData } from "./customRenderData"
+import { ensureMaps } from "./maps"
 
 const rows = (
   columns: [string, string][],
@@ -1223,4 +1228,264 @@ describe("buildCustomOption", () => {
       ).toBeUndefined()
     })
   })
+})
+
+describe("binding diagnostics on the agent wire", () => {
+  const WITHHELD = "Read permission is required for this drawing detail."
+  const desks = rows(
+    [
+      ["desk", "SYMBOL"],
+      ["pnl", "DOUBLE"],
+    ],
+    [["West", 5]],
+  )
+  const filtered = (dimension: unknown) => ({
+    dataset: {
+      id: "f",
+      fromDatasetId: "q0",
+      transform: { type: "filter", config: { dimension, ">": 0 } },
+    },
+    series: { type: "bar", datasetId: "f", encode: { x: "desk", y: "pnl" } },
+  })
+  const fromRows = (spec: Record<string, unknown>) => ({ $rows: spec })
+
+  it.each([
+    [
+      "an authored encode column",
+      { series: { type: "bar", encode: { x: "desk", y: "retired" } } },
+      'Column "retired" is not in dataset "q0".',
+      true,
+    ],
+    [
+      "an authored filter column",
+      filtered("retired"),
+      'Filter column "retired" was not found in dataset "q0".',
+      true,
+    ],
+    [
+      "an encode column read from the rows",
+      {
+        series: {
+          type: "bar",
+          encode: {
+            x: "desk",
+            y: fromRows({ shape: "column", column: "desk" }),
+          },
+        },
+      },
+      'Column "West" is not in dataset "q0".',
+      false,
+    ],
+    [
+      "a filter column read from the rows",
+      filtered(fromRows({ shape: "value", column: "pnl" })),
+      'Filter column 5 was not found in dataset "q0".',
+      false,
+    ],
+    [
+      "a column of a dataset filled from the rows",
+      {
+        dataset: { id: "d", source: fromRows({ columns: ["desk", "pnl"] }) },
+        series: { type: "bar", datasetId: "d", encode: { x: 0, y: "retired" } },
+      },
+      'Column "retired" is not in dataset "d".',
+      false,
+    ],
+  ])(
+    "shares %s only when the author wrote it",
+    (_, option, message, authored) => {
+      // Given a chart whose series names a column its dataset does not have
+      const prepared = prepareCustomOption(option, {
+        colors: darkTheme.color,
+        statements: [desks],
+        live: false,
+      })
+      const problem = problemsOf(prepared).find(
+        ({ path }) => path === "series[0].dataset",
+      )
+      expect(problem?.message).toContain(message)
+
+      // When agents with and without the 'read' permission read the report
+      const report = {
+        kind: "custom" as const,
+        status: "refused" as const,
+        drawn: {},
+        problems: [problem!],
+        at: Date.now(),
+      }
+      const [withRead] = renderReportWire(report, true).problems
+      const [withoutRead] = renderReportWire(report, false).problems
+
+      // Then only a diagnostic made from the author's configuration alone
+      // reaches a reader without access to results
+      expect(withRead.message).toBe(problem!.message)
+      expect(withoutRead.message).toBe(authored ? problem!.message : WITHHELD)
+    },
+  )
+})
+
+describe("what a drawn custom chart reports", () => {
+  // Five desks with two measures, and three more desks in a second statement.
+  const desks = rows(
+    [
+      ["label", "SYMBOL"],
+      ["a", "DOUBLE"],
+      ["b", "DOUBLE"],
+    ],
+    Array.from({ length: 5 }, (_, i) => [`L${i}`, i + 1, (i + 1) * 2]),
+  )
+  const others = rows(
+    [
+      ["label", "SYMBOL"],
+      ["b", "DOUBLE"],
+    ],
+    [
+      ["M0", 1],
+      ["M1", 2],
+      ["M2", 3],
+    ],
+  )
+  const countries = rows(
+    [
+      ["country", "SYMBOL"],
+      ["v", "DOUBLE"],
+    ],
+    ["France", "Germany", "Spain", "Italy", "Poland"].map((name, i) => [
+      name,
+      i + 1,
+    ]),
+  )
+  const books = rows(
+    [
+      ["region", "SYMBOL"],
+      ["desk", "SYMBOL"],
+      ["pnl", "DOUBLE"],
+    ],
+    ["EU", "US"].flatMap((region) =>
+      ["d1", "d2", "d3"].map((desk, i) => [region, desk, i + 1]),
+    ),
+  )
+  const axes = { xAxis: { type: "category" }, yAxis: { type: "value" } }
+  const bar = (y: string, datasetId = "q0") => ({
+    type: "bar",
+    datasetId,
+    encode: { x: "label", y },
+  })
+  const inline = (type: string, spec: Record<string, unknown>) => ({
+    type,
+    data: { $rows: spec },
+  })
+
+  it.each([
+    [
+      "a world map of five rows",
+      {
+        series: {
+          ...inline("map", { shape: "items", name: "country", value: "v" }),
+          map: "world",
+        },
+      },
+      [countries],
+      { series: 1, datasets: 1, rows: 5 },
+    ],
+    [
+      "two inline lines over one statement",
+      {
+        ...axes,
+        series: [
+          inline("line", { columns: ["label", "a"] }),
+          inline("line", { columns: ["label", "b"] }),
+        ],
+      },
+      [desks],
+      { series: 2, datasets: 1, rows: 5 },
+    ],
+    [
+      "a dataset bar and an inline pie over one statement",
+      {
+        ...axes,
+        series: [
+          bar("a"),
+          inline("pie", { shape: "items", name: "label", value: "b" }),
+        ],
+      },
+      [desks],
+      { series: 2, datasets: 1, rows: 5 },
+    ],
+    [
+      "two dataset bars over one statement",
+      { ...axes, series: [bar("a"), bar("b")] },
+      [desks],
+      { series: 2, datasets: 1, rows: 5 },
+    ],
+    [
+      "a treemap grouping six rows by region and desk",
+      {
+        series: inline("treemap", {
+          shape: "tree",
+          path: ["region", "desk"],
+          value: "pnl",
+        }),
+      },
+      [books],
+      { series: 1, datasets: 1, rows: 6 },
+    ],
+    [
+      "a filter keeping two of five rows",
+      {
+        ...axes,
+        dataset: {
+          id: "high",
+          fromDatasetId: "q0",
+          transform: { type: "filter", config: { dimension: "a", ">": 3 } },
+        },
+        series: bar("a", "high"),
+      },
+      [desks],
+      { series: 1, datasets: 1, rows: 2 },
+    ],
+    [
+      "a dataset bar and an inline pie over two statements",
+      {
+        ...axes,
+        series: [
+          bar("a"),
+          inline("pie", {
+            query: 1,
+            shape: "items",
+            name: "label",
+            value: "b",
+          }),
+        ],
+      },
+      [desks, others],
+      { series: 2, datasets: 2, rows: 8 },
+    ],
+  ])(
+    "counts each SQL row drawn once: %s",
+    async (_, option, statements, expected) => {
+      // Given a chart drawn by ECharts
+      await ensureMaps(["world"])
+      const built = buildCustomOption(option, statements, false)
+      expect(built.problems).toEqual([])
+      const chart = echarts.init(null, undefined, {
+        ssr: true,
+        renderer: "svg",
+        width: 400,
+        height: 300,
+      })
+      try {
+        chart.setOption(built.option)
+
+        // When its report counts what it drew
+        const drawn = customRenderData(chart, built.plots ?? [])
+
+        // Then a SQL row counts once however many series or bindings draw
+        // it, and items ECharts adds itself count as none
+        expect(drawn).toMatchObject(expected)
+      } finally {
+        chart.dispose()
+      }
+    },
+  )
 })

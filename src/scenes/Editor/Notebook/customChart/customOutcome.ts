@@ -87,13 +87,18 @@ export const customDraw = ({
       (plot.inline ||
         plot.statements.some((i) => (statements[i]?.rows.length ?? 0) > 0)),
   )
+  // Graphics stand on their own only in an option that plots no SQL data: a
+  // decoration does not make an empty or failed query a drawn chart.
+  const graphicsOnly =
+    graphics &&
+    !plots.some((plot) => plot.missing || plot.statements.length > 0)
   // Inline or transformed options may have data independently of the SQL.
-  const needsRenderer = graphics || hasSources
+  const needsRenderer = graphicsOnly || hasSources
 
   if (needsRenderer && !materialized)
     return result(notDrawn("waiting", DRAWING), true)
 
-  if (materialized && (materialized.series > 0 || graphics)) {
+  if (materialized && (materialized.series > 0 || graphicsOnly)) {
     const { series, datasets, rows } = materialized
     return result(drawnOutcome({ series, datasets, rows }, problems), true)
   }

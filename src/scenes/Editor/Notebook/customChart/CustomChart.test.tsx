@@ -562,6 +562,50 @@ it("reports an authored graphic even when the option has no series", async () =>
   )
 })
 
+it.each([
+  [
+    "fails",
+    [null],
+    [statementError],
+    "failed",
+    `Query failed: ${statementError}`,
+  ],
+  [
+    "returns no rows",
+    [{ ...bars("A", 10), rows: [] }],
+    [null],
+    "empty",
+    "The query returned no rows.",
+  ],
+  [
+    "no longer has the bound column",
+    [{ ...bars("A", 10), columns: [{ name: "label", type: "SYMBOL" }] }],
+    [null],
+    "refused",
+    'Column "amount" is not in dataset "q0".',
+  ],
+] as [string, (StatementRows | null)[], (string | null)[], string, string][])(
+  "shows why a chart with a heading draws nothing when its query %s",
+  async (_, statements, errors, status, message) => {
+    // Given a bar chart over the SQL with an authored heading
+    sizeCharts()
+    const option = {
+      ...barOption([{ datasetId: "q0" }]),
+      graphic: { elements: [{ type: "text", style: { text: "Desk P&L" } }] },
+    }
+
+    // When its query cannot supply the bars
+    const { container } = renderComponent(
+      customBars(option, statements, errors),
+    )
+
+    // Then the pane and report say why, as without the heading
+    expect(await screen.findByText(message, { exact: false })).toBeVisible()
+    expect(instanceIn(container)).toBeUndefined()
+    expect(getRenderReport(BUFFER_ID, "a")?.status).toBe(status)
+  },
+)
+
 it.each([false, true])(
   "keeps a zoomed custom chart's window across a refresh (linked peer: %s)",
   async (withPeer) => {
