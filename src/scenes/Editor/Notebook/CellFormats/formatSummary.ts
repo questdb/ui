@@ -20,7 +20,7 @@ export const KIND_LABELS: Record<FormatKind, string> = {
 
 export const CELL_VISUAL_LABELS: Record<CellVisual, string> = {
   bar: "Bar, scaled to the column's range",
-  meter: "Meter, share of the column's total",
+  meter: "Meter, absolute value ÷ sum of absolute values",
   sparkline: "Sparkline, for array values",
 }
 

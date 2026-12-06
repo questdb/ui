@@ -10,8 +10,8 @@ import { sparklineSample } from "../../utils/sparklineSample"
 import { toFiniteNumber as toNumber } from "../../utils/values"
 
 // In-cell visuals a column format can ask for: a bar scaled to the column's
-// range, a meter showing the value's share of the column total, or a
-// sparkline drawn from an array value.
+// range, a meter showing the absolute value divided by the sum of the
+// column's absolute values, or a sparkline drawn from an array value.
 
 export type ColumnScale = { min: number; max: number; total: number }
 
