@@ -298,7 +298,6 @@ it.each([
         { statement: 0, status: "ok", rows: 1 },
         { statement: 1, status: "ok", rows: 1 },
       ],
-      drawn: {},
     })
   },
 )

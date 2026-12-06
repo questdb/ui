@@ -193,6 +193,30 @@ describe("render report on the agent wire", () => {
         ],
       })
       expect(JSON.stringify(withoutRead?.statements)).not.toContain("rows")
+      // And neither gets drawn details, nor a note that they are withheld
+      for (const report of [withRead, withoutRead]) {
+        expect(report).not.toHaveProperty("drawn")
+        expect(report).not.toHaveProperty("drawn_withheld")
+      }
+    })
+
+    it("keeps status as the pane's status, apart from the applied option", () => {
+      // Given a pane that shows the chart while ECharts has not applied the
+      // option for the current inputs yet
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind: "custom",
+        status: "drawn",
+        drawn: {},
+        problems: [],
+        custom: { optionApplied: false, statements: [] },
+      })
+
+      // When an agent reads the cell
+      // Then status describes the pane and option_applied the renderer
+      expect(getCell(customCell, true)).toMatchObject({
+        status: "drawn",
+        option_applied: false,
+      })
     })
 
     it("does not claim an applied option for a report of other inputs", () => {
@@ -217,16 +241,34 @@ describe("render report on the agent wire", () => {
       // Then the report waits for a draw of the current inputs
       expect(report).toMatchObject({ status: "waiting", option_applied: false })
       expect(report).not.toHaveProperty("statements")
+      // And, at either access level, has no drawn details
+      for (const waiting of [report, getCell(customCell, false)]) {
+        expect(waiting).toMatchObject({ status: "waiting" })
+        expect(waiting).not.toHaveProperty("drawn")
+        expect(waiting).not.toHaveProperty("drawn_withheld")
+      }
     })
 
-    it("is the only kind that reports an applied option", () => {
+    it("is the only kind that reports an applied option, and the only one without drawn details", () => {
+      // Given a preset chart's report
       setRenderReport(BUFFER_ID, cell.id, {
         kind: "chart",
         status: "drawn",
         drawn: { series: 1 },
         problems: [],
       })
-      expect(getCell(cell, true)).not.toHaveProperty("option_applied")
+
+      // When agents with and without the 'read' permission read the cell
+      const withRead = getCell(cell, true)
+      const withoutRead = getCell(cell, false)
+
+      // Then neither gets option_applied, and drawn details follow read access
+      expect(withRead).not.toHaveProperty("option_applied")
+      expect(withoutRead).not.toHaveProperty("option_applied")
+      expect(withRead).toMatchObject({ drawn: { series: 1 } })
+      expect(withRead).not.toHaveProperty("drawn_withheld")
+      expect(withoutRead).toMatchObject({ drawn_withheld: DRAWN_NEEDS_READ })
+      expect(withoutRead).not.toHaveProperty("drawn")
     })
   })
 

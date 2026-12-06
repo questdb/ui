@@ -249,10 +249,13 @@ export const DRAWN_NEEDS_READ =
 
 export type RenderReportWire = {
   kind: RenderReport["kind"]
+  // What the pane shows. For a custom chart "drawn" means the pane shows the
+  // chart, not that ECharts drew marks: `option_applied` is that separate fact.
   status: DrawStatus
   // Custom charts only (see CustomReportFacts).
   option_applied?: boolean
   statements?: StatementOutcome[]
+  // Built-in kinds only: a custom chart reports no drawn details at all.
   drawn?: RenderReport["drawn"]
   drawn_withheld?: string
   problems: WireProblem[]
@@ -261,7 +264,9 @@ export type RenderReportWire = {
 
 /**
  * A report in the agent wire's snake case. A reader not allowed query results
- * sees only configuration diagnostics in full.
+ * sees only configuration diagnostics in full. A custom chart's report,
+ * including a synthetic waiting one, carries neither `drawn` nor
+ * `drawn_withheld`, whatever the reader's access.
  */
 export const renderReportWire = (
   report: RenderReport,
@@ -269,17 +274,20 @@ export const renderReportWire = (
 ): RenderReportWire => ({
   kind: report.kind,
   status: report.status,
-  ...(report.kind === "custom" && {
-    option_applied: report.custom?.optionApplied ?? false,
-    ...(report.custom && {
-      statements: report.custom.statements.map(({ rows, ...outcome }) =>
-        canReadResults && rows !== undefined ? { ...outcome, rows } : outcome,
-      ),
-    }),
-  }),
-  ...(canReadResults
-    ? { drawn: report.drawn }
-    : { drawn_withheld: DRAWN_NEEDS_READ }),
+  ...(report.kind === "custom"
+    ? {
+        option_applied: report.custom?.optionApplied ?? false,
+        ...(report.custom && {
+          statements: report.custom.statements.map(({ rows, ...outcome }) =>
+            canReadResults && rows !== undefined
+              ? { ...outcome, rows }
+              : outcome,
+          ),
+        }),
+      }
+    : canReadResults
+      ? { drawn: report.drawn }
+      : { drawn_withheld: DRAWN_NEEDS_READ }),
   problems: report.problems.map(
     ({ structural, severity, message, path, wireMessage }) =>
       canReadResults || structural === true
