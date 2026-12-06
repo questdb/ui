@@ -988,6 +988,65 @@ it("reports a world map that could not be loaded", async () => {
   }
 })
 
+it("waits for the world map when a drawn chart is edited to use it", async () => {
+  // Given a drawn custom bar chart, on a page that has not loaded the world map
+  sizeCharts()
+  const statements: (StatementRows | null)[] = [
+    {
+      columns: [
+        { name: "country", type: "SYMBOL" },
+        { name: "v", type: "DOUBLE" },
+      ],
+      rows: [
+        ["France", 1],
+        ["Japan", 2],
+      ],
+    },
+  ]
+  const chart = (rawOption: Record<string, unknown>) => (
+    <CustomChart
+      bufferId={BUFFER_ID}
+      cellId="a"
+      rawOption={rawOption}
+      statements={statements}
+      live={false}
+      isFocused={false}
+    />
+  )
+  const { container, rerender } = renderComponent(
+    chart({
+      xAxis: { type: "category" },
+      yAxis: { type: "value" },
+      series: {
+        type: "bar",
+        datasetId: "q0",
+        encode: { x: "country", y: "v" },
+      },
+    }),
+  )
+  await waitFor(() =>
+    expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("drawn"),
+  )
+  const applied = vi.spyOn(instanceIn(container)!, "setOption")
+
+  // When the same chart is edited to a world map
+  rerender(
+    chart({
+      series: {
+        type: "map",
+        map: "world",
+        data: { $rows: { shape: "items", name: "country", value: "v" } },
+      },
+    }),
+  )
+
+  // Then the map option never reaches ECharts, and the load failure shows
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load the world map",
+  )
+  expect(applied).not.toHaveBeenCalled()
+})
+
 it("keeps a zoomed category chart's window across a remount and an unchanged save", async () => {
   // Given a custom bar chart over categories whose option opens on its last
   // fifth, zoomed by the user

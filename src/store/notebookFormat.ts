@@ -312,6 +312,13 @@ export const sanitizeVisualConfig = (
       isColumnName(value.book.askTotal)
     )
       book.total = value.book.askTotal
+    const picked: unknown = value.book.fromResult
+    if (Array.isArray(picked)) {
+      const fromResult = (["askValue", "bidValue"] as const).filter(
+        (side) => book[side] !== undefined && picked.includes(side),
+      )
+      if (fromResult.length) book.fromResult = fromResult
+    }
     visual.book = book
   }
   if (isRecord(value.columns)) {

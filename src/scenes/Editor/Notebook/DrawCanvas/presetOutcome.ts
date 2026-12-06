@@ -4,6 +4,7 @@ import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import {
   buildPresetChart,
+  drawsHeatmapCell,
   type ChartContext,
 } from "../CellChart/buildEchartsOption"
 import { structuralProblem } from "../renderReports"
@@ -21,6 +22,7 @@ import { missingColumnNames } from "../../../../utils/questdb/columnBindings"
 
 export const NOTHING_TO_DRAW =
   "Nothing to draw: the chart settings select no column of the result."
+export const NO_HEATMAP_CELLS = "No cells to draw: every Cell value is NULL."
 
 export type PresetDrawInput = {
   // The statements that returned rows, and each statement's error (null for
@@ -156,14 +158,25 @@ const draw = ({
       !s.id?.startsWith("guide-slots-") &&
       (s.data?.length || !(s.markLine || s.markArea)),
   )
+  // A heatmap draws a cell only for a numeric reading.
+  const heatmap = resolution.renderQueries[0]?.type === "heatmap"
+  const marks = (s: (typeof series)[number]) =>
+    heatmap
+      ? (s.data ?? []).filter(drawsHeatmapCell).length
+      : (s.data?.length ?? 0)
   // Rows, but no mark drawn from them: a column the settings name is not in
   // the result, or no statement draws a series. A failed statement is the
   // likelier reason when there is one.
-  if (dataSeries.every((s) => (s.data?.length ?? 0) === 0)) {
+  if (dataSeries.every((s) => marks(s) === 0)) {
     if (error)
       return {
         option,
         outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
+      }
+    if (heatmap && dataSeries.length > 0)
+      return {
+        option,
+        outcome: notDrawn("empty", NO_HEATMAP_CELLS, { rest: problems }),
       }
     const lead =
       problems.find((p) => p.severity === "error") ??
@@ -183,7 +196,7 @@ const draw = ({
     outcome: drawnOutcome(
       {
         series: dataSeries.length,
-        points: dataSeries.reduce((n, s) => n + (s.data?.length ?? 0), 0),
+        points: dataSeries.reduce((n, s) => n + marks(s), 0),
         events: (resolution.chart.events ?? []).reduce(
           (n, e) => n + (e.partial ? 0 : e.dataset.length),
           0,

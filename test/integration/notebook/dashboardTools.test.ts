@@ -944,6 +944,82 @@ describe("dispatchTool — dashboard tools", () => {
     ).toMatchObject([{ chart_config: { references: structural } }])
   })
 
+  it("withholds order book side values chosen from the result without read and keeps them on write-back", async () => {
+    // Given an order book whose ask value was chosen from the result and
+    // whose bid value was typed by the author
+    const visual = {
+      type: "orderBook" as const,
+      columns: { price: "price", size: "size" },
+      book: {
+        side: "side",
+        askValue: "chosen-ask",
+        bidValue: "typed-bid",
+        fromResult: ["askValue" as const],
+      },
+    }
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        mode: "draw",
+        chartConfig: { xColumn: null, queries: [], visual },
+      }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+
+    // When agents with and without read access read the cell
+    const sides = (chart: unknown) =>
+      (chart as { visual: { order_book: Record<string, unknown> } }).visual
+        .order_book
+    const reader = mcpClient(SCHEMA_ONLY)
+    const details = parsed(await reader("get_cell", target))
+    const notebook = parsed(
+      await reader("get_notebook_state", { buffer_id: 1 }),
+    )
+    const context = await reader("get_workspace_state", {})
+    const withRead = parsed(await call("get_cell", target))
+
+    // Then only read access sees the chosen value; the typed one is shared
+    for (const chart of [
+      details.chart_config,
+      (notebook.cells as { chart_config: unknown }[])[0].chart_config,
+    ])
+      expect(sides(chart)).toMatchObject({
+        side: "side",
+        ask_value: null,
+        bid_value: "typed-bid",
+      })
+    expect(context.content).toContain('"bid_value":"typed-bid"')
+    expect(context.content).not.toContain("chosen-ask")
+    expect(sides(withRead.chart_config)).toMatchObject({
+      ask_value: "chosen-ask",
+    })
+
+    // When the agent without read access writes the visual back as it read it
+    const writeBack = [
+      () =>
+        reader("set_cell_visual", {
+          ...target,
+          visual: (details.chart_config as { visual: unknown }).visual,
+        }),
+      () =>
+        reader("apply_notebook_state", {
+          buffer_id: 1,
+          cells: [
+            {
+              id: "c",
+              preserve_value: true,
+              chart_config: details.chart_config,
+            },
+          ],
+        }),
+    ]
+    for (const write of writeBack) {
+      const result = await write()
+      // Then the chosen value and its origin stay as saved
+      expect(result.is_error, result.content).not.toBe(true)
+      expect(cellById(state, "c")?.chartConfig?.visual).toEqual(visual)
+    }
+  })
+
   it("round-trips chart references, rejects invalid bands and clears references on request", async () => {
     const { state } = mountLive(1, [
       cell("c", "SELECT 1 volume", { mode: "draw" }),
@@ -1344,59 +1420,71 @@ describe("dispatchTool — dashboard tools", () => {
     },
   )
 
-  it("rejects a missing Line click column once the query result is known", async () => {
-    // Given a Line chart with one returned result
-    const value = "SELECT ts, price FROM trades"
-    const { state } = mountLive(1, [
-      cell("c", value, {
-        mode: "draw",
-        chartConfig: {
-          xColumn: "ts",
-          queries: [{ type: "line", yColumns: ["price"] }],
-        },
-        result: {
-          timestamp: 1,
-          activeResultIndex: 0,
-          results: [
-            {
-              type: "dql",
-              query: value,
+  it.each([
+    { column: "unknown", excluded: [] },
+    { column: "volume", excluded: ["SELECT ts, volume FROM book"] },
+  ])(
+    "rejects a $column Line click column no drawn result returns",
+    async ({ column, excluded }) => {
+      // Given a Line chart with its returned results, any extra one excluded
+      const statements = ["SELECT ts, price FROM trades", ...excluded]
+      const value = statements.join("; ")
+      const { state } = mountLive(1, [
+        cell("c", value, {
+          mode: "draw",
+          chartConfig: {
+            xColumn: "ts",
+            queries: [
+              { type: "line", yColumns: ["price"] },
+              ...excluded.map(() => ({
+                type: "line" as const,
+                yColumns: ["volume"],
+                enabled: false,
+              })),
+            ],
+          },
+          result: {
+            timestamp: 1,
+            activeResultIndex: 0,
+            results: statements.map((query, i) => ({
+              type: "dql" as const,
+              query,
               columns: [
                 { name: "ts", type: "TIMESTAMP" },
-                { name: "price", type: "DOUBLE" },
+                { name: i === 0 ? "price" : "volume", type: "DOUBLE" },
               ],
               dataset: [["2026-01-01T00:00:00Z", 1]],
               count: 1,
-            },
-          ],
-        },
-      }),
-    ])
-    const target = { buffer_id: 1, cell_id: "c" }
-    const { chart_config } = parsed(await call("get_cell", target))
-    const click = { variable: "chosen", column: "unknown" }
-    // When both tool routes attempt to bind an absent column
-    const direct = await call("set_cell_interactions", { ...target, click })
-    const bulk = await call("apply_notebook_state", {
-      buffer_id: 1,
-      cells: [
-        {
-          id: "c",
-          preserve_value: true,
-          chart_config,
-          interactions: { click },
-        },
-      ],
-    })
-    // Then neither changes the saved binding
-    for (const result of [direct, bulk]) {
-      expect(result.is_error).toBe(true)
-      expect(parsed(result).message).toContain(
-        'Column "unknown" is unavailable in the chart results.',
-      )
-    }
-    expect(cellById(state, "c")?.interactions).toBeUndefined()
-  })
+            })),
+          },
+        }),
+      ])
+      const target = { buffer_id: 1, cell_id: "c" }
+      const { chart_config } = parsed(await call("get_cell", target))
+      const click = { variable: "chosen", column }
+      // When both tool routes attempt to bind an absent column
+      const direct = await call("set_cell_interactions", { ...target, click })
+      const bulk = await call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "c",
+            preserve_value: true,
+            chart_config,
+            interactions: { click },
+          },
+        ],
+      })
+      // Then neither changes the saved binding
+      for (const result of [direct, bulk]) {
+        expect(result.is_error).toBe(true)
+        expect(parsed(result).message).toContain(
+          `Column "${column}" is unavailable in the chart results.`,
+        )
+      }
+      expect(cellById(state, "c")?.interactions).toBeUndefined()
+    },
+  )
 
   it("set_notebook_chart_sync stores the setting and clears it when off", async () => {
     // Given

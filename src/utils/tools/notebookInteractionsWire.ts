@@ -5,6 +5,7 @@ import {
 } from "../../scenes/Editor/Monaco/utils"
 import { supportsVisualClick } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import {
+  clickSourcesOf,
   isGuideOnly,
   resolveDraw,
   toExecResult,
@@ -59,6 +60,8 @@ export const chartClickSettingsFor = (
       : [],
   )
   let singleSource = config?.visual ? (config.visual.source ?? 0) : undefined
+  // A combined preset chart: only the statements it draws marks from.
+  let drawnSources: number[] | undefined
   let pie = false
   if (!config?.visual && !config?.custom) {
     const { effectiveConfig, tabs } = resolveDraw(
@@ -76,17 +79,19 @@ export const chartClickSettingsFor = (
       0
     pie = effectiveConfig.queries[anchor]?.type === "pie"
     singleSource = pie ? anchor : config?.singleQuery
+    if (singleSource === undefined)
+      drawnSources = clickSourcesOf(statements, currentResults, config)
   }
-  const sourceResults =
-    singleSource === undefined
-      ? currentResults
-      : currentResults.filter(
-          (result) => result.statementIndex === singleSource,
-        )
+  const sources = singleSource === undefined ? drawnSources : [singleSource]
+  const sourceResults = sources
+    ? currentResults.filter(({ statementIndex }) =>
+        sources.includes(statementIndex),
+      )
+    : currentResults
   const allSourcesKnown =
-    sourceResults.length > 0 &&
-    sourceResults.length ===
-      (singleSource === undefined ? statements.length : 1)
+    singleSource === undefined
+      ? currentResults.length > 0 && currentResults.length === statements.length
+      : sourceResults.length === 1
   if (
     allSourcesKnown &&
     !sourceResults.some(({ columns }) =>

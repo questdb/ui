@@ -552,6 +552,59 @@ describe("buildCustomOption", () => {
     }
   })
 
+  it("picks the clicked row by the values of an unplotted ARRAY column", () => {
+    // Given rows that differ only in, or by the length of, an unplotted array
+    const result: StatementRows = {
+      columns: [
+        { name: "team", type: "SYMBOL" },
+        { name: "amount", type: "DOUBLE" },
+        { name: "history", type: "ARRAY", dim: 1, elemType: "DOUBLE" },
+      ],
+      rows: [
+        ["east", 4, [2, 4]],
+        ["east", 4, [2, 5]],
+        ["east", 4, [2]],
+      ],
+    }
+    const built = buildCustomOption(
+      {
+        xAxis: { type: "category" },
+        yAxis: { type: "value" },
+        series: { type: "bar", encode: { x: "team", y: "amount" } },
+      },
+      [result],
+      false,
+    )
+    const chart = echarts.init(null, undefined, {
+      ssr: true,
+      renderer: "svg",
+      width: 400,
+      height: 300,
+    })
+    try {
+      chart.setOption(built.option)
+      type Model = {
+        getSeriesByIndex(i: number): {
+          getData(): { getRawDataItem(i: number): unknown }
+        }
+      }
+      const data = (chart as unknown as { getModel(): Model })
+        .getModel()
+        .getSeriesByIndex(0)
+        .getData()
+      // When each bar's item, as ECharts hands it to a click, is matched
+      const picks = [0, 1, 2].map((i) => {
+        const item = data.getRawDataItem(i) as unknown[]
+        expect(item[2]).not.toBe(result.rows[i][2])
+        return datasetPick(built.option, [result], 0, item)
+      })
+      // Then each resolves to its own row, never to a partial match
+      expect(picks).toEqual([0, 1, 2].map((r) => pickOf(0, [r], 0)))
+    } finally {
+      chart.dispose()
+    }
+  })
+
   it("uses explicit series dimension aliases while reporting missing label fields", () => {
     const result = rows(
       [

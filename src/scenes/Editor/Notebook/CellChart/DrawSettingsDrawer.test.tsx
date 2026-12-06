@@ -1721,6 +1721,50 @@ describe("draw settings drawer", () => {
     ).toBeVisible()
   })
 
+  it("marks the order book side values that come from the result's suggestions", async () => {
+    // Given an order book over a result whose side column holds two values
+    const book = [
+      {
+        columns: [
+          { name: "side", type: "SYMBOL" },
+          { name: "price", type: "DOUBLE" },
+          { name: "size", type: "DOUBLE" },
+        ],
+        rows: [
+          ["offer", 2, 1],
+          ["bid", 1, 1],
+        ],
+      },
+    ]
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig: { ...effective, visual: { type: "orderBook" } } }}
+        statementsOverride={book}
+        onSave={onSave}
+      />,
+    )
+    const drawer = within(await openDrawer())
+
+    // When the author takes the ask value from the result and types the bid value
+    fireEvent.change(drawer.getByLabelText("Ask side value"), {
+      target: { value: "offer" },
+    })
+    fireEvent.change(drawer.getByLabelText("Bid side value"), {
+      target: { value: "buyers" },
+    })
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+
+    // Then only the value from the result is saved as result data
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(savedOf(onSave).chartConfig.visual?.book).toEqual({
+      side: "side",
+      askValue: "offer",
+      bidValue: "buyers",
+      fromResult: ["askValue"],
+    })
+  })
+
   it.each([
     ["stat", "Tile", ["Label", "Value"]],
     ["gauge", "Metric", ["Label", "Value"]],
@@ -2255,6 +2299,65 @@ describe("draw settings drawer", () => {
       {} as never,
     )
     expect(setVariables).toHaveBeenCalledWith({ selected: "'west'" })
+  })
+
+  it("offers and accepts combined click columns only from statements the chart draws", async () => {
+    // Given a combined Line bound to the volume of its excluded second statement
+    const at = "2026-01-01T00:00:00.000000Z"
+    const results = ["price", "volume"].map((name, i) => ({
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name, type: "DOUBLE" },
+      ],
+      rows: [[at, 11 + i * 22]],
+    }))
+    const chartConfig: ChartConfig = {
+      xColumn: "ts",
+      queries: [
+        { type: "line", yColumns: ["price"] },
+        { type: "line", yColumns: ["volume"], enabled: false },
+      ],
+    }
+    const interactions = { click: { variable: "selected", column: "volume" } }
+    const onSave = vi.fn()
+    const resolution = resolveSettings(chartConfig, results)
+    renderComponent(
+      <Fixture
+        saved={{ chartConfig, interactions }}
+        effectiveOverride={resolution.effectiveConfig}
+        tabsOverride={resolution.tabs}
+        statementsOverride={results}
+        onSave={onSave}
+      />,
+    )
+
+    // When the author opens its click binding
+    const drawer = within(await openDrawer())
+    await userEvent.click(drawer.getByRole("tab", { name: "Interactions" }))
+
+    // Then the saved binding is flagged and only drawn columns are offered
+    expect(drawer.getByRole("status")).toHaveTextContent(
+      'Column "volume" is unavailable in the chart results.',
+    )
+    await userEvent.click(drawer.getByRole("button", { name: /^Set it to:/ }))
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+    ).toEqual(["ts", "price"])
+    await userEvent.keyboard("{Escape}")
+
+    // And a new binding to that column is not saved
+    await chooseSetting(drawer, /^Variable:/, "New variable…")
+    fireEvent.change(drawer.getByPlaceholderText("e.g. symbol"), {
+      target: { value: "picked" },
+    })
+    fireEvent.change(drawer.getByPlaceholderText("e.g. 'BTC'"), {
+      target: { value: "0" },
+    })
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    expect(drawer.getByRole("alert")).toHaveTextContent(
+      'Column "volume" is unavailable in the chart results.',
+    )
+    expect(onSave).not.toHaveBeenCalled()
   })
 
   it.each([

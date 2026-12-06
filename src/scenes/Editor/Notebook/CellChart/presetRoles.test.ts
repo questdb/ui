@@ -25,6 +25,7 @@ import {
   resolveRoles,
 } from "../DrawCanvas/drawCanvasUtils"
 import { interactionEvents } from "../interactions/chartInteractions"
+import { presetDraw } from "../DrawCanvas/presetOutcome"
 import { maxOf, minOf } from "../../../../utils/values"
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
@@ -546,6 +547,71 @@ describe("role chart types", () => {
     expect(option.visualMap).toMatchObject({ min: 4, max: 9 })
     expect(clickWrites(cells, "n", data[0])).toBe("4")
   })
+
+  it.each([
+    [
+      "partly NULL",
+      [
+        [8, "Mon", 4],
+        [9, "Mon", null],
+      ],
+      "drawn",
+      1,
+    ],
+    ["all NULL", [[8, "Mon", null]], "empty", undefined],
+  ] satisfies [string, (string | number | null)[][], string, unknown][])(
+    "reports only the heatmap cells it draws when readings are %s",
+    (_case, dataset, status, points) => {
+      // Given a heatmap result where some or every reading is missing
+      const columns = [
+        col("hour", "INT"),
+        col("day", "SYMBOL"),
+        col("n", "LONG"),
+      ]
+      const results = [
+        {
+          type: "dql" as const,
+          query: "q0",
+          statementIndex: 0,
+          columns,
+          dataset,
+          count: dataset.length,
+        },
+      ]
+      const config = {
+        xColumn: "hour",
+        queries: [
+          {
+            type: "heatmap" as const,
+            yColumns: [],
+            heatmap: { y: "day", value: "n" },
+          },
+        ],
+      }
+
+      // When the notebook draws it
+      const { option, outcome } = presetDraw({
+        results,
+        resolution: resolveDraw(["q0"], results, config),
+        config,
+        statementErrors: undefined,
+        formats: {},
+        context: {},
+      })
+
+      // Then a gap is not a drawn point, and nothing drawn is an empty state
+      expect(outcome.status).toBe(status)
+      expect(outcome.drawn.points).toBe(points)
+      if (status === "empty")
+        expect(outcome.message).toBe(
+          "No cells to draw: every Cell value is NULL.",
+        )
+      // And the axes keep every returned position
+      expect((option.xAxis as { data: unknown[] }).data).toHaveLength(
+        new Set(dataset.map(([hour]) => hour)).size,
+      )
+    },
+  )
 
   it("draws a boxplot from the five columns", () => {
     // Given

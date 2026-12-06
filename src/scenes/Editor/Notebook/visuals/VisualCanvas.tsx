@@ -23,7 +23,8 @@ import { StatTiles } from "./StatTiles"
 import { Bullets } from "./Bullets"
 import { PlanTree } from "./PlanTree"
 import { UptimeBars } from "./UptimeBars"
-import { MAP_NAMES, ensureMaps, isMapLoaded } from "../customChart/maps"
+import { MAP_NAMES } from "../customChart/maps"
+import { useMapStatus } from "../customChart/useMapStatus"
 import type { VisualReportSource } from "../renderReports"
 
 const Fill = styled.div`
@@ -43,27 +44,8 @@ const ChartWithNotice = styled.div`
   }
 `
 
-const useWorldMap = (needed: boolean) => {
-  const [status, setStatus] = React.useState<"ready" | "loading" | "error">(
-    () => (!needed || isMapLoaded(MAP_NAMES[0]) ? "ready" : "loading"),
-  )
-  useEffect(() => {
-    if (!needed || isMapLoaded(MAP_NAMES[0])) {
-      setStatus("ready")
-      return
-    }
-    setStatus("loading")
-    let cancelled = false
-    void ensureMaps([MAP_NAMES[0]]).then(
-      () => !cancelled && setStatus("ready"),
-      () => !cancelled && setStatus("error"),
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [needed])
-  return status
-}
+const WORLD = [MAP_NAMES[0]]
+const NO_MAPS: string[] = []
 
 type Props = {
   bufferId: number
@@ -119,7 +101,7 @@ export const VisualCanvas = ({
   }, [visual.type, chartInstance])
   const theme = useTheme()
   const zoomScope = useMemo(() => ({ bufferId, cellId }), [bufferId, cellId])
-  const mapStatus = useWorldMap(visual.type === "map")
+  const mapStatus = useMapStatus(visual.type === "map" ? WORLD : NO_MAPS)
   const click = interactions?.click
   const clickColumn = click?.column
   // What the visual shows, decided once: the pane draws it and the agent's

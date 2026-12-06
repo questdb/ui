@@ -1278,6 +1278,10 @@ export const spanLabel = (from: unknown, to: unknown): string => {
   return `${a} → ${b} · ${duration}`
 }
 
+/** Whether a heatmap item draws its cell: a missing reading leaves a gap. */
+export const drawsHeatmapCell = (item: unknown): boolean =>
+  Number.isFinite((item as { value?: unknown[] } | null)?.value?.[2])
+
 // Adjacent time slots meet along the row. Leave a fifth of each row
 // empty so the eye can follow one strip across the chart.
 const renderHeatmapStrip: CustomSeriesRenderItem = (_params, api) => {

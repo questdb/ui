@@ -499,6 +499,28 @@ export const resolveDraw = (
 }
 
 /**
+ * The statements whose rows a combined preset chart draws as marks, which a
+ * click binding can read: the ones it renders from the statements that
+ * returned rows. While none returned rows, the ones it would render.
+ */
+export const clickSourcesOf = (
+  statements: string[],
+  results: ChartStatementResult[],
+  config: ChartConfig | undefined,
+): number[] => {
+  const drawn = resolveDraw(
+    statements,
+    successResults(results),
+    config,
+  ).renderQueries
+  return (
+    drawn.length
+      ? drawn
+      : resolveDraw(statements, results, config).renderQueries
+  ).map(({ index }) => index)
+}
+
+/**
  * What a preset chart left out or could not draw, for the agent's render
  * report: statements on another x-axis, missing columns, and types that draw
  * alone next to others.

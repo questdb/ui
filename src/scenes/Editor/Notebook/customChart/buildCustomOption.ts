@@ -1168,6 +1168,15 @@ export const buildCustomOption = (
   return { option, problems, plots, graphicBindings }
 }
 
+// ECharts copies the arrays in a dataset row (an ARRAY column): they match
+// by their elements, every element and in full.
+const sameCell = (drawn: unknown, clicked: unknown): boolean =>
+  Object.is(drawn, clicked) ||
+  (Array.isArray(drawn) &&
+    Array.isArray(clicked) &&
+    drawn.length === clicked.length &&
+    drawn.every((item, k) => sameCell(item, clicked[k])))
+
 /**
  * The pick of a clicked mark of a dataset-bound series: the rows of its
  * statement that hold exactly the clicked row's values (rows that match are
@@ -1188,7 +1197,7 @@ export const datasetPick = (
   const rows: number[] = []
   statement.rows.forEach((row, r) => {
     const drawn = datasetRow(row, numeric)
-    if (drawn.every((cell, k) => Object.is(cell, value[k]))) rows.push(r)
+    if (drawn.every((cell, k) => sameCell(cell, value[k]))) rows.push(r)
   })
   if (rows.length === 0) return undefined
   const column =

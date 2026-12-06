@@ -102,6 +102,7 @@ import {
   parseInteractions,
   parseVisual,
   footprintCandleAuthoringProblem,
+  withSavedBookSides,
   type FormatWire,
   type InteractionsWire,
   type VisualWire,
@@ -1215,12 +1216,20 @@ export const dispatchTool = async (
           )
           if (visualProblem)
             throw new NotebookToolError("validation", visualProblem)
+          const sides = withSavedBookSides(
+            parsed,
+            cell?.chartConfig?.visual,
+            visual?.order_book,
+            perms.read,
+          )
+          if (sides.problem)
+            throw new NotebookToolError("validation", `visual.${sides.problem}`)
           await runTransition(
             buffer_id,
             (parts) =>
               setCellChartConfigTransition(parts, buffer_id, cell_id, {
-                visual: parsed,
-                ...(parsed ? { custom: undefined } : {}),
+                visual: sides.visual,
+                ...(sides.visual ? { custom: undefined } : {}),
               }),
             signal,
             baseline,

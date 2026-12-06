@@ -28,6 +28,8 @@ import {
   STATE_SEVERITIES,
   VISUAL_TYPES,
   type EventColumns,
+  type OrderBookConfig,
+  type OrderBookSide,
   type StateSeverity,
   type VisualColumns,
   type VisualConfig,
@@ -250,6 +252,8 @@ export const parseVisual = (
       fail(`${at}.source must be a statement index (0-based).`)
     visual.source = wire.source
   }
+  // The side values are checked once the saved ones an agent was not shown
+  // are kept (withSavedBookSides).
   if (wire.order_book) {
     const { side, ask_value, bid_value, total } = wire.order_book
     visual.book = {
@@ -258,8 +262,6 @@ export const parseVisual = (
       ...(bid_value != null && { bidValue: bid_value }),
       ...(total && { total }),
     }
-    const problem = orderBookSidesProblem(visual.book)
-    if (problem) fail(`${at}.order_book: ${problem}`)
   }
   if (wire.columns) {
     const columns: VisualColumns = {}
@@ -333,15 +335,59 @@ export const parseVisual = (
   return visual
 }
 
-export const visualToWire = (visual: VisualConfig) => ({
+// ── Order book side values ─────────────────────────────────────────────────
+
+const BOOK_SIDES = [
+  ["askValue", "ask_value"],
+  ["bidValue", "bid_value"],
+] as const
+
+// A side value chosen from the result is result data: read access only.
+const shownBookSide = (
+  book: OrderBookConfig,
+  side: OrderBookSide,
+  canReadResults: boolean,
+) =>
+  canReadResults || !book.fromResult?.includes(side) ? book[side] : undefined
+
+/**
+ * The order book an agent writes, with the saved side values it was not
+ * shown: without read access, a side value chosen from the result is
+ * withheld, so a null keeps it. A value written back unchanged stays one
+ * chosen from the result. Returns a problem when the sides then clash.
+ */
+export const withSavedBookSides = (
+  next: VisualConfig | undefined,
+  saved: VisualConfig | undefined,
+  wire: VisualWire["order_book"] | undefined,
+  canReadResults: boolean,
+): { visual: VisualConfig | undefined; problem?: string } => {
+  const book = next?.type === "orderBook" ? next.book : undefined
+  if (!next || !book) return { visual: next }
+  const savedBook = saved?.type === "orderBook" ? saved.book : undefined
+  const merged: OrderBookConfig = { ...book }
+  const fromResult = BOOK_SIDES.flatMap(([side, key]) => {
+    if (!savedBook?.fromResult?.includes(side)) return []
+    if (!canReadResults && wire?.[key] == null) merged[side] = savedBook[side]
+    return merged[side] === savedBook[side] ? [side] : []
+  })
+  if (fromResult.length) merged.fromResult = fromResult
+  const problem = orderBookSidesProblem(merged)
+  return {
+    visual: { ...next, book: merged },
+    ...(problem && { problem: `order_book: ${problem}` }),
+  }
+}
+
+export const visualToWire = (visual: VisualConfig, canReadResults = false) => ({
   type: visual.type,
   ...(visual.source !== undefined ? { source: visual.source } : {}),
   ...(visual.book
     ? {
         order_book: {
           side: visual.book.side,
-          ask_value: visual.book.askValue,
-          bid_value: visual.book.bidValue,
+          ask_value: shownBookSide(visual.book, "askValue", canReadResults),
+          bid_value: shownBookSide(visual.book, "bidValue", canReadResults),
           total: visual.book.total,
         },
       }

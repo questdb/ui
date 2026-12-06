@@ -216,7 +216,7 @@ export const toChartConfigWire = (
   (canReadResults || !referencesNeedRead(cfg.references))
     ? { references: cfg.references }
     : {}),
-  ...(cfg.visual ? { visual: visualToWire(cfg.visual) } : {}),
+  ...(cfg.visual ? { visual: visualToWire(cfg.visual, canReadResults) } : {}),
   ...(cfg.custom
     ? { custom_option_json: JSON.stringify(cfg.custom.option) }
     : {}),

@@ -23,6 +23,7 @@ import {
 } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
+  clickSourcesOf,
   resolveDraw,
   successResults,
   sharesXAxis,
@@ -325,22 +326,27 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     fieldTabs.find((t) => t.index === activeIndex)?.index ??
     fieldTabs[0]?.index ??
     0
+  const statementResults = useMemo(
+    () =>
+      statements.flatMap((statement, index) =>
+        statement
+          ? [
+              {
+                type: "dql" as const,
+                query: queries[index] ?? "",
+                statementIndex: index,
+                columns: statement.columns,
+                dataset: statement.rows as QueryExecResult["dataset"],
+                count: statement.rows.length + (statement.partial ? 1 : 0),
+              },
+            ]
+          : [],
+      ),
+    [statements, queries],
+  )
   const previews = useMemo(() => {
     if (!open || section !== "chart" || draft.kind !== "chart") return
-    const results = successResults(
-      statements.map((statement, index) =>
-        statement
-          ? {
-              type: "dql" as const,
-              query: queries[index] ?? "",
-              statementIndex: index,
-              columns: statement.columns,
-              dataset: statement.rows as QueryExecResult["dataset"],
-              count: statement.rows.length + (statement.partial ? 1 : 0),
-            }
-          : null,
-      ),
-    )
+    const results = successResults(statementResults)
     const { chart, renderQueries } = resolveDraw(
       queries,
       results,
@@ -359,7 +365,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     draft.kind,
     chartControls,
     queries,
-    statements,
+    statementResults,
     single,
     color,
   ])
@@ -579,11 +585,29 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     : draft.kind === "chart"
       ? single
       : undefined
-  const clickColumns =
-    clickSource === undefined
-      ? columns
-      : (statements[clickSource]?.columns ?? tabAt(clickSource)?.columns ?? [])
   const click = draft.interactions?.click
+  // A combined chart's click reads the statements it draws marks from.
+  const combinedClick =
+    draft.kind === "chart" &&
+    clickSource === undefined &&
+    (click !== undefined || section === "interactions")
+  const clickSources = useMemo(
+    () =>
+      combinedClick
+        ? clickSourcesOf(queries, statementResults, chartControls)
+        : undefined,
+    [combinedClick, queries, statementResults, chartControls],
+  )
+  const clickColumns =
+    clickSource !== undefined
+      ? (statements[clickSource]?.columns ?? tabAt(clickSource)?.columns ?? [])
+      : clickSources
+        ? columnsAndSamplesOf(
+            statements.map((statement, index) =>
+              clickSources.includes(index) ? statement : null,
+            ),
+          ).columns
+        : columns
   const clickSourceKnown =
     clickSource === undefined
       ? statements.length > 0 &&

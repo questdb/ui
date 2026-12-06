@@ -1558,6 +1558,7 @@
             },
             "order_book": {
               "type": ["object", "null"],
+              "description": "Without read access, an ask_value or bid_value chosen from the query result is withheld. Send null to keep it.",
               "additionalProperties": false,
               "properties": {
                 "side": {
@@ -2770,6 +2771,7 @@
                       },
                       "order_book": {
                         "type": ["object", "null"],
+                        "description": "Without read access, an ask_value or bid_value chosen from the query result is withheld. Send null to keep it.",
                         "additionalProperties": false,
                         "properties": {
                           "side": {

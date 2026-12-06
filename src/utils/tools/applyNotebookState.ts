@@ -56,6 +56,7 @@ import {
   parseInteractions,
   parseVisual,
   footprintCandleAuthoringProblem,
+  withSavedBookSides,
   type FormatWire,
   type InteractionsWire,
   type VisualWire,
@@ -581,6 +582,20 @@ export const dispatchApplyNotebookState = async (
             "validation",
             `cells[${index}].chart_config.visual: ${visualProblem}`,
           )
+        if (next.chartConfig?.visual) {
+          const sides = withSavedBookSides(
+            next.chartConfig.visual,
+            live?.chartConfig?.visual,
+            wire.chart_config?.visual?.order_book,
+            perms.read,
+          )
+          if (sides.problem)
+            throw new NotebookToolError(
+              "validation",
+              `cells[${index}].chart_config.visual.${sides.problem}`,
+            )
+          next.chartConfig = { ...next.chartConfig, visual: sides.visual }
+        }
         const savedRefs = live?.chartConfig?.references
         if (
           !perms.read &&

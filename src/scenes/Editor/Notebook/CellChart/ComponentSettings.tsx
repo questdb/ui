@@ -3,7 +3,12 @@ import React, { useMemo } from "react"
 import styled from "styled-components"
 import { ArrowRightIcon } from "@phosphor-icons/react"
 import { Checkbox, Input, Text, TextButton } from "../../../../components"
-import type { VisualColumns, VisualConfig, OrderBookConfig } from "./chartTypes"
+import type {
+  VisualColumns,
+  VisualConfig,
+  OrderBookConfig,
+  OrderBookSide,
+} from "./chartTypes"
 import { StateMappingSettings } from "./StateMappingSettings"
 import { HierarchyGroups } from "./HierarchyGroups"
 import { CountryDirectory, CountryFieldHelp } from "./CountryFieldHelp"
@@ -233,6 +238,21 @@ export const ComponentSettings: React.FC<Props> = ({
   }, [statements, main, sideName])
   const updateBook = (patch: Partial<OrderBookConfig>) =>
     onChange({ ...editable, book: { ...book!, ...patch } })
+  // A side value that is one of the result's suggestions is result data.
+  const setSideValue = (side: OrderBookSide, value: string) => {
+    const fromResult = (["askValue", "bidValue"] as const).filter((s) =>
+      s === side ? sideValues.includes(value) : book?.fromResult?.includes(s),
+    )
+    const { fromResult: _previous, ...rest } = book!
+    onChange({
+      ...editable,
+      book: {
+        ...rest,
+        [side]: value,
+        ...(fromResult.length && { fromResult }),
+      },
+    })
+  }
   const field = (
     label: string,
     value: string | undefined,
@@ -413,7 +433,7 @@ export const ComponentSettings: React.FC<Props> = ({
               <Input
                 list={sideList}
                 value={book[key] ?? (key === "askValue" ? "sell" : "buy")}
-                onChange={(e) => updateBook({ [key]: e.target.value })}
+                onChange={(e) => setSideValue(key, e.target.value)}
               />
             </Field>
           ))}

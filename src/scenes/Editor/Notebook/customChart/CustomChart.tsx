@@ -18,7 +18,8 @@ import { useReportOutcome } from "../drawOutcome"
 import type { VisualReportSource } from "../renderReports"
 import { DrawOutcomePane } from "../DrawOutcomePane"
 import { datasetPick } from "./buildCustomOption"
-import { ensureMaps, isMapLoaded, mapsUsedBy } from "./maps"
+import { mapsUsedBy } from "./maps"
+import { useMapStatus } from "./useMapStatus"
 import { prepareCustomOption } from "./prepareCustomOption"
 import { customDraw } from "./customOutcome"
 import { customRenderData, type CustomRenderData } from "./customRenderData"
@@ -124,34 +125,8 @@ export const CustomChart = ({
     drawnRef.current = { option: built.option, statements }
   }, [built, statements])
   const option = built.option as EChartsOption
-  // Keyed by the map names, so a data refresh does not reload (or retry a
-  // failed load of) the same maps.
-  const neededMapsKey = useMemo(
-    () => mapsUsedBy(built.option).join("\n"),
-    [built],
-  )
-  const neededMaps = useMemo(
-    () => (neededMapsKey === "" ? [] : neededMapsKey.split("\n")),
-    [neededMapsKey],
-  )
-  const [mapStatus, setMapStatus] = useState<"loading" | "error" | "ready">(
-    () => (neededMaps.every(isMapLoaded) ? "ready" : "loading"),
-  )
-  useEffect(() => {
-    if (neededMaps.every(isMapLoaded)) {
-      setMapStatus("ready")
-      return
-    }
-    setMapStatus("loading")
-    let cancelled = false
-    void ensureMaps(neededMaps).then(
-      () => !cancelled && setMapStatus("ready"),
-      () => !cancelled && setMapStatus("error"),
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [neededMaps])
+  const neededMaps = useMemo(() => mapsUsedBy(built.option), [built])
+  const mapStatus = useMapStatus(neededMaps)
 
   // The renderer applied this option: what the pane needs to choose between
   // the chart and its empty state. The report says only that it was applied.

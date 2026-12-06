@@ -258,11 +258,16 @@ export type VisualColumns = {
   text?: string
 }
 
+export type OrderBookSide = "askValue" | "bidValue"
+
 export type OrderBookConfig = {
   side?: string
   askValue?: string
   bidValue?: string
   total?: string
+  // Side values chosen from the result's side column: result data, which
+  // agents without read access do not see.
+  fromResult?: OrderBookSide[]
 }
 
 export const orderBookSidesProblem = (book: OrderBookConfig | undefined) => {
