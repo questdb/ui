@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { QWP_COLUMN_TYPE, QWP_INTERVAL_UNIT } from "@questdb/browser-client"
+import {
+  QWP_COLUMN_TYPE,
+  QWP_INTERVAL_UNIT,
+  type QwpResultValue,
+} from "@questdb/browser-client"
 import {
   cellFormatter,
   columnDefinition,
@@ -12,6 +16,7 @@ import {
   formatUuid,
   QwpUnsupportedColumnError,
   shortestFloat32,
+  type ExecCell,
 } from "./format"
 
 const big = (value: string | number) => BigInt(value)
@@ -242,6 +247,147 @@ describe("cells", () => {
       QwpUnsupportedColumnError,
     )
   })
+})
+
+type ColumnType = keyof typeof QWP_COLUMN_TYPE
+
+// A value as QuestDB sends it over QWP, and the cell `/exec` sends for it.
+type Cell = [qwp: QwpResultValue, exec: ExecCell]
+
+// A value and the NULL of each column type, as QuestDB returned them over QWP
+// and over `/exec` (`src=con`) for the same SQL. QuestDB has no NULL BOOLEAN,
+// BYTE or SHORT. No SQL returns a LONG array: `/exec` writes its elements as
+// numbers (ArrayTypeDriver.appendLongFromArrayToSink).
+const cellsByType: Record<ColumnType, { value: Cell; nullValue?: Cell }> = {
+  BOOLEAN: { value: [true, true] },
+  BYTE: { value: [-128, -128] },
+  SHORT: { value: [-32768, -32768] },
+  INT: { value: [-2147483647, -2147483647], nullValue: [null, null] },
+  LONG: {
+    value: [big("9007199254740993"), "9007199254740993"],
+    nullValue: [null, null],
+  },
+  FLOAT: { value: [0.10000000149011612, 0.1], nullValue: [null, null] },
+  DOUBLE: { value: [-1.5e300, -1.5e300], nullValue: [null, null] },
+  SYMBOL: { value: ["sym", "sym"], nullValue: [null, null] },
+  TIMESTAMP: {
+    value: [big("1704164645123456"), "2024-01-02T03:04:05.123456Z"],
+    nullValue: [null, null],
+  },
+  DATE: {
+    value: [big("1704164645123"), "2024-01-02T03:04:05.123Z"],
+    nullValue: [null, null],
+  },
+  UUID: {
+    value: [
+      { low: big("4919150517987661141"), high: big("1229782938533638963") },
+      "11111111-2222-3333-4444-555555555555",
+    ],
+    nullValue: [null, null],
+  },
+  LONG256: {
+    value: [
+      { words: [big(1), big(2), big(0), big(0)] },
+      "0x020000000000000001",
+    ],
+    nullValue: [null, ""],
+  },
+  GEOHASH: {
+    value: [{ bits: big(27364744), precisionBits: 25 }, "u33d8"],
+    nullValue: [null, null],
+  },
+  VARCHAR: { value: ["vc ✓", "vc ✓"], nullValue: [null, null] },
+  TIMESTAMP_NANOS: {
+    value: [big("1704164645123456789"), "2024-01-02T03:04:05.123456789Z"],
+    nullValue: [null, null],
+  },
+  DOUBLE_ARRAY: {
+    value: [
+      { dimensions: [2, 2], values: [1.5, 2, 3, 4.5] },
+      [
+        [1.5, 2],
+        [3, 4.5],
+      ],
+    ],
+    nullValue: [null, null],
+  },
+  LONG_ARRAY: {
+    value: [{ dimensions: [2], values: [big(7), big(-9)] }, [7, -9]],
+    nullValue: [null, null],
+  },
+  DECIMAL64: {
+    value: [{ unscaled: big(-1234), scale: 2 }, "-12.34"],
+    nullValue: [null, null],
+  },
+  DECIMAL128: {
+    value: [
+      { unscaled: big("1234567890123456789"), scale: 6 },
+      "1234567890123.456789",
+    ],
+    nullValue: [null, null],
+  },
+  DECIMAL256: {
+    value: [
+      {
+        unscaled: big("-1234567890123456789012345678901234567890"),
+        scale: 20,
+      },
+      "-12345678901234567890.12345678901234567890",
+    ],
+    nullValue: [null, null],
+  },
+  // The zero char is CHAR's NULL.
+  CHAR: { value: ["z", "z"], nullValue: ["\u0000", ""] },
+  // QWP queries leave the bytes out, so a value arrives empty.
+  BINARY: { value: [new Uint8Array(0), []], nullValue: [null, []] },
+  IPV4: { value: [-1062731519, "192.168.1.1"], nullValue: [null, null] },
+  INTERVAL: {
+    value: [
+      {
+        lo: big("1704164645123456"),
+        hi: big("1704164645987654"),
+        unit: QWP_INTERVAL_UNIT.MICROS,
+      },
+      "('2024-01-02T03:04:05.123Z', '2024-01-02T03:04:05.987Z')",
+    ],
+    nullValue: [null, null],
+  },
+  // The type of the NULL literal has no other value.
+  NULL: { value: [null, null] },
+  STRING: { value: ["st ✓", "st ✓"], nullValue: [null, null] },
+}
+
+// Every type the QWP client names, so that a type it adds fails here until it
+// has a row above.
+describe("cells of every column type", () => {
+  const types = Object.keys(QWP_COLUMN_TYPE) as ColumnType[]
+  const nullCases = types.flatMap((type) => {
+    const nullValue = cellsByType[type]?.nullValue
+    return nullValue ? [[type, ...nullValue] as const] : []
+  })
+
+  it.each(types)("formats a %s value as /exec sends it", (type) => {
+    // Given a value of the type as QuestDB sends it over QWP
+    const [value, exec] = cellsByType[type].value
+
+    // When the console formats it
+    const cell = format(QWP_COLUMN_TYPE[type], value)
+
+    // Then it is the cell /exec sends for the same value
+    expect(cell).toStrictEqual(exec)
+  })
+
+  it.each(nullCases)(
+    "formats a %s NULL as /exec sends it",
+    (type, value, exec) => {
+      // Given the NULL of the type as QuestDB sends it over QWP
+      // When the console formats it
+      const cell = format(QWP_COLUMN_TYPE[type], value)
+
+      // Then it is the cell /exec sends for a NULL
+      expect(cell).toStrictEqual(exec)
+    },
+  )
 })
 
 describe("INTERVAL cells", () => {
