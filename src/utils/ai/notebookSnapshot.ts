@@ -1,3 +1,7 @@
+import { checkCustomOption } from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
+import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
+import { lightColors } from "../../theme"
+import { readNotice, readResult } from "../tools/agentReadPolicy"
 import {
   getController,
   type CellRefreshView,
@@ -24,6 +28,7 @@ import { normalizeVariables } from "../../scenes/Editor/Notebook/declareUtils"
 import {
   agentCellPaneDimensions,
   agentCellPresentation,
+  configuredAgentCellPresentation,
 } from "../../scenes/Editor/Notebook/cellSizing"
 import type { CellResultStatus } from "../../scenes/Editor/Notebook/resultHydration/cellResultHydration"
 import { getCellRunStatus, type RunStatus } from "./runStatus"
@@ -44,6 +49,7 @@ import { writableSetting } from "../tools/notebookSettingsWire"
 import {
   currentRenderReport,
   renderReportWire,
+  restrictedRenderReport,
   type ReportFrameVersion,
   type RenderReportWire,
 } from "../../scenes/Editor/Notebook/renderReports"
@@ -91,8 +97,8 @@ export type ChartConfigWire = {
   custom_option_json?: string
 }
 
-// Structural data only — previews ≤ 120 chars, error summaries ≤ 200 chars.
-// Never includes columns/rows/count from query results.
+// Stored notebook configuration and, only with Read, compact runtime summaries.
+// Query datasets themselves are never part of the notebook snapshot.
 export type NotebookContextCell = {
   id: string
   preview: string
@@ -123,6 +129,9 @@ export type NotebookContextCell = {
   refreshing?: true
   last_refresh_error?: string
   auto_refresh_blocked?: "contains_write"
+  read_withheld?: string
+  current_references?: ChartConfig["references"]
+  current_order_book_sides?: { ask_value?: string; bid_value?: string }
   grid?: { x: number; y: number; w: number }
 }
 
@@ -135,9 +144,9 @@ export type NotebookContextSnapshot =
       // Absent when the notebook has no configured default.
       auto_refresh_default?: AutoRefresh
       maximized_cell_id: string | null
-      variables?: Array<
-        { name: string; value: string } | { name: string; value_withheld: true }
-      >
+      variables?: Array<{ name: string; value: string | null; authored?: true }>
+      current_variable_values?: Record<string, string>
+      read_withheld?: string
       chart_sync?: { crosshair: "off" | "line" | "tooltip"; zoom: boolean }
       cells: NotebookContextCell[]
     }
@@ -168,10 +177,7 @@ const escapeNewlines = (s: string): string => s.replace(/\n/g, "\\n")
 const preview = (value: string): string =>
   escapeNewlines(truncate(value, PREVIEW_MAX))
 
-export const toChartConfigWire = (
-  cfg: ChartConfig,
-  canReadResults = false,
-): ChartConfigWire => ({
+export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
   x_column: cfg.xColumn,
   queries: cfg.queries.map((q) =>
     q == null
@@ -212,15 +218,29 @@ export const toChartConfigWire = (
   ...(cfg.scatterColorScales?.length && {
     scatter_color_scales: cfg.scatterColorScales,
   }),
-  ...(cfg.references?.length &&
-  (canReadResults || !referencesNeedRead(cfg.references))
+  ...(cfg.references?.length && !referencesNeedRead(cfg.references)
     ? { references: cfg.references }
     : {}),
-  ...(cfg.visual ? { visual: visualToWire(cfg.visual, canReadResults) } : {}),
+  ...(cfg.visual ? { visual: visualToWire(cfg.visual) } : {}),
   ...(cfg.custom
     ? { custom_option_json: JSON.stringify(cfg.custom.option) }
     : {}),
 })
+
+const currentProtectedChartSettings = (cfg: ChartConfig | undefined) => {
+  const book = cfg?.visual?.book
+  return {
+    ...(referencesNeedRead(cfg?.references) && {
+      current_references: cfg?.references,
+    }),
+    ...(book && {
+      current_order_book_sides: {
+        ask_value: book.askValue,
+        bid_value: book.bidValue,
+      },
+    }),
+  }
+}
 
 const highlightConfigWire = (
   cell: NotebookCell,
@@ -277,15 +297,20 @@ const buildCell = (
   canReadResults: boolean,
 ): NotebookContextCell => {
   const dimensions = agentCellPaneDimensions(cell)
-  const presentation = agentCellPresentation(cell, resultStatus)
+  const presentation = canReadResults
+    ? agentCellPresentation(cell, resultStatus)
+    : configuredAgentCellPresentation(cell)
   const out: NotebookContextCell = {
     id: cell.id,
     preview: preview(cell.value),
     editor_height: dimensions.editorHeight,
     result_height: dimensions.resultHeight,
     ...presentation,
-    ...lastRunSummary(cell),
-    ...refreshFields(refreshState?.get(cell.id)),
+    ...readResult(canReadResults, () => ({
+      ...lastRunSummary(cell),
+      ...refreshFields(refreshState?.get(cell.id)),
+      ...currentProtectedChartSettings(cell.chartConfig),
+    })),
   }
   if (cell.value.length > PREVIEW_MAX) {
     out.preview_truncated = true
@@ -296,7 +321,7 @@ const buildCell = (
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
   const chartConfig = cell.chartConfig
   if (chartConfig && Array.isArray(chartConfig.queries)) {
-    out.chart_config = toChartConfigWire(chartConfig, canReadResults)
+    out.chart_config = toChartConfigWire(chartConfig)
   }
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
@@ -331,10 +356,9 @@ export const buildSnapshot = async (
   }
   const view = controller ? await controller.readView() : meta.view
   const refreshState = controller?.readRefreshState?.()
-  const resultStatusOf = await loadNotebookResultStatusReader(
-    bufferId,
-    controller,
-  )
+  const resultStatusOf = canReadResults
+    ? await loadNotebookResultStatusReader(bufferId, controller)
+    : () => "unrequested" as const
   const cells: NotebookCell[] = view.cells
   const settings: NotebookSettings = view.settings ?? {}
   const maximizedCellId = view.maximizedCellId ?? null
@@ -346,6 +370,7 @@ export const buildSnapshot = async (
 
   const out: NotebookContextSnapshot = {
     status: "ok",
+    ...readNotice(canReadResults),
     buffer_id: bufferId,
     label: meta.label,
     layout_mode: layoutMode,
@@ -368,10 +393,15 @@ export const buildSnapshot = async (
   const variables = normalizeVariables(settings.variables)
   if (variables.length > 0) {
     out.variables = variables.map(({ name, value, valueAuthored }) =>
-      canReadResults || valueAuthored
-        ? { name, value }
-        : { name, value_withheld: true },
+      valueAuthored ? { name, value, authored: true } : { name, value: null },
     )
+    if (canReadResults) {
+      out.current_variable_values = Object.fromEntries(
+        variables
+          .filter((v) => !v.valueAuthored)
+          .map(({ name, value }) => [name, value]),
+      )
+    }
   }
   if (settings.chartSync) out.chart_sync = settings.chartSync
   return out
@@ -421,18 +451,23 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
       snap.maximized_cell_id ? JSON.stringify(snap.maximized_cell_id) : "null"
     }`,
   )
+  if (snap.read_withheld) lines.push(`  read_withheld: ${snap.read_withheld}`)
   if (snap.chart_sync)
     lines.push(`  chart_sync: ${stringifyForPromptContext(snap.chart_sync)}`)
   if (snap.variables && snap.variables.length > 0) {
     lines.push("  variables:")
     for (const variable of snap.variables) {
       const text =
-        "value" in variable
-          ? JSON.stringify(sanitizeForPromptContext(variable.value))
-          : "(value withheld; read permission required)"
+        variable.value == null
+          ? "(keep the current value)"
+          : JSON.stringify(sanitizeForPromptContext(variable.value))
       lines.push(`    ${sanitizeForPromptContext(variable.name)}: ${text}`)
     }
   }
+  if (snap.current_variable_values)
+    lines.push(
+      `  current_variable_values: ${stringifyForPromptContext(snap.current_variable_values)}`,
+    )
   lines.push("  cells:")
   for (const c of snap.cells) {
     lines.push(`    - id: ${c.id}`)
@@ -459,6 +494,14 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
         `      chart_config: ${stringifyForPromptContext(contextChartConfig(c.chart_config))}`,
       )
     }
+    if (c.current_references)
+      lines.push(
+        `      current_references: ${stringifyForPromptContext(c.current_references)}`,
+      )
+    if (c.current_order_book_sides)
+      lines.push(
+        `      current_order_book_sides: ${stringifyForPromptContext(c.current_order_book_sides)}`,
+      )
     if (c.highlight_config) {
       lines.push(
         `      highlight_config: ${stringifyForPromptContext(c.highlight_config)}`,
@@ -497,7 +540,10 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
 }
 
 // Empty digest returns "" so the block is omitted entirely.
-export const formatDigest = (digest: UserActionDigest): string => {
+export const formatDigest = (
+  digest: UserActionDigest,
+  canRead = true,
+): string => {
   const parts: string[] = []
   if (digest.added.size > 0)
     parts.push(`  added: [${Array.from(digest.added).join(", ")}]`)
@@ -505,7 +551,9 @@ export const formatDigest = (digest: UserActionDigest): string => {
     parts.push(`  deleted: [${Array.from(digest.deleted).join(", ")}]`)
   if (digest.edited.size > 0)
     parts.push(`  edited: [${Array.from(digest.edited).join(", ")}]`)
-  if (digest.ran.size > 0) {
+  if (digest.ran.size > 0 && !canRead)
+    parts.push(`  ran: [${Array.from(digest.ran.keys()).join(", ")}]`)
+  if (digest.ran.size > 0 && canRead) {
     const entries = Array.from(digest.ran.entries())
       .map(([id, status]) => `${id}: ${status}`)
       .join(", ")
@@ -580,6 +628,7 @@ const runStatusOf = (
 }
 
 export type NotebookCellSummary = {
+  read_withheld?: string
   id: string
   name?: string
   preview: string
@@ -594,6 +643,7 @@ export type NotebookCellSummary = {
 }
 
 export type NotebookCellDetails = {
+  read_withheld?: string
   id: string
   value: string
   truncated?: true
@@ -607,6 +657,8 @@ export type NotebookCellDetails = {
   result_height: number | "auto" | null
   view: AgentCellView | null
   chart_config?: ChartConfigWire | null
+  current_references?: ChartConfig["references"]
+  current_order_book_sides?: { ask_value?: string; bid_value?: string }
   // What the cell's chart last drew and what went wrong (mounted notebooks).
   render_report?: RenderReportWire
   formats?: unknown
@@ -625,6 +677,7 @@ export const summarizeCells = (
   cells: NotebookCell[],
   refreshState: ReadonlyMap<string, CellRefreshView> | undefined,
   resultStatusOf: (cellId: string) => CellResultStatus,
+  canReadResults = false,
 ): NotebookCellSummary[] =>
   cells.map((cell) => {
     const summary: NotebookCellSummary = {
@@ -634,9 +687,14 @@ export const summarizeCells = (
           ? cell.value
           : `${cell.value.slice(0, 117)}...`,
       position: cell.position,
-      mode: agentCellPresentation(cell, resultStatusOf(cell.id)).mode,
-      last_run_status: runStatusOf(cell).status,
-      ...refreshFields(refreshState?.get(cell.id)),
+      mode: (canReadResults
+        ? agentCellPresentation(cell, resultStatusOf(cell.id))
+        : configuredAgentCellPresentation(cell)
+      ).mode,
+      ...readResult(canReadResults, () => ({
+        last_run_status: runStatusOf(cell).status,
+        ...refreshFields(refreshState?.get(cell.id)),
+      })),
     }
     if (cell.name) summary.name = cell.name
     if (cell.type === "markdown") summary.type = "markdown"
@@ -670,19 +728,27 @@ export const serializeCell = (
   }
   const truncated = !getFullContent && cell.value.length > CELL_VALUE_MAX
   const value = truncated ? cell.value.slice(0, CELL_VALUE_MAX) : cell.value
-  const run = runStatusOf(cell)
   const dimensions = agentCellPaneDimensions(cell)
-  const presentation = agentCellPresentation(cell, resultStatus)
+  const presentation = canReadResults
+    ? agentCellPresentation(cell, resultStatus)
+    : configuredAgentCellPresentation(cell)
   const out: NotebookCellDetails = {
     id: cell.id,
     value,
     position: cell.position,
-    last_run_status: run.status,
-    last_run_error: run.error,
+    ...readNotice(canReadResults),
+    ...readResult(canReadResults, () => {
+      const run = runStatusOf(cell)
+      return {
+        last_run_status: run.status,
+        last_run_error: run.error,
+        ...refreshFields(refreshState?.get(cell.id)),
+        ...currentProtectedChartSettings(cell.chartConfig),
+      }
+    }),
     editor_height: dimensions.editorHeight,
     result_height: dimensions.resultHeight,
     ...presentation,
-    ...refreshFields(refreshState?.get(cell.id)),
   }
   if (truncated) {
     out.truncated = true
@@ -692,17 +758,33 @@ export const serializeCell = (
   if (cell.type === "markdown") out.type = "markdown"
   if (cell.autoRefresh !== undefined) out.auto_refresh = cell.autoRefresh
   if (cell.chartConfig && Array.isArray(cell.chartConfig.queries))
-    out.chart_config = toChartConfigWire(cell.chartConfig, canReadResults)
+    out.chart_config = toChartConfigWire(cell.chartConfig)
   const highlightConfig = highlightConfigWire(cell)
   if (highlightConfig) out.highlight_config = highlightConfig
   Object.assign(out, cellDashboardWire(cell))
-  const report = currentRenderReport(
-    bufferId,
-    cell,
-    variables,
-    savedFrameVersion,
-  )
-  if (report) out.render_report = renderReportWire(report, canReadResults)
+  if (canReadResults) {
+    const report = currentRenderReport(
+      bufferId,
+      cell,
+      variables,
+      savedFrameVersion,
+    )
+    if (report) out.render_report = renderReportWire(report, true)
+  } else if (cell.mode === "draw") {
+    const custom = cell.chartConfig?.visual
+      ? undefined
+      : cell.chartConfig?.custom
+    out.render_report = restrictedRenderReport(
+      cell.chartConfig?.visual ? "visual" : custom ? "custom" : "chart",
+      custom
+        ? checkCustomOption(
+            custom.option,
+            lightColors,
+            getQueriesFromText(cell.value).length,
+          )
+        : [],
+    )
+  }
   return withWritableSettings(out)
 }
 
@@ -766,12 +848,13 @@ export const formatNotebookContextPrefix = (
   snap: NotebookContextSnapshot | null,
   digest: UserActionDigest | undefined,
   workspace?: WorkspaceInfo,
+  canRead = true,
 ): string => {
   const out: string[] = []
   if (workspace) out.push(formatWorkspace(workspace))
   if (snap) out.push(formatSnapshot(snap))
   if (digest) {
-    const d = formatDigest(digest)
+    const d = formatDigest(digest, canRead)
     if (d) out.push(d)
   }
   if (out.length === 0) return ""

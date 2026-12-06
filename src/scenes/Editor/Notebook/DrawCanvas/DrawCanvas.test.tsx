@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { READ_DETAILS_WITHHELD } from "../../../../utils/tools/agentReadPolicy"
 import React, { useLayoutEffect } from "react"
 import type { EChartsType } from "echarts"
 import { act, screen, within } from "@testing-library/react"
@@ -315,15 +316,18 @@ describe("DrawCanvas render report", () => {
       // When the notebook draws this result
       renderComponent(ui(cell))
 
-      // Then the static refusal appears once in each serialized report.
+      // Then the local refusal is visible and only Read includes it in a report.
       const chart = type === "pie" ? "a pie" : "a 100% stack"
       const message = `Q1: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
       expect(screen.getByRole("status")).toHaveTextContent(message)
-      for (const read of [false, true]) {
-        const report = getCell(cell, read).render_report
-        expect(report?.status).toBe("refused")
-        expect(report?.problems).toEqual([{ severity: "error", message }])
-      }
+      const report = getCell(cell, true).render_report
+      expect(report?.status).toBe("refused")
+      expect(report?.problems).toEqual([{ severity: "error", message }])
+      expect(getCell(cell, false).render_report).toEqual({
+        kind: "chart",
+        read_withheld: READ_DETAILS_WITHHELD,
+        problems: [],
+      })
     },
   )
 

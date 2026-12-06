@@ -1,3 +1,4 @@
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
@@ -2124,7 +2125,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         buffer_id: 1,
         layout_mode: null,
         maximized_cell_id: null,
-        variables,
+        variables: variables.map((v) => ({ ...v, authored: true })),
         cells: [{ value: "SELECT @x FROM trades WHERE ts > @from_ts" }],
       },
       makeClient(),
@@ -3025,7 +3026,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("allows add_cell with run=true and SELECT when read and write are both denied", async () => {
-    mountLive(1)
+    const { runCell } = mountLive(1)
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1", run: true },
@@ -3039,8 +3040,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       }),
     )
     expect(res.is_error).toBeFalsy()
-    const parsed = JSON.parse(res.content) as { ran?: boolean }
-    expect(parsed.ran).toBe(true)
+    expect(runCell).toHaveBeenCalledOnce()
+    expect(JSON.parse(res.content)).toMatchObject({
+      read_withheld: READ_DETAILS_WITHHELD,
+    })
+    expect(JSON.parse(res.content)).not.toHaveProperty("ran")
   })
 
   it("skips add_cell run when the cell contains DDL/DML — the cell is still added", async () => {

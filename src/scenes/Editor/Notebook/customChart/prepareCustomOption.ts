@@ -7,7 +7,11 @@ import {
   type OptionProblem,
   type SanitizedOption,
 } from "./sanitizeOption"
-import { buildCustomOption, type BuiltCustomOption } from "./buildCustomOption"
+import {
+  authoredDatasetProblems,
+  buildCustomOption,
+  type BuiltCustomOption,
+} from "./buildCustomOption"
 import { MAP_NAMES } from "./mapNames"
 import { enforceSinks } from "./sinks"
 
@@ -57,6 +61,7 @@ export const prepareCustomOption = (
 export const checkCustomOption = (
   raw: Record<string, unknown>,
   colors: ColorShape,
+  statementCount?: number,
 ): OptionProblem[] => {
   const sanitized = sanitizeOption(raw, {
     colors,
@@ -67,6 +72,8 @@ export const checkCustomOption = (
   enforceSinks(sanitized.option, (path, message, severity = "warning") => {
     problems.push({ path, message, severity })
   })
+  if (statementCount !== undefined)
+    problems.push(...authoredDatasetProblems(sanitized.option, statementCount))
   return problems.slice(0, 50)
 }
 

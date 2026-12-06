@@ -37,7 +37,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Get the runtime details/statistics of a specific table, materialized view, view or live view",
+    "description": "Get the configuration of a specific table, materialized view, view or live view. Runtime statistics and row counts require Read.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -75,7 +75,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Validate the syntax correctness of a SQL query using QuestDB's SQL syntax validator. All generated SQL queries should be validated using this tool before responding to the user.",
+    "description": "Validate the syntax correctness of a SQL query using QuestDB's SQL syntax validator. All generated SQL queries should be validated using this tool before responding to the user. Read is required for detailed database validation errors.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -222,7 +222,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "List the cells in a notebook. Returns id, type, short preview (≤120 chars), position, mode, and last-run status. Mode is the presented result kind: `run` for a table result, `draw` for a chart, and null for editor-only/markdown cells. Three fields are LIVE-ONLY — present only while the notebook is open in the console, so absence never means \"not refreshing\" or \"not blocked\": `refreshing: true` while a refresh is in flight (the visible rows are still the previous round's), `last_refresh_error` when the last round left a failure, and `auto_refresh_blocked: \"contains_write\"` on cells auto-refresh will not run. `last_run_status` is unrelated to these: it stays the outcome of the last completed RUN, and a refresh never changes it. No cell data values.",
+    "description": "List the cells in a notebook. Returns id, type, short preview (≤120 chars), position, mode, and last-run status. Mode is the presented result kind: `run` for a table result, `draw` for a chart, and null for editor-only/markdown cells. Three fields are LIVE-ONLY — present only while the notebook is open in the console, so absence never means \"not refreshing\" or \"not blocked\": `refreshing: true` while a refresh is in flight (the visible rows are still the previous round's), `last_refresh_error` when the last round left a failure, and `auto_refresh_blocked: \"contains_write\"` on cells auto-refresh will not run. `last_run_status` is unrelated to these: it stays the outcome of the last completed RUN, and a refresh never changes it. No cell data values. With Read off, mode reflects stored settings and runtime details are withheld.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -241,7 +241,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Get full details of a cell (value, kind via `type`, editor_height/result_height, view, chart config, last-run status + trimmed error). Height values are fixed CSS pixels or \"auto\". `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `type:\"markdown\"` marks a prose cell whose `value` is markdown source; SQL cells omit `type`. Without the 'read' permission it never includes query result data. A draw cell's `render_report` lists the problems found while drawing and, with 'read', what its chart drew (`drawn`: counts, and values such as a gauge's reading); without 'read', `drawn_withheld` stands in for `drawn` and result-dependent diagnostic details are withheld. A custom chart (set_cell_custom_chart) reports neither `drawn` nor `drawn_withheld`, with or without 'read' (result-dependent diagnostic details still need 'read'): `option_applied` says whether ECharts applied its option for the current results and settings, which does not mean it drew marks, and `statements` lists each settled statement's outcome by index from 0 (`ok`, `empty` or `error`, regardless of the option's filters; `rows`, how many rows it returned, needs 'read'); its `status` is the pane's, so `drawn` means the pane shows the chart, not that marks were drawn. `render_report.status` says whether the chart is drawn, waiting (a draw is pending: its query is loading or its SQL was just edited; read the cell again), empty (the query returned no rows), failed (a statement or the world map failed), blocked (a write query, or SQL that could not be classified), cancelled (the user stopped it) or refused (rows it cannot draw: missing columns, a row-capped result it needs whole); when it is not drawn, the first problem describes the pane's status, subject to read access. By default the value is capped at 4 KB; a capped response carries `truncated: true` and `full_length`. A truncated value is NOT the cell's real content — NEVER write it back (update_cell / apply_notebook_state value); re-read with get_full_content: true first, or keep the cell with preserve_value: true.",
+    "description": "Get full details of a cell (value, kind via `type`, editor_height/result_height, view, chart config, last-run status + trimmed error). Height values are fixed CSS pixels or \"auto\". `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `type:\"markdown\"` marks a prose cell whose `value` is markdown source; SQL cells omit `type`. Without the 'read' permission it never includes query result data. A draw cell's `render_report` lists the problems found while drawing and, with 'read', what its chart drew (`drawn`: counts, and values such as a gauge's reading); without 'read', `read_withheld` indicates that pane status, drawing details and dynamic diagnostics are withheld. Authoring diagnostics based on stored configuration can still be shown. A custom chart (set_cell_custom_chart) reports no `drawn` counts. With Read, `option_applied` says whether ECharts applied its option for the current results and settings, which does not mean it drew marks, and `statements` lists each settled statement's outcome by index from 0 (`ok`, `empty` or `error`, regardless of the option's filters; `rows`, how many rows it returned, needs 'read'); its `status` is the pane's, so `drawn` means the pane shows the chart, not that marks were drawn. `render_report.status` says whether the chart is drawn, waiting (a draw is pending: its query is loading or its SQL was just edited; read the cell again), empty (the query returned no rows), failed (a statement or the world map failed), blocked (a write query, or SQL that could not be classified), cancelled (the user stopped it) or refused (rows it cannot draw: missing columns, a row-capped result it needs whole); when it is not drawn, the first problem describes the pane's status, subject to read access. By default the value is capped at 4 KB; a capped response carries `truncated: true` and `full_length`. A truncated value is NOT the cell's real content — NEVER write it back (update_cell / apply_notebook_state value); re-read with get_full_content: true first, or keep the cell with preserve_value: true. Under no Read, read_withheld indicates withheld execution and observed pane details. Writable protected chart values are null to preserve them. Their values are in current_references or current_order_book_sides only with Read.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -266,7 +266,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell result rows or counts. Notebook variables have a name and SQL expression value. Without read permission, only explicitly authored expressions are shared; selections and older assignments of unknown origin return value_withheld:true instead of value. Use variables:null in apply_notebook_state to preserve them. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
+    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell result rows or counts. Without Read, execution and refresh details are withheld, and view/mode describe stored settings. The writable variables list returns value:null for clicked or legacy values. With Read, those expressions are shown separately in current_variable_values. Writable protected chart settings similarly return null to keep; current_references and current_order_book_sides are Read-only inspection fields. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -284,7 +284,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Append a cell to the notebook. Returns the new cell id and, if run=true, a per-query status array with the same semantics as run_cell (reads run in parallel; an invalid statement is skipped with its error). Writes are never auto-run: a cell containing DDL/DML comes back `{ ran: false, skipped: true }`. You never see query rows or column data. Set type:\"markdown\" to add a prose cell instead of a SQL cell — its `sql` field then carries the markdown source, it is rendered (never executed), and `run` is ignored.",
+    "description": "Append a cell to the notebook. Returns the new cell id and, if run=true, a per-query status array with the same semantics as run_cell (reads run in parallel; an invalid statement is skipped with its error). Writes are never auto-run: a cell containing DDL/DML comes back `{ ran: false, skipped: true }`. You never see query rows or column data. Set type:\"markdown\" to add a prose cell instead of a SQL cell — its `sql` field then carries the markdown source, it is rendered (never executed), and `run` is ignored. Without Read, added cells still execute locally when eligible, but the outcome is withheld with read_withheld.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -427,7 +427,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Execute a SQL cell. A cell whose statements are all reads runs them in PARALLEL: one failure skips nothing, and a statement the server rejects at validation is skipped with its validation error as that statement's result. A cell containing any DDL/DML runs sequentially instead, and a failure stops the remaining statements. Returns `{ success, queryCount, results: string[] }`, where each `results` entry is `\"success\"`, `\"cancelled\"`, or `\"ERROR: <message>\"`, in source order. You do NOT see columns, rows, or values — call run_query if you need data. `success` is true only when every statement reached `\"success\"`. This is the ONLY path that executes agent-initiated DDL/DML in a cell (apply_notebook_state and add_cell never auto-run writes) — it requires the 'write' permission and the user's consent. A markdown cell is never executed: the response is `{ ran: false, skipped: true, note: <reason> }`.",
+    "description": "Execute a SQL cell. A cell whose statements are all reads runs them in PARALLEL: one failure skips nothing, and a statement the server rejects at validation is skipped with its validation error as that statement's result. A cell containing any DDL/DML runs sequentially instead, and a failure stops the remaining statements. Returns `{ success, queryCount, results: string[] }`, where each `results` entry is `\"success\"`, `\"cancelled\"`, or `\"ERROR: <message>\"`, in source order. You do NOT see columns, rows, or values — call run_query if you need data. `success` is true only when every statement reached `\"success\"`. This is the ONLY path that executes agent-initiated DDL/DML in a cell (apply_notebook_state and add_cell never auto-run writes) — it requires the 'write' permission and the user's consent. A markdown cell is never executed: the response is `{ ran: false, skipped: true, note: <reason> }`. Without Read, the SQL may still run in the console, while the response withholds execution details with read_withheld.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -505,7 +505,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Resize a cell using semantic pane dimensions in CSS pixels and choose its pane view. Every input field is required by strict tool calling: pass null to preserve the current setting. Pass \"auto\" for a height to restore automatic sizing, or a number to pin it. For SQL/draw cells, view accepts editor, result, or editor_result. view \"editor\" is DESTRUCTIVE: it discards the cell's result and snapshot and clears its presented mode — the same gesture as toggling off the table or chart in the UI; the response then carries mode:null and result_discarded:true. The stored result/editor_result arrangement is kept for the next result. A cell with nothing to show reports view \"editor\" and mode null. Markdown has no pane-view state: it reports `view`, `mode`, and `result_height` as null; editor_height sizes its rendered content, while result_height and view are ignored — keep them null. Use 86px for a polished markdown title. Preset charts need at least 296px; components, custom chart options, and tables need at least 100px. No pane may exceed 2400px.",
+    "description": "Resize a cell using semantic pane dimensions in CSS pixels and choose its pane view. Every input field is required by strict tool calling: pass null to preserve the current setting. Pass \"auto\" for a height to restore automatic sizing, or a number to pin it. For SQL/draw cells, view accepts editor, result, or editor_result. view \"editor\" is DESTRUCTIVE: it discards the cell's result and snapshot and clears its presented mode — the same gesture as toggling off the table or chart in the UI; the response then carries mode:null and result_discarded:true. The stored result/editor_result arrangement is kept for the next result. A cell with nothing to show reports view \"editor\" and mode null. Markdown has no pane-view state: it reports `view`, `mode`, and `result_height` as null; editor_height sizes its rendered content, while result_height and view are ignored — keep them null. Use 86px for a polished markdown title. Preset charts need at least 296px; components, custom chart options, and tables need at least 100px. No pane may exceed 2400px. Observed result state and result_discarded require Read.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1114,7 +1114,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set or clear the highlight rules of a run-mode cell's result grids (trend coloring): flash cells that moved up or down since the previous refresh, color threshold breaches, band values into steps, or shade a range. One config per cell, applied to every statement's grid by column name; a grid without the column is not affected. Replaces the whole config (PUT). `highlight_config: null` clears it. Typical watchlist: identity_columns [\"symbol\"], rules [{kind:\"previous\",column:\"price\",op:\"gt\",color:\"green\"},{kind:\"previous\",column:\"price\",op:\"lt\",color:\"red\"}]. Pair with set_cell_autorefresh so the grid ticks. Colors are hue names (theme-aware): red, teal, amber, lime, orange, purple, green, pink, blue, olive; red and green are the loss/gain pair.",
+    "description": "Set or clear the highlight rules of a run-mode cell's result grids (trend coloring): flash cells that moved up or down since the previous refresh, color threshold breaches, band values into steps, or shade a range. One config per cell, applied to every statement's grid by column name; a grid without the column is not affected. Replaces the whole config (PUT). `highlight_config: null` clears it. Typical watchlist: identity_columns [\"symbol\"], rules [{kind:\"previous\",column:\"price\",op:\"gt\",color:\"green\"},{kind:\"previous\",column:\"price\",op:\"lt\",color:\"red\"}]. Pair with set_cell_autorefresh so the grid ticks. Colors are hue names (theme-aware): red, teal, amber, lime, orange, purple, green, pink, blue, olive; red and green are the loss/gain pair. Without Read, validation of displayed result columns is deferred.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1558,7 +1558,7 @@
             },
             "order_book": {
               "type": ["object", "null"],
-              "description": "Without read access, an ask_value or bid_value chosen from the query result is withheld. Send null to keep it.",
+              "description": "Ask and Bid map values from the selected side column. Null or omitted keeps the saved value. Use clear_ask_value or clear_bid_value to restore the default. Without Read, change both sides together or keep both.",
               "additionalProperties": false,
               "properties": {
                 "side": {
@@ -1569,6 +1569,12 @@
                 },
                 "bid_value": {
                   "type": ["string", "null"]
+                },
+                "clear_ask_value": {
+                  "type": ["boolean", "null"]
+                },
+                "clear_bid_value": {
+                  "type": ["boolean", "null"]
                 },
                 "total": {
                   "type": ["string", "null"]
@@ -1921,7 +1927,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set a notebook variable when someone clicks an item in a preset chart, visual, custom chart, or run-mode grid. Cells whose SQL uses @variable refresh with the new value. Bullet bars and Query plan do not support click bindings. Set click to null to clear the binding. Declare the variable with a default in apply_notebook_state `variables` to give dependent cells a value before the first click.",
+    "description": "Set a notebook variable when someone clicks an item in a preset chart, visual, custom chart, or run-mode grid. Cells whose SQL uses @variable refresh with the new value. Bullet bars and Query plan do not support click bindings. Set click to null to clear the binding. Declare the variable with a default in apply_notebook_state `variables` to give dependent cells a value before the first click. Without Read, validation of displayed result columns is deferred.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2075,7 +2081,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (`queries:[]` leaves per-statement series on automatic settings); formats, interactions and grid_mode are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it).",
+    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (`queries:[]` leaves per-statement series on automatic settings); formats, interactions and grid_mode are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it). Without Read, result-dependent run details and results_cleared are withheld. Null or omitted references keeps saved guides, and an empty array clears them.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2115,12 +2121,17 @@
                 "type": "string"
               },
               "value": {
-                "type": "string"
+                "type": ["string", "null"],
+                "description": "Authored SQL expression to set, or null to preserve the current value by name."
+              },
+              "authored": {
+                "type": ["boolean", "null"],
+                "description": "True only for a new expression supplied by the author. Leave null when keeping a value from a snapshot."
               }
             },
-            "required": ["name", "value"]
+            "required": ["name"]
           },
-          "description": "Ordered notebook-scoped global variables to be referenced as @var in the query (the DECLARE block surfaced in the Variables popover). Each item is {\"name\": \"from\", \"value\": \"dateadd('d', -7, now())\"}; names have no leading '@'. Order matters: if one variable references another, place the dependency first and the dependent variable later. SELECT, WITH … SELECT, EXPLAIN and INSERT … SELECT read these variables; INSERT … VALUES, UPDATE, CREATE TABLE AS SELECT and view definitions do not. In those, declare inside the statement's own SELECT, e.g. `CREATE TABLE t AS (DECLARE @x := … SELECT …)` or `WITH c AS (DECLARE @x := … SELECT …) UPDATE t SET a = c.v FROM c`. Pass null to preserve current; pass [] to clear all."
+          "description": "Ordered notebook-scoped global variables to be referenced as @var in the query (the DECLARE block surfaced in the Variables popover). Each item is {\"name\": \"from\", \"value\": \"dateadd('d', -7, now())\"}; names have no leading '@'. Order matters: if one variable references another, place the dependency first and the dependent variable later. SELECT, WITH … SELECT, EXPLAIN and INSERT … SELECT read these variables; INSERT … VALUES, UPDATE, CREATE TABLE AS SELECT and view definitions do not. In those, declare inside the statement's own SELECT, e.g. `CREATE TABLE t AS (DECLARE @x := … SELECT …)` or `WITH c AS (DECLARE @x := … SELECT …) UPDATE t SET a = c.v FROM c`. Pass null to preserve the list; pass [] to clear all. For an unchanged entry pass its name with value:null. Only set authored:true for an expression supplied by the author."
         },
         "cells": {
           "type": "array",
@@ -2771,7 +2782,7 @@
                       },
                       "order_book": {
                         "type": ["object", "null"],
-                        "description": "Without read access, an ask_value or bid_value chosen from the query result is withheld. Send null to keep it.",
+                        "description": "Ask and Bid map values from the selected side column. Null or omitted keeps the saved value. Use clear_ask_value or clear_bid_value to restore the default. Without Read, change both sides together or keep both.",
                         "additionalProperties": false,
                         "properties": {
                           "side": {
@@ -2782,6 +2793,12 @@
                           },
                           "bid_value": {
                             "type": ["string", "null"]
+                          },
+                          "clear_ask_value": {
+                            "type": ["boolean", "null"]
+                          },
+                          "clear_bid_value": {
+                            "type": ["boolean", "null"]
                           },
                           "total": {
                             "type": ["string", "null"]

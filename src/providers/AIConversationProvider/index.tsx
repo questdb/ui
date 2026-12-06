@@ -695,6 +695,7 @@ export const AIConversationProvider: React.FC<{
       const rejectionMessage: ConversationMessage = {
         id: crypto.randomUUID(),
         role: "user",
+        readAccess: latestMessage.readAccess,
         content: `User rejected your latest change. Please use the previous version as the base for future modifications.`,
         timestamp: Date.now(),
         hideFromUI: true,
@@ -1118,6 +1119,7 @@ export const AIConversationProvider: React.FC<{
           addMessage({
             id: crypto.randomUUID(),
             role: "user" as const,
+            readAccess: message.readAccess,
             content: `User accepted your SQL change. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
             timestamp: Date.now(),
             hideFromUI: true,

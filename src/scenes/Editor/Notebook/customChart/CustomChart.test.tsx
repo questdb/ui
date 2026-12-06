@@ -396,7 +396,7 @@ it("refuses a removed dataset without substituting an unrelated query", () => {
   )
   expect(screen.getByText(/Dataset "q1" was not found/)).toBeVisible()
   expect(instanceIn(container)).toBeUndefined()
-  const report = renderReportWire(getRenderReport(BUFFER_ID, "a")!, false)
+  const report = renderReportWire(getRenderReport(BUFFER_ID, "a")!, true)
   expect(report.status).toBe("refused")
   expect(report.problems[0]?.message).toContain('Dataset "q1" was not found')
 })
@@ -663,7 +663,7 @@ it("names a quoted statement index instead of blaming a healthy query", async ()
   ).not.toBeInTheDocument()
   expect(instanceIn(container)).toBeUndefined()
   const report = getRenderReport(BUFFER_ID, "a")!
-  expect(renderReportWire(report, false)).toMatchObject({
+  expect(renderReportWire(report, true)).toMatchObject({
     status: "refused",
     problems: [
       { path: "graphic.elements[1].style.text", severity: "error", message },
@@ -752,16 +752,13 @@ it.each([
       option_applied: true,
       statements: [{ statement: 0, status: "ok", rows: 1 }, outcome],
     })
-    // The note names only the option and the statement: shared without read
-    expect(renderReportWire(report, false).problems).toContainEqual({
+    expect(renderReportWire(report, true).problems).toContainEqual({
       path,
       message: notice,
       severity: "warning",
     })
-    expect(renderReportWire(report, false).statements).toEqual([
-      { statement: 0, status: "ok" },
-      { statement: 1, status: (outcome as { status: string }).status },
-    ])
+    expect(renderReportWire(report, false).problems).toEqual([])
+    expect(renderReportWire(report, false)).not.toHaveProperty("statements")
   },
 )
 
@@ -979,13 +976,12 @@ it("reports a world map that could not be loaded", async () => {
     "Could not load the world map. Reload the console to try again."
   expect(await screen.findByRole("alert")).toHaveTextContent(message)
 
-  // Then both readers see the same configuration-only error on the wire.
+  // The loader outcome belongs to the current pane and is restricted.
   const report = getRenderReport(BUFFER_ID, "a")!
-  for (const canReadResults of [false, true]) {
-    expect(renderReportWire(report, canReadResults).problems).toEqual([
-      { path: "", message, severity: "error" },
-    ])
-  }
+  expect(renderReportWire(report, true).problems).toEqual([
+    { path: "", message, severity: "error" },
+  ])
+  expect(renderReportWire(report, false).problems).toEqual([])
 })
 
 it("waits for the world map when a drawn chart is edited to use it", async () => {

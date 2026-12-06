@@ -22,7 +22,7 @@ import { missingColumnNames } from "../../../../utils/questdb/columnBindings"
 
 export const NOTHING_TO_DRAW =
   "Nothing to draw: the chart settings select no column of the result."
-export const NO_HEATMAP_CELLS = "No cells to draw: every Cell value is NULL."
+export const NO_HEATMAP_CELLS = "No numeric cell values to draw."
 
 export type PresetDrawInput = {
   // The statements that returned rows, and each statement's error (null for

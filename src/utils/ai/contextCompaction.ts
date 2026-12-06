@@ -139,6 +139,7 @@ export async function compactConversationIfNeeded(
   options: { model?: string; aiAssistantSettings?: AiAssistantSettings } = {},
   abortSignal?: AbortSignal,
 ): Promise<CompactionResult> {
+  if (abortSignal?.aborted) return { wasCompacted: false }
   const compactionThreshold = aiProvider.contextWindow - 50_000
   const allMessages: ConversationMessage[] = [
     ...conversationHistory,
@@ -166,6 +167,7 @@ export async function compactConversationIfNeeded(
       messages: apiMessages,
       systemPrompt,
       model: options.model ?? "",
+      abortSignal,
     })
   } catch {
     console.error(
@@ -174,7 +176,7 @@ export async function compactConversationIfNeeded(
     return { wasCompacted: false }
   }
 
-  if (estimatedTokens <= compactionThreshold) {
+  if (abortSignal?.aborted || estimatedTokens <= compactionThreshold) {
     return { wasCompacted: false }
   }
 
@@ -212,7 +214,7 @@ async function compactConversationInternal(
   settings?: AiAssistantSettings,
   abortSignal?: AbortSignal,
 ): Promise<CompactionResult> {
-  if (messages.length === 0) {
+  if (messages.length === 0 || abortSignal?.aborted) {
     return { wasCompacted: false }
   }
 

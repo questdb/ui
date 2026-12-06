@@ -238,21 +238,10 @@ export const ComponentSettings: React.FC<Props> = ({
   }, [statements, main, sideName])
   const updateBook = (patch: Partial<OrderBookConfig>) =>
     onChange({ ...editable, book: { ...book!, ...patch } })
-  // A side value that is one of the result's suggestions is result data.
-  const setSideValue = (side: OrderBookSide, value: string) => {
-    const fromResult = (["askValue", "bidValue"] as const).filter((s) =>
-      s === side ? sideValues.includes(value) : book?.fromResult?.includes(s),
-    )
-    const { fromResult: _previous, ...rest } = book!
-    onChange({
-      ...editable,
-      book: {
-        ...rest,
-        [side]: value,
-        ...(fromResult.length && { fromResult }),
-      },
-    })
-  }
+  // A typed value and a native datalist selection have the same event.
+  // Preserve both as local settings and keep them out of writable snapshots.
+  const setSideValue = (side: OrderBookSide, value: string) =>
+    updateBook({ [side]: value })
   const field = (
     label: string,
     value: string | undefined,

@@ -443,6 +443,17 @@ export const agentCellPresentation = (
   }
 }
 
+/** Stored presentation only. An agent without Read cannot observe a result pane. */
+export const configuredAgentCellPresentation = (
+  cell: NotebookCell,
+): AgentCellPresentation => {
+  if (cell.type === "markdown") return { view: null, mode: null }
+  if (cell.mode === "draw" || cell.paneView) {
+    return { view: storedCellPaneView(cell), mode: cell.mode ?? "run" }
+  }
+  return { view: null, mode: cell.mode ?? null }
+}
+
 export const hasExplicitModeForEditor = (
   mode: CellMode | null | undefined,
   view: AgentCellView | null | undefined,

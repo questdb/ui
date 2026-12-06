@@ -51,7 +51,7 @@ export const resolveGetWorkspaceState = async (
   if (snapshot) parts.push(formatSnapshot(snapshot))
   if (args?.include_user_events) {
     const digest = ctx.getDigest()
-    const digestText = digest ? formatDigest(digest) : ""
+    const digestText = digest ? formatDigest(digest, canReadResults) : ""
     parts.push(digestText || emptyDigestText)
   }
 
@@ -61,8 +61,9 @@ export const resolveGetWorkspaceState = async (
 
 export const resolveGetRecentUserActions = (
   ctx: MetaToolContext,
+  canReadResults = false,
 ): TextToolContent[] => {
   const digest = ctx.getDigest()
-  const text = digest ? formatDigest(digest) : ""
+  const text = digest ? formatDigest(digest, canReadResults) : ""
   return [{ type: "text", text: text || emptyDigestText }]
 }

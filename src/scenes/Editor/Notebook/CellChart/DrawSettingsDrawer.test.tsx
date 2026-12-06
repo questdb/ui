@@ -1721,7 +1721,7 @@ describe("draw settings drawer", () => {
     ).toBeVisible()
   })
 
-  it("marks the order book side values that come from the result's suggestions", async () => {
+  it("keeps order book side input when a value comes from the result suggestions", async () => {
     // Given an order book over a result whose side column holds two values
     const book = [
       {
@@ -1755,13 +1755,12 @@ describe("draw settings drawer", () => {
     })
     await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
-    // Then only the value from the result is saved as result data
+    // Then both configured side values are available to the renderer.
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     expect(savedOf(onSave).chartConfig.visual?.book).toEqual({
       side: "side",
       askValue: "offer",
       bidValue: "buyers",
-      fromResult: ["askValue"],
     })
   })
 

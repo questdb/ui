@@ -5,7 +5,6 @@ import {
 } from "../../scenes/Editor/Monaco/utils"
 import { supportsVisualClick } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import {
-  clickSourcesOf,
   isGuideOnly,
   resolveDraw,
   toExecResult,
@@ -64,7 +63,7 @@ export const chartClickSettingsFor = (
   let drawnSources: number[] | undefined
   let pie = false
   if (!config?.visual && !config?.custom) {
-    const { effectiveConfig, tabs } = resolveDraw(
+    const { effectiveConfig, renderQueries, tabs } = resolveDraw(
       statements,
       currentResults,
       config,
@@ -80,7 +79,7 @@ export const chartClickSettingsFor = (
     pie = effectiveConfig.queries[anchor]?.type === "pie"
     singleSource = pie ? anchor : config?.singleQuery
     if (singleSource === undefined)
-      drawnSources = clickSourcesOf(statements, currentResults, config)
+      drawnSources = renderQueries.map(({ index }) => index)
   }
   const sources = singleSource === undefined ? drawnSources : [singleSource]
   const sourceResults = sources

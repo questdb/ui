@@ -1284,7 +1284,6 @@ describe("buildCustomOption", () => {
 })
 
 describe("binding diagnostics on the agent wire", () => {
-  const WITHHELD = "Read permission is required for this drawing detail."
   const desks = rows(
     [
       ["desk", "SYMBOL"],
@@ -1385,13 +1384,10 @@ describe("binding diagnostics on the agent wire", () => {
       at: Date.now(),
     }
     const [withRead] = renderReportWire(report, true).problems
-    const [withoutRead] = renderReportWire(report, false).problems
+    const withoutRead = renderReportWire(report, false)
 
-    // Then a diagnostic made from the author's configuration alone reaches
-    // every reader, and one naming a value from the rows reaches none
-    expect(withoutRead.message).toBe(
-      sharing === "shared" ? problem!.message : WITHHELD,
-    )
+    // Then a render-time diagnostic is restricted even if part is authored.
+    expect(withoutRead.problems).toEqual([])
     if (sharing === "generic") {
       expect(withRead.message).not.toBe(problem!.message)
       expect(withRead.message).toContain("filled from query results")
@@ -1412,7 +1408,7 @@ describe("binding diagnostics on the agent wire", () => {
       problems: problemsOf(prepared),
       at: Date.now(),
     }
-    expect(renderReportWire(report, false).problems).toContainEqual({
+    expect(renderReportWire(report, true).problems).toContainEqual({
       path: "series[0].data",
       severity: "error",
       message:
@@ -1503,9 +1499,7 @@ describe("graphic bindings", () => {
       expect(prepared.built.graphicBindings).toEqual([
         { path, query: -1, failed: true },
       ])
-      expect(JSON.stringify(prepared.built.option.graphic)).not.toContain(
-        "42",
-      )
+      expect(JSON.stringify(prepared.built.option.graphic)).not.toContain("42")
     })
 
     it("still says a numeric index past the statements was not found", () => {

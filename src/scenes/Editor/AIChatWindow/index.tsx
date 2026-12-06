@@ -1,3 +1,5 @@
+import { hasLiveAiRead } from "../../../utils/ai/settings"
+import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
   useRef,
@@ -61,10 +63,7 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
-import {
-  getAiPermissions,
-  readLiveAiPermissions,
-} from "../../../utils/ai/settings"
+import {} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type {
   NotebookFlowContext,
@@ -396,11 +395,10 @@ const AIChatWindow: React.FC = () => {
       const bufferId = meta?.notebookBufferId
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
-      const permissions = getAiPermissions(aiAssistantSettings)
       const snapshot = bufferId
         ? await buildSnapshot(
             bufferId,
-            permissions.read && readLiveAiPermissions(permissions).read,
+            hasLiveAiRead(aiAssistantSettings, currentModel),
           ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
@@ -447,6 +445,7 @@ const AIChatWindow: React.FC = () => {
       buffers,
       activeBuffer,
       aiAssistantSettings,
+      currentModel,
     ],
   )
 
@@ -836,8 +835,14 @@ const AIChatWindow: React.FC = () => {
 
         case "ask_request":
         default: {
+          const canReplay =
+            userMessage.readAccess === "restricted" ||
+            hasLiveAiRead(aiAssistantSettings, currentModel)
           const userText =
-            userMessage.displayUserMessage || userMessage.content || ""
+            userMessage.displayUserMessage ??
+            (canReplay && typeof userMessage.content === "string"
+              ? userMessage.content
+              : READ_CONTEXT_WITHHELD)
 
           const historyUpToFailed = messages.filter(
             (message) => !failedRoundMessageIdSet.has(message.id),

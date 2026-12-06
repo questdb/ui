@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
@@ -305,8 +306,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
     screen.queryByRole("button", { name: "Stop AI generation" }),
   ).not.toBeInTheDocument()
   expect(JSON.parse(result.content)).toMatchObject({
-    cancelled: "cancelled",
-    queryCount: 0,
+    read_withheld: READ_DETAILS_WITHHELD,
   })
   const observation = {
     binding: screen.getByTestId("binding").textContent,

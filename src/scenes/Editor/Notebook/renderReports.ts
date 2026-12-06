@@ -1,3 +1,4 @@
+import { readNotice } from "../../../utils/tools/agentReadPolicy"
 import isEqual from "lodash.isequal"
 import type {
   CellResult,
@@ -236,72 +237,48 @@ export const clearRenderReport = (bufferId: number, cellId: string): void => {
   reports.delete(cellKey(bufferId, cellId))
 }
 
-/**
- * Stands in for `drawn` when the agent may not see query results (no 'read'
- * permission): chart readings and diagnostics can both contain result values.
- */
-export const DRAWN_NEEDS_READ =
-  "Read access not granted: `drawn` describes the query results the chart " +
-  "drew, so it and result-dependent problem details are withheld. To see what " +
-  "the chart shows, ask the user to grant the 'read' " +
-  "permission in the QuestDB console (footer → MCP popover or AI Assistant " +
-  "settings)."
-
 export type RenderReportWire = {
   kind: RenderReport["kind"]
   // What the pane shows. For a custom chart "drawn" means the pane shows the
   // chart, not that ECharts drew marks: `option_applied` is that separate fact.
-  status: DrawStatus
+  status?: DrawStatus
+  read_withheld?: string
   // Custom charts only (see CustomReportFacts).
   option_applied?: boolean
   statements?: StatementOutcome[]
   // Built-in kinds only: a custom chart reports no drawn details at all.
   drawn?: RenderReport["drawn"]
-  drawn_withheld?: string
   problems: WireProblem[]
-  seconds_ago: number
+  seconds_ago?: number
 }
 
-/**
- * A report in the agent wire's snake case. A reader not allowed query results
- * sees only configuration diagnostics in full. A custom chart's report,
- * including a synthetic waiting one, carries neither `drawn` nor
- * `drawn_withheld`, whatever the reader's access.
- */
+/** The restricted report can be produced before loading any renderer or frame. */
+export const restrictedRenderReport = (
+  kind: RenderReport["kind"],
+  problems: WireProblem[] = [],
+): RenderReportWire => ({ kind, ...readNotice(false), problems })
+
 export const renderReportWire = (
   report: RenderReport,
   canReadResults: boolean,
-): RenderReportWire => ({
-  kind: report.kind,
-  status: report.status,
-  ...(report.kind === "custom"
-    ? {
-        option_applied: report.custom?.optionApplied ?? false,
-        ...(report.custom && {
-          statements: report.custom.statements.map(({ rows, ...outcome }) =>
-            canReadResults && rows !== undefined
-              ? { ...outcome, rows }
-              : outcome,
-          ),
-        }),
-      }
-    : canReadResults
-      ? { drawn: report.drawn }
-      : { drawn_withheld: DRAWN_NEEDS_READ }),
-  problems: report.problems.map(
-    ({ structural, severity, message, path, wireMessage }) =>
-      canReadResults || structural === true
-        ? {
-            severity,
-            message: wireMessage ?? message,
-            ...(path !== undefined && { path }),
-          }
-        : {
-            severity,
-            message:
-              structural ??
-              "Read permission is required for this drawing detail.",
-          },
-  ),
-  seconds_ago: Math.round((Date.now() - report.at) / 1000),
-})
+): RenderReportWire => {
+  if (!canReadResults) return restrictedRenderReport(report.kind)
+  return {
+    kind: report.kind,
+    status: report.status,
+    ...(report.kind === "custom"
+      ? {
+          option_applied: report.custom?.optionApplied ?? false,
+          ...(report.custom && { statements: report.custom.statements }),
+        }
+      : { drawn: report.drawn }),
+    problems: report.problems.map(
+      ({ severity, message, path, wireMessage }) => ({
+        severity,
+        message: wireMessage ?? message,
+        ...(path !== undefined && { path }),
+      }),
+    ),
+    seconds_ago: Math.round((Date.now() - report.at) / 1000),
+  }
+}

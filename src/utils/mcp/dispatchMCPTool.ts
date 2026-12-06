@@ -1,3 +1,4 @@
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { ModelToolsClient } from "../ai/aiAssistant"
 import { dispatchTool, type DispatchOutput } from "../tools/dispatch"
 import {
@@ -79,6 +80,7 @@ const wrapDispatchToolOutput = (out: DispatchOutput): ToolResultPayload => ({
 const buildSinceLastCheckBlock = (
   meta: MetaToolContext,
   digest: UserActionDigest | null,
+  canRead: boolean,
 ): string => {
   const parts: string[] = []
   const ws = meta.getWorkspace()
@@ -90,7 +92,7 @@ const buildSinceLastCheckBlock = (
     )
   }
   if (digest) {
-    const text = formatDigest(digest)
+    const text = formatDigest(digest, canRead)
     if (text) {
       // Strip formatDigest's own <user_events> wrapper so the outer
       // <since_last_check> stays single-rooted.
@@ -154,7 +156,10 @@ export const dispatchMCPTool = async (
   call: ToolCallMessage,
   ctx: DispatchContext,
 ): Promise<ToolResultPayload> => {
+  const before = ctx.permissions.get()
   const result = await dispatchInner(call, ctx)
+  const after = ctx.permissions.get()
+  if (before.read && !after.read) return errorPayload(READ_DETAILS_WITHHELD)
   // Suppress dirty-notice on a denial — the deny reason already names
   // the missing permission.
   const dirty = ctx.permissions.consumeDirty()
@@ -171,7 +176,11 @@ export const dispatchMCPTool = async (
   const digest = ctx.metaToolContext.consumeDigest
     ? ctx.metaToolContext.consumeDigest()
     : ctx.metaToolContext.getDigest()
-  const block = buildSinceLastCheckBlock(ctx.metaToolContext, digest)
+  const block = buildSinceLastCheckBlock(
+    ctx.metaToolContext,
+    digest,
+    before.read && after.read,
+  )
   return appendSinceLastCheck(withPermsNotice, block)
 }
 
@@ -202,7 +211,10 @@ const dispatchInner = async (
     // values), so it is NOT a full re-sync and must not clear "stale" — else a
     // later apply_notebook_state could overwrite the unseen edit it just named.
     return {
-      content: resolveGetRecentUserActions(ctx.metaToolContext),
+      content: resolveGetRecentUserActions(
+        ctx.metaToolContext,
+        ctx.permissions.get().read,
+      ),
       isError: false,
     }
   }
@@ -218,7 +230,6 @@ const dispatchInner = async (
     }
   }
 
-  const perms = ctx.permissions.get()
   const fullReadTarget =
     call.name === "get_notebook_state" ? bufferIdOf(call.arguments) : null
   const seqBeforeFullRead =
@@ -228,7 +239,7 @@ const dispatchInner = async (
     call.arguments,
     ctx.modelToolsClient,
     noopSetStatus,
-    perms,
+    () => ctx.permissions.get(),
     ctx.validateSql,
     ctx.signal,
   )

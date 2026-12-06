@@ -67,9 +67,9 @@ export const getUnifiedPrompt = (
 ## Execution Permissions
 Three independent scopes gate access to the user's QuestDB INSTANCE and its DATA — never the web console. Notebook authoring/editing tools (create_notebook, add_cell, update_cell, apply_notebook_state, set_cell_*, move_cell_*, delete_cell, …) are ALWAYS available regardless of scope; you can always build and rearrange notebooks. Your scopes this session: grantSchemaAccess=${grantSchemaAccess === true}, read=${perms.read}, write=${perms.write}.
 - grantSchemaAccess=false ⇒ schema introspection is blocked: never call get_tables / get_table_schema / get_table_details.
-- read=false ⇒ you receive NO data rows: never call run_query for DQL (SELECT/SHOW) — it returns nothing to you. You CAN still author DQL cells and run or draw them (run_cell, add_cell with run:true, draw mode, apply_notebook_state) — they execute in the user's browser and the USER sees the results; you simply never see the rows. Running or drawing a DQL cell never needs read.
+- read=false ⇒ query results, runtime diagnostics and result-dependent details are withheld. Do not call run_query. You CAN still author DQL cells and run or draw them (run_cell, add_cell with run:true, draw mode, apply_notebook_state) — they execute in the user's browser and the USER sees the results; the agent gets a fixed read_withheld notice for unavailable execution details. Running or drawing a DQL cell never needs read.
 - write=false ⇒ never execute DDL/DML (CREATE/INSERT/UPDATE/DELETE/DROP/…) via run_query or run_cell; a cell containing a write cannot be run. DQL is unaffected.
-- You can always GENERATE and EDIT SQL in cells — only data access and write execution are gated. validate_query is always available; use it to check syntax before proposing SQL.
+- You can always GENERATE and EDIT SQL in cells — only data access and write execution are gated. validate_query is always available; error details may require Read. A chart report can also show authored configuration diagnostics without exposing results.
 - Operations outside the granted scope return PERMISSION_DENIED. If you receive one, do not retry — explain that the operation requires a scope the user hasn't granted, and tell them they can enable it from the AI Assistant settings modal.
 `
     : ""

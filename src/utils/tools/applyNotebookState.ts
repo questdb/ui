@@ -1,3 +1,9 @@
+import {
+  diagnosticForAgent,
+  readNotice,
+  readResult,
+  settingChange,
+} from "./agentReadPolicy"
 import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellation"
@@ -20,7 +26,6 @@ import type {
   NotebookVariable,
 } from "../../store/notebook"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
-import { referencesNeedRead } from "../../scenes/Editor/Notebook/CellChart/chartReferences"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
   denyReasonUnresolvedSql,
@@ -81,9 +86,12 @@ type ToolResult = { content: string; is_error?: boolean }
 const isAbortError = (e: unknown): boolean =>
   e instanceof Error && e.name === "AbortError"
 
-const appliedPayload = ({ applied, resultsCleared }: AppliedNotebookState) => ({
+const appliedPayload = (
+  { applied, resultsCleared }: AppliedNotebookState,
+  canRead: boolean,
+) => ({
   applied,
-  results_cleared: resultsCleared,
+  ...(canRead ? { results_cleared: resultsCleared } : readNotice(false)),
 })
 
 const validationError = (message: string): ToolResult => ({
@@ -94,32 +102,38 @@ const validationError = (message: string): ToolResult => ({
   is_error: true,
 })
 
-// A reader can echo an old expression while editing a notebook. Preserve its
-// origin even when renamed. An agent without read access authors every
-// expression it provides; that decision is independent of any hidden values.
+type VariableWrite = {
+  name: string
+  value?: string | null
+  authored?: boolean | null
+}
+
 const agentVariableAssignments = (
-  assignments: NotebookVariable[],
+  assignments: VariableWrite[],
   saved: NotebookVariable[] | undefined,
-  canRead: boolean,
 ): NotebookVariable[] => {
-  const visible = canRead ? normalizeVariables(saved) : []
-  const privateExpressions = new Set(
-    visible.filter((v) => !v.valueAuthored).map((v) => v.value),
-  )
-  return assignments.map(({ name, value }) => {
-    const original = visible.find(
-      (v) => sameVariableName(v.name, name) && v.value === value,
-    )
-    if (original) return { ...original, name }
-    return privateExpressions.has(value)
-      ? { name, value }
-      : { name, value, valueAuthored: true }
+  const current = normalizeVariables(saved)
+  return assignments.flatMap(({ name, value, authored }) => {
+    const change = settingChange(value)
+    if (change.kind === "keep") {
+      const original = current.find((v) => sameVariableName(v.name, name))
+      return original ? [{ ...original, name }] : []
+    }
+    if (change.kind === "clear") return []
+    return [
+      {
+        name,
+        value: change.value,
+        ...(authored === true && { valueAuthored: true }),
+      },
+    ]
   })
 }
 
 const validateApplyVariables = async (
-  variables: NotebookVariable[] | null | undefined,
+  variables: VariableWrite[] | null | undefined,
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
+  readSaved?: () => Promise<NotebookVariable[] | undefined>,
 ): Promise<ToolResult | null> => {
   if (
     variables !== undefined &&
@@ -138,10 +152,11 @@ const validateApplyVariables = async (
       !variable ||
       typeof variable !== "object" ||
       typeof variable.name !== "string" ||
-      typeof variable.value !== "string"
+      (variable.value != null && typeof variable.value !== "string") ||
+      (variable.authored != null && typeof variable.authored !== "boolean")
     ) {
       return validationError(
-        `variables[${idx}] must be an object with string name and value fields.`,
+        `variables[${idx}] must have a string name and a string value to set, or null to keep the current value.`,
       )
     }
     const { name } = variable
@@ -157,21 +172,33 @@ const validateApplyVariables = async (
     }
     seen.add(name)
   }
-  for (let idx = 0; idx < variables.length; idx += 1) {
-    const shapeError = validateVariableShape(variables[idx])
+  const written = variables.flatMap(({ name, value }) =>
+    value == null ? [] : [{ name, value }],
+  )
+  for (const variable of written) {
+    const shapeError = validateVariableShape(variable)
     if (shapeError) {
       return validationError(
-        `variables[${idx}] (${variables[idx].name}) shape check failed (${shapeError.kind}). Each value must be a single expression with no embedded assignments, top-level commas, or DECLARE syntax. Use parentheses to group expressions if commas are needed.`,
+        `Variable ${variable.name} shape check failed (${shapeError.kind}). Each value must be a single expression with no embedded assignments, top-level commas, or DECLARE syntax. Use parentheses to group expressions if commas are needed.`,
       )
     }
   }
-  for (let idx = 0; idx < variables.length; idx += 1) {
+  // A keep may refer to a clicked value. Resolve and compile the full
+  // declaration only with Read, and only if there is a new value to check.
+  if (!readSaved || written.length === 0) return null
+  const merged = agentVariableAssignments(
+    variables,
+    written.length === variables.length ? undefined : await readSaved(),
+  )
+  for (const [idx, variable] of merged.entries()) {
+    if (!written.some(({ name }) => sameVariableName(name, variable.name)))
+      continue
     const result = await validateSql(
-      renderDeclareValidationQuery(variables.slice(0, idx + 1)),
+      renderDeclareValidationQuery(merged.slice(0, idx + 1)),
     )
     if ("error" in result) {
       return validationError(
-        `variables[${idx}] (${variables[idx].name}) failed QuestDB validation: ${result.error}`,
+        `Variable ${variable.name} failed QuestDB validation: ${result.error}`,
       )
     }
   }
@@ -186,7 +213,8 @@ type ResolvedRun = {
 
 type RunEntry = {
   cellId: string
-  success: boolean
+  success?: boolean
+  read_withheld?: string
   queryCount?: number
   results?: string[]
   error?: string
@@ -199,8 +227,7 @@ type RunEntry = {
 const runAppliedCells = async (
   resolved: ResolvedRun[],
   bufferId: number,
-  perms: Permissions,
-  validateSql: (sql: string) => Promise<ValidateQueryResult>,
+  canRead: boolean,
   signal: AbortSignal | undefined,
 ): Promise<RunEntry[]> => {
   const settled = await Promise.all(
@@ -215,6 +242,7 @@ const runAppliedCells = async (
             ctrl.runCell(r.cellId, signal, r.value, { kind: "autoRun" }),
           signal,
         )
+        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         if (result.denied !== undefined) {
           return { cellId: r.cellId, success: false, error: result.denied }
         }
@@ -238,6 +266,7 @@ const runAppliedCells = async (
           ...(result.note ? { note: result.note } : {}),
         }
       } catch (runErr) {
+        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         const message =
           runErr instanceof Error ? runErr.message : String(runErr)
         return { cellId: r.cellId, success: false, error: message }
@@ -257,6 +286,7 @@ export const dispatchApplyNotebookState = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
   toolContext: ToolExecutionContext | undefined,
+  resolvePermissions = () => perms,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const {
     buffer_id,
@@ -272,7 +302,7 @@ export const dispatchApplyNotebookState = async (
       layout_mode?: "list" | "grid" | null
       auto_refresh_default?: boolean | string | null
       maximized_cell_id?: string | null
-      variables?: NotebookVariable[] | null
+      variables?: VariableWrite[] | null
       cells: Array<{
         id?: string | null
         name?: string | null
@@ -417,7 +447,18 @@ export const dispatchApplyNotebookState = async (
     if (typeof c.id !== "string") return null
     return basics.get(c.id)?.value ?? null
   }
-  const variablesError = await validateApplyVariables(variables, validateSql)
+  const variablesError = await validateApplyVariables(
+    variables,
+    validateSql,
+    perms.read
+      ? () =>
+          withBoundNotebookReadOnly(
+            buffer_id,
+            (view) => Promise.resolve(view.settings?.variables),
+            signal,
+          )
+      : undefined,
+  )
   if (variablesError) return variablesError
   // Shared by the draw-invariant gate (below) and the post-apply
   // auto-run loop's mode resolution.
@@ -465,7 +506,9 @@ export const dispatchApplyNotebookState = async (
   }
   const snapshots = await Promise.all(
     cells.map(async (c) =>
-      (c.highlight_config || c.interactions?.click?.column) && c.id
+      perms.read &&
+      (c.highlight_config || c.interactions?.click?.column) &&
+      c.id
         ? loadCellSnapshot(buffer_id, c.id)
         : undefined,
     ),
@@ -479,8 +522,6 @@ export const dispatchApplyNotebookState = async (
         : null,
       maximizedCellId:
         maximized_cell_id === undefined ? undefined : maximized_cell_id,
-      variables:
-        variables === undefined || variables === null ? undefined : variables,
       cells: cells.map<ApplyNotebookStateCellRequest>((c, index) => {
         const cell: ApplyNotebookStateCellRequest =
           c.preserve_value === true
@@ -549,17 +590,15 @@ export const dispatchApplyNotebookState = async (
     cells: existing,
     settings,
   }: ViewParts): ApplyNotebookStateRequest => {
+    if (perms.read && !resolvePermissions().read)
+      throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
     const byId = new Map(existing.map((cell) => [cell.id, cell]))
     return {
       ...request,
       variables:
-        request.variables == null
+        variables == null
           ? undefined
-          : agentVariableAssignments(
-              request.variables,
-              settings.variables,
-              perms.read,
-            ),
+          : agentVariableAssignments(variables, settings.variables),
       cells: request.cells.map((cell, index) => {
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
@@ -598,19 +637,18 @@ export const dispatchApplyNotebookState = async (
         }
         const savedRefs = live?.chartConfig?.references
         if (
-          !perms.read &&
           next.chartConfig &&
           wire.chart_config?.references == null &&
-          referencesNeedRead(savedRefs)
+          savedRefs !== undefined
         )
           next.chartConfig = { ...next.chartConfig, references: savedRefs }
         // A new cell or an SQL rewrite has no previous columns to validate against.
         const sameSql =
           wire.preserve_value === true || wire.value === live?.value
-        const shown = shownResultsOf(
-          sameSql ? live : undefined,
-          snapshots[index],
-        )
+        const shown =
+          readResult(perms.read, () =>
+            shownResultsOf(sameSql ? live : undefined, snapshots[index]),
+          ) ?? []
         if (wire.highlight_config) {
           next.highlightConfig = parseHighlightConfigFor(
             wire.highlight_config,
@@ -695,13 +733,7 @@ export const dispatchApplyNotebookState = async (
         value.trim().length > 0
       resolved.push({ cellId, value: value ?? "", runnable })
     }
-    const runs = await runAppliedCells(
-      resolved,
-      buffer_id,
-      perms,
-      validateSql,
-      signal,
-    )
+    const runs = await runAppliedCells(resolved, buffer_id, perms.read, signal)
     const notes = cells.flatMap((c, index) => [
       ...(c.highlight_config
         ? regexLiteralNotes(c.highlight_config).map(
@@ -716,7 +748,7 @@ export const dispatchApplyNotebookState = async (
     ])
     return {
       content: JSON.stringify({
-        ...appliedPayload(out),
+        ...appliedPayload(out, perms.read && resolvePermissions().read),
         runs,
         ...(notes.length > 0 ? { notes } : {}),
       }),
@@ -729,7 +761,7 @@ export const dispatchApplyNotebookState = async (
     if (committed && isAbortError(e)) {
       return {
         content: JSON.stringify({
-          ...appliedPayload(committed),
+          ...appliedPayload(committed, perms.read && resolvePermissions().read),
           runs: [],
           state_applied: true,
           post_apply_aborted: true,
@@ -741,7 +773,10 @@ export const dispatchApplyNotebookState = async (
         is_error: true,
         content: JSON.stringify({
           error_code: e.code,
-          message: e.message,
+          message: diagnosticForAgent(
+            perms.read || e.code !== "persist_failed",
+            e.message,
+          ),
           hint: notebookErrorHint(e.code),
         }),
       }
@@ -759,7 +794,10 @@ export const dispatchApplyNotebookState = async (
     const message = e instanceof Error ? e.message : String(e)
     return {
       is_error: true,
-      content: `Tool execution error: ${message}`,
+      content: diagnosticForAgent(
+        perms.read,
+        `Tool execution error: ${message}`,
+      ),
     }
   }
 }

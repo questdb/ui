@@ -1,3 +1,7 @@
+import {
+  diagnosticForAgent,
+  READ_DETAILS_WITHHELD,
+} from "../../utils/tools/agentReadPolicy"
 import React, {
   createContext,
   useCallback,
@@ -257,6 +261,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         return true
       }
+      const readAtStart = dispatchCtxRef.current.permissions.get().read
       void (async () => {
         try {
           const result = await dispatchMCPTool(call, {
@@ -281,12 +286,16 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
                 : {}),
             })
           }
+          const readRevoked =
+            readAtStart && !dispatchCtxRef.current.permissions.get().read
           client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: result.content,
-            isError: result.isError ?? false,
+            content: readRevoked
+              ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
+              : result.content,
+            isError: readRevoked || (result.isError ?? false),
           })
         } catch (err) {
           if (sendRevokedErrorIfNeeded()) {
@@ -310,7 +319,15 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: [{ type: "text", text: `dispatch_error: ${message}` }],
+            content: [
+              {
+                type: "text",
+                text: diagnosticForAgent(
+                  readAtStart && dispatchCtxRef.current.permissions.get().read,
+                  `dispatch_error: ${message}`,
+                ),
+              },
+            ],
             isError: true,
           })
         } finally {

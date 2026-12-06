@@ -131,10 +131,11 @@ const rowsQueryOf = (spec: RowsSpec): number | undefined => {
 const INVALID_ROWS_QUERY =
   "$rows query must be a statement index: a whole number from 0, without quotes."
 
-// How the agent report may carry a problem. true: the message names only the
-// author's configuration, so any reader gets it. A string: the message names a
-// value from query results, so the report carries this one instead. Otherwise
-// the message is a detail of the results, for readers with read access.
+const missingStatementDataset = (query: number) =>
+  `Dataset ${JSON.stringify(datasetId(query))} was not found. Choose an existing dataset or restore its query.`
+
+// A string is a value-free description of a binding problem. The agent's
+// restricted report comes from the authored option, before this builder runs.
 type Wire = true | string | undefined
 
 type Report = (
@@ -242,13 +243,7 @@ const bindRows = (
         "warning",
         true,
       )
-    else
-      report(
-        path,
-        `Dataset ${JSON.stringify(datasetId(query))} was not found. Choose an existing dataset or restore its query.`,
-        "error",
-        true,
-      )
+    else report(path, missingStatementDataset(query), "error", true)
     return []
   }
   const col = (name: string | undefined, role: string) => {
@@ -819,6 +814,81 @@ const checkSeriesColumns = (
       ),
     )
   return true
+}
+
+const checkAuthoredRows = (
+  node: unknown,
+  path: string,
+  statementCount: number,
+  problems: OptionProblem[],
+): void => {
+  if (Array.isArray(node)) {
+    node.forEach((item: unknown, i) =>
+      checkAuthoredRows(item, `${path}[${i}]`, statementCount, problems),
+    )
+    return
+  }
+  if (!isRecord(node)) return
+  const spec = rowsSpecOf(node)
+  if (spec) {
+    const query = rowsQueryOf(spec)
+    const message =
+      query === undefined
+        ? INVALID_ROWS_QUERY
+        : query >= statementCount
+          ? missingStatementDataset(query)
+          : undefined
+    if (message) problems.push({ path, severity: "error", message })
+    return
+  }
+  for (const [key, value] of Object.entries(node))
+    checkAuthoredRows(
+      value,
+      path ? `${path}.${key}` : key,
+      statementCount,
+      problems,
+    )
+}
+
+/** Missing dataset links inferable from authored JSON and SQL statement slots. */
+export const authoredDatasetProblems = (
+  option: Record<string, unknown>,
+  statementCount: number,
+): OptionProblem[] => {
+  const problems: OptionProblem[] = []
+  checkAuthoredRows(option, "", statementCount, problems)
+  const reserved = Array.from({ length: statementCount }, (_, i) =>
+    datasetId(i),
+  )
+  const authored = asList(option.dataset)
+  if (authored.some((dataset) => !fromAuthor(without(dataset, ["source"]))))
+    return problems
+  const datasets = [
+    ...reserved.map((id) => ({ id })),
+    ...authored.filter(
+      (dataset) =>
+        !isRecord(dataset) ||
+        typeof dataset.id !== "string" ||
+        !reserved.includes(dataset.id),
+    ),
+  ]
+  const ids = datasets.map((dataset) =>
+    isRecord(dataset) && typeof dataset.id === "string"
+      ? dataset.id
+      : undefined,
+  )
+  asList(option.series).forEach((series, i) => {
+    if (!fromAuthor(series)) return
+    const source = seriesDataset(series, datasets, ids)
+    if (source && "missing" in source) {
+      problems.push({
+        path: `series[${i}].dataset`,
+        message: source.missing,
+        severity: "error",
+      })
+    }
+  })
+  return problems
 }
 
 const plotSourcesOf = (

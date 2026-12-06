@@ -1,3 +1,4 @@
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
@@ -29,7 +30,6 @@ import { db } from "../../../src/store/db"
 import { saveCellSnapshot } from "../../../src/store/notebookResults"
 import {
   clearRenderReport,
-  DRAWN_NEEDS_READ,
   setRenderReport,
   visualReportSource,
 } from "../../../src/scenes/Editor/Notebook/renderReports"
@@ -880,9 +880,10 @@ describe("dispatchTool — dashboard tools", () => {
     const target = { buffer_id: 1, cell_id: "c" }
     const details = parsed(await call("get_cell", target))
     const notebook = parsed(await call("get_notebook_state", { buffer_id: 1 }))
-    expect(details.chart_config).toMatchObject({ references: guides })
+    expect(details.chart_config).toMatchObject({ references: null })
+    expect(details.current_references).toEqual(guides)
     expect(notebook.cells).toMatchObject([
-      { chart_config: { references: guides } },
+      { chart_config: { references: null }, current_references: guides },
     ])
 
     // When an agent edits the chart with only its structural configuration
@@ -977,7 +978,7 @@ describe("dispatchTool — dashboard tools", () => {
     const context = await reader("get_workspace_state", {})
     const withRead = parsed(await call("get_cell", target))
 
-    // Then only read access sees the chosen value; the typed one is shared
+    // Then stored sides are visible only in the separate Read details.
     for (const chart of [
       details.chart_config,
       (notebook.cells as { chart_config: unknown }[])[0].chart_config,
@@ -985,12 +986,17 @@ describe("dispatchTool — dashboard tools", () => {
       expect(sides(chart)).toMatchObject({
         side: "side",
         ask_value: null,
-        bid_value: "typed-bid",
+        bid_value: null,
       })
-    expect(context.content).toContain('"bid_value":"typed-bid"')
+    expect(context.content).not.toContain("typed-bid")
     expect(context.content).not.toContain("chosen-ask")
     expect(sides(withRead.chart_config)).toMatchObject({
+      ask_value: null,
+      bid_value: null,
+    })
+    expect(withRead.current_order_book_sides).toEqual({
       ask_value: "chosen-ask",
+      bid_value: "typed-bid",
     })
 
     // When the agent without read access writes the visual back as it read it
@@ -1018,6 +1024,212 @@ describe("dispatchTool — dashboard tools", () => {
       expect(result.is_error, result.content).not.toBe(true)
       expect(cellById(state, "c")?.chartConfig?.visual).toEqual(visual)
     }
+  })
+
+  it("preserves restricted Order Book and Guide settings when replayed after Read is granted", async () => {
+    const references = [
+      { type: "line" as const, kind: "category" as const, value: "planned" },
+    ]
+    const book = { side: "direction", askValue: "offer", bidValue: "bid" }
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        mode: "draw",
+        chartConfig: {
+          xColumn: null,
+          queries: [],
+          references,
+          visual: { type: "orderBook", book },
+        },
+      }),
+    ])
+    const target = { buffer_id: 1, cell_id: "c" }
+    const oldConfig = parsed(
+      await call("get_cell", target, SCHEMA_ONLY),
+    ).chart_config
+    const replay = await call("apply_notebook_state", {
+      buffer_id: 1,
+      cells: [
+        {
+          id: "c",
+          preserve_value: true,
+          name: "Renamed",
+          chart_config: oldConfig,
+        },
+      ],
+    })
+    expect(replay.is_error, replay.content).not.toBe(true)
+    expect(cellById(state, "c")).toMatchObject({
+      name: "Renamed",
+      chartConfig: { references, visual: { book } },
+    })
+  })
+
+  it.each(["set_cell_visual", "apply_notebook_state"])(
+    "%s authorizes side edits from the request before inspecting the saved pair",
+    async (tool) => {
+      const apply = (
+        order_book: Record<string, unknown>,
+        perms = SCHEMA_ONLY,
+      ) => {
+        const visual = { type: "orderBook", order_book }
+        return tool === "set_cell_visual"
+          ? call(tool, { buffer_id: 1, cell_id: "c", visual }, perms)
+          : call(
+              tool,
+              {
+                buffer_id: 1,
+                cells: [
+                  {
+                    id: "c",
+                    preserve_value: true,
+                    chart_config: { queries: [], visual },
+                  },
+                ],
+              },
+              perms,
+            )
+      }
+      const denied = []
+      for (const bidValue of ["bid", "offer"]) {
+        const { state } = mountLive(1, [
+          cell("c", "SELECT 1", {
+            mode: "draw",
+            chartConfig: {
+              xColumn: null,
+              queries: [],
+              visual: {
+                type: "orderBook",
+                book: { side: "direction", askValue: "old", bidValue },
+              },
+            },
+          }),
+        ])
+        const partial = await apply({ side: "direction", ask_value: "offer" })
+        expect(partial.is_error).toBe(true)
+        expect(partial.content).toContain(READ_DETAILS_WITHHELD)
+        denied.push(partial.content)
+        expect(cellById(state, "c")?.chartConfig?.visual?.book?.askValue).toBe(
+          "old",
+        )
+        const replace = await apply({
+          side: "direction",
+          ask_value: "sell",
+          bid_value: "buy",
+        })
+        expect(replace.is_error, replace.content).not.toBe(true)
+        expect(cellById(state, "c")?.chartConfig?.visual?.book).toMatchObject({
+          askValue: "sell",
+          bidValue: "buy",
+        })
+        const clear = await apply({
+          side: "direction",
+          clear_ask_value: true,
+          clear_bid_value: true,
+        })
+        expect(clear.is_error, clear.content).not.toBe(true)
+        expect(cellById(state, "c")?.chartConfig?.visual?.book).toEqual({
+          side: "direction",
+        })
+      }
+      expect(denied[0]).toBe(denied[1])
+    },
+  )
+
+  it("carries a clicked variable through a full-Read snapshot replay after Read is removed", async () => {
+    const clicked = { name: "country", value: "'US'" }
+    const { state } = mountLive(1, [cell("c")], {
+      settings: {
+        variables: [
+          clicked,
+          { name: "limit", value: "7", valueAuthored: true },
+        ],
+      },
+    })
+    const snapshot = parsed(await call("get_notebook_state", { buffer_id: 1 }))
+    expect(snapshot.current_variable_values).toEqual({ country: "'US'" })
+    const variables = snapshot.variables as Array<{
+      name: string
+      value: string | null
+    }>
+    expect(variables[0]).toEqual({ name: "country", value: null })
+    const validate = vi.fn(dqlValidator)
+    const replay = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [
+          { name: "country" },
+          { name: "limit", value: "8", authored: true },
+        ],
+        cells: [{ id: "c", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      SCHEMA_ONLY,
+      validate,
+    )
+    expect(replay.is_error, replay.content).not.toBe(true)
+    expect(validate).not.toHaveBeenCalled()
+    expect(state.parts.settings.variables).toEqual([
+      clicked,
+      { name: "limit", value: "8", valueAuthored: true },
+    ])
+    const restricted = await call(
+      "get_notebook_state",
+      { buffer_id: 1 },
+      SCHEMA_ONLY,
+    )
+    expect(restricted.content).not.toContain("'US'")
+    expect(parsed(restricted).variables).toEqual([
+      { name: "country", value: null },
+      { name: "limit", value: "8", authored: true },
+    ])
+  })
+
+  it("keeps run diagnostics behind Read through cell, notebook, workspace and run responses", async () => {
+    const example = "Example runtime diagnostic"
+    const { runCell } = mountLive(
+      1,
+      [
+        cell("c", "SELECT 1", {
+          lastRunStatus: "error",
+          lastRunError: example,
+        }),
+      ],
+      {
+        runCell: () =>
+          Promise.resolve({
+            success: false,
+            queryCount: 1,
+            results: [`ERROR: ${example}`],
+          }),
+      },
+    )
+    for (const [tool, args] of [
+      ["get_cell", { buffer_id: 1, cell_id: "c" }],
+      ["list_cells", { buffer_id: 1 }],
+      ["get_notebook_state", { buffer_id: 1 }],
+      ["run_cell", { buffer_id: 1, cell_id: "c" }],
+      ["add_cell", { buffer_id: 1, sql: "SELECT 2", run: true }],
+      [
+        "apply_notebook_state",
+        { buffer_id: 1, cells: [{ id: "c", preserve_value: true }] },
+      ],
+    ] as const) {
+      const restricted = await call(tool, args, SCHEMA_ONLY)
+      expect(restricted.is_error, restricted.content).not.toBe(true)
+      expect(restricted.content).toContain(READ_DETAILS_WITHHELD)
+      expect(restricted.content).not.toContain(example)
+      expect(parsed(restricted)).not.toHaveProperty("results_cleared")
+      if (tool !== "list_cells") {
+        const full = await call(tool, args)
+        expect(full.content).toContain(example)
+      }
+    }
+    expect(runCell).toHaveBeenCalled()
+    const workspace = await mcpClient(SCHEMA_ONLY)("get_workspace_state", {})
+    expect(workspace.content).toContain(READ_DETAILS_WITHHELD)
+    expect(workspace.content).not.toContain(example)
   })
 
   it("round-trips chart references, rejects invalid bands and clears references on request", async () => {
@@ -1233,7 +1445,7 @@ describe("dispatchTool — dashboard tools", () => {
       "apply_notebook_state",
       {
         buffer_id: 1,
-        variables: [{ name: "lookback", value: "7" }],
+        variables: [{ name: "lookback", value: "7", authored: true }],
         cells: [{ id: "c", preserve_value: true }],
       },
       makeClient(),
@@ -1255,7 +1467,7 @@ describe("dispatchTool — dashboard tools", () => {
       dqlValidator,
     )
     expect(parsed(snapshot).variables).toEqual([
-      { name: "lookback", value: "7" },
+      { name: "lookback", value: "7", authored: true },
     ])
   })
 
@@ -1272,7 +1484,7 @@ describe("dispatchTool — dashboard tools", () => {
       variables: [
         { name: "Filter", value: "7" },
         { name: "next", value: "8" },
-        { name: "step", value: "2" },
+        { name: "step", value: "2", authored: true },
       ],
       cells: [{ id: "c", preserve_value: true }],
     })
@@ -1483,6 +1695,88 @@ describe("dispatchTool — dashboard tools", () => {
         )
       }
       expect(cellById(state, "c")?.interactions).toBeUndefined()
+    },
+  )
+
+  it.each([false, true])(
+    "validates click and highlight writes from authored settings without observing result rows (rows=%s)",
+    async (populated) => {
+      const sql = "SELECT ts, amount FROM readings"
+      const chartConfig = {
+        xColumn: "ts",
+        queries: [{ type: "line" as const, yColumns: ["amount"] }],
+      }
+      const grid = {
+        identity_columns: [],
+        rules: [
+          {
+            kind: "value",
+            column: "amount",
+            op: "contains",
+            text: "ten",
+            color: "red",
+          },
+        ],
+      }
+      const click = { column: "optional_value", variable: "selected" }
+      const { state } = mountLive(1, [
+        cell("c", sql, {
+          mode: "draw",
+          chartConfig,
+          result: {
+            timestamp: 1,
+            activeResultIndex: 0,
+            results: [
+              {
+                type: "dql",
+                query: sql,
+                columns: [
+                  { name: "ts", type: "TIMESTAMP" },
+                  { name: "amount", type: "DOUBLE" },
+                ],
+                dataset: populated ? [["2026-01-01T00:00:00Z", 10]] : [],
+                count: populated ? 1 : 0,
+              },
+            ],
+          },
+        }),
+      ])
+      const target = { buffer_id: 1, cell_id: "c" }
+      const wire = parsed(
+        await call("get_cell", target, SCHEMA_ONLY),
+      ).chart_config
+      const direct = await call(
+        "set_cell_interactions",
+        { ...target, click },
+        SCHEMA_ONLY,
+      )
+      const highlighted = await call(
+        "set_cell_highlight_config",
+        { ...target, highlight_config: grid },
+        SCHEMA_ONLY,
+      )
+      const bulk = await call(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          cells: [
+            {
+              id: "c",
+              preserve_value: true,
+              chart_config: wire,
+              interactions: { click },
+              highlight_config: grid,
+            },
+          ],
+        },
+        SCHEMA_ONLY,
+      )
+      for (const result of [direct, highlighted, bulk]) {
+        expect(result.is_error, result.content).not.toBe(true)
+        expect(result.content).toContain(READ_DETAILS_WITHHELD)
+      }
+      expect(cellById(state, "c")?.interactions?.click).toEqual(click)
+      expect(cellById(state, "c")?.highlightConfig?.rules).toHaveLength(1)
     },
   )
 
@@ -1818,8 +2112,8 @@ describe("dispatchTool — dashboard tools", () => {
 
         // Then it sees the problem and why `drawn` is withheld, not the value
         expect(parsed(result).render_report).toMatchObject({
-          drawn_withheld: DRAWN_NEEDS_READ,
-          problems: [{ message: 'column "v" is missing' }],
+          read_withheld: READ_DETAILS_WITHHELD,
+          problems: [],
         })
         expect(result.content).not.toContain("987654")
 

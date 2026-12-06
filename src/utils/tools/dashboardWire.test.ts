@@ -6,6 +6,7 @@ import {
   parseInteractions,
   parseVisual,
   visualToWire,
+  withSavedBookSides,
 } from "./dashboardWire"
 
 describe("dashboard wire", () => {
@@ -124,8 +125,12 @@ describe("dashboard wire", () => {
       map,
       profile,
     ]) {
-      // Then the selected statement and the role mappings survive
-      expect(parseVisual(visualToWire(config), "visual")).toEqual(config)
+      // Then writable readback preserves single-source roles and private sides.
+      const wire = visualToWire(config)
+      const next = parseVisual(wire, "visual")
+      expect(
+        withSavedBookSides(next, config, wire.order_book, false).visual,
+      ).toEqual(config)
     }
   })
 

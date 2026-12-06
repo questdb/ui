@@ -43,15 +43,13 @@ describe("formatSnapshot variables", () => {
       label: "Notebook",
       layout_mode: "list",
       maximized_cell_id: null,
-      variables: [{ name: "picked", value_withheld: true }],
+      variables: [{ name: "picked", value: null }],
       cells: [],
     } satisfies NotebookContextSnapshot
     // When the AI context is written
     const context = formatSnapshot(snapshot)
     // Then the author knows which permission supplies its value
-    expect(context).toContain(
-      "picked: (value withheld; read permission required)",
-    )
+    expect(context).toContain("picked: (keep the current value)")
   })
 })
 
@@ -89,11 +87,13 @@ describe("summarizeCells", () => {
       [released],
       undefined,
       () => "missing",
+      true,
     )[0].mode
     const unrequestedMode = summarizeCells(
       [released],
       undefined,
       () => "unrequested",
+      true,
     )[0].mode
 
     // Then run mode is derived only while the snapshot may still exist

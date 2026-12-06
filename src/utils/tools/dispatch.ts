@@ -1,3 +1,10 @@
+import {
+  diagnosticForAgent,
+  readDenied,
+  readNotice,
+  readResult,
+  tableDetailsForAgent,
+} from "./agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -49,6 +56,7 @@ import {
 import {
   classifyAndCheckSqlForRunQuery,
   denyReasonUnresolvedSql,
+  denyReasonForReadSql,
   requireAllDQL,
   runPermissionGate,
   type Permissions,
@@ -242,7 +250,8 @@ const runCellBound = (
     signal,
   )
 
-const routeNotebookTool = async <T>(
+const routeNotebookResponse = async <T>(
+  canRead: boolean,
   op: () => Promise<T>,
   toolContext?: ToolExecutionContext,
 ): Promise<{ content: string; is_error?: boolean }> => {
@@ -261,7 +270,10 @@ const routeNotebookTool = async <T>(
           message:
             e.code === "validation"
               ? `VALIDATION_ERROR: ${e.message}`
-              : e.message,
+              : diagnosticForAgent(
+                  canRead || e.code !== "persist_failed",
+                  e.message,
+                ),
           hint: notebookErrorHint(e.code),
         }),
       }
@@ -269,7 +281,7 @@ const routeNotebookTool = async <T>(
     const message = e instanceof Error ? e.message : String(e)
     return {
       is_error: true,
-      content: `Tool execution error: ${message}`,
+      content: diagnosticForAgent(canRead, `Tool execution error: ${message}`),
     }
   }
 }
@@ -298,6 +310,7 @@ const dispatchRunQuery = async (
       is_error: true,
     }
   }
+  if (!perms.read) return { content: denyReasonForReadSql(), is_error: true }
   const decision = await classifyAndCheckSqlForRunQuery(sql, perms, validateSql)
   if (!decision.granted) {
     return { content: decision.reason, is_error: true }
@@ -401,18 +414,35 @@ const cellImageDeps: CellImageDeps = {
   reportOf: getRenderReport,
 }
 
-export const dispatchTool = async (
+const dispatchToolInner = async (
   toolName: string,
   input: unknown,
   modelToolsClient: ModelToolsClient,
   setStatus: StatusCallback,
-  permsOrResolver: Permissions | (() => Permissions),
-  validateSql: (sql: string) => Promise<ValidateQueryResult>,
+  resolvePermissions: () => Permissions,
+  rawValidateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
 ): Promise<DispatchOutput> => {
-  const perms =
-    typeof permsOrResolver === "function" ? permsOrResolver() : permsOrResolver
+  const perms = resolvePermissions()
+  const requireCurrentRead = () => {
+    if (perms.read && !resolvePermissions().read) {
+      throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
+    }
+  }
+  const validateSql = async (sql: string): Promise<ValidateQueryResult> => {
+    requireCurrentRead()
+    try {
+      return await rawValidateSql(sql)
+    } catch (error) {
+      if (perms.read) throw error
+      throw new Error(diagnosticForAgent(false, ""))
+    }
+  }
+  const routeNotebookTool = <T>(
+    op: () => Promise<T>,
+    context?: ToolExecutionContext,
+  ) => routeNotebookResponse(perms.read, op, context)
 
   const gate = runPermissionGate(toolName, {
     permissions: perms,
@@ -535,7 +565,7 @@ export const dispatchTool = async (
         const result = await modelToolsClient.getTableDetails(tableName)
         return {
           content: result
-            ? stringifyWithBigInts(result, 2)
+            ? stringifyWithBigInts(tableDetailsForAgent(result, perms.read), 2)
             : "Table details not found",
           is_error: !result,
         }
@@ -550,6 +580,7 @@ export const dispatchTool = async (
           }
         }
         const result = await modelToolsClient.validateQuery(query)
+        if (!perms.read && !result.valid) return readDenied()
         const content = {
           valid: result.valid,
           error: result.valid ? undefined : result.error,
@@ -656,17 +687,18 @@ export const dispatchTool = async (
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.InspectingNotebook)
         return routeNotebookTool(async () => ({
+          ...readNotice(perms.read),
           cells: await withBoundNotebookReadOnly(
             buffer_id,
             async (view, controller) => {
-              const resultStatusOf = await loadNotebookResultStatusReader(
-                buffer_id,
-                controller,
-              )
+              const resultStatusOf = perms.read
+                ? await loadNotebookResultStatusReader(buffer_id, controller)
+                : () => "unrequested" as const
               return summarizeCells(
                 view.cells,
                 controller?.readRefreshState?.(),
                 resultStatusOf,
+                perms.read,
               )
             },
             signal,
@@ -686,11 +718,11 @@ export const dispatchTool = async (
             buffer_id,
             async (view, controller) => {
               const cell = requireCellIn(view.cells, cell_id, buffer_id)
-              const resultStatusOf = await loadNotebookResultStatusReader(
-                buffer_id,
-                controller,
-              )
+              const resultStatusOf = perms.read
+                ? await loadNotebookResultStatusReader(buffer_id, controller)
+                : () => "unrequested" as const
               const frame =
+                perms.read &&
                 cell.mode === "draw" &&
                 !cell.result &&
                 getRenderReport(buffer_id, cell_id)?.visualSource?.frame
@@ -733,7 +765,9 @@ export const dispatchTool = async (
           taken.picture = result.picture
           return result.body
         })
-        return withPicture(out, taken.picture)
+        return resolvePermissions().read
+          ? withPicture(out, taken.picture)
+          : readDenied()
       }
       case "get_notebook_state": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
@@ -788,6 +822,7 @@ export const dispatchTool = async (
             const r = await runCellBound(buffer_id, cellId, signal, sql, {
               kind: "autoRun",
             })
+            if (!perms.read) return { cellId, ...readNotice(false) }
             if (r.denied !== undefined) {
               return { cellId, ran: false, error: r.denied }
             }
@@ -985,6 +1020,7 @@ export const dispatchTool = async (
               permissions: perms,
             },
           )
+          if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           if (summary.denied !== undefined) {
             deniedReason = summary.denied
             return {}
@@ -1029,7 +1065,11 @@ export const dispatchTool = async (
                 resultStatus: resultStatusOf(cell_id),
               }),
             signal,
-          ),
+          )
+            .then((result) =>
+              perms.read ? result : { grid: result.grid, ...readNotice(false) },
+            )
+            .then((result) => (perms.read ? result : readNotice(false))),
         )
       }
       case "set_cell_dimensions": {
@@ -1216,21 +1256,27 @@ export const dispatchTool = async (
           )
           if (visualProblem)
             throw new NotebookToolError("validation", visualProblem)
-          const sides = withSavedBookSides(
-            parsed,
-            cell?.chartConfig?.visual,
-            visual?.order_book,
-            perms.read,
-          )
-          if (sides.problem)
-            throw new NotebookToolError("validation", `visual.${sides.problem}`)
           await runTransition(
             buffer_id,
-            (parts) =>
-              setCellChartConfigTransition(parts, buffer_id, cell_id, {
+            (parts) => {
+              requireCurrentRead()
+              const sides = withSavedBookSides(
+                parsed,
+                requireCellIn(parts.cells, cell_id, buffer_id).chartConfig
+                  ?.visual,
+                visual?.order_book,
+                perms.read,
+              )
+              if (sides.problem)
+                throw new NotebookToolError(
+                  "validation",
+                  `visual.${sides.problem}`,
+                )
+              return setCellChartConfigTransition(parts, buffer_id, cell_id, {
                 visual: sides.visual,
                 ...(sides.visual ? { custom: undefined } : {}),
-              }),
+              })
+            },
             signal,
             baseline,
           )
@@ -1241,7 +1287,11 @@ export const dispatchTool = async (
                   note: "The visual shows once the cell is in draw mode: call set_cell_mode with mode 'draw'.",
                 }
               : {}),
-            hint: "Read render_report with get_cell to see what was drawn and any missing columns.",
+            ...(perms.read
+              ? {
+                  hint: "Read render_report with get_cell to see what was drawn and any missing columns.",
+                }
+              : readNotice(false)),
           }
         }, toolContext)
       }
@@ -1264,12 +1314,18 @@ export const dispatchTool = async (
           throw e
         }
         return routeNotebookTool(async () => {
-          const problems = option ? checkCustomOption(option, lightColors) : []
-          if (problems.some((p) => p.severity === "error" && p.path === ""))
-            throw new NotebookToolError("validation", problems[0].message)
           const cell = (await readCells(buffer_id, signal)).find(
             (c) => c.id === cell_id,
           )
+          const problems = option
+            ? checkCustomOption(
+                option,
+                lightColors,
+                cell && getQueriesFromText(cell.value).length,
+              )
+            : []
+          if (problems.some((p) => p.severity === "error" && p.path === ""))
+            throw new NotebookToolError("validation", problems[0].message)
           await runTransition(
             buffer_id,
             (parts) =>
@@ -1288,7 +1344,11 @@ export const dispatchTool = async (
                   note: "The chart shows once the cell is in draw mode: call set_cell_mode with mode 'draw'.",
                 }
               : {}),
-            hint: "Read render_report with get_cell after the chart draws: it lists data problems such as encode columns that are not in a dataset.",
+            ...(perms.read
+              ? {
+                  hint: "Read render_report with get_cell after the chart draws: it lists data problems such as encode columns that are not in a dataset.",
+                }
+              : readNotice(false)),
           }
         }, toolContext)
       }
@@ -1344,21 +1404,25 @@ export const dispatchTool = async (
         }
         return routeNotebookTool(async () => {
           const settings = await readSettings(buffer_id, signal)
-          const snapshot = interactions?.click?.column
-            ? await loadCellSnapshot(buffer_id, cell_id)
-            : undefined
+          const snapshot =
+            perms.read && interactions?.click?.column
+              ? await loadCellSnapshot(buffer_id, cell_id)
+              : undefined
           const variable = interactions?.click?.variable
           const missing =
             variable && !findVariable(settings.variables, variable)
           await runTransition(
             buffer_id,
             (parts) => {
+              requireCurrentRead()
               const cell = requireCellIn(parts.cells, cell_id, buffer_id)
               return setCellDashboardTransition(parts, buffer_id, cell_id, {
                 interactions: chartClickSettingsFor(
                   { ...cell, interactions },
                   cell,
-                  shownResultsOf(cell, snapshot),
+                  readResult(perms.read, () =>
+                    shownResultsOf(cell, snapshot),
+                  ) ?? [],
                 ),
               })
             },
@@ -1367,6 +1431,7 @@ export const dispatchTool = async (
           )
           return {
             ok: true,
+            ...readNotice(perms.read),
             ...(missing
               ? {
                   note: `A click creates @${variable}. Declare it with apply_notebook_state variables to give cells a starting value.`,
@@ -1416,31 +1481,39 @@ export const dispatchTool = async (
           ? regexLiteralNotes(highlight_config)
           : []
         return routeNotebookTool(async () => {
-          const snapshot = highlight_config
-            ? await loadCellSnapshot(buffer_id, cell_id)
-            : undefined
+          const snapshot =
+            perms.read && highlight_config
+              ? await loadCellSnapshot(buffer_id, cell_id)
+              : undefined
           await runTransition(
             buffer_id,
-            (parts) =>
-              setCellHighlightConfigTransition(
+            (parts) => {
+              requireCurrentRead()
+              return setCellHighlightConfigTransition(
                 parts,
                 buffer_id,
                 cell_id,
                 highlight_config
                   ? parseHighlightConfigFor(
                       highlight_config,
-                      shownResultsOf(
-                        requireCellIn(parts.cells, cell_id, buffer_id),
-                        snapshot,
-                      ),
+                      readResult(perms.read, () =>
+                        shownResultsOf(
+                          requireCellIn(parts.cells, cell_id, buffer_id),
+                          snapshot,
+                        ),
+                      ) ?? [],
                       "highlight_config",
                     )
                   : null,
-              ),
+              )
+            },
             signal,
             highlightBaseline,
           )
-          return notes.length > 0 ? { notes } : undefined
+          return {
+            ...readNotice(perms.read),
+            ...(notes.length > 0 && { notes }),
+          }
         }, toolContext)
       }
       case "set_cell_name": {
@@ -1554,6 +1627,7 @@ export const dispatchTool = async (
           validateSql,
           signal,
           toolContext,
+          resolvePermissions,
         )
       }
 
@@ -1587,8 +1661,48 @@ export const dispatchTool = async (
     }
   } catch (error) {
     return {
-      content: `Tool execution error: ${error instanceof Error ? error.message : "Unknown error"}`,
+      content: diagnosticForAgent(
+        perms.read,
+        `Tool execution error: ${error instanceof Error ? error.message : "Unknown error"}`,
+      ),
       is_error: true,
     }
   }
+}
+
+/** Check again at egress, including replies from asynchronous controllers. */
+export const dispatchTool = async (
+  toolName: string,
+  input: unknown,
+  client: ModelToolsClient,
+  setStatus: StatusCallback,
+  permsOrResolver: Permissions | (() => Permissions),
+  validateSql: (sql: string) => Promise<ValidateQueryResult>,
+  signal?: AbortSignal,
+  toolContext?: ToolExecutionContext,
+): Promise<DispatchOutput> => {
+  const resolve =
+    typeof permsOrResolver === "function"
+      ? permsOrResolver
+      : () => permsOrResolver
+  const initial = resolve()
+  const effective = () => {
+    const live = resolve()
+    return {
+      grantSchemaAccess: initial.grantSchemaAccess && live.grantSchemaAccess,
+      read: initial.read && live.read,
+      write: initial.write && live.write,
+    }
+  }
+  const out = await dispatchToolInner(
+    toolName,
+    input,
+    client,
+    setStatus,
+    effective,
+    validateSql,
+    signal,
+    toolContext,
+  )
+  return initial.read && !effective().read ? readDenied() : out
 }

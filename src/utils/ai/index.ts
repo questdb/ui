@@ -13,7 +13,6 @@ export {
   MaxTokensError,
   StreamingError,
   safeJsonParse,
-  executeTool,
 } from "./shared"
 export { dispatchTool } from "../tools/dispatch"
 export {

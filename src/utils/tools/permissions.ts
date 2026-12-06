@@ -46,7 +46,7 @@ export const denyReasonForWriteSql = (queryType: string): string =>
   "requires the 'write' permission. Ask the user to grant it in the " +
   "QuestDB console (footer → MCP popover or AI Assistant settings)."
 
-const denyReasonForReadSql = (): string =>
+export const denyReasonForReadSql = (): string =>
   "PERMISSION_DENIED: this SQL needs the 'read' permission to execute. " +
   "Ask the user to grant it in the QuestDB console (footer → MCP popover or AI Assistant settings)."
 

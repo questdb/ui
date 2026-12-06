@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
+import { READ_DETAILS_WITHHELD } from "../../../utils/tools/agentReadPolicy"
+import { CHART_TYPES, VISUAL_TYPES } from "./CellChart/chartTypes"
 import type { NotebookCell } from "../../../store/notebook"
 import { serializeCell } from "../../../utils/ai/notebookSnapshot"
-import {
-  clearRenderReport,
-  DRAWN_NEEDS_READ,
-  setRenderReport,
-} from "./renderReports"
+import { clearRenderReport, setRenderReport } from "./renderReports"
 
 const BUFFER_ID = 7
 
@@ -54,99 +52,47 @@ describe("render report on the agent wire", () => {
     })
   })
 
-  it("withholds what was drawn, not the problems, from a reader not allowed results", () => {
-    // Given a gauge that drew a result value, with a problem about its columns
-    const problems = [
-      {
-        message: 'column "v" is not in the result',
-        severity: "error" as const,
-      },
-    ]
-    setRenderReport(BUFFER_ID, cell.id, {
-      kind: "visual",
-      status: "drawn",
-      drawn,
-      problems: problems.map((problem) => ({ ...problem, structural: true })),
-    })
-
-    // When an agent without the 'read' permission reads the cell
-    const report = getCell(cell, false)
-
-    // Then it sees the problems and why `drawn` is withheld, not the value
-    expect(report).toMatchObject({
-      kind: "visual",
-      status: "drawn",
-      drawn_withheld: DRAWN_NEEDS_READ,
-      problems,
-    })
-    expect(report).not.toHaveProperty("drawn")
-    expect(JSON.stringify(report)).not.toContain("987654")
-  })
-
-  it("keeps diagnostic classification internal when sharing an authored setting error", () => {
-    // Given a configuration-only report before any result has been loaded
-    const problem = {
-      severity: "error" as const,
-      message: "Choose a value column.",
-    }
-    setRenderReport(BUFFER_ID, cell.id, {
-      kind: "visual",
-      status: "refused",
-      drawn: {},
-      problems: [{ ...problem, structural: true }],
-    })
-    // When the cell's configuration is inspected at either permission level
-    for (const canRead of [true, false]) {
-      // Then the caller receives only the wire fields
-      expect(getCell(cell, canRead)?.problems).toEqual([problem])
-    }
-  })
-
-  it("returns only the authored portion of a mixed diagnostic without read access", () => {
-    // Given an example with only fixed text and no results
-    const structural = "Choose a column."
-    const message = `${structural} Additional explanation.`
-    setRenderReport(BUFFER_ID, cell.id, {
-      kind: "visual",
-      status: "refused",
-      drawn: {},
-      problems: [{ message, structural, severity: "error" }],
-    })
-    // When inspecting the same diagnostic at either permission level
-    // Then each receives exactly the permitted text.
-    expect(getCell(cell, false)?.problems).toEqual([
-      { message: structural, severity: "error" },
-    ])
-    expect(getCell(cell, true)?.problems).toEqual([
-      { message, severity: "error" },
-    ])
-  })
-
-  it.each(["chart", "custom", "visual"] as const)(
-    "requires read by default for an unclassified %s diagnostic",
-    (kind) => {
-      // Given a new diagnostic containing only placeholder text, with no result
+  it.each([
+    ...CHART_TYPES.map((type) => ({ type, kind: "chart" as const })),
+    ...VISUAL_TYPES.map((type) => ({ type, kind: "visual" as const })),
+    { type: "custom", kind: "custom" as const },
+  ])(
+    "projects $type from the stored configuration alone without Read",
+    ({ type, kind }) => {
+      // Given the same configured cell with or without a current drawing
+      const target: NotebookCell = {
+        ...cell,
+        chartConfig: {
+          xColumn: null,
+          queries: [],
+          ...(kind === "visual" && {
+            visual: { type },
+          }),
+          ...(kind === "custom" && { custom: { option: {} } }),
+        },
+      }
+      const before = getCell(target, false)
       setRenderReport(BUFFER_ID, cell.id, {
         kind,
-        status: "refused",
-        drawn: {},
+        status: "drawn",
+        drawn,
         problems: [
+          { severity: "warning", message: "Example runtime notice" },
           {
-            severity: "warning",
-            message: "Drawing details.",
-            path: "placeholder",
+            severity: "error",
+            message: "Example runtime diagnostic",
+            structural: true,
           },
         ],
       })
-      // When a caller inspects configuration metadata
-      const problems = getCell(cell, false)?.problems
-      // Then only the severity and the access requirement are public
-      expect(problems).toEqual([
-        {
-          severity: "warning",
-          message: "Read permission is required for this drawing detail.",
-        },
-      ])
+      // When the reader receives a new frame, only Read can observe what changed
+      expect(getCell(target, false)).toEqual(before)
+      expect(before).toEqual({
+        kind,
+        read_withheld: READ_DETAILS_WITHHELD,
+        problems: [],
+      })
+      expect(getCell(target, true)?.status).toBe("drawn")
     },
   )
 
@@ -178,26 +124,16 @@ describe("render report on the agent wire", () => {
       const withRead = getCell(customCell, true)
       const withoutRead = getCell(customCell, false)
 
-      // Then both learn the option was applied and how each statement settled,
-      // and only the reader allowed results learns how many rows each returned
       expect(withRead).toMatchObject({
         option_applied: true,
         statements: facts.statements,
       })
-      expect(withoutRead).toMatchObject({
-        option_applied: true,
-        statements: [
-          { statement: 0, status: "ok" },
-          { statement: 1, status: "error" },
-          { statement: 2, status: "empty" },
-        ],
+      expect(withRead).not.toHaveProperty("drawn")
+      expect(withoutRead).toEqual({
+        kind: "custom",
+        read_withheld: READ_DETAILS_WITHHELD,
+        problems: [],
       })
-      expect(JSON.stringify(withoutRead?.statements)).not.toContain("rows")
-      // And neither gets drawn details, nor a note that they are withheld
-      for (const report of [withRead, withoutRead]) {
-        expect(report).not.toHaveProperty("drawn")
-        expect(report).not.toHaveProperty("drawn_withheld")
-      }
     })
 
     it("keeps status as the pane's status, apart from the applied option", () => {
@@ -241,12 +177,8 @@ describe("render report on the agent wire", () => {
       // Then the report waits for a draw of the current inputs
       expect(report).toMatchObject({ status: "waiting", option_applied: false })
       expect(report).not.toHaveProperty("statements")
-      // And, at either access level, has no drawn details
-      for (const waiting of [report, getCell(customCell, false)]) {
-        expect(waiting).toMatchObject({ status: "waiting" })
-        expect(waiting).not.toHaveProperty("drawn")
-        expect(waiting).not.toHaveProperty("drawn_withheld")
-      }
+      expect(report).not.toHaveProperty("drawn")
+      expect(getCell(customCell, false)).not.toHaveProperty("status")
     })
 
     it("is the only kind that reports an applied option, and the only one without drawn details", () => {
@@ -267,7 +199,9 @@ describe("render report on the agent wire", () => {
       expect(withoutRead).not.toHaveProperty("option_applied")
       expect(withRead).toMatchObject({ drawn: { series: 1 } })
       expect(withRead).not.toHaveProperty("drawn_withheld")
-      expect(withoutRead).toMatchObject({ drawn_withheld: DRAWN_NEEDS_READ })
+      expect(withoutRead).toMatchObject({
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
       expect(withoutRead).not.toHaveProperty("drawn")
     })
   })
@@ -295,21 +229,32 @@ describe("render report on the agent wire", () => {
     expect(getCell(cell, true)?.problems).toEqual([
       { path: "series[0].dataset", message: wireMessage, severity: "error" },
     ])
-    expect(getCell(cell, false)?.problems).toEqual([
+    expect(getCell(cell, false)?.problems).toEqual([])
+  })
+
+  it("retains authored missing-dataset diagnostics without any renderer", () => {
+    const customCell: NotebookCell = {
+      ...cell,
+      chartConfig: {
+        xColumn: null,
+        queries: [],
+        custom: { option: { series: [{ type: "bar", datasetId: "missing" }] } },
+      },
+    }
+    expect(getCell(customCell, false)?.problems).toEqual([
       {
-        message: "Read permission is required for this drawing detail.",
+        path: "series[0].dataset",
+        message:
+          'Dataset "missing" was not found. Choose an existing dataset or restore its query.',
         severity: "error",
       },
     ])
   })
 
-  it("has no report for a cell that has not drawn", () => {
-    // Given a draw cell and a SQL cell that have not drawn since the page loaded
-    // When an agent reads them, with or without 'read'
-    // Then neither carries a report
+  it("reports configured draw mode before any frame only when Read is off", () => {
     const sqlCell: NotebookCell = { ...cell, mode: undefined }
-    for (const target of [cell, sqlCell])
-      for (const canRead of [true, false])
-        expect(getCell(target, canRead)).toBeUndefined()
+    expect(getCell(cell, true)).toBeUndefined()
+    expect(getCell(cell, false)?.read_withheld).toBe(READ_DETAILS_WITHHELD)
+    expect(getCell(sqlCell, false)).toBeUndefined()
   })
 })

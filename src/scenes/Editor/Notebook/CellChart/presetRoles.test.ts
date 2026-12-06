@@ -603,9 +603,7 @@ describe("role chart types", () => {
       expect(outcome.status).toBe(status)
       expect(outcome.drawn.points).toBe(points)
       if (status === "empty")
-        expect(outcome.message).toBe(
-          "No cells to draw: every Cell value is NULL.",
-        )
+        expect(outcome.message).toBe("No numeric cell values to draw.")
       // And the axes keep every returned position
       expect((option.xAxis as { data: unknown[] }).data).toHaveLength(
         new Set(dataset.map(([hour]) => hour)).size,

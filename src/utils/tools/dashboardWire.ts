@@ -1,3 +1,4 @@
+import { READ_DETAILS_WITHHELD, settingChange } from "./agentReadPolicy"
 import {
   sanitizeInteractions,
   sanitizeVisualCategoryColors,
@@ -29,7 +30,6 @@ import {
   VISUAL_TYPES,
   type EventColumns,
   type OrderBookConfig,
-  type OrderBookSide,
   type StateSeverity,
   type VisualColumns,
   type VisualConfig,
@@ -85,6 +85,8 @@ export type VisualWire = {
     side?: string | null
     ask_value?: string | null
     bid_value?: string | null
+    clear_ask_value?: boolean | null
+    clear_bid_value?: boolean | null
     total?: string | null
   } | null
   footprint_trades?: {
@@ -337,24 +339,11 @@ export const parseVisual = (
 
 // ── Order book side values ─────────────────────────────────────────────────
 
-const BOOK_SIDES = [
-  ["askValue", "ask_value"],
-  ["bidValue", "bid_value"],
-] as const
-
-// A side value chosen from the result is result data: read access only.
-const shownBookSide = (
-  book: OrderBookConfig,
-  side: OrderBookSide,
-  canReadResults: boolean,
-) =>
-  canReadResults || !book.fromResult?.includes(side) ? book[side] : undefined
-
 /**
- * The order book an agent writes, with the saved side values it was not
- * shown: without read access, a side value chosen from the result is
- * withheld, so a null keeps it. A value written back unchanged stays one
- * chosen from the result. Returns a problem when the sides then clash.
+ * Null or omitted sides preserve the saved mapping. Access is checked against
+ * the requested operation before validation can depend on a saved side.
+ * The native picker and legacy writers can supply result values, so writable
+ * snapshots never echo these values as replacements.
  */
 export const withSavedBookSides = (
   next: VisualConfig | undefined,
@@ -362,32 +351,65 @@ export const withSavedBookSides = (
   wire: VisualWire["order_book"] | undefined,
   canReadResults: boolean,
 ): { visual: VisualConfig | undefined; problem?: string } => {
-  const book = next?.type === "orderBook" ? next.book : undefined
-  if (!next || !book) return { visual: next }
+  if (next?.type !== "orderBook") return { visual: next }
   const savedBook = saved?.type === "orderBook" ? saved.book : undefined
-  const merged: OrderBookConfig = { ...book }
-  const fromResult = BOOK_SIDES.flatMap(([side, key]) => {
-    if (!savedBook?.fromResult?.includes(side)) return []
-    if (!canReadResults && wire?.[key] == null) merged[side] = savedBook[side]
-    return merged[side] === savedBook[side] ? [side] : []
-  })
-  if (fromResult.length) merged.fromResult = fromResult
-  const problem = orderBookSidesProblem(merged)
+  if (!next.book && !savedBook) return { visual: next }
+
+  const { ask_value, bid_value, clear_ask_value, clear_bid_value } = wire ?? {}
+  if (
+    (ask_value != null && clear_ask_value) ||
+    (bid_value != null && clear_bid_value)
+  ) {
+    return {
+      visual: next,
+      problem: "order_book: Set or clear each side, not both.",
+    }
+  }
+  const ask = settingChange(ask_value, clear_ask_value === true)
+  const bid = settingChange(bid_value, clear_bid_value === true)
+  const keepBoth = ask.kind === "keep" && bid.kind === "keep"
+  if (
+    saved?.type === "orderBook" &&
+    !keepBoth &&
+    (ask.kind === "keep" || bid.kind === "keep") &&
+    !canReadResults
+  ) {
+    return {
+      visual: next,
+      problem: `order_book: ${READ_DETAILS_WITHHELD} Set or clear both Ask and Bid together to replace the mapping.`,
+    }
+  }
+
+  const merged: OrderBookConfig = { ...(next.book ?? savedBook) }
+  for (const [side, change] of [
+    ["askValue", ask],
+    ["bidValue", bid],
+  ] as const) {
+    if (change.kind === "set") merged[side] = change.value
+    else if (change.kind === "clear") delete merged[side]
+    else if (savedBook?.[side] !== undefined) merged[side] = savedBook[side]
+  }
+  delete merged.fromResult
+  const preservedSources = savedBook?.fromResult?.filter((side) =>
+    side === "askValue" ? ask.kind === "keep" : bid.kind === "keep",
+  )
+  if (preservedSources?.length) merged.fromResult = preservedSources
+  const problem = !keepBoth ? orderBookSidesProblem(merged) : undefined
   return {
     visual: { ...next, book: merged },
     ...(problem && { problem: `order_book: ${problem}` }),
   }
 }
 
-export const visualToWire = (visual: VisualConfig, canReadResults = false) => ({
+export const visualToWire = (visual: VisualConfig) => ({
   type: visual.type,
   ...(visual.source !== undefined ? { source: visual.source } : {}),
   ...(visual.book
     ? {
         order_book: {
           side: visual.book.side,
-          ask_value: shownBookSide(visual.book, "askValue", canReadResults),
-          bid_value: shownBookSide(visual.book, "bidValue", canReadResults),
+          ask_value: null,
+          bid_value: null,
           total: visual.book.total,
         },
       }

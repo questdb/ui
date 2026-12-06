@@ -166,7 +166,10 @@ describe("dispatchMCPTool — envelope shape", () => {
         context,
       )
       // Then the permitted expression appears in the context
-      expect(textOf(out.content[0])).toContain('lookback: "7"')
+      const summary = textOf(out.content[0])
+      if (read)
+        expect(summary).toContain('current_variable_values: {"lookback":"7"}')
+      else expect(summary).toContain('lookback: "7"')
     },
   )
 
