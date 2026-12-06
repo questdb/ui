@@ -1421,6 +1421,26 @@ describe("graphic bindings", () => {
   const kpi = rows([["total", "DOUBLE"]], [[42]])
   const text = (value: unknown) => ({ type: "text", style: { text: value } })
 
+  it("keeps the exact LONG in graphic text and a number for its coordinate", () => {
+    // Given a LONG that the query returns as exact text
+    const result = rows([["reading", "LONG"]], [["9007199254740993"]])
+    const reading = { $rows: { query: 0, shape: "value", column: "reading" } }
+
+    // When the scalar feeds a text graphic and its coordinate
+    const { option } = buildCustomOption(
+      { graphic: { elements: [{ ...text(reading), x: reading }] } },
+      [result],
+      false,
+    )
+
+    // Then neither field loses the representation its renderer expects
+    expect(option.graphic).toMatchObject({
+      elements: [
+        { style: { text: "9007199254740993" }, x: 9_007_199_254_740_992 },
+      ],
+    })
+  })
+
   it("records the statement each bound graphic value comes from", () => {
     // Given a heading and two values bound from different statements, one to
     // a column the statement does not have

@@ -1,4 +1,5 @@
 import { classifyColumn } from "../CellChart/inferChartConfig"
+import { exactReading } from "../CellChart/preciseReadings"
 import {
   columnIndex,
   linksFrom,
@@ -145,12 +146,21 @@ type Report = (
   wire?: Wire,
 ) => void
 
+type GraphicTarget =
+  | "graphics"
+  | "graphic"
+  | "elements"
+  | "element"
+  | "textStyle"
+  | "text"
+
 // Where bound rows go (and the type of the series they go in), whether their
 // items carry picks, and who is told which statement each placeholder binds.
 type Binding = {
   path: string
   pickable: boolean
   seriesType?: string
+  graphicTarget?: GraphicTarget
   bound?: (path: string, query: number | undefined) => void
 }
 
@@ -294,9 +304,12 @@ const bindRows = (
     }
     case "value": {
       const i = col(spec.column, "column")
-      return i < 0 || rows.rows.length === 0
-        ? null
-        : chartNumber(rows.rows[0][i])
+      if (i < 0 || rows.rows.length === 0) return null
+      const raw = rows.rows[0][i]
+      const number = chartNumber(raw)
+      if (binding.graphicTarget !== "text" || number === null) return number
+      const exact = exactReading(raw, rows.columns[i].type)
+      return exact !== undefined && exact !== String(number) ? exact : number
     }
     case "items": {
       const nameIdx = col(spec.name, "name")
@@ -439,6 +452,23 @@ const bindRows = (
   }
 }
 
+// Follow the graphic option's element lists and groups to a text style.
+const graphicTargetOf = (
+  { path, graphicTarget }: Binding,
+  node: Record<string, unknown>,
+  key: string,
+): GraphicTarget | undefined => {
+  if (path === "" && key === "graphic")
+    return Array.isArray(node.graphic) ? "graphics" : "graphic"
+  if (graphicTarget === "graphic" && node.elements)
+    return key === "elements" ? "elements" : undefined
+  if (graphicTarget === "graphic" || graphicTarget === "element") {
+    if (node.type === "group" && key === "children") return "elements"
+    if (node.type === "text" && key === "style") return "textStyle"
+  }
+  if (graphicTarget === "textStyle" && key === "text") return "text"
+}
+
 // Values bound from rows arrive after the option was made safe, so they get
 // its image rule again: an `image://` symbol other than a data: image would
 // make the browser fetch any URL, which a query can fill with its results.
@@ -449,10 +479,22 @@ const fillRows = (
   report: Report,
 ): unknown => {
   const { path } = binding
-  if (Array.isArray(node))
+  if (Array.isArray(node)) {
+    const graphicTarget =
+      binding.graphicTarget === "graphics"
+        ? "graphic"
+        : binding.graphicTarget === "elements"
+          ? "element"
+          : undefined
     return node.map((n, i) =>
-      fillRows(n, statements, { ...binding, path: `${path}[${i}]` }, report),
+      fillRows(
+        n,
+        statements,
+        { ...binding, path: `${path}[${i}]`, graphicTarget },
+        report,
+      ),
     )
+  }
   if (!isRecord(node)) return node
   const spec = rowsSpecOf(node)
   if (spec) {
@@ -473,7 +515,12 @@ const fillRows = (
         fillRows(
           v,
           statements,
-          { ...binding, path: path ? `${path}.${k}` : k, seriesType },
+          {
+            ...binding,
+            path: path ? `${path}.${k}` : k,
+            seriesType,
+            graphicTarget: graphicTargetOf(binding, node, k),
+          },
           report,
         ),
       ]),
