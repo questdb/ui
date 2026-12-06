@@ -1399,6 +1399,74 @@ describe("graphic bindings", () => {
     })
   })
 
+  describe("the statement index a bound value names", () => {
+    const path = "graphic.elements[0].style.text"
+    const check = (rowsSpec: Record<string, unknown>) =>
+      prepareCustomOption(
+        { graphic: { elements: [text({ $rows: rowsSpec })] } },
+        { colors: darkTheme.color, statements: [kpi, kpi], live: false },
+      )
+    const value = { shape: "value", column: "total" }
+
+    it.each([
+      ["omitted, the first statement", value, 0],
+      ["0", { ...value, query: 0 }, 0],
+      ["1", { ...value, query: 1 }, 1],
+    ])("binds a numeric index: %s", (_, rowsSpec, query) => {
+      const prepared = check(rowsSpec)
+      expect(problemsOf(prepared)).toEqual([])
+      expect(prepared.built.graphicBindings).toEqual([
+        { path, query, failed: false },
+      ])
+      expect(prepared.built.option.graphic).toMatchObject({
+        elements: [{ style: { text: 42 } }],
+      })
+    })
+
+    it.each([
+      ["a quoted index", "0"],
+      ["a quoted later index", "1"],
+      ["null", null],
+      ["a boolean", false],
+      ["a list", [0]],
+      ["an object", { index: 0 }],
+      ["a negative index", -1],
+      ["a fractional index", 0.5],
+    ])("rejects %s instead of coercing it", (_, query) => {
+      // Given a KPI whose index is not a whole number from 0
+      const prepared = check({ ...value, query })
+
+      // Then Check names the setting at the placeholder, the value is not
+      // bound, and the graphic's source is marked failed
+      expect(problemsOf(prepared)).toEqual([
+        {
+          path,
+          severity: "error",
+          structural: true,
+          message:
+            "$rows query must be a statement index: a whole number from 0, without quotes.",
+        },
+      ])
+      expect(prepared.built.graphicBindings).toEqual([
+        { path, query: -1, failed: true },
+      ])
+      expect(JSON.stringify(prepared.built.option.graphic)).not.toContain(
+        "42",
+      )
+    })
+
+    it("still says a numeric index past the statements was not found", () => {
+      expect(problemsOf(check({ ...value, query: 2 }))).toEqual([
+        expect.objectContaining({
+          path,
+          severity: "error",
+          message:
+            'Dataset "q2" was not found. Choose an existing dataset or restore its query.',
+        }),
+      ])
+    })
+  })
+
   it("records none for literal graphics or series data", () => {
     const built = buildCustomOption(
       {

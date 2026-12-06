@@ -98,7 +98,8 @@ const datasetsOf = (statements: (StatementRows | null)[]) =>
 const ROWS_KEY = "$rows"
 
 type RowsSpec = {
-  query?: number
+  // Authored JSON: checked by `rowsQueryOf`, not by this type.
+  query?: unknown
   shape?: string
   columns?: string[]
   column?: string
@@ -114,6 +115,21 @@ const rowsSpecOf = (node: Record<string, unknown>): RowsSpec | undefined =>
   Object.keys(node).length === 1 && isRecord(node[ROWS_KEY])
     ? (node[ROWS_KEY] as RowsSpec)
     : undefined
+
+/** The statement a placeholder binds: the first when `query` is omitted.
+ * Anything but a whole number from 0 (a quoted "0" too) is invalid, never
+ * coerced: undefined. Binding, graphic sources and plotted statements all
+ * read the index from here. */
+const rowsQueryOf = (spec: RowsSpec): number | undefined => {
+  const { query } = spec
+  if (query === undefined) return 0
+  return typeof query === "number" && Number.isInteger(query) && query >= 0
+    ? query
+    : undefined
+}
+
+const INVALID_ROWS_QUERY =
+  "$rows query must be a statement index: a whole number from 0, without quotes."
 
 // How the agent report may carry a problem. true: the message names only the
 // author's configuration, so any reader gets it. A string: the message names a
@@ -134,7 +150,7 @@ type Binding = {
   path: string
   pickable: boolean
   seriesType?: string
-  bound?: (path: string, query: unknown) => void
+  bound?: (path: string, query: number | undefined) => void
 }
 
 const SERIES_PATH = /^series(\[\d+\])?$/
@@ -166,11 +182,16 @@ const isValueItems = ({ path, seriesType }: Binding) =>
 // console down with it.
 const resolveRows = (
   spec: RowsSpec,
+  query: number | undefined,
   statements: (StatementRows | null)[],
   binding: Binding,
   report: Report,
 ): unknown => {
   const { path } = binding
+  if (query === undefined) {
+    report(path, INVALID_ROWS_QUERY, "error", true)
+    return []
+  }
   for (const key of ["columns", "path"] as const)
     if (spec[key] !== undefined && !Array.isArray(spec[key])) {
       report(
@@ -181,7 +202,7 @@ const resolveRows = (
       return []
     }
   try {
-    return bindRows(spec, statements, binding, report)
+    return bindRows(spec, query, statements, binding, report)
   } catch (error) {
     report(
       path,
@@ -195,12 +216,12 @@ const resolveRows = (
 
 const bindRows = (
   spec: RowsSpec,
+  query: number,
   statements: (StatementRows | null)[],
   binding: Binding,
   report: Report,
 ): unknown => {
   const { path, pickable } = binding
-  const query = spec.query ?? 0
   // An item drawn from rows of the statement, by `column` when it has one.
   const picked = <T extends object>(
     item: T,
@@ -214,7 +235,7 @@ const bindRows = (
       : value
   const rows = statements[query]
   if (!rows) {
-    if (Number.isInteger(query) && query >= 0 && query < statements.length)
+    if (query < statements.length)
       report(
         path,
         `Dataset ${JSON.stringify(datasetId(query))} has no available result.`,
@@ -440,8 +461,9 @@ const fillRows = (
   if (!isRecord(node)) return node
   const spec = rowsSpecOf(node)
   if (spec) {
-    binding.bound?.(path, spec.query ?? 0)
-    return resolveRows(spec, statements, binding, report)
+    const query = rowsQueryOf(spec)
+    binding.bound?.(path, query)
+    return resolveRows(spec, query, statements, binding, report)
   }
   const seriesType =
     SERIES_PATH.test(path) && typeof node.type === "string"
@@ -645,8 +667,8 @@ const plottedData = (
   if (!isRecord(node)) return node != null
   const spec = rowsSpecOf(node)
   if (spec) {
-    const query = spec.query ?? 0
-    if (Number.isInteger(query) && query >= 0) statements.add(query)
+    const query = rowsQueryOf(spec)
+    if (query !== undefined) statements.add(query)
     return false
   }
   // Dataset rows and keyed columns can use arbitrary column names.
@@ -1028,7 +1050,7 @@ export const buildCustomOption = (
       })
   }
   const failedRows = new Set<string>()
-  const placeholders: { path: string; query: unknown }[] = []
+  const placeholders: { path: string; query: number | undefined }[] = []
   const bound = fillRows(
     sanitized,
     statements,
@@ -1048,9 +1070,8 @@ export const buildCustomOption = (
       ? [
           {
             path,
-            query: typeof query === "number" ? query : -1,
-            failed:
-              typeof query !== "number" || hasFailedBinding(failedRows, path),
+            query: query ?? -1,
+            failed: query === undefined || hasFailedBinding(failedRows, path),
           },
         ]
       : [],

@@ -613,11 +613,11 @@ it.each([
 )
 
 // A KPI: the first row's amount shown as graphic text.
-const kpiText = (query = 0) => ({
+const kpiText = (query: unknown = 0) => ({
   type: "text",
   style: { text: { $rows: { query, shape: "value", column: "amount" } } },
 })
-const kpi = (query = 0) => ({
+const kpi = (query: unknown = 0) => ({
   graphic: {
     elements: [{ type: "text", style: { text: "Desk P&L" } }, kpiText(query)],
   },
@@ -645,6 +645,33 @@ it("draws a graphic value bound from a healthy query", async () => {
     '"text":10',
   )
   expect(screen.queryByRole("status")).not.toBeInTheDocument()
+})
+
+it("names a quoted statement index instead of blaming a healthy query", async () => {
+  // Given a KPI with no series whose index is the string "0"
+  sizeCharts()
+  const { container } = renderComponent(
+    customBars(kpi("0"), [bars("A", 10)], [null]),
+  )
+
+  // Then the pane and report name the setting, not an empty query
+  const message =
+    "$rows query must be a statement index: a whole number from 0, without quotes."
+  expect(await screen.findByText(message, { exact: false })).toBeVisible()
+  expect(
+    screen.queryByText("The query returned no rows.", { exact: false }),
+  ).not.toBeInTheDocument()
+  expect(instanceIn(container)).toBeUndefined()
+  const report = getRenderReport(BUFFER_ID, "a")!
+  expect(renderReportWire(report, false)).toMatchObject({
+    status: "refused",
+    problems: [
+      { path: "graphic.elements[1].style.text", severity: "error", message },
+    ],
+  })
+  expect(renderReportWire(report, true).statements).toEqual([
+    { statement: 0, status: "ok", rows: 1 },
+  ])
 })
 
 it.each([
