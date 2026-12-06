@@ -3,6 +3,7 @@ import type { VisualConfig } from "./CellChart/chartTypes"
 import type { CellClassifyBlock } from "./cellRefresh/cellRefreshEngine"
 import {
   setRenderReport,
+  type CustomReportFacts,
   type RenderProblem,
   type RenderReport,
   type VisualReportSource,
@@ -39,6 +40,8 @@ export type DrawOutcome = {
   message?: string
   problems: RenderProblem[]
   drawn: Record<string, number | string | boolean>
+  // A custom chart reports these instead of drawn counts.
+  custom?: CustomReportFacts
 }
 
 export const NO_ROWS = "The query returned no rows."
@@ -219,6 +222,7 @@ export const useReportOutcome = (
       status: outcome.status,
       drawn: outcome.drawn,
       problems: outcome.problems,
+      ...(outcome.custom && { custom: outcome.custom }),
     })
   }, [bufferId, cellId, kind, outcome, visualConfig, visualSource])
 }

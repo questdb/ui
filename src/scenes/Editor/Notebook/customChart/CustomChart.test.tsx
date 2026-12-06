@@ -270,19 +270,35 @@ it.each([
     const message = `Query failed: ${statementError}`
     expect(screen.getByRole("alert")).toHaveTextContent(message)
     expect(instanceIn(container)).toBeUndefined()
-    const report = getRenderReport(BUFFER_ID, "a")!
+    const report = renderReportWire(getRenderReport(BUFFER_ID, "a")!, true)
     expect(report.status).toBe("failed")
-    expect(renderReportWire(report, true).problems[0]).toEqual({
+    expect(report.problems[0]).toEqual({
       message,
       severity: "error",
+    })
+    // And each statement's own outcome, with no option applied for it
+    expect(report).toMatchObject({
+      option_applied: false,
+      statements: statements.map((_, statement) =>
+        statement === source
+          ? { statement, status: "error" }
+          : { statement, status: "ok", rows: 1 },
+      ),
     })
 
     rerender(healthy)
     await waitFor(() => expect(barCount(container)).toBe(1))
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
-    expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    expect(
+      renderReportWire(getRenderReport(BUFFER_ID, "a")!, true),
+    ).toMatchObject({
       status: "drawn",
-      drawn: { series: 1, datasets: 1, rows: 1 },
+      option_applied: true,
+      statements: [
+        { statement: 0, status: "ok", rows: 1 },
+        { statement: 1, status: "ok", rows: 1 },
+      ],
+      drawn: {},
     })
   },
 )
@@ -308,6 +324,13 @@ it("shows the successful series when a different plotted statement fails", async
         severity: "error",
       },
     ],
+    custom: {
+      optionApplied: true,
+      statements: [
+        { statement: 0, status: "error" },
+        { statement: 1, status: "ok", rows: 1 },
+      ],
+    },
   })
 })
 
@@ -400,7 +423,7 @@ it("explains a missing transform source while still plotting the healthy series"
   )
   expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
     status: "drawn",
-    drawn: { series: 1, datasets: 1, rows: 1 },
+    custom: { optionApplied: true },
   })
 })
 
@@ -425,7 +448,7 @@ it.each([
   },
 )
 
-it("counts materialized rows after a transform independently of legend and zoom", async () => {
+it("shows a filter's no-match state apart from legend and zoom, reporting the statement as it returned", async () => {
   sizeCharts()
   const option = {
     ...barOption([{ datasetId: "filtered", name: "Amounts" }]),
@@ -443,12 +466,24 @@ it("counts materialized rows after a transform independently of legend and zoom"
   const emptyMessage = "No data matched the chart’s dataset."
 
   expect(await screen.findByText(emptyMessage)).toBeVisible()
-  expect(getRenderReport(BUFFER_ID, "a")?.status).toBe("empty")
+  // ECharts applied the option and the statement returned its row: only the
+  // chart's filter left nothing to draw
+  expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    status: "empty",
+    custom: {
+      optionApplied: true,
+      statements: [{ statement: 0, status: "ok", rows: 1 }],
+    },
+  })
   rerender(customBars(option, [above], [null]))
   await waitFor(() =>
     expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
       status: "drawn",
-      drawn: { series: 1, datasets: 1, rows: 1 },
+      drawn: {},
+      custom: {
+        optionApplied: true,
+        statements: [{ statement: 0, status: "ok", rows: 2 }],
+      },
     }),
   )
   rerender(customBars(option, [below], [null]))
@@ -544,23 +579,165 @@ it.each([
   },
 )
 
-it("reports an authored graphic even when the option has no series", async () => {
+it.each([
+  ["no statements", [], [], []],
+  [
+    "an unrelated failed statement",
+    [null],
+    [statementError],
+    [{ statement: 0, status: "error" }],
+  ],
+] as [string, (StatementRows | null)[], (string | null)[], unknown[]][])(
+  "draws an authored graphic of an option with no series beside %s",
+  async (_, statements, errors, outcomes) => {
+    sizeCharts()
+    const { container } = renderComponent(
+      customBars(
+        {
+          graphic: { elements: [{ type: "text", style: { text: "Heading" } }] },
+        },
+        statements,
+        errors,
+      ),
+    )
+
+    await waitFor(() =>
+      expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+        status: "drawn",
+        drawn: {},
+        custom: { optionApplied: true, statements: outcomes },
+      }),
+    )
+    expect(instanceIn(container)).toBeDefined()
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  },
+)
+
+// A KPI: the first row's amount shown as graphic text.
+const kpiText = (query = 0) => ({
+  type: "text",
+  style: { text: { $rows: { query, shape: "value", column: "amount" } } },
+})
+const kpi = (query = 0) => ({
+  graphic: {
+    elements: [{ type: "text", style: { text: "Desk P&L" } }, kpiText(query)],
+  },
+})
+
+it("draws a graphic value bound from a healthy query", async () => {
+  // Given a KPI with no series, over a query that returns its row
   sizeCharts()
-  renderComponent(
-    customBars(
-      { graphic: { elements: [{ type: "text", style: { text: "Heading" } }] } },
-      [],
-      [],
-    ),
+  const { container } = renderComponent(
+    customBars(kpi(), [bars("A", 10)], [null]),
   )
 
+  // Then it draws the value with no notice, and reports the applied option
   await waitFor(() =>
-    expect(getRenderReport(BUFFER_ID, "a")).toMatchObject({
+    expect(
+      renderReportWire(getRenderReport(BUFFER_ID, "a")!, true),
+    ).toMatchObject({
       status: "drawn",
-      drawn: { series: 0, datasets: 0, rows: 0 },
+      option_applied: true,
+      statements: [{ statement: 0, status: "ok", rows: 1 }],
+      problems: [],
     }),
   )
+  expect(JSON.stringify(instanceIn(container)!.getOption().graphic)).toContain(
+    '"text":10',
+  )
+  expect(screen.queryByRole("status")).not.toBeInTheDocument()
 })
+
+it.each([
+  [
+    "fails",
+    [null],
+    [statementError],
+    "failed",
+    `Query failed: ${statementError}`,
+    { statement: 0, status: "error" },
+  ],
+  [
+    "returns no rows",
+    [{ ...bars("A", 10), rows: [] }],
+    [null],
+    "empty",
+    "The query returned no rows.",
+    { statement: 0, status: "empty", rows: 0 },
+  ],
+] as [
+  string,
+  (StatementRows | null)[],
+  (string | null)[],
+  string,
+  string,
+  unknown,
+][])(
+  "shows why a graphic value has nothing to show when its only query %s",
+  async (_, statements, errors, status, message, outcome) => {
+    // Given a KPI whose only SQL data is its graphic value
+    sizeCharts()
+
+    // When its query cannot supply the value
+    const { container } = renderComponent(customBars(kpi(), statements, errors))
+
+    // Then the pane and report say why instead of a blank KPI
+    expect(await screen.findByText(message, { exact: false })).toBeVisible()
+    expect(instanceIn(container)).toBeUndefined()
+    expect(
+      renderReportWire(getRenderReport(BUFFER_ID, "a")!, true),
+    ).toMatchObject({
+      status,
+      option_applied: false,
+      statements: [outcome],
+    })
+  },
+)
+
+it.each([
+  ["fails", null, statementError, "failed", { statement: 1, status: "error" }],
+  [
+    "returns no rows",
+    { ...bars("B", 20), rows: [] },
+    null,
+    "returned no rows",
+    { statement: 1, status: "empty", rows: 0 },
+  ],
+] as [string, StatementRows | null, string | null, string, unknown][])(
+  "draws healthy bars and notes a graphic value whose own query %s",
+  async (_, second, error, ending, outcome) => {
+    // Given bars over the first statement and a KPI over the second
+    sizeCharts()
+    const option = { ...barOption([{ datasetId: "q0" }]), ...kpi(1) }
+
+    // When the KPI's query cannot supply its value
+    const { container } = renderComponent(
+      customBars(option, [bars("A", 10), second], [null, error]),
+    )
+
+    // Then the bars draw, and the pane and report note the blank value
+    await waitFor(() => expect(barCount(container)).toBe(1))
+    const path = "graphic.elements[1].style.text"
+    const notice = `${path} has no value: the query for dataset "q1" ${ending}.`
+    expect(screen.getByRole("status")).toHaveTextContent(notice)
+    const report = getRenderReport(BUFFER_ID, "a")!
+    expect(renderReportWire(report, true)).toMatchObject({
+      status: "drawn",
+      option_applied: true,
+      statements: [{ statement: 0, status: "ok", rows: 1 }, outcome],
+    })
+    // The note names only the option and the statement: shared without read
+    expect(renderReportWire(report, false).problems).toContainEqual({
+      path,
+      message: notice,
+      severity: "warning",
+    })
+    expect(renderReportWire(report, false).statements).toEqual([
+      { statement: 0, status: "ok" },
+      { statement: 1, status: (outcome as { status: string }).status },
+    ])
+  },
+)
 
 it.each([
   [

@@ -71,8 +71,9 @@ export const checkCustomOption = (
 }
 
 /** What the sanitizer changed, and data that did not bind. Binding problems
- * can name result values; only those the builder made from the author's
- * configuration alone are structural. */
+ * can name result details; only those the builder made from the author's
+ * configuration alone are structural, and one naming a value read from the
+ * rows carries a configuration-only `wireMessage` for the report. */
 export const problemsOf = ({
   sanitized,
   built,

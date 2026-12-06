@@ -115,25 +115,26 @@ const rowsSpecOf = (node: Record<string, unknown>): RowsSpec | undefined =>
     ? (node[ROWS_KEY] as RowsSpec)
     : undefined
 
+// How the agent report may carry a problem. true: the message names only the
+// author's configuration, so any reader gets it. A string: the message names a
+// value from query results, so the report carries this one instead. Otherwise
+// the message is a detail of the results, for readers with read access.
+type Wire = true | string | undefined
+
 type Report = (
   path: string,
   message: string,
   severity?: OptionProblem["severity"],
-  // The message names only the author's configuration, not result values.
-  authored?: boolean,
+  wire?: Wire,
 ) => void
 
-// The statement rows each item of a bound placeholder is drawn from, in the
-// order ECharts holds the items.
-type Trace = (path: string, query: number, items: readonly number[][]) => void
-
-// Where bound rows go (and the type of the series they go in), and whether
-// their items carry picks.
+// Where bound rows go (and the type of the series they go in), whether their
+// items carry picks, and who is told which statement each placeholder binds.
 type Binding = {
   path: string
   pickable: boolean
   seriesType?: string
-  trace?: Trace
+  bound?: (path: string, query: unknown) => void
 }
 
 const SERIES_PATH = /^series(\[\d+\])?$/
@@ -186,6 +187,7 @@ const resolveRows = (
       path,
       `The rows could not be bound: ${error instanceof Error ? error.message : String(error)}`,
       "error",
+      "The rows could not be bound.",
     )
     return []
   }
@@ -199,12 +201,6 @@ const bindRows = (
 ): unknown => {
   const { path, pickable } = binding
   const query = spec.query ?? 0
-  const traced = <T>(value: T, items: number[][]): T => {
-    binding.trace?.(path, query, items)
-    return value
-  }
-  const eachRow = (count: number) =>
-    Array.from({ length: count }, (_, r) => [r])
   // An item drawn from rows of the statement, by `column` when it has one.
   const picked = <T extends object>(
     item: T,
@@ -222,12 +218,15 @@ const bindRows = (
       report(
         path,
         `Dataset ${JSON.stringify(datasetId(query))} has no available result.`,
+        "warning",
+        true,
       )
     else
       report(
         path,
         `Dataset ${JSON.stringify(datasetId(query))} was not found. Choose an existing dataset or restore its query.`,
         "error",
+        true,
       )
     return []
   }
@@ -262,15 +261,12 @@ const bindRows = (
       const idx = spec.columns.map((n) => col(n, "column"))
       if (idx.includes(-1)) return []
       // A tuple is drawn from its row's first column, its x.
-      return traced(
-        rows.rows.map((row, r) =>
-          pickedValue(
-            idx.map((i) => cell(row, i)),
-            r,
-            idx[0],
-          ),
+      return rows.rows.map((row, r) =>
+        pickedValue(
+          idx.map((i) => cell(row, i)),
+          r,
+          idx[0],
         ),
-        eachRow(rows.rows.length),
       )
     }
     case "column": {
@@ -278,16 +274,13 @@ const bindRows = (
       const i = col(spec.column, "column")
       return i < 0
         ? []
-        : traced(
-            rows.rows.map((row, r) => pickedValue(cell(row, i), r)),
-            eachRow(rows.rows.length),
-          )
+        : rows.rows.map((row, r) => pickedValue(cell(row, i), r))
     }
     case "value": {
       const i = col(spec.column, "column")
       return i < 0 || rows.rows.length === 0
         ? null
-        : traced(chartNumber(rows.rows[0][i]), [[0]])
+        : chartNumber(rows.rows[0][i])
     }
     case "items": {
       const nameIdx = col(spec.name, "name")
@@ -295,21 +288,18 @@ const bindRows = (
       const valueIdx = values.map((v) => col(v, "value"))
       if (nameIdx < 0 || valueIdx.includes(-1)) return []
       // An item is drawn from its row's name.
-      return traced(
-        rows.rows.map((row, r) =>
-          picked(
-            {
-              name: toLabel(row[nameIdx]),
-              value:
-                valueIdx.length === 1
-                  ? chartNumber(row[valueIdx[0]])
-                  : valueIdx.map((i) => chartNumber(row[i])),
-            },
-            [r],
-            nameIdx,
-          ),
+      return rows.rows.map((row, r) =>
+        picked(
+          {
+            name: toLabel(row[nameIdx]),
+            value:
+              valueIdx.length === 1
+                ? chartNumber(row[valueIdx[0]])
+                : valueIdx.map((i) => chartNumber(row[i])),
+          },
+          [r],
+          nameIdx,
         ),
-        eachRow(rows.rows.length),
       )
     }
     case "tree": {
@@ -335,15 +325,6 @@ const bindRows = (
       )
         return []
       const tree = treeFromPath(rows, pathIdx, valueIdx, colorIdx)
-      // ECharts holds a hierarchy's nodes depth first, parents first.
-      const nodeRows: number[][] = []
-      const visit = (nodes: typeof tree) =>
-        nodes.forEach((node) => {
-          nodeRows.push(node.rows)
-          if (node.children) visit(node.children)
-        })
-      visit(tree)
-      binding.trace?.(path, query, nodeRows)
       // `colorValue` becomes the second value so a visualMap can colour by
       // it. A node is drawn from the rows under it, by its level's column.
       const withColor = (nodes: typeof tree): unknown[] =>
@@ -382,22 +363,19 @@ const bindRows = (
         return []
       const [a, b, c, d] = idx
       // A route is drawn from its row, named by its name column.
-      return traced(
-        rows.rows.map((row, r) =>
-          picked(
-            {
-              ...(nameIdx >= 0 ? { name: toLabel(row[nameIdx]) } : {}),
-              coords: [
-                [toNumber(row[a]), toNumber(row[b])],
-                [toNumber(row[c]), toNumber(row[d])],
-              ],
-              ...(valueIdx >= 0 ? { value: toNumber(row[valueIdx]) } : {}),
-            },
-            [r],
-            nameIdx,
-          ),
+      return rows.rows.map((row, r) =>
+        picked(
+          {
+            ...(nameIdx >= 0 ? { name: toLabel(row[nameIdx]) } : {}),
+            coords: [
+              [toNumber(row[a]), toNumber(row[b])],
+              [toNumber(row[c]), toNumber(row[d])],
+            ],
+            ...(valueIdx >= 0 ? { value: toNumber(row[valueIdx]) } : {}),
+          },
+          [r],
+          nameIdx,
         ),
-        eachRow(rows.rows.length),
       )
     }
     case "links":
@@ -422,9 +400,8 @@ const bindRows = (
         return []
       // A link is drawn from its row but no column; a node from the rows it
       // is the source (else the target) of, by that column.
-      if (spec.shape === "links")
-        return traced(
-          linksFrom(rows, fromIdx, toIdx, valueIdx).map(
+      return spec.shape === "links"
+        ? linksFrom(rows, fromIdx, toIdx, valueIdx).map(
             ({ readings, ...link }, r) =>
               picked(
                 readings?.value === undefined
@@ -432,14 +409,10 @@ const bindRows = (
                   : { ...link, exactReading: readings.value },
                 [r],
               ),
-          ),
-          eachRow(rows.rows.length),
-        )
-      const nodes = nodesFrom(rows, query, fromIdx, toIdx)
-      return traced(
-        nodes.map(({ pick, ...node }) => picked(node, pick.rows, pick.column)),
-        nodes.map(({ pick }) => pick.rows),
-      )
+          )
+        : nodesFrom(rows, query, fromIdx, toIdx).map(({ pick, ...node }) =>
+            picked(node, pick.rows, pick.column),
+          )
     }
     default:
       report(
@@ -466,7 +439,10 @@ const fillRows = (
     )
   if (!isRecord(node)) return node
   const spec = rowsSpecOf(node)
-  if (spec) return resolveRows(spec, statements, binding, report)
+  if (spec) {
+    binding.bound?.(path, spec.query ?? 0)
+    return resolveRows(spec, statements, binding, report)
+  }
   const seriesType =
     SERIES_PATH.test(path) && typeof node.type === "string"
       ? node.type
@@ -549,32 +525,25 @@ export const hasCustomGraphics = (value: unknown): boolean =>
           ? hasCustomGraphics(value.children)
           : typeof value.type === "string"))
 
-/** Rows of the cell's statements, by statement. */
-export type SourceRows = readonly {
-  query: number
-  rows: readonly number[]
-}[]
-
 export type PlotSource = {
   statements: number[]
-  dataset?: number
   inline: boolean
   missing?: true
-  // The statement rows an item ECharts holds is drawn from, by its index: of
-  // the series' own data, or of the rows of the `root` dataset its transforms
-  // start from. An item no rows contribute to (authored or added by ECharts)
-  // has none. Without it, every drawn item is drawn from `all`.
-  rowsOf?: (index: number) => SourceRows
-  root?: number
-  all?: () => SourceRows
 }
+
+/** A `$rows` placeholder in the option's `graphic`: the value it shows comes
+ * from that statement. `failed`: it did not bind (a missing column or
+ * dataset), and its problem says why. */
+export type GraphicBinding = { path: string; query: number; failed: boolean }
 
 export type BuiltCustomOption = {
   option: Record<string, unknown>
   // `structural` marks a problem that names only the author's configuration:
-  // it can be shared without access to query results.
-  problems: (OptionProblem & { structural?: true })[]
+  // it can be shared without access to query results. `wireMessage` replaces
+  // a message that names a value from query results.
+  problems: (OptionProblem & { structural?: true; wireMessage?: string })[]
   plots?: PlotSource[]
+  graphicBindings?: GraphicBinding[]
 }
 
 export const partialDatasetWarnings = (
@@ -610,7 +579,7 @@ const DATASET_SERIES = new Set([
 ])
 
 type DatasetBinding =
-  | { dataset: number; root: number; derived: Record<string, unknown>[] }
+  | { root: number; derived: Record<string, unknown>[] }
   | { missing: string }
 
 const datasetName = (id: unknown, index: unknown) =>
@@ -620,7 +589,7 @@ const datasetName = (id: unknown, index: unknown) =>
       ? JSON.stringify(id)
       : "at index 0"
 
-/** Resolve the effective dataset and its root using ECharts' index/ID precedence. */
+/** Resolve a series' dataset to its root using ECharts' index/ID precedence. */
 const seriesDataset = (
   series: unknown,
   datasets: unknown[],
@@ -634,7 +603,6 @@ const seriesDataset = (
   )
     return undefined
   let index = datasetIndexOf(datasetIds, series.datasetIndex, series.datasetId)
-  const effective = index
   let name = datasetName(series.datasetId, series.datasetIndex)
   if (!explicit && datasets.length === 0) return undefined
   const seen = new Set<number>()
@@ -643,7 +611,7 @@ const seriesDataset = (
     const dataset = datasets[index]
     if (!isRecord(dataset)) break
     if (dataset.transform == null && dataset.fromTransformResult == null)
-      return { dataset: effective, root: index, derived }
+      return { root: index, derived }
     derived.push(dataset)
     seen.add(index)
     name = datasetName(dataset.fromDatasetId, dataset.fromDatasetIndex)
@@ -691,44 +659,6 @@ const plottedData = (
 }
 
 const GRAPH_SERIES = new Set(["graph", "chord", "sankey"])
-// ECharts holds these series' nodes depth first, after a root it adds.
-const TREE_SERIES = new Set(["tree", "treemap", "sunburst"])
-// Series whose items ECharts holds in the order of their data.
-const INDEXED_SERIES = new Set([
-  ...DATASET_SERIES,
-  "gauge",
-  "lines",
-  "map",
-  "radar",
-])
-
-type Traced = ReadonlyMap<string, { query: number; items: readonly number[][] }>
-
-/** The rows the items at `path` are drawn from: a placeholder that is the
- * whole list, or the placeholders inside each authored item. */
-const itemRows = (
-  traced: Traced,
-  path: string,
-  offset = 0,
-): ((index: number) => SourceRows) => {
-  const whole = traced.get(path)
-  if (whole)
-    return (index) => {
-      const rows = whole.items[index - offset]
-      return rows ? [{ query: whole.query, rows }] : []
-    }
-  const items = new Map<number, { query: number; rows: number[] }[]>()
-  for (const [at, { query, items: bound }] of traced) {
-    const index = /^\[(\d+)\]/.exec(
-      at.startsWith(path) ? at.slice(path.length) : "",
-    )?.[1]
-    if (index === undefined) continue
-    const list = items.get(Number(index) + offset) ?? []
-    list.push({ query, rows: [...new Set(bound.flat())] })
-    items.set(Number(index) + offset, list)
-  }
-  return (index) => items.get(index) ?? []
-}
 
 /** Whether nothing in `node` is filled from query results. */
 const fromAuthor = (node: unknown): boolean =>
@@ -823,13 +753,24 @@ const hasFailedComponentData = (
   })
 }
 
+// Where a binding diagnostic's column reference, and the columns it looks the
+// reference up in, come from: written by the author, or filled from rows.
+type Provenance = { reference: boolean; columns: boolean }
+
+// A reference filled from rows is a result value: the report names neither it
+// nor anything chosen by it. Columns filled from rows are result details.
+const wireOf = ({ reference, columns }: Provenance, generic: string): Wire =>
+  !reference ? generic : columns ? true : undefined
+
 const checkSeriesColumns = (
   series: Record<string, unknown>,
   index: number,
   source: string,
+  // What the source is to the series, for a message that cannot name it.
+  sourceKind: "dataset" | "dimensions",
   columns: { name?: string }[] | undefined,
   report: Report,
-  authored: boolean,
+  provenance: Provenance,
 ): boolean => {
   if (!columns) return true
   const invalid = missingSeriesColumn(series, columns)
@@ -838,7 +779,10 @@ const checkSeriesColumns = (
       `series[${index}].dataset`,
       `Column ${JSON.stringify(invalid)} is not in ${source}. Update the series binding or restore the column in SQL.`,
       "error",
-      authored,
+      wireOf(
+        provenance,
+        `A column reference filled from query results is not in the series' ${sourceKind}. Update the series binding or restore the column in SQL.`,
+      ),
     )
     return false
   }
@@ -846,6 +790,11 @@ const checkSeriesColumns = (
     report(
       `series[${index}].label`,
       `Label column ${JSON.stringify(column)} was not found in ${source}.`,
+      "warning",
+      wireOf(
+        provenance,
+        `A label column filled from query results was not found in the series' ${sourceKind}.`,
+      ),
     )
   return true
 }
@@ -858,20 +807,11 @@ const plotSourcesOf = (
   authoredDatasets: { authored: unknown; index: number }[],
   failedRows: ReadonlySet<string>,
   results: (StatementRows | null)[],
-  traced: Traced,
   report: Report,
 ): PlotSource[] => {
   const templates = asList(authoredOption.series)
   const pathOf = (key: "series" | "dataset", index: number) =>
     Array.isArray(authoredOption[key]) ? `${key}[${index}]` : key
-  const allRows = (statements: Set<number>) => () =>
-    [...statements].map((query) => ({
-      query,
-      rows: Array.from(
-        { length: results[query]?.rows.length ?? 0 },
-        (_, row) => row,
-      ),
-    }))
   // A series finds its dataset by the ids and source references of every
   // dataset, not by their rows.
   const datasetLinksAuthored = authoredDatasets.every(({ authored }) =>
@@ -882,35 +822,34 @@ const plotSourcesOf = (
     const template = templates[index]
     if (!isRecord(entry) || !isRecord(template))
       return { statements: [], inline: false }
-    // The series' own settings, apart from the data it binds.
+    // The series' own settings, apart from the data it binds and the
+    // dimensions it names its columns by.
     const seriesAuthored = fromAuthor(
-      without(template, ["data", "links", "edges", "nodes"]),
+      without(template, ["data", "links", "edges", "nodes", "dimensions"]),
     )
+    const dimensionsAuthored = fromAuthor(template.dimensions)
     const binding = seriesDataset(entry, datasets, datasetIds)
     if (binding && "missing" in binding) {
       report(
         `series[${index}].dataset`,
         binding.missing,
         "error",
-        seriesAuthored && datasetLinksAuthored,
+        seriesAuthored && datasetLinksAuthored
+          ? true
+          : "The dataset this series reads, chosen by a value filled from query results, was not found. Choose an existing dataset or restore its query.",
       )
       return { statements: [], inline: false, missing: true }
     }
     let inline: boolean
-    let rowsOf: PlotSource["rowsOf"]
     if (binding) {
       const root = datasets[binding.root]
       if (binding.root < results.length) {
         statements.add(binding.root)
         inline = false
-        const query = binding.root
-        rowsOf = (row) => [{ query, rows: [row] }]
       } else {
-        const { authored, index: at } =
-          authoredDatasets[binding.root - results.length]
+        const { authored } = authoredDatasets[binding.root - results.length]
         inline =
           isRecord(authored) && plottedData(authored.source, statements, true)
-        rowsOf = itemRows(traced, `${pathOf("dataset", at)}.source`)
       }
       const unavailable = [...statements].some((query) => !results[query])
       const stages = [root, ...binding.derived].map(
@@ -925,10 +864,12 @@ const plotSourcesOf = (
         return { statements: [...statements], inline, missing: true }
       if (statements.size > 0 && isRecord(root)) {
         // SQL datasets are named by the console and hold the SQL's columns.
-        const authored =
-          seriesAuthored &&
-          datasetLinksAuthored &&
-          stages.every((stage) => !stage || fromAuthor(stage.authored))
+        const provenance = {
+          reference: seriesAuthored && datasetLinksAuthored,
+          columns:
+            dimensionsAuthored &&
+            stages.every((stage) => !stage || fromAuthor(stage.authored)),
+        }
         const id =
           typeof root.id === "string"
             ? JSON.stringify(root.id)
@@ -945,7 +886,10 @@ const plotSourcesOf = (
             `series[${index}].dataset`,
             `${label} column ${JSON.stringify(reference)} was not found in dataset ${id}. Update the ${transform} or restore the column in SQL.`,
             "error",
-            authored,
+            wireOf(
+              provenance,
+              `A ${transform} column reference filled from query results was not found in the series' dataset. Update the ${transform} or restore the column in SQL.`,
+            ),
           )
           return { statements: [...statements], inline, missing: true }
         }
@@ -954,9 +898,10 @@ const plotSourcesOf = (
             entry,
             index,
             `dataset ${id}`,
+            "dataset",
             columns,
             report,
-            authored,
+            provenance,
           )
         )
           return { statements: [...statements], inline, missing: true }
@@ -967,11 +912,6 @@ const plotSourcesOf = (
       inline = plottedData([nodes, edges], statements)
     } else {
       inline = plottedData(template.data, statements)
-      const data = `${pathOf("series", index)}.data`
-      const type = String(entry.type)
-      if (INDEXED_SERIES.has(type)) rowsOf = itemRows(traced, data)
-      else if (TREE_SERIES.has(type) && traced.has(data))
-        rowsOf = itemRows(traced, data, 1)
       if (statements.size > 0 && Array.isArray(entry.dimensions)) {
         const { columns } = resolveDatasetColumns(entry, [], entry)
         if (
@@ -979,9 +919,10 @@ const plotSourcesOf = (
             entry,
             index,
             "the series dimensions",
+            "dimensions",
             columns,
             report,
-            seriesAuthored,
+            { reference: seriesAuthored, columns: dimensionsAuthored },
           )
         )
           return { statements: [...statements], inline, missing: true }
@@ -998,14 +939,7 @@ const plotSourcesOf = (
       [...statements].some((query) => !results[query])
     )
       return { statements: [...statements], inline, missing: true }
-    return {
-      statements: [...statements],
-      inline,
-      dataset: binding?.dataset,
-      ...(binding && { root: binding.root }),
-      ...(rowsOf && { rowsOf }),
-      all: allRows(statements),
-    }
+    return { statements: [...statements], inline }
   })
 }
 
@@ -1081,7 +1015,7 @@ export const buildCustomOption = (
   const problems: BuiltCustomOption["problems"] =
     partialDatasetWarnings(statements)
   let fatal: OptionProblem | undefined
-  const report: Report = (path, message, severity = "warning", authored) => {
+  const report: Report = (path, message, severity = "warning", wire) => {
     if (severity === "error" && path === "")
       fatal ??= { path, message, severity }
     else if (problems.length < 50)
@@ -1089,28 +1023,38 @@ export const buildCustomOption = (
         path,
         message,
         severity,
-        ...(authored && { structural: true as const }),
+        ...(wire === true && { structural: true as const }),
+        ...(typeof wire === "string" && { wireMessage: wire }),
       })
   }
   const failedRows = new Set<string>()
-  const traced = new Map<
-    string,
-    { query: number; items: readonly number[][] }
-  >()
+  const placeholders: { path: string; query: unknown }[] = []
   const bound = fillRows(
     sanitized,
     statements,
     {
       path: "",
       pickable,
-      trace: (path, query, items) => traced.set(path, { query, items }),
+      bound: (path, query) => placeholders.push({ path, query }),
     },
-    (path, message, severity) => {
+    (path, message, severity, wire) => {
       if (severity === "error") failedRows.add(path)
-      report(path, message, severity)
+      report(path, message, severity, wire)
     },
   )
   if (fatal) return { option: {}, problems: [fatal] }
+  const graphicBindings = placeholders.flatMap(({ path, query }) =>
+    /^graphic($|[.[])/.test(path)
+      ? [
+          {
+            path,
+            query: typeof query === "number" ? query : -1,
+            failed:
+              typeof query !== "number" || hasFailedBinding(failedRows, path),
+          },
+        ]
+      : [],
+  )
   // Bound rows can carry links and image URLs too: make the drawn option
   // safe, not only the template.
   const filled = enforceSinks(bound as Record<string, unknown>, report)
@@ -1168,7 +1112,6 @@ export const buildCustomOption = (
     kept,
     failedRows,
     statements,
-    traced,
     report,
   )
 
@@ -1201,7 +1144,7 @@ export const buildCustomOption = (
     tooltip: { ...tooltip, confine: true, renderMode: "richText" },
     ...(live ? { animation: false } : {}),
   }
-  return { option, problems, plots }
+  return { option, problems, plots, graphicBindings }
 }
 
 /**

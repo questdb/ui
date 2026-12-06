@@ -24,6 +24,26 @@ export type RenderProblem = WireProblem & {
   // True shares the complete setting or static diagnostic, including its path.
   // A string shares only that configuration message; the detail needs read access.
   structural?: true | string
+  // `message` names a value from query results (the pane may show it): readers
+  // with read access get this configuration-only message instead.
+  wireMessage?: string
+}
+
+/** A settled statement of a custom chart's cell, numbered from 0. */
+export type StatementOutcome = {
+  statement: number
+  status: "ok" | "empty" | "error"
+  // The rows the statement returned; a query result, shared with read access.
+  rows?: number
+}
+
+/** What a custom chart reports instead of drawn counts: ECharts output is
+ * open-ended, so the report says only whether ECharts applied the option for
+ * the current results and settings (not that marks were drawn), and how each
+ * settled statement turned out, apart from what the option does with it. */
+export type CustomReportFacts = {
+  optionApplied: boolean
+  statements: StatementOutcome[]
 }
 
 export const structuralProblem = (problem: WireProblem): RenderProblem => ({
@@ -188,6 +208,8 @@ export type RenderReport = {
   // What was drawn, e.g. { series: 2, points: 240 } or { asks: 12, bids: 12 }.
   drawn: Record<string, number | string | boolean>
   problems: RenderProblem[]
+  // Custom charts only.
+  custom?: CustomReportFacts
   at: number
 }
 
@@ -228,6 +250,9 @@ export const DRAWN_NEEDS_READ =
 export type RenderReportWire = {
   kind: RenderReport["kind"]
   status: DrawStatus
+  // Custom charts only (see CustomReportFacts).
+  option_applied?: boolean
+  statements?: StatementOutcome[]
   drawn?: RenderReport["drawn"]
   drawn_withheld?: string
   problems: WireProblem[]
@@ -244,18 +269,31 @@ export const renderReportWire = (
 ): RenderReportWire => ({
   kind: report.kind,
   status: report.status,
+  ...(report.kind === "custom" && {
+    option_applied: report.custom?.optionApplied ?? false,
+    ...(report.custom && {
+      statements: report.custom.statements.map(({ rows, ...outcome }) =>
+        canReadResults && rows !== undefined ? { ...outcome, rows } : outcome,
+      ),
+    }),
+  }),
   ...(canReadResults
     ? { drawn: report.drawn }
     : { drawn_withheld: DRAWN_NEEDS_READ }),
-  problems: report.problems.map(({ structural, severity, message, path }) =>
-    canReadResults || structural === true
-      ? { severity, message, ...(path !== undefined && { path }) }
-      : {
-          severity,
-          message:
-            structural ??
-            "Read permission is required for this drawing detail.",
-        },
+  problems: report.problems.map(
+    ({ structural, severity, message, path, wireMessage }) =>
+      canReadResults || structural === true
+        ? {
+            severity,
+            message: wireMessage ?? message,
+            ...(path !== undefined && { path }),
+          }
+        : {
+            severity,
+            message:
+              structural ??
+              "Read permission is required for this drawing detail.",
+          },
   ),
   seconds_ago: Math.round((Date.now() - report.at) / 1000),
 })

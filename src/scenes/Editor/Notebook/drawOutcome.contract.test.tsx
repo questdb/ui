@@ -120,9 +120,6 @@ vi.mock("./CellChart/ChartRenderer", () => ({
       const entries = [series ?? []].flat()
       onOptionApplied({
         getModel: () => ({
-          getComponent: (_type: "dataset", index: number) => ({
-            get: () => (datasets[index] as { source?: unknown })?.source,
-          }),
           eachRawSeries: (visit: (entry: unknown, index: number) => void) =>
             entries.forEach((entry, index) => {
               const dataset = datasets.find(
@@ -138,9 +135,6 @@ vi.mock("./CellChart/ChartRenderer", () => ({
                   getRawData: () => ({
                     count: () => count,
                     hasValue: () => true,
-                    getRawIndex: (i: number) => i,
-                    getRawDataItem: (i: number) =>
-                      Array.isArray(data) ? (data as unknown[])[i] : undefined,
                   }),
                 },
                 index,

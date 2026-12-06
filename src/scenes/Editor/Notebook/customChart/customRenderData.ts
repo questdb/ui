@@ -1,10 +1,13 @@
 import type { EChartsType } from "echarts"
-import type { PlotSource, SourceRows } from "./buildCustomOption"
+import type { PlotSource } from "./buildCustomOption"
 
+/** What the pane needs from the applied option to choose between the chart
+ * and its empty state. It is not reported: ECharts' output is open-ended, so
+ * it is not a count of what was drawn. */
 export type CustomRenderData = {
-  series: number
-  datasets: number
-  rows: number
+  // A plotted series holds an item it can draw.
+  drawsSeries: boolean
+  // A plotted series holds items, drawable or not.
   hasItems: boolean
 }
 
@@ -27,57 +30,25 @@ type MaterializedSeries = {
   getRawData(): {
     count(): number
     hasValue(index: number): boolean
-    getRawIndex(index: number): number
-    getRawDataItem(index: number): unknown
   }
 }
 
-type Model = {
-  eachRawSeries(
-    visit: (series: MaterializedSeries, index: number) => void,
-  ): void
-  getComponent(
-    type: "dataset",
-    index: number,
-  ): { get(key: "source"): unknown } | undefined
-}
-
 /** Raw series data is already transformed, but has not been filtered by zoom
- * or legend selection. ECharts' coordinate validity also excludes NULL Y.
- * Rows count each statement row a drawn item is drawn from once, however many
- * series or bindings draw it; items ECharts adds (a map's other regions, a
- * hierarchy's root) are drawn from no rows. */
+ * or legend selection. ECharts' coordinate validity also excludes NULL Y. */
 export const customRenderData = (
   instance: EChartsType,
   plots: PlotSource[],
 ): CustomRenderData => {
-  const model = (instance as unknown as { getModel(): Model }).getModel()
-  const drawnRows = new Map<number, Set<number>>()
-  const add = (sources: SourceRows) => {
-    for (const { query, rows } of sources) {
-      let seen = drawnRows.get(query)
-      if (!seen) drawnRows.set(query, (seen = new Set()))
-      for (const row of rows) seen.add(row)
+  const model = (
+    instance as unknown as {
+      getModel(): {
+        eachRawSeries(
+          visit: (series: MaterializedSeries, index: number) => void,
+        ): void
+      }
     }
-  }
-  // Transforms keep a dataset's row items, so an item finds its row.
-  const rootRows = new Map<number, Map<unknown, number>>()
-  const rowIndexes = (root: number) => {
-    let rows = rootRows.get(root)
-    if (!rows) {
-      const source = model.getComponent("dataset", root)?.get("source")
-      rows = new Map(
-        Array.isArray(source)
-          ? source.flatMap((row: unknown, index) =>
-              typeof row === "object" && row !== null ? [[row, index]] : [],
-            )
-          : [],
-      )
-      rootRows.set(root, rows)
-    }
-    return rows
-  }
-  let series = 0
+  ).getModel()
+  let drawsSeries = false
   let hasItems = false
   model.eachRawSeries((item, index) => {
     const plot = plots[index]
@@ -88,32 +59,8 @@ export const customRenderData = (
     const first = VIRTUAL_ROOT_SERIES.has(item.subType) ? 1 : 0
     if (count > first) hasItems = true
     const checkCoordinates = COORDINATE_SERIES.has(item.subType)
-    let drawn = 0
-    let unknown = false
-    for (let i = first; i < count; i++) {
-      if (checkCoordinates && !data.hasValue(i)) continue
-      drawn++
-      if (unknown || !plot.rowsOf) {
-        unknown = true
-        continue
-      }
-      const at =
-        plot.root === undefined
-          ? data.getRawIndex(i)
-          : rowIndexes(plot.root).get(data.getRawDataItem(i))
-      if (at === undefined) unknown = true
-      else add(plot.rowsOf(at))
-    }
-    if (drawn > 0) series++
-    // Items that cannot be traced to their rows are drawn from all of them.
-    if (unknown && plot.all) add(plot.all())
+    for (let i = first; i < count && !drawsSeries; i++)
+      if (!checkCoordinates || data.hasValue(i)) drawsSeries = true
   })
-  let datasets = 0
-  let rows = 0
-  for (const seen of drawnRows.values())
-    if (seen.size > 0) {
-      datasets++
-      rows += seen.size
-    }
-  return { series, datasets, rows, hasItems }
+  return { drawsSeries, hasItems }
 }

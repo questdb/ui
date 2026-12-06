@@ -153,8 +153,8 @@ export const CustomChart = ({
     }
   }, [neededMaps])
 
-  // What the option shows, decided once: the pane draws it and the agent's
-  // report carries it.
+  // The renderer applied this option: what the pane needs to choose between
+  // the chart and its empty state. The report says only that it was applied.
   const [observed, setObserved] = useState<{
     option: EChartsOption
     data: CustomRenderData
@@ -169,7 +169,7 @@ export const CustomChart = ({
     },
     [built.plots, option],
   )
-  const { outcome, partial, bindingProblems, render } = useMemo(
+  const { outcome, partial, bindingProblems, graphicGaps, render } = useMemo(
     () =>
       customDraw({
         prepared,
@@ -183,7 +183,7 @@ export const CustomChart = ({
   useReportOutcome(bufferId, cellId, "custom", outcome, undefined, reportSource)
 
   if (!render) return <DrawOutcomePane outcome={outcome} />
-  const notices = [...bindingProblems, ...partial]
+  const notices = [...bindingProblems, ...graphicGaps, ...partial]
   return (
     <>
       {notices.length > 0 && (

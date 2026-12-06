@@ -1,4 +1,4 @@
-import type { RenderProblem } from "../renderReports"
+import type { RenderProblem, StatementOutcome } from "../renderReports"
 import type { StatementRows } from "../visuals/statementRows"
 import {
   DRAWING,
@@ -11,7 +11,11 @@ import {
   withLeftOutStatements,
   type DrawOutcome,
 } from "../drawOutcome"
-import { hasCustomGraphics, partialDatasetWarnings } from "./buildCustomOption"
+import {
+  datasetId,
+  hasCustomGraphics,
+  partialDatasetWarnings,
+} from "./buildCustomOption"
 import type { CustomRenderData } from "./customRenderData"
 import { problemsOf, type PreparedCustomOption } from "./prepareCustomOption"
 import type { OptionProblem } from "./sanitizeOption"
@@ -20,6 +24,8 @@ export type CustomDraw = {
   outcome: DrawOutcome
   partial: OptionProblem[]
   bindingProblems: RenderProblem[]
+  // Graphic values left without data by their statement, above a drawn chart.
+  graphicGaps: RenderProblem[]
   render: boolean
 }
 
@@ -28,13 +34,33 @@ type CustomDrawInput = {
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
   mapStatus: "ready" | "loading" | "error"
+  // Present once the renderer has applied the current option.
   materialized?: CustomRenderData
 }
 
 export const NO_CUSTOM_SERIES = "Add a series to plot data."
 
+/** How each settled statement turned out, from its result alone. A statement
+ * that has not settled, or settled without rows or an error (not a query),
+ * has no outcome. */
+export const statementOutcomes = (
+  statements: (StatementRows | null)[],
+  statementErrors: readonly (string | null)[] | undefined,
+): StatementOutcome[] =>
+  Array.from(
+    { length: Math.max(statements.length, statementErrors?.length ?? 0) },
+    (_, statement): StatementOutcome[] => {
+      if (statementErrors?.[statement] != null)
+        return [{ statement, status: "error" }]
+      const result = statements[statement]
+      if (!result) return []
+      const rows = result.rows.length
+      return [{ statement, status: rows > 0 ? "ok" : "empty", rows }]
+    },
+  ).flat()
+
 /** Decide once for the pane and the agent report. Only the renderer can
- * confirm how many items remain after the option's transforms. */
+ * confirm whether the option's transforms leave any item to draw. */
 export const customDraw = ({
   prepared,
   statements,
@@ -48,10 +74,36 @@ export const customDraw = ({
     (problem) => problem.severity === "error" && problem.path !== "",
   )
   const partial = partialDatasetWarnings(statements)
+  const rowsOf = (query: number) => statements[query]?.rows.length ?? 0
+  // Values a graphic binds from a statement that failed or returned no rows.
+  const graphicBindings = built.graphicBindings ?? []
+  const graphicGaps = graphicBindings.flatMap(
+    ({ path, query, failed }): RenderProblem[] => {
+      if (failed) return []
+      const error = statementErrors?.[query] != null
+      if (!error && (!statements[query] || rowsOf(query) > 0)) return []
+      return [
+        {
+          path,
+          message: `${path} has no value: the query for dataset ${JSON.stringify(datasetId(query))} ${error ? "failed" : "returned no rows"}.`,
+          severity: "warning",
+          structural: true,
+        },
+      ]
+    },
+  )
+  const facts = {
+    optionApplied: mapStatus === "ready" && materialized !== undefined,
+    statements: statementOutcomes(statements, statementErrors),
+  }
   const result = (outcome: DrawOutcome, render = false): CustomDraw => ({
-    outcome: withLeftOutStatements(outcome, statementErrors),
+    outcome: {
+      ...withLeftOutStatements(outcome, statementErrors),
+      custom: facts,
+    },
     partial,
     bindingProblems,
+    graphicGaps: render ? graphicGaps : [],
     render,
   })
   const refuse = (first: RenderProblem) =>
@@ -79,35 +131,40 @@ export const customDraw = ({
 
   const plots = built.plots ?? []
   const graphics = hasCustomGraphics(built.option.graphic)
-  const sources = new Set(plots.flatMap((plot) => plot.statements))
+  const sources = new Set([
+    ...plots.flatMap((plot) => plot.statements),
+    ...graphicBindings.map(({ query }) => query),
+  ])
   const queryError = [...sources].map((i) => statementErrors?.[i]).find(Boolean)
   const hasSources = plots.some(
     (plot) =>
       !plot.missing &&
-      (plot.inline ||
-        plot.statements.some((i) => (statements[i]?.rows.length ?? 0) > 0)),
+      (plot.inline || plot.statements.some((i) => rowsOf(i) > 0)),
   )
-  // Graphics stand on their own only in an option that plots no SQL data: a
-  // decoration does not make an empty or failed query a drawn chart.
-  const graphicsOnly =
+  // Graphics draw on their own when they show SQL data, or in an option that
+  // binds no SQL data at all: a decoration does not make an empty or failed
+  // query a drawn chart.
+  const graphicsDraw =
     graphics &&
-    !plots.some((plot) => plot.missing || plot.statements.length > 0)
+    (graphicBindings.some(
+      ({ query, failed }) => !failed && rowsOf(query) > 0,
+    ) ||
+      (graphicBindings.length === 0 &&
+        !plots.some((plot) => plot.missing || plot.statements.length > 0)))
   // Inline or transformed options may have data independently of the SQL.
-  const needsRenderer = graphicsOnly || hasSources
+  const needsRenderer = graphicsDraw || hasSources
 
   if (needsRenderer && !materialized)
     return result(notDrawn("waiting", DRAWING), true)
 
-  if (materialized && (materialized.series > 0 || graphicsOnly)) {
-    const { series, datasets, rows } = materialized
-    return result(drawnOutcome({ series, datasets, rows }, problems), true)
-  }
+  if (materialized && (materialized.drawsSeries || graphicsDraw))
+    return result(drawnOutcome({}, [...problems, ...graphicGaps]), true)
   if (queryError)
     return result(
       notDrawn("failed", queryFailed(queryError), { rest: problems }),
     )
   if (bindingProblems.length > 0) return refuse(bindingProblems[0])
-  if (plots.length === 0)
+  if (plots.length === 0 && graphicBindings.length === 0)
     return refuse({
       message: NO_CUSTOM_SERIES,
       severity: "warning",

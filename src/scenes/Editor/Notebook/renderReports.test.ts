@@ -150,6 +150,117 @@ describe("render report on the agent wire", () => {
     },
   )
 
+  describe("a custom chart", () => {
+    const customCell: NotebookCell = {
+      ...cell,
+      chartConfig: { xColumn: null, queries: [], custom: { option: {} } },
+    }
+    const facts = {
+      optionApplied: true,
+      statements: [
+        { statement: 0, status: "ok" as const, rows: 3 },
+        { statement: 1, status: "error" as const },
+        { statement: 2, status: "empty" as const, rows: 0 },
+      ],
+    }
+
+    it("reports whether its option was applied and each statement's outcome, rows only with read", () => {
+      // Given a custom chart whose option ECharts applied over three statements
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind: "custom",
+        status: "drawn",
+        drawn: {},
+        problems: [],
+        custom: facts,
+      })
+
+      // When agents with and without the 'read' permission read the cell
+      const withRead = getCell(customCell, true)
+      const withoutRead = getCell(customCell, false)
+
+      // Then both learn the option was applied and how each statement settled,
+      // and only the reader allowed results learns how many rows each returned
+      expect(withRead).toMatchObject({
+        option_applied: true,
+        statements: facts.statements,
+      })
+      expect(withoutRead).toMatchObject({
+        option_applied: true,
+        statements: [
+          { statement: 0, status: "ok" },
+          { statement: 1, status: "error" },
+          { statement: 2, status: "empty" },
+        ],
+      })
+      expect(JSON.stringify(withoutRead?.statements)).not.toContain("rows")
+    })
+
+    it("does not claim an applied option for a report of other inputs", () => {
+      // Given an applied custom option reported for SQL the cell no longer holds
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind: "custom",
+        visualSource: {
+          statements: [{ sql: "SELECT 1", binding: "" }],
+          formats: undefined,
+          references: undefined,
+          chartConfig: customCell.chartConfig,
+        },
+        status: "drawn",
+        drawn: {},
+        problems: [],
+        custom: facts,
+      })
+
+      // When an agent reads the cell
+      const report = getCell(customCell, true)
+
+      // Then the report waits for a draw of the current inputs
+      expect(report).toMatchObject({ status: "waiting", option_applied: false })
+      expect(report).not.toHaveProperty("statements")
+    })
+
+    it("is the only kind that reports an applied option", () => {
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind: "chart",
+        status: "drawn",
+        drawn: { series: 1 },
+        problems: [],
+      })
+      expect(getCell(cell, true)).not.toHaveProperty("option_applied")
+    })
+  })
+
+  it("shares a diagnostic that names a result value only as its configuration message", () => {
+    // Given a diagnostic whose pane message names a value read from the rows
+    const wireMessage =
+      "A column reference filled from query results is missing."
+    setRenderReport(BUFFER_ID, cell.id, {
+      kind: "custom",
+      status: "refused",
+      drawn: {},
+      problems: [
+        {
+          path: "series[0].dataset",
+          message: 'Column "987654" is not in dataset "q0".',
+          wireMessage,
+          severity: "error",
+        },
+      ],
+    })
+
+    // When agents with and without the 'read' permission read the cell
+    // Then neither receives the value: one gets the configuration message
+    expect(getCell(cell, true)?.problems).toEqual([
+      { path: "series[0].dataset", message: wireMessage, severity: "error" },
+    ])
+    expect(getCell(cell, false)?.problems).toEqual([
+      {
+        message: "Read permission is required for this drawing detail.",
+        severity: "error",
+      },
+    ])
+  })
+
   it("has no report for a cell that has not drawn", () => {
     // Given a draw cell and a SQL cell that have not drawn since the page loaded
     // When an agent reads them, with or without 'read'
