@@ -693,17 +693,23 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
         return row === cell.row ? cell : { ...cell, row }
       })
     }, [dataSource, runToken, rowIdentityColumns, canActivate, setFocusedCell])
-    const onCellActivateRef = useRef(onCellActivate)
-    onCellActivateRef.current = onCellActivate
+    // A new page replaces getRow. Keep the click prop passed to every cell
+    // stable while activation reads the current rows and column layout.
+    const activateCellRef = useRef<((row: number, col: number) => void) | null>(
+      null,
+    )
+    activateCellRef.current = onCellActivate
+      ? (row, col) => {
+          const data = getRow(toAbsoluteIndex(row, rowCount))
+          if (data) onCellActivate(data, dataIndexAt(col))
+        }
+      : null
     const onCellClick = useCallback(
       (row: number, col: number) => {
         onGridCellClick(row, col)
-        const activate = onCellActivateRef.current
-        if (!activate) return
-        const data = getRow(toAbsoluteIndex(row, rowCount))
-        if (data) activate(data, dataIndexAt(col))
+        activateCellRef.current?.(row, col)
       },
-      [onGridCellClick, getRow, rowCount, dataIndexAt],
+      [onGridCellClick],
     )
 
     const {
@@ -766,7 +772,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           e.key === "ArrowDown" &&
           e.target === e.currentTarget &&
           !focusedCell &&
-          onCellActivateRef.current &&
+          activateCellRef.current &&
           rowCount > 0 &&
           columns.length > 0
         ) {
@@ -799,7 +805,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           !e.shiftKey &&
           !e.nativeEvent.isComposing &&
           focusedCell &&
-          onCellActivateRef.current
+          activateCellRef.current
         ) {
           e.preventDefault()
           e.stopPropagation()
