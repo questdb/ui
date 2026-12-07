@@ -12,7 +12,13 @@ import React, {
 } from "react"
 import { useSelector } from "react-redux"
 import styled from "styled-components"
-import { Box, Button, IconButton, TextArea } from "../../../components"
+import {
+  Box,
+  Button,
+  IconButton,
+  LoadingSpinner,
+  TextArea,
+} from "../../../components"
 import { color } from "../../../utils"
 import {
   ArrowUpIcon,
@@ -728,7 +734,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // One that takes an argument waits for it: Enter adds the command, and
     // the next Enter sends it.
     const chooseCommand = (command: SlashCommand) => {
-      if (readingAttachment.current) return
+      if (readingAttachment.current || sendingImmediately) return
       if (runConsoleCommand(command, "")) return
       if (command.hint) return completeCommand(command)
       const text = `/${command.name}`
@@ -745,7 +751,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     }
 
     const handleSend = () => {
-      if (readingAttachment.current) return false
+      if (readingAttachment.current || sendingImmediately) return false
       const trimmed = input.trim()
       if ((!trimmed && attachments.length === 0) || disabled || !conversationId)
         return false
@@ -1100,18 +1106,36 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 )}
                 {showSend && (
                   <SendButton
-                    label={isAIInProgress ? "Queue message" : "Send message"}
+                    label={
+                      sendingImmediately
+                        ? "Sending message"
+                        : isAIInProgress
+                          ? "Queue message"
+                          : "Send message"
+                    }
+                    aria-busy={sendingImmediately}
                     variant="primary"
                     onClick={handleSend}
-                    disabled={!hasDraft || disabled || isReadingAttachment}
+                    disabled={
+                      !hasDraft ||
+                      disabled ||
+                      isReadingAttachment ||
+                      sendingImmediately
+                    }
                     title={
-                      isAIInProgress
-                        ? `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
-                        : "Send (Enter) • New line (Shift+Enter)"
+                      sendingImmediately
+                        ? "Sending message…"
+                        : isAIInProgress
+                          ? `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
+                          : "Send (Enter) • New line (Shift+Enter)"
                     }
                     data-hook="chat-send-button"
                   >
-                    <ArrowUpIcon size={20} weight="bold" />
+                    {sendingImmediately ? (
+                      <LoadingSpinner size="20px" />
+                    ) : (
+                      <ArrowUpIcon size={20} weight="bold" />
+                    )}
                   </SendButton>
                 )}
               </InputWrapper>

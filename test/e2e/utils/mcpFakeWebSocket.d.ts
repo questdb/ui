@@ -1,4 +1,5 @@
 export interface FakeBridgeSocket {
+  close(): void
   framesOfType(type: string): Record<string, unknown>[]
   helloAck(extra?: Record<string, unknown>): void
   receive(payload: Record<string, unknown>): void

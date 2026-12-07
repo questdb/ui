@@ -598,7 +598,12 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const acceptPendingConsent = useCallback(
     (committedPermissions: Permissions) => {
-      if (!pendingConsent || consentInFlight) return
+      if (
+        !pendingConsent ||
+        consentInFlight ||
+        (consentSucceeded && status === "reconnecting")
+      )
+        return
       void trackEvent(ConsoleEvent.MCP_PAIRING_ACCEPTED, {
         permissionLevel: permissionLevelOf(
           normalizePermissions(committedPermissions),
@@ -620,7 +625,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setPairedAgent(pendingConsent.agent ?? null)
       setMcpClientName(pendingConsent.mcpClient ?? null)
     },
-    [pendingConsent, consentInFlight, setPermissions],
+    [pendingConsent, consentInFlight, consentSucceeded, status, setPermissions],
   )
 
   const declinePendingConsent = useCallback(() => {
@@ -698,6 +703,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         pending={pendingConsent}
         isConnecting={consentInFlight}
         succeeded={consentSucceeded && status === "connected"}
+        reconnecting={consentSucceeded && status === "reconnecting"}
         agentWarning={agentWarning}
         agentStarting={waitingForAgent && !agentWarning}
         onRestartAgent={() => localAgentChannel?.restart()}

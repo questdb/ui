@@ -12,6 +12,7 @@ import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
+import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
 import {
   registerWorkspace,
   unregisterWorkspace,
@@ -63,6 +64,42 @@ const acceptWith = async (ack: Record<string, unknown>) => {
 }
 
 describe("naming the coding agent that works from the terminal", () => {
+  it("waits for automatic reconnect before offering a manual retry", async () => {
+    // Given an accepted link whose consent dialog is still open
+    await openLink("&mcp-client=codex-mcp-client")
+    const ack = { mcpClient: { name: "codex-mcp-client" } }
+    await acceptWith(ack)
+    vi.useFakeTimers()
+    try {
+      // When the connection drops and comes back automatically
+      act(() => win.__mcpFakeWS.close())
+      expect(
+        screen.getByRole("heading", { name: "Reconnecting to Codex…" }),
+      ).toBeVisible()
+      expect(
+        screen.queryByRole("button", { name: /connect|try again/i }),
+      ).not.toBeInTheDocument()
+      await act(() => vi.advanceTimersByTimeAsync(4000))
+      act(() => win.__mcpFakeWS.helloAck(ack))
+      expect(
+        screen.getByRole("heading", { name: "Codex connected" }),
+      ).toBeVisible()
+
+      // Then manual retry is available only when every automatic attempt fails
+      act(() => win.__mcpFakeWS.close())
+      for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+        expect(
+          screen.queryByRole("button", { name: /connect|try again/i }),
+        ).not.toBeInTheDocument()
+        await act(() => vi.advanceTimersByTimeAsync(4000))
+        act(() => win.__mcpFakeWS.close())
+      }
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("attributes the notebook change to the client that made the edit", async () => {
     // Given a paired terminal client and a background notebook
     await openLink("&mcp-client=antigravity-client")

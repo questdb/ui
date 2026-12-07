@@ -298,6 +298,39 @@ it("keeps a submitted first message when an empty notebook chat is closed", asyn
   }
 })
 
+it("shows Send as busy until the submitted notebook message appears and preserves the next draft", async () => {
+  // Given an idle chat waiting for its notebook snapshot
+  const { bufferId, snapshot, reads } = await holdNotebookSnapshot()
+  await seedChat("Sample chat", { notebookBufferId: bufferId })
+  const { first, server } = slowFirstAnswer()
+  renderChat()
+  await openChat()
+  try {
+    await sendMessage("Summarize the notebook.")
+    await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
+    const sending = screen.getByRole("button", { name: "Sending message" })
+    expect(sending).toBeDisabled()
+    expect(sending).toHaveAttribute("aria-busy", "true")
+
+    // When Enter is pressed with another draft while Send is busy
+    const input = getByHook("chat-input-textarea")
+    await userEvent.type(input, "My next question{Enter}")
+    expect(input).toHaveValue("My next question")
+    expect(server.requests).toHaveLength(0)
+
+    // Then only the first message goes out, and the draft can be queued normally
+    await snapshot.release()
+    await screen.findByText("Summarize the notebook.")
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    expect(lastRequestText(server)).not.toContain("My next question")
+    expect(screen.getByRole("button", { name: "Queue message" })).toBeEnabled()
+    expect(input).toHaveValue("My next question")
+  } finally {
+    await snapshot.release()
+    await first.release()
+  }
+})
+
 it("lets the user recover an idle submission when preparing it fails", async () => {
   // Given a notebook chat whose context cannot be prepared
   const bufferId = await db.buffers.add({
@@ -318,6 +351,7 @@ it("lets the user recover an idle submission when preparing it fails", async () 
 
   // Then the user can recover the submitted text
   const edit = await screen.findByRole("button", { name: "Edit" })
+  expect(getByHook("chat-send-button")).toHaveAttribute("aria-busy", "false")
   await userEvent.click(edit)
   expect(getByHook("chat-input-textarea")).toHaveValue(
     "Summarize the notebook.",
