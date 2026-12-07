@@ -122,6 +122,10 @@ const DropdownMenuContent = styled(DropdownMenu.Content)`
   margin-top: 0.5rem;
 `
 
+const HistoryMenuContent = styled(DropdownMenuContent)`
+  width: 25rem;
+`
+
 const ArchivedBuffersList = styled.div`
   max-height: 70vh;
   overflow-y: auto;
@@ -606,7 +610,7 @@ export const Tabs = () => {
           </ForwardRef>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenuContent data-hook="editor-tabs-history">
+          <HistoryMenuContent data-hook="editor-tabs-history">
             {closedBuffers.length === 0 ? (
               <div style={{ padding: "0.5rem 1.4rem" }}>
                 <Text color="contentSecondary">History is empty</Text>
@@ -644,8 +648,7 @@ export const Tabs = () => {
                   >
                     <ArchivedBufferBody>
                       <Text color="contentPrimary" ellipsis>
-                        {buffer.label.substring(0, 30)}
-                        {buffer.label.length > 30 ? "..." : ""}
+                        {buffer.label}
                       </Text>
                       {buffer.archivedAt && (
                         <MenuItemSubtitle
@@ -705,7 +708,7 @@ export const Tabs = () => {
                 </DropdownMenu.Item>
               </>
             )}
-          </DropdownMenuContent>
+          </HistoryMenuContent>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
       <DropdownMenu.Root modal={false} onOpenChange={setMenuOpen}>
