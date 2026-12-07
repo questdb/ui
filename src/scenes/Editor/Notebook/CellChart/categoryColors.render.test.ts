@@ -282,9 +282,9 @@ describe.each([
       )
     }))
 
-  it("keeps NULL, empty text and literal (NULL) distinct in a split profile and restores the plain bar color", () =>
+  it("keeps volume profile colors distinct and the point of control visible as groups are hidden", () =>
     draw((chart) => {
-      // Given the profile can also draw a single series and an independent point of control
+      // Given four groups, including two that share the highest-volume price level
       const rows = [
         [null, "R", 6, 4],
         ["", "R", 7, 5],
@@ -312,7 +312,7 @@ describe.each([
         )
       const actual = (i: number) => chart.getVisual({ seriesIndex: i }, "color")
 
-      // When splitting, and when switching to a single series
+      // When the chart splits by asset
       set(visual)
       expect([0, 1, 2, 3].map(actual)).toEqual([
         colors.dataSeries6,
@@ -324,17 +324,30 @@ describe.each([
       expect(legend).toBeDefined()
       const series = chart.getOption().series as {
         name: string
-        markLine?: unknown
+        type: string
       }[]
+      const groupNames = series
+        .filter(({ type }) => type === "bar")
+        .map(({ name }) => name)
 
-      // Then the four series have distinct legend names and retain the indicator
-      expect(new Set(series.map(({ name }) => name)).size).toBe(4)
+      // Then the four legend entries are distinct and only toggle the group bars
+      expect(new Set(groupNames).size).toBe(4)
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries5))
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
-      expect(series[3].markLine).toMatchObject({
-        lineStyle: { color: colors.statusWarning },
-      })
+
+      // When the last group, then every group, is hidden
+      const marker = new RegExp(
+        `stroke="${colors.statusWarning}"[^>]*stroke-dasharray`,
+      )
+      for (const name of [...groupNames].reverse()) {
+        chart.dispatchAction({ type: "legendUnSelect", name })
+        // Then the dashed marker for the original total still renders
+        const svg = chart.renderToSVGString()
+        expect(svg).toMatch(marker)
+        expect(svg).toContain(">Point of control</text>")
+      }
+      expect(legend.data).toEqual(groupNames)
       // A new blank pin works on NULL too. Older explicit NULL pins still win.
       set({
         ...visual,

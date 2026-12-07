@@ -1401,6 +1401,7 @@ export const volumeProfileOption = ({
   const priceFormat = formats[rows.columns[priceIdx].name] ?? {
     kind: "number" as const,
   }
+  const volumeFormat = formats[rows.columns[volumeIndex].name]
   const priceRanges = levels.map(({ labelValue, lower }) => ({
     lower: labelValue,
     upper: interval ? exactText(sumOf([lower, interval])) : undefined,
@@ -1451,10 +1452,10 @@ export const volumeProfileOption = ({
   const barHue = visual.barColors?.find(
     (entry) => entry.source === source,
   )?.color
-  const series = groups.map((group, index) => {
+  const bars = groups.map((group, index) => {
     const data = dataByGroup.get(group)!
     return {
-      type: "bar",
+      type: "bar" as const,
       name: pins ? volumeGroupName(group) : rows.columns[volumeIndex].name,
       ...(groups.length > 1 && { stack: "volume" }),
       ...(splitIndex >= 0 && { encode: { x: 0, y: 1, tooltip: [0] } }),
@@ -1463,7 +1464,7 @@ export const volumeProfileOption = ({
         valueFormatter: (_value: unknown, dataIndex: number) => {
           const mark = data[dataIndex]
           return mark?.readings
-            ? formatReading(mark, null, { kind: "number" })
+            ? formatReading(mark, null, volumeFormat ?? { kind: "number" })
             : "-"
         },
       },
@@ -1480,17 +1481,41 @@ export const volumeProfileOption = ({
       data,
     }
   })
+  const series: EChartsOption["series"] = [...bars]
+  // The point of control reflects all groups, including hidden ones.
+  if (poc >= 0)
+    series.push({
+      id: "volume-profile-point-of-control",
+      name: "",
+      type: "line",
+      data: [],
+      markLine: {
+        symbol: "none",
+        tooltip: {
+          trigger: "item",
+          formatter: "Point of control · Highest total volume",
+        },
+        lineStyle: { color: colors.statusWarning, type: "dashed" },
+        label: {
+          formatter: "Point of control",
+          color: colors.statusWarning,
+          position: "insideEndTop",
+        },
+        data: [{ yAxis: poc }],
+      },
+    })
   return {
     option: {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
-      legend: { bottom: 0 },
+      legend: { bottom: 0, data: bars.map(({ name }) => name) },
       grid: { left: 12, right: 44, top: 8, bottom: 32, containLabel: true },
       xAxis: {
         type: "value",
         splitNumber: 3,
         axisLabel: {
           hideOverlap: true,
-          formatter: (v: number) => formatValue(v, { compact: true }),
+          formatter: (v: number) =>
+            formatValue(v, volumeFormat ?? { compact: true }),
         },
       },
       yAxis: {
@@ -1503,27 +1528,7 @@ export const volumeProfileOption = ({
           rich: { poc: { color: colors.statusWarning, fontWeight: "bold" } },
         },
       },
-      series: series.map((s, i) =>
-        poc >= 0 && i === series.length - 1
-          ? {
-              ...s,
-              markLine: {
-                symbol: "none",
-                tooltip: {
-                  trigger: "item",
-                  formatter: "Point of control · Highest total volume",
-                },
-                lineStyle: { color: colors.statusWarning, type: "dashed" },
-                label: {
-                  formatter: "Point of control",
-                  color: colors.statusWarning,
-                  position: "insideEndTop",
-                },
-                data: [{ yAxis: poc }],
-              },
-            }
-          : s,
-      ) as EChartsOption["series"],
+      series,
     },
     drawn: { levels: levels.length, pointOfControl },
     problems: [],

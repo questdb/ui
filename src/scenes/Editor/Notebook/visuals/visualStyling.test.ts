@@ -28,7 +28,10 @@ import {
   type VisualConfig,
   type VisualType,
 } from "../CellChart/chartTypes"
-import { columnToneColor } from "../../../../utils/formats/columnFormat"
+import {
+  columnToneColor,
+  type ColumnFormats,
+} from "../../../../utils/formats/columnFormat"
 import { renderReportWire } from "../renderReports"
 
 const rows = (
@@ -1727,8 +1730,8 @@ describe("volumeProfileOption", () => {
       {
         name: "S",
         data: [{ value: [10, 1], pick: { rows: [1, 4] } }, { value: [3, 2] }],
-        markLine: { data: [{ yAxis: 1 }] },
       },
+      { markLine: { data: [{ yAxis: 1 }] } },
     ])
     // Without an interval, repeated raw prices still share one bar.
     const exact = volumeProfileOption({
@@ -1747,7 +1750,7 @@ describe("volumeProfileOption", () => {
       { value: 7 },
       { value: 3 },
     ])
-    expect(series(exact.option)[0]).toMatchObject({
+    expect(series(exact.option)[1]).toMatchObject({
       markLine: { data: [{ yAxis: 0 }] },
     })
   })
@@ -1774,6 +1777,7 @@ describe("volumeProfileOption", () => {
     })
     expect(result.option?.yAxis).toMatchObject({ data: ["100", "100"] })
     expect(result.option?.series).toMatchObject([
+      { type: "bar" },
       { markLine: { data: [{ yAxis: 0 }] } },
     ])
   })
@@ -1850,6 +1854,7 @@ describe("volumeProfileOption", () => {
     })
     expect(result.drawn.pointOfControl).toBe("100")
     expect(result.option?.series).toMatchObject([
+      { type: "bar" },
       { markLine: { data: [{ yAxis: 1 }] } },
     ])
   })
@@ -1882,7 +1887,7 @@ describe("volumeProfileOption", () => {
           columns: { price: "price", value: "qty", group },
         },
       })
-      const bars = option?.series as {
+      const bars = series(option).filter(({ type }) => type === "bar") as {
         name: string
         data: { value: number | null | [number | null, number] }[]
         tooltip?: {
@@ -1909,6 +1914,51 @@ describe("volumeProfileOption", () => {
       ["buy", "9,007,199,254,740,993", "-"],
       ["sell", "1.23456789012345678", "2"],
     ])
+  })
+  it("uses the saved Volume format for hover values and axis ticks", () => {
+    // Given an exact aggregate and a saved format for its SQL column
+    const statements = [
+      rows(
+        [
+          ["price", "DOUBLE"],
+          ["qty", "DECIMAL(20,2)"],
+        ],
+        [
+          [102, "9007199254740992.25"],
+          [102, "1"],
+        ],
+      ),
+    ]
+    const volumeLabels = (formats: ColumnFormats) => {
+      const { option } = volumeProfileOption({
+        ...common,
+        visual: {
+          type: "volumeProfile",
+          columns: { price: "price", value: "qty" },
+        },
+        statements,
+        formats,
+      })
+      const [bar] = series(option)
+      const tooltip = bar.tooltip as {
+        valueFormatter: (value: number, index: number) => string
+      }
+      const axis = option?.xAxis as {
+        axisLabel: { formatter: (value: number) => string }
+      }
+      return [
+        tooltip.valueFormatter(9007199254740994, 0),
+        axis.axisLabel.formatter(1234.5),
+      ]
+    }
+
+    // When a viewer hovers the bar and reads an axis tick
+    const unformatted = volumeLabels({})
+    const formatted = volumeLabels({ qty: { decimals: 0, suffix: " BTC" } })
+
+    // Then the configured decimals and suffix apply in both places
+    expect(unformatted).toEqual(["9,007,199,254,740,993.25", "1.2K"])
+    expect(formatted).toEqual(["9,007,199,254,740,993 BTC", "1,235 BTC"])
   })
   it("keeps raw price metadata in split and single volume bars", () => {
     const statements = [
@@ -1937,7 +1987,9 @@ describe("volumeProfileOption", () => {
     const atPrice = (row: number) => ({
       pick: { statement: 0, rows: [row], column: 0 },
     })
-    expect(split.option?.series).toMatchObject([
+    expect(
+      series(split.option).filter(({ type }) => type === "bar"),
+    ).toMatchObject([
       { name: "A", data: [{ value: [4, 1], ...atPrice(0) }] },
       { name: "B", data: [{ value: [5, 0], ...atPrice(1) }] },
     ])
@@ -1952,13 +2004,9 @@ describe("volumeProfileOption", () => {
       },
       statements,
     })
-    expect(single.option?.series).toMatchObject([
-      {
-        data: [
-          { value: 5, ...atPrice(1) },
-          { value: 4, ...atPrice(0) },
-        ],
-      },
+    expect(series(single.option)[0].data).toMatchObject([
+      { value: 5, ...atPrice(1) },
+      { value: 4, ...atPrice(0) },
     ])
   })
   it.each([
