@@ -1303,6 +1303,26 @@ it("records a zoom on a control that does not move the x axis", async () => {
   await waitFor(() => expect(range()).toMatchObject({ start: 20, end: 60 }))
 })
 
+const clickSeriesItem = (chart: EChartsType, dataIndex: number) => {
+  const params = (
+    chart as unknown as {
+      getModel(): {
+        getSeriesByIndex(i: number): {
+          getDataParams(i: number): Record<string, unknown>
+        }
+      }
+    }
+  )
+    .getModel()
+    .getSeriesByIndex(0)
+    .getDataParams(dataIndex)
+  act(() => {
+    ;(
+      chart as unknown as { trigger(name: string, event: unknown): void }
+    ).trigger("click", { ...params, componentType: "series" })
+  })
+}
+
 it("writes the clicked dataset row's column after a filter transform", async () => {
   // Given desks, filtered to the open ones, drawn as bars whose click sets
   // the desk
@@ -1364,26 +1384,7 @@ it("writes the clicked dataset row's column after a filter transform", async () 
     return host ? echarts.getInstanceByDom(host) : undefined
   }
   await waitFor(() => expect(instance()?.getOption().series).toBeDefined())
-  const click = (dataIndex: number) => {
-    const chart = instance()!
-    const params = (
-      chart as unknown as {
-        getModel(): {
-          getSeriesByIndex(i: number): {
-            getDataParams(i: number): Record<string, unknown>
-          }
-        }
-      }
-    )
-      .getModel()
-      .getSeriesByIndex(0)
-      .getDataParams(dataIndex)
-    act(() => {
-      ;(
-        chart as unknown as { trigger(name: string, event: unknown): void }
-      ).trigger("click", { ...params, componentType: "series" })
-    })
-  }
+  const click = (dataIndex: number) => clickSeriesItem(instance()!, dataIndex)
 
   // When the user clicks both bars, unbound and then bound to the id
   click(0)
@@ -1400,3 +1401,140 @@ it("writes the clicked dataset row's column after a filter transform", async () 
     { desk: "9007199254740997" },
   ])
 })
+
+it.each([
+  { source: "authored projection", datasetId: "desks", expected: "'EAST-01'" },
+  {
+    source: "authored category alias",
+    datasetId: "desks",
+    unbound: true,
+    expected: "'east'",
+  },
+  {
+    source: "authored full width",
+    datasetId: "desks",
+    fullWidth: true,
+    expected: "'EAST-01'",
+  },
+  {
+    source: "ambiguous projection",
+    datasetId: "desks",
+    ambiguous: true,
+    expected: "'WEST-02'",
+  },
+  {
+    source: "transformed projection",
+    datasetId: "sorted",
+    expected: "'WEST-02'",
+  },
+  { source: "generated dataset", datasetId: "q0", expected: "'EAST-01'" },
+  { source: "series data", expected: "'EAST-01'" },
+])(
+  "resolves clicks through $source to the original SQL row",
+  async ({ datasetId, fullWidth, ambiguous, unbound, expected }) => {
+    // Given the click uses a SQL column the authored dataset can leave out.
+    sizeCharts()
+    const desks: StatementRows = {
+      columns: [
+        { name: "code", type: "SYMBOL" },
+        { name: "reading", type: "DOUBLE" },
+        { name: "desk", type: "SYMBOL" },
+      ],
+      rows: [
+        ["WEST-02", 4, "west"],
+        ["EAST-01", 8, "east"],
+        ...(ambiguous ? [["OTHER-03", 8, "east"]] : []),
+      ],
+    }
+    const transformed = datasetId === "sorted"
+    const authored = datasetId === "desks" || transformed
+    const statements =
+      datasetId === "q0" ? [desks, null] : [bars("Other query", 1), desks]
+    const source = {
+      $rows: {
+        query: datasetId === "q0" ? 0 : 1,
+        columns: ["desk", "reading"],
+      },
+    }
+    const dataset = {
+      id: "desks",
+      source: fullWidth
+        ? { $rows: { query: 1, columns: ["desk", "reading", "code"] } }
+        : source,
+      // The authored dataset skips the first SQL row as its header.
+      sourceHeader: 1,
+      dimensions: fullWidth
+        ? ["label", "reading", "code"]
+        : ["label", "reading"],
+    }
+    const sorted = {
+      id: "sorted",
+      fromDatasetId: "desks",
+      transform: {
+        type: "sort",
+        config: { dimension: "reading", order: "asc" },
+      },
+    }
+    const interactions = {
+      click: { variable: "selected", column: unbound ? undefined : "code" },
+    }
+    let selected = "'WEST-02'"
+    const { container } = renderComponent(
+      <CustomChart
+        bufferId={BUFFER_ID}
+        cellId="a"
+        rawOption={{
+          dataset: transformed
+            ? [dataset, sorted]
+            : fullWidth
+              ? [dataset]
+              : dataset,
+          xAxis: { type: "category" },
+          yAxis: { type: "value" },
+          series: {
+            type: "bar",
+            ...(datasetId
+              ? {
+                  datasetId,
+                  encode: { x: authored ? "label" : "desk", y: "reading" },
+                }
+              : { data: source }),
+          },
+        }}
+        statements={statements}
+        live={false}
+        isFocused={false}
+        interactions={interactions}
+        events={interactionEvents(
+          interactions,
+          (values) => {
+            selected = values.selected
+          },
+          () => statements,
+        )}
+      />,
+    )
+
+    // When the user clicks east using a real ECharts item event.
+    await waitFor(() =>
+      expect(barCount(container)).toBe(authored && !ambiguous ? 1 : 2),
+    )
+    clickSeriesItem(instanceIn(container)!, authored ? 0 : 1)
+
+    // Then a unique direct row selects its bound value. An ambiguous or
+    // transformed projection leaves the prior value in place.
+    expect(selected).toBe(expected)
+    if (ambiguous) {
+      const message =
+        "The clicked mark matches more than one SQL row. Include columns that uniquely identify each row in the dataset source."
+      expect(screen.getByRole("status").textContent).toBe(message)
+      const report = getRenderReport(BUFFER_ID, "a")!
+      expect(renderReportWire(report, true).problems).toEqual([
+        { path: "series[0].dataset", message, severity: "warning" },
+      ])
+      expect(renderReportWire(report, false).problems).toEqual([])
+    } else {
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    }
+  },
+)

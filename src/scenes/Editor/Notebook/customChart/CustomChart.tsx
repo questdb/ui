@@ -1,5 +1,4 @@
 import React, {
-  useEffect,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -15,9 +14,9 @@ import {
 } from "../CellChart/ChartRenderer"
 import type { StatementRows } from "../visuals/statementRows"
 import { useReportOutcome } from "../drawOutcome"
-import type { VisualReportSource } from "../renderReports"
+import type { RenderProblem, VisualReportSource } from "../renderReports"
 import { DrawOutcomePane } from "../DrawOutcomePane"
-import { datasetPick } from "./buildCustomOption"
+import { datasetClick, type BuiltCustomOption } from "./buildCustomOption"
 import { mapsUsedBy } from "./maps"
 import { useMapStatus } from "./useMapStatus"
 import { prepareCustomOption } from "./prepareCustomOption"
@@ -73,12 +72,16 @@ export const CustomChart = ({
     drawnKey.current = optionKey
     resetChartZoom(zoomScope, { localOnly: true })
   }, [optionKey, zoomScope])
-  // The option drawn, for the click: a dataset-bound series' marks are rows
-  // of a statement, drawn from the column its encoding names.
+  // Resolve a click against the option and statement rows applied together.
   const drawnRef = useRef<{
-    option: Record<string, unknown>
+    frame: symbol
+    built: BuiltCustomOption
     statements: (StatementRows | null)[]
   } | null>(null)
+  const [clickProblem, setClickProblem] = useState<{
+    frame: symbol
+    problem: RenderProblem
+  }>()
   const chartEvents = useMemo(
     () => ({
       ...events,
@@ -86,21 +89,44 @@ export const CustomChart = ({
         ? {
             click: (payload: unknown, instance: EChartsType) => {
               const drawn = drawnRef.current
-              const { seriesIndex, value } = payload as {
+              const { seriesIndex, value, componentType } = payload as {
                 seriesIndex?: unknown
                 value?: unknown
+                componentType?: unknown
               }
-              const pick =
+              const click =
                 drawn && typeof seriesIndex === "number"
-                  ? datasetPick(
-                      drawn.option,
+                  ? datasetClick(
+                      drawn.built.option,
                       drawn.statements,
                       seriesIndex,
                       value,
+                      componentType === "series"
+                        ? drawn.built.tupleSources
+                        : undefined,
                     )
                   : undefined
+              if (drawn && click && "blocked" in click) {
+                setClickProblem(
+                  click.ambiguous
+                    ? {
+                        frame: drawn.frame,
+                        problem: {
+                          path: `series[${seriesIndex}].dataset`,
+                          message:
+                            "The clicked mark matches more than one SQL row. Include columns that uniquely identify each row in the dataset source.",
+                          severity: "warning",
+                        },
+                      }
+                    : undefined,
+                )
+                return
+              }
+              setClickProblem(undefined)
               events.click?.(
-                pick ? { ...(payload as object), pick } : payload,
+                click && "pick" in click
+                  ? { ...(payload as object), pick: click.pick }
+                  : payload,
                 instance,
               )
             },
@@ -110,20 +136,19 @@ export const CustomChart = ({
     [events],
   )
   const clickable = interactions?.click !== undefined
-  const prepared = useMemo(
-    () =>
-      prepareCustomOption(rawOption, {
+  const { prepared, frame } = useMemo(
+    () => ({
+      prepared: prepareCustomOption(rawOption, {
         colors: theme.color,
         statements,
         live,
         pickable: clickable,
       }),
+      frame: Symbol(),
+    }),
     [rawOption, theme.color, statements, live, clickable],
   )
   const { built } = prepared
-  useEffect(() => {
-    drawnRef.current = { option: built.option, statements }
-  }, [built, statements])
   const option = built.option as EChartsOption
   const neededMaps = useMemo(() => mapsUsedBy(built.option), [built])
   const mapStatus = useMapStatus(neededMaps)
@@ -137,12 +162,13 @@ export const CustomChart = ({
   const lastObserved = useRef<EChartsOption | undefined>(undefined)
   const onOptionApplied = useCallback(
     (instance: EChartsType) => {
+      drawnRef.current = { frame, built, statements }
       if (lastObserved.current === option) return
       const data = customRenderData(instance, built.plots ?? [])
       lastObserved.current = option
       setObserved({ option, data })
     },
-    [built.plots, option],
+    [built, option, statements, frame],
   )
   const { outcome, partial, bindingProblems, graphicGaps, render } = useMemo(
     () =>
@@ -152,8 +178,19 @@ export const CustomChart = ({
         statementErrors,
         mapStatus,
         materialized: observed?.option === option ? observed.data : undefined,
+        clickProblem:
+          clickProblem?.frame === frame ? clickProblem.problem : undefined,
       }),
-    [prepared, statements, statementErrors, mapStatus, observed, option],
+    [
+      prepared,
+      statements,
+      statementErrors,
+      mapStatus,
+      observed,
+      option,
+      clickProblem,
+      frame,
+    ],
   )
   useReportOutcome(bufferId, cellId, "custom", outcome, undefined, reportSource)
 

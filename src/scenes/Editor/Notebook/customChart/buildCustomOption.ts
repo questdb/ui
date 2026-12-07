@@ -162,7 +162,13 @@ type Binding = {
   seriesType?: string
   graphicTarget?: GraphicTarget
   bound?: (path: string, query: number | undefined) => void
+  tupleSources?: TupleSources
 }
+
+// The tuple at each offset was projected from that offset in the statement.
+// Keep this mapping outside the ECharts option.
+type TupleSource = { statement: number; columns: number[]; rows: unknown[][] }
+type TupleSources = WeakMap<unknown[], TupleSource>
 
 const SERIES_PATH = /^series(\[\d+\])?$/
 
@@ -286,14 +292,17 @@ const bindRows = (
       }
       const idx = spec.columns.map((n) => col(n, "column"))
       if (idx.includes(-1)) return []
+      const tuples = rows.rows.map((row) => idx.map((i) => cell(row, i)))
+      if (/^dataset(\[\d+\])?\.source$/.test(path))
+        binding.tupleSources?.set(tuples, {
+          statement: query,
+          columns: idx,
+          rows: tuples,
+        })
       // A tuple is drawn from its row's first column, its x.
-      return rows.rows.map((row, r) =>
-        pickedValue(
-          idx.map((i) => cell(row, i)),
-          r,
-          idx[0],
-        ),
-      )
+      return pickable && isValueItems(binding)
+        ? tuples.map((tuple, r) => picked({ value: tuple }, [r], idx[0]))
+        : tuples
     }
     case "column": {
       // A column's value names nothing: it is drawn from no column.
@@ -608,6 +617,7 @@ export type BuiltCustomOption = {
   problems: (OptionProblem & { structural?: true; wireMessage?: string })[]
   plots?: PlotSource[]
   graphicBindings?: GraphicBinding[]
+  tupleSources?: TupleSources
 }
 
 export const partialDatasetWarnings = (
@@ -1083,47 +1093,18 @@ const plotSourcesOf = (
 }
 
 /**
- * Where a dataset-bound series' marks come from: the statement its rows are
- * of, and the column it draws them from, by name: its `encode.itemName`,
- * else its dimension on a category axis. An unbound click on its marks
- * selects that column.
+ * The column selected by an unbound click: its `encode.itemName`, else its
+ * dimension on a category axis.
  */
-export const datasetSource = (
+const drawnDatasetDimension = (
   option: Record<string, unknown>,
-  statements: (StatementRows | null)[],
-  seriesIndex: number,
-): { datasetStatement: number; drawnColumn?: string } | undefined => {
-  const series = asList(option.series)[seriesIndex]
-  const datasets = asList(option.dataset)
-  const datasetIds = datasets.map((d) =>
-    isRecord(d) && typeof d.id === "string" ? d.id : undefined,
-  )
-  const binding = seriesDataset(series, datasets, datasetIds)
-  if (
-    !binding ||
-    "missing" in binding ||
-    binding.root >= statements.length ||
-    !isRecord(series)
-  )
-    return undefined
-  const statement = binding.root
-  const source = (drawnColumn: string | undefined) => ({
-    datasetStatement: statement,
-    ...(drawnColumn === undefined ? {} : { drawnColumn }),
-  })
-  const sqlColumns = statements[statement]?.columns ?? []
-  const dataset = datasets[statement]
-  if (!isRecord(dataset) || series.seriesLayoutBy === "row") return undefined
-  const { columns, missing } = resolveDatasetColumns(
-    dataset,
-    binding.derived,
-    series,
-  )
-  if (missing) return undefined
+  series: Record<string, unknown>,
+  columns: { name?: string }[] | undefined,
+): number | undefined => {
   const encode = isRecord(series.encode) ? series.encode : {}
-  const nameOf = (value: unknown) =>
-    columns && sqlColumns[dimensionIndexOf(columns, asList(value)[0])]?.name
-  if (encode.itemName !== undefined) return source(nameOf(encode.itemName))
+  const indexOf = (value: unknown) =>
+    columns && dimensionIndexOf(columns, asList(value)[0])
+  if (encode.itemName !== undefined) return indexOf(encode.itemName)
   const axisType = (key: "xAxis" | "yAxis", index: unknown) => {
     const axis = asList(option[key])[typeof index === "number" ? index : 0]
     const type = isRecord(axis) ? axis.type : undefined
@@ -1134,13 +1115,13 @@ export const datasetSource = (
     encode.x !== undefined &&
     axisType("xAxis", series.xAxisIndex) === "category"
   )
-    return source(nameOf(encode.x))
+    return indexOf(encode.x)
   if (
     encode.y !== undefined &&
     axisType("yAxis", series.yAxisIndex) === "category"
   )
-    return source(nameOf(encode.y))
-  return source(undefined)
+    return indexOf(encode.y)
+  return undefined
 }
 
 export const buildCustomOption = (
@@ -1167,6 +1148,9 @@ export const buildCustomOption = (
       })
   }
   const failedRows = new Set<string>()
+  const tupleSources: TupleSources | undefined = pickable
+    ? new WeakMap()
+    : undefined
   const placeholders: { path: string; query: number | undefined }[] = []
   const bound = fillRows(
     sanitized,
@@ -1174,6 +1158,7 @@ export const buildCustomOption = (
     {
       path: "",
       pickable,
+      tupleSources,
       bound: (path, query) => placeholders.push({ path, query }),
     },
     (path, message, severity, wire) => {
@@ -1282,7 +1267,7 @@ export const buildCustomOption = (
     tooltip: { ...tooltip, confine: true, renderMode: "richText" },
     ...(live ? { animation: false } : {}),
   }
-  return { option, problems, plots, graphicBindings }
+  return { option, problems, plots, graphicBindings, tupleSources }
 }
 
 // ECharts copies the arrays in a dataset row (an ARRAY column): they match
@@ -1294,22 +1279,63 @@ const sameCell = (drawn: unknown, clicked: unknown): boolean =>
     drawn.length === clicked.length &&
     drawn.every((item, k) => sameCell(item, clicked[k])))
 
-/**
- * The pick of a clicked mark of a dataset-bound series: the rows of its
- * statement that hold exactly the clicked row's values (rows that match are
- * identical, so any column of them reads the same), drawn from the series'
- * item-name or category column.
- */
-export const datasetPick = (
+type DatasetClick = { pick: Pick } | { blocked: true; ambiguous?: true }
+
+/** Match the raw values of an ECharts mark against rows of its dataset. */
+export const datasetClick = (
   option: Record<string, unknown>,
   statements: (StatementRows | null)[],
   seriesIndex: number,
   value: unknown,
-): Pick | undefined => {
-  const source = datasetSource(option, statements, seriesIndex)
-  if (!source || !Array.isArray(value)) return undefined
-  const statement = statements[source.datasetStatement]
+  tupleSources?: TupleSources,
+): DatasetClick | undefined => {
+  const series = asList(option.series)[seriesIndex]
+  if (!isRecord(series)) return undefined
+  const datasets = asList(option.dataset)
+  const datasetIds = datasets.map((dataset) =>
+    isRecord(dataset) && typeof dataset.id === "string"
+      ? dataset.id
+      : undefined,
+  )
+  const binding = seriesDataset(series, datasets, datasetIds)
+  if (!binding || "missing" in binding) return undefined
+  const { root, derived } = binding
+  const dataset = datasets[root]
+  if (!isRecord(dataset)) return undefined
+  if (root >= statements.length) {
+    if (!tupleSources) return undefined
+    const { source } = dataset
+    const projection = Array.isArray(source) && tupleSources.get(source)
+    if (
+      !projection ||
+      derived.length > 0 ||
+      (series.seriesLayoutBy ?? dataset.seriesLayoutBy) === "row" ||
+      !Array.isArray(value)
+    )
+      return { blocked: true }
+    let matched: number | undefined
+    for (const [row, tuple] of projection.rows.entries()) {
+      if (!sameCell(tuple, value)) continue
+      if (matched !== undefined) return { blocked: true, ambiguous: true }
+      matched = row
+    }
+    if (matched === undefined) return { blocked: true }
+    const { columns } = resolveDatasetColumns(dataset, [], series)
+    const dimension = drawnDatasetDimension(option, series, columns)
+    return {
+      pick: pickOf(
+        projection.statement,
+        [matched],
+        dimension === undefined ? undefined : projection.columns[dimension],
+      ),
+    }
+  }
+
+  if (series.seriesLayoutBy === "row" || !Array.isArray(value)) return undefined
+  const statement = statements[root]
   if (!statement || value.length !== statement.columns.length) return undefined
+  const { columns, missing } = resolveDatasetColumns(dataset, derived, series)
+  if (missing) return undefined
   const numeric = numericColumns(statement)
   const rows: number[] = []
   statement.rows.forEach((row, r) => {
@@ -1317,9 +1343,20 @@ export const datasetPick = (
     if (drawn.every((cell, k) => sameCell(cell, value[k]))) rows.push(r)
   })
   if (rows.length === 0) return undefined
+  const dimension = drawnDatasetDimension(option, series, columns)
   const column =
-    source.drawnColumn === undefined
+    dimension === undefined
       ? undefined
-      : columnIndexOf(statement.columns, source.drawnColumn)
-  return pickOf(source.datasetStatement, rows, column)
+      : columnIndexOf(statement.columns, statement.columns[dimension]?.name)
+  return { pick: pickOf(root, rows, column) }
+}
+
+export const datasetPick = (
+  option: Record<string, unknown>,
+  statements: (StatementRows | null)[],
+  seriesIndex: number,
+  value: unknown,
+): Pick | undefined => {
+  const click = datasetClick(option, statements, seriesIndex, value)
+  return click && "pick" in click ? click.pick : undefined
 }

@@ -36,6 +36,7 @@ type CustomDrawInput = {
   mapStatus: "ready" | "loading" | "error"
   // Present once the renderer has applied the current option.
   materialized?: CustomRenderData
+  clickProblem?: RenderProblem
 }
 
 export const NO_CUSTOM_SERIES = "Add a series to plot data."
@@ -67,6 +68,7 @@ export const customDraw = ({
   statementErrors,
   mapStatus,
   materialized,
+  clickProblem,
 }: CustomDrawInput): CustomDraw => {
   const { built } = prepared
   const problems = problemsOf(prepared)
@@ -102,7 +104,10 @@ export const customDraw = ({
       custom: facts,
     },
     partial,
-    bindingProblems,
+    bindingProblems:
+      render && clickProblem
+        ? [...bindingProblems, clickProblem]
+        : bindingProblems,
     graphicGaps: render ? graphicGaps : [],
     render,
   })
@@ -158,7 +163,14 @@ export const customDraw = ({
     return result(notDrawn("waiting", DRAWING), true)
 
   if (materialized && (materialized.drawsSeries || graphicsDraw))
-    return result(drawnOutcome({}, [...problems, ...graphicGaps]), true)
+    return result(
+      drawnOutcome({}, [
+        ...problems,
+        ...graphicGaps,
+        ...(clickProblem ? [clickProblem] : []),
+      ]),
+      true,
+    )
   if (queryError)
     return result(
       notDrawn("failed", queryFailed(queryError), { rest: problems }),
