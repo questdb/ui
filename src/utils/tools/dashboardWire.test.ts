@@ -113,9 +113,10 @@ describe("dashboard wire", () => {
       source: 0,
       columns: { price: "px", value: "qty", group: "side" },
       priceInterval: 0.1,
-      highlightHighest: false,
     }
-    expect(sanitizeVisualConfig(profile)).toEqual(profile)
+    expect(
+      sanitizeVisualConfig({ ...profile, highlightHighest: false }),
+    ).toEqual(profile)
     for (const config of [
       book,
       tiles,

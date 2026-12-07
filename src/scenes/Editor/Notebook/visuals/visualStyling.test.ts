@@ -1727,6 +1727,7 @@ describe("volumeProfileOption", () => {
       {
         name: "S",
         data: [{ value: [10, 1], pick: { rows: [1, 4] } }, { value: [3, 2] }],
+        markLine: { data: [{ yAxis: 1 }] },
       },
     ])
     // Without an interval, repeated raw prices still share one bar.
@@ -1736,7 +1737,6 @@ describe("volumeProfileOption", () => {
       visual: {
         ...visual,
         priceInterval: undefined,
-        highlightHighest: false,
         columns: { price: "px", value: "qty" },
       },
     })
@@ -1747,7 +1747,9 @@ describe("volumeProfileOption", () => {
       { value: 7 },
       { value: 3 },
     ])
-    expect(series(exact.option)[0]).not.toHaveProperty("markLine")
+    expect(series(exact.option)[0]).toMatchObject({
+      markLine: { data: [{ yAxis: 0 }] },
+    })
   })
   it("anchors POC to the winning bar, not a rounded display label", () => {
     const result = volumeProfileOption({

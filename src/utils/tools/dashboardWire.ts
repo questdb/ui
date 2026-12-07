@@ -95,7 +95,6 @@ export type VisualWire = {
     show_candle?: boolean | null
   } | null
   price_interval?: number | null
-  highlight_highest?: boolean | null
   map_mode?: string | null
   color_scale?: VisualConfig["colorScale"] | null
   point_color?: VisualConfig["pointColor"] | null
@@ -215,14 +214,6 @@ export const parseVisual = (
         `${at}.price_interval requires Volume profile or individual Footprint trades and a positive interval.`,
       )
     visual.priceInterval = wire.price_interval
-  }
-  if (wire.highlight_highest != null) {
-    if (
-      visual.type !== "volumeProfile" ||
-      typeof wire.highlight_highest !== "boolean"
-    )
-      fail(`${at}.highlight_highest requires a Volume profile and a boolean.`)
-    visual.highlightHighest = wire.highlight_highest
   }
   if (wire.map_mode != null) {
     if (
@@ -426,9 +417,6 @@ export const visualToWire = (visual: VisualConfig) => ({
   }),
   ...(visual.priceInterval !== undefined && {
     price_interval: visual.priceInterval,
-  }),
-  ...(visual.highlightHighest !== undefined && {
-    highlight_highest: visual.highlightHighest,
   }),
   ...(visual.mapMode && { map_mode: visual.mapMode }),
   ...(isHighlightHue(visual.colorScale) && { color_scale: visual.colorScale }),

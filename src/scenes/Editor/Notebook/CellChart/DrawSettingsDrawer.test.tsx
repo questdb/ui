@@ -2663,11 +2663,11 @@ describe("draw settings drawer", () => {
       "Price interval must be greater than zero.",
     )
     expect(onSave).not.toHaveBeenCalled()
-    // Then a positive interval and explicit display preference can be saved
+    // Then a positive interval can be saved and the automatic marker has no toggle
     fireEvent.change(interval, { target: { value: "0.1" } })
-    fireEvent.click(
-      ui.getByRole("checkbox", { name: "Highlight highest-volume bar" }),
-    )
+    expect(
+      ui.queryByRole("checkbox", { name: "Highlight highest-volume bar" }),
+    ).not.toBeInTheDocument()
     fireEvent.click(ui.getByRole("button", { name: "Save" }))
     expect(onSave.mock.calls[0]).toMatchObject([
       {
@@ -2676,7 +2676,6 @@ describe("draw settings drawer", () => {
             type: "volumeProfile",
             source: 0,
             priceInterval: 0.1,
-            highlightHighest: false,
             columns: { price: "alice", value: "bob", group: "symbol" },
           },
         },

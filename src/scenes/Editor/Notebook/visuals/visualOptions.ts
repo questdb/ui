@@ -1420,7 +1420,6 @@ export const volumeProfileOption = ({
     hasExactReadings(rows.columns[priceIdx].type) && poc >= 0
       ? priceLabel(priceRanges[poc])
       : (prices[poc] ?? "")
-  const highlighted = visual.highlightHighest !== false ? poc : -1
   type BarItem = MarkReadings & {
     value: number | null | [number | null, number]
     pick: MarkPick
@@ -1500,13 +1499,12 @@ export const volumeProfileOption = ({
         inverse: true,
         axisTick: { show: false },
         axisLabel: {
-          formatter: (v: string, i: number) =>
-            i === highlighted ? `{poc|${v}}` : v,
+          formatter: (v: string, i: number) => (i === poc ? `{poc|${v}}` : v),
           rich: { poc: { color: colors.statusWarning, fontWeight: "bold" } },
         },
       },
       series: series.map((s, i) =>
-        highlighted >= 0 && i === series.length - 1
+        poc >= 0 && i === series.length - 1
           ? {
               ...s,
               markLine: {

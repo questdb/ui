@@ -573,7 +573,7 @@ describe("dispatchTool — dashboard tools", () => {
 
       const unrelatedVisualPatch = await dispatch("set_cell_visual", {
         ...target("profile"),
-        visual: { type: "volumeProfile", source: 1, highlight_highest: false },
+        visual: { type: "volumeProfile", source: 1 },
       })
       expect(
         unrelatedVisualPatch.is_error,

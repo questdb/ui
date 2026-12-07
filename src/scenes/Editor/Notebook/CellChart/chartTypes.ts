@@ -356,7 +356,6 @@ export const footprintTradeProblem = (trades: FootprintTrades) => {
 export type VisualConfig = {
   footprintTrades?: FootprintTrades
   priceInterval?: number
-  highlightHighest?: boolean
   mapMode?: MapMode
   colorScale?: HighlightHue
   pointColor?: HighlightHue

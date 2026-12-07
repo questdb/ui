@@ -286,19 +286,13 @@ export const sanitizeVisualConfig = (
       ...(typeof showCandle === "boolean" && { showCandle }),
     }
   }
-  if (visual.type === "volumeProfile" || visual.footprintTrades) {
-    if (
-      typeof value.priceInterval === "number" &&
-      Number.isFinite(value.priceInterval) &&
-      value.priceInterval > 0
-    )
-      visual.priceInterval = value.priceInterval
-    if (
-      visual.type === "volumeProfile" &&
-      typeof value.highlightHighest === "boolean"
-    )
-      visual.highlightHighest = value.highlightHighest
-  }
+  if (
+    (visual.type === "volumeProfile" || visual.footprintTrades) &&
+    typeof value.priceInterval === "number" &&
+    Number.isFinite(value.priceInterval) &&
+    value.priceInterval > 0
+  )
+    visual.priceInterval = value.priceInterval
   if (isSourceIndex(value.source)) visual.source = value.source
   if (isRecord(value.book)) {
     const book: NonNullable<VisualConfig["book"]> = {}

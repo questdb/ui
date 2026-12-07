@@ -709,32 +709,23 @@ export const ComponentSettings: React.FC<Props> = ({
           </SettingsSection>
         )}
 
-      {visual.type === "volumeProfile" && (
+      {visual.type === "volumeProfile" && volume && !group && (
         <SettingsSection>
           <SectionTitle>Display</SectionTitle>
-          {volume && !group && (
-            <CheckboxRow as="div">
-              <SeriesColorSwatch
-                label="Bar color"
-                defaultColor="blue"
-                value={barColor}
-                onChange={(hue) => {
-                  const next = (visual.barColors ?? []).filter(
-                    ({ source }) => source !== main,
-                  )
-                  if (hue) next.push({ source: main, color: hue })
-                  set("barColors", next.length ? next : undefined)
-                }}
-              />
-              Bar color
-            </CheckboxRow>
-          )}
-          <CheckboxRow>
-            <Checkbox
-              checked={visual.highlightHighest !== false}
-              onChange={(e) => set("highlightHighest", e.target.checked)}
+          <CheckboxRow as="div">
+            <SeriesColorSwatch
+              label="Bar color"
+              defaultColor="blue"
+              value={barColor}
+              onChange={(hue) => {
+                const next = (visual.barColors ?? []).filter(
+                  ({ source }) => source !== main,
+                )
+                if (hue) next.push({ source: main, color: hue })
+                set("barColors", next.length ? next : undefined)
+              }}
             />
-            Highlight highest-volume bar
+            Bar color
           </CheckboxRow>
         </SettingsSection>
       )}
