@@ -11,13 +11,18 @@ import { enqueueBufferTask } from "../../utils/notebooks/notebookBufferQueue"
 import { getController } from "../../utils/notebooks/notebookController"
 import type { ExampleDashboard } from "../SettingsProvider/types"
 
+// Stored copies can fall back quickly; new opens have no copy to show.
 const UPDATE_TIMEOUT_MS = 3000
+const OPEN_TIMEOUT_MS = 30_000
 
-export const fetchExampleDefinition = (path: string) =>
+export const fetchExampleDefinition = (
+  path: string,
+  timeoutMs = OPEN_TIMEOUT_MS,
+) =>
   fetchExampleDashboard(path, (url) =>
     fetch(url, {
       cache: "no-cache",
-      signal: AbortSignal.timeout(UPDATE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     }),
   )
 
@@ -48,7 +53,8 @@ export const refreshStoredDashboard = async (
     const label = "example" in source ? source.example.title : before.label
     const definition =
       "example" in source
-        ? (await fetchExampleDefinition(source.example.path)).notebookViewState
+        ? (await fetchExampleDefinition(source.example.path, UPDATE_TIMEOUT_MS))
+            .notebookViewState
         : (
             await import("../../utils/monitoring/dashboard")
           ).rebuildMonitoringDashboard(source.monitoring, originalView)

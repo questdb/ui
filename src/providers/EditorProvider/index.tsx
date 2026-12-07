@@ -1175,6 +1175,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         await bufferStore.setActiveId(id)
         activeBufferRef.current = buffer
         setActiveBufferState(buffer)
+        if (markAutoOpened)
+          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
         if (!reused) setPendingDashboardRuns((ids) => [...ids, id])
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
@@ -1192,11 +1194,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         toast.error(exampleErrorMessage(example.title, error))
         restore(restored)
       })
-      .finally(() => {
-        if (markAutoOpened)
-          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
-        setLoadingFirstExample(false)
-      })
+      .finally(() => setLoadingFirstExample(false))
   }, [buffers, activeBufferId, exampleLink, dashboardToCheck, prepareDashboard])
 
   // Wait for the workspace (including the notebook runtime) to mount before

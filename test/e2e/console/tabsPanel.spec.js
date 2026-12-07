@@ -842,10 +842,14 @@ describe("tabs panel example dashboards", () => {
     cy.getByDataHook("example-dashboard-loading").should("not.exist")
   })
 
-  it("reports a first visitor's example that cannot be loaded, once", () => {
-    // Given an example file that is missing
+  it("reports a failed first-visit example download and retries on reload", () => {
+    // Given a temporary failure on the first request only
     cy.intercept(
-      { method: "GET", url: `${baseUrl}/assets/examples/trades.json` },
+      {
+        method: "GET",
+        url: `${baseUrl}/assets/examples/trades.json`,
+        times: 1,
+      },
       { statusCode: 404, body: "" },
     ).as("getMissingTradesExample")
 
@@ -861,9 +865,11 @@ describe("tabs panel example dashboards", () => {
       'Could not open the example dashboard "Trades overview"',
     )
 
-    // And a reload does not try again
-    reloadWithoutFetching("getMissingTradesExample")
-    cy.get(".Toastify").should("not.contain", "Could not open")
+    // When the visitor reloads, the successful download opens the example.
+    cy.reload()
+    cy.wait("@getTradesExample")
+    cy.getEditorTabByTitle("Trades overview").should("have.attr", "active")
+    expectTradesResult()
   })
 
   it("opens one copy when an example row is double-clicked while it loads", () => {

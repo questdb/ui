@@ -3774,27 +3774,60 @@ describe("EditorProvider: example dashboards", () => {
     )
   })
 
-  it("reports a first visitor's example that cannot be loaded and opens the stored tab", async () => {
-    // Given a fresh workspace on a showcase deployment whose file is missing
-    await seed([{ label: "SQL", value: "" }])
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve(new Response("", { status: 404 }))),
-    )
-    renderProvider({
-      exampleDashboards: [{ id: "trades", title: "Trades", path: "t.json" }],
-    })
+  it.each(["missing", "timed out"] as const)(
+    "retries the first visitor's example on reload when the file was %s",
+    async (failure) => {
+      // Given a fresh workspace whose first download will fail.
+      const [sqlId] = await seed([{ label: "SQL", value: "" }])
+      const config = {
+        exampleDashboards: [{ id: "trades", title: "Trades", path: "t.json" }],
+      }
+      const key = StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED
+      const timeout = new AbortController()
+      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal)
+      const fetch = vi
+        .fn<[url: string, init?: RequestInit], Promise<Response>>()
+        .mockImplementationOnce((_url, init) =>
+          failure === "missing"
+            ? Promise.resolve(new Response(null, { status: 404 }))
+            : new Promise<Response>((_resolve, reject) => {
+                const signal = init!.signal!
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                })
+              }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify(exampleFile("Trades"))),
+        )
+      vi.stubGlobal("fetch", fetch)
 
-    // Then the stored tab opens and the failure is reported, once
-    await waitForReady()
-    expect(editor.activeBuffer.label).toBe("SQL")
-    expect(toastError).toHaveBeenCalledWith(
-      expect.stringContaining('Could not open the example dashboard "Trades"'),
-    )
-    expect(localStorage.getItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED)).toBe(
-      "true",
-    )
-  })
+      // When that download fails, the SQL tab opens and the error is reported.
+      const firstVisit = renderProvider(config)
+      if (failure === "timed out") {
+        await findHook("example-dashboard-loading")
+        act(() => timeout.abort(new DOMException("Timed out", "TimeoutError")))
+      }
+      await waitForReady()
+      expect(editor.activeBuffer.id).toBe(sqlId)
+      const openFailures = toastError.mock.calls.filter(([message]) =>
+        String(message).includes(
+          'Could not open the example dashboard "Trades"',
+        ),
+      )
+      expect(openFailures).toHaveLength(1)
+      expect(localStorage.getItem(key)).toBeNull()
+
+      // Then a fresh provider retries and marks auto-open done only on success.
+      firstVisit.unmount()
+      renderProvider(config)
+      await waitForReady()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(editor.activeBuffer.templateId).toBe("trades")
+      expect(await activeId()).toBe(editor.activeBuffer.id)
+      expect(localStorage.getItem(key)).toBe("true")
+    },
+  )
 })
 
 describe("EditorProvider: schema Query", () => {
@@ -4037,7 +4070,7 @@ describe("EditorProvider: example links", () => {
     { id: "linked", title: "Linked", path: "linked.json" },
   ]
 
-  it.each(["updated", "unchanged", "offline", "adopted"] as const)(
+  it.each(["updated", "unchanged", "offline", "timed out", "adopted"] as const)(
     "restores the active example at startup when the definition is %s",
     async (outcome) => {
       // Given a linked active example and another example in the background.
@@ -4070,11 +4103,19 @@ describe("EditorProvider: example links", () => {
       ])
       const original = await db.buffers.get(id)
       localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      const deadline = new AbortController()
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValueOnce(deadline.signal)
       let respond!: (response: Response) => void
       const fetch = vi.fn(
-        (_path: string) =>
-          new Promise<Response>((resolve) => {
+        (_path: string, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
             respond = resolve
+            const signal = init?.signal
+            signal?.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            })
           }),
       )
       vi.stubGlobal("fetch", fetch)
@@ -4086,8 +4127,12 @@ describe("EditorProvider: example links", () => {
       expect(editor.activeBuffer.id).toBe(id)
       expect(queryHook("editor-content")).toBeNull()
       expect(queryHook("example-dashboard-loading")).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(3000)
       expect(fetch).toHaveBeenCalledTimes(1)
-      expect(fetch.mock.calls[0][0]).toBe(example.path)
+      expect(fetch).toHaveBeenCalledWith(example.path, {
+        cache: "no-cache",
+        signal: deadline.signal,
+      })
       if (outcome === "adopted") {
         const stored = (await db.buffers.get(id))!
         await bufferStore.update(id, {
@@ -4097,11 +4142,15 @@ describe("EditorProvider: example links", () => {
           },
         })
       }
-      respond(
-        outcome === "offline"
-          ? new Response(null, { status: 503 })
-          : new Response(JSON.stringify(exampleFile(example.title))),
-      )
+      if (outcome === "timed out") {
+        act(() => deadline.abort(new DOMException("Timed out", "TimeoutError")))
+      } else {
+        respond(
+          outcome === "offline"
+            ? new Response(null, { status: 503 })
+            : new Response(JSON.stringify(exampleFile(example.title))),
+        )
+      }
       expect(await findHook("editor-content")).toHaveTextContent(example.title)
 
       // Then the same tab is restored and only a successful linked update replaces its definition.
@@ -4117,7 +4166,11 @@ describe("EditorProvider: example links", () => {
           ? "select 1"
           : "select 42",
       )
-      if (outcome === "unchanged" || outcome === "offline")
+      if (
+        outcome === "unchanged" ||
+        outcome === "offline" ||
+        outcome === "timed out"
+      )
         expect(stored).toEqual(original)
       if (outcome === "adopted")
         expect(editor.activeBuffer.templateId).toBeUndefined()
@@ -4369,6 +4422,7 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
       if (sources.includes("manual")) {
         localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
       }
+      const timeout = vi.spyOn(AbortSignal, "timeout")
       const respond: Array<(response: Response) => void> = []
       vi.stubGlobal(
         "fetch",
@@ -4418,6 +4472,8 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
         })
       }
       await waitFor(() => expect(respond).toHaveLength(2))
+      // Each new open waits longer than a stored example's freshness check.
+      expect(timeout.mock.calls).toEqual([[30_000], [30_000]])
       await act(async () => {
         for (const release of respond) {
           release(new Response(JSON.stringify(exampleFile("Trades"))))
