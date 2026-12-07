@@ -235,6 +235,7 @@ export const dispatchApplyNotebookState = async (
         highlight_config?: HighlightConfigWire | null
         chart_config?: {
           x_column?: string | null
+          fit_x_axis_to_data?: boolean | null
           queries?: (ToolQueryChart | null)[] | null
           right_axis?: ToolRightAxis | null
         } | null
@@ -413,6 +414,8 @@ export const dispatchApplyNotebookState = async (
             q ? mapQueryChart(q) : null,
           ),
         }
+        if (typeof cfg.fit_x_axis_to_data === "boolean")
+          chartConfig.fitXAxisToData = cfg.fit_x_axis_to_data
         if (cfg.right_axis) chartConfig.rightAxis = mapRightAxis(cfg.right_axis)
         cell.chartConfig = chartConfig
       }

@@ -266,9 +266,8 @@ describe("UI notebook lifecycle telemetry", () => {
 // until it is listed and, if it reads a stored tab's, covered below.
 const TEMPLATE_ID_EVENTS: Record<string, string[]> = {
   "src/providers/EditorProvider/index.tsx": [
-    "NOTEBOOK_EXAMPLE_LOAD",
-    "NOTEBOOK_EXAMPLE_LOAD",
-    "NOTEBOOK_EXAMPLE_LOAD",
+    "NOTEBOOK_EXAMPLE_LOAD", // Startup success
+    "NOTEBOOK_EXAMPLE_LOAD", // Shared startup error handler
     "NOTEBOOK_EXAMPLE_COPY",
   ],
   "src/providers/EditorProvider/notebookOpeners.ts": [

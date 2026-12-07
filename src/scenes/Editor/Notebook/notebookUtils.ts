@@ -867,12 +867,16 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
 
 const normalizeChartConfig = (
   cfg: ChartConfig | null | undefined,
+  previousFitXAxisToData?: boolean,
 ): ChartConfig | undefined => {
   if (!cfg) return undefined
   const next: ChartConfig = {
     xColumn: cfg.xColumn ?? null,
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
+  // Older clients don't send this field. Keep their existing fit unless
+  // they explicitly disable it on the replacement chart config.
+  if (cfg.fitXAxisToData ?? previousFitXAxisToData) next.fitXAxisToData = true
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
   return next
 }
@@ -969,7 +973,10 @@ export const buildAppliedCells = (
       )
     }
 
-    const chartConfig = normalizeChartConfig(req.chartConfig)
+    const chartConfig = normalizeChartConfig(
+      req.chartConfig,
+      existing?.chartConfig?.fitXAxisToData,
+    )
     // PUT semantics like chartConfig: an omitted config clears the rules.
     const highlightConfig = req.highlightConfig ?? undefined
 

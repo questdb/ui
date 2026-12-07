@@ -2046,6 +2046,63 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(parsed.applied.deleted).toEqual(["c"])
   })
 
+  it("keeps the X-axis fit setting when applying a chart read from notebook state", async () => {
+    // Given a numeric step-area chart with a fitted X axis.
+    const { state } = mountLive(1, [
+      {
+        ...cell("a", "SELECT 1 AS x, 2 AS y"),
+        mode: "draw",
+        chartConfig: {
+          xColumn: "x",
+          queries: [{ type: "stepArea", yColumns: ["y"] }],
+          fitXAxisToData: true,
+        },
+      },
+    ])
+    const client = makeClient()
+    const call = (name: string, input: Record<string, unknown>) =>
+      dispatchTool(name, input, client, noopStatus, ALL_GRANTED, dqlValidator)
+    const read = await call("get_notebook_state", { buffer_id: 1 })
+    expect(read.is_error).toBeUndefined()
+    const { cells } = JSON.parse(read.content)
+    expect(cells[0].chart_config.fit_x_axis_to_data).toBe(true)
+
+    // When the agent applies the chart it read, or omits the newer field.
+    const { chart_config: chartConfig } = cells[0]
+    const apply = (config: unknown) =>
+      call("apply_notebook_state", {
+        buffer_id: 1,
+        layout_mode: null,
+        maximized_cell_id: null,
+        cells: [{ id: "a", preserve_value: true, chart_config: config }],
+      })
+
+    // Both a read/write round trip and an older caller preserve the setting.
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+    const { fit_x_axis_to_data: _, ...legacyConfig } = chartConfig
+    expect((await apply(legacyConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+
+    // The per-cell patch can disable fit, and reads report that explicit off state.
+    const patch = await call("set_cell_chart_config", {
+      buffer_id: 1,
+      cell_id: "a",
+      fit_x_axis_to_data: false,
+    })
+    expect(patch.is_error).toBeUndefined()
+    const readOff = await call("get_notebook_state", { buffer_id: 1 })
+    expect(JSON.parse(readOff.content).cells[0].chart_config).toEqual({
+      ...legacyConfig,
+      fit_x_axis_to_data: false,
+    })
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(
+      (await apply({ ...chartConfig, fit_x_axis_to_data: false })).is_error,
+    ).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBeUndefined()
+  })
+
   it("apply_notebook_state stores auto_refresh_default, including Off; null preserves", async () => {
     // Given a notebook without a default
     const { state } = mountLive(1, [cell("a", "SELECT 1")])

@@ -10,11 +10,25 @@ import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { useNotebookMode } from "../NotebookProvider"
+import { color } from "../../../../utils"
 
 const PreviewResultWrapper = styled(ResultWrapper)`
   ${TabSpinner} {
     display: none;
   }
+`
+
+const PreviewResultDetails = styled.div`
+  flex-shrink: 0;
+  padding: 0.4rem 0.8rem;
+  background: ${color("surfaceInset")};
+  color: ${color("contentPrimary")};
+  font-size: ${({ theme }) => theme.fontSize.sm};
+  overflow-wrap: anywhere;
+`
+
+const PreviewTruncation = styled.div`
+  color: ${color("statusWarning")};
 `
 
 type Props = {
@@ -59,6 +73,15 @@ export const InlineResultTable: React.FC<Props> = ({
   const activeResult = activeSlot?.result
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
+  const previewNotice = previewing && hasGrid ? activeResult.notice : undefined
+  const previewTruncation =
+    previewing && hasGrid
+      ? activeResult.count > activeResult.dataset.length
+        ? `${activeResult.dataset.length.toLocaleString()} of ${activeResult.count.toLocaleString()} rows (truncated)`
+        : activeResult.truncated
+          ? "Results truncated"
+          : undefined
+      : undefined
   // A run or an error takes the grid away; the drawer session it carried must
   // not bring the drawer back when a later result mounts a grid again.
   useEffect(() => {
@@ -116,6 +139,14 @@ export const InlineResultTable: React.FC<Props> = ({
           retainedResultStatus={retainedResultStatus}
           onCancelQuery={previewing ? undefined : onCancelQuery}
         />
+      )}
+      {(previewTruncation || previewNotice) && (
+        <PreviewResultDetails role="status">
+          {previewTruncation && (
+            <PreviewTruncation>{previewTruncation}</PreviewTruncation>
+          )}
+          {previewNotice && <div>{previewNotice}</div>}
+        </PreviewResultDetails>
       )}
       {hasGrid && (
         <ResultGridPanel

@@ -683,6 +683,10 @@
           "type": ["string", "null"],
           "description": "Shared x-axis column (the first query's). Null preserves."
         },
+        "fit_x_axis_to_data": {
+          "type": ["boolean", "null"],
+          "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves."
+        },
         "queries": {
           "type": ["array", "null"],
           "description": "One config per `;`-split query, index-aligned. Send the FULL array — one entry per statement, never a partial subset: a non-null array REPLACES all per-query configs, so any omitted statement loses its config. A non-empty array whose length ≠ the cell's `;`-split statement count is REJECTED. Null (the whole array) preserves the current config; `[]` resets every statement to inference; a `null` entry infers just that statement.",
@@ -780,7 +784,7 @@
           "required": ["name", "min", "max"]
         }
       },
-      "required": ["buffer_id", "cell_id", "x_column", "queries", "right_axis"]
+      "required": ["buffer_id", "cell_id", "x_column", "fit_x_axis_to_data", "queries", "right_axis"]
     }
   },
   {
@@ -1224,6 +1228,10 @@
                   "x_column": {
                     "type": ["string", "null"]
                   },
+                  "fit_x_axis_to_data": {
+                    "type": ["boolean", "null"],
+                    "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves the setting on an existing chart."
+                  },
                   "queries": {
                     "type": ["array", "null"],
                     "description": "One config per `;`-split query, index-aligned — send the FULL array, exactly one entry per statement (its length must equal the cell's `;`-split statement count, else REJECTED). These entries are the chart's per-query configs in full (apply is a PUT); a `null` entry infers that statement. To keep a chart unchanged, re-send its full config from <notebook_context>.",
@@ -1312,7 +1320,7 @@
                     "required": ["name", "min", "max"]
                   }
                 },
-                "required": ["x_column", "queries", "right_axis"]
+                "required": ["x_column", "fit_x_axis_to_data", "queries", "right_axis"]
               },
               "highlight_config": {
                 "type": ["object", "null"],

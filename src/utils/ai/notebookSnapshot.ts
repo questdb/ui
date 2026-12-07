@@ -48,6 +48,7 @@ export type { HighlightConfigWire }
 
 export type ChartConfigWire = {
   x_column: string | null
+  fit_x_axis_to_data: boolean
   queries: (ChartQueryWire | null)[]
   right_axis?: { name?: string; min?: number; max?: number }
 }
@@ -125,6 +126,7 @@ const preview = (value: string): string =>
 
 export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
   x_column: cfg.xColumn,
+  fit_x_axis_to_data: cfg.fitXAxisToData ?? false,
   queries: cfg.queries.map((q) =>
     q == null
       ? null

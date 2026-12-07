@@ -985,11 +985,19 @@ export const dispatchTool = async (
         )
       }
       case "set_cell_chart_config": {
-        const { buffer_id, cell_id, x_column, queries, right_axis } =
+        const {
+          buffer_id,
+          cell_id,
+          x_column,
+          fit_x_axis_to_data,
+          queries,
+          right_axis,
+        } =
           (input as {
             buffer_id: number
             cell_id: string
             x_column?: string | null
+            fit_x_axis_to_data?: boolean | null
             queries?: (ToolQueryChart | null)[] | null
             right_axis?: ToolRightAxis | null
           }) || {}
@@ -1000,6 +1008,8 @@ export const dispatchTool = async (
         const patch: Partial<ChartConfig> = {}
         if (x_column !== undefined && x_column !== null)
           patch.xColumn = x_column
+        if (typeof fit_x_axis_to_data === "boolean")
+          patch.fitXAxisToData = fit_x_axis_to_data || undefined
         if (queries !== undefined && queries !== null)
           patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
         if (right_axis !== undefined && right_axis !== null)

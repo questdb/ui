@@ -37,6 +37,7 @@ import {
   ServerConnection,
   type HeldServer,
 } from "./support/openNotebook"
+import { stubVisibleCells } from "./support/stubVisibleCells"
 
 vi.mock("@monaco-editor/react", async (original) => ({
   ...(await original<typeof import("@monaco-editor/react")>()),
@@ -63,34 +64,7 @@ beforeEach(async () => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
-  // The cell is on screen. Deliver visibility asynchronously like a browser:
-  // an inline callback fires before the virtualization engine registers it.
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      private observed = new Set<Element>()
-
-      constructor(
-        private callback: (
-          entries: Partial<IntersectionObserverEntry>[],
-        ) => void,
-      ) {}
-      observe(target: Element) {
-        this.observed.add(target)
-        queueMicrotask(() => {
-          if (this.observed.has(target) && target.isConnected) {
-            this.callback([{ target, isIntersecting: true }])
-          }
-        })
-      }
-      unobserve(target: Element) {
-        this.observed.delete(target)
-      }
-      disconnect() {
-        this.observed.clear()
-      }
-    },
-  )
+  stubVisibleCells()
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 400),
   )
@@ -114,7 +88,12 @@ const mount = async (
   responses: Partial<
     Record<
       string,
-      { dataset: DatasetType[]; count: number; columns?: ColumnDefinition[] }
+      {
+        dataset: DatasetType[]
+        count: number
+        columns?: ColumnDefinition[]
+        notice?: string
+      }
     >
   > = {},
   chrome?: React.ReactNode,
@@ -138,16 +117,21 @@ const mount = async (
       const { queryId, promise } = raw(sql, { cancellable: true })
       return {
         queryId,
-        promise: promise.then((result) =>
-          result.type === Type.DQL
-            ? {
+        promise: promise.then((result) => {
+          if (result.type !== Type.DQL) return result
+          const { notice, ...rows } = responses[sql] ?? {
+            dataset: [[sql === READ_A ? 11 : 22]],
+          }
+          return notice === undefined
+            ? { ...result, ...rows }
+            : {
                 ...result,
-                ...(responses[sql] ?? {
-                  dataset: [[sql === READ_A ? 11 : 22]],
-                }),
+                ...rows,
+                type: Type.NOTICE,
+                notice,
+                position: undefined,
               }
-            : result,
-        ),
+        }),
       }
     },
   })
@@ -355,7 +339,11 @@ it.each([
     // Given a successful empty query in Edit, optionally beside a capped result.
     const { server } = await mount(statements, {
       [READ_EMPTY]: { dataset: [], count: 0 },
-      [READ_CAPPED]: { dataset: [[1]], count: 2 },
+      [READ_CAPPED]: {
+        dataset: [[1]],
+        count: 2,
+        notice: "Loaded rows from editor.",
+      },
     })
     const hasChooser = statements.length > 1
     const emptyTab = () =>
@@ -367,6 +355,7 @@ it.each([
     if (hasChooser) {
       fireEvent.click(populatedTab())
       expect(await screen.findByText("(truncated)")).toBeVisible()
+      expect(screen.getByTitle("Loaded rows from editor.")).toBeInTheDocument()
       fireEvent.click(emptyTab())
     }
     expect(await screen.findByText(/^0 rows in/)).toBeVisible()
@@ -383,8 +372,15 @@ it.each([
       fireEvent.click(populatedTab())
       expect(populatedTab()).toHaveAttribute("aria-selected", "true")
       expect(await screen.findByRole("gridcell", { name: "1" })).toBeVisible()
-      expect(screen.queryByText("(truncated)")).not.toBeInTheDocument()
+      expect(screen.getByText("1 of 2 rows (truncated)")).toBeVisible()
+      expect(screen.getByText("Loaded rows from editor.")).toBeVisible()
       fireEvent.click(emptyTab())
+      expect(
+        screen.queryByText("1 of 2 rows (truncated)"),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByText("Loaded rows from editor."),
+      ).not.toBeInTheDocument()
       expect(emptyTab()).toHaveAttribute("aria-selected", "true")
       expect(screen.queryByText("No rows")).not.toBeInTheDocument()
       expect(screen.getByRole("columnheader", { name: "x int" })).toBeVisible()

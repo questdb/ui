@@ -56,6 +56,7 @@ import {
   openNotebookActions,
   ServerConnection,
 } from "./support/openNotebook"
+import { stubVisibleCells } from "./support/stubVisibleCells"
 
 vi.mock("@monaco-editor/react", async (original) => ({
   ...(await original<typeof import("@monaco-editor/react")>()),
@@ -308,7 +309,8 @@ it("runs eligible automatic cells together and retries only authoritative result
 })
 
 it("transfers a captured grid, keeps its rows in read-only Preview and reloads without a query", async () => {
-  // Given one real captured query result, not a cell ready to rerun
+  // Given a visible cell and a captured query result, not a cell ready to rerun
+  stubVisibleCells()
   const source = await seedEditor(READ_A)
   const server = resultServer()
   const mounted = mount(server, { fullNotebook: true })
