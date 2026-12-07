@@ -6,10 +6,8 @@ import styled, { keyframes, useTheme } from "styled-components"
 import {
   formatValue,
   columnToneColor,
-  toneTextColor,
   toneOf,
   type ColumnFormats,
-  type Tone,
 } from "../../../../utils/formats/columnFormat"
 import {
   asDecimal,
@@ -18,7 +16,6 @@ import {
   productOf,
   quotientToFixed,
 } from "../../../../components/ResultGrid/highlight/comparable"
-import { withAlpha } from "../../../../theme"
 import {
   columnIndex,
   toLabel,
@@ -97,15 +94,6 @@ const Name = styled.span`
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-`
-
-const Status = styled.span<{ $color: string; $textColor: string }>`
-  padding: 0.1rem 0.6rem;
-  border-radius: 1rem;
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: ${({ $textColor }) => $textColor};
-  background: ${({ $color }) => withAlpha($color, 0.12)};
 `
 
 const Figures = styled.span`
@@ -207,16 +195,13 @@ const Card = styled.div`
   }
 `
 
-const STATUS: Record<"positive" | "warning" | "negative", string> = {
-  positive: "OK",
-  warning: "Near limit",
-  negative: "Breach",
-}
-
-const statusOf = (tone: Tone | undefined) =>
-  tone === "positive" || tone === "warning" || tone === "negative"
-    ? STATUS[tone]
-    : undefined
+const ThresholdSwatch = styled.span`
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.5rem;
+  border-radius: 0.2rem;
+`
 
 const HUNDRED = { unscaled: BigInt(100), scale: 0 }
 
@@ -323,9 +308,6 @@ export const Bullets = ({ read, visual, formats }: Props) => {
     const targetText = formatValue(target?.raw, format)
     const tone = toneOf(value?.raw, format)
     const color = tone ? columnToneColor(tone, theme.color) : baseColor
-    const status = statusOf(tone)
-    const statusTextColor =
-      toneTextColor(tone, theme.color) ?? theme.color.contentPrimary
     const usedPercent = value && productOf(value.exact, HUNDRED)
     const usage = (decimals: number) => {
       if (!usedPercent || !target) return null
@@ -354,7 +336,15 @@ export const Bullets = ({ read, visual, formats }: Props) => {
         )}
         {notches.map((n) => (
           <React.Fragment key={n.value}>
-            <dt>{statusOf(n.tone) ?? n.tone} from</dt>
+            <dt>
+              <ThresholdSwatch
+                aria-hidden
+                style={{
+                  backgroundColor: columnToneColor(n.tone, theme.color),
+                }}
+              />
+              Threshold
+            </dt>
             <dd>{formatValue(n.value, format)}</dd>
           </React.Fragment>
         ))}
@@ -379,11 +369,6 @@ export const Bullets = ({ read, visual, formats }: Props) => {
       >
         <Top>
           <Name>{name}</Name>
-          {status && (
-            <Status $color={color} $textColor={statusTextColor}>
-              {status}
-            </Status>
-          )}
           <Figures>
             {value === null ? "No measurement" : valueText}
             {value !== null && target !== null && (

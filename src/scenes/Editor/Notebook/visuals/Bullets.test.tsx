@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import { expect, it } from "vitest"
 import { renderComponent } from "../../../../test/component"
+import { darkTheme } from "../../../../theme"
 import type { ColumnFormat } from "../../../../utils/formats/columnFormat"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { Bullets, bulletRows } from "./Bullets"
@@ -120,10 +121,17 @@ it("applies the value format and threshold to the exact LONG in both parts of th
   }
 
   // When both the reading and its limit require full LONG precision
-  renderBullet("LONG", "9007199254740995", "9007199254740997", format)
+  const { container } = renderBullet(
+    "LONG",
+    "9007199254740995",
+    "9007199254740997",
+    format,
+  )
 
-  // Then its status, headline and headroom agree
-  expect(screen.getByText("OK")).toBeVisible()
+  // Then the fill uses the below-threshold colour, and the readings stay exact
+  expect(container.querySelector("i[style*='width']")).toHaveStyle({
+    background: darkTheme.color.dataPositive,
+  })
   expect(
     screen.getByText("of 9,007,199,254,740,997 B").parentElement,
   ).toHaveTextContent("9,007,199,254,740,995 B of 9,007,199,254,740,997 B")
@@ -138,6 +146,50 @@ it("applies the value format and threshold to the exact LONG in both parts of th
     "100.0%",
     "2 B",
   ])
+})
+
+it.each([
+  ["UI palette", "amber", "red"],
+  ["legacy agent", "warning", "negative"],
+] as const)("shows thresholds as swatches for %s tones", (_, first, second) => {
+  // Given equivalent UI or agent-authored threshold rules
+  const format: ColumnFormat = {
+    decimals: 1,
+    suffix: " kW",
+    thresholds: [
+      { value: 80, tone: first },
+      { value: 100, tone: second },
+    ],
+  }
+
+  // When the Bullet shows the reading and its hover details
+  const { container } = renderBullet("DOUBLE", 95, 100, format)
+
+  // Then the thresholds show their colours and values without status labels
+  const card = container.querySelector<HTMLElement>("[data-card]")!
+  const thresholds = within(card).getAllByText("Threshold")
+  expect(
+    thresholds.map((term) => term.nextElementSibling?.textContent),
+  ).toEqual(["80.0 kW", "100.0 kW"])
+  expect(thresholds[0].querySelector("span")).toHaveStyle({
+    backgroundColor: darkTheme.color.dataSeries3,
+  })
+  expect(thresholds[1].querySelector("span")).toHaveStyle({
+    backgroundColor: darkTheme.color.dataNegative,
+  })
+  expect(container).not.toHaveTextContent(/OK|Near limit|Breach/)
+})
+
+it("colours an above-target reading by sign without a status label", () => {
+  // Given a positive reading above its target
+  // When the Bullet applies sign colouring
+  const { container } = renderBullet("DOUBLE", 120, 100, { signTone: true })
+
+  // Then the sign colours the fill without implying the target was met
+  expect(container.querySelector("i[style*='width']")).toHaveStyle({
+    background: darkTheme.color.dataPositive,
+  })
+  expect(screen.queryByText("OK")).not.toBeInTheDocument()
 })
 
 it.each([
