@@ -790,7 +790,8 @@ export class Client {
           ),
         )
       }
-      // The connection was lost after the request was sent: it may have run.
+      // The connection was lost while the request was sent, or after: it may
+      // have run.
       const connectionError = {
         ...err,
         error: "An error occurred, please try again",

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import {
+  QWP_EGRESS_CAPABILITY,
+  QwpSendClosedError,
+} from "@questdb/browser-client"
 import { createBrowserQwpTransport, qwpEgressUrl } from "./browser"
+import { QwpConnectionLostError } from "./errors"
+import type { QwpQueryRequest } from "./transport"
 
 const { connectQwpBrowserEgress } = vi.hoisted(() => ({
   connectQwpBrowserEgress: vi.fn<
@@ -32,6 +38,14 @@ describe("qwpEgressUrl", () => {
 })
 
 describe("createBrowserQwpTransport", () => {
+  const request = (sql = "select 1"): QwpQueryRequest => ({
+    sql,
+    window: { skipRows: 0 },
+    countRows: true,
+    signal: new AbortController().signal,
+    onSend: () => {},
+  })
+
   // The first request opens a connection in the background, which never
   // completes here, and goes over HTTP meanwhile. Returns the options of the
   // connection it opened.
@@ -40,13 +54,7 @@ describe("createBrowserQwpTransport", () => {
   ) => {
     connectQwpBrowserEgress.mockReturnValue(new Promise(() => {}))
     const opened = connectQwpBrowserEgress.mock.calls.length
-    await transport.execute({
-      sql: "select 1",
-      window: { skipRows: 0 },
-      countRows: true,
-      signal: new AbortController().signal,
-      onSend: () => {},
-    })
+    await transport.execute(request())
     expect(connectQwpBrowserEgress).toHaveBeenCalledTimes(opened + 1)
     return connectQwpBrowserEgress.mock.calls[opened][0]
   }
@@ -110,5 +118,32 @@ describe("createBrowserQwpTransport", () => {
 
     // Then that connection offers the renewed token
     expect(options.auth).toEqual({ type: "bearer", token: "renewed" })
+  })
+
+  it("fails a statement whose connection closed while it was sent, rather than running it again", async () => {
+    // Given the console's transport with a working connection, whose
+    // WebSocket closes once a statement has been handed to it
+    vi.stubGlobal("document", { baseURI: "http://localhost:9000/" })
+    const query = vi.fn(() => Promise.reject(new QwpSendClosedError()))
+    connectQwpBrowserEgress.mockResolvedValue({
+      serverInfo: { capabilities: QWP_EGRESS_CAPABILITY.QUERY_DETAILS },
+      closed: new Promise(() => {}),
+      close: () => Promise.resolve(),
+      query,
+    })
+    const transport = createBrowserQwpTransport(() => undefined)
+    await transport.execute(request())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // When an INSERT runs
+    const failure = await transport
+      .execute(request("insert into t values (1, now())"))
+      .catch((e: unknown) => e)
+
+    // Then it fails as a lost connection, sent once: neither on a new
+    // connection nor over HTTP, as the server may have run it
+    expect(failure).toBeInstanceOf(QwpConnectionLostError)
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(connectQwpBrowserEgress).toHaveBeenCalledTimes(1)
   })
 })

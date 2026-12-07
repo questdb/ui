@@ -3,6 +3,7 @@ import {
   QwpEgressQueryAbandonedError,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
+  QwpEgressSessionClosedError,
   type QwpEgressQuery,
   type QwpEgressSession,
   type QwpQueryStats,
@@ -40,10 +41,11 @@ export type QwpQueryOutcome =
     }
   | { kind: "statement"; operationType: number; stats?: QwpQueryStats }
   /**
-   * Nothing reached the server, or the console cannot render the result:
-   * run the request over HTTP. After a failed QWP connection, the request
-   * reopens the cookie session, which authenticates the QWP connections that
-   * offer no token, and reports its success with `noteHttpSuccess()`.
+   * Nothing reached the server, the console cannot render the result, or a
+   * send failed and `resendFailedRequests` is on: run the request over HTTP.
+   * After a failed QWP connection, the request reopens the cookie session,
+   * which authenticates the QWP connections that offer no token, and reports
+   * its success with `noteHttpSuccess()`.
    */
   | { kind: "unavailable"; reopenSession: boolean }
 
@@ -110,6 +112,14 @@ type State =
 export type QwpTransportOptions = {
   maxSessions?: number
   idleTimeoutMs?: number
+  /**
+   * Whether a request whose send fails is sent again: on a new connection,
+   * and if that send fails too, over HTTP. On by default. A failed send may
+   * have reached the server, so a statement can run more than once. Off, the
+   * request rejects with `QwpConnectionLostError` instead, unless it was
+   * certainly not sent.
+   */
+  resendFailedRequests?: boolean
 }
 
 /** What the query client needs from a QWP transport. */
@@ -120,8 +130,8 @@ export type QwpQueryTransport = Pick<
 
 /**
  * Runs console SQL over QWP. Requests that QWP cannot serve resolve as
- * `unavailable`, never after anything was sent, for the caller to send them
- * over HTTP instead.
+ * `unavailable`, for the caller to send them over HTTP instead: never after
+ * anything was sent, unless a send failed and `resendFailedRequests` is on.
  *
  * Until a connection has worked, requests go to HTTP while one connection is
  * opened in the background, so a failing WebSocket upgrade never delays a
@@ -133,13 +143,19 @@ export class QwpTransport {
   // Failed connections since one last worked.
   private failures = 0
   private probe?: AbortController
+  private readonly resendFailedRequests: boolean
 
   constructor(
     connect: QwpSessionFactory,
-    // As many connections as a browser opens to one HTTP/1.1 origin, which
-    // bounded the console's concurrent `/exec` requests.
-    { maxSessions = 6, idleTimeoutMs = 60_000 }: QwpTransportOptions = {},
+    {
+      // As many connections as a browser opens to one HTTP/1.1 origin, which
+      // bounded the console's concurrent `/exec` requests.
+      maxSessions = 6,
+      idleTimeoutMs = 60_000,
+      resendFailedRequests = true,
+    }: QwpTransportOptions = {},
   ) {
+    this.resendFailedRequests = resendFailedRequests
     this.pool = new QwpSessionPool(
       async (signal) => {
         const session = await connect(signal)
@@ -159,8 +175,9 @@ export class QwpTransport {
   }
 
   async execute(request: QwpQueryRequest): Promise<QwpQueryOutcome> {
-    // A pooled session the server has closed rejects the request unsent;
-    // retry it once on a new session.
+    // A pooled session the server has closed rejects the request unsent: send
+    // it once more, on a new session. A failed send may have reached the
+    // server, and is sent again only with `resendFailedRequests`.
     for (let attempt = 0; attempt < 2; attempt++) {
       const lease = await this.lease(request.signal)
       if (!lease) return this.unavailable()
@@ -189,6 +206,15 @@ export class QwpTransport {
         if (error instanceof QwpEgressRowWindowUnsupportedError) {
           this.state = "disabled"
           return this.unavailable()
+        }
+        // The session rejects with QwpEgressSessionClosedError before it sends
+        // anything. After any other failure, the server may have received the
+        // request.
+        if (
+          !this.resendFailedRequests &&
+          !(error instanceof QwpEgressSessionClosedError)
+        ) {
+          throw new QwpConnectionLostError(error)
         }
         continue
       }

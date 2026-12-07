@@ -28,20 +28,25 @@ const BEARER = /^Bearer (\S+)$/i
 export const createBrowserQwpTransport = (
   authorization: () => string | undefined,
 ) =>
-  new QwpTransport((signal) => {
-    const token = BEARER.exec(authorization() ?? "")?.[1]
-    return connectQwpBrowserEgress(
-      {
-        url: qwpEgressUrl(document.baseURI),
-        ...(token ? { auth: { type: "bearer" as const, token } } : {}),
-        // A lost connection fails its query rather than running it again:
-        // a statement the console sent must not execute twice.
-        reconnect: false,
-        // Zstd decompression runs on the page's main thread, and costs more
-        // than it saves on a local network.
-        compression: "raw",
-        connectTimeoutMs: 10_000,
-      },
-      signal,
-    )
-  })
+  new QwpTransport(
+    (signal) => {
+      const token = BEARER.exec(authorization() ?? "")?.[1]
+      return connectQwpBrowserEgress(
+        {
+          url: qwpEgressUrl(document.baseURI),
+          ...(token ? { auth: { type: "bearer" as const, token } } : {}),
+          // A lost connection fails its query rather than running it again:
+          // a statement the console sent must not execute twice.
+          reconnect: false,
+          // Zstd decompression runs on the page's main thread, and costs more
+          // than it saves on a local network.
+          compression: "raw",
+          connectTimeoutMs: 10_000,
+        },
+        signal,
+      )
+    },
+    // A query whose send fails fails too, rather than being sent again on a
+    // new connection or over HTTP: the server may have received it.
+    { resendFailedRequests: false },
+  )

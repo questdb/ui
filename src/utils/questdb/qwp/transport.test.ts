@@ -4,13 +4,21 @@ import {
   QWP_EGRESS_CAPABILITY,
   QWP_STATUS,
   QwpEgressQueryError,
+  QwpEgressRowWindowUnsupportedError,
   QwpEgressSessionClosedError,
+  QwpSendClosedError,
+  QwpSendError,
+  QwpSendTimeoutError,
   type QwpEgressSession,
   type QwpQueryCompletion,
   type QwpResultBatch,
 } from "@questdb/browser-client"
 import { QwpConnectionLostError, QwpQueryFailure } from "./errors"
-import { QwpTransport, type QwpQueryRequest } from "./transport"
+import {
+  QwpTransport,
+  type QwpQueryRequest,
+  type QwpTransportOptions,
+} from "./transport"
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -102,10 +110,19 @@ const request = (
   ...overrides,
 })
 
+// The transport's default, and the console's choice.
+const resendModes: Array<[string, QwpTransportOptions]> = [
+  ["by default", {}],
+  ["with resending off", { resendFailedRequests: false }],
+]
+
 // A transport whose first request has opened a working connection.
-const readyTransport = async (session: Session) => {
+const readyTransport = async (
+  session: Session,
+  options?: QwpTransportOptions,
+) => {
   const connect = vi.fn(() => Promise.resolve(session as QwpEgressSession))
-  const transport = new QwpTransport(connect)
+  const transport = new QwpTransport(connect, options)
   await expect(transport.execute(request())).resolves.toEqual({
     kind: "unavailable",
     reopenSession: false,
@@ -316,28 +333,138 @@ describe("QwpTransport", () => {
     expect(query.cancelMock).toHaveBeenCalled()
   })
 
-  it("sends a request again on a new session when its session had closed", async () => {
-    const closedSession = fakeSession([
-      () => Promise.reject(new QwpEgressSessionClosedError()),
-    ])
-    const freshSession = fakeSession([
-      () =>
-        Promise.resolve(
-          egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
-        ),
-    ])
-    const sessions = [closedSession, freshSession]
-    const transport = new QwpTransport(() =>
+  it.each(resendModes)(
+    "sends a request again on a new session when its session had closed, %s",
+    async (_mode, options) => {
+      // Given a pooled session that the server has closed, which rejects a
+      // request before sending it
+      const closedSession = fakeSession([
+        () => Promise.reject(new QwpEgressSessionClosedError()),
+      ])
+      const freshSession = fakeSession([
+        () =>
+          Promise.resolve(
+            egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
+          ),
+      ])
+      const sessions = [closedSession, freshSession]
+      const transport = new QwpTransport(
+        () => Promise.resolve(sessions.shift() as QwpEgressSession),
+        options,
+      )
+      await transport.execute(request())
+      await flush()
+
+      // When a request runs
+      const outcome = transport.execute(request())
+
+      // Then a new session serves it, and the closed one is closed
+      await expect(outcome).resolves.toMatchObject({ kind: "result" })
+      expect(freshSession.queryMock).toHaveBeenCalledTimes(1)
+      expect(closedSession.wasClosed()).toBe(true)
+    },
+  )
+
+  it("by default, sends a request whose send failed again, on a new session and then over HTTP", async () => {
+    // Given sessions whose connections close while a request is being sent
+    const sendFailed = () => Promise.reject(new QwpSendClosedError())
+    const first = fakeSession([sendFailed])
+    const second = fakeSession([sendFailed])
+    const sessions = [first, second]
+    const connect = vi.fn(() =>
       Promise.resolve(sessions.shift() as QwpEgressSession),
     )
+    const transport = new QwpTransport(connect)
     await transport.execute(request())
     await flush()
+    const onSend = vi.fn()
 
-    await expect(transport.execute(request())).resolves.toMatchObject({
-      kind: "result",
+    // When a request runs
+    const outcome = transport.execute(request({ onSend }))
+
+    // Then it is sent on both sessions, and then left to HTTP
+    await expect(outcome).resolves.toEqual({
+      kind: "unavailable",
+      reopenSession: false,
     })
-    expect(closedSession.wasClosed()).toBe(true)
+    expect(first.queryMock).toHaveBeenCalledTimes(1)
+    expect(second.queryMock).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledTimes(2)
+    expect(connect).toHaveBeenCalledTimes(2)
   })
+
+  it.each([
+    [
+      "its connection closed",
+      new QwpSendClosedError({ code: 1006, reason: "", wasClean: false }),
+    ],
+    ["its send timed out", new QwpSendTimeoutError(15_000, 57)],
+    [
+      "the WebSocket failed",
+      new QwpSendError(
+        "QWP WebSocket send failed; delivery outcome is unknown",
+      ),
+    ],
+  ])(
+    "with resending off, fails a request once %s while it was sent",
+    async (_failure, error) => {
+      // Given a transport that does not resend, and a session whose send
+      // fails after the request may have reached the server
+      const session = fakeSession([
+        () => Promise.reject(error),
+        () =>
+          Promise.resolve(
+            egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
+          ),
+      ])
+      const { transport, connect } = await readyTransport(session, {
+        resendFailedRequests: false,
+      })
+      const onSend = vi.fn()
+
+      // When a request runs
+      const failure = await transport
+        .execute(request({ onSend }))
+        .catch((e: unknown) => e)
+
+      // Then it fails as a lost connection, sent once: neither on a new
+      // session nor over HTTP
+      expect(failure).toBeInstanceOf(QwpConnectionLostError)
+      expect(failure).toMatchObject({ cause: error })
+      expect(session.queryMock).toHaveBeenCalledTimes(1)
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(connect).toHaveBeenCalledTimes(1)
+      expect(transport.disabled).toBe(false)
+    },
+  )
+
+  it.each(resendModes)(
+    "leaves requests to HTTP when the server cannot window rows, %s",
+    async (_mode, options) => {
+      // Given a session whose server cannot skip or limit rows, which rejects
+      // a request before sending it
+      const session = fakeSession([
+        () => Promise.reject(new QwpEgressRowWindowUnsupportedError(BigInt(0))),
+      ])
+      const { transport, connect } = await readyTransport(session, options)
+
+      // When a request runs
+      const outcome = transport.execute(request())
+
+      // Then HTTP serves it, and every request after it
+      await expect(outcome).resolves.toEqual({
+        kind: "unavailable",
+        reopenSession: false,
+      })
+      expect(transport.disabled).toBe(true)
+      await expect(transport.execute(request())).resolves.toEqual({
+        kind: "unavailable",
+        reopenSession: false,
+      })
+      expect(session.queryMock).toHaveBeenCalledTimes(1)
+      expect(connect).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it("reports a connection lost after sending", async () => {
     const session = fakeSession([
