@@ -2,16 +2,13 @@ import type { Buffer } from "../../store/buffers"
 import type { MonitoringKind, MonitoringTarget } from "./types"
 
 // Kept apart from the templates (dashboard.ts), which load only when a
-// dashboard is created.
+// dashboard is created or checked before opening.
 
 const TEMPLATE_PREFIX = "monitoring:"
 
-// The version of the dashboards' structure: their cells, layout, variables
-// and SQL. Bump it in the release that changes what a created dashboard
-// holds. An open, unedited dashboard of another version (or of an id without
-// a version, `monitoring:{kind}`, from before versions) is then not reused:
-// the button creates one with the new structure next to it.
-export const MONITORING_TEMPLATE_VERSION = 1
+// Version stamped on newly created dashboards for template telemetry. Reuse
+// is based on the target, and existing dashboards update by comparing content.
+export const MONITORING_TEMPLATE_VERSION = 2
 
 // A dashboard's `templateId` names its template and that template's version,
 // never its table: it is sent with template telemetry, which carries no table

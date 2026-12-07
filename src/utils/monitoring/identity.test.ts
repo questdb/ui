@@ -12,11 +12,11 @@ describe("monitoring dashboard identity", () => {
       const templateId = monitoringTemplateId(kind)
 
       // Then it is the kind and the template version
-      expect(templateId).toBe(`monitoring:${kind}:v1`)
+      expect(templateId).toBe(`monitoring:${kind}:v2`)
     },
   )
 
-  it.each(["monitoring:table", "monitoring:table:v1"])(
+  it.each(["monitoring:table", "monitoring:table:v1", "monitoring:table:v2"])(
     "keeps a dashboard stored with %s a dashboard",
     (templateId) => {
       // Given an unedited dashboard stored by this or an earlier version

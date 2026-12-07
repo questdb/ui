@@ -20,10 +20,10 @@ export type ResolvedQuery = {
   name?: string
 }
 
-export type ChartGlobals = {
-  xColumn: string | null
-  rightAxis?: ChartConfig["rightAxis"]
-}
+export type ChartGlobals = Pick<
+  ChartConfig,
+  "xColumn" | "fitXAxisToData" | "rightAxis"
+>
 
 type Series = Record<string, unknown>
 
@@ -68,6 +68,29 @@ const toCategoryLabel = (v: unknown): string => {
 
 const extractColumnValues = (dataset: Dataset, idx: number): unknown[] =>
   dataset.map((row) => row[idx])
+
+const numericSeriesData = (
+  rows: Dataset,
+  xIdx: number,
+  yIdx: number,
+  type: ChartType,
+) => {
+  const points = rows.map((row) => [
+    toNumberOrNull(row[xIdx]),
+    toNumberOrNull(row[yIdx]),
+  ])
+  if (type !== "stepArea") return points
+
+  // ECharts extends the last step to the x of a trailing null. Trim only the
+  // edges of this series so gaps between its own points are preserved.
+  let start = 0
+  let end = points.length
+  while (start < end && points[start][1] === null) start++
+  while (end > start && points[end - 1][1] === null) end--
+  return start === 0 && end === points.length
+    ? points
+    : points.slice(start, end)
+}
 
 const resolveSeriesRenderSpec = (type: ChartType) => {
   const isStep = type === "stepLine" || type === "stepArea"
@@ -194,10 +217,7 @@ const buildCartesianSeries = (
           ctx.xMode === "time"
             ? rows.map((row) => [row[xIdx], toNumberOrNull(row[yIdx])])
             : ctx.xMode === "value"
-              ? rows.map((row) => [
-                  toNumberOrNull(row[xIdx]),
-                  toNumberOrNull(row[yIdx]),
-                ])
+              ? numericSeriesData(rows, xIdx, yIdx, q.type)
               : ctx.categoryUnion
                 ? alignRowsToCategoryUnion(rows, xIdx, yIdx, ctx.categoryUnion)
                 : rows.map((row) => toNumberOrNull(row[yIdx]))
@@ -223,10 +243,7 @@ const buildCartesianSeries = (
       ctx.xMode === "time"
         ? q.dataset.map((row) => [row[xIdx], toNumberOrNull(row[yIdx])])
         : ctx.xMode === "value"
-          ? q.dataset.map((row) => [
-              toNumberOrNull(row[xIdx]),
-              toNumberOrNull(row[yIdx]),
-            ])
+          ? numericSeriesData(q.dataset, xIdx, yIdx, q.type)
           : ctx.categoryUnion
             ? alignValuesToCategoryUnion(q, xIdx, yIdx, ctx.categoryUnion)
             : q.dataset.map((row) => toNumberOrNull(row[yIdx]))
@@ -529,6 +546,7 @@ export const buildEchartsOption = (
     axisLabel,
     nameTextStyle: axisName,
   }
+  const fitXAxisToData = chart.fitXAxisToData && anchor.type === "stepArea"
   const xAxis: EChartsOption["xAxis"] =
     xMode === "time"
       ? {
@@ -546,7 +564,14 @@ export const buildEchartsOption = (
             : {}),
         }
       : xMode === "value"
-        ? { type: "value", scale: true, ...xAxisName }
+        ? {
+            type: "value",
+            scale: true,
+            ...xAxisName,
+            // Clear exact bounds if the option is turned off on a mounted chart.
+            min: fitXAxisToData ? "dataMin" : undefined,
+            max: fitXAxisToData ? "dataMax" : undefined,
+          }
         : {
             type: "category",
             data: categoryAxisData,

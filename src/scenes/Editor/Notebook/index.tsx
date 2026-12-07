@@ -67,6 +67,7 @@ import {
   NOTEBOOK_GRID_ROW_HEIGHT,
   NOTEBOOK_PREVIEW_GRID_GAP,
   NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT,
+  previewMarkdownGridRows,
 } from "./cellSizing"
 import {
   emitUserAction,
@@ -393,21 +394,32 @@ type CellViewProps = {
   isFocused: boolean
   isMaximized: boolean
   isRunning: boolean
+  previewMarkdownFillGrid?: boolean
+  onPreviewMarkdownHeight?: (cellId: string, height: number) => void
 }
 
 const CellForMode: React.FC<CellViewProps> = ({
   autoRefreshDefault,
+  previewMarkdownFillGrid,
+  onPreviewMarkdownHeight,
   ...props
 }) => {
   const notebookMode = useNotebookMode()
   if (notebookMode === "preview") {
     return props.cell.type === "markdown" ? (
-      <PreviewMarkdownCell cell={props.cell} layoutMode={props.layoutMode} />
+      <PreviewMarkdownCell
+        cell={props.cell}
+        layoutMode={props.layoutMode}
+        isFocused={props.isFocused}
+        fillGridSlot={previewMarkdownFillGrid}
+        onContentHeight={onPreviewMarkdownHeight}
+      />
     ) : (
       <PreviewCell
         cell={props.cell}
         layoutMode={props.layoutMode}
         autoRefreshDefault={autoRefreshDefault}
+        isFocused={props.isFocused}
         isMaximized={props.isMaximized}
         isRunning={props.isRunning}
       />
@@ -459,7 +471,7 @@ const ListLayout: React.FC = () => {
               totalCells={cells.length}
               layoutMode="list"
               autoRefreshDefault={settings.autoRefreshDefault}
-              isFocused={!previewing && focusedCellId === cell.id}
+              isFocused={focusedCellId === cell.id}
               isMaximized={maximizedCellId === cell.id}
               isRunning={runningCellIds.has(cell.id)}
             />
@@ -511,11 +523,19 @@ const GridLayout: React.FC = () => {
   )
   useScrollUserAddedCellIntoView()
 
-  // Derive each cell's grid h from topHeight + bottomHeight + chrome.
-  // The h value in settings.layout is ignored on read — it's a stale
-  // shadow that only matters when react-grid-layout consumes it. The
-  // memo recomputes when the layout, the cells or a statusOf boundary
-  // (resultStatusVersion) changes
+  // Preview measurements are local to this grid, not notebook edits.
+  const [markdownRows, setMarkdownRows] = useState<Record<string, number>>({})
+  const measurePreviewMarkdown = useCallback(
+    (cellId: string, height: number) => {
+      const rows = previewMarkdownGridRows(height)
+      setMarkdownRows((current) =>
+        current[cellId] === rows ? current : { ...current, [cellId]: rows },
+      )
+    },
+    [],
+  )
+
+  // Derive grid height instead of reusing the h stored in settings.layout.
   const { computedLayout, layoutKey } = useMemo(() => {
     const mergedLayout = mergeCellLayout(
       settings.layout && settings.layout.length > 0
@@ -528,6 +548,10 @@ const GridLayout: React.FC = () => {
     const computed = mergedLayout.map((item) => {
       const cell = cellById.get(item.i)
       if (!cell) return item
+      if (previewing && cell.type === "markdown" && !cell.topResized) {
+        const h = markdownRows[cell.id]
+        if (typeof h === "number") return { ...item, h, minH: h, maxH: h }
+      }
       const expectingResult = isExpectingResult(
         cell,
         resultHydration?.statusOf(cell.id) ?? "unrequested",
@@ -551,7 +575,14 @@ const GridLayout: React.FC = () => {
         )
         .join("|"),
     }
-  }, [settings.layout, cells, resultHydration, resultStatusVersion])
+  }, [
+    settings.layout,
+    cells,
+    resultHydration,
+    resultStatusVersion,
+    previewing,
+    markdownRows,
+  ])
 
   const currentLayout = useMemo(() => computedLayout, [layoutKey])
   const gridLayouts = useMemo(
@@ -751,8 +782,10 @@ const GridLayout: React.FC = () => {
                 index={index}
                 totalCells={cells.length}
                 layoutMode="grid"
+                previewMarkdownFillGrid={settings.previewMarkdownFillGrid}
+                onPreviewMarkdownHeight={measurePreviewMarkdown}
                 autoRefreshDefault={settings.autoRefreshDefault}
-                isFocused={!previewing && focusedCellId === cell.id}
+                isFocused={focusedCellId === cell.id}
                 isMaximized={maximizedCellId === cell.id}
                 isRunning={runningCellIds.has(cell.id)}
               />
@@ -863,7 +896,7 @@ const useNotebookSearchReveal = () => {
       const flash = previewing && request.mode === "highlight"
       if (previewing && request.mode === "edit") setNotebookMode("edit")
       if (flash) consumeReveal(request.token)
-      setFocusedCell(request.cellId)
+      else setFocusedCell(request.cellId)
       cancelScroll?.()
       cancelScroll = withNotebookCellNode(request.cellId, (node) => {
         node.scrollIntoView({ block: "center" })
@@ -915,6 +948,18 @@ const NotebookContent: React.FC = () => {
     notebookMode,
     fullscreen,
   } = useNotebookState()
+  const { setFocusedCell } = useNotebookActions()
+  const clearPreviewFocusOutsideCell = (
+    e: React.MouseEvent<HTMLDivElement>,
+  ) => {
+    if (notebookMode !== "preview" || !focusedCellId) return
+    const target = e.target as HTMLElement
+    if (
+      e.currentTarget.contains(target) &&
+      !target.closest("[data-notebook-cell]")
+    )
+      setFocusedCell(null)
+  }
   const chartEngine = useCellRefresh()
   const virtualizationEngine = useCellVirtualizationEngine()
   const layoutMode = settings.layoutMode ?? "list"
@@ -968,7 +1013,7 @@ const NotebookContent: React.FC = () => {
   if (maximizedCell) {
     const cell = maximizedCell
     return (
-      <NotebookWrapper>
+      <NotebookWrapper onMouseDown={clearPreviewFocusOutsideCell}>
         {fullscreen ? (
           <NotebookToolbar />
         ) : (
@@ -993,7 +1038,7 @@ const NotebookContent: React.FC = () => {
   }
 
   return (
-    <NotebookWrapper>
+    <NotebookWrapper onMouseDown={clearPreviewFocusOutsideCell}>
       <NotebookToolbar />
       {layoutMode === "grid" ? <GridLayout /> : <ListLayout />}
     </NotebookWrapper>
@@ -1003,6 +1048,7 @@ const NotebookContent: React.FC = () => {
 const NotebookArea = styled.div`
   display: flex;
   flex-direction: column;
+  background-color: ${color("surfaceStage")};
   height: 100%;
   min-height: 0;
   min-width: 0;

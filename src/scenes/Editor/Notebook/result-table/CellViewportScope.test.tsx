@@ -103,6 +103,7 @@ const tree = () => (
           cell={cell}
           layoutMode="list"
           autoRefreshDefault={undefined}
+          isFocused={false}
           isMaximized={false}
           isRunning={false}
         />

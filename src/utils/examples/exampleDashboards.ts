@@ -119,7 +119,10 @@ export const parseExampleDashboard = async (
   const sanitized = sanitizeBuffer(notebook as Record<string, unknown>)
   return {
     label: sanitized.label,
-    notebookViewState: sanitized.notebookViewState as NotebookViewState,
+    notebookViewState: {
+      ...(sanitized.notebookViewState as NotebookViewState),
+      notebookMode: "preview",
+    },
   }
 }
 

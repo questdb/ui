@@ -8,28 +8,15 @@ import {
 // Reviewed monitoring layout: preserve paired pane heights when adding panels.
 export const tableTemplate = ({
   targetSql,
-  targetName,
   window1m,
   window5s,
-  maxBuckets,
-  maxMinutes5s,
 }: MonitoringTemplateValues): MonitoringCellTemplate[] => [
-  {
-    name: "Live table monitoring",
-    type: "markdown",
-    row: 0,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `# Table monitoring · ${targetName}
-Live health, ingestion, partitions and downstream views. Use **Edit** → **Variables** to change the chart window (**window_minutes**).`,
-  },
   {
     name: "Live table health",
     row: 5,
     x: 0,
     w: 12,
-    height: 176,
+    height: 106,
     autoRefresh: "1s",
     // A suspension's reason is only kept live, by wal_tables(): the server
     // records WAL suspend/resume telemetry without the table it happened to.
@@ -47,21 +34,11 @@ FROM tables() t LEFT JOIN wal_tables() w ON w.name=t.table_name WHERE t.table_na
     ),
   },
   {
-    name: "Ingestion",
-    type: "markdown",
-    row: 10,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `### Ingestion and apply
-These charts use 5-second buckets. WAL rows/s shows rows committed to the WAL and Applied rows/s shows rows written to the table. Queue ms is how long a commit waits before it is applied. If the two rates drift apart or the queue time keeps rising, apply is falling behind.`,
-  },
-  {
     name: "Ingestion · rows/s",
     row: 13,
     x: 0,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "5s",
     value: `SELECT w.created, sum(CASE WHEN w.event=109 THEN w.rowCount ELSE 0 END)/5.0 AS "WAL rows/s", sum(CASE WHEN w.event=105 THEN w.rowCount ELSE 0 END)/5.0 AS "Applied rows/s" FROM 'sys.telemetry_wal' w JOIN tables() t ON w.tableId=t.id
 WHERE w.created>=dateadd('m',-${window5s},timestamp_floor('5s',now())) AND w.created<timestamp_floor('5s',now()) AND t.table_name=${targetSql} AND w.event IN (109,105) AND w.rowCount>0 SAMPLE BY 5s FROM dateadd('m',-${window5s},timestamp_floor('5s',now())) TO timestamp_floor('5s',now()) FILL(0,0)`,
@@ -81,7 +58,7 @@ WHERE w.created>=dateadd('m',-${window5s},timestamp_floor('5s',now())) AND w.cre
     row: 13,
     x: 6,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "5s",
     value: `SELECT w.created, approx_percentile(w.latency, 0.5) AS "Queue p50 ms",
        approx_percentile(w.latency, 0.9) AS "Queue p90 ms",
@@ -120,21 +97,11 @@ WHERE w.created>=dateadd('m',-${window5s},timestamp_floor('5s',now())) AND w.cre
     },
   },
   {
-    name: "Partitions",
-    type: "markdown",
-    row: 27,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `### Partitions
-Active and newest partitions are listed first. Arrows mark values that changed since the last refresh, and new partitions flash blue for a moment. **Dead rows** are replaced rows that are still on disk. **Pieces** above 1 means the partition is split into several files. The footprint chart shows the current size of each partition, with split partitions counted together.`,
-  },
-  {
     name: "Partition footprint · GiB",
     row: 32,
     x: 0,
     w: 6,
-    height: 386,
+    height: 296,
     autoRefresh: "15s",
     value: `WITH pieces AS (
  SELECT CASE t.partitionBy
@@ -170,7 +137,7 @@ FROM pieces GROUP BY logical_partition ORDER BY logical_partition`,
     row: 32,
     x: 6,
     w: 6,
-    height: 386,
+    height: 296,
     autoRefresh: "5s",
     value: `SELECT name AS "Partition",
  cast(diskSize/1073741824.0 AS DECIMAL(16,3)) AS "Disk GiB",
@@ -183,21 +150,11 @@ WHERE attached ORDER BY active DESC, minTimestamp DESC`,
     highlightConfig: partitionHighlights("Disk GiB"),
   },
   {
-    name: "Downstream view health",
-    type: "markdown",
-    row: 47,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `### Downstream view health
-**Pending txns** is the number of this table's transactions a view hasn't picked up yet. It grows between refreshes of timer and manual views. For refresh times and failures, open the view's own monitoring dashboard. If the grid is empty, no views are built on this table.`,
-  },
-  {
     name: "Downstream views",
     row: 52,
     x: 0,
     w: 12,
-    height: 356,
+    height: 116,
     autoRefresh: "2s",
     value: `SELECT view_name AS "View",view_status AS "Status",
  CASE WHEN base_table_txn IS NULL OR refresh_base_table_txn IS NULL THEN NULL
@@ -207,21 +164,11 @@ FROM materialized_views() WHERE base_table_name=${targetSql} ORDER BY view_name`
     highlightConfig: downstreamHighlights(),
   },
   {
-    name: "Write efficiency",
-    type: "markdown",
-    row: 66,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `### Investigate write efficiency
-These charts use 1-minute buckets. Look at the transaction rate next to the transaction size, then compare physical write work with amplification. The rates count every processed row, not net growth. Amplification is physical rows divided by logical rows for each minute, so it won't always match **Write Amplification (p50)** in the table details.`,
-  },
-  {
     name: "Transactions · txns/s",
     row: 71,
     x: 0,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created,
  sum(CASE WHEN w.event=109 THEN 1 ELSE 0 END)/60.0 AS "Committed txns/s",
@@ -247,7 +194,7 @@ SAMPLE BY 1m FROM dateadd('m', -${window1m}, timestamp_floor('m', now())) TO tim
     row: 71,
     x: 6,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created, avg(w.rowCount) AS "Mean rows/txn", approx_percentile(w.rowCount, 0.5) AS "p50 rows/txn",
        approx_percentile(w.rowCount, 0.9) AS "p90 rows/txn",
@@ -276,7 +223,7 @@ WHERE w.created>=dateadd('m',-${window1m},timestamp_floor('m',now())) AND w.crea
     row: 85,
     x: 0,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created,
  sum(w.rowCount)/60.0 AS "Logical rows/s",
@@ -302,7 +249,7 @@ SAMPLE BY 1m FROM dateadd('m', -${window1m}, timestamp_floor('m', now())) TO tim
     row: 85,
     x: 6,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created, sum(w.physicalRowCount)*1.0/nullif(sum(w.rowCount),0) AS "Physical / logical rows" FROM 'sys.telemetry_wal' w JOIN tables() t ON w.tableId=t.id
 WHERE w.created>=dateadd('m',-${window1m},timestamp_floor('m',now())) AND w.created<timestamp_floor('m',now()) AND t.table_name=${targetSql} AND w.event=105 AND w.rowCount>0 SAMPLE BY 1m ALIGN TO CALENDAR`,
@@ -316,15 +263,5 @@ WHERE w.created>=dateadd('m',-${window1m},timestamp_floor('m',now())) AND w.crea
         },
       ],
     },
-  },
-  {
-    name: "Reading the data",
-    type: "markdown",
-    row: 118,
-    x: 0,
-    w: 12,
-    height: 116,
-    value: `### Reading the data
-The charts come from telemetry, which the server keeps for one week. Rate charts show 0 when nothing happened. Latency, size and ratio charts only have points where something happened, so an empty chart means there were no events in the window. A chart holds at most ${maxBuckets} buckets, so 5-second charts cover at most the latest ${maxMinutes5s} minutes of **window_minutes** and 1-minute charts the latest ${maxBuckets}. The grids show the current state and keep no history. **Write age** is the time since the server last applied WAL data to the table. After a restart it counts from the newest row's timestamp.`,
   },
 ]

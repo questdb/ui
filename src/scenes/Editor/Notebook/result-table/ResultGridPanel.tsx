@@ -220,8 +220,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         flashParity={revision % 2 === 0 ? 0 : 1}
         flashStartedAt={capturedAt}
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
-        // Preview has no cell focus, so its grids always take the wheel.
-        isFocused={previewing || isFocused}
+        isFocused={isFocused}
         lockColumnLayout={previewing}
         initialColumnSizing={columnLayout?.columnSizing}
         registerColumnSizingFlush={registerColumnSizingFlush}

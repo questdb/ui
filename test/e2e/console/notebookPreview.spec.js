@@ -160,12 +160,108 @@ describe("notebook Preview", () => {
     // Then the grid is where it was
     scrolledTo(3000)
 
-    // When the user scrolls in Preview and goes back to Edit
+    // When the user focuses the grid, scrolls, and goes back to Edit
+    rowsCell().find('[data-hook="notebook-preview-cell-header"]').click()
     gridViewport().scrollTo(0, 1500)
     cy.getByDataHook("notebook-edit").click()
 
     // Then the grid is where they left it
     scrolledTo(1500)
+  })
+
+  it("routes wheel scrolling to the notebook until a Preview cell is focused", () => {
+    const sql = [
+      ...Array.from({ length: 40 }, (_, i) => `-- Comment ${i}`),
+      "select x from long_sequence(500)",
+    ].join("\n")
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      {
+        buffers: [
+          {
+            label: "Scrollable dashboard",
+            notebookViewState: {
+              settings: { layoutMode: "grid" },
+              cells: [
+                {
+                  id: "query",
+                  position: 0,
+                  value: sql,
+                  paneView: "editor_result",
+                  topHeight: 140,
+                  topResized: true,
+                  bottomHeight: 240,
+                  bottomResized: true,
+                },
+                ...Array.from({ length: 8 }, (_, i) => ({
+                  id: `extra-${i}`,
+                  position: i + 1,
+                  value: "select 1",
+                })),
+              ],
+            },
+          },
+        ],
+      },
+    )
+    const notebookScroll = () => cy.get("#notebook-scroll-container")
+    const sqlPane = () => queryCell().find('[data-hook="notebook-cell-sql"]')
+    const results = () => queryCell().find('[data-hook="grid-viewport"]')
+    // Don't let Cypress scroll the notebook to center a pane before the wheel.
+    const wheelDown = { deltaY: 120, position: "center", scrollBehavior: false }
+
+    queryCell().find('[aria-label="Run cell"]').click()
+    queryCell().find('[data-hook="grid-row"]').should("exist")
+    cy.getByDataHook("notebook-preview").click()
+
+    // Wheel over either unselected pane moves the notebook, not the pane.
+    for (const pane of [sqlPane, results]) {
+      notebookScroll().scrollTo("top")
+      pane().should(($pane) => {
+        const node = $pane[0]
+        expect(node.scrollHeight).to.be.greaterThan(node.clientHeight)
+        expect(node.scrollTop).to.equal(0)
+      })
+      pane().realMouseWheel(wheelDown)
+      notebookScroll().should(($outer) => {
+        expect($outer[0].scrollTop).to.be.greaterThan(0)
+      })
+      pane().should("have.prop", "scrollTop", 0)
+    }
+
+    // Clicking the cell gives wheel scrolling to the SQL and results.
+    notebookScroll().scrollTo("top")
+    sqlPane().click({ scrollBehavior: false })
+    for (const pane of [sqlPane, results]) {
+      pane().realMouseWheel(wheelDown)
+      pane().should(($pane) => {
+        expect($pane[0].scrollTop).to.be.greaterThan(0)
+      })
+      notebookScroll().should("have.prop", "scrollTop", 0)
+    }
+
+    cy.realPress("Escape")
+    results().then(($results) => {
+      const innerTop = $results[0].scrollTop
+      results().realMouseWheel(wheelDown)
+      notebookScroll().should(($outer) => {
+        expect($outer[0].scrollTop).to.be.greaterThan(0)
+      })
+      results().should("have.prop", "scrollTop", innerTop)
+    })
+
+    // In Fullscreen, the same Escape first releases the cell, then exits.
+    cy.getByDataHook("notebook-fullscreen").click()
+    notebookScroll().scrollTo("top")
+    sqlPane()
+      .click({ scrollBehavior: false })
+      .should("have.css", "overflow", "auto")
+    cy.realPress("Escape")
+    sqlPane().should("have.css", "overflow", "hidden")
+    cy.get("#footer").should("not.be.visible")
+    cy.realPress("Escape")
+    cy.get("#footer").should("be.visible")
   })
 
   it("zooms a chart by dragging a range and resets it from the header or by double-click", () => {

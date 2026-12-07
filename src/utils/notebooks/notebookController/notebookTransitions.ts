@@ -553,7 +553,15 @@ export const setNotebookModeTransition = (
 ): NotebookTransitionResult<boolean> =>
   notebookMode === parts.notebookMode
     ? { parts, result: false }
-    : { parts: { ...parts, notebookMode }, result: true }
+    : {
+        parts: {
+          ...parts,
+          notebookMode,
+          focusedCellId:
+            notebookMode === "preview" ? null : parts.focusedCellId,
+        },
+        result: true,
+      }
 
 export const setFullscreenTransition = (
   parts: ViewParts,

@@ -25,6 +25,7 @@ import {
 } from "../../store/buffers"
 import { MetricType } from "../../scenes/Editor/Metrics/utils"
 import type { NotebookViewState } from "../../store/notebook"
+import { buildMonitoringDashboard } from "../../utils/monitoring/dashboard"
 import {
   enqueueBufferTask,
   bufferQueueDepth,
@@ -3948,11 +3949,170 @@ describe("EditorProvider: schema Query", () => {
   })
 })
 
+describe("EditorProvider: monitoring definitions", () => {
+  it.each([
+    "older table",
+    "older view",
+    "unchanged view",
+    "personal view",
+  ] as const)(
+    "restores the stored %s without fetching a definition",
+    async (scenario) => {
+      // Given a stored monitoring notebook with the original refresh window.
+      const kind = scenario === "older table" ? "table" : "matview"
+      const view = buildMonitoringDashboard({
+        name: "trades",
+        kind,
+        telemetryEnabled: true,
+        refreshSchedule: {
+          refresh_type: "timer",
+          timer_interval: 1,
+          timer_interval_unit: "HOUR",
+        },
+      })
+      const health = view.cells[0]
+      view.fullscreen = true
+      view.focusedCellId = health.id
+      health.lastRunStatus = "success"
+      if (scenario.startsWith("older")) {
+        view.cells.push({
+          id: "old-intro",
+          position: view.cells.length,
+          type: "markdown",
+          value: "Old intro",
+        })
+        health.bottomHeight = 176
+      }
+      const personal = scenario === "personal view"
+      if (personal) health.value = "select 42"
+      const [id] = await seed([
+        {
+          label: "trades · monitoring",
+          templateId: personal ? undefined : `monitoring:${kind}:v1`,
+          monitoring: { target: { kind, name: "trades" } },
+          notebookViewState: view,
+        },
+      ])
+      const fetch = vi.fn()
+      vi.stubGlobal("fetch", fetch)
+
+      // When the stored tab opens without an example configured.
+      renderProvider()
+      await waitForReady()
+
+      // Then only stale linked definitions are replaced in the same tab.
+      expect(fetch).not.toHaveBeenCalled()
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(await db.buffers.count()).toBe(1)
+      const restored = editor.activeBuffer.notebookViewState!
+      if (scenario.startsWith("older")) {
+        expect(restored.cells.some((cell) => cell.id === "old-intro")).toBe(
+          false,
+        )
+        expect(restored.cells[0]).toMatchObject({
+          id: health.id,
+          bottomHeight: 106,
+        })
+        expect(restored.settings?.variables).toEqual(view.settings?.variables)
+        expect(restored.fullscreen).toBe(true)
+      } else {
+        expect(restored).toEqual(view)
+      }
+    },
+  )
+})
+
 describe("EditorProvider: example links", () => {
   const examples = [
     { id: "default", title: "Default", path: "default.json" },
     { id: "linked", title: "Linked", path: "linked.json" },
   ]
+
+  it.each(["updated", "unchanged", "offline", "adopted"] as const)(
+    "restores the active example at startup when the definition is %s",
+    async (outcome) => {
+      // Given a linked active example and another example in the background.
+      const [example, inactive] = examples
+      const [id] = await seed([
+        {
+          label: example.title,
+          templateId: example.id,
+          notebookViewState: {
+            notebookMode: "preview",
+            fullscreen: true,
+            focusedCellId: "c1",
+            cells: [
+              {
+                id: "c1",
+                position: 0,
+                value: outcome === "unchanged" ? "select 1" : "select 42",
+                lastRunStatus: "success",
+              },
+            ],
+          },
+        },
+        {
+          label: inactive.title,
+          templateId: inactive.id,
+          notebookViewState: {
+            cells: [{ id: "c2", position: 0, value: "select 99" }],
+          },
+        },
+      ])
+      const original = await db.buffers.get(id)
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      let respond!: (response: Response) => void
+      const fetch = vi.fn(
+        (_path: string) =>
+          new Promise<Response>((resolve) => {
+            respond = resolve
+          }),
+      )
+      vi.stubGlobal("fetch", fetch)
+
+      // When startup fetches the active definition, the old notebook cannot mount.
+      renderProvider({ exampleDashboards: examples })
+      expect(await findHook("example-dashboard-loading")).toHaveTextContent(
+        example.title,
+      )
+      expect(queryHook("editor-ready")).toBeNull()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch.mock.calls[0][0]).toBe(example.path)
+      if (outcome === "adopted") {
+        const stored = (await db.buffers.get(id))!
+        await bufferStore.update(id, {
+          notebookViewState: {
+            ...stored.notebookViewState!,
+            notebookMode: "edit",
+          },
+        })
+      }
+      respond(
+        outcome === "offline"
+          ? new Response(null, { status: 503 })
+          : new Response(JSON.stringify(exampleFile(example.title))),
+      )
+      await waitForReady()
+
+      // Then the same tab is restored and only a successful linked update replaces its definition.
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(await db.buffers.count()).toBe(2)
+      const stored = (await db.buffers.get(id))!
+      expect(stored.templateId).toBe(
+        outcome === "adopted" ? undefined : example.id,
+      )
+      expect(stored.notebookViewState?.fullscreen).toBe(true)
+      expect(stored.notebookViewState?.cells[0].value).toBe(
+        outcome === "updated" || outcome === "unchanged"
+          ? "select 1"
+          : "select 42",
+      )
+      if (outcome === "unchanged" || outcome === "offline")
+        expect(stored).toEqual(original)
+      if (outcome === "adopted")
+        expect(editor.activeBuffer.templateId).toBeUndefined()
+    },
+  )
 
   it("mounts a regular console when the example list is not an array", async () => {
     // Given a configuration whose exampleDashboards is malformed
@@ -4006,10 +4166,11 @@ describe("EditorProvider: example links", () => {
           },
         },
       ])
-      // Keep the export fetch pending so only the already-open copy can be used.
       vi.stubGlobal(
         "fetch",
-        vi.fn(() => new Promise<Response>(() => undefined)),
+        vi.fn(() =>
+          Promise.resolve(new Response(JSON.stringify(exampleFile("Linked")))),
+        ),
       )
 
       // When the link opens

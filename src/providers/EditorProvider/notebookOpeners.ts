@@ -4,6 +4,7 @@ import { bufferStore } from "../../store/buffers"
 import { createCell, type NotebookCell } from "../../store/notebook"
 import type { ExampleDashboard } from "../SettingsProvider/types"
 import type { AddOrReuseBuffer, EditorContext } from "./index"
+import { fetchExampleDefinition } from "./refreshStoredExamples"
 import { toast } from "../../components/Toast"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
@@ -11,7 +12,6 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { requestCellReveal } from "../../scenes/Editor/Notebook/cellReveal"
 import { resolveAutoRefresh } from "../../scenes/Editor/Notebook/notebookUtils"
-import { fetchExampleDashboard } from "../../utils/examples/exampleDashboards"
 import { exampleAutoRunCellIds } from "../../utils/examples/exampleAutoRun"
 import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
 import { appendCellToNotebook } from "../../utils/notebooks/appendCellToNotebook"
@@ -206,7 +206,7 @@ export const createNotebookOpeners = ({
       return
     }
     try {
-      const { notebookViewState } = await fetchExampleDashboard(example.path)
+      const { notebookViewState } = await fetchExampleDefinition(example.path)
       // A user who asked for another example, or moved to another tab, after
       // their last request for this one gets that; this example opens in the
       // background. A copy another console tab opened meanwhile is used

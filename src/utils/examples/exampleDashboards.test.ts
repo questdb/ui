@@ -85,7 +85,12 @@ describe("parseExampleDashboard", () => {
                 position: 0,
                 editorViewState: {},
               },
-              notebookRow(),
+              notebookRow({
+                notebookViewState: {
+                  ...notebookRow().notebookViewState,
+                  notebookMode: "edit",
+                },
+              }),
             ],
           },
         ],
@@ -95,7 +100,8 @@ describe("parseExampleDashboard", () => {
     // When it is parsed
     const content = await parseExampleDashboard(file)
 
-    // Then the notebook is returned with fresh cells
+    // Then the example opens in Preview even if the export was in Edit.
+    expect(content.notebookViewState.notebookMode).toBe("preview")
     expect(content.label).toBe("Trades")
     expect(content.notebookViewState.cells.map((c) => c.id)).toEqual([
       "c1",

@@ -13,11 +13,11 @@ const GUTTER_WIDTH_PX = 73
 const GUTTER_WIDTH_COMPACT_PX = 16
 const LINE_NUMBER_GAP_PX = 24
 
-const Box = styled.div`
+const Box = styled.div<{ $scrollable: boolean }>`
   display: flex;
   align-items: flex-start;
   min-height: 0;
-  overflow: auto;
+  overflow: ${({ $scrollable }) => ($scrollable ? "auto" : "hidden")};
   background: ${color("editorCanvas")};
   font-family: ${CELL_EDITOR_FONT_FAMILY};
   font-size: 14px;
@@ -56,6 +56,7 @@ type Props = {
   value: string
   contentMode: CellContentMode
   lineNumbers: boolean
+  scrollable: boolean
   style: React.CSSProperties
 }
 
@@ -66,9 +67,10 @@ export const ReadOnlyCellSql = ({
   value,
   contentMode,
   lineNumbers,
+  scrollable,
   style,
 }: Props) => (
-  <Box style={style} data-hook="notebook-cell-sql">
+  <Box $scrollable={scrollable} style={style} data-hook="notebook-cell-sql">
     {contentMode === "full" ? (
       <>
         <Gutter $compact={!lineNumbers} aria-hidden="true">

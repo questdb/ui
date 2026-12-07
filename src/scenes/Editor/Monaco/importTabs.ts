@@ -203,6 +203,8 @@ const sanitizeNotebookSettings = (
   const settings: NotebookSettings = {}
   if (item.layoutMode === "list" || item.layoutMode === "grid")
     settings.layoutMode = item.layoutMode
+  if (item.previewMarkdownFillGrid === true)
+    settings.previewMarkdownFillGrid = true
   if (Array.isArray(item.layout)) {
     settings.layout = item.layout.filter((l): l is CellLayoutItem => {
       if (typeof l !== "object" || l === null) return false

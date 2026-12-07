@@ -15,6 +15,7 @@ import { CellWrapper } from "./CellWrapper"
 import { PreviewCellHeader } from "./PreviewCellHeader"
 import { ReadOnlyCellSql } from "./ReadOnlyCellSql"
 import { useCellToolbarTier } from "./useCellToolbarTier"
+import { useCellWrapperInteractions } from "./useCellWrapperInteractions"
 
 const noop = () => undefined
 
@@ -22,6 +23,7 @@ type Props = {
   cell: NotebookCell
   layoutMode: "list" | "grid"
   autoRefreshDefault: AutoRefresh | undefined
+  isFocused: boolean
   isMaximized: boolean
   isRunning: boolean
 }
@@ -30,9 +32,18 @@ const PreviewCellInner = ({
   cell,
   layoutMode,
   autoRefreshDefault,
+  isFocused,
   isMaximized,
   isRunning,
 }: Props) => {
+  const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
+    cellId: cell.id,
+    layoutMode,
+    isMaximized,
+    isFocused,
+    readOnly: true,
+  })
+  const scrollable = isFocused || isMaximized
   const headerRef = useRef<HTMLDivElement>(null)
   const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
   const contentMode = useCellContentMode(cell.id)
@@ -52,11 +63,13 @@ const PreviewCellInner = ({
 
   return (
     <CellWrapper
+      ref={wrapperRef}
       data-cell-id={cell.id}
       data-hook="notebook-preview-cell"
-      $focused={false}
+      $focused={isFocused && !isMaximized}
       $maximized={isMaximized}
       $gridMode={layoutMode === "grid" && !isMaximized}
+      {...wrapperHandlers}
     >
       <PreviewCellHeader
         cell={cell}
@@ -71,6 +84,7 @@ const PreviewCellInner = ({
           value={cell.value}
           contentMode={contentMode}
           lineNumbers={toolbarTier !== "compact"}
+          scrollable={scrollable}
           style={
             isMaximized
               ? { flex: showsResult ? spotlightEditorRatio : 1 }
@@ -95,7 +109,7 @@ const PreviewCellInner = ({
             cell={cell}
             contentMode={contentMode}
             expectingResult={expectingResult}
-            isFocused={false}
+            isFocused={scrollable}
             isRunning={isRunning}
             refreshIntervalMs={autoRefreshIntervalMs(autoRefresh)}
             onConfigChange={noop}

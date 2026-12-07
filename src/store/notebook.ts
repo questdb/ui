@@ -171,6 +171,7 @@ export type NotebookVariable = {
 export type NotebookSettings = {
   layoutMode?: NotebookLayoutMode
   layout?: CellLayoutItem[]
+  previewMarkdownFillGrid?: boolean
   variables?: NotebookVariable[]
   autoRefreshDefault?: AutoRefresh
 }

@@ -94,30 +94,44 @@ describe("buildEchartsOption — order-book depth (numeric value x-axis + step)"
     expect(x.data).toBeUndefined()
   })
 
-  it("stepArea emits stepped, area-filled line series with [x,y] numeric pairs", () => {
+  it("stepArea ends at each series' last value and preserves interior gaps", () => {
+    // Given bid and ask at different prices, with a gap within the bid series.
+    const dataset = [
+      depthDataset[0],
+      [100.5, null, null],
+      ...depthDataset.slice(1),
+    ]
+
+    // When both sides share the same numeric axis.
     const opt = buildEchartsOption(chart, [
       resolved({
         columns: depthColumns,
-        dataset: depthDataset,
+        dataset,
         xColumn: "price",
         type: "stepArea",
         yColumns: ["cum_bid", "cum_ask"],
       }),
     ])
+
+    // Then both are step areas and neither reaches into the spread.
     const series = seriesList(opt.series)
     expect(series).toHaveLength(2)
     for (const s of series) {
       expect(s.type).toBe("line")
       expect(s.step).toBe("end")
       expect(s.areaStyle).toBeDefined()
-      expect(s.smooth).toBeUndefined() // stepped curves must not smooth
+      expect(s.smooth).toBeUndefined()
     }
-    // x is carried positionally as [price, value] pairs along the value axis.
-    expect(series[0].data).toEqual([
-      [100, 5],
-      [101, 3],
-      [102, null],
-      [103, null],
+    expect(series.map((s) => s.data)).toEqual([
+      [
+        [100, 5],
+        [100.5, null],
+        [101, 3],
+      ],
+      [
+        [102, 4],
+        [103, 7],
+      ],
     ])
   })
 

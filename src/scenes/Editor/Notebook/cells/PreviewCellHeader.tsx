@@ -39,6 +39,7 @@ const Header = styled.div`
 // does.
 const Name = styled.span`
   ${notebookRenameFieldStyles}
+  line-height: 1.4;
   border: none;
   padding: 0;
   overflow: hidden;

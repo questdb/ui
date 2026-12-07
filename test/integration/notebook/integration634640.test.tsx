@@ -15,6 +15,11 @@ import {
 } from "../../../src/providers/EditorProvider"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
 import {
+  SettingContext,
+  useSettings,
+} from "../../../src/providers/SettingsProvider/context"
+import type { ExampleDashboard } from "../../../src/providers/SettingsProvider/types"
+import {
   sanitizeBuffer,
   validateBufferSchema,
 } from "../../../src/scenes/Editor/Monaco/importTabs"
@@ -129,32 +134,57 @@ const ActiveNotebook = () => {
   ) : null
 }
 
+const ExampleSettings = ({
+  children,
+  examples,
+}: React.PropsWithChildren<{ examples?: ExampleDashboard[] }>) => {
+  const settings = useSettings()
+  if (!examples) return children
+  return (
+    <SettingContext.Provider
+      value={{ ...settings, consoleConfig: { exampleDashboards: examples } }}
+    >
+      {children}
+    </SettingContext.Provider>
+  )
+}
+
 const mount = (
   server: ReturnType<typeof resultServer>,
-  { fullNotebook = false, shared = false } = {},
+  {
+    fullNotebook = false,
+    shared = false,
+    examples,
+  }: {
+    fullNotebook?: boolean
+    shared?: boolean
+    examples?: ExampleDashboard[]
+  } = {},
 ) =>
   renderComponent(
     <ServerConnection quest={server.quest}>
       <LocalStorageProvider>
-        <EditorProvider>
-          <AIConversationProvider>
-            <AIStatusProvider>
-              <Probe />
-              <NotebookWorkspaceBridge />
-              {shared && <SharedLink />}
-              {fullNotebook ? (
-                <>
-                  <ActiveNotebook />
-                  <QueryExecutionConfirmDialog />
-                </>
-              ) : (
-                <OpenNotebook>
-                  <NotebookToolbar />
-                </OpenNotebook>
-              )}
-            </AIStatusProvider>
-          </AIConversationProvider>
-        </EditorProvider>
+        <ExampleSettings examples={examples}>
+          <EditorProvider>
+            <AIConversationProvider>
+              <AIStatusProvider>
+                <Probe />
+                <NotebookWorkspaceBridge />
+                {shared && <SharedLink />}
+                {fullNotebook ? (
+                  <>
+                    <ActiveNotebook />
+                    <QueryExecutionConfirmDialog />
+                  </>
+                ) : (
+                  <OpenNotebook>
+                    <NotebookToolbar />
+                  </OpenNotebook>
+                )}
+              </AIStatusProvider>
+            </AIConversationProvider>
+          </EditorProvider>
+        </ExampleSettings>
       </LocalStorageProvider>
     </ServerConnection>,
   )
@@ -994,6 +1024,53 @@ it("imports Preview but not Fullscreen, runs marked reads once on live open, and
   expect(await view(id)).toEqual(beforeClosedPreview)
   await expectRows(id, 0, READ_A, [[715]])
   expect([...server.queries].sort()).toEqual([READ_A, READ_B])
+})
+
+it("keeps a personal copy when the user enters Edit on an example", async () => {
+  // Given a dashboard linked to a configured example, opened in Preview.
+  const source = await seedEditor()
+  const example = {
+    id: "example",
+    title: "Example",
+    path: "assets/example.json",
+  }
+  const notebook = await db.buffers.add(
+    makeBuffer({
+      label: example.title,
+      position: 1,
+      templateId: example.id,
+      notebookViewState: {
+        notebookMode: "preview",
+        cells: [{ id: "c1", position: 0, value: READ_A }],
+      },
+    }),
+  )
+  mount(resultServer(), { examples: [example] })
+  await ready(source)
+  await select(notebook)
+  expect((await db.buffers.get(notebook))?.templateId).toBe(example.id)
+
+  // When the user enters Edit and returns to Preview before either write lands.
+  const edit = await screen.findByRole("button", { name: "Edit" })
+  let unblock!: () => void
+  const blocked = new Promise<void>((resolve) => (unblock = resolve))
+  void enqueueBufferTask(notebook, () => blocked)
+  try {
+    fireEvent.click(edit)
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+  } finally {
+    unblock()
+  }
+
+  // Then even that brief visit to Edit keeps a personal copy on close.
+  await act(() => editor.closeBuffer(notebook))
+  const stored = await db.buffers.get(notebook)
+  expect(stored?.archived).toBe(true)
+  expect(stored?.templateId).toBeUndefined()
+  expect(stored?.notebookViewState).toMatchObject({
+    notebookMode: "preview",
+    cells: [{ id: "c1", value: READ_A }],
+  })
 })
 
 it("does not detach a monitoring copy or mark it customized when changing its presentation", async () => {

@@ -293,8 +293,8 @@ describe("opening a monitoring dashboard", () => {
     const created = await openMonitoringDashboard(request, add)
     const stored = await db.buffers.get(created!.buffer.id!)
     // The template id goes to template telemetry, which carries no names;
-    // it names the template's version, so a new structure is not reused.
-    expect(stored?.templateId).toBe("monitoring:table:v1")
+    // it names the template and version used to create the dashboard.
+    expect(stored?.templateId).toBe("monitoring:table:v2")
     expect(stored?.monitoring).toEqual({
       target: { kind: "table", name: "trades" },
     })

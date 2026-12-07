@@ -8,30 +8,14 @@ import {
 // Reviewed monitoring layout: preserve paired pane heights when adding panels.
 export const matviewTemplate = ({
   targetSql,
-  targetName,
   window1m,
-  maxBuckets,
-  hiddenRefreshReason,
 }: MonitoringTemplateValues): MonitoringCellTemplate[] => [
-  {
-    name: "Live view monitoring",
-    type: "markdown",
-    row: 0,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: hiddenRefreshReason
-      ? `# Materialized view monitoring · ${targetName}
-Live health, output and storage. Use **Edit** → **Variables** to change the chart window (**window_minutes**).`
-      : `# Materialized view monitoring · ${targetName}
-Live health, refresh behavior, output and storage. Use **Edit** → **Variables** to change the chart window (**window_minutes**) and the incident window (**incident_hours**).`,
-  },
   {
     name: "Live view health",
     row: 5,
     x: 0,
     w: 12,
-    height: 176,
+    height: 106,
     autoRefresh: "1s",
     value: `SELECT v.view_name AS "View",v.view_status AS "Status",v.base_table_name AS "Base table",
  CASE WHEN b.table_name IS NULL THEN 'Unknown' WHEN b.table_suspended THEN 'Suspended' ELSE 'Running' END AS "Base status",
@@ -49,22 +33,11 @@ LEFT JOIN tables() b ON v.base_table_name=b.table_name WHERE v.view_name=${targe
     ),
   },
   {
-    name: "Refresh context",
-    type: "markdown",
-    row: 10,
-    x: 0,
-    w: 12,
-    height: 86,
-    telemetry: true,
-    value: `### Read refreshes in context
-Duration only includes successful refreshes, so read it together with the failed refreshes next to it and the schedule below. **Refresh age** is the time since the last refresh finished, whether it succeeded or failed. It doesn't tell you how fresh the data is. **Pending base txns** grows between runs of timer and manual views.`,
-  },
-  {
     name: "Refresh duration · ms",
     row: 13,
     x: 0,
     w: 6,
-    height: 356,
+    height: 296,
     telemetry: true,
     autoRefresh: "60s",
     value: `SELECT e.created, approx_percentile(e.latency, 0.5) AS "p50 ms",
@@ -90,7 +63,7 @@ SAMPLE BY 1m ALIGN TO CALENDAR`,
     row: 13,
     x: 6,
     w: 6,
-    height: 356,
+    height: 296,
     telemetry: true,
     autoRefresh: "60s",
     value: `SELECT e.created, sum(CASE WHEN e.event=204 THEN 1 ELSE 0 END) AS "Successful", sum(CASE WHEN e.event=203 THEN 1 ELSE 0 END) AS "Failed"
@@ -117,7 +90,7 @@ SAMPLE BY 1m FROM dateadd('m',-${window1m},timestamp_floor('m',now())) TO timest
     row: 32,
     x: 0,
     w: 12,
-    height: 176,
+    height: 106,
     autoRefresh: "2s",
     value: `SELECT v.view_name AS "View",v.refresh_type AS "Refresh type",
  CASE WHEN v.refresh_type='timer' THEN concat(CAST(v.timer_interval AS STRING),' ',v.timer_interval_unit)
@@ -141,7 +114,7 @@ LEFT JOIN wal_tables() w ON w.name=t.table_name WHERE v.view_name=${targetSql}`,
     row: 40,
     x: 0,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created,
  sum(w.rowCount)/60.0 AS "Logical rows/s",
@@ -167,7 +140,7 @@ SAMPLE BY 1m FROM dateadd('m', -${window1m}, timestamp_floor('m', now())) TO tim
     row: 40,
     x: 6,
     w: 6,
-    height: 356,
+    height: 296,
     autoRefresh: "60s",
     value: `SELECT w.created,
  sum(w.physicalRowCount)*1.0/nullif(sum(w.rowCount),0) AS "Physical / logical rows"
@@ -188,21 +161,11 @@ SAMPLE BY 1m ALIGN TO CALENDAR`,
     },
   },
   {
-    name: "View storage",
-    type: "markdown",
-    row: 54,
-    x: 0,
-    w: 12,
-    height: 86,
-    value: `### View storage
-The footprint shows the current size, not growth over time. The grid lists active and newest partitions first and marks changes. Refreshes rewrite time ranges, so **Dead rows** (replaced rows still on disk) and **Pieces** (files per partition) can build up.`,
-  },
-  {
     name: "Partition footprint · MiB",
     row: 59,
     x: 0,
     w: 6,
-    height: 386,
+    height: 296,
     autoRefresh: "15s",
     value: `WITH pieces AS (
  SELECT CASE t.partitionBy
@@ -238,7 +201,7 @@ FROM pieces GROUP BY logical_partition ORDER BY logical_partition`,
     row: 59,
     x: 6,
     w: 6,
-    height: 386,
+    height: 296,
     autoRefresh: "5s",
     value: `SELECT name AS "Partition",
  cast(diskSize/1048576.0 AS DECIMAL(16,3)) AS "Disk MiB",
@@ -251,22 +214,11 @@ WHERE attached ORDER BY active DESC, minTimestamp DESC`,
     highlightConfig: partitionHighlights("Disk MiB"),
   },
   {
-    name: "Refresh incidents",
-    type: "markdown",
-    row: 74,
-    x: 0,
-    w: 12,
-    height: 86,
-    telemetry: true,
-    value: `### What happened before the current state?
-Both grids cover the last **incident_hours** hours, and the log shows up to 100 of the latest refresh failures and invalidations. When a refresh fails on a valid view, the view is also invalidated, so one failure shows up twice. A WAL suspension shows up live, with its reason, in **Refresh setup & WAL health**.`,
-  },
-  {
     name: "Incident counts",
     row: 79,
     x: 0,
     w: 6,
-    height: 356,
+    height: 146,
     telemetry: true,
     autoRefresh: "60s",
     value: `WITH history AS (SELECT e.created AS observed_at, CASE WHEN e.event=202 THEN 'View invalidated' ELSE 'Refresh failed' END AS event_name, e.invalidation_reason AS detail FROM 'sys.telemetry_mat_view' e JOIN tables() t ON e.view_table_id=t.id WHERE e.created>=dateadd('h',-@incident_hours,now()) AND t.table_name=${targetSql} AND e.event IN (202,203))
@@ -281,23 +233,10 @@ LEFT JOIN (SELECT event_name,count() AS events,max(observed_at) AS last_seen FRO
     row: 79,
     x: 6,
     w: 6,
-    height: 356,
+    height: 146,
     telemetry: true,
     autoRefresh: "60s",
     value: `WITH history AS (SELECT e.created AS observed_at, CASE WHEN e.event=202 THEN 'View invalidated' ELSE 'Refresh failed' END AS event_name, e.invalidation_reason AS detail FROM 'sys.telemetry_mat_view' e JOIN tables() t ON e.view_table_id=t.id WHERE e.created>=dateadd('h',-@incident_hours,now()) AND t.table_name=${targetSql} AND e.event IN (202,203)) SELECT observed_at AS "Time (UTC)",event_name AS "Event",detail AS "Details" FROM history ORDER BY observed_at DESC LIMIT 100`,
     highlightConfig: incidentHighlights(false),
-  },
-  {
-    name: "Reading the data",
-    type: "markdown",
-    row: 93,
-    x: 0,
-    w: 12,
-    height: 116,
-    value: hiddenRefreshReason
-      ? `### Reading the data
-Charts use completed 1-minute buckets from WAL telemetry, which the server keeps for one week. Rate charts show 0 for idle minutes, and an empty chart means nothing happened in its window. A chart holds at most ${maxBuckets} buckets, so charts cover at most the latest ${maxBuckets} minutes of **window_minutes**. Refresh charts and incidents are hidden because ${hiddenRefreshReason}. **Refresh age** is the time since the last refresh finished, whether it succeeded or failed.`
-      : `### Reading the data
-Charts use completed 1-minute buckets from telemetry, which the server keeps for one week. Rate charts show 0 for idle minutes. Duration and ratio charts only have points for minutes with events, so an empty chart or log means nothing happened in its window. A chart holds at most ${maxBuckets} buckets, so charts cover at most the latest ${maxBuckets} minutes of **window_minutes**. Views that refresh weekly or less often, and manual views, will show few refreshes or none.`,
   },
 ]

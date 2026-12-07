@@ -18,6 +18,7 @@ type Options = {
   layoutMode: "list" | "grid"
   isMaximized: boolean
   isFocused: boolean
+  readOnly?: boolean
 }
 
 export const useCellWrapperInteractions = ({
@@ -25,6 +26,7 @@ export const useCellWrapperInteractions = ({
   layoutMode,
   isMaximized,
   isFocused,
+  readOnly = false,
 }: Options) => {
   const { moveCellUp, moveCellDown, setFocusedCell, getCellsSnapshot } =
     useNotebookActions()
@@ -32,7 +34,7 @@ export const useCellWrapperInteractions = ({
   const trackEvent = useNotebookTelemetry(cellId)
 
   const wrapperRef = useRef<HTMLDivElement | null>(null)
-  const canArrowMove = layoutMode !== "grid" && !isMaximized
+  const canArrowMove = !readOnly && layoutMode !== "grid" && !isMaximized
 
   // Esc clears the focused cell: an ambient layer (utils/escapeKey.ts), so a
   // grid selection or menu inside the cell closes first, and a side panel that
@@ -104,9 +106,16 @@ export const useCellWrapperInteractions = ({
     [canArrowMove, cellId, setFocusedCell],
   )
 
+  const onFocusCapture = useCallback(
+    (e: React.FocusEvent<HTMLDivElement>) => {
+      if (e.currentTarget.contains(e.target)) setFocusedCell(cellId)
+    },
+    [cellId, setFocusedCell],
+  )
+
   return {
     wrapperRef,
     canArrowMove,
-    wrapperHandlers: { onKeyDown, onMouseDown },
+    wrapperHandlers: { onKeyDown, onMouseDown, onFocusCapture },
   }
 }

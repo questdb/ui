@@ -91,9 +91,12 @@ export const useNotebookPersistence = ({
         persistTimeoutRef.current = null
       }
       pendingCellsRef.current = null
+      // Do not let a later mode change replace this exact transition before
+      // its write runs, e.g. when entering Edit adopts an example notebook.
+      const snapshot = exact ? buildPayload(effective) : undefined
       return enqueueBufferTask(bufferId, () =>
         updateBuffer(bufferId, {
-          notebookViewState: buildPayload(effective),
+          notebookViewState: snapshot ?? buildPayload(effective),
         }),
       ).then(() => undefined)
     },

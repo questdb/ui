@@ -405,8 +405,9 @@ const CellInner: React.FC<Props> = ({
       // Any focus landing in the cell pins it (keyboard/SR users reach grid
       // and chart controls without mousedown or Monaco focus), so the focused
       // subtree can't virtualize away beneath them.
-      onFocusCapture={() => {
-        setFocusedCell(cell.id)
+      onFocusCapture={(e) => {
+        if (!e.currentTarget.contains(e.target)) return
+        wrapperHandlers.onFocusCapture(e)
         if (contentMode !== "full")
           virtualizationEngine?.ensureFullContent(cell.id)
       }}

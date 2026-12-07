@@ -18,7 +18,6 @@ import { runConsoleCells } from "../notebooks/runConsoleCells"
 export type MonitoringRequest = {
   target: MonitoringTarget
   telemetryEnabled: boolean
-  telemetryUnknown?: boolean
   refreshSchedule?: MonitoringRefreshSchedule
 }
 
@@ -32,10 +31,9 @@ export type MonitoringOpenResult = {
 const requests = new Map<string, Promise<MonitoringOpenResult | undefined>>()
 
 // Web Locks also serialize separate browser tabs sharing this IndexedDB
-// where the console runs in a secure context. Like an example dashboard, only
-// an open, unedited dashboard of the same template version and table is
-// reused (findOpenExampleCopy, the rule addOrReuseBuffer applies inside its
-// store transaction). An edited or archived one has left the template
+// where the console runs in a secure context. Reuse an open, unedited dashboard
+// for the same target; activation checks its definition before mounting it.
+// An edited or archived one has left the template
 // (`templateId` is gone) and is the user's notebook, so the button then
 // creates a fresh dashboard.
 // A created dashboard is filled like an example dashboard: the tab is added,

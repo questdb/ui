@@ -1,6 +1,7 @@
 import isEqual from "lodash.isequal"
 import type { Buffer } from "../../store/buffers"
 import type { NotebookViewState } from "../../store/notebook"
+import { isMonitoringDashboard } from "../monitoring/identity"
 
 // Compare authored content, not execution/inspection state. A first result,
 // editor auto-sizing, a cursor move or opening SQL must not adopt an example.
@@ -44,13 +45,40 @@ export const notebookAuthoredContentChanged = (
   after: NotebookViewState,
 ): boolean => !isEqual(authoredContent(before), authoredContent(after))
 
+// The published definition also controls the initial pane presentation.
+// Keep it distinct from the comparison that decides whether a user owns a tab.
+const examplePresentation = (view: NotebookViewState) => ({
+  mode: view.notebookMode ?? "edit",
+  markdownFillGrid: view.settings?.previewMarkdownFillGrid === true,
+  panes: view.cells.map((cell) => ({
+    pane:
+      cell.type === "markdown" ? undefined : (cell.paneView ?? "editor_result"),
+    reserveResult: cell.reserveResultPane === true,
+    spotlightEditorRatio: cell.spotlightEditorRatio,
+  })),
+})
+
+export const notebookExampleDefinitionChanged = (
+  before: NotebookViewState,
+  after: NotebookViewState,
+): boolean =>
+  notebookAuthoredContentChanged(before, after) ||
+  !isEqual(examplePresentation(before), examplePresentation(after))
+
 export const examplePersonalizationReason = (
   before: Buffer,
   update: Partial<Buffer>,
-): "rename" | "content" | undefined => {
+): "rename" | "content" | "edit" | undefined => {
   if (before.templateId === undefined || "templateId" in update) return
   if (update.label !== undefined && update.label !== before.label)
     return "rename"
+  if (
+    !isMonitoringDashboard(before) &&
+    before.notebookViewState?.notebookMode === "preview" &&
+    update.notebookViewState &&
+    update.notebookViewState.notebookMode !== "preview"
+  )
+    return "edit"
   if (
     before.notebookViewState &&
     update.notebookViewState &&

@@ -310,17 +310,15 @@ export const resolveDraw = (
     return config?.queries[i] ?? null
   })
 
+  const chart: ChartGlobals = {
+    xColumn: anchorX,
+    rightAxis: config?.rightAxis,
+    ...(config?.fitXAxisToData ? { fitXAxisToData: true } : {}),
+  }
   return {
-    chart: {
-      xColumn: anchorX,
-      rightAxis: config?.rightAxis,
-    },
+    chart,
     renderQueries,
-    effectiveConfig: {
-      xColumn: anchorX,
-      rightAxis: config?.rightAxis,
-      queries: denseQueries,
-    },
+    effectiveConfig: { ...chart, queries: denseQueries },
     tabs,
   }
 }

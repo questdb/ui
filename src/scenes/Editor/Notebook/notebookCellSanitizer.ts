@@ -53,6 +53,7 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   }
   if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
     config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
+  if (obj.fitXAxisToData === true) config.fitXAxisToData = true
   return config
 }
 

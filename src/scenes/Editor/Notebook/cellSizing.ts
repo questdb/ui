@@ -595,12 +595,20 @@ export const computeCellHeights = (
 export const NOTEBOOK_GRID_COLS = 12
 export const NOTEBOOK_GRID_ROW_HEIGHT = 10
 export const NOTEBOOK_GRID_MARGIN_Y = 20
-// Preview tightens the gaps between grid cells but keeps the Edit row pitch,
-// so every cell edge stays where it is in Edit and stacked cells stay aligned
-// with a tall neighbour. Each cell grows into the part of the gap it gives up.
+// Preview tightens the gaps but keeps Edit's row pitch. SQL cells grow into
+// the gap they give up, while auto-sized Markdown uses its own content height.
 export const NOTEBOOK_PREVIEW_GRID_GAP = 8
 export const NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT =
   NOTEBOOK_GRID_ROW_HEIGHT + NOTEBOOK_GRID_MARGIN_Y - NOTEBOOK_PREVIEW_GRID_GAP
+
+export const previewMarkdownGridRows = (contentHeight: number): number => {
+  // Only the top and bottom border remain. Preview has no drag header.
+  const cardHeight = Math.min(contentHeight, MAX_PANE_HEIGHT_PX) + 2
+  return Math.ceil(
+    (cardHeight + NOTEBOOK_PREVIEW_GRID_GAP) /
+      (NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT + NOTEBOOK_PREVIEW_GRID_GAP),
+  )
+}
 
 export const cellGridBoundsError = (pos: {
   x: number
