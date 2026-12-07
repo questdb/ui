@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -148,14 +148,16 @@ describe("VisualCanvas", () => {
     expect(screen.getByText("Paris")).toBeVisible()
   })
 
-  it("uses a text tone for the Light Bullet badge", () => {
-    renderComponent(
+  it("uses the light-theme color for a Bullet threshold's tooltip swatch", () => {
+    // Given a Bullet with a threshold inside the chart's range
+    // When it is rendered in the light theme
+    const { container } = renderComponent(
       <ThemeProvider theme={lightTheme}>
         <VisualCanvas
           {...defaults}
           visual={{ type: "bullet" }}
           formats={{
-            reading: { thresholds: [{ value: 0, tone: "positive" }] },
+            reading: { thresholds: [{ value: 2, tone: "positive" }] },
           }}
           statements={[
             {
@@ -169,11 +171,14 @@ describe("VisualCanvas", () => {
         />
       </ThemeProvider>,
     )
-    const expected = document.createElement("span")
-    expected.style.color = lightTheme.color.dataPositive
-    expect(getComputedStyle(screen.getByText("OK")).color).toBe(
-      expected.style.color,
-    )
+    // Then the tooltip has the themed swatch and matching threshold value
+    const card = container.querySelector<HTMLElement>("[data-card]")!
+    const threshold = within(card).getByText("Threshold")
+    expect(threshold.querySelector("span")).toHaveStyle({
+      backgroundColor: lightTheme.color.dataPositive,
+    })
+    expect(threshold.nextElementSibling?.textContent).toBe("2")
+    expect(screen.queryByText("OK")).not.toBeInTheDocument()
   })
 
   it("keeps Bullet hover cards out of the layout until a row is hovered", () => {
@@ -203,6 +208,7 @@ describe("VisualCanvas", () => {
 
   it("gives screen readers a Bullet row's headroom and threshold boundaries", () => {
     // Given bullets with a limit column and a thresholded value format
+    // When the Bullet row and its details are rendered
     renderComponent(
       <VisualCanvas
         {...defaults}
@@ -230,13 +236,18 @@ describe("VisualCanvas", () => {
     )
 
     // Then the figures the hover card shows are in the accessibility tree once
-    expect(screen.getAllByRole("term").map((term) => term.textContent)).toEqual(
-      ["used", "Limit", "Used", "Headroom", "Near limit from", "Breach from"],
-    )
-    const headroom = screen
-      .getAllByRole("term")
-      .find((term) => term.textContent === "Headroom")
-    expect(headroom?.nextElementSibling).toHaveTextContent("25")
+    const terms = screen.getAllByRole("term")
+    expect(terms.map((term) => term.textContent)).toEqual([
+      "used",
+      "Limit",
+      "Used",
+      "Headroom",
+      "Threshold",
+      "Threshold",
+    ])
+    expect(
+      terms.slice(3).map((term) => term.nextElementSibling?.textContent),
+    ).toEqual(["25", "70", "90"])
   })
 
   it("opens a lower Bullet row's hover card upwards, inside the list", () => {
