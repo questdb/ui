@@ -44,6 +44,24 @@ const query = (over: Partial<ResolvedQuery>): ResolvedQuery => ({
 type Loose = Record<string, unknown>
 const seriesOf = (option: unknown) => (option as { series: Loose[] }).series
 const first = (axis: unknown) => (Array.isArray(axis) ? axis[0] : axis) as Loose
+type ZoomableOption = Parameters<typeof withZoomDensity>[0]
+const zoomSlider = (option: ZoomableOption) =>
+  (
+    withZoomDensity(option, { slider: true, wheel: true }).dataZoom as Loose[]
+  )[1]
+// The text ECharts' slider shows for a category at a window end: the category
+// through the slider's labelFormatter when it has one (formatLabel in
+// echarts/lib/component/dataZoom/SliderZoomView.js).
+const sliderLabels = (option: ZoomableOption) => {
+  const { labelFormatter } = zoomSlider(option) as {
+    labelFormatter?: (value: number, valueStr: string) => string
+  }
+  return (first(option.xAxis).data as string[]).map((category, index) =>
+    typeof labelFormatter === "function"
+      ? labelFormatter(index, category)
+      : category,
+  )
+}
 
 const venues = query({
   type: "bar",
@@ -96,6 +114,8 @@ it.each(CHART_TYPES.filter((type) => cartesianCategories.includes(type)))(
     // Then four slots and four series per query survive, with the two legacy-blank series still separate.
     expect(new Set(keys).size).toBe(4)
     expect(keys.map(formatter)).toEqual(categoryLabels)
+    // And the zoom slider names the window ends as the axis does
+    expect(sliderLabels(option)).toEqual(categoryLabels)
     const items = seriesOf(option)
     expect(items).toHaveLength(8)
     expect(items.slice(0, 4).map(({ data }) => data)).toEqual([
@@ -1478,5 +1498,53 @@ describe("preset options", () => {
     expect(problems.map((p) => p.message)).toEqual([
       expect.stringMatching(/^horizontal is ignored: .*Q1 is line/) as string,
     ])
+  })
+})
+
+describe("zoom slider labels", () => {
+  const chart = (type: string, x: (string | number)[]) =>
+    buildEchartsOption(
+      { xColumn: "x" },
+      [
+        query({
+          columns: [col("x", type), col("y", "DOUBLE")],
+          dataset: x.map((value, i) => [value, i]),
+          xColumn: "x",
+          yColumns: ["y"],
+        }),
+      ],
+      { notebook: true },
+    )
+  it.each([
+    ["a numeric X", () => chart("LONG", [10, 20])],
+    [
+      "a time X",
+      () =>
+        chart("TIMESTAMP", [
+          "2026-01-01T00:00:00.000000Z",
+          "2026-01-01T00:01:00.000000Z",
+        ]),
+    ],
+    ["plain text categories", () => chart("SYMBOL", ["EBS", "LMAX"])],
+    [
+      "legacy categories",
+      () =>
+        buildEchartsOption({ xColumn: "kind" }, [
+          { ...categoryFixture, type: "bar" },
+        ]),
+    ],
+    [
+      "an opaque custom option",
+      () =>
+        ({
+          xAxis: { type: "category", data: ["\u241f[true]", "\u241f[false]"] },
+          yAxis: { type: "value" },
+          series: [{ type: "bar", data: [1, 2] }],
+        }) as ZoomableOption,
+    ],
+  ] as const)("keeps ECharts' own slider labels for %s", (_, build) => {
+    // Given a zoomed chart whose X is not notebook-encoded categories
+    // Then its slider keeps ECharts' own label text
+    expect(zoomSlider(build()).labelFormatter).toBeUndefined()
   })
 })

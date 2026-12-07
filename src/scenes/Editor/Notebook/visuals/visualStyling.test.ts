@@ -2305,6 +2305,26 @@ describe("statTiles", () => {
       })
     },
   )
+  it.each([
+    [-10, -5, 0.5],
+    [-5, -10, -1],
+  ])("keeps the change direction from %s to %s", (first, last, expected) => {
+    // Given a series starting below zero
+    const data = rows([["reading", "DOUBLE"]], [[first], [last]])
+
+    // When the tile computes its percentage change
+    const { tiles } = statTiles(
+      {
+        type: "stat",
+        columns: { value: "reading" },
+        statSeries: { calculation: "latest", showChange: true },
+      },
+      [data],
+    )
+
+    // Then the change's sign follows the direction of the readings
+    expect(tiles[0].change).toBe(expected)
+  })
   it("draws one unsplit tile, uses query order without time, and omits undefined changes", () => {
     const data = rows([["reading", "DOUBLE"]], [[0], [4], [2]])
     const visual = {

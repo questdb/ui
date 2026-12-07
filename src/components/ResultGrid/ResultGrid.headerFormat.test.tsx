@@ -4,6 +4,7 @@ import { screen } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
 import { renderComponent } from "../../test/component"
 import { ResultGrid, inMemoryDataSource } from "./index"
+import type { ColumnFormats } from "../../utils/formats/columnFormat"
 
 vi.hoisted(() => {
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
@@ -62,4 +63,53 @@ it("keeps the Format column buttons clear of the neighbouring resize handles", (
   // And the left-aligned array's button ends before its own handle
   const arr = getComputedStyle(formatButton("Format column arr"))
   expect(toPx(arr.right)).toBeGreaterThan(reach)
+})
+
+it("sizes a formatted column to its formatted text, and back to the raw value when cleared", () => {
+  // Given one result: a DOUBLE to format, the same DOUBLE left raw, and the
+  // formatted text as a VARCHAR control
+  const formattedText = "USD 1,234,567.00 per unit"
+  const dataSource = inMemoryDataSource(
+    [
+      { name: "v", type: "DOUBLE" },
+      { name: "x", type: "DOUBLE" },
+      { name: "w", type: "VARCHAR" },
+    ],
+    [[1234567, 1234567, formattedText]],
+    -1,
+  )
+  const grid = (columnFormats?: ColumnFormats) => (
+    <ResultGrid
+      dataSource={dataSource}
+      maxColumnWidth="auto"
+      columnFormats={columnFormats}
+    />
+  )
+  const cell = (column: number) => {
+    const el = document.querySelector<HTMLElement>(
+      `[role="gridcell"][aria-colindex="${column}"]`,
+    )
+    if (!el) throw new Error(`no cell in column ${column}`)
+    return { text: el.textContent, width: parseFloat(el.style.width) }
+  }
+  const { rerender } = renderComponent(grid())
+  // 25 chars at the 9.6px fallback advance + 12px padding + 1px border + 4px safety
+  const formattedWidth = Math.ceil(25 * 9.6) + 12 + 1 + 4
+  expect(cell(3).width).toBe(formattedWidth)
+  const rawWidth = cell(2).width
+  expect(cell(1).width).toBe(rawWidth)
+  expect(rawWidth).toBeLessThan(formattedWidth)
+
+  // When the user formats v on the same result
+  rerender(grid({ v: { decimals: 2, prefix: "USD ", suffix: " per unit" } }))
+
+  // Then v is as wide as its formatted text needs, and x keeps its raw width
+  expect(cell(1)).toEqual({ text: formattedText, width: formattedWidth })
+  expect(cell(2).width).toBe(rawWidth)
+
+  // When the format is cleared
+  rerender(grid({}))
+
+  // Then v returns to the raw value's width
+  expect(cell(1)).toEqual({ text: "1234567.0", width: rawWidth })
 })

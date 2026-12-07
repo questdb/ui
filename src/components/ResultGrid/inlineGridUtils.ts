@@ -1,8 +1,10 @@
 import type { ColumnDefinition } from "../../utils/questdb/types"
 import {
   formatsNumbers,
+  formatTargetOf,
   formatValue,
   type ColumnFormat,
+  type ColumnFormats,
 } from "../../utils/formats/columnFormat"
 import type { CellValue, MaxColumnWidth, ResultGridRow } from "./types"
 import { theme } from "../../theme"
@@ -63,6 +65,12 @@ let truncatedArrayCache = new WeakMap<
   { columnWidth: number; formatted: string }
 >()
 let sampledWidthCache = new WeakMap<ResultGridRow[], number[]>()
+// A dataset's widths under the formats last measured for it, keyed by those
+// formats, so editing or clearing a format re-measures.
+let formattedWidthCache = new WeakMap<
+  ResultGridRow[],
+  { key: string; widths: number[] }
+>()
 
 // Safari resolves the canvas font at assignment time, so a face that finishes
 // loading afterwards is only picked up once the font is reassigned.
@@ -72,6 +80,7 @@ export const invalidateMeasuredFont = (): void => {
   asciiCellAdvances = undefined
   truncatedArrayCache = new WeakMap()
   sampledWidthCache = new WeakMap()
+  formattedWidthCache = new WeakMap()
 }
 
 const measureTextWidth = (text: string, font: string): number => {
@@ -265,24 +274,22 @@ const sampleRowCount = (columnCount: number): number =>
     ),
   )
 
-// Sampling is container-independent so it runs once per result; the
-// container-driven cap is applied separately by clampColumnWidths. Results are
-// cached per dataset reference, so a placeholder and the grid it swaps into
-// measure once between them and a remount never re-measures. Datasets are
-// immutable result payloads — a caller mutating one in place would read a
-// stale width.
-export const sampleColumnWidths = (
+// Each column's width from its header and sampled cells. A column with a
+// text format is measured as the grid shows it; any other column reuses
+// `rawWidths` when given.
+const measureColumnWidths = (
   columns: ColumnDefinition[],
   dataset: ResultGridRow[],
+  textFormats: (ColumnFormat | undefined)[],
+  rawWidths?: number[],
 ): number[] => {
-  const cached = sampledWidthCache.get(dataset)
-  if (cached) return cached
-
   const rowBudget = sampleRowCount(columns.length)
   const rows =
     dataset.length > rowBudget ? dataset.slice(0, rowBudget) : dataset
 
-  const widths = columns.map((col, colIdx) => {
+  return columns.map((col, colIdx) => {
+    const format = textFormats[colIdx]
+    if (!format && rawWidths) return rawWidths[colIdx]
     const isArray = isArrayColumn(col)
     const headerTextPx = Math.max(
       measureTextWidth(col.name, HEADER_NAME_FONT),
@@ -295,9 +302,11 @@ export const sampleColumnWidths = (
 
     for (const row of rows) {
       const val = row[colIdx]
-      const formatted = isArray
-        ? formatArrayValue(val, col)
-        : formatCellValue(val, col)
+      const formatted = format
+        ? gridCellDisplay(val, col, format).text
+        : isArray
+          ? formatArrayValue(val, col)
+          : formatCellValue(val, col)
       const measured =
         formatted.length > MAX_MEASURE_CHARS
           ? formatted.slice(0, MAX_MEASURE_CHARS)
@@ -312,8 +321,50 @@ export const sampleColumnWidths = (
     }
     return Math.min(width, MAX_SAMPLED_WIDTH_PX)
   })
+}
 
-  sampledWidthCache.set(dataset, widths)
+// Sampling is container-independent so it runs once per result; the
+// container-driven cap is applied separately by clampColumnWidths. Results are
+// cached per dataset reference, so a placeholder and the grid it swaps into
+// measure once between them and a remount never re-measures. Datasets are
+// immutable result payloads — a caller mutating one in place would read a
+// stale width.
+//
+// A column whose format rewrites its numbers is sized by the text the grid
+// shows. Like GridCell, a format saved under the name of a column it cannot
+// format is ignored. Formatted widths are cached per dataset under the formats
+// measured, so editing or clearing a format re-measures; a result without a
+// text format keeps the raw widths and their cache.
+export const sampleColumnWidths = (
+  columns: ColumnDefinition[],
+  dataset: ResultGridRow[],
+  formats?: ColumnFormats,
+): number[] => {
+  const textFormats = formats
+    ? columns.map((col) => {
+        const format = formats?.[col.name]
+        return formatsNumbers(format) && formatTargetOf(col.type) !== null
+          ? format
+          : undefined
+      })
+    : []
+  if (!textFormats.some(Boolean)) {
+    const cached = sampledWidthCache.get(dataset)
+    if (cached) return cached
+    const widths = measureColumnWidths(columns, dataset, textFormats)
+    sampledWidthCache.set(dataset, widths)
+    return widths
+  }
+  const key = JSON.stringify(textFormats)
+  const cached = formattedWidthCache.get(dataset)
+  if (cached?.key === key) return cached.widths
+  const widths = measureColumnWidths(
+    columns,
+    dataset,
+    textFormats,
+    sampledWidthCache.get(dataset),
+  )
+  formattedWidthCache.set(dataset, { key, widths })
   return widths
 }
 

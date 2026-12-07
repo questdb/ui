@@ -12,6 +12,7 @@ import {
 import { pickLiteral, type Pick } from "../interactions/selection"
 import { StatTiles, statTiles } from "./StatTiles"
 import type { StatementRows } from "./statementRows"
+import { sparklinePointsOf } from "../../../../components/ResultGrid/cellVisuals"
 
 function renderSeries(
   calculation: StatCalculation,
@@ -164,4 +165,56 @@ it("gives SQL NULL and literal placeholder tiles different accessible labels", (
     "null",
     "'(null)'",
   ])
+})
+
+it("keeps each array reading at its own place across the tile, as the grid does", () => {
+  // Given ARRAY histories whose NaN elements arrive as null: gaps before,
+  // between and after the readings, and one with a single reading
+  const gaps = [null, 1, null, null, 5, 5, null, 3, null]
+  const visual: VisualConfig = {
+    type: "stat",
+    columns: { label: "site", value: "latest", sparkline: "history" },
+  }
+  const read = statTiles(visual, [
+    {
+      columns: [
+        { name: "site", type: "SYMBOL" },
+        { name: "latest", type: "DOUBLE" },
+        { name: "history", type: "ARRAY", dim: 1, elemType: "DOUBLE" },
+      ],
+      rows: [
+        ["A", 3, gaps],
+        ["B", 4, [null, 4, null]],
+      ],
+    },
+  ])
+  const points = (value: string | null | undefined) =>
+    (value ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((point) => point.split(",").map(Number))
+
+  // When the tiles draw their sparklines
+  renderComponent(<StatTiles visual={visual} read={read} formats={{}} />)
+  const [gapped, single] = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-hook="stat-tile"]'),
+  )
+
+  // Then x is the array position over 8 slots, and y stays in the tile's
+  // band: 28 - (v - 1) / (5 - 1) * 26
+  const drawn = points(gapped.querySelector("polyline")?.getAttribute("points"))
+  expect(drawn).toEqual([
+    [12.5, 28],
+    [50, 2],
+    [62.5, 2],
+    [87.5, 15],
+  ])
+  // And the grid cell draws the same array at the same x positions
+  expect(drawn.map(([x]) => x)).toEqual(
+    points(sparklinePointsOf(gaps)).map(([x]) => x),
+  )
+  // And a single reading draws no line and keeps the centred layout
+  expect(single.querySelector("svg")).toBeNull()
+  expect(getComputedStyle(single).justifyContent).toBe("center")
 })

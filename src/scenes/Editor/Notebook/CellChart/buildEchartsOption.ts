@@ -2457,7 +2457,9 @@ export const withZoomDensity = (
 ): EChartsOption => {
   if (option.xAxis == null) return option
   const typeOf = (axis: unknown) =>
-    (Array.isArray(axis) ? axis[0] : axis) as { type?: string } | undefined
+    (Array.isArray(axis) ? axis[0] : axis) as
+      | { type?: string; axisLabel?: { formatter?: unknown } }
+      | undefined
   // Bars lying down zoom along their rows, by wheel only.
   if (
     typeOf(option.xAxis)?.type === "value" &&
@@ -2474,6 +2476,10 @@ export const withZoomDensity = (
   const own = (Array.isArray(option.dataZoom) ? option.dataZoom : []).find(
     (z) => (z as { type?: string }).type === "inside",
   )
+  // A notebook category axis shows decoded keys; so does its slider.
+  const x = typeOf(option.xAxis)
+  const decodesX =
+    x?.type === "category" && x.axisLabel?.formatter === categoryLabelOfKey
   return {
     ...option,
     grid: {
@@ -2490,6 +2496,11 @@ export const withZoomDensity = (
         height: SLIDER_HEIGHT,
         bottom: SLIDER_BOTTOM,
         textStyle: { fontSize: CHART_FONT_SIZE },
+        // Without a window value, ECharts passes an empty label.
+        ...(decodesX && {
+          labelFormatter: (_: number, key: string) =>
+            key === "" ? "" : categoryLabelOfKey(key),
+        }),
       },
     ],
   }

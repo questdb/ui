@@ -407,11 +407,11 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const virtualRowCount = Math.min(rowCount, MAX_VIRTUAL_ROWS)
 
     // Measuring the sampled cells is the expensive part, so it runs once per
-    // result — and once more if the webfont finishes loading after a
-    // fallback-font measurement.
+    // result and set of number formats — and once more if the webfont
+    // finishes loading after a fallback-font measurement.
     const sampledWidths = useMemo(
-      () => sampleColumnWidths(columns, sampleRows),
-      [columns, sampleRows, fontsReady],
+      () => sampleColumnWidths(columns, sampleRows, columnFormats),
+      [columns, sampleRows, columnFormats, fontsReady],
     )
 
     const cappedWidths = useMemo(

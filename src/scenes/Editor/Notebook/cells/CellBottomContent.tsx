@@ -179,6 +179,7 @@ export const CellBottomContent: React.FC<Props> = ({
         activeResult={slots[frame.activeSlotIndex]?.result ?? undefined}
         bufferId={bufferId}
         cellId={cell.id}
+        formats={cell.formats}
       />
     )
   }
@@ -190,5 +191,12 @@ export const CellBottomContent: React.FC<Props> = ({
       </PaneEmptyState>
     )
   }
-  return <GridShimmer statementCount={0} bufferId={bufferId} cellId={cell.id} />
+  return (
+    <GridShimmer
+      statementCount={0}
+      bufferId={bufferId}
+      cellId={cell.id}
+      formats={cell.formats}
+    />
+  )
 }

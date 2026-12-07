@@ -42,7 +42,10 @@ type Tile = {
   value: unknown
   change: number | null
   spark: number[]
+  // Where each spark value sits across the tile: a series reading's time,
+  // or an array element's position, with `extent` the array's last position.
   times?: number[]
+  extent?: number
 }
 
 const Grid = styled.div<{ $count: number; $compact: boolean }>`
@@ -159,19 +162,24 @@ const Spark = styled.svg`
 
 const sparklineGeometryCache = new WeakMap<number[], string>()
 
+// x follows `times` when given: from the first time to the last, or from 0
+// to `extent` for array positions, so NULLs at either end of an array keep
+// their width as in the grid's sparkline.
 export const sparklineGeometry = (
   values: number[],
   times?: number[],
+  extent?: number,
 ): string => {
   const cached = sparklineGeometryCache.get(values)
   if (!times && cached !== undefined) return cached
   const sample = sparklineSample(values)
   if (!sample) return ""
   const { indexes, scale, min, span } = sample
-  const duration = times ? times[times.length - 1] - times[0] : 0
+  const start = times && extent === undefined ? times[0] : 0
+  const duration = times ? (extent ?? times[times.length - 1]) - start : 0
   const x = (i: number) =>
     times && duration > 0
-      ? (times[i] - times[0]) / duration
+      ? (times[i] - start) / duration
       : i / (values.length - 1)
   const points = indexes
     .map(
@@ -186,18 +194,23 @@ export const sparklineGeometry = (
 const Sparkline = ({
   values,
   times,
+  extent,
   color,
 }: {
   values: number[]
   times?: number[]
+  extent?: number
   color: string
 }) => {
   const id = useMemo(() => `spark-${Math.random().toString(36).slice(2)}`, [])
   const points = useMemo(
-    () => sparklineGeometry(values, times),
-    [values, times],
+    () => sparklineGeometry(values, times, extent),
+    [values, times, extent],
   )
   if (!points) return null
+  // The fill closes under the line's own ends, leaving NULL ends empty.
+  const firstX = points.slice(0, points.indexOf(","))
+  const lastX = points.slice(points.lastIndexOf(" ") + 1).split(",")[0]
   return (
     <Spark viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden>
       <defs>
@@ -206,7 +219,10 @@ const Sparkline = ({
           <stop offset="100%" stopColor={color} stopOpacity="0" />
         </linearGradient>
       </defs>
-      <polygon points={`0,30 ${points} 100,30`} fill={`url(#${id})`} />
+      <polygon
+        points={`${firstX},30 ${points} ${lastX},30`}
+        fill={`url(#${id})`}
+      />
       <polyline
         points={points}
         fill="none"
@@ -356,7 +372,7 @@ function seriesTiles(
     }
     const change =
       options.showChange && readings.length > 1 && first.value !== 0
-        ? (last.value - first.value) / first.value
+        ? (last.value - first.value) / Math.abs(first.value)
         : null
     tiles.push({
       label: groupIdx < 0 ? valueName : categoryLabel(group),
@@ -466,15 +482,24 @@ export const statTiles = (
     const label =
       labelIdx >= 0 ? toLabel(row[labelIdx]) : rows.columns[valueIdx].name
     const history = row[historyIndex]
+    // Each reading keeps its place in the array, as in the grid's sparkline.
+    const spark: number[] = []
+    const times: number[] = []
+    const samples: unknown[] = Array.isArray(history) ? history : []
+    samples.forEach((sample, position) => {
+      const n = toNumber(sample)
+      if (n === null) return
+      spark.push(n)
+      times.push(position)
+    })
     return {
       label,
       pick: pickOf(visual.source ?? 0, [index], labelIdx),
       caption: captionIdx >= 0 ? toLabel(row[captionIdx]) : null,
       value: row[valueIdx],
       change: changeIdx >= 0 ? toNumber(row[changeIdx]) : null,
-      spark: Array.isArray(history)
-        ? history.map(toNumber).filter((n): n is number => n !== null)
-        : [],
+      spark,
+      ...(spark.length > 1 && { times, extent: samples.length - 1 }),
     }
   })
   const limitNotice = statTileLimitNotice(rows.rows.length)
@@ -563,6 +588,7 @@ export const StatTiles = ({
               <Sparkline
                 values={tile.spark}
                 times={tile.times}
+                extent={tile.extent}
                 color={sparkColor}
               />
               <Label title={tile.label}>
