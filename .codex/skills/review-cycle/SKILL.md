@@ -435,6 +435,8 @@ Run one review in <absolute repo path>. Read its
   --build-cache=<absolute BUILD_CACHE>
   [--prior=<comma-separated earlier reports, level 2 only>]
   [--fresh, level 3 only]
+Use review-pr's discovery cap and role selection for the requested level;
+the cycle does not impose a separate discovery cap.
 You are the review's parent: launch and await its native agents as the
 skill specifies. Write to <assigned absolute output directory> (for
 `--fresh`, a separate directory with no cycle history):

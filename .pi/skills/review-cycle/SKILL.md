@@ -410,6 +410,8 @@ it with these arguments:
   --build-cache=<absolute BUILD_CACHE>
   [--prior=<comma-separated earlier reports, level 2 only>]
   [--fresh, level 3 only]
+Use review-pr's discovery cap and role selection for the requested level;
+the cycle does not impose a separate discovery cap.
 You are the review's parent: launch its agents yourself, each with
 async: false. Write your files to <assigned absolute output directory>
 (separate from the ledger and other reports with `--fresh`):
