@@ -10,6 +10,7 @@ import type { StatementSlotView } from "./statementSlotView"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { useResultTrendStore } from "./ResultTrendContext"
 
 type Props = {
   slots: StatementSlotView[]
@@ -52,6 +53,8 @@ export const InlineResultTable: React.FC<Props> = ({
 }) => {
   const activeSlot = slots[activeSlotIndex] ?? slots[0]
   const activeResult = activeSlot?.result
+  const trendStore = useResultTrendStore()
+  const trend = activeSlot && trendStore.get(cellId, activeSlot.key)
   const isMultiQuery = slots.length > 1
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
@@ -100,6 +103,9 @@ export const InlineResultTable: React.FC<Props> = ({
           onYieldFocus={onYieldFocus}
           viewportStore={viewportStore}
           highlightConfig={highlightConfig}
+          newRowsExpired={
+            trend?.result === activeResult && trend?.newRowsExpired === true
+          }
           cellColumns={cellColumns}
           refreshIntervalMs={refreshIntervalMs}
           formats={formats}

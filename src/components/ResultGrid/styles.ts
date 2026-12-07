@@ -267,6 +267,7 @@ type CellProps = {
   $frozen?: boolean
   $highlightColor: HighlightColorToken | undefined
   $highlightBlend: HighlightBlend | undefined
+  $highlightUnderlay?: CellHighlight["underlay"]
   $highlightMode: "temporary" | "always" | undefined
   $flashParity: 0 | 1
 }
@@ -278,19 +279,24 @@ const cellBackground = ({
   $frozen,
   $highlightColor,
   $highlightBlend,
+  $highlightUnderlay,
   $highlightMode,
   theme,
 }: CellProps & { theme: DefaultTheme }) => {
   const layers: string[] = []
   if ($highlightMode === "temporary") layers.push(tint("var(--grid-flash)"))
-  if ($highlightColor !== undefined && $highlightMode === "always") {
+  const permanent =
+    $highlightMode === "always" && $highlightColor !== undefined
+      ? { color: $highlightColor, blend: $highlightBlend }
+      : $highlightUnderlay
+  if (permanent) {
     layers.push(
       tint(
         highlightColor(
           theme,
-          $highlightColor,
+          permanent.color,
           HIGHLIGHT_STATIC_OPACITY,
-          $highlightBlend,
+          permanent.blend,
         ),
       ),
     )

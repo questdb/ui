@@ -175,12 +175,12 @@ const GridCell = React.memo(function GridCell({
   const tone = loaded ? toneOf(rawValue, format) : undefined
   const toneCss = tone ? columnToneColor(tone, theme.color) : undefined
   const textTone = toneTextColor(tone, theme.color) ?? toneCss
-  const highlightMode =
-    highlight === undefined
-      ? undefined
-      : highlight.display === "temporary" && !prefersReducedMotion()
-        ? "temporary"
-        : "always"
+  const flashes = highlight?.display === "temporary" && !prefersReducedMotion()
+  const tint =
+    highlight?.display === "temporary" && !flashes
+      ? (highlight.underlay ?? highlight)
+      : highlight
+  const highlightMode = tint ? (flashes ? "temporary" : "always") : undefined
   // The flash is timed from the result, not from the mount: a cell that
   // mounts later joins partway through, or past the end and shows nothing.
   // Fixed per result so a re-render, such as a click, does not move it.
@@ -200,7 +200,7 @@ const GridCell = React.memo(function GridCell({
       data-frozen={frozen ? "true" : undefined}
       data-timestamp={isDesignatedTimestamp ? "true" : undefined}
       data-highlight={highlightMode}
-      data-highlight-color={highlight?.color}
+      data-highlight-color={tint?.color}
       data-direction={direction}
       style={{
         position: frozen ? "sticky" : "absolute",
@@ -219,8 +219,9 @@ const GridCell = React.memo(function GridCell({
       $isActive={isActive}
       $isPulsing={isPulsing}
       $frozen={frozen}
-      $highlightColor={highlight?.color}
-      $highlightBlend={highlight?.blend}
+      $highlightColor={tint?.color}
+      $highlightBlend={tint?.blend}
+      $highlightUnderlay={flashes ? highlight?.underlay : undefined}
       $highlightMode={highlightMode}
       $flashParity={flashParity}
       onClick={() => onCellClick(rowIndex, colIndex)}

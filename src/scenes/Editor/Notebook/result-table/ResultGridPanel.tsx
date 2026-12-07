@@ -74,6 +74,7 @@ type Props = {
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
+  newRowsExpired?: boolean
   // Every column any result of the cell has, for the rule pickers.
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
@@ -122,6 +123,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
   onYieldFocus,
   viewportStore,
   highlightConfig: savedHighlightConfig,
+  newRowsExpired = false,
   cellColumns,
   refreshIntervalMs,
   formats,
@@ -223,8 +225,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
         dataset: data.dataset,
         config: highlightConfig,
         previous,
+        newRowsExpired,
       }),
-    [data, highlightConfig, previous, re2Ready],
+    [data, highlightConfig, previous, newRowsExpired, re2Ready],
   )
   // The row a click selected: its column holds the variable's value.
   const settings = useNotebookSettings()

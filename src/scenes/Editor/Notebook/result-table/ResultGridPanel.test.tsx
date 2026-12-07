@@ -7,7 +7,11 @@ import { lightTheme } from "../../../../theme"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { CellValue } from "../../../../components/ResultGrid/types"
-import type { DqlQueryResult } from "../../../../store/notebook"
+import type {
+  CellResult,
+  DqlQueryResult,
+  NotebookCell,
+} from "../../../../store/notebook"
 import {
   ResultGrid,
   inMemoryDataSource,
@@ -17,6 +21,12 @@ import { ResultGridPanel } from "./ResultGridPanel"
 import { ResultTrendProvider } from "./ResultTrendContext"
 import { createResultTrendStore } from "./resultTrendStore"
 import { createResultGridViewportStore } from "./resultGridViewportStore"
+import { CellRefreshEngine } from "../cellRefresh/cellRefreshEngine"
+import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
+import { InlineResultTable } from "./InlineResultTable"
+import { captureResultTrends } from "./resultTrendCapture"
+import { buildStatementSlotViews } from "./statementSlotView"
+import * as motionPreference from "../../../../utils/prefersReducedMotion"
 
 const notebook = vi.hoisted(() => ({
   actions: {} as Record<string, unknown>,
@@ -25,6 +35,10 @@ const notebook = vi.hoisted(() => ({
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => notebook.actions,
   useNotebookSettings: () => notebook.state.settings,
+}))
+
+vi.mock("../persistCellSnapshot", () => ({
+  persistCellSnapshot: vi.fn().mockResolvedValue(true),
 }))
 
 vi.hoisted(() => {
@@ -269,6 +283,250 @@ describe("dashboard grid", () => {
       }
     },
   )
+
+  it.each([false, true])(
+    "keeps a permanent threshold with a new-row flash (reduced motion: %s)",
+    (reducedMotion) => {
+      // Given a new-row flash and a permanent price rule
+      vi.useFakeTimers({ toFake: ["Date"] })
+      const motion = vi
+        .spyOn(motionPreference, "prefersReducedMotion")
+        .mockReturnValue(reducedMotion)
+      try {
+        const store = createResultTrendStore()
+        const viewportStore = createResultGridViewportStore()
+        const config: HighlightConfig = {
+          identityColumns: ["symbol"],
+          rules: [
+            {
+              id: "new",
+              kind: "newRow",
+              enabled: true,
+              color: "dataSeries9",
+              display: "temporary",
+            },
+            {
+              id: "over",
+              kind: "value",
+              target: { kind: "column", name: "price" },
+              condition: { op: "gt", value: 10 },
+              appliesTo: "cell",
+              enabled: true,
+              color: "dataNegative",
+              display: "always",
+            },
+          ],
+        }
+        const first = frame([["A", 1]])
+        const next = frame([
+          ["A", 1],
+          ["B", 20],
+        ])
+        store.capture("grid", "trades", first, ["symbol"], {
+          at: 0,
+          restored: false,
+        })
+        store.capture("grid", "trades", next, ["symbol"], {
+          at: 1000,
+          restored: false,
+        })
+
+        // When the row mounts after its flash has already faded
+        vi.setSystemTime(2000)
+        renderComponent(
+          <ThemeProvider theme={lightTheme}>
+            <ResultTrendProvider value={store}>
+              <ResultGridPanel
+                data={next}
+                statementKey="trades"
+                runToken={1}
+                cellId="grid"
+                bufferId={1}
+                isFocused={false}
+                isRunning={false}
+                onReRun={() => undefined}
+                onYieldFocus={() => undefined}
+                cellColumns={columns}
+                viewportStore={viewportStore}
+                highlightConfig={config}
+                refreshIntervalMs={1000}
+              />
+            </ResultTrendProvider>
+          </ThemeProvider>,
+        )
+
+        // Then the threshold tint is under the flash layer on the price alone
+        const backgroundOf = (cell: HTMLElement) =>
+          Array.from(document.styleSheets)
+            .flatMap((sheet) => Array.from(sheet.cssRules))
+            .find(
+              (rule) =>
+                rule instanceof CSSStyleRule &&
+                cell.matches(rule.selectorText) &&
+                rule.style.background.includes("var(--grid-flash)"),
+            )?.cssText
+        const price = screen.getByRole("gridcell", { name: "20.0" })
+        if (reducedMotion) {
+          expect(price).toHaveAttribute("data-highlight", "always")
+          expect(price).toHaveAttribute("data-highlight-color", "dataNegative")
+          return
+        }
+        expect(price).toHaveAttribute("data-highlight-color", "dataSeries9")
+        expect(price.style.animationDelay).toBe("-1000ms")
+        expect(backgroundOf(price)).toContain(
+          `${lightTheme.color.dataNegative} 30%`,
+        )
+        expect(
+          backgroundOf(screen.getByRole("gridcell", { name: "B" })),
+        ).not.toContain(`${lightTheme.color.dataNegative} 30%`)
+      } finally {
+        vi.useRealTimers()
+        motion.mockRestore()
+      }
+    },
+  )
+
+  it("clears a new-row mark after an unchanged successful poll without replacing the result", async () => {
+    // Given a polling grid configured to mark rows until the next refresh
+    vi.useFakeTimers()
+    vi.setSystemTime(5000)
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false)
+    const initial = frame([["A", 1]])
+    const arrived = frame([
+      ["A", 1],
+      ["B", 20],
+    ])
+    const later = frame([...arrived.dataset, ["C", 30]])
+    const executeSingle = vi
+      .fn()
+      .mockResolvedValueOnce(arrived)
+      .mockResolvedValueOnce({
+        ...arrived,
+        type: "error",
+        error: "Query failed",
+      })
+      .mockResolvedValueOnce(arrived)
+      .mockResolvedValue(later)
+    const key = statementKeysFor([initial.query])[0]
+    const config: HighlightConfig = {
+      identityColumns: ["symbol"],
+      rules: [
+        {
+          id: "new",
+          kind: "newRow",
+          enabled: true,
+          color: "dataSeries9",
+          display: "always",
+        },
+      ],
+    }
+    let cell: NotebookCell = {
+      id: "grid",
+      position: 0,
+      value: initial.query,
+      autoRefresh: "1s",
+      highlightConfig: config,
+      result: { timestamp: 0, activeResultIndex: 0, results: [initial] },
+    }
+    const store = createResultTrendStore()
+    const restored = new WeakSet<CellResult>()
+    captureResultTrends(store, restored, [], [cell])
+    const setCellResult = vi.fn((_: string, result: CellResult | undefined) => {
+      const next = { ...cell, result }
+      captureResultTrends(store, restored, [cell], [next])
+      cell = next
+    })
+    const engine = new CellRefreshEngine(
+      1,
+      () => ({
+        executeSingle,
+        validateWithGlobals: () =>
+          Promise.resolve({ query: initial.query, columns: [], timestamp: 0 }),
+        getCellResult: () => cell.result,
+        setCellResult,
+        onUnchangedGridResult: store.expireNewRows,
+        isDrawCell: () => false,
+        isCellRunning: () => false,
+        resultLoadStatus: () => "loaded",
+        subscribeResultLoad: () => () => undefined,
+        requestResultLoad: () => undefined,
+        noteResultMissing: () => undefined,
+        reviveResultLoad: () => undefined,
+        onSnapshotPersisted: () => undefined,
+      }),
+      { initialFetchJitterMs: 0 },
+    )
+    const viewportStore = createResultGridViewportStore()
+    const noop = () => undefined
+    const panel = () => (
+      <ResultTrendProvider value={store}>
+        <InlineResultTable
+          slots={buildStatementSlotViews(
+            deriveStatementFrame([initial.query], cell.result)!,
+            engine.getState("grid"),
+          )}
+          activeSlotIndex={0}
+          runToken={0}
+          cellId="grid"
+          bufferId={1}
+          isFocused={false}
+          isRunning={false}
+          onTabChange={noop}
+          onCancelQuery={noop}
+          onReRun={noop}
+          onYieldFocus={noop}
+          viewportStore={viewportStore}
+          highlightConfig={config}
+          cellColumns={columns}
+          refreshIntervalMs={1000}
+        />
+      </ResultTrendProvider>
+    )
+    try {
+      engine.attach()
+      engine.setVisible("grid", true)
+      engine.sync([cell])
+      await vi.advanceTimersByTimeAsync(0)
+      const { rerender } = renderComponent(panel())
+      expect(screen.getByRole("gridcell", { name: "B" })).toHaveAttribute(
+        "data-highlight",
+        "always",
+      )
+      const displayed = cell.result
+
+      // A failed poll neither confirms the displayed rows nor removes their mark
+      await vi.advanceTimersByTimeAsync(1000)
+      rerender(panel())
+      expect(engine.getState("grid")?.slotErrors.get(key)).toBe("Query failed")
+      expect(screen.getByRole("gridcell", { name: "B" })).toHaveAttribute(
+        "data-highlight",
+        "always",
+      )
+
+      // When a successful poll verifies the same rows
+      await vi.advanceTimersByTimeAsync(1000)
+      rerender(panel())
+
+      // Then it removes the mark and keeps the existing grid result
+      expect(engine.getState("grid")?.slotVerifiedAt.get(key)).toBe(7000)
+      expect(cell.result).toBe(displayed)
+      expect(setCellResult).toHaveBeenCalledOnce()
+      expect(screen.getByRole("gridcell", { name: "B" })).not.toHaveAttribute(
+        "data-highlight",
+      )
+
+      // A later result can still mark its own newly arrived rows
+      await vi.advanceTimersByTimeAsync(1000)
+      rerender(panel())
+      expect(screen.getByRole("gridcell", { name: "C" })).toHaveAttribute(
+        "data-highlight",
+        "always",
+      )
+    } finally {
+      engine.destroy()
+      vi.useRealTimers()
+    }
+  })
 
   it("does not replay the grid's last flash when its released result is read back", () => {
     vi.useFakeTimers({ toFake: ["Date"] })

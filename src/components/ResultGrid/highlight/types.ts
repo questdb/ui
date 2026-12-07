@@ -110,10 +110,15 @@ export type HighlightConfig = {
 
 // `blend` mixes `color` toward another hue by `ratio` (0 = color, 1 = the
 // other hue); only a gradient fill sets it.
-export type CellHighlight = {
+type HighlightTint = {
   color: HighlightColorToken
-  display: HighlightDisplay
   blend?: { color: HighlightColorToken; ratio: number }
+}
+
+export type CellHighlight = HighlightTint & {
+  display: HighlightDisplay
+  // The regular permanent tint visible beneath a temporary new-row flash.
+  underlay?: HighlightTint
 }
 
 export type CellDirection = "up" | "down"

@@ -40,6 +40,7 @@ const Fixture = ({
   stored,
   formats = { v: { decimals: 1 } },
   focus,
+  defaultIdentity = ["k"],
   columns = [
     { name: "k", type: "STRING" },
     { name: "v", type: "LONG" },
@@ -51,6 +52,7 @@ const Fixture = ({
   stored?: HighlightConfig
   formats?: ColumnFormats
   focus?: { section: string; column?: string }
+  defaultIdentity?: string[]
   columns?: { name: string; type: string }[]
 }) => {
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null)
@@ -80,7 +82,7 @@ const Fixture = ({
           formats={formats}
           samples={{ v: 12 }}
           focus={focus}
-          defaultIdentity={["k"]}
+          defaultIdentity={defaultIdentity}
           variables={[{ name: "sym", value: "'BTC'" }]}
           duplicateCountOf={() => 0}
           onSave={onSave}
@@ -328,6 +330,54 @@ describe("highlight settings validation", () => {
       }),
     )
   })
+
+  it.each([false, true])(
+    "only saves a new disabled marker if its appearance changed (custom: %s)",
+    async (custom) => {
+      // Given a numeric-only result with no inferred or saved identity
+      const onSave = vi.fn()
+      renderComponent(
+        <Fixture
+          saved={{ identityColumns: [], rules: [] }}
+          defaultIdentity={[]}
+          columns={[{ name: "v", type: "LONG" }]}
+          onSave={onSave}
+        />,
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+
+      // When the user toggles the marker on and back off before saving
+      const mark = await screen.findByRole("checkbox", {
+        name: "Mark new rows",
+      })
+      await userEvent.click(mark)
+      if (custom) {
+        await userEvent.click(
+          screen.getByRole("button", { name: "Edit Mark new rows" }),
+        )
+        await userEvent.click(
+          screen.getByRole("button", { name: /^Display: Flash/ }),
+        )
+        await userEvent.click(
+          screen.getByRole("menuitemradio", { name: "Until next refresh" }),
+        )
+      }
+      await userEvent.click(mark)
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+      // Then only an intentional appearance change becomes saved settings
+      await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+      const { highlight } = (onSave.mock.calls[0] as [GridSettingsSave])[0]
+      if (custom) {
+        expect(highlight).toMatchObject({
+          identityColumns: [],
+          rules: [{ kind: "newRow", enabled: false, display: "always" }],
+        })
+      } else {
+        expect(highlight).toBeNull()
+      }
+    },
+  )
 
   it("checks a new variable edited during validation again before it saves", async () => {
     // Given a drawer with a new variable and a database that answers late

@@ -291,6 +291,17 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
 
   const updateMarkRule = (next: DraftRule) => {
     if (next.kind !== "newRow") return
+    // An untouched, disabled default has nothing to save. Materializing it
+    // would turn the inferred identity into an explicit saved setting.
+    if (
+      !next.enabled &&
+      next.color === DEFAULT_MARK_RULE.color &&
+      next.display === DEFAULT_MARK_RULE.display &&
+      !savedConfig?.rules.some((rule) => rule.kind === "newRow")
+    ) {
+      if (markRule) setRules(listedRules)
+      return
+    }
     setRules([{ ...next, id: markRule?.id ?? createRuleId() }, ...listedRules])
   }
 

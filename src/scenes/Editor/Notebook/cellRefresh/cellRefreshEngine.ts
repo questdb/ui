@@ -5,6 +5,7 @@ import { sleep } from "../../../../utils/sleep"
 import type {
   AutoRefresh,
   CellResult,
+  DqlQueryResult,
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
@@ -114,6 +115,11 @@ export type CellRefreshDeps = {
   ) => Promise<ValidateQueryResult>
   setCellResult: (cellId: string, result: CellResult | undefined) => void
   getCellResult: (cellId: string) => CellResult | null | undefined
+  onUnchangedGridResult?: (
+    cellId: string,
+    key: StatementKey,
+    result: DqlQueryResult,
+  ) => void
   // The variable values a statement reads now, and a result was read with.
   statementBinding?: (sql: string) => string | undefined
   resultBinding?: (result: SingleQueryResult) => string | undefined
@@ -1702,8 +1708,11 @@ export class CellRefreshEngine {
               const unchanged =
                 previous !== undefined &&
                 resultsEquivalent([toExecResult(previous)], [exec])
-              if (!unchanged || this.bindingChanged(previous, exec))
+              if (!unchanged || this.bindingChanged(previous, exec)) {
                 this.commitSlotResult(entry, key, exec)
+              } else if (previous.type === "dql") {
+                deps.onUnchangedGridResult?.(entry.cellId, key, previous)
+              }
               this.settleSlotSuccess(entry, key)
             }
           } catch (e) {

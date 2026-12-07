@@ -715,6 +715,7 @@ export const NotebookProvider: React.FC<{
           : undefined,
       getCellResult: (cellId) =>
         store.cellsRef.current.find((c) => c.id === cellId)?.result,
+      onUnchangedGridResult: resultTrendStore.expireNewRows,
       isDrawCell: (cellId) =>
         store.cellsRef.current.find((c) => c.id === cellId)?.mode === "draw",
       isCellRunning: execution.isCellRunning,

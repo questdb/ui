@@ -1128,7 +1128,7 @@
         "highlight_config": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "description": "Highlight rules for the cell's result grids. Rules evaluate top-down per cell; the first match colors the background. previous rules also show an up/down glyph.",
+          "description": "Highlight rules for the cell's result grids. The first enabled newRow rule takes priority on new rows. Other rules are evaluated in list order per cell. previous rules also show an up/down glyph.",
           "properties": {
             "identity_columns": {
               "type": "array",
@@ -1164,7 +1164,7 @@
                   "applies_to": {
                     "type": ["string", "null"],
                     "enum": ["cell", "row", null],
-                    "description": "What a match colors: cell = only the matching cell, row = every cell of the row. null = cell. List order decides per cell; a row rule listed first paints the whole row, a cell rule listed first keeps its cell."
+                    "description": "What a match colors: cell = only the matching cell, row = every cell of the row. null = cell. The first matching rule in list order colors each cell among rules other than newRow."
                   },
                   "color": {
                     "type": ["string", "null"],
@@ -3090,7 +3090,7 @@
               "highlight_config": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Highlight rules for the cell's result grids, applied to every statement's grid by column name. Omitting clears the cell's rules (full PUT) — copy the current `highlight_config` from get_cell or get_notebook_state to keep them.",
+                "description": "Highlight rules for the cell's result grids, applied to every statement's grid by column name. The first enabled newRow rule takes priority on new rows. Other rules are evaluated in list order per cell. Omitting clears the cell's rules (full PUT) — copy the current `highlight_config` from get_cell or get_notebook_state to keep them.",
                 "properties": {
                   "identity_columns": {
                     "type": "array",
@@ -3126,7 +3126,7 @@
                         "applies_to": {
                           "type": ["string", "null"],
                           "enum": ["cell", "row", null],
-                          "description": "What a match colors: cell = only the matching cell, row = every cell of the row. null = cell. List order decides per cell; a row rule listed first paints the whole row, a cell rule listed first keeps its cell."
+                          "description": "What a match colors: cell = only the matching cell, row = every cell of the row. null = cell. The first matching rule in list order colors each cell among rules other than newRow."
                         },
                         "color": {
                           "type": ["string", "null"],
