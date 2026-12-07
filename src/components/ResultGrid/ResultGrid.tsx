@@ -40,6 +40,7 @@ import {
   gridCellDisplay,
 } from "./inlineGridUtils"
 import { useGridKeyboardNav } from "./useGridKeyboardNav"
+import { matchFocusedRow } from "./highlight/identityIndex"
 import {
   Cell,
   CellDirectionGlyph,
@@ -273,6 +274,9 @@ type Props = {
   // Shows a "Format column" button in each header (notebooks).
   onFormatColumn?: (column: string) => void
   runToken?: number // changes per run to reset focus/selection on the grid
+  // Reconcile keyboard focus across same-run notebook results. An empty
+  // identity clears the old target when the result changes.
+  rowIdentityColumns?: string[]
   cellHighlights?: HighlightLookup
   // Flips on every highlighted result so a repeated flash restarts.
   flashParity?: 0 | 1
@@ -348,6 +352,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       onCellActivate,
       onFormatColumn,
       runToken,
+      rowIdentityColumns,
       cellHighlights = EMPTY_HIGHLIGHT_LOOKUP,
       flashParity = 0,
       flashStartedAt = 0,
@@ -638,6 +643,38 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       scrollContextRef,
       onCellCopy,
     )
+    const previousFocusSource = useRef({
+      dataSource,
+      runToken,
+      rowIdentityColumns,
+    })
+    useLayoutEffect(() => {
+      const previous = previousFocusSource.current
+      previousFocusSource.current = { dataSource, runToken, rowIdentityColumns }
+      if (
+        rowIdentityColumns === undefined ||
+        previous.runToken !== runToken ||
+        previous.dataSource === dataSource
+      )
+        return
+      const sameIdentity =
+        previous.rowIdentityColumns?.length === rowIdentityColumns.length &&
+        rowIdentityColumns.every(
+          (name, index) => name === previous.rowIdentityColumns?.[index],
+        )
+      setFocusedCell((cell) => {
+        if (!cell || !sameIdentity) return null
+        // Notebook rows fit the indexed range, where virtual and actual
+        // positions coincide. Larger results cannot prove a unique match.
+        const row = matchFocusedRow(
+          previous.dataSource,
+          dataSource,
+          cell.row,
+          rowIdentityColumns,
+        )
+        return row === null ? null : row === cell.row ? cell : { ...cell, row }
+      })
+    }, [dataSource, runToken, rowIdentityColumns, setFocusedCell])
     const onCellActivateRef = useRef(onCellActivate)
     onCellActivateRef.current = onCellActivate
     const onCellClick = useCallback(

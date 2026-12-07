@@ -347,6 +347,7 @@ export type HighlightDraft = {
   // Whether the user changed the identity or the rules. A save that did not
   // keeps the saved highlight settings (or none) as they are.
   configEdited?: boolean
+  identityEdited?: boolean
   expandedRuleId: string | null
   // The cell's column formats, edited in the drawer's Formats section.
   formats?: ColumnFormats

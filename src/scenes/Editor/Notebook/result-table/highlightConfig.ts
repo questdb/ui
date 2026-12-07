@@ -9,20 +9,24 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   defaultIdentityColumns,
   type HighlightConfig,
+  type ResolvedHighlightConfig,
 } from "../../../../components/ResultGrid/highlight"
 import { changedSettings, type CellSettingsPatch } from "../cellSettings"
+
+export const resolveHighlightIdentity = (
+  config: HighlightConfig | undefined,
+  result: DqlQueryResult,
+): string[] =>
+  config?.identityColumns ??
+  defaultIdentityColumns(result.columns, result.timestamp ?? -1)
 
 export const resolveHighlightConfig = (
   config: HighlightConfig | undefined,
   result: DqlQueryResult,
-): HighlightConfig =>
-  config ?? {
-    identityColumns: defaultIdentityColumns(
-      result.columns,
-      result.timestamp ?? -1,
-    ),
-    rules: [],
-  }
+): ResolvedHighlightConfig => ({
+  identityColumns: resolveHighlightIdentity(config, result),
+  rules: config?.rules ?? [],
+})
 
 export const comparesWithPrevious = (
   config: HighlightConfig | undefined,

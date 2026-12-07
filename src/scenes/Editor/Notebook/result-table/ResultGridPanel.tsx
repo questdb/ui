@@ -343,6 +343,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         onFormatColumn={formatColumn}
         onCellActivate={onCellActivate}
         runToken={runToken}
+        rowIdentityColumns={highlightConfig.identityColumns}
         cellHighlights={highlights.lookup}
         flashParity={revision % 2 === 0 ? 0 : 1}
         // A flash is timed from the result's landing: a result read back from

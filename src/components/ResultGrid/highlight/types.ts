@@ -104,8 +104,13 @@ export type TargetedRule = PreviousRule | ValueRule | StepsRule
 export type HighlightRule = TargetedRule | NewRowRule
 
 export type HighlightConfig = {
-  identityColumns: string[]
+  // Null keeps the result's inferred identity. An empty list is explicit.
+  identityColumns: string[] | null
   rules: HighlightRule[]
+}
+
+export type ResolvedHighlightConfig = HighlightConfig & {
+  identityColumns: string[]
 }
 
 // `blend` mixes `color` toward another hue by `ratio` (0 = color, 1 = the

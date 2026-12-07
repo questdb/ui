@@ -2031,19 +2031,62 @@ describe("deduplication", () => {
       ).toEqual(key)
     })
 
-    it("ignores obsolete live modes in import identity", () => {
-      const key = (gridMode: "stable" | "stream") => {
-        const cell = { id: "grid", position: 0, value: "select 1", gridMode }
-        return createBufferContentKey({
+    it.each([[null], [["symbol"]], [[]]] as const)(
+      "preserves legacy Flash new rows on import with identity %j",
+      (identity) => {
+        // Given a notebook export with the original Stream setting
+        const file = (gridMode?: "stable" | "stream") => ({
           label: "Dashboard",
           value: "",
           notebookViewState: {
-            cells: [cell],
+            cells: [
+              {
+                id: "grid",
+                position: 0,
+                value: "select 1",
+                gridMode,
+                ...(identity === null
+                  ? {}
+                  : {
+                      highlightConfig: {
+                        identityColumns: [...identity],
+                        rules: [],
+                      },
+                    }),
+              },
+            ],
           },
         })
-      }
-      expect(key("stable")).toEqual(key("stream"))
-    })
+
+        // When it is imported
+        const imported = sanitizeBuffer(file("stream"))
+        const cell = imported.notebookViewState?.cells[0]
+
+        // Then Flash survives as a rule, with inferred or saved identity intact
+        expect(cell).not.toHaveProperty("gridMode")
+        expect(cell?.highlightConfig).toEqual({
+          identityColumns: identity,
+          rules: [
+            {
+              id: expect.any(String) as string,
+              kind: "newRow",
+              enabled: true,
+              display: "temporary",
+              color: "dataSeries2",
+            },
+          ],
+        })
+        expect(createBufferContentKey(file("stable"))).toEqual(
+          createBufferContentKey(file()),
+        )
+        expect(createBufferContentKey(file("stream"))).toEqual(
+          createBufferContentKey(imported),
+        )
+        expect(createBufferContentKey(imported)).not.toEqual(
+          createBufferContentKey(file()),
+        )
+      },
+    )
 
     it("distinguishes preserved preset settings in an otherwise identical notebook", () => {
       const key = (horizontal?: boolean, percentStack?: boolean) =>

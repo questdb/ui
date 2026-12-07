@@ -1085,7 +1085,7 @@ describe("a grid settings save (drawer)", () => {
             config?.rules.filter((rule) => rule.kind !== "newRow").length ?? 0
           const section = r.pick([
             ...(rules > 0 ? ["highlights"] : []),
-            ...(config?.identityColumns.length ? ["markNewRows"] : []),
+            ...(config?.identityColumns?.length ? ["markNewRows"] : []),
             "formats",
             "interactions",
           ])

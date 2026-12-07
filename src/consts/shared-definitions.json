@@ -1131,11 +1131,11 @@
           "description": "Highlight rules for the cell's result grids. The first enabled newRow rule takes priority on new rows. Other rules are evaluated in list order per cell. previous rules also show an up/down glyph.",
           "properties": {
             "identity_columns": {
-              "type": "array",
+              "type": ["array", "null"],
               "items": {
                 "type": "string"
               },
-              "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed by previous rules and enabled newRow rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
+              "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Use null to infer the identity separately for each result. An empty list disables comparison and is only valid without comparison rules. A grid missing any named column gets no comparison. Never the designated timestamp for latest-row queries."
             },
             "rules": {
               "type": "array",
@@ -3093,11 +3093,11 @@
                 "description": "Highlight rules for the cell's result grids, applied to every statement's grid by column name. The first enabled newRow rule takes priority on new rows. Other rules are evaluated in list order per cell. Omitting clears the cell's rules (full PUT) — copy the current `highlight_config` from get_cell or get_notebook_state to keep them.",
                 "properties": {
                   "identity_columns": {
-                    "type": "array",
+                    "type": ["array", "null"],
                     "items": {
                       "type": "string"
                     },
-                    "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed by previous rules and enabled newRow rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
+                    "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Use null to infer the identity separately for each result. An empty list disables comparison and is only valid without comparison rules. A grid missing any named column gets no comparison. Never the designated timestamp for latest-row queries."
                   },
                   "rules": {
                     "type": "array",

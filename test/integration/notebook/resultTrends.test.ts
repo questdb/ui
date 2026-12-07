@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type {
   CellResult,
+  DqlQueryResult,
   NotebookCell,
   SingleQueryResult,
 } from "../../../src/store/notebook"
+import { migrateGridHighlights } from "../../../src/store/notebook"
 import {
   deriveStatementFrame,
   statementKeysFor,
@@ -12,13 +14,15 @@ import { getQueriesFromText } from "../../../src/scenes/Editor/Monaco/utils"
 import { captureResultTrends } from "../../../src/scenes/Editor/Notebook/result-table/resultTrendCapture"
 import { identityKeyOf } from "../../../src/components/ResultGrid/highlight/identityIndex"
 import { createResultTrendStore } from "../../../src/scenes/Editor/Notebook/result-table/resultTrendStore"
+import { resolveHighlightConfig } from "../../../src/scenes/Editor/Notebook/result-table/highlightConfig"
+import { evaluateHighlights } from "../../../src/components/ResultGrid/highlight/evaluateHighlights"
 
 const symbolKey = (symbol: string) => identityKeyOf([symbol], [0])
 
 const dql = (
   query: string,
   dataset: (string | number)[][],
-): SingleQueryResult => ({
+): DqlQueryResult => ({
   type: "dql",
   query,
   columns: [
@@ -62,6 +66,36 @@ const restored = new WeakSet<CellResult>()
 const [KEY] = statementKeysFor([QUERY])
 
 describe("captureResultTrends", () => {
+  it("marks arrivals with the inferred identity of a migrated Stream notebook", () => {
+    // Given a Stream notebook that left the identity at its inferred default
+    const config = migrateGridHighlights("stream", undefined)
+    const store = createResultTrendStore()
+    const initial = dql(QUERY, [["BTC", 1]])
+    const fresh = dql(QUERY, [
+      ["ETH", 2],
+      ["BTC", 3],
+    ])
+    const before = cell("c1", [initial], config)
+    const after = cell("c1", [fresh], config)
+
+    // When consecutive results settle and the grid evaluates the migrated rule
+    captureResultTrends(store, restored, [], [before])
+    captureResultTrends(store, restored, [before], [after])
+    const { lookup } = evaluateHighlights({
+      columns: fresh.columns,
+      dataset: fresh.dataset,
+      config: resolveHighlightConfig(config, fresh),
+      previous: store.get("c1", KEY)?.previous ?? null,
+    })
+
+    // Then the original flash applies only to the arriving symbol
+    expect(lookup.row(0)).toEqual({
+      display: "temporary",
+      color: "dataSeries2",
+    })
+    expect(lookup.row(1)).toBeUndefined()
+  })
+
   it("captures every settled statement of a changed cell and keeps the previous index", () => {
     // Given a cell with a comparison rule that ran once and then again
     const store = createResultTrendStore()

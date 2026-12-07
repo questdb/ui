@@ -19,7 +19,7 @@ import {
   CellOverlaySlot,
 } from "../settingsDrawer/CellOverlayContext"
 
-const configuration: HighlightConfig = {
+const configuration = {
   identityColumns: ["k"],
   rules: [
     {
@@ -33,7 +33,7 @@ const configuration: HighlightConfig = {
       color: "dataSeries2",
     },
   ],
-}
+} satisfies HighlightConfig
 const Fixture = ({
   onSave,
   saved = configuration,
@@ -297,6 +297,42 @@ describe("highlight settings validation", () => {
         highlight: { identityColumns: ["k"], rules: [] },
       }),
     )
+  })
+
+  it("keeps the migrated automatic identity when editing only the mark", async () => {
+    // Given a migrated mark whose suggested identity is k
+    const rules: HighlightConfig["rules"] = [
+      {
+        id: "arrivals",
+        kind: "newRow",
+        enabled: true,
+        color: "dataSeries2",
+        display: "temporary",
+      },
+    ]
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ identityColumns: ["k"], rules }}
+        stored={{ identityColumns: null, rules }}
+        onSave={onSave}
+      />,
+    )
+
+    // When the user disables the mark and saves without touching row matching
+    fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "Mark new rows" }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    // Then a later query can still choose its own default identity
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    const [next] = onSave.mock.calls[0] as [GridSettingsSave]
+    expect(next.highlight).toEqual({
+      identityColumns: null,
+      rules: [{ ...rules[0], enabled: false }],
+    })
   })
 
   it("saves an enabled new-row rule with the same row identity as other highlights", async () => {

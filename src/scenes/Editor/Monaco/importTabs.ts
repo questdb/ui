@@ -39,6 +39,7 @@ import {
   MAX_CELL_LINES,
   MAX_CELL_NAME_LENGTH,
   exceedsCellLineLimit,
+  migrateGridHighlights,
   sanitizeHighlightConfig,
 } from "../../../store/notebook"
 import {
@@ -390,7 +391,10 @@ const sanitizeNotebookCell = (
     if (item.mode === "draw") cell.mode = "draw"
     const chartConfig = sanitizeChartConfig(item.chartConfig)
     if (chartConfig) cell.chartConfig = chartConfig
-    const highlightConfig = sanitizeHighlightConfig(item.highlightConfig)
+    const highlightConfig = migrateGridHighlights(
+      item.gridMode,
+      sanitizeHighlightConfig(item.highlightConfig),
+    )
     if (highlightConfig) cell.highlightConfig = highlightConfig
     if (isAutoRefresh(item.autoRefresh)) cell.autoRefresh = item.autoRefresh
     const formats = sanitizeColumnFormats(item.formats)

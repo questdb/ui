@@ -448,7 +448,10 @@ export const evaluateHighlights = ({
   const rules = groupRulesByColumn(config.rules, columns, kinds)
   const directions = directionColumns(rules)
   const matchRule = createRuleMatchers(rules, columns, dataset)
-  const identityIndexes = identityColumnIndexes(columns, config.identityColumns)
+  const identityIndexes = identityColumnIndexes(
+    columns,
+    config.identityColumns ?? [],
+  )
   const comparison =
     previous !== null && identityIndexes !== null
       ? compareRows(dataset, previous, identityIndexes)

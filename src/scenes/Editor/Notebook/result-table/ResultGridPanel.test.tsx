@@ -774,6 +774,105 @@ describe("dashboard grid", () => {
     },
   )
 
+  it.each<{
+    name: string
+    identity: string[]
+    rows: DqlQueryResult["dataset"]
+    selected: string | null
+  }>([
+    {
+      name: "the row moved",
+      identity: ["symbol"],
+      rows: [
+        ["B", 2],
+        ["A", 3],
+      ],
+      selected: "A",
+    },
+    {
+      name: "the row disappeared",
+      identity: ["symbol"],
+      rows: [["B", 2]],
+      selected: null,
+    },
+    {
+      name: "the identity became ambiguous",
+      identity: ["symbol"],
+      rows: [
+        ["B", 2],
+        ["A", 3],
+        ["A", 4],
+      ],
+      selected: null,
+    },
+    {
+      name: "no identity is configured",
+      identity: [],
+      rows: [
+        ["B", 2],
+        ["A", 3],
+      ],
+      selected: null,
+    },
+  ])(
+    "keeps keyboard activation on the intended record when $name",
+    ({ identity, rows, selected }) => {
+      // Given a bound notebook grid with keyboard focus on symbol A
+      const setVariableValues = vi.fn()
+      notebook.actions = { setVariableValues }
+      const store = createResultTrendStore()
+      const viewportStore = createResultGridViewportStore()
+      const panel = (data: DqlQueryResult) => (
+        <ResultTrendProvider value={store}>
+          <ResultGridPanel
+            data={data}
+            statementKey="trades"
+            runToken={1}
+            cellId="trades"
+            bufferId={1}
+            isFocused
+            isRunning={false}
+            onReRun={vi.fn()}
+            onYieldFocus={vi.fn()}
+            cellColumns={columns}
+            viewportStore={viewportStore}
+            highlightConfig={{ identityColumns: identity, rules: [] }}
+            interactions={{ click: { variable: "sel", column: "symbol" } }}
+            refreshIntervalMs={1000}
+          />
+        </ResultTrendProvider>
+      )
+      try {
+        const { rerender } = renderComponent(
+          panel(
+            frame([
+              ["A", 1],
+              ["B", 2],
+            ]),
+          ),
+        )
+        const grid = screen.getByRole("grid")
+        grid.focus()
+        fireEvent.keyDown(grid, { key: "ArrowDown" })
+
+        // When a refresh changes the rows without starting a new run
+        rerender(panel(frame(rows)))
+        fireEvent.keyDown(grid, { key: "Enter" })
+
+        // Then SQL order is unchanged and only an unambiguous match can activate
+        expect(
+          screen.getAllByRole("gridcell").map((cell) => cell.textContent),
+        ).toEqual(rows.flatMap(([symbol, price]) => [symbol, `${price}.0`]))
+        expect(grid).toHaveFocus()
+        expect(setVariableValues.mock.calls).toEqual(
+          selected ? [[{ sel: `'${selected}'` }]] : [],
+        )
+      } finally {
+        notebook.actions = {}
+      }
+    },
+  )
+
   it("points each grid's active descendant to its own mounted cell", () => {
     const activate = vi.fn()
     renderComponent(

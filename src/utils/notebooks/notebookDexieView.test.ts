@@ -301,29 +301,72 @@ const cell = (id: string, highlightConfig: unknown): NotebookCell =>
   ({ id, position: 0, value: "select 1", highlightConfig }) as NotebookCell
 
 describe("migratePersistedNotebookView", () => {
-  it("drops the obsolete live grid setting and preserves a new-row rule", () => {
-    // Given a persisted cell with an old live mode and a highlight rule
-    const config = {
+  it("converts saved Stream mode once and keeps other highlight rules", () => {
+    // Given a notebook saved with Stream mode and a separate value rule
+    const rule = {
+      id: "price",
+      kind: "value",
+      target: { kind: "column", name: "price" },
+      appliesTo: "cell",
+      condition: { op: "gt", value: 100 },
+      display: "always",
+      enabled: true,
+      color: "dataNegative",
+    }
+    const stored = {
+      ...cell("grid", { identityColumns: ["symbol"], rules: [rule] }),
+      gridMode: "stream",
+    }
+
+    // When the notebook is reopened and then reloaded after saving
+    const reopened = migratePersistedNotebookView({ cells: [stored] })
+    const saved = migratePersistedNotebookView(reopened)
+
+    // Then the same flash and threshold are present without the retired mode
+    expect(saved).toEqual(reopened)
+    expect(saved.cells[0]).not.toHaveProperty("gridMode")
+    expect(saved.cells[0].highlightConfig).toEqual({
       identityColumns: ["symbol"],
       rules: [
         {
-          id: "new",
+          id: expect.any(String) as string,
           kind: "newRow",
-          enabled: false,
-          color: "dataSeries9",
-          display: "always",
+          enabled: true,
+          display: "temporary",
+          color: "dataSeries2",
         },
+        rule,
       ],
-    }
-    const stored = { ...cell("grid", config), gridMode: "stable" }
-
-    // When the notebook is reopened
-    const migrated = migratePersistedNotebookView({ cells: [stored] }).cells[0]
-
-    // Then it loads the actual highlight settings and uses SQL row order
-    expect(migrated).not.toHaveProperty("gridMode")
-    expect(migrated.highlightConfig).toEqual(config)
+    })
   })
+
+  it.each(["stable", "stream"])(
+    "drops legacy %s and preserves an explicit new-row rule",
+    (gridMode) => {
+      // Given a persisted cell with an old live mode and a highlight rule
+      const config = {
+        identityColumns: ["symbol"],
+        rules: [
+          {
+            id: "new",
+            kind: "newRow",
+            enabled: false,
+            color: "dataSeries9",
+            display: "always",
+          },
+        ],
+      }
+      const stored = { ...cell("grid", config), gridMode }
+
+      // When the notebook is reopened
+      const migrated = migratePersistedNotebookView({ cells: [stored] })
+        .cells[0]
+
+      // Then it loads the actual highlight settings and uses SQL row order
+      expect(migrated).not.toHaveProperty("gridMode")
+      expect(migrated.highlightConfig).toEqual(config)
+    },
+  )
 
   it("drops a malformed highlight config on load and keeps a valid one", () => {
     // Given a persisted view with one valid config and one with an unknown rule

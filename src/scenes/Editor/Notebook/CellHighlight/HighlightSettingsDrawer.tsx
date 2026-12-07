@@ -43,7 +43,6 @@ import {
   isCompleteRule,
   isPatternRule,
   moveRule,
-  type DraftConfig,
   type HighlightDraft,
   type DraftRule,
 } from "./ruleDraft"
@@ -120,14 +119,14 @@ type Props = {
  * settings and the identity keeps following the query.
  */
 export const highlightToSave = (
-  identityColumns: string[],
+  identityColumns: string[] | null,
   rules: HighlightConfig["rules"],
   defaultIdentity: string[],
   hasSavedIdentity = false,
 ): HighlightConfig | null =>
   !hasSavedIdentity &&
   rules.length === 0 &&
-  identityColumns.length === defaultIdentity.length &&
+  identityColumns?.length === defaultIdentity.length &&
   identityColumns.every((c, i) => c === defaultIdentity[i])
     ? null
     : { identityColumns, rules }
@@ -174,6 +173,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     {
       config: draft,
       configEdited = false,
+      identityEdited = false,
       expandedRuleId,
       formats,
       interactions,
@@ -182,7 +182,10 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     setDraftState,
   ] = useState<HighlightDraft>(
     initialDraft ?? {
-      config,
+      config: {
+        ...config,
+        identityColumns: config.identityColumns ?? defaultIdentity,
+      },
       expandedRuleId: null,
       formats: savedFormats,
       interactions: savedInteractions,
@@ -228,6 +231,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     const next = {
       config: draft,
       configEdited,
+      identityEdited,
       expandedRuleId,
       formats,
       interactions,
@@ -237,9 +241,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     setDraftState(next)
     onDraftChange(next)
   }
-
-  const setDraft = (next: DraftConfig) =>
-    updateDraft({ config: next, configEdited: true })
 
   const setExpandedRuleId = (id: string | null) =>
     updateDraft({ expandedRuleId: id })
@@ -332,10 +333,19 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       interactions: savedInteractions,
     },
     sameConfig: sameGridSettings,
-    inputs: [draft, configEdited, formats, interactions, created, variablesKey],
+    inputs: [
+      draft,
+      configEdited,
+      identityEdited,
+      formats,
+      interactions,
+      created,
+      variablesKey,
+    ],
     live: {
       draft,
       configEdited,
+      identityEdited,
       formats,
       interactions,
       created,
@@ -349,6 +359,11 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     },
   })
   type Live = ReturnType<typeof session.read>
+
+  const identityToSave = (live: Live) =>
+    live.savedConfig?.identityColumns === null && !live.identityEdited
+      ? null
+      : live.draft.identityColumns
 
   // A save: the highlight settings given, and the other sections as saved
   // unless the user changed them.
@@ -374,7 +389,8 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   const commit = (live: Live) => {
     const current = live.draft
     const next = validateRules(current.rules, live.columns)
-    const identity = validateIdentity(current)
+    const identityColumns = identityToSave(live)
+    const identity = validateIdentity({ ...current, identityColumns })
     setErrors(next)
     setIdentityError(identity)
     if (next.size > 0 || identity !== null) {
@@ -386,7 +402,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
         live,
         live.configEdited
           ? highlightToSave(
-              current.identityColumns,
+              identityColumns,
               current.rules.filter(isCompleteRule),
               live.defaultIdentity,
               live.savedConfig !== undefined,
@@ -402,7 +418,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       savedOf(
         live,
         highlightToSave(
-          live.draft.identityColumns,
+          identityToSave(live),
           [],
           live.defaultIdentity,
           live.savedConfig !== undefined,
@@ -537,7 +553,11 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
             duplicateCount={duplicateCount}
             error={identityError}
             onChange={(identityColumns) =>
-              setDraft({ ...draft, identityColumns })
+              updateDraft({
+                config: { ...draft, identityColumns },
+                configEdited: true,
+                identityEdited: true,
+              })
             }
           />
 

@@ -7,6 +7,7 @@ import {
   dropMalformedHighlightConfigs,
   exceedsCellLineLimit,
   MAX_CELL_LINES,
+  migrateGridHighlights,
   migrateLegacyCellNames,
 } from "../../store/notebook"
 import type {
@@ -74,6 +75,8 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
     }
   }
   delete next.isViewMaximized
+  const highlights = migrateGridHighlights(next.gridMode, next.highlightConfig)
+  if (highlights !== undefined) next.highlightConfig = highlights
   delete next.gridMode
   return inferredMaximized
     ? foldLegacyMaximizedHeights(next as NotebookCell)

@@ -236,6 +236,36 @@ export const sanitizeHighlightConfig = (
   value: unknown,
 ): HighlightConfig | undefined => (isHighlightConfig(value) ? value : undefined)
 
+/** Convert the retired Flash new rows mode at both notebook load boundaries. */
+export const migrateGridHighlights = (
+  gridMode: unknown,
+  config: HighlightConfig | undefined,
+): HighlightConfig | undefined => {
+  if (
+    gridMode !== "stream" ||
+    config?.rules.some((rule) => rule.kind === "newRow")
+  )
+    return config
+  const rules = config?.rules ?? []
+  const ids = new Set(rules.map((rule) => rule.id))
+  // A saved rule must compare equal on repeated import of the same export.
+  let id = "legacy-stream"
+  for (let suffix = 2; ids.has(id); suffix++) id = `legacy-stream-${suffix}`
+  return {
+    identityColumns: config?.identityColumns ?? null,
+    rules: [
+      {
+        id,
+        kind: "newRow",
+        enabled: true,
+        display: "temporary",
+        color: "dataSeries2",
+      },
+      ...rules,
+    ],
+  }
+}
+
 const hasMalformedHighlightConfig = (cell: NotebookCell): boolean =>
   cell.highlightConfig != null && !isHighlightConfig(cell.highlightConfig)
 
