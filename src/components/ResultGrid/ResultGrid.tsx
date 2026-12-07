@@ -120,6 +120,7 @@ type GridCellProps = {
   left: number
   width: number
   isActive: boolean
+  rowSelected: boolean
   isPulsing: boolean
   isDesignatedTimestamp: boolean
   frozen?: boolean
@@ -146,6 +147,7 @@ const GridCell = React.memo(function GridCell({
   left,
   width,
   isActive,
+  rowSelected,
   isPulsing,
   isDesignatedTimestamp,
   frozen,
@@ -218,6 +220,7 @@ const GridCell = React.memo(function GridCell({
       $isNull={loaded && rawValue === null}
       $isTimestamp={isDesignatedTimestamp}
       $isActive={isActive}
+      $rowSelected={rowSelected}
       $isPulsing={isPulsing}
       $frozen={frozen}
       $highlightColor={tint?.color}
@@ -274,9 +277,10 @@ type Props = {
   // Shows a "Format column" button in each header (notebooks).
   onFormatColumn?: (column: string) => void
   runToken?: number // changes per run to reset focus/selection on the grid
-  // Reconcile keyboard focus across same-run notebook results. An empty
-  // identity clears the old target when the result changes.
+  // Follow a unique row across refreshes. Without a match, only grids that
+  // cannot activate cells keep their positional focus. Omit for paged grids.
   rowIdentityColumns?: string[]
+  selectedRows?: ReadonlySet<number>
   cellHighlights?: HighlightLookup
   // Flips on every highlighted result so a repeated flash restarts.
   flashParity?: 0 | 1
@@ -353,6 +357,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       onFormatColumn,
       runToken,
       rowIdentityColumns,
+      selectedRows,
       cellHighlights = EMPTY_HIGHLIGHT_LOOKUP,
       flashParity = 0,
       flashStartedAt = 0,
@@ -643,27 +648,39 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       scrollContextRef,
       onCellCopy,
     )
+    const canActivate = onCellActivate !== undefined
     const previousFocusSource = useRef({
       dataSource,
       runToken,
       rowIdentityColumns,
+      canActivate,
     })
     useLayoutEffect(() => {
       const previous = previousFocusSource.current
-      previousFocusSource.current = { dataSource, runToken, rowIdentityColumns }
-      if (
-        rowIdentityColumns === undefined ||
-        previous.runToken !== runToken ||
-        previous.dataSource === dataSource
-      )
+      previousFocusSource.current = {
+        dataSource,
+        runToken,
+        rowIdentityColumns,
+        canActivate,
+      }
+      if (rowIdentityColumns === undefined || previous.runToken !== runToken)
         return
+      // A newly enabled interaction needs a fresh target. Positional focus
+      // may have followed a different record while activation was disabled.
+      if (canActivate && !previous.canActivate) {
+        setFocusedCell(null)
+        return
+      }
+      if (previous.dataSource === dataSource) return
       const sameIdentity =
         previous.rowIdentityColumns?.length === rowIdentityColumns.length &&
         rowIdentityColumns.every(
           (name, index) => name === previous.rowIdentityColumns?.[index],
         )
       setFocusedCell((cell) => {
-        if (!cell || !sameIdentity) return null
+        if (!cell) return cell
+        const fallback = canActivate ? null : cell
+        if (!sameIdentity) return fallback
         // Notebook rows fit the indexed range, where virtual and actual
         // positions coincide. Larger results cannot prove a unique match.
         const row = matchFocusedRow(
@@ -672,9 +689,10 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           cell.row,
           rowIdentityColumns,
         )
-        return row === null ? null : row === cell.row ? cell : { ...cell, row }
+        if (row === null) return fallback
+        return row === cell.row ? cell : { ...cell, row }
       })
-    }, [dataSource, runToken, rowIdentityColumns, setFocusedCell])
+    }, [dataSource, runToken, rowIdentityColumns, canActivate, setFocusedCell])
     const onCellActivateRef = useRef(onCellActivate)
     onCellActivateRef.current = onCellActivate
     const onCellClick = useCallback(
@@ -1127,6 +1145,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
               const virtualIndex = virtualRow.index
               const absoluteIndex = toAbsoluteIndex(virtualIndex, rowCount)
               const rowData = getRow(absoluteIndex)
+              const rowSelected = selectedRows?.has(absoluteIndex) ?? false
               const rowHighlight = cellHighlights.row(absoluteIndex)
               const renderBodyCell = (
                 header: (typeof headers)[number],
@@ -1160,6 +1179,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
                     width={pos.width}
                     frozen={pos.frozen}
                     isActive={isCellFocused(virtualIndex, colIdx)}
+                    rowSelected={rowSelected}
                     isPulsing={isCellPulsing(virtualIndex, colIdx)}
                     isDesignatedTimestamp={dataIndex === designatedTimestamp}
                     onCellClick={onCellClick}

@@ -49,15 +49,9 @@ import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { CellInteractions } from "../../../../store/notebook"
 import type { ResultGridRow } from "../../../../components/ResultGrid"
-import type { CellHighlight } from "../../../../components/ResultGrid/highlight/types"
 import { pickLiteral, pickOf } from "../interactions/selection"
 import { withNewVariables } from "../interactions/InteractionsEditor"
 import { findVariable, normalizeVariables } from "../declareUtils"
-
-const SELECTED_ROW_HIGHLIGHT: CellHighlight = {
-  color: "dataSeries9",
-  display: "always",
-}
 
 type Props = {
   data: DqlQueryResult
@@ -241,9 +235,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
   )?.value
   // Only a bound click names the column its value comes from.
   const selectedColumn = interactions?.click?.column
-  const isSelected = useMemo(() => {
-    if (selectedValue === undefined || selectedColumn === undefined) return null
-    const rows = new Set(
+  const selectedRows = useMemo(() => {
+    if (selectedValue === undefined || selectedColumn === undefined) return
+    return new Set(
       statements[0].rows.flatMap((_, i) =>
         pickLiteral(pickOf(0, [i]), selectedColumn, statements) ===
         selectedValue
@@ -251,23 +245,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
           : [],
       ),
     )
-    return rows.size > 0 ? (row: number) => rows.has(row) : null
   }, [statements, selectedColumn, selectedValue])
-  const highlights = useMemo(
-    () =>
-      isSelected
-        ? {
-            ...evaluated,
-            lookup: {
-              ...evaluated.lookup,
-              row: (row: number) =>
-                (isSelected?.(row) ? SELECTED_ROW_HIGHLIGHT : undefined) ??
-                evaluated.lookup.row(row),
-            },
-          }
-        : evaluated,
-    [evaluated, isSelected],
-  )
 
   const defaultIdentity = useMemo(
     () => resolveHighlightConfig(undefined, data).identityColumns,
@@ -344,7 +322,8 @@ const ResultGridPanelInner: React.FC<Props> = ({
         onCellActivate={onCellActivate}
         runToken={runToken}
         rowIdentityColumns={highlightConfig.identityColumns}
-        cellHighlights={highlights.lookup}
+        selectedRows={selectedRows}
+        cellHighlights={evaluated.lookup}
         flashParity={revision % 2 === 0 ? 0 : 1}
         // A flash is timed from the result's landing: a result read back from
         // storage, or a remounted live view, never replays it.

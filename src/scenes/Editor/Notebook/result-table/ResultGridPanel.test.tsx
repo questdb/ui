@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { ThemeProvider } from "styled-components"
-import { lightTheme } from "../../../../theme"
+import { darkTheme, lightTheme } from "../../../../theme"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
 import type { CellValue } from "../../../../components/ResultGrid/types"
@@ -87,6 +87,33 @@ const highlightConfig: HighlightConfig = {
       color: "dataPositive",
     },
   ],
+}
+
+const tradesPanel = () => {
+  const store = createResultTrendStore()
+  const viewportStore = createResultGridViewportStore()
+  return (data: DqlQueryResult, config: HighlightConfig, bound = false) => (
+    <ResultTrendProvider value={store}>
+      <ResultGridPanel
+        data={data}
+        statementKey="trades"
+        runToken={1}
+        cellId="trades"
+        bufferId={1}
+        isFocused
+        isRunning={false}
+        onReRun={vi.fn()}
+        onYieldFocus={vi.fn()}
+        cellColumns={columns}
+        viewportStore={viewportStore}
+        highlightConfig={config}
+        interactions={
+          bound ? { click: { variable: "sel", column: "symbol" } } : undefined
+        }
+        refreshIntervalMs={1000}
+      />
+    </ResultTrendProvider>
+  )
 }
 
 describe("dashboard grid", () => {
@@ -799,23 +826,23 @@ describe("dashboard grid", () => {
         settings: { variables: [{ name: "sel", value: "42" }] },
       }
       rerender(panel())
-      expect(
-        screen.getByText("west").closest('[role="gridcell"]'),
-      ).toHaveAttribute("data-highlight")
-      expect(
-        screen.getByText("east").closest('[role="gridcell"]'),
-      ).not.toHaveAttribute("data-highlight")
+      expect(screen.getByRole("gridcell", { name: "42" })).toHaveStyle({
+        borderBottomColor: darkTheme.color.statusInfo,
+      })
+      expect(screen.getByRole("gridcell", { name: "41" })).toHaveStyle({
+        borderBottomColor: darkTheme.color.borderSubtle,
+      })
       // When only the spelling of the variable changes, the selected row remains highlighted.
       notebook.state = {
         settings: { variables: [{ name: "Sel", value: "42" }] },
       }
       rerender(panel())
-      expect(
-        screen.getByText("west").closest('[role="gridcell"]'),
-      ).toHaveAttribute("data-highlight")
-      expect(
-        screen.getByText("east").closest('[role="gridcell"]'),
-      ).not.toHaveAttribute("data-highlight")
+      expect(screen.getByRole("gridcell", { name: "42" })).toHaveStyle({
+        borderBottomColor: darkTheme.color.statusInfo,
+      })
+      expect(screen.getByRole("gridcell", { name: "41" })).toHaveStyle({
+        borderBottomColor: darkTheme.color.borderSubtle,
+      })
     } finally {
       notebook.actions = {}
       notebook.state = { settings: {} }
@@ -875,6 +902,67 @@ describe("dashboard grid", () => {
     }
   })
 
+  it.each([darkTheme, lightTheme])(
+    "shows the click-selected row alongside row and cell rules in $mode mode",
+    (theme) => {
+      // Given two rows with the same rule colors and a click bound to symbol
+      const setVariableValues = vi.fn()
+      notebook.actions = { setVariableValues }
+      const data = frame([
+        ["BTC", 110],
+        ["ETH", 120],
+      ])
+      const config: HighlightConfig = {
+        identityColumns: ["symbol"],
+        rules: (["cell", "row"] as const).map((appliesTo, i) => ({
+          id: appliesTo,
+          kind: "value",
+          target: { kind: "column", name: "price" },
+          condition: { op: "gt", value: "100" },
+          appliesTo,
+          enabled: true,
+          display: "always",
+          color: i === 0 ? "dataSeries9" : "dataSeries3",
+        })),
+      }
+      const renderTrades = tradesPanel()
+      const panel = () => (
+        <ThemeProvider theme={theme}>
+          {renderTrades(data, config, true)}
+        </ThemeProvider>
+      )
+      try {
+        const { rerender } = renderComponent(panel())
+
+        // When the user chooses BTC and moves the keyboard cursor to ETH
+        fireEvent.click(screen.getByRole("gridcell", { name: "BTC" }))
+        expect(setVariableValues).toHaveBeenCalledWith({ sel: "'BTC'" })
+        notebook.state = {
+          settings: { variables: [{ name: "sel", value: "'BTC'" }] },
+        }
+        rerender(panel())
+        fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowDown" })
+
+        // Then the selected row has an accent and both rows keep their rule colors
+        const [btc, btcPrice, eth, ethPrice] = screen.getAllByRole("gridcell")
+        expect(btc).toHaveStyle({ borderBottomColor: theme.color.statusInfo })
+        expect(btcPrice).toHaveStyle({
+          borderBottomColor: theme.color.statusInfo,
+        })
+        expect(ethPrice).toHaveStyle({
+          borderBottomColor: theme.color.borderSubtle,
+        })
+        expect(btc).toHaveAttribute("data-highlight-color", "dataSeries3")
+        expect(eth).toHaveAttribute("data-highlight-color", "dataSeries3")
+        expect(btcPrice).toHaveAttribute("data-highlight-color", "dataSeries9")
+        expect(ethPrice).toHaveAttribute("data-highlight-color", "dataSeries9")
+      } finally {
+        notebook.actions = {}
+        notebook.state = { settings: {} }
+      }
+    },
+  )
+
   it.each(["Enter", " "])(
     "activates the focused row with %s when clicks are bound",
     (key) => {
@@ -904,6 +992,108 @@ describe("dashboard grid", () => {
       // Then it uses the same row and column as a click
       expect(activate).toHaveBeenCalledOnce()
       expect(activate).toHaveBeenCalledWith(["BTC", 1], 0)
+    },
+  )
+
+  it.each<{
+    name: string
+    identity: string[]
+    rows: DqlQueryResult["dataset"]
+    nextActive: string
+  }>([
+    {
+      name: "an empty identity",
+      identity: [],
+      rows: [
+        ["B", 2],
+        ["C", 3],
+        ["A", 4],
+      ],
+      nextActive: "3.0",
+    },
+    {
+      name: "ambiguous keys",
+      identity: ["symbol"],
+      rows: [
+        ["B", 2],
+        ["B", 3],
+        ["C", 4],
+      ],
+      nextActive: "3.0",
+    },
+    {
+      name: "a result above the identity index limit",
+      identity: ["symbol"],
+      rows: Array.from({ length: 10_001 }, (_, i) => [`symbol${i}`, i + 2]),
+      nextActive: "3.0",
+    },
+    {
+      name: "a unique key in a new position",
+      identity: ["symbol"],
+      rows: [
+        ["B", 2],
+        ["C", 3],
+        ["A", 1],
+      ],
+      nextActive: "2.0",
+    },
+  ])(
+    "preserves keyboard navigation in an unbound grid with $name",
+    ({ identity, rows, nextActive }) => {
+      // Given focus on the price of symbol B in a grid without a click binding
+      const setVariableValues = vi.fn()
+      notebook.actions = { setVariableValues }
+      const renderTrades = tradesPanel()
+      const config = { identityColumns: identity, rules: [] }
+      const panel = (data: DqlQueryResult, bound = false) =>
+        renderTrades(data, config, bound)
+      try {
+        const { rerender } = renderComponent(
+          panel(
+            frame([
+              ["A", 1],
+              ["B", 2],
+              ["C", 3],
+            ]),
+          ),
+        )
+        const grid = screen.getByRole("grid")
+        grid.focus()
+        fireEvent.click(screen.getByRole("gridcell", { name: "2.0" }))
+
+        // When new data appears and the user moves the cursor down
+        const refreshed = frame(rows)
+        rerender(panel(refreshed))
+        expect(grid).toHaveAttribute(
+          "aria-activedescendant",
+          screen.getByRole("gridcell", { name: nextActive }).id,
+        )
+        fireEvent.keyDown(grid, { key: "ArrowDown" })
+
+        // Then the cursor moves from its reconciled position
+        const active = screen.getByRole("gridcell", {
+          name: `${Number(nextActive) + 1}.0`,
+        })
+        expect(grid).toHaveAttribute("aria-activedescendant", active.id)
+
+        // When a later refresh replaces the rows and a binding is enabled
+        const latest = frame([
+          ["D", 5],
+          ["E", 6],
+          ["F", 7],
+        ])
+        rerender(panel(latest))
+        expect(grid).toHaveAttribute("aria-activedescendant")
+        rerender(panel(latest, true))
+        fireEvent.keyDown(grid, { key: "Enter" })
+        fireEvent.keyDown(grid, { key: " " })
+
+        // Then the stale cursor cannot activate an unrelated row
+        expect(grid).not.toHaveAttribute("aria-activedescendant")
+        expect(setVariableValues).not.toHaveBeenCalled()
+      } finally {
+        notebook.actions = {}
+      }
     },
   )
 
@@ -953,28 +1143,9 @@ describe("dashboard grid", () => {
       // Given a bound notebook grid with keyboard focus on symbol A
       const setVariableValues = vi.fn()
       notebook.actions = { setVariableValues }
-      const store = createResultTrendStore()
-      const viewportStore = createResultGridViewportStore()
-      const panel = (data: DqlQueryResult) => (
-        <ResultTrendProvider value={store}>
-          <ResultGridPanel
-            data={data}
-            statementKey="trades"
-            runToken={1}
-            cellId="trades"
-            bufferId={1}
-            isFocused
-            isRunning={false}
-            onReRun={vi.fn()}
-            onYieldFocus={vi.fn()}
-            cellColumns={columns}
-            viewportStore={viewportStore}
-            highlightConfig={{ identityColumns: identity, rules: [] }}
-            interactions={{ click: { variable: "sel", column: "symbol" } }}
-            refreshIntervalMs={1000}
-          />
-        </ResultTrendProvider>
-      )
+      const renderTrades = tradesPanel()
+      const config = { identityColumns: identity, rules: [] }
+      const panel = (data: DqlQueryResult) => renderTrades(data, config, true)
       try {
         const { rerender } = renderComponent(
           panel(
