@@ -733,9 +733,28 @@ describe("tabs panel example dashboards", () => {
     ],
   }
 
-  // The auto-open is decided when the console mounts, which fetches the
-  // example file at once, before the editor shows. So no new request for the
-  // file by a load whose editor is visible means it will not open the example.
+  const submitLogin = () => {
+    cy.getByDataHook("auth-login").should("be.visible")
+    cy.get("input[name='username']").type("admin")
+    cy.get("input[type='password']").type("quest")
+    cy.get("button[type='submit']").click()
+  }
+
+  const expectTradesResult = () => {
+    cy.getByDataHook("notebook-edit").should("be.visible")
+    cy.get("[data-notebook-root]")
+      .find('[data-hook="grid-row"]')
+      .should("have.length", 1)
+      .find('[data-hook="grid-cell"]')
+      .should(($cells) => {
+        expect(
+          [...$cells].map((cell) => cell.textContent.trim()),
+        ).to.deep.equal(["example", "42"])
+      })
+  }
+
+  // A load that shows the SQL editor without fetching the example has
+  // already decided not to auto-open it.
   const reloadWithoutFetching = (alias) =>
     cy.get(`@${alias}.all`).then((requests) => {
       const before = requests.length
@@ -775,12 +794,11 @@ describe("tabs panel example dashboards", () => {
 
     // Given a browser that has never held a tab and never auto-opened anything
     cy.handleStorageAndVisit(baseUrl, true, {})
-    cy.loginWithUserAndPassword()
+    submitLogin()
 
-    // Then the first example is the active tab and already running
+    // Then the first example is active in Preview and its query has run
     cy.getEditorTabByTitle("Trades overview").should("have.attr", "active")
-    cy.get("[data-notebook-root]").should("be.visible")
-    cy.get("[data-notebook-root]").should("contain", "42")
+    expectTradesResult()
     cy.getEditorTabs().should("have.length", 2)
     cy.getByDataHook("tabs-panel-example-list")
       .contains(ROW, "Trades overview")
@@ -814,12 +832,8 @@ describe("tabs panel example dashboards", () => {
     })
 
     // When a first-time visitor loads the console and logs in
-    // (loginWithUserAndPassword would wait for the editor, past the spinner)
     cy.handleStorageAndVisit(baseUrl, true, {})
-    cy.getByDataHook("auth-login").should("be.visible")
-    cy.get("input[name='username']").type("admin")
-    cy.get("input[type='password']").type("quest")
-    cy.get("button[type='submit']").click()
+    submitLogin()
 
     // Then a spinner stands in for the console until the example opens
     cy.getByDataHook("example-dashboard-loading").should("be.visible")
@@ -981,10 +995,7 @@ describe("tabs panel example dashboards", () => {
 
     // Then a notebook tab named after the example opens and runs
     cy.getEditorTabByTitle("Trades overview").should("have.attr", "active")
-    cy.get("[data-notebook-root]").should("be.visible")
-    cy.get("[data-notebook-root]").should("contain", "example")
-    cy.get("[data-notebook-root]").should("contain", "1 row")
-    cy.get("[data-notebook-root]").should("contain", "42")
+    expectTradesResult()
 
     // And the example row is the active one; no Notebooks folder appears
     cy.getByDataHook("tabs-panel-example-list")
@@ -1061,7 +1072,7 @@ describe("tabs panel example dashboards", () => {
       .should("not.have.attr", "data-active")
   })
 
-  it("renaming an example makes it the user's own notebook", () => {
+  it("takes ownership in Edit before renaming an example", () => {
     // Given an open example
     cy.getByDataHook("tabs-panel-example-list")
       .contains(ROW, "Trades overview")
@@ -1069,15 +1080,19 @@ describe("tabs panel example dashboards", () => {
     cy.wait("@getTradesExample")
     cy.getEditorTabByTitle("Trades overview").should("have.attr", "active")
 
-    // When the user renames it
-    cy.getByDataHook("notebook-rename").click({ force: true })
-    cy.getByDataHook("notebook-rename-input").clear().type("My trades{enter}")
-    cy.getEditorTabByTitle("My trades").should("have.attr", "active")
-
-    // Then it is a regular notebook: listed under Notebooks, no longer the example
+    // Entering Edit takes ownership, even before the title changes.
+    cy.getByDataHook("notebook-edit").click()
     cy.getByDataHook("tabs-panel-example-list")
       .contains(ROW, "Trades overview")
       .should("not.have.attr", "data-active")
+    cy.getByDataHook("tabs-panel-group-notebook")
+      .contains(ROW, "Trades overview")
+      .should("have.attr", "data-active", "true")
+
+    // The renamed notebook stays under Notebooks.
+    cy.getByDataHook("notebook-rename").click()
+    cy.getByDataHook("notebook-rename-input").clear().type("My trades{enter}")
+    cy.getEditorTabByTitle("My trades").should("have.attr", "active")
     cy.getByDataHook("tabs-panel-group-notebook").should(
       "have.attr",
       "aria-expanded",

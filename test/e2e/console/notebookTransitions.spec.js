@@ -1,5 +1,6 @@
 /// <reference types="cypress" />
 
+const { ctrlOrCmd } = require("../utils")
 const { seedConsoleStorage } = require("../utils/consoleStorage")
 
 // Rows start mid-day, not at the epoch: ECharts 5 takes seconds to lay out a
@@ -169,11 +170,17 @@ describe("SQL work → notebook", () => {
     })
     cy.screenshot("notebook-transfer-grid")
     cy.getEditorTabByTitle("Analysis").find(".chrome-tab-drag-handle").click()
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
     cy.getByDataHook("result-add-notebook").should("be.visible")
-    cy.window().then((win) => {
-      expect(win.monaco.editor.getEditors()[0].getValue()).to.eq(SQL_TWO)
-      expect(executions).to.have.length(1)
+    cy.getEditor().should(($editor) => {
+      const monaco = $editor[0].ownerDocument.defaultView.monaco
+      const source = monaco?.editor
+        .getEditors()
+        .find((editor) => editor.getDomNode() === $editor[0])
+      expect(source?.getValue(), "mounted source editor's SQL").to.eq(SQL_TWO)
     })
+    cy.waitForActiveBufferValue(SQL_TWO)
+    cy.then(() => expect(executions).to.have.length(1))
   })
 
   it("opens the displayed query in a new notebook with its chart below the SQL", () => {
@@ -505,6 +512,127 @@ ${SQL_TWO}`,
     cy.get("[data-notebook-cell]").eq(2).should("contain.text", "4 rows")
     checkBatchPaneHeights(3)
     cy.then(() => expect(executions).to.deep.equal([create, insert, select]))
+  })
+
+  it("keeps Run All ordered through Preview and Fullscreen", () => {
+    cy.viewport(1500, 900)
+    const first = "select 731 as batch_first"
+    const second = "select 842 as batch_second"
+    const sent = []
+    let releaseFirst
+    let windowedWidth
+
+    // Given a script whose first read is held at the transport boundary.
+    load(`${first};\n${second};`)
+    cy.intercept(
+      {
+        method: "GET",
+        pathname: "/exec",
+        query: { query: /batch_(first|second)/ },
+      },
+      (req) => {
+        const sql = String(req.query.query).replace(/;$/, "")
+        sent.push(sql)
+        const index = sql === first ? 0 : 1
+        const result = {
+          query: sql,
+          columns: [
+            { name: ["batch_first", "batch_second"][index], type: "INT" },
+          ],
+          dataset: [[[731, 842][index]]],
+          count: 1,
+        }
+        if (index === 1) return req.reply(result)
+        return new Cypress.Promise((resolve) => {
+          releaseFirst = () => {
+            req.reply(result)
+            resolve()
+          }
+        })
+      },
+    )
+
+    // Read the pane only once the grid has caught up with its container's size.
+    const checkPaneWidth = (check) =>
+      cy.get("[data-notebook-root] .react-grid-layout").should(($grid) => {
+        const grid = $grid[0]
+        const panes = [...grid.querySelectorAll(RESULT_PANE)]
+        expect(panes, "side-by-side result panes").to.have.length(2)
+        const [left, right] = panes.map((pane) => pane.getBoundingClientRect())
+        const bounds = grid.getBoundingClientRect()
+        expect(left.width, "matching pane widths").to.be.closeTo(right.width, 2)
+        expect(right.left, "second pane starts after the first").to.be.at.least(
+          left.right,
+        )
+        expect(left.left, "first pane starts at the grid edge").to.be.closeTo(
+          bounds.left,
+          2,
+        )
+        expect(right.right, "second pane reaches the grid edge").to.be.closeTo(
+          bounds.right,
+          2,
+        )
+        check(left.width)
+      })
+
+    cy.ensureDataSourcesPanel()
+    cy.clickRunScript()
+    cy.getEditorTabByTitle("Analysis – notebook").should("have.attr", "active")
+    cy.wrap(null).should(() =>
+      expect(releaseFirst, "held first request").to.be.a("function"),
+    )
+
+    // When entering Preview and Fullscreen with the first read still in flight.
+    cy.getByDataHook("notebook-preview").click()
+    cy.getByDataHook("notebook-edit").should("be.visible")
+    checkPaneWidth((width) => {
+      windowedWidth = width
+    })
+    cy.getByDataHook("notebook-fullscreen").click()
+    cy.get("#footer").should("not.be.visible")
+    checkPaneWidth((width) =>
+      expect(width, "fullscreen pane width").to.be.greaterThan(
+        windowedWidth + 100,
+      ),
+    )
+    cy.getByDataHook("notebook-batch-status").should(
+      "have.text",
+      "0/2 queries completed",
+    )
+    cy.then(() =>
+      expect(sent, "requests before releasing the first read").to.deep.equal([
+        first,
+      ]),
+    )
+
+    // Then both results appear in their own cell, in source order.
+    cy.then(() => releaseFirst())
+    cy.getByDataHook("stop-notebook-batch").should("not.exist")
+    for (const [index, value] of ["731", "842"].entries()) {
+      cy.get("[data-notebook-cell]").eq(index).scrollIntoView()
+      cy.get("[data-notebook-cell]")
+        .eq(index)
+        .find(`${RESULT_PANE} [data-hook="grid-cell"]`)
+        .should("have.length", 1)
+        .and("have.text", value)
+    }
+
+    // Opening a panel exits Fullscreen without changing the notebook or its mode.
+    cy.get("body").type(`${ctrlOrCmd}{shift}f`)
+    cy.getByDataHook("search-input").should("be.visible")
+    cy.get("#footer").should("be.visible")
+    cy.getEditorTabByTitle("Analysis – notebook").should("have.attr", "active")
+    cy.getByDataHook("notebook-edit").should("be.visible")
+    cy.ensureDataSourcesPanel()
+    checkPaneWidth((width) =>
+      expect(width, "restored pane width").to.be.closeTo(windowedWidth, 2),
+    )
+    cy.then(() =>
+      expect(sent, "one request per statement in source order").to.deep.equal([
+        first,
+        second,
+      ]),
+    )
   })
 
   it("runs in the editor when the selection starts with a trailing block comment", () => {
