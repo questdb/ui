@@ -114,7 +114,14 @@ vi.mock("../../components/Toast", () => ({
 let editor: EditorContext
 const Probe = () => {
   editor = useEditor()
-  return <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+  return (
+    <>
+      <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+      {editor.pendingDashboardTitle === undefined && (
+        <div data-hook="editor-content">{editor.activeBuffer.label}</div>
+      )}
+    </>
+  )
 }
 
 // A console tab export holding one notebook, at the console's database version.
@@ -3998,7 +4005,9 @@ describe("EditorProvider: monitoring definitions", () => {
 
       // When the stored tab opens without an example configured.
       renderProvider()
-      await waitForReady()
+      expect(await findHook("editor-content")).toHaveTextContent(
+        "trades · monitoring",
+      )
 
       // Then only stale linked definitions are replaced in the same tab.
       expect(fetch).not.toHaveBeenCalled()
@@ -4070,12 +4079,13 @@ describe("EditorProvider: example links", () => {
       )
       vi.stubGlobal("fetch", fetch)
 
-      // When startup fetches the active definition, the old notebook cannot mount.
+      // The shell opens on the same tab, but not its old notebook content.
       renderProvider({ exampleDashboards: examples })
-      expect(await findHook("example-dashboard-loading")).toHaveTextContent(
-        example.title,
-      )
-      expect(queryHook("editor-ready")).toBeNull()
+      expect(await findHook("editor-ready")).toHaveTextContent(example.title)
+      expect(editor.pendingDashboardTitle).toBe(example.title)
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(queryHook("editor-content")).toBeNull()
+      expect(queryHook("example-dashboard-loading")).toBeNull()
       expect(fetch).toHaveBeenCalledTimes(1)
       expect(fetch.mock.calls[0][0]).toBe(example.path)
       if (outcome === "adopted") {
@@ -4092,7 +4102,7 @@ describe("EditorProvider: example links", () => {
           ? new Response(null, { status: 503 })
           : new Response(JSON.stringify(exampleFile(example.title))),
       )
-      await waitForReady()
+      expect(await findHook("editor-content")).toHaveTextContent(example.title)
 
       // Then the same tab is restored and only a successful linked update replaces its definition.
       expect(editor.activeBuffer.id).toBe(id)
@@ -4113,6 +4123,66 @@ describe("EditorProvider: example links", () => {
         expect(editor.activeBuffer.templateId).toBeUndefined()
     },
   )
+
+  it("can leave and revisit a stored example while its definition is loading", async () => {
+    const [example] = examples
+    const [sqlId, id] = await seed([
+      { label: "SQL draft", value: "select 42" },
+      {
+        label: example.title,
+        templateId: example.id,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: "select 99" }],
+        },
+      },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    let respond!: (response: Response) => void
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve
+        }),
+    )
+    vi.stubGlobal("fetch", fetch)
+    renderProvider({ exampleDashboards: examples })
+    await waitForReady()
+    const tab = (bufferId: number) =>
+      editor.buffers.find((buffer) => buffer.id === bufferId)!
+    const open = () => {
+      void editor.setActiveBuffer(tab(id))
+    }
+    const showSql = async () => {
+      await act(() => editor.setActiveBuffer(tab(sqlId)))
+      expect(await findHook("editor-content")).toHaveTextContent("SQL draft")
+    }
+
+    // The requested tab is visible with its pane held until the definition arrives.
+    act(open)
+    await waitFor(() =>
+      expect(editor.pendingDashboardTitle).toBe(example.title),
+    )
+    expect(editor.activeBuffer.id).toBe(id)
+    expect(queryHook("editor-content")).toBeNull()
+
+    // Switching away is immediate; revisiting joins the same fetch.
+    await showSql()
+    act(open)
+    await waitFor(() =>
+      expect(editor.pendingDashboardTitle).toBe(example.title),
+    )
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await showSql()
+    act(() => respond(new Response(JSON.stringify(exampleFile(example.title)))))
+    await waitFor(async () =>
+      expect(
+        (await db.buffers.get(id))?.notebookViewState?.cells[0].value,
+      ).toBe("select 1"),
+    )
+    expect(editor.activeBuffer.id).toBe(sqlId)
+    expect(await activeId()).toBe(sqlId)
+    expect(queryHook("editor-content")).toHaveTextContent("SQL draft")
+  })
 
   it("mounts a regular console when the example list is not an array", async () => {
     // Given a configuration whose exampleDashboards is malformed

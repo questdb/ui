@@ -62,10 +62,11 @@ const useExitOnOpenedPanel = (fullscreen: boolean, exit: () => void) => {
 export const FullscreenProvider: React.FC<React.PropsWithChildren> = ({
   children,
 }) => {
-  const { activeBuffer, buffers } = useEditor()
+  const { activeBuffer, buffers, pendingDashboardTitle } = useEditor()
   const notebook = buffers.find((buffer) => buffer.id === activeBuffer.id)
   const notebookId = notebook?.id
   const fullscreen =
+    pendingDashboardTitle === undefined &&
     notebook !== undefined &&
     !notebook.archived &&
     !notebook.isTemporary &&
