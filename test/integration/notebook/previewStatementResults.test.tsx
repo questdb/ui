@@ -374,9 +374,8 @@ it.each([
     // When the reader enters Preview with the empty result selected.
     fireEvent.click(screen.getByRole("button", { name: "Preview" }))
 
-    // Then the grid keeps its headers and presents success without details.
-    expect(screen.getByText("No rows")).toBeVisible()
-    expect(screen.getByRole("status")).toHaveTextContent("No rows")
+    // Then the empty grid keeps its column headers without a status message.
+    expect(screen.queryByText("No rows")).not.toBeInTheDocument()
     expect(screen.getByRole("columnheader", { name: "x int" })).toBeVisible()
     expect(screen.queryAllByRole("gridcell")).toHaveLength(0)
 
@@ -384,11 +383,11 @@ it.each([
       fireEvent.click(populatedTab())
       expect(populatedTab()).toHaveAttribute("aria-selected", "true")
       expect(await screen.findByRole("gridcell", { name: "1" })).toBeVisible()
-      expect(screen.queryByText("No rows")).not.toBeInTheDocument()
       expect(screen.queryByText("(truncated)")).not.toBeInTheDocument()
       fireEvent.click(emptyTab())
       expect(emptyTab()).toHaveAttribute("aria-selected", "true")
-      expect(screen.getByText("No rows")).toBeVisible()
+      expect(screen.queryByText("No rows")).not.toBeInTheDocument()
+      expect(screen.getByRole("columnheader", { name: "x int" })).toBeVisible()
       expect(screen.queryAllByRole("gridcell")).toHaveLength(0)
     }
     expect(screen.queryByText(/^0 rows in/)).not.toBeInTheDocument()

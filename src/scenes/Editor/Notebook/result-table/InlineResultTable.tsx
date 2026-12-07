@@ -86,13 +86,6 @@ export const InlineResultTable: React.FC<Props> = ({
       (!hasGrid ||
         retainedResultStatus !== undefined ||
         activeSlot.refreshError !== undefined))
-  // Column headers alone cannot distinguish an empty success. Keep a short
-  // cue in Preview wherever no other status takes precedence.
-  const showsEmptyResult =
-    !showsStatus &&
-    hasGrid &&
-    activeResult.dataset.length === 0 &&
-    activeResult.count <= 0
   const Wrapper = previewing ? PreviewResultWrapper : ResultWrapper
 
   return (
@@ -124,10 +117,6 @@ export const InlineResultTable: React.FC<Props> = ({
           onCancelQuery={previewing ? undefined : onCancelQuery}
         />
       )}
-      {showsEmptyResult && (
-        <SuccessMessage role="status">No rows</SuccessMessage>
-      )}
-
       {hasGrid && (
         <ResultGridPanel
           key={activeSlot.key}
