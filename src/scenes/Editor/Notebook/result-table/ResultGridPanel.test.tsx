@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { ThemeProvider } from "styled-components"
 import { lightTheme } from "../../../../theme"
@@ -27,6 +28,9 @@ import { InlineResultTable } from "./InlineResultTable"
 import { captureResultTrends } from "./resultTrendCapture"
 import { buildStatementSlotViews } from "./statementSlotView"
 import * as motionPreference from "../../../../utils/prefersReducedMotion"
+import { eventBus } from "../../../../modules/EventBus"
+import { EventType } from "../../../../modules/EventBus/types"
+import { cellColumnsOf } from "./highlightConfig"
 
 const notebook = vi.hoisted(() => ({
   actions: {} as Record<string, unknown>,
@@ -86,6 +90,135 @@ const highlightConfig: HighlightConfig = {
 }
 
 describe("dashboard grid", () => {
+  it.each([false, true])(
+    "marks rows across different result identities when the key is automatic (explicit: %s)",
+    async (explicit) => {
+      // Given two statement results with different matching columns
+      const result = (alias: string, symbols: string[]) => ({
+        ...frame(symbols.map((symbol, i) => [symbol, i])),
+        query: `select symbol as ${alias}, price from trades`,
+        columns: [{ name: alias, type: "SYMBOL" }, columns[1]],
+      })
+      const first = result("first_symbol", ["A"])
+      const second = result("second_symbol", ["B"])
+      const queries = [first.query, second.query]
+      let cell: NotebookCell = {
+        id: "arrivals",
+        value: queries.join("; "),
+        position: 0,
+        result: {
+          timestamp: 0,
+          activeResultIndex: 0,
+          results: [first, second],
+        },
+      }
+      const store = createResultTrendStore()
+      const restored = new WeakSet<CellResult>()
+      captureResultTrends(store, restored, [], [cell])
+      const update = (patch: Partial<NotebookCell>) => {
+        const next = { ...cell, ...patch }
+        captureResultTrends(store, restored, [cell], [next])
+        cell = next
+      }
+      const setCellSettings = vi.fn((_: string, patch: Partial<NotebookCell>) =>
+        update(patch),
+      )
+      notebook.actions = { setCellSettings }
+      const viewportStore = createResultGridViewportStore()
+      const noop = () => undefined
+      let activeSlotIndex = 0
+      const panel = () => {
+        const slots = buildStatementSlotViews(
+          deriveStatementFrame(queries, cell.result)!,
+          undefined,
+        )
+        return (
+          <VirtuosoMockContext.Provider
+            value={{ viewportHeight: 256, itemHeight: 32 }}
+          >
+            <ResultTrendProvider value={store}>
+              <InlineResultTable
+                slots={slots}
+                activeSlotIndex={activeSlotIndex}
+                runToken={1}
+                isFocused
+                cellId={cell.id}
+                bufferId={1}
+                isRunning={false}
+                onCancelQuery={noop}
+                onReRun={noop}
+                onYieldFocus={noop}
+                onTabChange={(key) => {
+                  activeSlotIndex = slots.findIndex((slot) => slot.key === key)
+                }}
+                viewportStore={viewportStore}
+                highlightConfig={cell.highlightConfig}
+                cellColumns={cellColumnsOf([first, second])}
+                refreshIntervalMs={1000}
+              />
+            </ResultTrendProvider>
+          </VirtuosoMockContext.Provider>
+        )
+      }
+      const motion = vi
+        .spyOn(motionPreference, "prefersReducedMotion")
+        .mockReturnValue(false)
+      try {
+        // When marking is enabled in the first tab, optionally choosing a fixed key
+        const { rerender } = renderComponent(panel())
+        act(() =>
+          eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_HIGHLIGHT_SETTINGS, {
+            cellId: cell.id,
+            mode: "open",
+            focus: { section: "highlights" },
+          }),
+        )
+        fireEvent.click(
+          await screen.findByRole("checkbox", { name: "Mark new rows" }),
+        )
+        if (explicit) {
+          await userEvent.click(
+            screen.getByRole("button", {
+              name: "Match rows using: first_symbol",
+            }),
+          )
+          await userEvent.click(
+            screen.getByRole("option", { name: "price", selected: false }),
+          )
+          await userEvent.keyboard("{Escape}")
+        }
+        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        await waitFor(() => expect(setCellSettings).toHaveBeenCalledOnce())
+
+        // Then only automatic matching can use the sibling's own identity
+        fireEvent.click(screen.getByRole("tab", { name: /second_symbol/ }))
+        rerender(panel())
+        update({
+          result: {
+            timestamp: 1,
+            activeResultIndex: 1,
+            results: [first, result("second_symbol", ["B", "C"])],
+          },
+        })
+        rerender(panel())
+        expect(screen.getByRole("gridcell", { name: "B" })).not.toHaveAttribute(
+          "data-highlight",
+        )
+        expect(
+          screen
+            .getByRole("gridcell", { name: "C" })
+            .getAttribute("data-highlight"),
+        ).toBe(explicit ? null : "temporary")
+        expect(cell.highlightConfig?.identityColumns).toEqual(
+          explicit ? ["price", "first_symbol"] : null,
+        )
+      } finally {
+        notebook.actions = {}
+        motion.mockRestore()
+      }
+    },
+  )
+
   it("does not use a sibling's numeric format for a text identifier", () => {
     const grid = (type: string, value: CellValue) => (
       <ResultGrid

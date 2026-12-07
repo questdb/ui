@@ -2066,15 +2066,18 @@ describe("deduplication", () => {
         expect(cell).not.toHaveProperty("gridMode")
         expect(cell?.highlightConfig).toEqual({
           identityColumns: identity,
-          rules: [
-            {
-              id: expect.any(String) as string,
-              kind: "newRow",
-              enabled: true,
-              display: "temporary",
-              color: "dataSeries2",
-            },
-          ],
+          rules:
+            identity?.length === 0
+              ? []
+              : [
+                  {
+                    id: expect.any(String) as string,
+                    kind: "newRow",
+                    enabled: true,
+                    display: "temporary",
+                    color: "dataSeries2",
+                  },
+                ],
         })
         expect(createBufferContentKey(file("stable"))).toEqual(
           createBufferContentKey(file()),
@@ -2082,9 +2085,12 @@ describe("deduplication", () => {
         expect(createBufferContentKey(file("stream"))).toEqual(
           createBufferContentKey(imported),
         )
-        expect(createBufferContentKey(imported)).not.toEqual(
-          createBufferContentKey(file()),
-        )
+        const originalKey = createBufferContentKey(file())
+        if (identity?.length === 0) {
+          expect(createBufferContentKey(imported)).toEqual(originalKey)
+        } else {
+          expect(createBufferContentKey(imported)).not.toEqual(originalKey)
+        }
       },
     )
 

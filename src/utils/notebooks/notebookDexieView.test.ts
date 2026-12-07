@@ -340,17 +340,42 @@ describe("migratePersistedNotebookView", () => {
     })
   })
 
-  it.each(["stable", "stream"])(
-    "drops legacy %s and preserves an explicit new-row rule",
-    (gridMode) => {
+  it.each([
+    {
+      gridMode: "stable",
+      enabled: false,
+      identityColumns: ["symbol"],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: true,
+      identityColumns: ["symbol"],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: false,
+      identityColumns: [],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: false,
+      identityColumns: ["symbol"],
+      addFlash: true,
+    },
+  ])(
+    "reopens $gridMode with a saved mark (enabled: $enabled, key: $identityColumns)",
+    ({ gridMode, enabled, identityColumns, addFlash }) => {
       // Given a persisted cell with an old live mode and a highlight rule
       const config = {
-        identityColumns: ["symbol"],
+        identityColumns,
         rules: [
           {
             id: "new",
             kind: "newRow",
-            enabled: false,
+            enabled,
             color: "dataSeries9",
             display: "always",
           },
@@ -364,7 +389,21 @@ describe("migratePersistedNotebookView", () => {
 
       // Then it loads the actual highlight settings and uses SQL row order
       expect(migrated).not.toHaveProperty("gridMode")
-      expect(migrated.highlightConfig).toEqual(config)
+      expect(migrated.highlightConfig).toEqual({
+        identityColumns,
+        rules: addFlash
+          ? [
+              {
+                id: "legacy-stream",
+                kind: "newRow",
+                enabled: true,
+                display: "temporary",
+                color: "dataSeries2",
+              },
+              ...config.rules,
+            ]
+          : config.rules,
+      })
     },
   )
 

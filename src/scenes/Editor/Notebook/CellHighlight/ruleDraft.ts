@@ -348,6 +348,8 @@ export type HighlightDraft = {
   // keeps the saved highlight settings (or none) as they are.
   configEdited?: boolean
   identityEdited?: boolean
+  // Lets the single Mark new rows checkbox undo a group toggle in this draft.
+  pausedMarks?: { displayedId: string; enabledIds: string[] }
   expandedRuleId: string | null
   // The cell's column formats, edited in the drawer's Formats section.
   formats?: ColumnFormats

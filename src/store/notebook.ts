@@ -243,7 +243,8 @@ export const migrateGridHighlights = (
 ): HighlightConfig | undefined => {
   if (
     gridMode !== "stream" ||
-    config?.rules.some((rule) => rule.kind === "newRow")
+    config?.identityColumns?.length === 0 ||
+    config?.rules.some((rule) => rule.kind === "newRow" && rule.enabled)
   )
     return config
   const rules = config?.rules ?? []

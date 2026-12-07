@@ -95,17 +95,17 @@ const Fixture = ({
 
 describe("highlight settings validation", () => {
   it("retains an explicit identity matching the active statement's default", () => {
-    expect(highlightToSave(["k"], [], ["k"], true)).toEqual({
+    expect(highlightToSave(["k"], [])).toEqual({
       identityColumns: ["k"],
       rules: [],
     })
-    expect(highlightToSave(["k"], [], ["k"])).toBeNull()
+    expect(highlightToSave(null, [])).toBeNull()
   })
 
   it("keeps invalid thresholds editable and only submits a valid correction", async () => {
     // Given
     const onSave = vi.fn()
-    renderComponent(<Fixture onSave={onSave} />)
+    renderComponent(<Fixture stored={configuration} onSave={onSave} />)
     fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
     const input = await screen.findByLabelText("Change threshold")
     // When / Then
@@ -158,12 +158,8 @@ describe("highlight settings validation", () => {
   it("keeps a chosen identity when the rules are cleared", async () => {
     // Given rules matched by a non-default identity
     const onSave = vi.fn()
-    renderComponent(
-      <Fixture
-        saved={{ ...configuration, identityColumns: ["v"] }}
-        onSave={onSave}
-      />,
-    )
+    const saved = { ...configuration, identityColumns: ["v"] }
+    renderComponent(<Fixture saved={saved} stored={saved} onSave={onSave} />)
     fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
 
     // When
@@ -264,10 +260,92 @@ describe("highlight settings validation", () => {
     const next = (onSave.mock.calls[0] as [GridSettingsSave])[0]
     expect(next.formats).toBe(formats)
     expect(next.highlight?.rules).toEqual([
-      { ...marker, display: "temporary", color: "dataNegative" },
       ...configuration.rules,
+      { ...marker, display: "temporary", color: "dataNegative" },
     ])
   })
+
+  it.each([false, true])(
+    "keeps every arrival rule after toggling the group (undo: %s)",
+    async (undo) => {
+      // Given an enabled arrival rule behind a disabled rule, with an enabled fallback
+      const rules: HighlightConfig["rules"] = [
+        {
+          id: "old",
+          kind: "newRow",
+          enabled: false,
+          color: "dataSeries2",
+          display: "temporary",
+        },
+        ...configuration.rules,
+        {
+          id: "shown",
+          kind: "newRow",
+          enabled: true,
+          color: "dataSeries9",
+          display: "always",
+        },
+        {
+          id: "fallback",
+          kind: "newRow",
+          enabled: true,
+          color: "dataSeries4",
+          display: "temporary",
+        },
+      ]
+      const saved = { identityColumns: ["k"], rules }
+      const onSave = vi.fn()
+      const { unmount } = renderComponent(
+        <Fixture saved={saved} stored={saved} onSave={onSave} />,
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+
+      // When marking is turned off, optionally undoing it in the same draft
+      const mark = await screen.findByRole("checkbox", {
+        name: "Mark new rows",
+      })
+      fireEvent.click(mark)
+      expect(mark).not.toBeChecked()
+      if (undo) fireEvent.click(mark)
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+      // Then undo restores the full list. A saved Off retains the shown style for reopen.
+      await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+      const [next] = onSave.mock.calls[0] as [GridSettingsSave]
+      const disabled = [rules[2], rules[1], rules[0], rules[3]].map((rule) =>
+        rule.kind === "newRow" ? { ...rule, enabled: false } : rule,
+      )
+      expect(next.highlight).toEqual({
+        identityColumns: ["k"],
+        rules: undo ? rules : disabled,
+      })
+
+      if (!undo && next.highlight) {
+        // A later editing session still re-enables the last displayed appearance.
+        unmount()
+        onSave.mockClear()
+        renderComponent(
+          <Fixture
+            saved={next.highlight}
+            stored={next.highlight}
+            onSave={onSave}
+          />,
+        )
+        fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+        fireEvent.click(
+          await screen.findByRole("checkbox", { name: "Mark new rows" }),
+        )
+        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+        const [reopened] = onSave.mock.calls[0] as [GridSettingsSave]
+        expect(
+          reopened.highlight?.rules.filter(
+            (rule) => rule.kind === "newRow" && rule.enabled,
+          ),
+        ).toEqual([rules[2]])
+      }
+    },
+  )
 
   it("clears the saved new-row rule along with other rules", async () => {
     // Given a saved marker with a non-default appearance
@@ -353,7 +431,7 @@ describe("highlight settings validation", () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         highlight: {
-          identityColumns: ["k"],
+          identityColumns: null,
           rules: [
             expect.objectContaining({
               kind: "newRow",
@@ -406,7 +484,7 @@ describe("highlight settings validation", () => {
       const { highlight } = (onSave.mock.calls[0] as [GridSettingsSave])[0]
       if (custom) {
         expect(highlight).toMatchObject({
-          identityColumns: [],
+          identityColumns: null,
           rules: [{ kind: "newRow", enabled: false, display: "always" }],
         })
       } else {
@@ -414,6 +492,30 @@ describe("highlight settings validation", () => {
       }
     },
   )
+
+  it("requires an identity when first enabling comparison on a numeric-only result", async () => {
+    // Given no saved identity and no inferable key in the active query
+    const onSave = vi.fn()
+    renderComponent(
+      <Fixture
+        saved={{ identityColumns: [], rules: [] }}
+        defaultIdentity={[]}
+        columns={[{ name: "v", type: "LONG" }]}
+        onSave={onSave}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+
+    // When marking is enabled and saved
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "Mark new rows" }),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    // Then the editor asks the user for a usable key
+    expect(await screen.findByText("Needed for comparison rules")).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+  })
 
   it("checks a new variable edited during validation again before it saves", async () => {
     // Given a drawer with a new variable and a database that answers late

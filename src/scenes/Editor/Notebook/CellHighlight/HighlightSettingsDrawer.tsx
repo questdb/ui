@@ -121,13 +121,9 @@ type Props = {
 export const highlightToSave = (
   identityColumns: string[] | null,
   rules: HighlightConfig["rules"],
-  defaultIdentity: string[],
   hasSavedIdentity = false,
 ): HighlightConfig | null =>
-  !hasSavedIdentity &&
-  rules.length === 0 &&
-  identityColumns?.length === defaultIdentity.length &&
-  identityColumns.every((c, i) => c === defaultIdentity[i])
+  !hasSavedIdentity && rules.length === 0 && identityColumns === null
     ? null
     : { identityColumns, rules }
 
@@ -174,6 +170,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       config: draft,
       configEdited = false,
       identityEdited = false,
+      pausedMarks,
       expandedRuleId,
       formats,
       interactions,
@@ -223,7 +220,10 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   const newRowRules = draft.rules.filter(
     (rule): rule is NewRowRule => rule.kind === "newRow",
   )
-  const markRule = newRowRules.find((rule) => rule.enabled) ?? newRowRules[0]
+  const markRule =
+    newRowRules.find((rule) => rule.id === pausedMarks?.displayedId) ??
+    newRowRules.find((rule) => rule.enabled) ??
+    newRowRules[0]
 
   // Every edit lands in the session store as well, so a cell remount
   // mid-session restores it.
@@ -232,6 +232,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       config: draft,
       configEdited,
       identityEdited,
+      pausedMarks,
       expandedRuleId,
       formats,
       interactions,
@@ -292,18 +293,45 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
 
   const updateMarkRule = (next: DraftRule) => {
     if (next.kind !== "newRow") return
-    // An untouched, disabled default has nothing to save. Materializing it
-    // would turn the inferred identity into an explicit saved setting.
+    // Toggling a new, untouched marker on and back off leaves no setting.
     if (
       !next.enabled &&
       next.color === DEFAULT_MARK_RULE.color &&
       next.display === DEFAULT_MARK_RULE.display &&
       !savedConfig?.rules.some((rule) => rule.kind === "newRow")
     ) {
-      if (markRule) setRules(listedRules)
+      if (markRule)
+        setRules(draft.rules.filter((rule) => rule.id !== markRule.id))
       return
     }
-    setRules([{ ...next, id: markRule?.id ?? createRuleId() }, ...listedRules])
+    if (!markRule) {
+      setRules([{ ...next, id: createRuleId() }, ...draft.rules])
+      return
+    }
+    if (next.enabled === markRule.enabled) {
+      updateRule(next)
+      return
+    }
+
+    const restoring = new Set(pausedMarks?.enabledIds)
+    const rules = draft.rules.map((rule) => {
+      if (rule.kind !== "newRow") return rule
+      const enabled =
+        next.enabled && (rule.id === markRule.id || restoring.has(rule.id))
+      return rule.enabled === enabled ? rule : { ...rule, enabled }
+    })
+    updateDraft({
+      config: { ...draft, rules },
+      configEdited: true,
+      pausedMarks: next.enabled
+        ? undefined
+        : {
+            displayedId: markRule.id,
+            enabledIds: newRowRules
+              .filter((rule) => rule.enabled)
+              .map((rule) => rule.id),
+          },
+    })
   }
 
   // Clear rules sits in the Highlights footer: when an interaction problem
@@ -337,6 +365,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       draft,
       configEdited,
       identityEdited,
+      pausedMarks,
       formats,
       interactions,
       created,
@@ -346,6 +375,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       draft,
       configEdited,
       identityEdited,
+      pausedMarks,
       formats,
       interactions,
       created,
@@ -361,9 +391,25 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   type Live = ReturnType<typeof session.read>
 
   const identityToSave = (live: Live) =>
-    live.savedConfig?.identityColumns === null && !live.identityEdited
+    live.savedConfig?.identityColumns == null && !live.identityEdited
       ? null
       : live.draft.identityColumns
+
+  const rulesToSave = (live: Live): HighlightConfig["rules"] => {
+    const rules = live.draft.rules.filter(isCompleteRule)
+    if (!live.pausedMarks) return rules
+    const marks = rules.filter((rule) => rule.kind === "newRow")
+    const displayed = marks.find(
+      (rule) => rule.id === live.pausedMarks?.displayedId,
+    )
+    if (!displayed || displayed === marks[0]) return rules
+    // Once saved Off, the first dormant mark supplies the appearance on reopen.
+    const ordered = [displayed, ...marks.filter((rule) => rule !== displayed)]
+    let index = 0
+    return rules.map((rule) =>
+      rule.kind === "newRow" ? ordered[index++] : rule,
+    )
+  }
 
   // A save: the highlight settings given, and the other sections as saved
   // unless the user changed them.
@@ -390,7 +436,15 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     const current = live.draft
     const next = validateRules(current.rules, live.columns)
     const identityColumns = identityToSave(live)
-    const identity = validateIdentity({ ...current, identityColumns })
+    const identity = validateIdentity({
+      ...current,
+      // Keep the initial Save validation. An existing automatic identity may
+      // legitimately have no usable key in the currently selected result.
+      identityColumns:
+        identityColumns === null && live.savedConfig === undefined
+          ? live.defaultIdentity
+          : identityColumns,
+    })
     setErrors(next)
     setIdentityError(identity)
     if (next.size > 0 || identity !== null) {
@@ -403,8 +457,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
         live.configEdited
           ? highlightToSave(
               identityColumns,
-              current.rules.filter(isCompleteRule),
-              live.defaultIdentity,
+              rulesToSave(live),
               live.savedConfig !== undefined,
             )
           : (live.savedConfig ?? null),
@@ -420,7 +473,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
         highlightToSave(
           identityToSave(live),
           [],
-          live.defaultIdentity,
           live.savedConfig !== undefined,
         ),
       ),
