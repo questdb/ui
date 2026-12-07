@@ -76,8 +76,8 @@ type Props = {
   expanded: boolean
   onToggle: () => void
   onChange: (rule: DraftRule) => void
-  onMove: (move: RuleMove) => void
-  onRemove: () => void
+  onMove?: (move: RuleMove) => void
+  onRemove?: () => void
 }
 
 const FieldGroupCenter = styled(FieldGroup)<{ $multiple?: boolean }>`
@@ -87,6 +87,10 @@ const FieldGroupCenter = styled(FieldGroup)<{ $multiple?: boolean }>`
 const DISPLAY_OPTIONS: { label: string; value: HighlightDisplay }[] = [
   { label: "Flash", value: "temporary" },
   { label: "Permanent", value: "always" },
+]
+const NEW_ROW_DISPLAY_OPTIONS: typeof DISPLAY_OPTIONS = [
+  DISPLAY_OPTIONS[0],
+  { label: "Until next refresh", value: "always" },
 ]
 
 const APPLIES_TO_OPTIONS: { label: string; value: HighlightAppliesTo }[] = [
@@ -183,18 +187,23 @@ export const RuleRow: React.FC<Props> = ({
   }
 
   const summary = ruleSummary(rule)
+  const toggleAction = expanded ? "Collapse" : "Edit"
   return (
     <ExpandableSettingsItem
-      dataHook="highlight-rule"
+      dataHook={isNewRow ? "mark-new-rows-rule" : "highlight-rule"}
       title={summary}
       expanded={expanded}
       onToggle={onToggle}
-      toggleLabel={`${expanded ? "Collapse" : "Edit"} rule ${index + 1}: ${summary}`}
+      toggleLabel={
+        isNewRow
+          ? `${toggleAction} ${summary}`
+          : `${toggleAction} rule ${index + 1}: ${summary}`
+      }
       muted={!rule.enabled}
       leading={
         <Checkbox
           compact
-          aria-label={`Rule ${index + 1} enabled`}
+          aria-label={isNewRow ? summary : `Rule ${index + 1} enabled`}
           checked={rule.enabled}
           disabled={isUnset}
           onChange={(e) =>
@@ -229,59 +238,61 @@ export const RuleRow: React.FC<Props> = ({
               <WarningCircleIcon size={16} />
             </RuleAlert>
           )}
-          <DropdownMenu.Root modal={false}>
-            <DropdownMenu.Trigger asChild>
-              <IconButton label={`Rule ${index + 1} actions`} size="sm">
-                <DotsThreeIcon size={18} />
-              </IconButton>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content align="end" sideOffset={4}>
-                <DropdownMenu.Item
-                  disabled={index === 0}
-                  onSelect={() => onMove("top")}
-                  icon={<ArrowLineUpIcon size={14} />}
-                >
-                  Move to top
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  disabled={index === 0}
-                  onSelect={() => onMove(-1)}
-                  icon={<ArrowUpIcon size={14} />}
-                >
-                  Move up
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  disabled={index === count - 1}
-                  onSelect={() => onMove(1)}
-                  icon={<ArrowDownIcon size={14} />}
-                >
-                  Move down
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  disabled={index === count - 1}
-                  onSelect={() => onMove("bottom")}
-                  icon={<ArrowLineDownIcon size={14} />}
-                >
-                  Move to bottom
-                </DropdownMenu.Item>
-                <DropdownMenu.Divider />
-                <DropdownMenu.Item
-                  tone="danger"
-                  onSelect={onRemove}
-                  icon={<TrashIcon size={14} />}
-                >
-                  Remove rule
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+          {onMove && onRemove && (
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <IconButton label={`Rule ${index + 1} actions`} size="sm">
+                  <DotsThreeIcon size={18} />
+                </IconButton>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content align="end" sideOffset={4}>
+                  <DropdownMenu.Item
+                    disabled={index === 0}
+                    onSelect={() => onMove("top")}
+                    icon={<ArrowLineUpIcon size={14} />}
+                  >
+                    Move to top
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    disabled={index === 0}
+                    onSelect={() => onMove(-1)}
+                    icon={<ArrowUpIcon size={14} />}
+                  >
+                    Move up
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    disabled={index === count - 1}
+                    onSelect={() => onMove(1)}
+                    icon={<ArrowDownIcon size={14} />}
+                  >
+                    Move down
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    disabled={index === count - 1}
+                    onSelect={() => onMove("bottom")}
+                    icon={<ArrowLineDownIcon size={14} />}
+                  >
+                    Move to bottom
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Divider />
+                  <DropdownMenu.Item
+                    tone="danger"
+                    onSelect={onRemove}
+                    icon={<TrashIcon size={14} />}
+                  >
+                    Remove rule
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          )}
         </>
       }
     >
       <RuleEditorFields>
-        <RuleFields>
-          {!isNewRow && (
+        {!isNewRow && (
+          <RuleFields>
             <RuleField>
               <FieldLabel>Column</FieldLabel>
               <ColumnPicker
@@ -305,20 +316,20 @@ export const RuleRow: React.FC<Props> = ({
               />
               {errors?.column && <FieldError>{errors.column}</FieldError>}
             </RuleField>
-          )}
-          <RuleField>
-            <FieldLabel>Condition</FieldLabel>
-            <SettingsSelect
-              name={`rule-${rule.id}-condition`}
-              ariaLabel="Condition"
-              value={currentOption ?? ""}
-              placeholder="Condition"
-              options={conditionChoices}
-              onValueChange={changeCondition}
-            />
-            {errors?.condition && <FieldError>{errors.condition}</FieldError>}
-          </RuleField>
-        </RuleFields>
+            <RuleField>
+              <FieldLabel>Condition</FieldLabel>
+              <SettingsSelect
+                name={`rule-${rule.id}-condition`}
+                ariaLabel="Condition"
+                value={currentOption ?? ""}
+                placeholder="Condition"
+                options={conditionChoices}
+                onValueChange={changeCondition}
+              />
+              {errors?.condition && <FieldError>{errors.condition}</FieldError>}
+            </RuleField>
+          </RuleFields>
+        )}
         {rule.kind !== "unset" && (
           <>
             <RuleParameters>
@@ -337,7 +348,7 @@ export const RuleRow: React.FC<Props> = ({
                 onChange={onChange}
               />
             )}
-            <RuleAppearance>
+            <RuleAppearance $standalone={isNewRow}>
               {betweenFill && (kind === null || kind === "numeric") && (
                 <RuleField>
                   <FieldLabel>Fill</FieldLabel>
@@ -386,13 +397,13 @@ export const RuleRow: React.FC<Props> = ({
                   </RuleColors>
                 </FieldGroupCenter>
               )}
-              <DisplayField>
+              <DisplayField $wide={isNewRow}>
                 <FieldLabel>Display</FieldLabel>
                 <SettingsSelect
                   name={`rule-${rule.id}-display`}
                   ariaLabel="Display"
                   value={rule.display}
-                  options={DISPLAY_OPTIONS}
+                  options={isNewRow ? NEW_ROW_DISPLAY_OPTIONS : DISPLAY_OPTIONS}
                   onValueChange={(display) =>
                     onChange({
                       ...rule,

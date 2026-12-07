@@ -7,7 +7,7 @@ const cell: NotebookCell = {
   position: 0,
   value: "SELECT 1",
   formats: { x: { decimals: 1 } },
-  gridMode: "stable",
+  interactions: { click: { variable: "old" } },
 }
 
 describe("cell settings", () => {
@@ -16,15 +16,15 @@ describe("cell settings", () => {
     const formats = cell.formats
     expect(
       changedSettings(
-        { formats, gridMode: cell.gridMode },
-        { formats, gridMode: undefined },
+        { formats, interactions: cell.interactions },
+        { formats, interactions: undefined },
       ),
-    ).toEqual({ gridMode: undefined })
+    ).toEqual({ interactions: undefined })
     expect(
       Object.keys(
         changedSettings(
-          { formats, gridMode: cell.gridMode },
-          { formats, gridMode: cell.gridMode },
+          { formats, interactions: cell.interactions },
+          { formats, interactions: cell.interactions },
         ),
       ),
     ).toEqual([])
@@ -36,11 +36,10 @@ describe("cell settings", () => {
     expect(
       applyCellSettings(cell, {
         formats: cell.formats,
-        interactions: undefined,
+        interactions: cell.interactions,
       }),
     ).toBe(cell)
     const next = applyCellSettings(cell, {
-      gridMode: undefined,
       interactions: { click: { variable: "v" } },
     })
     expect(next).toEqual({
@@ -50,6 +49,5 @@ describe("cell settings", () => {
       formats: { x: { decimals: 1 } },
       interactions: { click: { variable: "v" } },
     })
-    expect("gridMode" in next).toBe(false)
   })
 })

@@ -1114,7 +1114,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set or clear the highlight rules of a run-mode cell's result grids (trend coloring): flash cells that moved up or down since the previous refresh, color threshold breaches, band values into steps, or shade a range. One config per cell, applied to every statement's grid by column name; a grid without the column is not affected. Replaces the whole config (PUT). `highlight_config: null` clears it. Typical watchlist: identity_columns [\"symbol\"], rules [{kind:\"previous\",column:\"price\",op:\"gt\",color:\"green\"},{kind:\"previous\",column:\"price\",op:\"lt\",color:\"red\"}]. Pair with set_cell_autorefresh so the grid ticks. Colors are hue names (theme-aware): red, teal, amber, lime, orange, purple, green, pink, blue, olive; red and green are the loss/gain pair. Without Read, validation of displayed result columns is deferred.",
+    "description": "Set or clear the highlight rules of a run-mode cell's result grids (trend coloring): flash cells that moved up or down since the previous refresh, color threshold breaches, band values into steps, shade a range, or mark newly arrived rows with a newRow rule (Color and Display in Grid settings). One config per cell, applied to every statement's grid by column name; a grid without the column is not affected. Replaces the whole config (PUT). `highlight_config: null` clears it. Typical watchlist: identity_columns [\"symbol\"], rules [{kind:\"previous\",column:\"price\",op:\"gt\",color:\"green\"},{kind:\"previous\",column:\"price\",op:\"lt\",color:\"red\"}]. Pair with set_cell_autorefresh so the grid ticks. Colors are hue names (theme-aware): red, teal, amber, lime, orange, purple, green, pink, blue, olive; red and green are the loss/gain pair. Without Read, validation of displayed result columns is deferred.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1135,7 +1135,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed only by previous rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
+              "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed by previous rules and enabled newRow rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
             },
             "rules": {
               "type": "array",
@@ -1146,7 +1146,7 @@
                   "kind": {
                     "type": "string",
                     "enum": ["previous", "value", "steps", "newRow"],
-                    "description": "previous = compare with the same row in the previous result (needs identity_columns). newRow = a row whose identity was not in the previous result (needs identity_columns); it always paints the whole row and takes only color and display, so send column null. value = compare with a fixed value; op between with fill gradient shades by position in the range. steps = ascending thresholds, one color each, value >= from, highest wins; base_color below the first."
+                    "description": "previous = compare with the same row in the previous result (needs identity_columns). newRow = Mark new rows in Grid settings. A row is new if its identity was absent from the previous result. It paints the whole row and is checked before column rules; send column null and set enabled, color and display. value = compare with a fixed value; op between with fill gradient shades by position in the range. steps = ascending thresholds, one color each, value >= from, highest wins; base_color below the first."
                   },
                   "column": {
                     "type": ["string", "null"],
@@ -1159,7 +1159,7 @@
                   "display": {
                     "type": ["string", "null"],
                     "enum": ["temporary", "always", null],
-                    "description": "UI labels: Flash = temporary (briefly highlight matching cells, then fade out); Permanent = always (keep matching cells highlighted until the next result). Use these UI labels when describing the display mode to the user, but send temporary or always in this field. null = temporary for previous rules, always otherwise."
+                    "description": "UI labels: Flash = temporary (briefly highlight matching cells, then fade out); Permanent = always (named Until next refresh for newRow). Send temporary or always in this field. null = temporary for previous and newRow rules, always otherwise."
                   },
                   "applies_to": {
                     "type": ["string", "null"],
@@ -1763,7 +1763,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set how a cell's columns read, by column name, everywhere the cell shows them: result grid text, colours and in-cell bars/meters/sparklines; preset chart tooltips and y-axis labels; stat tiles, gauges, bullets, the order book and other visuals. Sign and threshold colours apply to numeric grid cells and the mapped value of stat tiles, gauges and bullet bars. Also sets the grid's live mode. formats: a non-null array REPLACES all formats ([] clears them); null keeps them. grid_mode: 'stable' keeps each row in place across refreshes (by the highlight identity columns; for watchlists sorted by a moving value), 'stream' flashes rows that are new since the last refresh (trade tapes, logs; order the query newest first and LIMIT it), 'default' clears; null keeps it.",
+    "description": "Set how a cell's columns read, by column name, everywhere the cell shows them: result grid text, colours and in-cell bars/meters/sparklines; preset chart tooltips and y-axis labels; stat tiles, gauges, bullets, the order book and other visuals. Sign and threshold colours apply to numeric grid cells and the mapped value of stat tiles, gauges and bullet bars. formats: a non-null array REPLACES all formats ([] clears them); null keeps them.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1912,13 +1912,9 @@
               "visual"
             ]
           }
-        },
-        "grid_mode": {
-          "type": ["string", "null"],
-          "enum": ["default", "stable", "stream", null]
         }
       },
-      "required": ["buffer_id", "cell_id", "formats", "grid_mode"]
+      "required": ["buffer_id", "cell_id", "formats"]
     }
   },
   {
@@ -2081,7 +2077,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (`queries:[]` leaves per-statement series on automatic settings); formats, interactions and grid_mode are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it). Without Read, result-dependent run details and results_cleared are withheld. Null or omitted references keeps saved guides, and an empty array clears them.",
+    "description": "Bulk-apply the entire desired state of a notebook in one atomic call. Use this for bulk edits spanning multiple cells or creating a notebook from scratch. Use update_cell or set_cell_* for small operations. Use INSTEAD OF chained add_cell + update_cell + set_cell_mode + set_cell_chart_config only when composing a multi-cell layout from scratch, changing many cells at once, or restructuring an existing notebook. The cells array is the COMPLETE desired list: cells in the current notebook whose id is missing from your request are DELETED. For new cells, omit `id` and one will be generated. Each cell carries exactly one of `value` (full verbatim SQL) or `preserve_value: true` (keep the existing cell's SQL, results, and run history unchanged). A changed `value` carries results over by content: a statement whose text is unchanged keeps its result, an edited or added one starts empty, and a rewrite that leaves nothing unchanged clears the cell's results — prefer preserve_value for every cell whose SQL you are not changing, and NEVER send a value reconstructed from a preview or a truncated get_cell read. Charts in mode='draw' render automatically — do not call run_cell afterwards. Cells with resolved mode='run' (explicit, or omitted: new defaults to 'run', existing preserves) auto-execute after the apply — EXCEPT cells whose statements include DDL/DML (INSERT/UPDATE/CREATE/DROP/...): those are NEVER auto-executed (their `runs` entry gets `skipped: true`), so applying state can never trigger a write's side effects. Take consent from the user, then call run_cell explicitly to execute them. Markdown cells (type:\"markdown\") are rendered prose and are likewise never auto-run. Auto-executed read-only cells run their statements in PARALLEL (one failure skips nothing; a statement rejected at validation is skipped with its validation error). Each cell also accepts `auto_refresh` — the same per-cell override set_cell_autorefresh writes. The response includes a `runs: [{cellId, success, queryCount?, results?, error?, skipped?}]` array — `results` is the per-statement status list (`\"success\"` / `\"cancelled\"` / `\"ERROR: <message>\"`); a top-level `error` is set only when the run was refused before any statement executed. The response also carries `results_cleared`: the ids of cells whose whole result this apply discarded (view:\"editor\", or a changed value that kept no statement unchanged); it is empty when nothing was cleared, and a cell that keeps some statement results is not listed. Always call get_workspace_state first; the state-freshness gate applies. Dashboard fields: chart_config.visual / chart_config.custom_option_json draw a component or a custom ECharts option (`queries:[]` leaves per-statement series on automatic settings); formats and interactions are per cell (PUT, like highlight_config); chart_sync is notebook-wide (null keeps it). Without Read, result-dependent run details and results_cleared are withheld. Null or omitted references keeps saved guides, and an empty array clears them.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -3101,7 +3097,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed only by previous rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
+                    "description": "Columns whose values identify the same row across refreshes, e.g. [\"symbol\",\"side\"]. Needed by previous rules and enabled newRow rules; may be empty otherwise. A grid missing any of them gets no comparison. Never the designated timestamp for latest-row queries."
                   },
                   "rules": {
                     "type": "array",
@@ -3112,7 +3108,7 @@
                         "kind": {
                           "type": "string",
                           "enum": ["previous", "value", "steps", "newRow"],
-                          "description": "previous = compare with the same row in the previous result (needs identity_columns). newRow = a row whose identity was not in the previous result (needs identity_columns); it always paints the whole row and takes only color and display, so send column null. value = compare with a fixed value; op between with fill gradient shades by position in the range. steps = ascending thresholds, one color each, value >= from, highest wins; base_color below the first."
+                          "description": "previous = compare with the same row in the previous result (needs identity_columns). newRow = Mark new rows in Grid settings. A row is new if its identity was absent from the previous result. It paints the whole row and is checked before column rules; send column null and set enabled, color and display. value = compare with a fixed value; op between with fill gradient shades by position in the range. steps = ascending thresholds, one color each, value >= from, highest wins; base_color below the first."
                         },
                         "column": {
                           "type": ["string", "null"],
@@ -3125,7 +3121,7 @@
                         "display": {
                           "type": ["string", "null"],
                           "enum": ["temporary", "always", null],
-                          "description": "UI labels: Flash = temporary (briefly highlight matching cells, then fade out); Permanent = always (keep matching cells highlighted until the next result). Use these UI labels when describing the display mode to the user, but send temporary or always in this field. null = temporary for previous rules, always otherwise."
+                          "description": "UI labels: Flash = temporary (briefly highlight matching cells, then fade out); Permanent = always (named Until next refresh for newRow). Send temporary or always in this field. null = temporary for previous and newRow rules, always otherwise."
                         },
                         "applies_to": {
                           "type": ["string", "null"],
@@ -3465,11 +3461,6 @@
                 },
                 "required": ["click"],
                 "description": "Click binding (see set_cell_interactions). Set to null to clear it."
-              },
-              "grid_mode": {
-                "type": ["string", "null"],
-                "enum": ["default", "stable", "stream", null],
-                "description": "Grid live mode (see set_cell_formats). PUT: null clears it."
               }
             },
             "required": [
@@ -3487,8 +3478,7 @@
               "grid",
               "highlight_config",
               "formats",
-              "interactions",
-              "grid_mode"
+              "interactions"
             ]
           }
         },

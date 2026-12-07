@@ -628,14 +628,14 @@ export const applyNotebookStateTransition = (
 
 /**
  * Sets or clears dashboard fields of one SQL cell: column formats,
- * interactions and the grid mode. An `undefined` value clears the field;
+ * and interactions. An `undefined` value clears the field;
  * fields not in the patch stay as they are.
  */
 export const setCellDashboardTransition = (
   parts: ViewParts,
   bufferId: number,
   cellId: string,
-  patch: Partial<Pick<NotebookCell, "formats" | "interactions" | "gridMode">>,
+  patch: Partial<Pick<NotebookCell, "formats" | "interactions">>,
 ): NotebookTransitionResult => {
   const cell = requireCellIn(parts.cells, cellId, bufferId)
   if (cell.type === "markdown") {

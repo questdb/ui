@@ -1,5 +1,5 @@
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
-import type { CellInteractions, GridMode } from "../../../../store/notebook"
+import type { CellInteractions } from "../../../../store/notebook"
 import React, { useEffect } from "react"
 import { ResultGridPanel } from "./ResultGridPanel"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
@@ -28,7 +28,6 @@ type Props = {
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
   formats?: ColumnFormats
-  gridMode?: GridMode
   interactions?: CellInteractions
 }
 
@@ -49,7 +48,6 @@ export const InlineResultTable: React.FC<Props> = ({
   cellColumns,
   refreshIntervalMs,
   formats,
-  gridMode,
   interactions,
 }) => {
   const activeSlot = slots[activeSlotIndex] ?? slots[0]
@@ -105,7 +103,6 @@ export const InlineResultTable: React.FC<Props> = ({
           cellColumns={cellColumns}
           refreshIntervalMs={refreshIntervalMs}
           formats={formats}
-          gridMode={gridMode}
           interactions={interactions}
         />
       )}

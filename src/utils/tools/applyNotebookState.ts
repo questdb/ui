@@ -57,7 +57,6 @@ import {
   parseChartSync,
   parseCustomOption,
   parseFormats,
-  parseGridMode,
   parseInteractions,
   parseVisual,
   footprintCandleAuthoringProblem,
@@ -328,7 +327,6 @@ export const dispatchApplyNotebookState = async (
           | null
         formats?: FormatWire[] | null
         interactions?: InteractionsWire | null
-        grid_mode?: string | null
         grid?: { x: number; y: number; w: number } | null
       }>
       chart_sync?: { crosshair?: string | null; zoom?: boolean | null } | null
@@ -575,8 +573,6 @@ export const dispatchApplyNotebookState = async (
             c.interactions,
             `cells[${index}].interactions`,
           )
-        const gridMode = parseGridMode(c.grid_mode, `cells[${index}].grid_mode`)
-        if (gridMode) cell.gridMode = gridMode
         if (c.grid) cell.grid = c.grid
         return cell
       }),

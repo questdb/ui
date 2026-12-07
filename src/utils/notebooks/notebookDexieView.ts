@@ -44,6 +44,7 @@ const MARKDOWN_FOREIGN_FIELDS = [
   "mode",
   "chartConfig",
   "highlightConfig",
+  "gridMode",
   "autoRefresh",
   "bottomHeight",
   "bottomResized",
@@ -73,6 +74,7 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
     }
   }
   delete next.isViewMaximized
+  delete next.gridMode
   return inferredMaximized
     ? foldLegacyMaximizedHeights(next as NotebookCell)
     : (next as NotebookCell)

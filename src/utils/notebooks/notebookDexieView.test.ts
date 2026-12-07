@@ -301,6 +301,30 @@ const cell = (id: string, highlightConfig: unknown): NotebookCell =>
   ({ id, position: 0, value: "select 1", highlightConfig }) as NotebookCell
 
 describe("migratePersistedNotebookView", () => {
+  it("drops the obsolete live grid setting and preserves a new-row rule", () => {
+    // Given a persisted cell with an old live mode and a highlight rule
+    const config = {
+      identityColumns: ["symbol"],
+      rules: [
+        {
+          id: "new",
+          kind: "newRow",
+          enabled: false,
+          color: "dataSeries9",
+          display: "always",
+        },
+      ],
+    }
+    const stored = { ...cell("grid", config), gridMode: "stable" }
+
+    // When the notebook is reopened
+    const migrated = migratePersistedNotebookView({ cells: [stored] }).cells[0]
+
+    // Then it loads the actual highlight settings and uses SQL row order
+    expect(migrated).not.toHaveProperty("gridMode")
+    expect(migrated.highlightConfig).toEqual(config)
+  })
+
   it("drops a malformed highlight config on load and keeps a valid one", () => {
     // Given a persisted view with one valid config and one with an unknown rule
     const valid = {

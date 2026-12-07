@@ -11,7 +11,9 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   type ColumnRange,
   type HighlightConfig,
+  type NewRowRule,
   createRuleId,
+  DEFAULT_RULE_COLOR,
   isRe2Ready,
   loadRe2,
 } from "../../../../components/ResultGrid/highlight"
@@ -22,7 +24,6 @@ import {
 import { SettingsSection } from "../CellChart/chartSettingsStyles"
 import { ExpandableSettingsList } from "../settingsDrawer/ExpandableSettingsItem"
 import { IdentitySection } from "./IdentitySection"
-import { LiveUpdatesSection } from "./LiveUpdatesSection"
 import {
   InteractionsEditor,
   interactionErrors,
@@ -34,7 +35,6 @@ import { interactionsToSave } from "../interactions/interactionsToSave"
 import { QuestContext } from "../../../../providers/QuestProvider"
 import type {
   CellInteractions,
-  GridMode,
   NotebookVariable,
 } from "../../../../store/notebook"
 import { RuleRow } from "./RuleRow"
@@ -80,7 +80,6 @@ const SECTIONS: { id: GridSection; label: string }[] = [
 export type GridSettingsSave = {
   highlight: HighlightConfig | null
   formats: ColumnFormats | undefined
-  gridMode: GridMode | undefined
   interactions: CellInteractions | undefined
   newVariables: NotebookVariable[]
 }
@@ -100,7 +99,6 @@ type Props = {
   // The cell's saved highlight settings, if any.
   savedConfig?: HighlightConfig
   formats?: ColumnFormats
-  gridMode?: GridMode
   interactions?: CellInteractions
   // The notebook's variables, for the Interactions section.
   variables?: NotebookVariable[]
@@ -136,6 +134,13 @@ export const highlightToSave = (
 
 const NO_CREATED: Partial<Record<VariableSlot, NotebookVariable>> = {}
 const NO_VARIABLES: NotebookVariable[] = []
+const DEFAULT_MARK_RULE: NewRowRule = {
+  id: "mark-new-rows",
+  kind: "newRow",
+  enabled: false,
+  color: DEFAULT_RULE_COLOR,
+  display: "temporary",
+}
 
 const sectionOf = (focus: Props["focus"]): GridSection =>
   focus?.section === "formats" ? "formats" : "highlights"
@@ -156,7 +161,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
   config,
   savedConfig,
   formats: savedFormats,
-  gridMode: savedGridMode,
   interactions: savedInteractions,
   variables = NO_VARIABLES,
   samples = {},
@@ -172,7 +176,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       configEdited = false,
       expandedRuleId,
       formats,
-      gridMode,
       interactions,
       created = NO_CREATED,
     },
@@ -182,7 +185,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       config,
       expandedRuleId: null,
       formats: savedFormats,
-      gridMode: savedGridMode,
       interactions: savedInteractions,
       created: {},
     },
@@ -214,6 +216,11 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     () => duplicateCountOf(draft.identityColumns),
     [duplicateCountOf, draft.identityColumns],
   )
+  const listedRules = draft.rules.filter((rule) => rule.kind !== "newRow")
+  const newRowRules = draft.rules.filter(
+    (rule): rule is NewRowRule => rule.kind === "newRow",
+  )
+  const markRule = newRowRules.find((rule) => rule.enabled) ?? newRowRules[0]
 
   // Every edit lands in the session store as well, so a cell remount
   // mid-session restores it.
@@ -223,7 +230,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
       configEdited,
       expandedRuleId,
       formats,
-      gridMode,
       interactions,
       created,
       ...patch,
@@ -283,6 +289,11 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     setRules(draft.rules.map((rule) => (rule.id === next.id ? next : rule)))
   }
 
+  const updateMarkRule = (next: DraftRule) => {
+    if (next.kind !== "newRow") return
+    setRules([{ ...next, id: markRule?.id ?? createRuleId() }, ...listedRules])
+  }
+
   // Clear rules sits in the Highlights footer: when an interaction problem
   // stops it, the button goes with the tab, so focus moves to the
   // Interactions tab that shows the problem.
@@ -307,24 +318,14 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     config: {
       highlightConfig: savedConfig,
       formats: savedFormats,
-      gridMode: savedGridMode,
       interactions: savedInteractions,
     },
     sameConfig: sameGridSettings,
-    inputs: [
-      draft,
-      configEdited,
-      formats,
-      gridMode,
-      interactions,
-      created,
-      variablesKey,
-    ],
+    inputs: [draft, configEdited, formats, interactions, created, variablesKey],
     live: {
       draft,
       configEdited,
       formats,
-      gridMode,
       interactions,
       created,
       variables,
@@ -351,7 +352,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
     return {
       highlight,
       formats: formatsToSave(live.savedFormats, live.formats),
-      gridMode: live.gridMode,
       interactions: interactionsToSave(
         live.savedInteractions,
         interactionDraft,
@@ -530,18 +530,11 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
             }
           />
 
-          <LiveUpdatesSection
-            mode={gridMode}
-            identityColumns={draft.identityColumns}
-            columns={columns}
-            onChange={(next) => updateDraft({ gridMode: next })}
-          />
-
           <SettingsSection>
             <SectionHeader>
               <SectionTitle>
-                {draft.rules.length}{" "}
-                {draft.rules.length === 1 ? "rule" : "rules"}
+                {listedRules.length + 1}{" "}
+                {listedRules.length === 0 ? "rule" : "rules"}
               </SectionTitle>
               <SectionHint>First matching rule sets the cell color</SectionHint>
             </SectionHeader>
@@ -550,7 +543,24 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
               data-hook="highlight-rule-list"
               aria-label="Highlight rules"
             >
-              {draft.rules.map((rule, index) => (
+              <RuleRow
+                rule={markRule ?? DEFAULT_MARK_RULE}
+                columns={columns}
+                columnRange={columnRange}
+                errors={markRule && errors.get(markRule.id)}
+                index={0}
+                count={listedRules.length + 1}
+                expanded={expandedRuleId === DEFAULT_MARK_RULE.id}
+                onToggle={() =>
+                  setExpandedRuleId(
+                    expandedRuleId === DEFAULT_MARK_RULE.id
+                      ? null
+                      : DEFAULT_MARK_RULE.id,
+                  )
+                }
+                onChange={updateMarkRule}
+              />
+              {listedRules.map((rule, index) => (
                 <RuleRow
                   key={rule.id}
                   rule={rule}
@@ -558,7 +568,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
                   columnRange={columnRange}
                   errors={errors.get(rule.id)}
                   index={index}
-                  count={draft.rules.length}
+                  count={listedRules.length}
                   expanded={expandedRuleId === rule.id}
                   onToggle={() =>
                     setExpandedRuleId(
@@ -567,7 +577,10 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
                   }
                   onChange={updateRule}
                   onMove={(move) =>
-                    setRules(moveRule(draft.rules, index, move))
+                    setRules([
+                      ...newRowRules,
+                      ...moveRule(listedRules, index, move),
+                    ])
                   }
                   onRemove={() => {
                     setRules(
@@ -575,7 +588,7 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
                       expandedRuleId === rule.id ? null : expandedRuleId,
                     )
                     setFocusAfterRuleRemove(
-                      Math.min(index, draft.rules.length - 2),
+                      Math.min(index, listedRules.length - 2),
                     )
                   }}
                 />

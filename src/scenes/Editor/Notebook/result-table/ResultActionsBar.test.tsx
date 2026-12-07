@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen } from "@testing-library/react"
+import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -63,43 +63,5 @@ describe("ResultActionsBar download", () => {
     // Then the export runs the statement as written, with the variables beside it
     expect(url.searchParams.get("query")).toBe(query)
     expect(url.searchParams.get("variables")).toBe("@sym := 'BTC-USD'")
-  })
-})
-
-describe("result actions bar live badge", () => {
-  it("shows no badge without a live mode", () => {
-    // Given / When
-    renderBar()
-
-    // Then
-    expect(screen.queryByRole("button", { name: /^Live updates/ })).toBeNull()
-  })
-
-  it("names the mode and opens the grid settings", () => {
-    // Given
-    const onOpenLiveUpdates = vi.fn()
-    renderBar({ gridMode: "stream", onOpenLiveUpdates })
-
-    // When
-    const badge = screen.getByRole("button", {
-      name: "Live updates: New rows flash. Open grid settings",
-    })
-    fireEvent.click(badge)
-
-    // Then
-    expect(badge).toHaveTextContent("New rows flash")
-    expect(onOpenLiveUpdates).toHaveBeenCalledOnce()
-  })
-
-  it("says when the mode cannot match rows", () => {
-    // Given / When
-    renderBar({ gridMode: "stable", liveInactive: true })
-
-    // Then
-    const badge = screen.getByRole("button", {
-      name: "Live updates: Waiting for match columns. Open grid settings",
-    })
-    expect(badge).toBeVisible()
-    expect(badge).toHaveTextContent(/^Waiting for match columns$/)
   })
 })

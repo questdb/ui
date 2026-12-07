@@ -1,9 +1,5 @@
 import type { ColumnFormats } from "../../formats/columnFormat"
-import type {
-  CellInteractions,
-  ChartSync,
-  GridMode,
-} from "../../../store/notebook"
+import type { CellInteractions, ChartSync } from "../../../store/notebook"
 import type {
   AgentCellView,
   AutoRefresh,
@@ -173,7 +169,6 @@ export type ApplyNotebookStateCellRequest = {
   highlightConfig?: HighlightConfig | null
   formats?: ColumnFormats | null
   interactions?: CellInteractions | null
-  gridMode?: GridMode | null
   grid?: { x: number; y: number; w: number } | null
 }
 

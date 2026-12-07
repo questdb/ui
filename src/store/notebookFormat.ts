@@ -2,7 +2,6 @@ import { isValidVariableName } from "../scenes/Editor/Notebook/variableName"
 import type {
   ChartSync,
   CellInteractions,
-  GridMode,
   NotebookCell,
   NotebookViewState,
 } from "./notebook"
@@ -456,9 +455,6 @@ export const sanitizeInteractions = (
   if (!isVariableName(variable)) return undefined
   return { click: { variable, ...(isColumnName(column) ? { column } : {}) } }
 }
-
-export const sanitizeGridMode = (value: unknown): GridMode | undefined =>
-  value === "stable" || value === "stream" ? value : undefined
 
 export const sanitizeChartSync = (value: unknown): ChartSync | undefined => {
   if (!isRecord(value)) return undefined

@@ -1,7 +1,6 @@
 import type {
   CellInteractions,
   DqlQueryResult,
-  GridMode,
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
@@ -37,7 +36,6 @@ export const comparesWithPrevious = (
 export type GridSettings = {
   highlightConfig?: HighlightConfig
   formats?: ColumnFormats
-  gridMode?: GridMode
   interactions?: CellInteractions
 }
 
@@ -51,7 +49,6 @@ export const sameGridSettings = (
     b !== undefined &&
     a.highlightConfig === b.highlightConfig &&
     a.formats === b.formats &&
-    a.gridMode === b.gridMode &&
     a.interactions === b.interactions)
 
 /**
@@ -63,7 +60,6 @@ export const gridSettingsPatch = (
   next: {
     highlight: HighlightConfig | null
     formats: ColumnFormats | undefined
-    gridMode: GridMode | undefined
     interactions: CellInteractions | undefined
   },
 ): CellSettingsPatch =>
@@ -71,13 +67,11 @@ export const gridSettingsPatch = (
     {
       highlightConfig: saved.highlightConfig,
       formats: saved.formats,
-      gridMode: saved.gridMode,
       interactions: saved.interactions,
     },
     {
       highlightConfig: next.highlight ?? undefined,
       formats: next.formats,
-      gridMode: next.gridMode,
       interactions: next.interactions,
     },
   )

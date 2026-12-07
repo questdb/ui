@@ -2,11 +2,7 @@ import { normalizeVariables } from "./declareUtils"
 import isEqual from "lodash.isequal"
 import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import type { ColumnFormats } from "../../../utils/formats/columnFormat"
-import type {
-  CellInteractions,
-  ChartSync,
-  GridMode,
-} from "../../../store/notebook"
+import type { CellInteractions, ChartSync } from "../../../store/notebook"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import {
   isSessionEnded,
@@ -736,7 +732,6 @@ type ApplyCellRequest = {
   highlightConfig?: HighlightConfig | null
   formats?: ColumnFormats | null
   interactions?: CellInteractions | null
-  gridMode?: GridMode | null
   grid?: { x: number; y: number; w: number } | null
 }
 
@@ -1176,8 +1171,6 @@ export const buildAppliedCells = (
       else delete next.formats
       if (req.interactions) next.interactions = req.interactions
       else delete next.interactions
-      if (req.gridMode) next.gridMode = req.gridMode
-      else delete next.gridMode
       if (autoRefresh !== undefined) next.autoRefresh = autoRefresh
       else delete next.autoRefresh
       if (req.view === "editor" && cellHasRunOutcome(existing)) {
@@ -1223,7 +1216,6 @@ export const buildAppliedCells = (
     if (highlightConfig !== undefined) created.highlightConfig = highlightConfig
     if (req.formats) created.formats = req.formats
     if (req.interactions) created.interactions = req.interactions
-    if (req.gridMode) created.gridMode = req.gridMode
     if (autoRefresh !== undefined) created.autoRefresh = autoRefresh
     // Draw cells are double-view from creation (chart visible immediately),
     // so seed bottomHeight with the chart default. Run cells stay single-

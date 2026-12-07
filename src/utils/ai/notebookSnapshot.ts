@@ -121,7 +121,6 @@ export type NotebookContextCell = {
   // replaces them, so they are shown to be sent back.
   formats?: Record<string, unknown>
   interactions?: Record<string, unknown>
-  grid_mode?: string
   last_run_status?: RunStatus
   last_run_error_summary?: string
   // Live-only: present for the mounted notebook alone. Absence never means
@@ -513,7 +512,6 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
       lines.push(
         `      interactions: ${stringifyForPromptContext(c.interactions)}`,
       )
-    if (c.grid_mode) lines.push(`      grid_mode: ${c.grid_mode}`)
     if (c.last_run_status)
       lines.push(`      last_run_status: ${c.last_run_status}`)
     if (c.last_run_error_summary)
@@ -663,7 +661,6 @@ export type NotebookCellDetails = {
   render_report?: RenderReportWire
   formats?: unknown
   interactions?: unknown
-  grid_mode?: string
   highlight_config?: HighlightConfigWire
   last_run_status?: RunStatus
   last_run_error?: string

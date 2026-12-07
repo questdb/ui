@@ -106,7 +106,6 @@ import {
   parseChartSync,
   parseCustomOption,
   parseFormats,
-  parseGridMode,
   parseInteractions,
   parseVisual,
   footprintCandleAuthoringProblem,
@@ -1353,12 +1352,11 @@ const dispatchToolInner = async (
         }, toolContext)
       }
       case "set_cell_formats": {
-        const { buffer_id, cell_id, formats, grid_mode } =
+        const { buffer_id, cell_id, formats } =
           (input as {
             buffer_id: number
             cell_id: string
             formats?: FormatWire[] | null
-            grid_mode?: string | null
           }) || {}
         setStatus(AIOperationStatus.ConfiguringHighlight, { cellId: cell_id })
         const baseline = getBufferActionSeq(buffer_id)
@@ -1368,8 +1366,6 @@ const dispatchToolInner = async (
             const parsed = parseFormats(formats, "formats")
             patch.formats = Object.keys(parsed).length > 0 ? parsed : undefined
           }
-          if (grid_mode != null)
-            patch.gridMode = parseGridMode(grid_mode, "grid_mode")
         } catch (e) {
           if (e instanceof WireError) return validationResult(e.message)
           throw e

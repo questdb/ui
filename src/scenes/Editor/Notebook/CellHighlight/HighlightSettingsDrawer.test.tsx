@@ -40,7 +40,6 @@ const Fixture = ({
   stored,
   formats = { v: { decimals: 1 } },
   focus,
-  gridMode,
   columns = [
     { name: "k", type: "STRING" },
     { name: "v", type: "LONG" },
@@ -52,7 +51,6 @@ const Fixture = ({
   stored?: HighlightConfig
   formats?: ColumnFormats
   focus?: { section: string; column?: string }
-  gridMode?: "stable" | "stream"
   columns?: { name: string; type: string }[]
 }) => {
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null)
@@ -80,7 +78,6 @@ const Fixture = ({
           config={saved}
           savedConfig={stored}
           formats={formats}
-          gridMode={gridMode}
           samples={{ v: 12 }}
           focus={focus}
           defaultIdentity={["k"]}
@@ -205,102 +202,131 @@ describe("highlight settings validation", () => {
     })
   })
 
-  it("saves the live update mode the user picks, and warns while no columns match rows", async () => {
-    // Given a grid saved with no identity columns
+  it("edits new-row marking and keeps its appearance when disabled", async () => {
+    // Given a saved new-row rule alongside an ordinary highlight rule
     const onSave = vi.fn()
-    const noIdentity = { identityColumns: [], rules: [] }
-    renderComponent(
-      <Fixture saved={noIdentity} stored={noIdentity} onSave={onSave} />,
-    )
-    fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
-
-    // When the user keeps rows in place
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Live updates:/ }),
-    )
-    await userEvent.click(
-      screen.getByRole("menuitemradio", { name: /^Keep rows in place/ }),
-    )
-
-    // Then it explains the mode, warns about the missing columns and saves it
-    expect(screen.getByText(/A row stays where it was/)).toBeVisible()
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Choose the columns that match rows/,
-    )
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
-    expect(onSave.mock.calls[0]).toEqual([
-      {
-        highlight: { identityColumns: [], rules: [] },
-        formats: { v: { decimals: 1 } },
-        gridMode: "stable",
-        interactions: undefined,
-        newVariables: [],
-      },
-    ])
-  })
-
-  it("keeps the formats and highlight settings an agent saved when only the live mode changes", async () => {
-    // Given a grid an agent formatted with a Number-only format, an empty
-    // one, and an explicit row key
-    const onSave = vi.fn()
+    const marker = {
+      id: "new",
+      kind: "newRow",
+      enabled: false,
+      color: "dataSeries9",
+      display: "always",
+    } as const
+    const saved: HighlightConfig = {
+      ...configuration,
+      rules: [...configuration.rules, marker],
+    }
     const formats: ColumnFormats = { v: { kind: "number" }, k: {} }
-    const identity = { identityColumns: ["k"], rules: [] }
     renderComponent(
       <Fixture
-        saved={identity}
-        stored={identity}
+        saved={saved}
+        stored={saved}
         formats={formats}
         onSave={onSave}
       />,
     )
     fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+    const list = await screen.findByRole("list", { name: "Highlight rules" })
+    const [first] = within(list).getAllByRole("listitem")
+    const mark = within(first).getByRole("checkbox", { name: "Mark new rows" })
+    expect(mark).not.toBeChecked()
+    expect(
+      within(first).queryByRole("button", { name: /^Rule color/ }),
+    ).toBeNull()
 
-    // When the user keeps rows in place
+    // When the user expands the first rule, and edits and disables it
     await userEvent.click(
-      await screen.findByRole("button", { name: /^Live updates:/ }),
+      within(first).getByRole("button", { name: "Edit Mark new rows" }),
     )
+    await userEvent.click(mark)
     await userEvent.click(
-      screen.getByRole("menuitemradio", { name: /^Keep rows in place/ }),
+      within(first).getByRole("button", { name: /^Rule color/ }),
     )
+    await userEvent.click(screen.getByRole("button", { name: "Color 2" }))
+    const display = screen.getByRole("button", {
+      name: /^Display: Until next refresh/,
+    })
+    await userEvent.click(display)
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Flash" }))
+    await userEvent.click(mark)
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Collapse Mark new rows" }),
+    )
+    expect(
+      within(first).queryByRole("button", { name: /^Rule color/ }),
+    ).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
-    // Then only the mode is new; the rest is handed back as saved
+    // Then the same rule is disabled, with its appearance and other settings intact
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
-    const saved = (onSave.mock.calls[0] as [GridSettingsSave])[0]
-    expect(saved.gridMode).toBe("stable")
-    expect(saved.formats).toBe(formats)
-    expect(saved.highlight).toBe(identity)
+    const next = (onSave.mock.calls[0] as [GridSettingsSave])[0]
+    expect(next.formats).toBe(formats)
+    expect(next.highlight?.rules).toEqual([
+      { ...marker, display: "temporary", color: "dataNegative" },
+      ...configuration.rules,
+    ])
   })
 
-  it("turns a live mode off", async () => {
-    // Given a grid that keeps rows in place
+  it("clears the saved new-row rule along with other rules", async () => {
+    // Given a saved marker with a non-default appearance
+    const saved: HighlightConfig = {
+      ...configuration,
+      rules: [
+        {
+          kind: "newRow",
+          id: "new",
+          enabled: true,
+          color: "dataSeries9",
+          display: "always",
+        },
+        ...configuration.rules,
+      ],
+    }
     const onSave = vi.fn()
-    renderComponent(
-      <Fixture
-        saved={{ identityColumns: ["k"], rules: [] }}
-        gridMode="stable"
-        onSave={onSave}
-      />,
-    )
+    renderComponent(<Fixture saved={saved} stored={saved} onSave={onSave} />)
     fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
 
-    // When the user goes back to the query's order
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Live updates:/ }),
-    )
-    await userEvent.click(
-      screen.getByRole("menuitemradio", {
-        name: /^Rows as the query returns them/,
+    // When the user clears the rules
+    fireEvent.click(await screen.findByRole("button", { name: "Clear rules" }))
+
+    // Then the identity remains and there is no saved mark or column rule
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        highlight: { identityColumns: ["k"], rules: [] },
       }),
+    )
+  })
+
+  it("saves an enabled new-row rule with the same row identity as other highlights", async () => {
+    // Given a cell with matching columns and no rules
+    const onSave = vi.fn()
+    const identity = { identityColumns: ["k"], rules: [] }
+    renderComponent(<Fixture saved={identity} onSave={onSave} />)
+    fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+
+    // When the user enables marking and saves
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "Mark new rows" }),
     )
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
-    // Then the mode is saved as unset, so the cell drops it
+    // Then the setting saves through the existing new-row rule
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
-    const saved = (onSave.mock.calls[0] as [GridSettingsSave])[0]
-    expect("gridMode" in saved).toBe(true)
-    expect(saved.gridMode).toBeUndefined()
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        highlight: {
+          identityColumns: ["k"],
+          rules: [
+            expect.objectContaining({
+              kind: "newRow",
+              enabled: true,
+              color: "dataSeries2",
+              display: "temporary",
+            }),
+          ],
+        },
+      }),
+    )
   })
 
   it("checks a new variable edited during validation again before it saves", async () => {

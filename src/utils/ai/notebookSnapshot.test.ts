@@ -141,7 +141,6 @@ describe("formatSnapshot", () => {
           },
           formats: { price: { decimals: 2 } },
           interactions: { click: { variable: "symbol" } },
-          grid_mode: "stable",
         },
       ],
     }
@@ -153,7 +152,6 @@ describe("formatSnapshot", () => {
     expect(out).toContain("chart_sync:")
     expect(out).toContain('formats: {"price":{"decimals":2}}')
     expect(out).toContain('interactions: {"click":{"variable":"symbol"}}')
-    expect(out).toContain("grid_mode: stable")
     expect(out).toContain("read it with get_cell")
     expect(out).not.toContain("x".repeat(3000))
   })

@@ -62,7 +62,7 @@ describe("rule summaries", () => {
 
     // Then it is a temporary row rule named without a column
     expect(fresh).toMatchObject({ kind: "newRow", display: "temporary" })
-    expect(summary).toBe("New row")
+    expect(summary).toBe("Mark new rows")
     expect(description).toBe("Flash · Row")
   })
 

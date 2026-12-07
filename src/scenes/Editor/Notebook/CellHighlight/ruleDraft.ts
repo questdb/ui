@@ -1,7 +1,6 @@
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type {
   CellInteractions,
-  GridMode,
   NotebookVariable,
 } from "../../../../store/notebook"
 import type { VariableSlot } from "../interactions/InteractionsEditor"
@@ -48,7 +47,6 @@ export const conditionDescriptors: ConditionDescriptor[] = [
   { value: "prev.gt", label: "> previous", group: "previous" },
   { value: "prev.lt", label: "< previous", group: "previous" },
   { value: "prev.changed", label: "changed", group: "previous" },
-  { value: "newRow", label: "new row", group: "previous" },
   {
     value: "prev.changedBy",
     label: "changed by at least",
@@ -108,24 +106,22 @@ const ORDERED: ConditionOption[] = [
 const conditionOptionsByKind: Record<ColumnKind, ConditionOption[]> = {
   numeric: [
     "prev.changed",
-    "newRow",
     "prev.changedBy",
     ...ORDERED,
     "value.eq",
     "value.isNull",
     "steps",
   ],
-  temporal: ["prev.changed", "newRow", ...ORDERED, "value.eq", "value.isNull"],
+  temporal: ["prev.changed", ...ORDERED, "value.eq", "value.isNull"],
   text: [
     "prev.changed",
-    "newRow",
     "value.eq",
     "value.isNull",
     "value.contains",
     "value.matches",
   ],
-  boolean: ["prev.changed", "newRow", "value.eq", "value.isNull"],
-  other: ["prev.changed", "newRow", "value.isNull"],
+  boolean: ["prev.changed", "value.eq", "value.isNull"],
+  other: ["prev.changed", "value.isNull"],
 }
 
 // A column of unknown kind takes every condition; once a result shows the
@@ -354,8 +350,6 @@ export type HighlightDraft = {
   expandedRuleId: string | null
   // The cell's column formats, edited in the drawer's Formats section.
   formats?: ColumnFormats
-  // How the grid treats rows on refresh.
-  gridMode?: GridMode
   // What a click on the grid sets, and variables created for it.
   interactions?: CellInteractions
   created?: Partial<Record<VariableSlot, NotebookVariable>>

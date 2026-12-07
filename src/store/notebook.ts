@@ -76,9 +76,6 @@ export type NotebookCell = {
   formats?: ColumnFormats
   // A variable set by clicking the cell's result.
   interactions?: CellInteractions
-  // How the result grid follows refreshes: "stable" keeps each row (by its
-  // identity columns) where it was; "stream" adds new rows at the top.
-  gridMode?: GridMode
   // Stored pane arrangement for a cell with a result. A cell without one
   // shows only the editor; that never rewrites it.
   paneView?: CellPaneView
@@ -167,8 +164,6 @@ export type CellLayoutItem = {
 }
 
 export type NotebookLayoutMode = "list" | "grid"
-
-export type GridMode = "stable" | "stream"
 
 export type CellInteractions = {
   // A click on a bar, slice, point, node or grid row sets `variable` to the

@@ -885,7 +885,6 @@ const GridOwner = ({
           config={saved.highlightConfig ?? DEFAULT_GRID}
           savedConfig={saved.highlightConfig}
           formats={saved.formats}
-          gridMode={saved.gridMode}
           interactions={saved.interactions}
           variables={variables}
           samples={{ v: 12 }}
@@ -942,7 +941,6 @@ const runGrid = async (seed: number) => {
           ...current,
           highlightConfig: save.highlight ?? undefined,
           formats: save.formats,
-          gridMode: save.gridMode,
           interactions: save.interactions,
         })
       }}

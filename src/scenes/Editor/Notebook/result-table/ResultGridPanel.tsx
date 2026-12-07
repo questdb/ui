@@ -47,22 +47,16 @@ import {
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
-import type { CellInteractions, GridMode } from "../../../../store/notebook"
+import type { CellInteractions } from "../../../../store/notebook"
 import type { ResultGridRow } from "../../../../components/ResultGrid"
 import type { CellHighlight } from "../../../../components/ResultGrid/highlight/types"
 import { pickLiteral, pickOf } from "../interactions/selection"
-import { useLiveRows } from "./liveRows"
 import { withNewVariables } from "../interactions/InteractionsEditor"
 import { findVariable, normalizeVariables } from "../declareUtils"
 
 const SELECTED_ROW_HIGHLIGHT: CellHighlight = {
   color: "dataSeries9",
   display: "always",
-}
-
-const NEW_ROW_HIGHLIGHT: CellHighlight = {
-  color: "dataSeries2",
-  display: "temporary",
 }
 
 type Props = {
@@ -84,7 +78,6 @@ type Props = {
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
   formats?: ColumnFormats
-  gridMode?: GridMode
   interactions?: CellInteractions
 }
 
@@ -118,7 +111,7 @@ const useInitialGridState = ({
   }, [bufferId, cellId, data.query, statementKey, runToken, viewportStore])
 
 const ResultGridPanelInner: React.FC<Props> = ({
-  data: rawData,
+  data,
   statementKey,
   runToken,
   isFocused,
@@ -132,13 +125,12 @@ const ResultGridPanelInner: React.FC<Props> = ({
   cellColumns,
   refreshIntervalMs,
   formats,
-  gridMode,
   interactions,
 }) => {
   const { queryKey, columnLayout, viewport } = useInitialGridState({
     bufferId,
     cellId,
-    data: rawData,
+    data,
     statementKey,
     runToken,
     viewportStore,
@@ -153,10 +145,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
     () => ({
       highlightConfig: savedHighlightConfig,
       formats,
-      gridMode,
       interactions,
     }),
-    [savedHighlightConfig, formats, gridMode, interactions],
+    [savedHighlightConfig, formats, interactions],
   )
   const highlightDrawer = useSettingsDrawerSession({
     sessions: highlightSettingsSessions,
@@ -175,23 +166,8 @@ const ResultGridPanelInner: React.FC<Props> = ({
   )
   const gridRef = useRef<ResultGridHandle | null>(null)
   const highlightConfig = useMemo(
-    () => resolveHighlightConfig(savedHighlightConfig, rawData),
-    [savedHighlightConfig, rawData],
-  )
-  // Live grid modes reorder rows by identity, and mark rows that are new.
-  const {
-    data,
-    isNew,
-    duplicateCount,
-    at: liveAt,
-    revision: liveRevision,
-  } = useLiveRows(
-    rawData,
-    highlightConfig.identityColumns,
-    gridMode,
-    gridMode === "stable"
-      ? viewportStore.liveRows(statementKey, runToken)
-      : undefined,
+    () => resolveHighlightConfig(savedHighlightConfig, data),
+    [savedHighlightConfig, data],
   )
   const dataSource = useMemo(
     () => inMemoryDataSource(data.columns, data.dataset, data.timestamp ?? -1),
@@ -226,7 +202,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
   )
   // Captured when the cells state changed, before this render.
   const trend = trendStore.get(cellId, statementKey)
-  const previous = trend?.result === rawData ? trend.previous : null
+  const previous = trend?.result === data ? trend.previous : null
   const capturedAt = trend?.capturedAt ?? 0
   const revision = trend?.revision ?? 0
   const columnRange = useMemo(
@@ -234,17 +210,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
     [data],
   )
   const duplicateCountOf = useCallback(
-    (identityColumns: string[]) => {
-      const current = highlightConfig.identityColumns
-      if (
-        duplicateCount !== null &&
-        identityColumns.length === current.length &&
-        identityColumns.every((column, i) => column === current[i])
-      )
-        return duplicateCount
-      return duplicateRowCount(data.columns, data.dataset, identityColumns)
-    },
-    [data, duplicateCount, highlightConfig.identityColumns],
+    (identityColumns: string[]) =>
+      duplicateRowCount(data.columns, data.dataset, identityColumns),
+    [data],
   )
   // Pattern rules match nothing until RE2 has loaded, then evaluate again.
   const re2Ready = useRe2Ready(usesPatterns(highlightConfig))
@@ -284,32 +252,31 @@ const ResultGridPanelInner: React.FC<Props> = ({
   }, [statements, selectedColumn, selectedValue])
   const highlights = useMemo(
     () =>
-      isNew || isSelected
+      isSelected
         ? {
             ...evaluated,
             lookup: {
               ...evaluated.lookup,
               row: (row: number) =>
                 (isSelected?.(row) ? SELECTED_ROW_HIGHLIGHT : undefined) ??
-                evaluated.lookup.row(row) ??
-                (isNew?.(row) ? NEW_ROW_HIGHLIGHT : undefined),
+                evaluated.lookup.row(row),
             },
           }
         : evaluated,
-    [evaluated, isNew, isSelected],
+    [evaluated, isSelected],
   )
 
   const defaultIdentity = useMemo(
-    () => resolveHighlightConfig(undefined, rawData).identityColumns,
-    [rawData],
+    () => resolveHighlightConfig(undefined, data).identityColumns,
+    [data],
   )
 
   const formatColumns = useMemo(() => {
     const activeTypes = new Map(
-      rawData.columns.map((column) => [column.name, column]),
+      data.columns.map((column) => [column.name, column]),
     )
     return cellColumns.map((column) => activeTypes.get(column.name) ?? column)
-  }, [cellColumns, rawData.columns])
+  }, [cellColumns, data.columns])
 
   const saveGridSettings = (save: GridSettingsSave) => {
     const { highlight, newVariables } = save
@@ -348,15 +315,6 @@ const ResultGridPanelInner: React.FC<Props> = ({
       }),
     [cellId],
   )
-  const openLiveUpdates = useCallback(
-    () =>
-      eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_HIGHLIGHT_SETTINGS, {
-        cellId,
-        mode: "open",
-        focus: { section: "highlights" },
-      }),
-    [cellId],
-  )
   const samples = useMemo(
     () =>
       columnsAndSamplesOf([{ columns: data.columns, rows: data.dataset }])
@@ -373,10 +331,6 @@ const ResultGridPanelInner: React.FC<Props> = ({
         hasSelection={hasSelection}
         isRunning={isRunning}
         onReRun={() => onReRun(statementKey)}
-        gridMode={gridMode}
-        liveInactive={gridMode !== undefined && duplicateCount === null}
-        liveDuplicateKeys={gridMode === "stream" && (duplicateCount ?? 0) > 0}
-        onOpenLiveUpdates={openLiveUpdates}
       />
       <ResultGrid
         ref={gridRef}
@@ -387,10 +341,10 @@ const ResultGridPanelInner: React.FC<Props> = ({
         onCellActivate={onCellActivate}
         runToken={runToken}
         cellHighlights={highlights.lookup}
-        flashParity={(liveRevision || revision) % 2 === 0 ? 0 : 1}
+        flashParity={revision % 2 === 0 ? 0 : 1}
         // A flash is timed from the result's landing: a result read back from
         // storage, or a remounted live view, never replays it.
-        flashStartedAt={trend ? capturedAt : liveAt}
+        flashStartedAt={capturedAt}
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
         isFocused={isFocused}
         initialColumnSizing={columnLayout?.columnSizing}
@@ -439,7 +393,6 @@ const ResultGridPanelInner: React.FC<Props> = ({
         columnRange={columnRange}
         config={highlightConfig}
         formats={formats}
-        gridMode={gridMode}
         interactions={interactions}
         variables={variables}
         samples={samples}

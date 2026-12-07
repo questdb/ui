@@ -2031,16 +2031,18 @@ describe("deduplication", () => {
       ).toEqual(key)
     })
 
-    it("distinguishes saved grid layout modes in import identity", () => {
-      const key = (gridMode: "stable" | "stream") =>
-        createBufferContentKey({
+    it("ignores obsolete live modes in import identity", () => {
+      const key = (gridMode: "stable" | "stream") => {
+        const cell = { id: "grid", position: 0, value: "select 1", gridMode }
+        return createBufferContentKey({
           label: "Dashboard",
           value: "",
           notebookViewState: {
-            cells: [{ id: "grid", position: 0, value: "select 1", gridMode }],
+            cells: [cell],
           },
         })
-      expect(key("stable")).not.toEqual(key("stream"))
+      }
+      expect(key("stable")).toEqual(key("stream"))
     })
 
     it("distinguishes preserved preset settings in an otherwise identical notebook", () => {
@@ -2168,7 +2170,6 @@ describe("deduplication", () => {
           },
           formats,
           interactions: { click: { variable: "sym", column: alias } },
-          gridMode: "stable",
         },
         {
           id: "draw",

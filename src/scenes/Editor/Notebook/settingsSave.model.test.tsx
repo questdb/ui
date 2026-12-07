@@ -366,7 +366,6 @@ const worldOf = (seed: number): World => {
   const formats = formatsOf(r)
   const interactions = interactionsOf(r)
   const highlightConfig = highlightOf(r)
-  const gridMode = r.pick([undefined, "stable", "stream"] as const)
   const cell: NotebookCell = {
     id: "cell",
     position: 0,
@@ -376,7 +375,6 @@ const worldOf = (seed: number): World => {
     ...(formats ? { formats } : {}),
     ...(interactions ? { interactions } : {}),
     ...(highlightConfig ? { highlightConfig } : {}),
-    ...(gridMode ? { gridMode } : {}),
   }
   const shape = r.pick(RESULT_SHAPES)
   const results: QueryExecResult[] =
@@ -422,7 +420,6 @@ const persistGrid = (
       {
         highlightConfig: cell.highlightConfig,
         formats: cell.formats,
-        gridMode: cell.gridMode,
         interactions: cell.interactions,
       },
       save,
@@ -439,7 +436,6 @@ const SETTINGS_FIELDS: Field[] = [
   "formats",
   "interactions",
   "highlightConfig",
-  "gridMode",
 ]
 
 // Fields that differ, compared as the notebook persists them.
@@ -756,7 +752,7 @@ const pickMenuItem = async (trigger: HTMLElement, name: string | RegExp) => {
 }
 
 type UiEdit = {
-  section: DraftEdit["section"] | "highlights" | "gridMode"
+  section: DraftEdit["section"] | "highlights"
   name: string
   column?: string
 }
@@ -1004,7 +1000,6 @@ const GridFixture = ({
           columnRange={() => null}
           config={resolveHighlightConfig(saved, data)}
           formats={world.cell.formats}
-          gridMode={world.cell.gridMode}
           interactions={world.cell.interactions}
           variables={VARIABLES}
           samples={
@@ -1075,7 +1070,7 @@ describe("a grid settings save (drawer)", () => {
     UI_TIMEOUT,
   )
 
-  // Before: a Live updates, Interactions or rule edit also tidied the
+  // Before: a highlight or Interactions edit also tidied the
   // formats.
   it(
     "changes only the section the user edited",
@@ -1085,10 +1080,12 @@ describe("a grid settings save (drawer)", () => {
         const world = worldOf(seed)
         const r = rngOf(seed * 15485863)
         const run = await runGridDrawer(world, async (drawer) => {
-          const rules = world.cell.highlightConfig?.rules.length ?? 0
+          const config = world.cell.highlightConfig
+          const rules =
+            config?.rules.filter((rule) => rule.kind !== "newRow").length ?? 0
           const section = r.pick([
             ...(rules > 0 ? ["highlights"] : []),
-            "gridMode",
+            ...(config?.identityColumns.length ? ["markNewRows"] : []),
             "formats",
             "interactions",
           ])
@@ -1096,20 +1093,11 @@ describe("a grid settings save (drawer)", () => {
             return editFormats(r, drawer, world.cell.formats)
           if (section === "interactions")
             return editInteractions(drawer, world.cell.interactions)
-          if (section === "gridMode") {
-            const modes = [
-              [undefined, /^Rows as the query returns them/],
-              ["stable", /^Keep rows in place/],
-              ["stream", /^Flash new rows/],
-            ] as const
-            const [, label] = r.pick(
-              modes.filter(([mode]) => mode !== world.cell.gridMode),
+          if (section === "markNewRows") {
+            fireEvent.click(
+              within(drawer).getByRole("checkbox", { name: "Mark new rows" }),
             )
-            await pickMenuItem(
-              within(drawer).getByRole("button", { name: /^Live updates:/ }),
-              label,
-            )
-            return { section: "gridMode", name: `live mode ${String(label)}` }
+            return { section: "highlights", name: "toggle new-row marking" }
           }
           fireEvent.click(
             within(drawer).getByRole("checkbox", { name: "Rule 1 enabled" }),
@@ -1120,11 +1108,9 @@ describe("a grid settings save (drawer)", () => {
         const allowed: Field[] =
           run.edit.section === "highlights"
             ? ["highlightConfig"]
-            : run.edit.section === "gridMode"
-              ? ["gridMode"]
-              : run.edit.section === "formats"
-                ? ["formats"]
-                : ["interactions"]
+            : run.edit.section === "formats"
+              ? ["formats"]
+              : ["interactions"]
         tally.only(world, run.after, allowed, run.edit.name, run.edit.column)
       }
       tally.done(UI_SEEDS / 2)
@@ -1139,7 +1125,8 @@ describe("a grid settings save (drawer)", () => {
       const tally = tallyOf()
       for (let seed = 1; seed <= UI_SEEDS; seed++) {
         const world = worldOf(seed)
-        if ((world.cell.highlightConfig?.rules.length ?? 0) === 0) continue
+        const rules = world.cell.highlightConfig?.rules ?? []
+        if (rules.length === 0) continue
         const run = await runGridDrawer(world, (drawer) => {
           fireEvent.click(
             within(drawer).getByRole("button", { name: "Clear rules" }),

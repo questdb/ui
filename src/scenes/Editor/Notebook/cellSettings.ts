@@ -4,7 +4,7 @@ import type { NotebookCell } from "../../../store/notebook"
 export type CellSettingsPatch = Partial<
   Pick<
     NotebookCell,
-    "chartConfig" | "formats" | "interactions" | "gridMode" | "highlightConfig"
+    "chartConfig" | "formats" | "interactions" | "highlightConfig"
   >
 >
 

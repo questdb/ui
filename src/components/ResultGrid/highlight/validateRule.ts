@@ -153,11 +153,13 @@ export const validateRuleFields = (
 // Identity is needed only by rules that compare with the previous result.
 export const validateIdentity = (config: {
   identityColumns: string[]
-  rules: { kind: string }[]
+  rules: { kind: string; enabled?: boolean }[]
 }): string | null =>
   config.identityColumns.length === 0 &&
   config.rules.some(
-    (rule) => rule.kind === "previous" || rule.kind === "newRow",
+    (rule) =>
+      rule.kind === "previous" ||
+      (rule.kind === "newRow" && rule.enabled !== false),
   )
     ? "Needed for comparison rules"
     : null

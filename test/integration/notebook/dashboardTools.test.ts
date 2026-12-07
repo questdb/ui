@@ -1397,7 +1397,7 @@ describe("dispatchTool — dashboard tools", () => {
     expect(result.content).toContain("VALIDATION_ERROR")
   })
 
-  it("set_cell_formats replaces formats and sets the grid mode", async () => {
+  it("set_cell_formats replaces formats", async () => {
     // Given
     const { state } = mountLive(1, [cell("c")])
 
@@ -1419,7 +1419,6 @@ describe("dispatchTool — dashboard tools", () => {
           visual: null,
         },
       ],
-      grid_mode: "stream",
     })
 
     // Then
@@ -1432,7 +1431,6 @@ describe("dispatchTool — dashboard tools", () => {
           thresholds: [{ value: 200, tone: "purple" }],
         },
       },
-      gridMode: "stream",
     })
   })
 
@@ -1902,7 +1900,6 @@ describe("dispatchTool — dashboard tools", () => {
           custom: { option: { series: [] } },
         },
         formats: { p: { kind: "price", decimals: 2 } },
-        gridMode: "stable",
         interactions: { click: { variable: "s" } },
       }),
     ])
@@ -1919,7 +1916,6 @@ describe("dispatchTool — dashboard tools", () => {
     expect(details.chart_config).toMatchObject({
       custom_option_json: '{"series":[]}',
     })
-    expect(details.grid_mode).toBe("stable")
     expect(details.interactions).toEqual({
       click: { variable: "s", column: null },
     })
@@ -1952,9 +1948,16 @@ describe("dispatchTool — dashboard tools", () => {
       buffer_id: 1,
       cell_id: "saved",
       highlight_config: {
-        identity_columns: [],
+        identity_columns: ["end"],
         rules: [
           { kind: "value", column: "end", op: "gt", value: 20, color: "red" },
+          {
+            kind: "newRow",
+            column: null,
+            enabled: false,
+            color: "blue",
+            display: "always",
+          },
         ],
       },
     })
@@ -1983,6 +1986,13 @@ describe("dispatchTool — dashboard tools", () => {
           steps: null,
           high_color: null,
           threshold: null,
+        },
+        {
+          kind: "newRow",
+          column: null,
+          enabled: false,
+          color: "blue",
+          display: "always",
         },
       ],
     })

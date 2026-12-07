@@ -46,7 +46,6 @@ import {
   sanitizeChartSync,
   sanitizeCustomChart,
   sanitizeEventColumns,
-  sanitizeGridMode,
   sanitizeInteractions,
   sanitizeColumnColors,
   sanitizeQueryCategoryColors,
@@ -398,8 +397,6 @@ const sanitizeNotebookCell = (
     if (formats) cell.formats = formats
     const interactions = sanitizeInteractions(item.interactions)
     if (interactions) cell.interactions = interactions
-    const gridMode = sanitizeGridMode(item.gridMode)
-    if (gridMode) cell.gridMode = gridMode
     cell.paneView = isCellPaneView(item.paneView)
       ? item.paneView
       : inferredMaximized
@@ -560,7 +557,6 @@ const CELL_IDENTITY: Record<keyof NotebookCell, boolean> = {
   autoRefresh: true,
   formats: true,
   interactions: true,
-  gridMode: true,
   paneView: false,
   lastRunStatus: false,
   lastRunError: false,

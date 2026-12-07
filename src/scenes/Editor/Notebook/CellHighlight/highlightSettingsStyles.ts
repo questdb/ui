@@ -98,13 +98,14 @@ export const RuleParameters = styled.div`
   }
 `
 
-export const RuleAppearance = styled.div`
+export const RuleAppearance = styled.div<{ $standalone?: boolean }>`
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 1.6rem;
-  padding-top: 1.2rem;
-  border-top: 1px solid ${({ theme }) => theme.color.borderSubtle};
+  padding-top: ${({ $standalone }) => ($standalone ? 0 : "1.2rem")};
+  border-top: ${({ theme, $standalone }) =>
+    $standalone ? 0 : `1px solid ${theme.color.borderSubtle}`};
 
   > ${RuleField} {
     width: 10rem;
@@ -113,9 +114,9 @@ export const RuleAppearance = styled.div`
 `
 
 // "Permanent" needs the extra width; the other selects hold shorter words.
-export const DisplayField = styled(RuleField)`
+export const DisplayField = styled(RuleField)<{ $wide?: boolean }>`
   && {
-    width: 11.5rem;
+    width: ${({ $wide }) => ($wide ? "18rem" : "11.5rem")};
   }
 `
 

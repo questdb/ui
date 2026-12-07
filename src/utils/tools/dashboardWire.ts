@@ -37,7 +37,6 @@ import {
 import type {
   CellInteractions,
   ChartSync,
-  GridMode,
   NotebookCell,
 } from "../../store/notebook"
 import {
@@ -593,16 +592,6 @@ export const interactionsToWire = (i: CellInteractions) => ({
     : null,
 })
 
-export const parseGridMode = (
-  wire: string | null | undefined,
-  at: string,
-): GridMode | undefined => {
-  if (wire == null || wire === "default") return undefined
-  if (wire !== "stable" && wire !== "stream")
-    fail(`${at} must be "default", "stable" or "stream".`)
-  return wire as GridMode
-}
-
 // ── Event queries ─────────────────────────────────────────────────────────
 
 export type EventsWire = {
@@ -640,6 +629,5 @@ export const cellDashboardWire = (cell: NotebookCell) => {
   if (cell.formats) out.formats = formatsToWire(cell.formats)
   const interactions = sanitizeInteractions(cell.interactions)
   if (interactions) out.interactions = interactionsToWire(interactions)
-  if (cell.gridMode) out.grid_mode = cell.gridMode
   return out
 }

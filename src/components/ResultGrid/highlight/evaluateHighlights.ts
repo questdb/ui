@@ -450,8 +450,8 @@ export const evaluateHighlights = ({
       ? compareRows(dataset, previous, identityIndexes)
       : null
   const priority = new Map(config.rules.map((rule, order) => [rule, order]))
-  // The first enabled new-row rule wins for the row channel; list order
-  // still decides against cell rules.
+  // Mark new rows is pinned above column rules. For older configs with
+  // several new-row rules, the first enabled one still supplies the style.
   const newRowRule = config.rules.find(
     (rule): rule is NewRowRule => rule.enabled && rule.kind === "newRow",
   )
@@ -469,7 +469,7 @@ export const evaluateHighlights = ({
     let rowHit: OrderedHit | undefined
     if (added && newRowRule) {
       rowHit = {
-        order: priority.get(newRowRule) ?? Number.MAX_SAFE_INTEGER,
+        order: -1,
         hit: { color: newRowRule.color, display: newRowRule.display },
       }
     }

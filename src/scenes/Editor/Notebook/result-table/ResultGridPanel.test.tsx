@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, screen, within } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { ThemeProvider } from "styled-components"
 import { lightTheme } from "../../../../theme"
@@ -105,15 +105,12 @@ describe("dashboard grid", () => {
     )
   })
 
-  it("highlights and binds the correct stable row after server rows reorder", () => {
-    // Given a stable grid whose price highlights and click binding follow the symbol
+  it("highlights and binds the correct row after server rows reorder", () => {
+    // Given a grid whose price highlights and click binding follow the symbol
     const setVariableValues = vi.fn()
     const store = createResultTrendStore()
     const viewportStore = createResultGridViewportStore()
-    const panel = (
-      data: DqlQueryResult,
-      gridMode: "stable" | "stream" = "stable",
-    ) => (
+    const panel = (data: DqlQueryResult) => (
       <ResultTrendProvider value={store}>
         <ResultGridPanel
           data={data}
@@ -130,7 +127,6 @@ describe("dashboard grid", () => {
           highlightConfig={highlightConfig}
           interactions={{ click: { variable: "sel", column: "symbol" } }}
           refreshIntervalMs={undefined}
-          gridMode={gridMode}
         />
       </ResultTrendProvider>
     )
@@ -157,10 +153,10 @@ describe("dashboard grid", () => {
       })
       rerender(panel(next))
 
-      // Then BTC stays first and shows the price increase
+      // Then the grid follows SQL order and BTC shows the price increase
       expect(
         screen.getAllByRole("gridcell").map((cell) => cell.textContent),
-      ).toEqual(["BTC", "10.0▲", "ETH", "2.0"])
+      ).toEqual(["ETH", "2.0", "BTC", "10.0▲"])
       expect(
         screen.getByText("10.0").closest('[role="gridcell"]'),
       ).toHaveAttribute("data-highlight-color", "dataPositive")
@@ -173,210 +169,195 @@ describe("dashboard grid", () => {
 
       // Then the binding writes the displayed row's symbol
       expect(setVariableValues.mock.calls).toEqual([[{ sel: "'BTC'" }]])
-
-      rerender(panel(next, "stream"))
-      expect(
-        screen.getAllByRole("gridcell").map((cell) => cell.textContent),
-      ).toEqual(["ETH", "2.0", "BTC", "10.0▲"])
     } finally {
       notebook.actions = {}
     }
   })
 
-  it("warns when new rows share a key and keeps flashing rows with a new key", async () => {
-    // Given an event grid whose inferred row key is the symbol
-    vi.stubGlobal("matchMedia", () => ({
-      matches: false,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }))
-    const eventColumns = [
-      { name: "id", type: "LONG" },
-      { name: "symbol", type: "SYMBOL" },
-    ]
-    const store = createResultTrendStore()
-    const viewportStore = createResultGridViewportStore()
-    const panel = (dataset: DqlQueryResult["dataset"]) => (
-      <VirtuosoMockContext.Provider
-        value={{ viewportHeight: 256, itemHeight: 32 }}
-      >
-        <ResultTrendProvider value={store}>
-          <ResultGridPanel
-            data={{
-              type: "dql",
-              query: "select id, symbol from events order by id",
-              columns: eventColumns,
-              dataset,
-              count: dataset.length,
-            }}
-            statementKey="events"
-            runToken={1}
-            cellId="events"
-            bufferId={1}
-            isFocused
-            isRunning={false}
-            onReRun={vi.fn()}
-            onYieldFocus={vi.fn()}
-            cellColumns={eventColumns}
-            viewportStore={viewportStore}
-            highlightConfig={undefined}
-            refreshIntervalMs={1000}
-            gridMode="stream"
-          />
-        </ResultTrendProvider>
-      </VirtuosoMockContext.Provider>
-    )
-    const { rerender } = renderComponent(panel([["1", "X"]]))
-    const normalBadge = () =>
-      screen.getByRole("button", {
-        name: "Live updates: New rows flash. Open grid settings",
-      })
-    expect(normalBadge()).toBeVisible()
-
-    // When a refresh brings another X event and the first Y event
-    rerender(
-      panel([
-        ["1", "X"],
-        ["2", "X"],
-        ["3", "Y"],
-      ]),
-    )
-
-    // Then the badge warns about shared keys and the Y event still flashes
-    const warning = screen.getByRole("button", {
-      name: "Live updates: Rows that share a key may not flash. Open Highlights and update Match rows using so each row has a unique key",
-    })
-    expect(warning).toHaveTextContent("Rows share a key")
-    expect(screen.getByRole("gridcell", { name: "2" })).not.toHaveAttribute(
-      "data-highlight",
-    )
-    expect(screen.getByRole("gridcell", { name: "3" })).toHaveAttribute(
-      "data-highlight",
-      "temporary",
-    )
-
-    // When the user opens the warning
-    fireEvent.click(warning)
-    const drawer = within(
-      await screen.findByRole("dialog", { name: "Grid settings" }),
-    )
-
-    // Then Highlights shows the offending key and its duplicate count
-    expect(
-      drawer.getByRole("tab", { name: "Highlights", selected: true }),
-    ).toBeVisible()
-    expect(
-      drawer.getByRole("button", { name: "Match rows using: symbol" }),
-    ).toBeVisible()
-    expect(
-      drawer.getByText("1 row shares a key with another row."),
-    ).toBeVisible()
-
-    // When the next result has unique keys again
-    fireEvent.click(drawer.getByRole("button", { name: "Cancel" }))
-    rerender(
-      panel([
-        ["2", "X"],
-        ["3", "Y"],
-      ]),
-    )
-
-    // Then the duplicate-key warning clears
-    expect(normalBadge()).toBeVisible()
-  })
-
-  it.each(["stable", "stream"] as const)(
-    "does not replay a %s grid's last flash when its released result is read back",
-    (gridMode) => {
-      vi.useFakeTimers({ toFake: ["Date"] })
+  it.each(["temporary", "always"] as const)(
+    "marks only new keys in SQL order with %s display",
+    (display) => {
+      // Given a marked event grid that has already displayed X
       vi.stubGlobal("matchMedia", () => ({
         matches: false,
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
       }))
       try {
+        const eventColumns = [
+          { name: "id", type: "LONG" },
+          { name: "symbol", type: "SYMBOL" },
+        ]
         const store = createResultTrendStore()
-        const flashConfig: HighlightConfig = {
+        const viewportStore = createResultGridViewportStore()
+        const config: HighlightConfig = {
           identityColumns: ["symbol"],
           rules: [
             {
-              id: "changed",
-              kind: "previous",
-              target: { kind: "column", name: "price" },
-              appliesTo: "cell",
-              condition: { op: "changed" },
+              id: "new",
+              kind: "newRow",
               enabled: true,
-              display: "temporary",
-              color: "dataPositive",
+              color: "dataSeries9",
+              display,
             },
           ],
         }
+        const capture = (dataset: DqlQueryResult["dataset"]) => {
+          const data: DqlQueryResult = {
+            type: "dql",
+            query: "select id, symbol from events order by id desc",
+            columns: eventColumns,
+            dataset,
+            count: dataset.length,
+          }
+          store.capture("events", "events", data, ["symbol"], {
+            at: Date.now(),
+            restored: false,
+          })
+          return data
+        }
         const panel = (data: DqlQueryResult) => (
-          <ResultTrendProvider value={store}>
-            <ResultGridPanel
-              data={data}
-              statementKey="prices"
-              runToken={1}
-              cellId="trades"
-              bufferId={1}
-              isFocused={false}
-              isRunning={false}
-              onReRun={vi.fn()}
-              onYieldFocus={vi.fn()}
-              cellColumns={columns}
-              viewportStore={createResultGridViewportStore()}
-              highlightConfig={flashConfig}
-              refreshIntervalMs={undefined}
-              gridMode={gridMode}
-            />
-          </ResultTrendProvider>
+          <VirtuosoMockContext.Provider
+            value={{ viewportHeight: 256, itemHeight: 32 }}
+          >
+            <ResultTrendProvider value={store}>
+              <ResultGridPanel
+                data={data}
+                statementKey="events"
+                runToken={1}
+                cellId="events"
+                bufferId={1}
+                isFocused
+                isRunning={false}
+                onReRun={vi.fn()}
+                onYieldFocus={vi.fn()}
+                cellColumns={eventColumns}
+                viewportStore={viewportStore}
+                highlightConfig={config}
+                refreshIntervalMs={1000}
+              />
+            </ResultTrendProvider>
+          </VirtuosoMockContext.Provider>
         )
-        const priceCell = () =>
-          screen.getByText("10.0").closest('[role="gridcell"]') as HTMLElement
+        const { rerender } = renderComponent(panel(capture([["1", "X"]])))
+        // When SQL returns a new key before two events with the old key
+        const dataset = [
+          ["3", "Y"],
+          ["2", "X"],
+          ["1", "X"],
+        ]
+        rerender(panel(capture(dataset)))
 
-        // Given a refresh that changed BTC's price and flashed it
-        vi.setSystemTime(1_000_000)
-        const first = frame([
-          ["BTC", 1],
-          ["ETH", 2],
-        ])
-        store.capture("trades", "prices", first, ["symbol"], {
-          at: 1_000_000,
-          restored: false,
-        })
-        const live = renderComponent(panel(first))
-        vi.setSystemTime(1_005_000)
-        const next = frame([
-          ["BTC", 10],
-          ["ETH", 2],
-        ])
-        store.capture("trades", "prices", next, ["symbol"], {
-          at: 1_005_000,
-          restored: false,
-        })
-        live.rerender(panel(next))
-        expect(priceCell().style.animationDelay).toBe("0ms")
+        // Then only Y is marked, and the SQL order is kept
+        const y = screen.getByRole("gridcell", { name: "3" })
+        expect(y).toHaveAttribute("data-highlight", display)
+        expect(y).toHaveAttribute("data-highlight-color", "dataSeries9")
+        expect(screen.getByRole("gridcell", { name: "2" })).not.toHaveAttribute(
+          "data-highlight",
+        )
+        expect(
+          screen.getAllByRole("gridcell").map((cell) => cell.textContent),
+        ).toEqual(["3", "Y", "2", "X", "1", "X"])
 
-        // When the offscreen result is released and read back a minute later
-        live.unmount()
-        store.releaseCell("trades")
-        vi.setSystemTime(1_065_000)
-        const readBack = structuredClone(next)
-        store.capture("trades", "prices", readBack, ["symbol"], {
-          at: 1_005_000,
-          restored: true,
-        })
-        renderComponent(panel(readBack))
-
-        // Then the flash stays timed from the refresh that changed the price
-        expect(priceCell()).toHaveAttribute("data-highlight", "temporary")
-        expect(priceCell().style.animationDelay).toBe("-60000ms")
+        // And the same successful refresh clears Y's mark
+        rerender(panel(capture(dataset)))
+        expect(screen.getByRole("gridcell", { name: "3" })).not.toHaveAttribute(
+          "data-highlight",
+        )
       } finally {
-        vi.useRealTimers()
         vi.unstubAllGlobals()
       }
     },
   )
+
+  it("does not replay the grid's last flash when its released result is read back", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+    try {
+      const store = createResultTrendStore()
+      const flashConfig: HighlightConfig = {
+        identityColumns: ["symbol"],
+        rules: [
+          {
+            id: "changed",
+            kind: "previous",
+            target: { kind: "column", name: "price" },
+            appliesTo: "cell",
+            condition: { op: "changed" },
+            enabled: true,
+            display: "temporary",
+            color: "dataPositive",
+          },
+        ],
+      }
+      const panel = (data: DqlQueryResult) => (
+        <ResultTrendProvider value={store}>
+          <ResultGridPanel
+            data={data}
+            statementKey="prices"
+            runToken={1}
+            cellId="trades"
+            bufferId={1}
+            isFocused={false}
+            isRunning={false}
+            onReRun={vi.fn()}
+            onYieldFocus={vi.fn()}
+            cellColumns={columns}
+            viewportStore={createResultGridViewportStore()}
+            highlightConfig={flashConfig}
+            refreshIntervalMs={undefined}
+          />
+        </ResultTrendProvider>
+      )
+      const priceCell = () =>
+        screen.getByText("10.0").closest('[role="gridcell"]') as HTMLElement
+
+      // Given a refresh that changed BTC's price and flashed it
+      vi.setSystemTime(1_000_000)
+      const first = frame([
+        ["BTC", 1],
+        ["ETH", 2],
+      ])
+      store.capture("trades", "prices", first, ["symbol"], {
+        at: 1_000_000,
+        restored: false,
+      })
+      const live = renderComponent(panel(first))
+      vi.setSystemTime(1_005_000)
+      const next = frame([
+        ["BTC", 10],
+        ["ETH", 2],
+      ])
+      store.capture("trades", "prices", next, ["symbol"], {
+        at: 1_005_000,
+        restored: false,
+      })
+      live.rerender(panel(next))
+      expect(priceCell().style.animationDelay).toBe("0ms")
+
+      // When the offscreen result is released and read back a minute later
+      live.unmount()
+      store.releaseCell("trades")
+      vi.setSystemTime(1_065_000)
+      const readBack = structuredClone(next)
+      store.capture("trades", "prices", readBack, ["symbol"], {
+        at: 1_005_000,
+        restored: true,
+      })
+      renderComponent(panel(readBack))
+
+      // Then the flash stays timed from the refresh that changed the price
+      expect(priceCell()).toHaveAttribute("data-highlight", "temporary")
+      expect(priceCell().style.animationDelay).toBe("-60000ms")
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
 
   it("sets and shows a clicked LONG id as a number", () => {
     // Given a grid whose click sets the id of the row, a LONG sent as text
