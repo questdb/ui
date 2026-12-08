@@ -261,6 +261,44 @@ describe("inferChartConfig", () => {
     expect(config.xColumn).toBe("symbol")
   })
 
+  it.each([
+    {
+      name: "one numeric measure and two category columns",
+      columns: [
+        col("side", "SYMBOL"),
+        col("venue", "STRING"),
+        col("total", "DOUBLE"),
+      ],
+      dataset: [
+        ["buy", "London", 4],
+        ["buy", "Paris", 6],
+      ],
+      xColumn: "side",
+      chart: { type: "bar", yColumns: ["total"] },
+    },
+    {
+      name: "two unnamed temporal columns",
+      columns: [
+        col("opened", "TIMESTAMP"),
+        col("closed", "TIMESTAMP"),
+        col("bid", "DOUBLE"),
+        col("ask", "DOUBLE"),
+      ],
+      dataset: [["2026-01-01", "2026-01-02", 1, 2]],
+      xColumn: "opened",
+      chart: { type: "line", yColumns: ["bid", "ask"] },
+    },
+  ])(
+    "infers a drawable notebook chart with $name",
+    ({ columns, dataset, xColumn, chart }) => {
+      // Given / When a notebook opens Draw without saved settings
+      const inferred = inferChartConfig(columns, dataset, "SELECT * FROM t")
+
+      // Then the axis and measures can draw the result
+      expect(inferred).toEqual({ xColumn, chart })
+    },
+  )
+
   it("picks scatter when only numerics, no temporal", () => {
     const columns = [col("x", "DOUBLE"), col("y", "DOUBLE")]
     const config = inferChartConfig(columns, [], "SELECT x, y FROM t")

@@ -132,7 +132,9 @@ export const inferChartConfig = (
     uniqueColumn(
       candidates.filter((column) => names.includes(column.name.toLowerCase())),
     )
-  const time = axis(groups.temporal, ["ts", "timestamp", "time"])
+  const time =
+    axis(groups.temporal, ["ts", "timestamp", "time"]) ??
+    (surface === "notebook" ? groups.temporal[0] : undefined)
   const category = axis(groups.categorical, [
     "x",
     "category",
@@ -240,6 +242,17 @@ export const inferChartConfig = (
       chart: { type: "bar", yColumns: [groups.numeric[0].name] },
     }
   }
+
+  // Keep the only measure on Y when no category has a recognized axis name.
+  if (
+    surface === "notebook" &&
+    groups.categorical.length > 0 &&
+    groups.numeric.length === 1
+  )
+    return {
+      xColumn: groups.categorical[0].name,
+      chart: { type: "bar", yColumns: [groups.numeric[0].name] },
+    }
 
   const x = time ?? category ?? numericX ?? uniqueColumn(columns)
   return {
