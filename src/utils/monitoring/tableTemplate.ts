@@ -1,3 +1,4 @@
+import { NOTEBOOK_ROW_CAP } from "../../scenes/Editor/Notebook/notebookUtils"
 import type { MonitoringCellTemplate, MonitoringTemplateValues } from "./types"
 import {
   healthHighlights,
@@ -116,7 +117,7 @@ WHERE w.created>=dateadd('m',-${window5s},timestamp_floor('5s',now())) AND w.cre
  WHERE p.attached AND t.table_name=${targetSql}
 )
 SELECT logical_partition AS "Partition", sum(disk_size)/1073741824.0 AS "Disk GiB"
-FROM pieces GROUP BY logical_partition ORDER BY logical_partition`,
+FROM pieces GROUP BY logical_partition ORDER BY logical_partition LIMIT -${NOTEBOOK_ROW_CAP}`,
     chartConfig: {
       xColumn: "Partition",
       queries: [

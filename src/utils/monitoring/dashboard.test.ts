@@ -202,6 +202,22 @@ describe("monitoring templates", () => {
   )
 
   it.each(["table", "matview"] as const)(
+    "keeps the newest %s partitions in the footprint chart at the notebook row cap",
+    (kind) => {
+      // Given the monitoring dashboard for this kind of object
+      const view = build(kind)
+      // When the footprint query is generated
+      const footprint = view.cells.find((c) =>
+        c.name?.startsWith("Partition footprint"),
+      )
+      // Then QuestDB keeps the tail of the ascending partition order
+      expect(footprint?.value.trimEnd().split("\n").at(-1)).toBe(
+        `FROM pieces GROUP BY logical_partition ORDER BY logical_partition LIMIT -${NOTEBOOK_ROW_CAP}`,
+      )
+    },
+  )
+
+  it.each(["table", "matview"] as const)(
     "keeps the %s panels aligned with no overlapping rows",
     (kind) => {
       const view = build(kind)
