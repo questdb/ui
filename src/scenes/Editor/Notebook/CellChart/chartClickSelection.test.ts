@@ -25,6 +25,7 @@ const clickItem = (
   statements: Result[],
   dataIndex: number,
   column?: string,
+  seriesIndex = 0,
 ) => {
   const chart = echarts.init(null, undefined, {
     renderer: "svg",
@@ -44,7 +45,7 @@ const clickItem = (
     }
   )
     .getModel()
-    .getSeriesByIndex(0)
+    .getSeriesByIndex(seriesIndex)
     .getDataParams(dataIndex)
   const setVariables = vi.fn()
   interactionEvents({ click: { variable: "pick", column } }, setVariables, () =>
@@ -158,6 +159,126 @@ describe("unbound chart clicks", () => {
       clickItem(option, [sides], nullIndex, "volume"),
     ).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ["numeric", "DOUBLE", 100, 101, "100"],
+    [
+      "time",
+      "TIMESTAMP",
+      "2026-01-01T00:00:00.000000Z",
+      "2026-01-01T01:00:00.000000Z",
+      "'2026-01-01T00:00:00.000000Z'",
+    ],
+    ["categorical", "SYMBOL", "d1", "d2", "'d1'"],
+  ] as const)(
+    "gathers the rows of a repeated %s x into one 100%% stack mark",
+    (_kind, type, x, next, literal) => {
+      // Given desk A repeats x (apart, once with NULL readings) and desk B has only next
+      const flows: Result = {
+        query: "SELECT x, desk, incoming, outgoing FROM flows",
+        columns: [
+          { name: "x", type },
+          { name: "desk", type: "SYMBOL" },
+          { name: "incoming", type: "DOUBLE" },
+          { name: "outgoing", type: "DOUBLE" },
+        ],
+        dataset: [
+          [x, "A", 1, 3],
+          [x, "A", null, null],
+          [next, "A", 3, 1],
+          [x, "A", 1, 3],
+          [next, "B", 2, 2],
+        ],
+      }
+      const build = (clickEnabled: boolean) => {
+        const resolution = resolveDraw(
+          [flows.query],
+          [flows] as never,
+          {
+            xColumn: "x",
+            queries: [
+              {
+                type: "stackedBar",
+                yColumns: ["incoming", "outgoing"],
+                partitionByColumn: "desk",
+                percentStack: true,
+              },
+            ],
+          } as unknown as ChartConfig,
+        )
+        return buildEchartsOption(resolution.chart, resolution.renderQueries, {
+          clickEnabled,
+        })
+      }
+      const marks = (option: ReturnType<typeof build>) =>
+        (option.series as { name: string; data: unknown[] }[]).map((s) => ({
+          name: s.name,
+          data: s.data.map((item) => {
+            const { value = item, pick } = (
+              typeof item === "object" && item !== null && !Array.isArray(item)
+                ? item
+                : {}
+            ) as { value?: unknown; pick?: { rows: number[] } }
+            const share: unknown = Array.isArray(value) ? value[1] : value
+            return { share, ...(pick && { pick }) }
+          }),
+        }))
+
+      // When the stack is drawn with and without clicks
+      const clickable = build(true)
+      const plain = marks(build(false))
+      const picked = marks(clickable)
+
+      // Then each desk and metric has one mark per x, drawn from all of its rows in order
+      const pick = (...rows: number[]) => ({ statement: 0, rows, column: 0 })
+      expect(picked).toEqual([
+        {
+          name: "A · incoming",
+          data: [
+            { share: 25, pick: pick(0, 1, 3) },
+            { share: 37.5, pick: pick(2) },
+          ],
+        },
+        {
+          name: "A · outgoing",
+          data: [
+            { share: 75, pick: pick(0, 1, 3) },
+            { share: 12.5, pick: pick(2) },
+          ],
+        },
+        {
+          name: "B · incoming",
+          data: [{ share: null }, { share: 25, pick: pick(4) }],
+        },
+        {
+          name: "B · outgoing",
+          data: [{ share: null }, { share: 25, pick: pick(4) }],
+        },
+      ])
+      expect(picked[0].data[0].pick?.rows).not.toBe(
+        picked[1].data[0].pick?.rows,
+      )
+      // And the shares are the same without clicks, with no picks
+      expect(plain).toEqual(
+        picked.map((s) => ({
+          ...s,
+          data: s.data.map(({ share }) => ({ share })),
+        })),
+      )
+
+      // And a click writes x, or a bound column only when all rows agree on it
+      expect(clickItem(clickable, [flows], 0)).toHaveBeenCalledWith({
+        pick: literal,
+      })
+      expect(clickItem(clickable, [flows], 0, "desk")).toHaveBeenCalledWith({
+        pick: "'A'",
+      })
+      expect(
+        clickItem(clickable, [flows], 0, "incoming"),
+      ).not.toHaveBeenCalled()
+      expect(clickItem(clickable, [flows], 0, "x", 2)).not.toHaveBeenCalled()
+    },
+  )
 
   it("selects the x of a time line point and of a scatter point", () => {
     // Given a time line and a scatter over the same rows

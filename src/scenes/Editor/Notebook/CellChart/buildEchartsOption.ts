@@ -262,8 +262,26 @@ const rowPick = (
     ? pickOf(q.index, [row], column)
     : undefined
 
+// The pick of a mark drawn from several points, as `mergePicks` folds them.
+// The first pick stays borrowed until a second arrives; the merge then owns a
+// copy of its rows, and later rows are appended to it, not copied again.
+type GatheredPick = { pick: MarkPick | undefined; owned?: boolean }
+
+const gatherPick = (into: GatheredPick, next: MarkPick | undefined) => {
+  if (!next) return
+  const { pick } = into
+  if (pick && into.owned && pick.statement === next.statement) {
+    const { rows } = pick
+    if (pick.column !== next.column) into.pick = pickOf(pick.statement, rows)
+    for (const row of next.rows) rows.push(row)
+  } else {
+    into.pick = mergePicks(pick, next)
+    into.owned = pick !== undefined && into.pick !== undefined
+  }
+}
+
 // Rows (by index) whose x labels repeat take one slot: the last one's point,
-// or the points combined.
+// or the points combined, drawn from all of their rows.
 const alignPointsToCategoryUnion = (
   q: ResolvedQuery,
   rows: number[],
@@ -271,17 +289,30 @@ const alignPointsToCategoryUnion = (
   union: string[],
   ctx: SeriesContext,
   toPoint: (row: number) => unknown,
-  combine?: (a: unknown, b: unknown) => unknown,
+  combine?: (a: unknown, b: unknown, pick: MarkPick | undefined) => unknown,
 ): unknown[] => {
   const byCategory = new Map<string, unknown>()
+  // Picks of the combined slots, only when the points have them.
+  let picks: Map<string, GatheredPick> | undefined
   for (const row of rows) {
     const key = plotCategory(q.dataset[row][xIdx], ctx)
     const point = toPoint(row)
+    if (!combine || !byCategory.has(key)) {
+      byCategory.set(key, point)
+      continue
+    }
+    const prev = byCategory.get(key)
+    const pick = pickOfItem(point)
+    let gathered = picks?.get(key)
+    if (!gathered && pick) {
+      gathered = { pick: pickOfItem(prev) }
+      picks = picks ?? new Map()
+      picks.set(key, gathered)
+    }
+    if (gathered) gatherPick(gathered, pick)
     byCategory.set(
       key,
-      combine && byCategory.has(key)
-        ? combine(byCategory.get(key), point)
-        : point,
+      combine(prev, point, gathered ? gathered.pick : pickOfItem(prev)),
     )
   }
   return union.map((label) => byCategory.get(label) ?? null)
@@ -514,6 +545,7 @@ const aggregateContinuousShares = (series: Series[]) => {
         signedTotal: number | null
         exactTotal?: Decimal
         pick: MarkPick | undefined
+        owned?: boolean
       }
     >()
     for (const point of points) {
@@ -539,7 +571,7 @@ const aggregateContinuousShares = (series: Series[]) => {
           bucket.sum = (bucket.sum ?? 0) + Math.abs(v)
           bucket.signedTotal = (bucket.signedTotal ?? 0) + v
         }
-        bucket.pick = mergePicks(bucket.pick, pick)
+        gatherPick(bucket, pick)
       }
     }
     if (byX.size === points.length) continue
@@ -698,15 +730,18 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           : undefined
       return pickedPoint(value, rowPick(q, ctx, i, xIdx), exact, exactX)
     }
-    // Shares of one category add up, drawn from the rows of both.
-    const combineShare = (a: unknown, b: unknown) => {
+    // Shares of one category add up; `pick` holds the rows of all of them.
+    const combineShare = (
+      a: unknown,
+      b: unknown,
+      pick: MarkPick | undefined,
+    ) => {
       const left = toNumberOrNull(pointValue(a))
       const right = toNumberOrNull(pointValue(b))
       const value =
         left === null && right === null
           ? null
           : Math.abs(left ?? 0) + Math.abs(right ?? 0)
-      const pick = mergePicks(pickOfItem(a), pickOfItem(b))
       const leftSigned = signedContribution(a, left)
       const rightSigned = signedContribution(b, right)
       const exactLeft = readingOf(a)
