@@ -525,6 +525,61 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.content).not.toMatch(/columns|dataset|count|rows/)
   })
 
+  it.each(["denied", "skipped"] as const)(
+    "preserves the %s outcome without Read and withholds its diagnostics",
+    async (outcome) => {
+      // Given a runner that stops before executing the cell
+      const detail = "Internal classification detail"
+      mountLive(1, [cell("c")], {
+        runCell: () =>
+          Promise.resolve({
+            success: false,
+            queryCount: 0,
+            results: [],
+            [outcome]: detail,
+          }),
+      })
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, ...input },
+          makeClient(),
+          noopStatus,
+          { grantSchemaAccess: true, read: false, write: false },
+          dqlValidator,
+        )
+
+      // When each execution entry point projects the result for the agent
+      const added = await call("add_cell", { sql: "SELECT 2", run: true })
+      const applied = await call("apply_notebook_state", {
+        cells: [{ id: "c", value: "SELECT 1", mode: "run" }],
+      })
+
+      // Then the state of execution is visible but the diagnostic is withheld
+      expect(added.content).not.toContain(detail)
+      expect(applied.content).not.toContain(detail)
+      const addRun = JSON.parse(added.content) as Record<string, unknown>
+      const {
+        runs: [applyRun],
+      } = JSON.parse(applied.content) as {
+        runs: Record<string, unknown>[]
+      }
+      expect(addRun.ran).toBe(false)
+      if (outcome === "skipped") {
+        expect(addRun.skipped).toBe(true)
+        expect(applyRun.skipped).toBe(true)
+      } else {
+        const explicit = await call("run_cell", { cell_id: "c" })
+        expect(explicit.is_error).toBe(true)
+        expect(explicit.content).toContain("Read permission")
+        expect(explicit.content).not.toContain(detail)
+        expect(addRun.error).toContain("Read permission")
+        expect(applyRun.success).toBe(false)
+        expect(applyRun.error).toContain("Read permission")
+      }
+    },
+  )
+
   // A superseded/backgrounded run yields unverified+note; the agent must see it
   // on ALL run-bearing tools (not just run_cell) or it re-runs a committed write.
   it("propagates unverified/note from runCell to run_cell, add_cell{run}, and apply runs", async () => {

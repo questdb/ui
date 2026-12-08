@@ -1,4 +1,5 @@
 import {
+  autoRunSkipNoteForAgent,
   diagnosticForAgent,
   readDenied,
   readNotice,
@@ -821,13 +822,22 @@ const dispatchToolInner = async (
             const r = await runCellBound(buffer_id, cellId, signal, sql, {
               kind: "autoRun",
             })
-            if (!perms.read) return { cellId, ...readNotice(false) }
             if (r.denied !== undefined) {
-              return { cellId, ran: false, error: r.denied }
+              return {
+                cellId,
+                ran: false,
+                error: diagnosticForAgent(perms.read, r.denied),
+              }
             }
             if (r.skipped !== undefined) {
-              return { cellId, ran: false, skipped: true, note: r.skipped }
+              return {
+                cellId,
+                ran: false,
+                skipped: true,
+                note: autoRunSkipNoteForAgent(perms.read, r.skipped),
+              }
             }
+            if (!perms.read) return { cellId, ...readNotice(false) }
             return {
               cellId,
               ran: r.success,
@@ -1019,15 +1029,17 @@ const dispatchToolInner = async (
               permissions: perms,
             },
           )
-          if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           if (summary.denied !== undefined) {
             deniedReason = summary.denied
             return {}
           }
+          if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary
         })
         if (deniedReason !== undefined) {
-          return { content: deniedReason, is_error: true }
+          return perms.read
+            ? { content: deniedReason, is_error: true }
+            : readDenied()
         }
         return routed
       }

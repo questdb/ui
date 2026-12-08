@@ -23,6 +23,11 @@ export const readDenied = () => ({
 export const diagnosticForAgent = (canRead: boolean, message: string) =>
   canRead ? message : READ_DETAILS_WITHHELD
 
+export const autoRunSkipNoteForAgent = (canRead: boolean, note: string) =>
+  canRead
+    ? note
+    : "AUTO_RUN_SKIPPED: Write statements are never run automatically. Confirm with the user, then call run_cell explicitly."
+
 export type SettingChange<T> =
   | { kind: "keep" }
   | { kind: "set"; value: T }

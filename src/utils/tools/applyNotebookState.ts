@@ -1,4 +1,5 @@
 import {
+  autoRunSkipNoteForAgent,
   diagnosticForAgent,
   readNotice,
   readResult,
@@ -241,18 +242,22 @@ const runAppliedCells = async (
             ctrl.runCell(r.cellId, signal, r.value, { kind: "autoRun" }),
           signal,
         )
-        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         if (result.denied !== undefined) {
-          return { cellId: r.cellId, success: false, error: result.denied }
+          return {
+            cellId: r.cellId,
+            success: false,
+            error: diagnosticForAgent(canRead, result.denied),
+          }
         }
         if (result.skipped !== undefined) {
           return {
             cellId: r.cellId,
             success: true,
             skipped: true,
-            note: result.skipped,
+            note: autoRunSkipNoteForAgent(canRead, result.skipped),
           }
         }
+        if (!canRead) return { cellId: r.cellId, ...readNotice(false) }
         return {
           cellId: r.cellId,
           success: result.success,
