@@ -294,6 +294,52 @@ it.each([
 )
 
 describe("DrawCanvas render report", () => {
+  it.each([undefined, 0])(
+    "names the missing Gantt field as shown in settings (singleQuery %s)",
+    (singleQuery) => {
+      // Given a Gantt whose query stopped returning its configured End column
+      const sql = "SELECT lane, start_ts FROM jobs"
+      ;(globalThis as unknown as { __sql: string }).__sql = sql
+      const cell: NotebookCell = {
+        ...cellWith(
+          resultOf([
+            {
+              query: sql,
+              columns: [
+                { name: "lane", type: "SYMBOL" },
+                { name: "start_ts", type: "TIMESTAMP" },
+              ],
+              rows: [["build", "2026-01-01T00:00:00.000000Z"]],
+            },
+          ]),
+        ),
+        value: sql,
+        chartConfig: {
+          singleQuery,
+          xColumn: "lane",
+          queries: [
+            {
+              type: "rangeBar",
+              yColumns: [],
+              range: { start: "start_ts", end: "end_ts" },
+            },
+          ],
+        },
+      }
+
+      // When the current result reaches the draw pane
+      renderComponent(ui(cell))
+
+      // Then the pane and report point to the same settings field
+      const message = 'Query 1: Missing "end_ts" (End). Cannot draw Gantt.'
+      expect(screen.getByRole("status")).toHaveTextContent(message)
+      expect(getCell(cell).render_report).toMatchObject({
+        status: "refused",
+        problems: [{ message, severity: "error" }],
+      })
+    },
+  )
+
   it.each(["pie", "area", "stepArea", "stackedBar"] as const)(
     "explains a capped %s share chart in both the pane and the public report",
     (type) => {
@@ -318,7 +364,7 @@ describe("DrawCanvas render report", () => {
 
       // Then the local refusal is visible and only Read includes it in a report.
       const chart = type === "pie" ? "a pie" : "a 100% stack"
-      const message = `Q1: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
+      const message = `Query 1: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
       expect(screen.getByRole("status")).toHaveTextContent(message)
       const report = getCell(cell, true).render_report
       expect(report?.status).toBe("refused")

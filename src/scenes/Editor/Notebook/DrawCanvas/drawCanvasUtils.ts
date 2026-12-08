@@ -5,11 +5,13 @@ import {
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { queryLabel } from "../queryPreview"
 import { hasPendingResult } from "../statementIdentity"
 import { normalizeQueryText } from "../../Monaco/utils"
 import type { RenderProblem } from "../renderReports"
 import {
   CANDLE_ROLES,
+  chartTypeLabel,
   ROLE_COLUMNS,
   ROLE_FIELD,
   isRoleChartType,
@@ -361,7 +363,7 @@ export const resolveDraw = (
     if (it.idx >= 0) {
       tabs.push({
         index: it.idx,
-        label: `Q${it.idx + 1}`,
+        label: queryLabel(it.idx),
         query: it.r.query,
         columns: it.r.columns,
         xColumn: ownX,
@@ -404,7 +406,7 @@ export const resolveDraw = (
     if (it.idx < 0) continue
     tabs.push({
       index: it.idx,
-      label: `Q${it.idx + 1}`,
+      label: queryLabel(it.idx),
       query: it.r.query,
       columns: it.r.columns,
       xColumn: it.inferred.xColumn,
@@ -520,6 +522,36 @@ export const clickSourcesOf = (
   ).map(({ index }) => index)
 }
 
+const queryTypeLabel = (
+  query: Pick<ResolvedQuery, "type" | "columns" | "roles">,
+) => chartTypeLabel(query.type, query.type === "rangeBar" && drawsAlone(query))
+
+export const mappingProblem = (
+  tab: QueryTab,
+  query: QueryChart,
+  missing: string[],
+): string => {
+  const roles = isRoleChartType(query.type) ? ROLE_COLUMNS[query.type] : []
+  const saved = isRoleChartType(query.type)
+    ? (query[ROLE_FIELD[query.type]] as Record<string, string> | undefined)
+    : undefined
+  const detail = missing.length
+    ? `Missing ${missing
+        .map((name) => {
+          const fields = roles.filter(([role]) => saved?.[role] === name)
+          const labels = fields.map(([, label]) => label).join(", ")
+          return JSON.stringify(name) + (labels ? ` (${labels})` : "")
+        })
+        .join(", ")}.`
+    : `Choose columns for ${roles.map(([, label]) => label).join(", ")}.`
+  const label = queryTypeLabel({
+    type: query.type,
+    columns: tab.columns,
+    roles: query.range,
+  })
+  return `${queryLabel(tab.index)}: ${detail} Cannot draw ${label}.`
+}
+
 /**
  * What a preset chart left out or could not draw, for the agent's render
  * report: statements on another x-axis, missing columns, and types that draw
@@ -541,9 +573,9 @@ export const drawProblems = (
         ),
     )
     .map((t) => ({
-      message: `${t.label} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
+      message: `${queryLabel(t.index)} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
       severity: "warning" as const,
-      structural: `${t.label} was left out: its x-axis does not match the first query's.`,
+      structural: `${queryLabel(t.index)} was left out: its x-axis does not match the first query's.`,
     }))
   ;(config?.queries ?? []).forEach((q, index) => {
     const tab = resolution.tabs.find((t) => t.index === index)
@@ -568,7 +600,7 @@ export const drawProblems = (
     for (const [name, role] of roles)
       if (missing(name))
         problems.push({
-          message: `${tab.label}: ${role} column ${JSON.stringify(name)} is not in the result.`,
+          message: `${queryLabel(index)}: ${role} column ${JSON.stringify(name)} is not in the result.`,
           severity: "warning",
           structural: true,
         })
@@ -578,7 +610,7 @@ export const drawProblems = (
       for (const y of q.yColumns ?? [])
         if (missing(y))
           problems.push({
-            message: `${tab.label}: column "${y}" is not in the result and was left out.`,
+            message: `${queryLabel(index)}: column "${y}" is not in the result and was left out.`,
             severity: "warning",
             structural: true,
           })
@@ -586,7 +618,7 @@ export const drawProblems = (
       for (const c of [q.scatter?.size, q.scatter?.color])
         if (missing(c))
           problems.push({
-            message: `${tab.label}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
+            message: `${queryLabel(index)}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
             severity: "warning",
             structural: true,
           })
@@ -599,11 +631,8 @@ export const drawProblems = (
     const drawn = resolution.renderQueries.find((r) => r.index === index)
     if (!drawn) return
     if (!drawn.roles) {
-      const detail = missingRoles.length
-        ? `Missing ${missingRoles.map((name) => JSON.stringify(name)).join(", ")}.`
-        : `Choose columns for ${ROLE_COLUMNS[q.type].map(([role]) => role).join(", ")}.`
       problems.push({
-        message: `${tab.label}: ${detail} Cannot draw ${q.type}.`,
+        message: mappingProblem(tab, q, missingRoles),
         severity: "error",
         structural: true,
       })
@@ -616,15 +645,13 @@ export const drawProblems = (
   if (config?.horizontal && notBars.length > 0)
     problems.push({
       message: `horizontal is ignored: it lays down bars only, and ${notBars
-        .map((q) => `Q${q.index + 1} is ${q.type}`)
+        .map((q) => `${queryLabel(q.index)} uses ${queryTypeLabel(q)}`)
         .join(", ")}.`,
       severity: "warning",
       structural: true,
     })
   // Types on axes of their own draw alone: the first query decides.
   const [anchor, ...rest] = resolution.renderQueries
-  const labelOf = (index: number) =>
-    resolution.tabs.find((t) => t.index === index)?.label ?? `Q${index + 1}`
   // A pie draws alone only as the only query; next to others it is left out.
   const anchorAlone =
     anchor !== undefined &&
@@ -633,7 +660,7 @@ export const drawProblems = (
   if (anchorAlone)
     for (const q of rest)
       problems.push({
-        message: `${labelOf(q.index)} was left out: the ${anchor.type} chart of ${labelOf(anchor.index)} draws alone.`,
+        message: `${queryLabel(q.index)} was left out: the ${queryTypeLabel(anchor)} chart of ${queryLabel(anchor.index)} draws alone.`,
         severity: "warning",
         structural: true,
       })
@@ -643,8 +670,8 @@ export const drawProblems = (
         problems.push({
           message:
             q.type === "pie"
-              ? `${labelOf(q.index)} was left out: a pie chart only shows as the only query.`
-              : `${labelOf(q.index)} was left out: a ${q.type} chart draws alone, so it only shows as the first query.`,
+              ? `${queryLabel(q.index)} was left out: a pie chart only shows as the only query.`
+              : `${queryLabel(q.index)} was left out: the ${queryTypeLabel(q)} chart draws alone, so it only shows as the first query.`,
           severity: "warning",
           structural: true,
         })

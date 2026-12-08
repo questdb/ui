@@ -1012,7 +1012,8 @@ describe("the draw-outcome contract", () => {
       problems: [
         {
           severity: "warning",
-          message: "Q1 was left out: a pie chart only shows as the only query.",
+          message:
+            "Query 1 was left out: a pie chart only shows as the only query.",
         },
       ],
     })

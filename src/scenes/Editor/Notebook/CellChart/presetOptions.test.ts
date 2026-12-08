@@ -914,7 +914,7 @@ describe("preset options", () => {
       },
     )
     expect(sharesProblem(resolved.renderQueries)).toBe(
-      "Q1: a 100% stack requires complete results. Narrow the query or aggregate the result in SQL.",
+      "Query 1: a 100% stack requires complete results. Narrow the query or aggregate the result in SQL.",
     )
     expect(
       buildEchartsOption(resolved.chart, resolved.renderQueries).series,
@@ -948,7 +948,7 @@ describe("preset options", () => {
     // When / Then it says why and draws nothing; the complete result draws
     const capped = resolveDraw([sql], [result(3)], pie)
     expect(sharesProblem(capped.renderQueries)).toBe(
-      "Q1: a pie requires complete results. Narrow the query or aggregate the result in SQL.",
+      "Query 1: a pie requires complete results. Narrow the query or aggregate the result in SQL.",
     )
     expect(
       buildEchartsOption(capped.chart, capped.renderQueries).series,
@@ -1496,7 +1496,9 @@ describe("preset options", () => {
 
     // Then
     expect(problems.map((p) => p.message)).toEqual([
-      expect.stringMatching(/^horizontal is ignored: .*Q1 is line/) as string,
+      expect.stringMatching(
+        /^horizontal is ignored: .*Query 1 uses Line/,
+      ) as string,
     ])
   })
 })

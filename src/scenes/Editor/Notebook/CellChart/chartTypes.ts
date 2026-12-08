@@ -26,6 +26,26 @@ export const CHART_TYPES = [
 
 export type ChartType = (typeof CHART_TYPES)[number]
 
+export const TYPE_LABELS: Record<ChartType, string> = {
+  line: "Line",
+  area: "Area",
+  stepLine: "Step line",
+  stepArea: "Step area",
+  bar: "Bar",
+  stackedBar: "Stacked bar",
+  scatter: "Scatter",
+  pie: "Pie",
+  candlestick: "Candlestick",
+  heatmap: "Heatmap",
+  band: "Band (area between two columns)",
+  rangeBar: "Range bars (start to end)",
+  boxplot: "Box plot",
+  events: "Events (markers on the time axis)",
+}
+
+export const chartTypeLabel = (type: ChartType, gantt = false) =>
+  type === "rangeBar" && gantt ? "Gantt" : TYPE_LABELS[type]
+
 export const DEFAULT_CANDLESTICK_SERIES_NAME = "OHLC"
 
 export type ColumnRole = "temporal" | "numeric" | "categorical" | "other"

@@ -4,6 +4,7 @@ import {
   paletteColor,
   type PaletteHue,
 } from "../../../../theme/chartPalette"
+import { queryLabel } from "../queryPreview"
 import { stateTime, stateDuration } from "../visuals/stateTime"
 import {
   applyChartGuides,
@@ -499,9 +500,10 @@ const contributorSharesProblem = (
       (column) => idx.has(column),
     )
     if (xIdx === undefined || metrics.length === 0) continue
+    const label = notebook ? queryLabel(q.index) : `Q${q.index + 1}`
     if (q.partial) {
       const chart = pie ? "a pie" : "a 100% stack"
-      return `Q${q.index + 1}: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
+      return `${label}: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
     }
     if (pie || q.partitionByColumn == null) continue
     const partIdx = idx.get(q.partitionByColumn)
@@ -513,9 +515,9 @@ const contributorSharesProblem = (
       xs.add(notebook ? categoryKey(row[xIdx]) : String(row[xIdx]))
     }
     if (partitions.size > MAX_PARTITION_SERIES)
-      return `Q${q.index + 1}: a 100% stack supports up to ${MAX_PARTITION_SERIES} partitions. Group partitions or narrow the query so the stack can show the full total.`
+      return `${label}: a 100% stack supports up to ${MAX_PARTITION_SERIES} partitions. Group partitions or narrow the query so the stack can show the full total.`
     if (partitions.size * xs.size * metrics.length > MAX_PERCENT_STACK_SLOTS)
-      return `Q${q.index + 1}: too many points to align this 100% stack. Use larger buckets or narrow the query.`
+      return `${label}: too many points to align this 100% stack. Use larger buckets or narrow the query.`
   }
 }
 

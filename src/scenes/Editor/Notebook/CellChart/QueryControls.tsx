@@ -4,6 +4,7 @@ import styled from "styled-components"
 import { Checkbox, Input, Text } from "../../../../components"
 import {
   DEFAULT_CANDLESTICK_SERIES_NAME,
+  chartTypeLabel,
   PIE_SHAPES,
   ROLE_COLUMNS,
   ROLE_FIELD,
@@ -46,22 +47,7 @@ import { notebookSeriesId } from "./seriesColors"
 import { ColorScaleSelect } from "./ColorScaleSelect"
 import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 
-export const TYPE_LABELS: Record<ChartType, string> = {
-  line: "Line",
-  area: "Area",
-  stepLine: "Step line",
-  stepArea: "Step area",
-  bar: "Bar",
-  stackedBar: "Stacked bar",
-  scatter: "Scatter",
-  pie: "Pie",
-  candlestick: "Candlestick",
-  heatmap: "Heatmap",
-  band: "Band (area between two columns)",
-  rangeBar: "Range bars (start to end)",
-  boxplot: "Box plot",
-  events: "Events (markers on the time axis)",
-}
+export { TYPE_LABELS } from "./chartTypes"
 
 const seriesNameField = (query: QueryChart, temporalRange: boolean) => {
   const legendHint = "Shown in the legend and tooltip"
@@ -528,7 +514,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
                   (!["pie", "heatmap", "boxplot"].includes(t) &&
                     (t !== "rangeBar" || groups.numeric.length >= 2)),
               )
-              .map((t) => ({ label: TYPE_LABELS[t], value: t }))}
+              .map((t) => ({ label: chartTypeLabel(t), value: t }))}
           />
         </Field>
       )}

@@ -1111,7 +1111,9 @@ describe("role chart types", () => {
     // Then
     expect(problems).toHaveLength(1)
     expect(problems[0].severity).toBe("warning")
-    expect(problems[0].message).toMatch(/left out: the heatmap chart/)
+    expect(problems[0].message).toBe(
+      "Query 2 was left out: the Heatmap chart of Query 1 draws alone.",
+    )
   })
 
   it("reports a pie next to other queries as shown only alone", () => {
@@ -1140,7 +1142,7 @@ describe("role chart types", () => {
 
     // Then
     expect(problems.map((p) => p.message)).toEqual([
-      "Q1 was left out: a pie chart only shows as the only query.",
+      "Query 1 was left out: a pie chart only shows as the only query.",
     ])
   })
 
@@ -1179,7 +1181,7 @@ describe("role chart types", () => {
 
     // Then
     expect(live.map((p) => p.message)).toEqual([
-      expect.stringMatching(/Missing "lo", "hi". Cannot draw band/) as string,
+      'Query 1: Missing "lo" (Lower edge), "hi" (Upper edge). Cannot draw Band (area between two columns).',
     ])
     expect(disabled).toEqual([])
   })

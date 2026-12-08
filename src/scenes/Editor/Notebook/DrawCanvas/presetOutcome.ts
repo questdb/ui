@@ -17,7 +17,12 @@ import {
   withLeftOutStatements,
   type DrawOutcome,
 } from "../drawOutcome"
-import { drawProblems, type DrawResolution } from "./drawCanvasUtils"
+import {
+  drawProblems,
+  mappingProblem,
+  type DrawResolution,
+} from "./drawCanvasUtils"
+import { queryLabel } from "../queryPreview"
 import { missingColumnNames } from "../../../../utils/questdb/columnBindings"
 
 export const NOTHING_TO_DRAW =
@@ -85,7 +90,7 @@ const draw = ({
       option,
       outcome: notDrawn(
         error ? "failed" : "empty",
-        `Q${source + 1}: ${error ?? "No result rows."}`,
+        `${queryLabel(source)}: ${error ?? "No result rows."}`,
       ),
     }
   if (source !== undefined) {
@@ -114,7 +119,9 @@ const draw = ({
         option: {},
         outcome: notDrawn(
           "refused",
-          `Q${source + 1} is missing column: ${missing.join(", ")}.`,
+          tab && query
+            ? mappingProblem(tab, query, missing)
+            : `${queryLabel(source)} is missing column: ${missing.join(", ")}.`,
           { structural: true },
         ),
       }

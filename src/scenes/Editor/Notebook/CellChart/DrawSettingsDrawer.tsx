@@ -14,6 +14,7 @@ import { ValidationSummary } from "../settingsDrawer/validationStyles"
 import { Spinner, Text } from "../../../../components"
 import {
   CHART_TYPES,
+  chartTypeLabel,
   VISUAL_TYPES,
   hasVisualBaseColor,
   type ChartConfig,
@@ -40,7 +41,7 @@ import {
   chartSaveProblem,
   savePayloadOf,
 } from "./ChartSettingsDrawer"
-import { TYPE_LABELS, chartTypePatch } from "./QueryControls"
+import { chartTypePatch } from "./QueryControls"
 import {
   VISUAL_CATALOG,
   isHierarchyVisual,
@@ -102,9 +103,9 @@ const GuideSettings = lazy(() =>
 const visualizationOptions = [
   ...CHART_TYPES.filter((type) => type !== "events").map((type) => ({
     value: type,
-    label: TYPE_LABELS[type],
+    label: chartTypeLabel(type),
   })),
-  { value: "gantt", label: "Gantt" },
+  { value: "gantt", label: chartTypeLabel("rangeBar", true) },
   ...VISUAL_CATALOG.map(({ type, label }) => ({ value: type, label })),
   {
     value: "custom",
