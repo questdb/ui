@@ -414,10 +414,16 @@ const hierarchy = (
   }
 }
 
+// ECharts sizes nodes by value. Keep the signed aggregate for display.
+type HierarchyDatum = MarkReadings & {
+  value: number | [number, number]
+  signedValue: number
+}
+
 type HierarchyFormatterParams = {
   name: string
-  value: number | number[]
-  data?: MarkReadings
+  value: HierarchyDatum["value"]
+  data?: HierarchyDatum
   treePathInfo?: { name: string }[]
 }
 
@@ -437,29 +443,30 @@ const hierarchyData = (
     }
   },
   parentGroup?: number,
-): unknown[] =>
+): HierarchyDatum[] =>
   nodes.map((node, index) => {
+    const group = parentGroup ?? index
+    const children =
+      node.children && hierarchyData(node.children, source, styleNode, group)
+    const signedValue = node.value ?? 0
+    const size = children
+      ? children.reduce(
+          (sum, { value }) => sum + (Array.isArray(value) ? value[0] : value),
+          0,
+        )
+      : Math.abs(signedValue)
     const readings = markReadings([
       exactText(node.exactValue),
       node.colorReading,
     ])
     return {
       name: node.name,
-      value:
-        node.colorValue !== undefined
-          ? [node.value, node.colorValue]
-          : node.value,
+      value: node.colorValue === undefined ? size : [size, node.colorValue],
+      signedValue,
       ...readings,
       pick: pickOf(source, node.rows, node.column),
-      ...styleNode(node, parentGroup ?? index, readings),
-      ...(node.children && {
-        children: hierarchyData(
-          node.children,
-          source,
-          styleNode,
-          parentGroup ?? index,
-        ),
-      }),
+      ...styleNode(node, group, readings),
+      ...(children && { children }),
     }
   })
 
@@ -489,7 +496,7 @@ const hierarchyView = (ctx: VisualContext) => {
     formatter: (p: unknown) => {
       const { name, value, data, treePathInfo } = p as HierarchyFormatterParams
       const [v, c] = Array.isArray(value) ? value : [value, undefined]
-      const reading = displayReading(data, v, 0)
+      const reading = displayReading(data, data?.signedValue ?? v, 0)
       const colorReading = displayReading(data, c, 1)
       const path = (treePathInfo ?? [])
         .map((t) => t.name)
@@ -564,7 +571,7 @@ export const treemapOption = (ctx: VisualContext): VisualBuild => {
             formatter: (p: unknown) => {
               const { name, value, data } = p as HierarchyFormatterParams
               const size = Array.isArray(value) ? value[0] : value
-              return `{name|${name}}\n{value|${formatReading(data, size, valueFormat, 0)}}`
+              return `{name|${name}}\n{value|${formatReading(data, data?.signedValue ?? size, valueFormat, 0)}}`
             },
             // ECharts fits these lines in order to the padded tile as it resizes.
             rich: {

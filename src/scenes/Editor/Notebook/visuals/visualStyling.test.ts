@@ -450,6 +450,58 @@ it.each(VISUAL_TYPES.filter((type) => typeof visualCases[type] !== "string"))(
   },
 )
 
+it.each(["treemap", "sunburst"] as const)(
+  "sizes %s by absolute leaf totals while displaying signed totals",
+  (type) => {
+    // Given a group with gains and losses, including two rows in the same leaf
+    const statement = rows(
+      [
+        ["desk", "SYMBOL"],
+        ["book", "SYMBOL"],
+        ["pnl", "DOUBLE"],
+      ],
+      [
+        ["X", "A", 110],
+        ["X", "A", -10],
+        ["X", "B", -80],
+        ["Y", "C", 30],
+        ["Y", "D", -50],
+      ],
+    )
+
+    // When both levels of the hierarchy are drawn
+    const { option } = hierarchies[type]({
+      visual: { type, columns: { path: ["desk", "book"], value: "pnl" } },
+      statements: [statement],
+      colors: lightColors,
+      formats: {},
+    })
+    const [tree] = series(option)
+    type Node = { name: string; value: number; children?: Node[] }
+    const [x, y] = tree.data as Node[]
+    const params = (data: Node) => ({
+      name: data.name,
+      value: data.value,
+      data,
+    })
+    const tooltip = (option!.tooltip as { formatter: (p: unknown) => string })
+      .formatter
+
+    // Then parent and child sizes agree, and labels and tooltips preserve the net amounts
+    expect([x.value, y.value]).toEqual([180, 80])
+    expect(x.children?.map(({ value }) => value)).toEqual([100, 80])
+    expect(y.children?.map(({ value }) => value)).toEqual([30, 50])
+    expect(tooltip(params(x))).toBe("<b>X</b><br/>20")
+    expect(tooltip(params(y))).toBe("<b>Y</b><br/>-20")
+    const loss = x.children![1]
+    expect(tooltip(params(loss))).toBe("<b>B</b><br/>-80")
+    if (type === "treemap") {
+      const label = tree.label as { formatter: (p: unknown) => string }
+      expect(label.formatter(params(loss))).toBe("{name|B}\n{value|-80}")
+    }
+  },
+)
+
 it.each([treemapOption, sunburstOption])(
   "compares a hierarchy color reading before conversion",
   (build) => {
