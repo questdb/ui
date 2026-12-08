@@ -191,10 +191,11 @@ export class QueryExecutionManager {
     // Wait for the aborted query's .catch/.finally to call releaseExecution
     // (which also dispatches stopRunning in its handler) before starting the
     // pending query. Otherwise execute() can fire toggleRunning(QUERY) while
-    // running is still QUERY, producing a no-op useEffect.
+    // running is still QUERY, producing a no-op useEffect. The confirmed run
+    // replaces the active one, so that one is aborted as superseded.
     const generation = this.generation
     const idle = this.waitForIdle(scopeKey)
-    this.abortActive(scopeKey)
+    this.abortActive(scopeKey, "superseded")
     await idle
     if (this.generation !== generation) {
       pending.onDismiss?.()

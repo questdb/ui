@@ -189,7 +189,11 @@ const makeClient = (
       activated: true,
     }),
   ),
-  deleteNotebook: vi.fn(() => Promise.resolve()),
+  archiveTab: vi.fn(() => Promise.resolve()),
+  restoreTab: vi.fn(() => Promise.resolve()),
+  activateTab: vi.fn(() => Promise.resolve()),
+  renameTab: vi.fn(() => Promise.resolve()),
+  deleteTab: vi.fn(() => Promise.resolve()),
   activateNotebook: vi.fn(() => Promise.resolve(true)),
   ...overrides,
 })
@@ -205,6 +209,11 @@ const ALL_GRANTED: Permissions = {
 }
 const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
+
+// The recovery the agent gets for error_code archived: a closed tab of any
+// kind is reopened with restore_tab, or by the user when the agent lacks it.
+const CLOSED_TAB_HINT =
+  "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry."
 
 // A default live controller for buffer 1 with an empty notebook, so reads
 // (readBasics / cellValueOf) in gate-rejection and no-op tests have a bound
@@ -938,11 +947,14 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what editor_height accepts, and the cell is
+    // untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain(
-      "editor_height must be a number, auto, or null",
-    )
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "c")?.topHeight).toBeUndefined()
   })
 
@@ -3747,7 +3759,7 @@ describe("dispatchTool — NotebookToolError envelope", () => {
     expect(res.is_error).toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("archived")
-    expect(parsed.hint).toMatch(/unarchive|create_notebook/)
+    expect(parsed.hint).toBe(CLOSED_TAB_HINT)
   })
 
   it("deleted → error_code 'deleted'", async () => {
@@ -4110,9 +4122,14 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what the cell's editor_height accepts, and the
+    // cell is untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain("has an invalid editor_height")
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
   })
 })
@@ -4268,5 +4285,226 @@ describe("dispatchTool — apply_notebook_state preserve_value", () => {
     expect(runCell).toHaveBeenCalledWith("sel-1", undefined, "SELECT 1", {
       kind: "autoRun",
     })
+  })
+})
+
+describe("dispatchTool — tab management", () => {
+  it("archive_tab routes to the workspace without a notebook read", async () => {
+    // Given a workspace client and no prior get_notebook_state call
+    const client = makeClient()
+
+    // When the agent closes a tab
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is archived and no freshness gate blocks it
+    expect(res.is_error).toBeUndefined()
+    expect(client.archiveTab).toHaveBeenCalledWith(7)
+  })
+
+  it("restore_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent reopens a closed tab
+    const res = await dispatchTool(
+      "restore_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is restored
+    expect(res.is_error).toBeUndefined()
+    expect(client.restoreTab).toHaveBeenCalledWith(7)
+  })
+
+  it("activate_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent switches to a tab
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is activated
+    expect(res.is_error).toBeUndefined()
+    expect(client.activateTab).toHaveBeenCalledWith(7)
+  })
+
+  it("rename_tab routes to the workspace and echoes the trimmed label", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent renames a tab
+    const res = await dispatchTool(
+      "rename_tab",
+      { buffer_id: 7, label: "  Trades  " },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the workspace receives the label and the result echoes it trimmed
+    expect(res.is_error).toBeUndefined()
+    expect(client.renameTab).toHaveBeenCalledWith(7, "  Trades  ")
+    expect(JSON.parse(res.content)).toEqual({ buffer_id: 7, label: "Trades" })
+  })
+
+  it("delete_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent deletes a tab
+    const res = await dispatchTool(
+      "delete_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is deleted
+    expect(res.is_error).toBeUndefined()
+    expect(client.deleteTab).toHaveBeenCalledWith(7)
+  })
+
+  it.each([
+    ["archive_tab", { buffer_id: 7 }, "archiveTab"],
+    ["restore_tab", { buffer_id: 7 }, "restoreTab"],
+    ["activate_tab", { buffer_id: 7 }, "activateTab"],
+    ["rename_tab", { buffer_id: 7, label: "Trades" }, "renameTab"],
+    ["delete_tab", { buffer_id: 7 }, "deleteTab"],
+    ["delete_notebook", { buffer_id: 7 }, "archiveTab"],
+    [
+      "activate_notebook",
+      { buffer_id: 7, cell_to_focus: null },
+      "activateNotebook",
+    ],
+  ] as const)(
+    "%s marks the turn replay-unsafe without requiring a notebook read",
+    async (toolName, input, method) => {
+      // Given an AI flow context that has never read buffer 7
+      const client = makeClient()
+      const toolContext: ToolExecutionContext = {
+        notebookFreshness: createNotebookFreshness(),
+      }
+
+      // When the agent runs a tab-management tool
+      const res = await dispatchTool(
+        toolName,
+        input,
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        undefined,
+        toolContext,
+      )
+
+      // Then the freshness gate does not block it
+      expect(res.is_error).toBeUndefined()
+      expect(client[method]).toHaveBeenCalled()
+      // And a retryable provider error can no longer replay the turn
+      expect(toolContext.notebookMutated).toBe(true)
+    },
+  )
+
+  it("activate_tab on a closed tab points the agent to restore_tab", async () => {
+    // Given a workspace whose tab 7 is closed
+    const client = makeClient({
+      activateTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError(
+            "archived",
+            "Tab 7 is closed. Call restore_tab first.",
+          ),
+        ),
+      ),
+    })
+
+    // When the agent tries to switch to it
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the message and the hint both lead to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: "Tab 7 is closed. Call restore_tab first.",
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("a notebook tool on a closed notebook points the agent to restore_tab", async () => {
+    // Given notebook 1 is closed and no longer mounted
+    __resetNotebookControllerForTests()
+    await db.buffers.update(1, { archived: true })
+
+    // When the agent lists its cells
+    const res = await dispatchTool(
+      "list_cells",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the hint leads to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: 'Notebook "nb-1" is archived.',
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("surfaces the last_tab guard as a tool error", async () => {
+    // Given a workspace that refuses to close the only open tab
+    const client = makeClient({
+      archiveTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError("last_tab", "Cannot close the only open tab."),
+        ),
+      ),
+    })
+
+    // When the agent tries to close it
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 1 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the error code reaches the agent
+    expect(res.is_error).toBe(true)
+    const parsed = JSON.parse(res.content) as { error_code: string }
+    expect(parsed.error_code).toBe("last_tab")
   })
 })

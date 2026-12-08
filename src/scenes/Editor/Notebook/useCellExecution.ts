@@ -39,6 +39,7 @@ import { hasPendingResult, statementKeysFor } from "./statementIdentity"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { updateCellSnapshotActiveIndex } from "../../../store/notebookResults"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
+import { openNotebookEndReason } from "../../../utils/notebooks/notebookController"
 
 export type DrawGateOutcome =
   | { granted: true }
@@ -72,10 +73,12 @@ const supersedeCellRun = (
   runGenerations.set(cellId, (runGenerations.get(cellId) ?? 0) + 1)
 }
 
+// `reason` names why the runs stop, before or after their SQL is sent.
 export const abortCellRunsOnUnmount = (
   barrierControllers: Map<string, Set<AbortController>>,
   requestControllers: Map<string, AbortController[]>,
   runGenerations: Map<string, number>,
+  reason?: RunCancelReason,
 ): void => {
   const cellIds = new Set([
     ...barrierControllers.keys(),
@@ -83,10 +86,10 @@ export const abortCellRunsOnUnmount = (
   ])
   cellIds.forEach((cellId) => supersedeCellRun(runGenerations, cellId))
   barrierControllers.forEach((claims) => {
-    claims.forEach((controller) => controller.abort())
+    claims.forEach((controller) => controller.abort(reason))
   })
   requestControllers.forEach((controllers) => {
-    controllers.forEach((controller) => controller.abort())
+    controllers.forEach((controller) => controller.abort(reason))
   })
   barrierControllers.clear()
   requestControllers.clear()
@@ -706,7 +709,12 @@ export const useCellExecution = ({
         })
       }
       if (barrier.action === "denied") {
-        return bail({ ok: false, superseded: false, denied: barrier.reason })
+        return bail({
+          ok: false,
+          superseded: false,
+          denied: barrier.reason,
+          deniedCode: barrier.code,
+        })
       }
       if (barrier.action === "skipped") {
         return bail({ ok: false, superseded: false, skipped: barrier.reason })
@@ -1035,21 +1043,24 @@ export const useCellExecution = ({
     // Supersede before aborting so both validation- and request-phase
     // continuations bail instead of launching after teardown or overwriting
     // the cell's last good snapshot with an abort result.
-    const abortRuns = () =>
+    const abortRuns = (reason?: RunCancelReason) =>
       abortCellRunsOnUnmount(
         barrierControllersMap,
         controllersMap,
         runGenerations,
+        reason,
       )
     // Session end aborts every request before React runs this cleanup, so
     // the aborted results would still count as current runs. Supersede them
     // as soon as the session ends instead.
-    const stopOnSessionEnd = authSessionState.beforeEnd(abortRuns)
+    const stopOnSessionEnd = authSessionState.beforeEnd(() => abortRuns())
+    // The unmount names why the notebook went away: its tab's deletion or
+    // archive when one was noted, or else the user leaving it.
     return () => {
       stopOnSessionEnd()
-      abortRuns()
+      abortRuns(openNotebookEndReason(bufferId))
     }
-  }, [])
+  }, [bufferId])
 
   return {
     runningCellIds,

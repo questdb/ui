@@ -3,6 +3,7 @@ import type { RunCancellation } from "../../scenes/Editor/Notebook/runCancellati
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { getBufferActionSeq } from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
+import { runCellsAfterApply } from "../notebooks/runCellsAfterApply"
 import {
   applyNotebookStateTransition,
   withBoundNotebook,
@@ -52,6 +53,7 @@ import { loadCellSnapshot } from "../../store/notebookResults"
 import {
   applyStaleNotebookResult,
   notebookErrorHint,
+  validationErrorResult,
 } from "../notebooks/notebookToolMessages"
 import { captureReadSeq } from "../notebooks/notebookFreshness"
 
@@ -65,14 +67,6 @@ const appliedPayload = ({ applied, resultsCleared }: AppliedNotebookState) => ({
   results_cleared: resultsCleared,
 })
 
-const validationError = (message: string): ToolResult => ({
-  content: JSON.stringify({
-    error_code: "validation",
-    message: `VALIDATION_ERROR: ${message}`,
-  }),
-  is_error: true,
-})
-
 const validateApplyVariables = async (
   variables: NotebookVariable[] | null | undefined,
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
@@ -82,7 +76,7 @@ const validateApplyVariables = async (
     variables !== null &&
     !Array.isArray(variables)
   ) {
-    return validationError(
+    return validationErrorResult(
       "variables must be an ordered array of {name,value} entries (or null to preserve).",
     )
   }
@@ -96,18 +90,18 @@ const validateApplyVariables = async (
       typeof variable.name !== "string" ||
       typeof variable.value !== "string"
     ) {
-      return validationError(
+      return validationErrorResult(
         `variables[${idx}] must be an object with string name and value fields.`,
       )
     }
     const { name } = variable
     if (!isValidVariableName(name)) {
-      return validationError(
+      return validationErrorResult(
         `variables[${idx}].name "${name}" is not a valid QuestDB identifier. First char must be a letter, underscore, or non-ASCII Unicode char (U+0080..U+FFFF); remaining chars may also include digits. No leading '@'.`,
       )
     }
     if (seen.has(name)) {
-      return validationError(
+      return validationErrorResult(
         `duplicate variable name "${name}". Variables are ordered, but each name may only appear once.`,
       )
     }
@@ -116,7 +110,7 @@ const validateApplyVariables = async (
   for (let idx = 0; idx < variables.length; idx += 1) {
     const shapeError = validateVariableShape(variables[idx])
     if (shapeError) {
-      return validationError(
+      return validationErrorResult(
         `variables[${idx}] (${variables[idx].name}) shape check failed (${shapeError.kind}). Each value must be a single expression with no embedded assignments, top-level commas, or DECLARE syntax. Use parentheses to group expressions if commas are needed.`,
       )
     }
@@ -126,7 +120,7 @@ const validateApplyVariables = async (
       renderDeclareValidationQuery(variables.slice(0, idx + 1)),
     )
     if ("error" in result) {
-      return validationError(
+      return validationErrorResult(
         `variables[${idx}] (${variables[idx].name}) failed QuestDB validation: ${result.error}`,
       )
     }
@@ -155,52 +149,42 @@ type RunEntry = {
 const runAppliedCells = async (
   resolved: ResolvedRun[],
   bufferId: number,
-  perms: Permissions,
-  validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal: AbortSignal | undefined,
 ): Promise<RunEntry[]> => {
-  const settled = await Promise.all(
-    resolved.map(async (r): Promise<RunEntry | null> => {
-      if (!r.runnable) return null
-      try {
-        // The runner's barrier classification decides auto-run eligibility —
-        // writes are skipped at launch, never pre-checked.
-        const result = await withBoundNotebook(
-          bufferId,
-          (ctrl) =>
-            ctrl.runCell(r.cellId, signal, r.value, { kind: "autoRun" }),
-          signal,
-        )
-        if (result.denied !== undefined) {
-          return { cellId: r.cellId, success: false, error: result.denied }
-        }
-        if (result.skipped !== undefined) {
-          return {
-            cellId: r.cellId,
-            success: true,
-            skipped: true,
-            note: result.skipped,
-          }
-        }
-        return {
-          cellId: r.cellId,
-          success: result.success,
-          queryCount: result.queryCount,
-          results: result.results,
-          ...(result.cancelled !== undefined
-            ? { cancelled: result.cancelled }
-            : {}),
-          ...(result.unverified ? { unverified: result.unverified } : {}),
-          ...(result.note ? { note: result.note } : {}),
-        }
-      } catch (runErr) {
-        const message =
-          runErr instanceof Error ? runErr.message : String(runErr)
-        return { cellId: r.cellId, success: false, error: message }
-      }
-    }),
+  // The runner's barrier classification decides auto-run eligibility —
+  // writes are skipped at launch, never pre-checked.
+  const outcomes = await runCellsAfterApply(
+    bufferId,
+    resolved
+      .filter((r) => r.runnable)
+      .map((r) => ({ cellId: r.cellId, sql: r.value })),
+    signal,
   )
-  return settled.filter((entry): entry is RunEntry => entry !== null)
+  return outcomes.map((outcome): RunEntry => {
+    if ("error" in outcome) {
+      const runErr = outcome.error
+      const message = runErr instanceof Error ? runErr.message : String(runErr)
+      return { cellId: outcome.cellId, success: false, error: message }
+    }
+    const { cellId, summary: result } = outcome
+    if (result.denied !== undefined) {
+      return { cellId, success: false, error: result.denied }
+    }
+    if (result.skipped !== undefined) {
+      return { cellId, success: true, skipped: true, note: result.skipped }
+    }
+    return {
+      cellId,
+      success: result.success,
+      queryCount: result.queryCount,
+      results: result.results,
+      ...(result.cancelled !== undefined
+        ? { cancelled: result.cancelled }
+        : {}),
+      ...(result.unverified ? { unverified: result.unverified } : {}),
+      ...(result.note ? { note: result.note } : {}),
+    }
+  })
 }
 
 // The apply_notebook_state handler: wholesale-PUT validation, the draw-cell
@@ -254,45 +238,31 @@ export const dispatchApplyNotebookState = async (
   // Snapshot user edits now and re-check before the destructive commit.
   const userActionSeqAtStart = captureReadSeq(buffer_id)
   if (!Array.isArray(cells)) {
-    return {
-      content: JSON.stringify({
-        error_code: "validation",
-        message:
-          "VALIDATION_ERROR: cells must be an array of desired cell states.",
-      }),
-      is_error: true,
-    }
+    return validationErrorResult(
+      "cells must be an array of desired cell states.",
+    )
   }
   // Refuse the wipe foot-gun even if a misbehaving agent bypasses the
   // bridge's minItems:1. delete_cell per-cell is the explicit path.
   if (cells.length === 0) {
-    return {
-      content: JSON.stringify({
-        error_code: "validation",
-        message:
-          "VALIDATION_ERROR: cells must contain at least one entry. " +
-          "To delete every cell, use delete_cell per-cell — apply_notebook_state " +
-          "with cells:[] is rejected to prevent accidental wipes.",
-      }),
-      is_error: true,
-    }
+    return validationErrorResult(
+      "cells must contain at least one entry. " +
+        "To delete every cell, use delete_cell per-cell — apply_notebook_state " +
+        "with cells:[] is rejected to prevent accidental wipes.",
+    )
   }
   if (
     auto_refresh_default !== undefined &&
     auto_refresh_default !== null &&
     !isAutoRefresh(auto_refresh_default)
   ) {
-    return {
-      content: JSON.stringify({
-        error_code: "validation",
-        message: `VALIDATION_ERROR: auto_refresh_default must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-      }),
-      is_error: true,
-    }
+    return validationErrorResult(
+      `auto_refresh_default must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+    )
   }
   for (const [idx, c] of cells.entries()) {
     if (hasExplicitModeForEditor(c.mode, c.view)) {
-      return validationError(
+      return validationErrorResult(
         `cells[${idx}].view "editor" cannot be combined with an explicit mode. ` +
           `Editor view clears the stored result and hides the result pane. ` +
           `Set mode to null to request an editor-only view.`,
@@ -303,35 +273,23 @@ export const dispatchApplyNotebookState = async (
       c.auto_refresh !== null &&
       !isAutoRefresh(c.auto_refresh)
     ) {
-      return {
-        content: JSON.stringify({
-          error_code: "validation",
-          message: `VALIDATION_ERROR: cells[${idx}].auto_refresh must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-        }),
-        is_error: true,
-      }
+      return validationErrorResult(
+        `cells[${idx}].auto_refresh must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+      )
     }
     const hasValue = typeof c.value === "string"
     const preserves = c.preserve_value === true
     if (preserves === hasValue) {
-      return {
-        content: JSON.stringify({
-          error_code: "validation",
-          message: preserves
-            ? `VALIDATION_ERROR: cells[${idx}] provides both value and preserve_value:true. Send exactly one per cell.`
-            : `VALIDATION_ERROR: cells[${idx}] has no value. Send the full SQL text, or preserve_value:true to keep an existing cell's value unchanged.`,
-        }),
-        is_error: true,
-      }
+      return validationErrorResult(
+        preserves
+          ? `cells[${idx}] provides both value and preserve_value:true. Send exactly one per cell.`
+          : `cells[${idx}] has no value. Send the full SQL text, or preserve_value:true to keep an existing cell's value unchanged.`,
+      )
     }
     if (preserves && !(typeof c.id === "string" && c.id.length > 0)) {
-      return {
-        content: JSON.stringify({
-          error_code: "validation",
-          message: `VALIDATION_ERROR: cells[${idx}] sets preserve_value:true without an existing cell id. New cells must send value.`,
-        }),
-        is_error: true,
-      }
+      return validationErrorResult(
+        `cells[${idx}] sets preserve_value:true without an existing cell id. New cells must send value.`,
+      )
     }
   }
   // One snapshot of every cell per phase: resolving N cells one-by-one would
@@ -543,13 +501,7 @@ export const dispatchApplyNotebookState = async (
         value.trim().length > 0
       resolved.push({ cellId, value: value ?? "", runnable })
     }
-    const runs = await runAppliedCells(
-      resolved,
-      buffer_id,
-      perms,
-      validateSql,
-      signal,
-    )
+    const runs = await runAppliedCells(resolved, buffer_id, signal)
     const notes = cells.flatMap((c, index) =>
       c.highlight_config
         ? regexLiteralNotes(c.highlight_config).map(

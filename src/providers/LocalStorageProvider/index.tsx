@@ -35,10 +35,12 @@ import { getValue, setValue } from "../../utils/localStorage"
 import { migrateLocalStorage } from "../../utils/localStorage/migrate"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
+  DEFAULT_LEFT_PANEL_WIDTH,
   parseInteger,
   parseBoolean,
   parseMaxColumnWidth,
   parseRunWithSelectionMode,
+  readStoredLeftPanelState,
 } from "./utils"
 import type { MaxColumnWidth } from "../../components/ResultGrid/types"
 import {
@@ -70,7 +72,6 @@ const defaultConfig: LocalConfig = {
   editorLine: 10,
   editorSplitterBasis: 350,
   resultsSplitterBasis: 350,
-  exampleQueriesVisited: false,
   autoRefreshTables: true,
   autoRefreshQueryActivity: true,
   runWithSelectionMode: "partial",
@@ -79,7 +80,7 @@ const defaultConfig: LocalConfig = {
   aiAssistantSettings: DEFAULT_AI_ASSISTANT_SETTINGS,
   leftPanelState: {
     type: LeftPanelType.DATASOURCES,
-    width: 350,
+    width: DEFAULT_LEFT_PANEL_WIDTH,
   },
   aiChatPanelWidth: 500,
   notebookOnboarding: DEFAULT_NOTEBOOK_ONBOARDING,
@@ -91,14 +92,18 @@ type ContextProps = {
   editorSplitterBasis: number
   resultsSplitterBasis: number
   updateSettings: (key: StoreKey, value: SettingsType) => void
-  exampleQueriesVisited: boolean
   autoRefreshTables: boolean
   autoRefreshQueryActivity: boolean
   runWithSelectionMode: RunWithSelectionMode
   capitalizeKeywordsOnFormat: boolean
   maxColumnWidth: MaxColumnWidth
   leftPanelState: LeftPanelState
+  // The user's choice of left panel, and a narrow window's hide, which counts
+  // as one: shown and stored.
   updateLeftPanelState: (state: LeftPanelState) => void
+  // The showcase default while no choice is stored: shown for this page
+  // only, so it applies until the user stores a choice.
+  applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
@@ -132,7 +137,6 @@ const defaultValues: ContextProps = {
   editorSplitterBasis: 350,
   resultsSplitterBasis: 350,
   updateSettings: (_key: StoreKey, _value: SettingsType) => undefined,
-  exampleQueriesVisited: false,
   autoRefreshTables: true,
   autoRefreshQueryActivity: true,
   runWithSelectionMode: "partial",
@@ -140,6 +144,7 @@ const defaultValues: ContextProps = {
   maxColumnWidth: "auto",
   leftPanelState: defaultConfig.leftPanelState,
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
+  applyDefaultLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
@@ -173,10 +178,6 @@ export const LocalStorageProvider = ({
     ),
   )
 
-  const [exampleQueriesVisited, setExampleQueriesVisited] = useState<boolean>(
-    getValue(StoreKey.EXAMPLE_QUERIES_VISITED) === "true",
-  )
-
   const [autoRefreshTables, setAutoRefreshTables] = useState<boolean>(
     getValue(StoreKey.AUTO_REFRESH_TABLES)
       ? getValue(StoreKey.AUTO_REFRESH_TABLES) === "true"
@@ -208,20 +209,9 @@ export const LocalStorageProvider = ({
     parseMaxColumnWidth(getValue(StoreKey.MAX_COLUMN_WIDTH)),
   )
 
-  const getLeftPanelState = (): LeftPanelState => {
-    const stored = getValue(StoreKey.LEFT_PANEL_STATE)
-    if (stored) {
-      try {
-        return JSON.parse(stored) as LeftPanelState
-      } catch (e) {
-        return defaultConfig.leftPanelState
-      }
-    }
-    return defaultConfig.leftPanelState
-  }
-
-  const [leftPanelState, setLeftPanelState] =
-    useState<LeftPanelState>(getLeftPanelState())
+  const [leftPanelState, setLeftPanelState] = useState<LeftPanelState>(
+    () => readStoredLeftPanelState() ?? defaultConfig.leftPanelState,
+  )
 
   const [aiAssistantSettings, setAiAssistantSettings] =
     useState<AiAssistantSettings>(() => {
@@ -275,6 +265,11 @@ export const LocalStorageProvider = ({
     setLeftPanelState(state)
   }, [])
 
+  const applyDefaultLeftPanelState = useCallback(
+    (state: LeftPanelState) => setLeftPanelState(state),
+    [],
+  )
+
   const refreshSettings = useCallback((key: StoreKey) => {
     const value = getValue(key)
     switch (key) {
@@ -283,9 +278,6 @@ export const LocalStorageProvider = ({
         break
       case StoreKey.EDITOR_LINE:
         setEditorLine(parseInteger(value, defaultConfig.editorLine))
-        break
-      case StoreKey.EXAMPLE_QUERIES_VISITED:
-        setExampleQueriesVisited(value === "true")
         break
       case StoreKey.EDITOR_SPLITTER_BASIS:
         seteditorSplitterBasis(
@@ -355,7 +347,6 @@ export const LocalStorageProvider = ({
       editorSplitterBasis,
       resultsSplitterBasis,
       updateSettings,
-      exampleQueriesVisited,
       autoRefreshTables,
       autoRefreshQueryActivity,
       runWithSelectionMode,
@@ -363,6 +354,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
@@ -375,7 +367,6 @@ export const LocalStorageProvider = ({
       editorSplitterBasis,
       resultsSplitterBasis,
       updateSettings,
-      exampleQueriesVisited,
       autoRefreshTables,
       autoRefreshQueryActivity,
       runWithSelectionMode,
@@ -383,6 +374,7 @@ export const LocalStorageProvider = ({
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
