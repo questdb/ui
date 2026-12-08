@@ -765,6 +765,7 @@ export const serializeCell = (
       cell,
       variables,
       savedFrameVersion,
+      refreshState?.get(cellId)?.heldStatements,
     )
     if (report) out.render_report = renderReportWire(report, true)
   } else if (cell.mode === "draw") {

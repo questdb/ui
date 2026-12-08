@@ -162,7 +162,6 @@ describe("render report on the agent wire", () => {
         visualSource: {
           statements: [{ sql: "SELECT 1", binding: "" }],
           formats: undefined,
-          references: undefined,
           chartConfig: customCell.chartConfig,
         },
         status: "drawn",

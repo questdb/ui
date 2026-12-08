@@ -817,8 +817,18 @@ export class CellRefreshEngine {
     const out = new Map<string, CellRefreshAgentView>()
     for (const entry of this.entries.values()) {
       const firstError = [...entry.state.slotErrors.values()][0]
+      const targets = this.targets.get(entry.cellId)
+      const heldStatements =
+        entry.kind === "chart" && !entry.state.fetching && targets
+          ? [...targets].flatMap(([key, { desired, stoppedAt }]) =>
+              desired !== undefined && stoppedAt === desired ? [key] : [],
+            )
+          : []
       out.set(entry.cellId, {
         refreshing: entry.state.fetching,
+        ...(heldStatements.length > 0 && {
+          heldStatements: new Set(heldStatements),
+        }),
         ...(firstError !== undefined ? { lastRefreshError: firstError } : {}),
         ...(entry.state.classifyBlock?.kind === "write"
           ? { autoRefreshBlocked: "contains_write" as const }

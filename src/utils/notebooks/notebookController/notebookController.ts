@@ -28,7 +28,10 @@ import {
   type RunCancellation,
   RESULT_CLEARED_MID_RUN_NOTE,
 } from "../../../scenes/Editor/Notebook/runCancellation"
-import { snapshotResultsHaveMatchingStatement } from "../../../scenes/Editor/Notebook/statementIdentity"
+import {
+  snapshotResultsHaveMatchingStatement,
+  type StatementKey,
+} from "../../../scenes/Editor/Notebook/statementIdentity"
 import { removeNotebookCellLayouts } from "../../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { clearChartZoom } from "../../../scenes/Editor/Notebook/cellVirtualization/chartZoomStore"
 import {
@@ -99,6 +102,8 @@ export type NotebookMutateWithResultStatus = <T>(
 // as "not refreshing" or "not blocked".
 export type CellRefreshView = {
   refreshing: boolean
+  // Only for render-report freshness checks, never projected as a wire field.
+  heldStatements?: ReadonlySet<StatementKey>
   lastRefreshError?: string
   autoRefreshBlocked?: "contains_write"
 }

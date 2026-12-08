@@ -8,6 +8,7 @@ import type {
 } from "../../../store/notebook"
 import { getQueriesFromText, normalizeQueryText } from "../Monaco/utils"
 import { createBindingKeys } from "./declareUtils"
+import { statementKeysFor, type StatementKey } from "./statementIdentity"
 import type { VisualConfig } from "./CellChart/chartTypes"
 import type { DrawStatus } from "./drawOutcome"
 
@@ -78,7 +79,6 @@ export type VisualReportSource = {
   statements: { sql: string; binding: string }[]
   frame?: { rows: WeakSet<CellResult["results"]>; version: ReportFrameVersion }
   formats: NotebookCell["formats"]
-  references: NonNullable<NotebookCell["chartConfig"]>["references"]
   clickColumn?: string
   chartConfig?: NotebookCell["chartConfig"]
 }
@@ -108,26 +108,9 @@ export const visualReportSource = (
     },
   }),
   formats: cell.formats,
-  references: cell.chartConfig?.references,
   clickColumn: cell.interactions?.click?.column,
   chartConfig: cell.chartConfig,
 })
-
-const matchesStatements = (
-  source: VisualReportSource,
-  cell: NotebookCell,
-  variables: NotebookVariable[] | undefined,
-): boolean => {
-  const queries = getQueriesFromText(cell.value)
-  return (
-    source.statements.length === queries.length &&
-    queries.every(
-      (query, i) =>
-        source.statements[i].sql === normalizeQueryText(query) &&
-        source.statements[i].binding === bindingKeys.current(query, variables),
-    )
-  )
-}
 
 const matchesReportFrame = (
   frame: VisualReportSource["frame"],
@@ -139,65 +122,95 @@ const matchesReportFrame = (
       frame.rows.has(result.results)
     : isEqual(frame?.version, savedFrameVersion)
 
+// An unchanged frame can still be on screen after its variable bindings
+// change. SQL, settings and frame identity must all match before we report it.
+export const matchingRenderReport = (
+  report: RenderReport | undefined,
+  cell: NotebookCell,
+  variables: NotebookVariable[] | undefined,
+  savedFrameVersion?: ReportFrameVersion,
+  heldStatements?: ReadonlySet<StatementKey>,
+): RenderReport | undefined => {
+  const source = report?.visualSource
+  if (
+    !report ||
+    !source ||
+    !isEqual(source.chartConfig, cell.chartConfig) ||
+    !isEqual(source.formats, cell.formats) ||
+    source.clickColumn !== cell.interactions?.click?.column ||
+    !matchesReportFrame(source.frame, cell.result, savedFrameVersion)
+  )
+    return undefined
+
+  const queries = getQueriesFromText(cell.value)
+  if (
+    queries.length !== source.statements.length ||
+    !queries.every(
+      (query, i) => source.statements[i].sql === normalizeQueryText(query),
+    )
+  )
+    return undefined
+  const changed = queries.map(
+    (query, i) =>
+      source.statements[i].binding !== bindingKeys.current(query, variables),
+  )
+  if (!changed.includes(true)) return report
+  if (
+    source.frame &&
+    report.status === "drawn" &&
+    heldStatements &&
+    statementKeysFor(queries).every(
+      (key, i) => !changed[i] || heldStatements.has(key),
+    )
+  )
+    return { ...report, stale: true }
+  return undefined
+}
+
+export const renderReportForCell = (
+  report: RenderReport | undefined,
+  cell: NotebookCell,
+  variables: NotebookVariable[] | undefined,
+  savedFrameVersion?: ReportFrameVersion,
+  heldStatements?: ReadonlySet<StatementKey>,
+): RenderReport | undefined => {
+  if (cell.mode !== "draw" || cell.type === "markdown") return undefined
+  if (!report?.visualSource) return report
+  return (
+    matchingRenderReport(
+      report,
+      cell,
+      variables,
+      savedFrameVersion,
+      heldStatements,
+    ) ?? {
+      kind: cell.chartConfig?.visual
+        ? "visual"
+        : cell.chartConfig?.custom
+          ? "custom"
+          : "chart",
+      status: "waiting",
+      drawn: {},
+      problems: [],
+      at: Date.now(),
+    }
+  )
+}
+
 export const currentRenderReport = (
   bufferId: number,
   cell: NotebookCell,
   variables: NotebookVariable[] | undefined,
   savedFrameVersion?: ReportFrameVersion,
-): RenderReport | undefined => {
-  if (cell.mode !== "draw" || cell.type === "markdown") return undefined
-  const report = getRenderReport(bufferId, cell.id)
-  const source = report?.visualSource
-  if (!report || !source) return report
-  if (
-    isEqual(source.chartConfig, cell.chartConfig) &&
-    isEqual(source.formats, cell.formats) &&
-    source.clickColumn === cell.interactions?.click?.column &&
-    matchesReportFrame(source.frame, cell.result, savedFrameVersion) &&
-    matchesStatements(source, cell, variables)
+  heldStatements?: ReadonlySet<StatementKey>,
+): RenderReport | undefined =>
+  renderReportForCell(
+    getRenderReport(bufferId, cell.id),
+    cell,
+    variables,
+    savedFrameVersion,
+    heldStatements,
   )
-    return report
-
-  return {
-    kind: cell.chartConfig?.visual
-      ? "visual"
-      : cell.chartConfig?.custom
-        ? "custom"
-        : "chart",
-    status: "waiting",
-    drawn: {},
-    problems: [],
-    at: Date.now(),
-  }
-}
-
-export const matchesVisualReport = (
-  report: RenderReport | undefined,
-  cell: NotebookCell | undefined,
-  variables: NotebookVariable[] | undefined,
-  savedFrameVersion?: ReportFrameVersion,
-): boolean => {
-  const source = report?.visualSource
-  const visual = cell?.chartConfig?.visual
-  if (
-    !source ||
-    !cell ||
-    cell.type === "markdown" ||
-    cell.mode !== "draw" ||
-    !visual ||
-    report.kind !== "visual" ||
-    report.drawn.type !== visual.type ||
-    !isEqual(report.visualConfig, visual) ||
-    !isEqual(source.formats, cell.formats) ||
-    !isEqual(source.references, cell.chartConfig?.references) ||
-    source.clickColumn !== cell.interactions?.click?.column
-  )
-    return false
-  return (
-    matchesReportFrame(source.frame, cell.result, savedFrameVersion) &&
-    matchesStatements(source, cell, variables)
-  )
-}
 
 export type RenderReport = {
   /** Internal provenance; not exposed on the wire. */
@@ -206,6 +219,8 @@ export type RenderReport = {
   kind: "chart" | "custom" | "visual"
   // What the pane shows: drawn, or why not (see drawOutcome.ts).
   status: DrawStatus
+  // The shown frame was queried with earlier variable bindings.
+  stale?: true
   // What was drawn, e.g. { series: 2, points: 240 } or { asks: 12, bids: 12 }.
   drawn: Record<string, number | string | boolean>
   problems: RenderProblem[]
@@ -242,6 +257,7 @@ export type RenderReportWire = {
   // What the pane shows. For a custom chart "drawn" means the pane shows the
   // chart, not that ECharts drew marks: `option_applied` is that separate fact.
   status?: DrawStatus
+  stale?: true
   read_withheld?: string
   // Custom charts only (see CustomReportFacts).
   option_applied?: boolean
@@ -266,6 +282,7 @@ export const renderReportWire = (
   return {
     kind: report.kind,
     status: report.status,
+    ...(report.stale && { stale: true as const }),
     ...(report.kind === "custom"
       ? {
           option_applied: report.custom?.optionApplied ?? false,

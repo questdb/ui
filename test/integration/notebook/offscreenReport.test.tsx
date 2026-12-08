@@ -59,7 +59,7 @@ const cellId = "stat"
 const Viewport = () => {
   const [visible, setVisible] = useState(false)
   const { cells } = useNotebookState()
-  const { setVariableValues } = useNotebookActions()
+  const { setVariableValues, updateSettings } = useNotebookActions()
   const refresh = useCellRefresh()!
   const virtualization = useCellVirtualizationEngine()!
   const contentMode = useCellContentMode(cellId)
@@ -73,6 +73,13 @@ const Viewport = () => {
       <Button onClick={() => setVisible(false)}>Hide cell</Button>
       <Button onClick={() => setVisible(true)}>Show cell</Button>
       <Button onClick={() => setVariableValues({ cutoff: "3" })}>Filter</Button>
+      <Button
+        onClick={() =>
+          updateSettings({ variables: [{ name: "cutoff", value: "3" }] })
+        }
+      >
+        Apply variables
+      </Button>
       <div data-notebook-cell="" data-cell-id={cellId}>
         <CellBottomContent
           cell={cells[0]}
@@ -90,12 +97,12 @@ const Viewport = () => {
   )
 }
 
-it.each(["SQL", "binding"])(
-  "inspects the new Stat result after an offscreen %s edit",
+it.each(["SQL", "binding", "held binding"])(
+  "reports the right Stat frame after a %s edit",
   async (edit) => {
     // Given a drawn two-row Stat outside the viewport
     await db.open()
-    const bufferId = edit === "SQL" ? 8021 : 8022
+    const bufferId = edit === "SQL" ? 8021 : edit === "binding" ? 8022 : 8023
     const columns = [{ name: "value", type: "INT" }]
     const validateQuery = (query: string) =>
       Promise.resolve({ query, columns, timestamp: 0 })
@@ -157,6 +164,20 @@ it.each(["SQL", "binding"])(
     await waitFor(() =>
       expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
     )
+    if (edit === "held binding") {
+      // When Variables Apply changes the binding and keeps the drawn rows
+      const queryCount = queryRaw.mock.calls.length
+      fireEvent.click(screen.getByRole("button", { name: "Apply variables" }))
+
+      // Then both tools identify the same held frame without a new read
+      for (const tool of ["get_cell", "get_cell_image"]) {
+        expect(JSON.parse((await call(tool)).content)).toMatchObject({
+          render_report: { status: "drawn", stale: true, drawn: { tiles: 2 } },
+        })
+      }
+      expect(queryRaw).toHaveBeenCalledTimes(queryCount)
+      return
+    }
     fireEvent.click(screen.getByRole("button", { name: "Hide cell" }))
     await waitFor(async () => {
       const view = await getController(bufferId)?.readView()

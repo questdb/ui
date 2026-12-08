@@ -1,12 +1,14 @@
 import type { EChartsType } from "echarts"
 import type { NotebookViewState } from "../../store/notebook"
+import type { StatementKey } from "../../scenes/Editor/Notebook/statementIdentity"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import type {
   RenderReport,
   ReportFrameVersion,
 } from "../../scenes/Editor/Notebook/renderReports"
 import {
-  matchesVisualReport,
+  matchingRenderReport,
+  renderReportForCell,
   renderReportWire,
 } from "../../scenes/Editor/Notebook/renderReports"
 import { HTML_VISUAL_TYPES } from "../../scenes/Editor/Notebook/visuals/visualCatalog"
@@ -48,6 +50,10 @@ export type CellImageDeps = {
   settle: (instance: EChartsType, signal?: AbortSignal) => Promise<void>
   picture: (instance: EChartsType) => CellChartPicture | null
   reportOf: (bufferId: number, cellId: string) => RenderReport | undefined
+  heldStatements?: (
+    bufferId: number,
+    cellId: string,
+  ) => ReadonlySet<StatementKey> | undefined
 }
 
 export type CellImageResult = {
@@ -73,35 +79,36 @@ export const cellImage = async (
       "validation",
       "Only draw cells have a chart to picture: set_cell_mode with mode 'draw' first.",
     )
-  // Read when answering: a cell scrolled into view reports once drawn.
-  const report = () => {
-    const r = deps.reportOf(bufferId, cellId)
-    return r ? { render_report: renderReportWire(r, true) } : {}
-  }
+  // A released frame can still match its saved run token and slot fetch times.
+  const savedFrameVersion =
+    !cell.result && deps.reportOf(bufferId, cellId)?.visualSource?.frame
+      ? await deps.savedFrameVersion(bufferId, cellId)
+      : undefined
+  signal?.throwIfAborted()
   const visual = cell.chartConfig?.visual
   if (visual && HTML_VISUAL_TYPES.has(visual.type)) {
     const reportForView = (
-      view: NotebookViewState | null,
-      savedFrameVersion?: ReportFrameVersion,
+      view: NotebookViewState,
+      frame?: ReportFrameVersion,
     ) => {
       const candidate = deps.reportOf(bufferId, cellId)
-      const currentCell = view?.cells.find((c) => c.id === cellId)
-      return currentCell?.chartConfig?.visual?.type === visual.type &&
-        matchesVisualReport(
-          candidate,
-          currentCell,
-          view?.settings?.variables,
-          savedFrameVersion,
-        )
-        ? candidate
-        : undefined
+      const currentCell = view.cells.find((c) => c.id === cellId)
+      if (
+        currentCell?.mode !== "draw" ||
+        currentCell.type === "markdown" ||
+        currentCell.chartConfig?.visual?.type !== visual.type ||
+        candidate?.kind !== "visual" ||
+        candidate.drawn.type !== visual.type
+      )
+        return undefined
+      return matchingRenderReport(
+        candidate,
+        currentCell,
+        view.settings?.variables,
+        frame,
+        deps.heldStatements?.(bufferId, cellId),
+      )
     }
-    // A released frame can still match its saved run token and slot fetch times.
-    const savedFrameVersion =
-      !cell.result && deps.reportOf(bufferId, cellId)?.visualSource?.frame
-        ? await deps.savedFrameVersion(bufferId, cellId)
-        : undefined
-    signal?.throwIfAborted()
     const live = deps.liveView(bufferId)
     let current = reportForView(live ?? view, savedFrameVersion)
     if (
@@ -113,7 +120,8 @@ export const cellImage = async (
       try {
         await waitForCellDraw(
           () => {
-            current = reportForView(deps.liveView(bufferId))
+            const view = deps.liveView(bufferId)
+            current = view ? reportForView(view) : undefined
             return current?.status === "waiting" ? undefined : current
           },
           4000,
@@ -148,6 +156,22 @@ export const cellImage = async (
       "validation",
       `Cell ${live.maximizedCellId} is maximized, so no other cell is drawn: set_cell_maximized with cell_id null first.`,
     )
+
+  // Read when answering: the chart may have drawn or changed while settling.
+  const report = () => {
+    const current = deps.liveView(bufferId)
+    const currentCell = current?.cells.find((c) => c.id === cellId)
+    const r = currentCell
+      ? renderReportForCell(
+          deps.reportOf(bufferId, cellId),
+          currentCell,
+          current?.settings?.variables,
+          savedFrameVersion,
+          deps.heldStatements?.(bufferId, cellId),
+        )
+      : undefined
+    return r ? { render_report: renderReportWire(r, true) } : {}
+  }
 
   let instance = deps.chartOf(bufferId, cellId)
   let restoreScroll = () => undefined as void

@@ -412,6 +412,8 @@ const cellImageDeps: CellImageDeps = {
   settle: (instance, signal) => settled(instance, 1500, signal),
   picture: (instance) => pictureOf(instance, backgroundOf(instance.getDom())),
   reportOf: getRenderReport,
+  heldStatements: (bufferId, cellId) =>
+    getController(bufferId)?.readRefreshState?.().get(cellId)?.heldStatements,
 }
 
 const dispatchToolInner = async (
