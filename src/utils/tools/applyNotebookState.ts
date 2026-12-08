@@ -183,13 +183,13 @@ const validateApplyVariables = async (
       )
     }
   }
-  // A keep may refer to a clicked value. Resolve and compile the full
-  // declaration only with Read, and only if there is a new value to check.
-  if (!readSaved || written.length === 0) return null
-  const merged = agentVariableAssignments(
-    variables,
-    written.length === variables.length ? undefined : await readSaved(),
-  )
+  // A keep may refer to a clicked value. Without Read, only compile a
+  // complete replacement so the outcome depends on the submitted values alone.
+  const keepsSavedValue = written.length < variables.length
+  if (written.length === 0 || (keepsSavedValue && !readSaved)) return null
+  const merged = keepsSavedValue
+    ? agentVariableAssignments(variables, await readSaved?.())
+    : written
   for (const [idx, variable] of merged.entries()) {
     if (!written.some(({ name }) => sameVariableName(name, variable.name)))
       continue
@@ -198,7 +198,9 @@ const validateApplyVariables = async (
     )
     if ("error" in result) {
       return validationError(
-        `Variable ${variable.name} failed QuestDB validation: ${result.error}`,
+        readSaved
+          ? `Variable ${variable.name} failed QuestDB validation: ${result.error}`
+          : `A notebook variable failed QuestDB validation. ${diagnosticForAgent(false, "")}`,
       )
     }
   }

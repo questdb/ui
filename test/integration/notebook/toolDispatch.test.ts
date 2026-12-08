@@ -2297,6 +2297,76 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     }
   })
 
+  it.each([
+    "rejected replacement",
+    "valid replacement",
+    "preserved value",
+  ] as const)(
+    "applies Read-off variable validation for a %s",
+    async (scenario) => {
+      // Given a saved variable and a validator that returns details only readers may see
+      const saved = { name: "base", value: "42" }
+      const { state } = mountLive(1, [cell("original")], {
+        settings: { variables: [saved] },
+      })
+      const serverMessage = "Unexpected variable expression"
+      const reject = scenario === "rejected replacement"
+      const keep = scenario === "preserved value"
+      const validateSql = vi.fn((query: string) =>
+        reject
+          ? Promise.resolve({ query, position: 14, error: serverMessage })
+          : dqlValidator(),
+      )
+      const variables = [
+        { name: "base", value: keep ? null : reject ? "bad_value(1)" : "10" },
+        { name: "derived", value: "@base + 1" },
+      ]
+
+      // When an agent without Read applies the settings
+      const result = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables,
+          cells: [{ value: "SELECT @derived", view: "editor" }],
+        },
+        makeClient(),
+        noopStatus,
+        { ...ALL_GRANTED, read: false },
+        validateSql,
+      )
+
+      // Then only complete replacements reach validation, and a failure never writes or exposes the server diagnostic
+      const declarations = validateSql.mock.calls.flatMap(([sql]) =>
+        sql.startsWith("DECLARE") ? [sql] : [],
+      )
+      if (reject) {
+        expect(declarations).toEqual([
+          "DECLARE\n  @base := bad_value(1)\nSELECT 1",
+        ])
+        expect(result.is_error).toBe(true)
+        expect(result.content).not.toContain(serverMessage)
+        expect(result.content).toContain(READ_DETAILS_WITHHELD)
+        expect(state.parts.settings.variables).toEqual([saved])
+        expect(state.parts.cells.map(({ id }) => id)).toEqual(["original"])
+      } else {
+        expect(declarations).toEqual(
+          keep
+            ? []
+            : [
+                "DECLARE\n  @base := 10\nSELECT 1",
+                "DECLARE\n  @base := 10,\n  @derived := @base + 1\nSELECT 1",
+              ],
+        )
+        expect(result.is_error).not.toBe(true)
+        expect(state.parts.settings.variables).toEqual([
+          { name: "base", value: keep ? "42" : "10" },
+          { name: "derived", value: "@base + 1" },
+        ])
+      }
+    },
+  )
+
   it("apply_notebook_state rejects multi-assignment value injection before validateSql", async () => {
     // Given a value that smuggles a second assignment
     const client = makeClient()
