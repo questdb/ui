@@ -5,6 +5,7 @@ const {
   interceptAIChatRequest,
   CUSTOM_PROVIDER_DEFAULTS,
   getOpenAIConfiguredSettings,
+  getOpenAIPermissionedSettings,
   getAnthropicConfiguredSettings,
   createToolCallFlow,
   createMultiTurnFlow,
@@ -24,6 +25,26 @@ const createResponseGate = () => {
     release = resolve
   })
   return { promise, release }
+}
+
+const holdSqlExecution = (query) => {
+  let release
+  cy.intercept(
+    {
+      method: "GET",
+      pathname: "/exec",
+      query: { query, explain: "true" },
+      times: 1,
+    },
+    () =>
+      new Cypress.Promise((resolve) => {
+        release = resolve
+      }),
+  )
+  return () => {
+    cy.wrap(null).should(() => expect(release).to.be.a("function"))
+    cy.then(() => release())
+  }
 }
 
 const loadConsoleWithChats = (conversations, options = {}) =>
@@ -407,7 +428,8 @@ describe("ai assistant", () => {
         if (!isTitleRequest("openai", req.body)) {
           const context = JSON.stringify(req.body.input)
           expect(context).to.contain("SELECT a")
-          expect(context).to.contain(queryError)
+          expect(context).to.contain("Read permission is required")
+          expect(context).not.to.contain(queryError)
         }
       })
 
@@ -681,11 +703,8 @@ describe("ai assistant", () => {
       })
     })
 
-    beforeEach(() => {
-      cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
-    })
-
     it("should handle sequential tool calls (get_tables then get_table_schema)", () => {
+      cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
       const assistantResponse =
         "The ecommerce_stats table tracks sales data by country and category, including visits, unique visitors, sales amount, and number of products."
       const flow = createToolCallFlow({
@@ -747,6 +766,10 @@ describe("ai assistant", () => {
     })
 
     it("should detect invalid SQL syntax using validate_query tool", () => {
+      cy.loadConsoleWithAuth(
+        false,
+        getOpenAIPermissionedSettings({ read: true, write: false }),
+      )
       const assistantResponse =
         "The query has syntax errors. 'SELEC' should be 'SELECT' and 'FORM' should be 'FROM'."
       const flow = createToolCallFlow({
@@ -1314,14 +1337,7 @@ describe("ai assistant", () => {
       openSavedChat()
 
       cy.getByDataHook("message-action-run-sql").should("be.visible")
-      const superseded = createResponseGate()
-      cy.intercept("/exec*", (req) => {
-        if (req.query.query?.trim().replace(/;$/, "") === "select 1") {
-          req.continue(async () => {
-            await superseded.promise
-          })
-        }
-      })
+      const releaseSuperseded = holdSqlExecution("select 1")
 
       // When
       cy.clickRunIconInLine(1)
@@ -1350,7 +1366,7 @@ describe("ai assistant", () => {
 
       // When
       cy.getByDataHook("abort-confirmation-dialog-confirm").click()
-      cy.then(superseded.release)
+      releaseSuperseded()
 
       // Then
       cy.getByDataHook("success-notification")
@@ -1379,17 +1395,9 @@ describe("ai assistant", () => {
       openSavedChat()
 
       cy.getByDataHook("message-action-run-sql").should("be.visible")
-      const superseded = createResponseGate()
-      cy.intercept("/exec*", (req) => {
-        if (
-          req.query.query?.trim().replace(/;$/, "") ===
-          "SELECT * FROM btc_trades LIMIT 10"
-        ) {
-          req.continue(async () => {
-            await superseded.promise
-          })
-        }
-      })
+      const releaseSuperseded = holdSqlExecution(
+        "SELECT * FROM btc_trades LIMIT 10",
+      )
 
       // When
       cy.getByDataHook("message-action-run-sql").click()
@@ -1418,7 +1426,7 @@ describe("ai assistant", () => {
 
       // When
       cy.getByDataHook("abort-confirmation-dialog-confirm").click()
-      cy.then(superseded.release)
+      releaseSuperseded()
       cy.clickLine(1)
 
       // Then
@@ -1496,12 +1504,16 @@ describe("custom providers", () => {
     cy.getByDataHook("custom-provider-base-url-input").type(
       CUSTOM_PROVIDER_DEFAULTS.baseURL,
     )
-    cy.getByDataHook("multi-step-modal-next-button").click()
+    cy.contains('[role="dialog"][data-state="open"]', "Add Custom Provider")
+      .find('[data-hook="multi-step-modal-next-button"]')
+      .click()
     cy.wait("@modelListRequest")
     cy.getByDataHook("custom-provider-model-row").contains("llama3").click()
     cy.getByDataHook("permissions-trigger").click()
     cy.getByDataHook("permission-level-schema").click()
-    cy.getByDataHook("multi-step-modal-next-button").click()
+    cy.contains('[role="dialog"][data-state="open"]', "Models & Settings")
+      .find('[data-hook="multi-step-modal-next-button"]')
+      .click()
 
     // Then
     cy.contains("AI Assistant activated successfully").should("be.visible")
