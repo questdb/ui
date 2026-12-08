@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   findHook,
@@ -10,6 +12,7 @@ import {
 } from "../../../test/component"
 import { QuestContext } from "../../../providers"
 import { db } from "../../../store/db"
+import rootReducer from "../../../store/reducers"
 import type { ValidateQueryResult } from "../../../utils/questdb/types"
 import { clearStatementClassCache } from "../../../utils/tools/permissions"
 import { IMPORT_CHECK_TIMEOUT_MS } from "../../../utils/notebooks/importRunPlan"
@@ -151,22 +154,25 @@ const importTabs = async (rows: unknown[]) => {
   fireEvent.change(input, { target: { files: [exportFile(rows)] } })
 }
 
+// The tabs menu's "Convert to notebook" item reads the query state.
 const renderTabs = (server: ReturnType<typeof heldServer>) =>
   renderComponent(
-    <QuestContext.Provider
-      value={{
-        quest: {
-          validateQuery: server.validateQuery,
-        } as unknown as React.ContextType<typeof QuestContext>["quest"],
-        questExecution: {} as React.ContextType<
-          typeof QuestContext
-        >["questExecution"],
-        buildVersion: { type: "oss", version: "test" },
-        commitHash: "test",
-      }}
-    >
-      <Tabs />
-    </QuestContext.Provider>,
+    <Provider store={createStore(rootReducer)}>
+      <QuestContext.Provider
+        value={{
+          quest: {
+            validateQuery: server.validateQuery,
+          } as unknown as React.ContextType<typeof QuestContext>["quest"],
+          questExecution: {} as React.ContextType<
+            typeof QuestContext
+          >["questExecution"],
+          buildVersion: { type: "oss", version: "test" },
+          commitHash: "test",
+        }}
+      >
+        <Tabs />
+      </QuestContext.Provider>
+    </Provider>,
   )
 
 // The cells each imported notebook asks to run on its first open.

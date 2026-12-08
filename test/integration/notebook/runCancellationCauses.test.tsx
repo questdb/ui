@@ -91,6 +91,7 @@ const CAUSE_WORDS: Record<RunCancellation, RegExp> = {
   notebook_left: /the user left the notebook/,
   agent_switched: /the agent switched to another tab/,
   superseded: /a newer run of this cell started/,
+  script_running: /a script the user started/,
   cancelled: /was cancelled/,
 }
 const causesNamedBy = (note: string) =>
@@ -769,8 +770,11 @@ const OPENINGS: Array<{
 }> = [
   {
     opening: "the user activates the notebook",
-    open: async (tabs) =>
-      editor.setActiveBuffer((await bufferStore.getById(tabs.other)) as Buffer),
+    open: async (tabs) => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.other)) as Buffer,
+      )
+    },
     interruption: "mounted",
   },
   {
@@ -1072,4 +1076,184 @@ describe("the console's automatic run of a background notebook's cell, when the 
       unmount()
     },
   )
+})
+
+describe("every agent tool that runs a cell, when a script the user started owns the cell", () => {
+  // The agent tools that run an existing cell, and where each puts the run's
+  // outcome in its result. add_cell with run runs the cell it adds, which no
+  // script owns.
+  const RUNNING_TOOLS = [
+    {
+      tool: "run_cell",
+      call: (tabs: Tabs) =>
+        resultOf(
+          callTool("run_cell", { buffer_id: tabs.notebook, cell_id: "c1" }),
+        ),
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "run_cell from an MCP client",
+      call: async (tabs: Tabs) => {
+        const freshness = createNotebookFreshness()
+        await mcpSucceeded(
+          callMcpTool(
+            "get_notebook_state",
+            { buffer_id: tabs.notebook },
+            freshness,
+          ),
+        )
+        const { content, isError } = await callMcpTool(
+          "run_cell",
+          { buffer_id: tabs.notebook, cell_id: "c1" },
+          freshness,
+        )
+        expect(isError, content[0]?.text).toBe(false)
+        return JSON.parse(content[0]?.text ?? "") as Record<string, unknown>
+      },
+      outcome: (result: Record<string, unknown>) => result,
+    },
+    {
+      tool: "apply_notebook_state",
+      call: (tabs: Tabs) =>
+        resultOf(
+          callTool("apply_notebook_state", {
+            buffer_id: tabs.notebook,
+            cells: [{ id: "c1", value: SQL, mode: "run" }],
+          }),
+        ),
+      outcome: (result: Record<string, unknown>) =>
+        (result.runs as Array<Record<string, unknown>>)[0],
+    },
+  ]
+
+  it.each(RUNNING_TOOLS)(
+    "$tool says the script owns the cell and runs nothing",
+    async ({ call, outcome }) => {
+      // Given the user's script running the open notebook's cell (a
+      // multi-statement run or a shared link, run as the notebook's batch)
+      const tabs = await seedTabs()
+      const server = holdServer()
+      const { unmount } = await openConsole(server, tabs)
+      await act(async () => {
+        await editor.setActiveBuffer(
+          (await bufferStore.getById(tabs.sql)) as Buffer,
+        )
+      })
+      await act(async () => {
+        await editor.setActiveBuffer(
+          (await bufferStore.getById(tabs.notebook)) as Buffer,
+          {
+            notebookBatch: {
+              cells: [{ id: "c1", sql: SQL }],
+              stopAfterFailure: false,
+            },
+          },
+        )
+      })
+      act(() => server.answerValidations())
+      await waitFor(() => expect(server.queries).toEqual([SQL]))
+
+      // When the agent's tool runs the cell
+      const run = outcome(await call(tabs))
+
+      // Then nothing more is sent, the script's run goes on, and the agent is
+      // told the script owns the cell, and only that
+      expect(run).toMatchObject({
+        success: false,
+        cancelled: "script_running",
+        queryCount: 0,
+        results: [],
+      })
+      expect(run.note).toMatch(/^Run NOT started/)
+      expect(causesNamedBy(run.note as string)).toEqual(["script_running"])
+      expect(server.queries).toEqual([SQL])
+      expect(vi.mocked(server.quest.abort)).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
+})
+
+describe("the user's script handed to a notebook as its batch", () => {
+  // A transferred notebook's tab can be opened before the transfer activates
+  // it; the batch then reaches the notebook already on screen.
+  it.each([
+    { from: "from another tab", startOn: (tabs: Tabs) => tabs.sql },
+    {
+      from: "to the notebook already on screen",
+      startOn: (tabs: Tabs) => tabs.notebook,
+    },
+  ])("runs its queries once when activated $from", async ({ startOn }) => {
+    // Given the console on the SQL tab or on the notebook
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(startOn(tabs))) as Buffer,
+      )
+    })
+
+    // When the notebook is activated with the batch
+    let activated: boolean | undefined
+    await act(async () => {
+      activated = await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        {
+          notebookBatch: {
+            cells: [{ id: "c1", sql: SQL }],
+            stopAfterFailure: false,
+          },
+        },
+      )
+    })
+    act(() => server.answerValidations())
+
+    // Then the notebook runs the batch's query once, and the batch's script
+    // lock holds the tabs until the query ends
+    expect(activated).toBe(true)
+    await waitFor(() => expect(server.queries).toEqual([SQL]))
+    expect(editor.getTabsDisabled()).toBe(true)
+    act(() => server.completeQuery(0))
+    await waitFor(() => expect(editor.getTabsDisabled()).toBe(false))
+    expect(server.queries).toEqual([SQL])
+    unmount()
+  })
+
+  it("refuses a second batch for the notebook on screen while its batch runs", async () => {
+    // Given the open notebook running its batch's query
+    const tabs = await seedTabs()
+    const server = holdServer()
+    const { unmount } = await openConsole(server, tabs)
+    const batch = {
+      cells: [{ id: "c1", sql: SQL }],
+      stopAfterFailure: false,
+    }
+    await act(async () => {
+      await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        { notebookBatch: batch },
+      )
+    })
+    act(() => server.answerValidations())
+    await waitFor(() => expect(server.queries).toEqual([SQL]))
+
+    // When the notebook is activated with another batch
+    let activated: boolean | undefined
+    await act(async () => {
+      activated = await editor.setActiveBuffer(
+        (await bufferStore.getById(tabs.notebook)) as Buffer,
+        { notebookBatch: batch },
+      )
+    })
+
+    // Then the activation is refused, and the running batch goes on alone
+    // and still holds the tabs
+    expect(activated).toBe(false)
+    expect(vi.mocked(server.quest.abort)).not.toHaveBeenCalled()
+    expect(editor.getTabsDisabled()).toBe(true)
+    act(() => server.completeQuery(0))
+    await waitFor(() => expect(editor.getTabsDisabled()).toBe(false))
+    expect(server.queries).toEqual([SQL])
+    unmount()
+  })
 })

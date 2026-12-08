@@ -37,6 +37,13 @@ const authoredContent = (view: NotebookViewState) => {
   }
 }
 
+// Whether the user (or an agent) changed what the notebook holds: cells,
+// names, modes, charts, manual sizes, layout or variables.
+export const notebookAuthoredContentChanged = (
+  before: NotebookViewState,
+  after: NotebookViewState,
+): boolean => !isEqual(authoredContent(before), authoredContent(after))
+
 export const examplePersonalizationReason = (
   before: Buffer,
   update: Partial<Buffer>,
@@ -47,9 +54,9 @@ export const examplePersonalizationReason = (
   if (
     before.notebookViewState &&
     update.notebookViewState &&
-    !isEqual(
-      authoredContent(before.notebookViewState),
-      authoredContent(update.notebookViewState),
+    notebookAuthoredContentChanged(
+      before.notebookViewState,
+      update.notebookViewState,
     )
   )
     return "content"

@@ -18,6 +18,9 @@ import {
 import { absoluteStrategy } from "react-grid-layout/core"
 import "react-grid-layout/css/styles.css"
 import "react-resizable/css/styles.css"
+import { useNotebookTelemetry } from "./useNotebookTelemetry"
+import { useNotebookOpenTelemetry } from "../../../hooks/useNotebookOpenTelemetry"
+import { notebookFailureReason } from "../../../utils/notebooks/notebookFailureReason"
 import { useEditor } from "../../../providers/EditorProvider"
 import type { CellLayoutItem, NotebookViewState } from "../../../store/notebook"
 import {
@@ -39,7 +42,10 @@ import { MarkdownCell } from "./cells/MarkdownCell"
 import type { AutoRefresh, NotebookCell } from "../../../store/notebook"
 import { AddCellBottom, AddCellBetween } from "./cells/AddCellButton"
 import { Button, LoadingSpinner } from "../../../components"
-import { NotebookToolbar } from "./NotebookToolbar"
+import {
+  MaximizedNotebookBatchControls,
+  NotebookToolbar,
+} from "./NotebookToolbar"
 import { NotebookMcpPromo } from "./NotebookMcpPromo"
 import { renderEdgeHandle } from "./resize"
 import {
@@ -416,6 +422,7 @@ const ListLayout: React.FC = () => {
 }
 
 const GridLayout: React.FC = () => {
+  const trackEvent = useNotebookTelemetry()
   const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
     useNotebookState()
   const resultHydration = useCellResultHydrationEngine()
@@ -513,7 +520,10 @@ const GridLayout: React.FC = () => {
         newItem &&
         (oldItem.x !== newItem.x || oldItem.y !== newItem.y)
       ) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, { method: "drag" })
+        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, {
+          method: "drag",
+          cellId: newItem.i,
+        })
       }
       autoScroll.stop()
       updateSettings({ layout: mapLayoutXYW(newLayout) })
@@ -524,7 +534,7 @@ const GridLayout: React.FC = () => {
         })
       }
     },
-    [autoScroll, mapLayoutXYW, updateSettings, activeBuffer.id],
+    [trackEvent, autoScroll, mapLayoutXYW, updateSettings, activeBuffer.id],
   )
 
   const handleResizeStop = useCallback<EventCallback>(
@@ -538,7 +548,10 @@ const GridLayout: React.FC = () => {
           oldItem.w !== newItem.w ||
           oldItem.h !== newItem.h)
       ) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, { region })
+        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, {
+          region,
+          cellId: newItem.i,
+        })
       }
       updateSettings({ layout: mapLayoutXYW(newLayout) })
       if (oldItem && newItem && oldItem.h !== newItem.h) {
@@ -566,6 +579,7 @@ const GridLayout: React.FC = () => {
       }
     },
     [
+      trackEvent,
       mapLayoutXYW,
       updateSettings,
       updateCell,
@@ -597,7 +611,7 @@ const GridLayout: React.FC = () => {
         nextW = cur.x + cur.w
       }
       if (nextX === cur.x && nextW === cur.w) return
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind })
+      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind, cellId })
       const nextLayout: CellLayoutItem[] = currentLayout.map((l) =>
         l.i === cellId
           ? { i: l.i, x: nextX, y: l.y, w: nextW, h: l.h }
@@ -614,7 +628,7 @@ const GridLayout: React.FC = () => {
     eventBus.subscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
     return () =>
       eventBus.unsubscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-  }, [currentLayout, updateSettings, activeBuffer.id])
+  }, [trackEvent, currentLayout, updateSettings, activeBuffer.id])
 
   return (
     <GridScrollContainer
@@ -765,8 +779,15 @@ const useNotebookSearchReveal = () => {
 }
 
 const NotebookContent: React.FC = () => {
-  const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
-    useNotebookState()
+  const {
+    cells,
+    settings,
+    focusedCellId,
+    maximizedCellId,
+    runningCellIds,
+    batchRun,
+    batchSummary,
+  } = useNotebookState()
   const chartEngine = useCellRefresh()
   const virtualizationEngine = useCellVirtualizationEngine()
   const layoutMode = settings.layoutMode ?? "list"
@@ -817,6 +838,7 @@ const NotebookContent: React.FC = () => {
     const cell = maximizedCell
     return (
       <NotebookWrapper>
+        {(batchRun || batchSummary) && <MaximizedNotebookBatchControls />}
         <CellListContainer $maximized>
           <CellItem $maximized>
             <CellView
@@ -882,7 +904,7 @@ type SeedError = { message: string; retryable: boolean }
 // buffer object: the queue orders the read behind every committed agent write,
 // and the mount claim reroutes later agent ops to the live controller.
 export const Notebook: React.FC = () => {
-  const { activeBuffer } = useEditor()
+  const { activeBuffer, takeNotebookBatch } = useEditor()
   const [seed, setSeed] = useState<NotebookViewState | null>(null)
   const [seedError, setSeedError] = useState<SeedError | null>(null)
   const [seedAttempt, setSeedAttempt] = useState(0)
@@ -891,6 +913,8 @@ export const Notebook: React.FC = () => {
   const bufferId = typeof activeBuffer.id === "number" ? activeBuffer.id : null
   const isNotebook = !!activeBuffer.notebookViewState
   const archived = !!activeBuffer.archived
+  const mounted = isNotebook && !archived && !!seed && !seedError
+  useNotebookOpenTelemetry(bufferId, mounted)
   const previewView = activeBuffer.notebookViewState
 
   const previewSeed = useMemo(
@@ -902,7 +926,7 @@ export const Notebook: React.FC = () => {
   )
 
   const retrySeed = () => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_LOAD_RETRY)
+    void trackEvent(ConsoleEvent.NOTEBOOK_LOAD_RETRY, { notebookId: bufferId })
     setSeedAttempt((attempt) => attempt + 1)
   }
 
@@ -918,13 +942,25 @@ export const Notebook: React.FC = () => {
       (result) => {
         if (cancelled) return
         if (result instanceof NotebookToolError) {
+          takeNotebookBatch(bufferId)
+          void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
+            notebookId: bufferId,
+            stage: "load",
+            reason: notebookFailureReason(result),
+          })
           setSeedError({ message: result.message, retryable: false })
         } else {
           setSeed(result)
         }
       },
-      () => {
+      (error) => {
         if (!cancelled) {
+          takeNotebookBatch(bufferId)
+          void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
+            notebookId: bufferId,
+            stage: "load",
+            reason: notebookFailureReason(error),
+          })
           setSeedError({
             message: "Could not load this notebook.",
             retryable: true,
@@ -937,7 +973,14 @@ export const Notebook: React.FC = () => {
       window.clearTimeout(spinnerTimer)
       cancelNotebookMount(bufferId)
     }
-  }, [bufferId, isNotebook, archived, seedAttempt])
+  }, [
+    trackEvent,
+    bufferId,
+    isNotebook,
+    archived,
+    seedAttempt,
+    takeNotebookBatch,
+  ])
 
   if (bufferId === null || !isNotebook) {
     return null

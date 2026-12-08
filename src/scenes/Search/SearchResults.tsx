@@ -3,6 +3,7 @@ import styled from "styled-components"
 import type { SearchMatch } from "../../utils/textSearch"
 import { getTreeBranchAction } from "../../utils/treeKeyboard"
 import { useEditor } from "../../providers"
+import { toastScriptRunning } from "../../providers/EditorProvider/scriptRunningToast"
 import {
   CaretDownIcon,
   CaretRightIcon,
@@ -206,7 +207,14 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
   searchQuery,
   staleBuffers,
 }) => {
-  const { setActiveBuffer, buffers, previewBuffer, editorRef } = useEditor()
+  const {
+    setActiveBuffer,
+    buffers,
+    previewBuffer,
+    editorRef,
+    getActiveBufferId,
+    getTabsDisabled,
+  } = useEditor()
   const [expandedBuffers, setExpandedBuffers] = useState<Map<number, boolean>>(
     new Map(Array.from(groupedMatches.keys()).map((id) => [id, true])),
   )
@@ -289,21 +297,48 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     [],
   )
 
+  // Whether the result's tab is on screen afterwards. While a script locks
+  // the tabs, a result in another tab neither switches nor previews, as in the
+  // tab bar: leaving a notebook stops the script it runs. A result in the tab
+  // on screen still opens; it switches nothing.
   const openBufferFromItem = useCallback(
-    async (item: FlattenedItem, shouldFocus: boolean) => {
+    async (item: FlattenedItem, shouldFocus: boolean): Promise<boolean> => {
       const bufferId = getBufferIdFromItem(item)
-      if (!bufferId) return null
+      if (!bufferId) return false
 
       const buffer = buffers?.find((b) => b.id === bufferId)
-      if (!buffer) return null
+      if (!buffer) return false
+
+      const canOpen = () =>
+        !getTabsDisabled() || bufferId === getActiveBufferId()
+      if (!canOpen()) {
+        toastScriptRunning("Open the tab once it finishes.")
+        return false
+      }
 
       if (buffer.archived) {
         await previewBuffer(bufferId)
-      } else {
-        await setActiveBuffer(buffer, { focus: shouldFocus, fromSearch: true })
+        return true
+      }
+      try {
+        return await setActiveBuffer(buffer, {
+          focus: shouldFocus,
+          fromSearch: true,
+          canActivate: canOpen,
+        })
+      } catch (e) {
+        console.warn("Error setting active buffer:", e)
+        return false
       }
     },
-    [getBufferIdFromItem, buffers, setActiveBuffer, previewBuffer],
+    [
+      getBufferIdFromItem,
+      buffers,
+      setActiveBuffer,
+      previewBuffer,
+      getActiveBufferId,
+      getTabsDisabled,
+    ],
   )
 
   const revealNotebookCell = useCallback(async (item: FlattenedItem) => {
@@ -388,7 +423,7 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
       return
     }
 
-    await openBufferFromItem(item, false)
+    if (!(await openBufferFromItem(item, false))) return
     positionEditorForItem(item)
   }
 
@@ -399,7 +434,7 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     const bufferId = getBufferIdFromItem(item)
     const previewing =
       buffers.find((buffer) => buffer.id === bufferId)?.archived === true
-    await openBufferFromItem(item, true)
+    if (!(await openBufferFromItem(item, true))) return
     positionEditorForItem(item)
 
     // A closed tab opens as a read-only preview, which takes no focus; hand it

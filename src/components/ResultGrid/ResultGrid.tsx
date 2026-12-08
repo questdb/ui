@@ -213,6 +213,7 @@ type Props = {
   isFocused?: boolean
   initialColumnSizing?: Record<string, number>
   onColumnSizingCommit?: (sizing: Record<string, number>) => void
+  registerColumnSizingFlush?: (flush: () => void) => () => void
   initialColumnOrder?: string[]
   onColumnOrderCommit?: (order: string[]) => void
   initialPinnedColumns?: string[]
@@ -282,6 +283,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       isFocused = true,
       initialColumnSizing,
       onColumnSizingCommit,
+      registerColumnSizingFlush,
       initialColumnOrder,
       onColumnOrderCommit,
       initialPinnedColumns,
@@ -406,10 +408,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     )
     const frozenCount = leftHeaders.length
     const frozenWidth = table.getLeftTotalSize()
-    const { columnSizing, commitSizingDebounced } = useColumnSizing(
-      table,
-      onColumnSizingCommit,
-    )
+    const { columnSizing, commitSizingDebounced, cancelPendingSizing } =
+      useColumnSizing(table, onColumnSizingCommit, registerColumnSizingFlush)
 
     // Must follow the visual layout (pinned columns first), the same order as
     // `headers`. getVisibleLeafColumns() ignores pinning, so deriving the data
@@ -511,13 +511,14 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     )
 
     const resetLayout = useCallback(() => {
+      cancelPendingSizing()
       table.setColumnSizing({})
       setColumnOrder([])
       setColumnPinning({ left: [], right: [] })
       onPinnedColumnsCommit?.([])
       if (scrollRef.current) scrollRef.current.scrollLeft = 0
       onResetLayout?.()
-    }, [table, onResetLayout, onPinnedColumnsCommit])
+    }, [table, onResetLayout, onPinnedColumnsCommit, cancelPendingSizing])
 
     const scrollContextRef = useRef<{
       scrollElement: HTMLElement
@@ -727,7 +728,9 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             e.preventDefault()
             const step = e.shiftKey ? 40 : 10
             const delta = e.key === "ArrowRight" ? step : -step
-            const next = Math.max(60, header.getSize() + delta)
+            const previous = header.getSize()
+            const next = Math.max(MIN_COLUMN_WIDTH, previous + delta)
+            if (next === previous) return
             const nextSizing = {
               ...table.getState().columnSizing,
               [header.column.id]: next,

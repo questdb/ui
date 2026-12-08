@@ -448,6 +448,7 @@ export type CellRunOutcome = {
   // Why a cancelled run stopped. With notStarted it was stopped before any
   // SQL launched; otherwise the result was discarded at commit.
   cancelled?: RunCancellation
+  sessionEndedError?: string
   // Barrier decisions for gated (agent) runs: a permission denial or an
   // auto-run write skip. Nothing executed when either is set.
   denied?: string
@@ -679,8 +680,10 @@ export const duplicateCellAt = (
   const idx = cells.findIndex((c) => c.id === cellId)
   if (idx < 0) return cells
   const original = cells[idx]
+  // Snapshot deferral belongs to the transferred cell's original id.
+  const { deferInitialDraw: _deferInitialDraw, ...definition } = original
   const copy: NotebookCell = {
-    ...original,
+    ...definition,
     id: newId,
     position: idx + 1,
     result: null,
@@ -795,8 +798,9 @@ export const cloneNotebookViewStateWithCellIdMap = (
   const cells: NotebookCell[] = source.cells.map((cell) => {
     const id = newId()
     idMap.set(cell.id, id)
+    const { deferInitialDraw: _deferInitialDraw, ...definition } = cell
     return {
-      ...cell,
+      ...definition,
       id,
       result: undefined,
       lastRunStatus: carriedRunStatus(cell),
@@ -1115,7 +1119,10 @@ export const buildAppliedCells = (
         resultsCleared.push(existing.id)
       }
       if (isDraw) next.mode = "draw"
-      else delete next.mode
+      else {
+        delete next.mode
+        delete next.deferInitialDraw
+      }
       if ((existing.mode === "draw") !== isDraw) {
         Object.assign(next, cellModeChangePatch(next, resolvedMode ?? "run"))
       }

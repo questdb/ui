@@ -1,30 +1,42 @@
 import React from "react"
 import { Stop } from "../../../../components/icons"
-import { ArrowClockwiseIcon, Queue } from "@phosphor-icons/react"
+import { Queue } from "@phosphor-icons/react"
 import { Box, Text } from "../../../../components"
-import { useHeldFlag } from "../../../../hooks"
+import { useDelayedFlag, useHeldFlag } from "../../../../hooks"
 import Notification from "../../../Notifications/Notification"
 import { NotificationType } from "../../../../store/Query/types"
 import type { SingleQueryResult } from "../../../../store/notebook"
 import QueryResult from "../../QueryResult"
 import { QueryInNotification } from "../../Monaco/query-in-notification"
-import type { StatementSlotView } from "./statementSlotView"
+import {
+  showsRefreshProgress,
+  type StatementSlotView,
+} from "./statementSlotView"
 import { CancelButton, LiveRegion, NotificationContainer } from "./styles"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 
 // A fast refresh still shows "Refreshing..." long enough to read.
 const REFRESHING_MIN_VISIBLE_MS = 250
+// A background poll keeps a settled status line steady; Stop joins it only
+// once the round outlasts this delay, so fast polls never flash a button.
+export const BACKGROUND_STOP_DELAY_MS = 1000
+export const BACKGROUND_STOP_MIN_VISIBLE_MS = 500
 
 // Announcements ride on TEXT CHANGES: a steady-state poll that reverifies the
 // same rows keeps the message identical, so the screen reader stays quiet.
 // Failures, recoveries and row-count changes alter the text and are read out.
-const liveRegionMessage = (slot: StatementSlotView): string => {
-  if (slot.refreshing && slot.result === null) return "Refreshing query"
+const liveRegionMessage = (
+  slot: StatementSlotView,
+  retainedResultStatus?: string,
+): string => {
+  if (showsRefreshProgress(slot) && slot.result === null)
+    return "Refreshing query"
   if (slot.result?.type === "running") return "Query running"
   if (slot.refreshError !== undefined) {
     return `Refresh failed: ${slot.refreshError}`
   }
+  if (retainedResultStatus !== undefined) return retainedResultStatus
   if (slot.result === null) return "Query not run"
   const { result } = slot
   switch (result.type) {
@@ -48,22 +60,38 @@ const liveRegionMessage = (slot: StatementSlotView): string => {
 }
 
 type Props = {
+  // Labels this cell's telemetry.
+  cellId?: string
+  retainedResultStatus?: string
   slot: StatementSlotView
   onCancelQuery?: (statementKey: string) => void
 }
 
 export const StatusNotification: React.FC<Props> = ({
+  cellId,
   slot,
   onCancelQuery,
+  retainedResultStatus,
 }) => {
-  const refreshingHeld = useHeldFlag(slot.refreshing, REFRESHING_MIN_VISIBLE_MS)
+  const trackEvent = useNotebookTelemetry(cellId)
+  const refreshProgress = showsRefreshProgress(slot)
+  const refreshingHeld = useHeldFlag(refreshProgress, REFRESHING_MIN_VISIBLE_MS)
   const activeResult: SingleQueryResult = slot.result ?? {
     type: "queued",
     query: slot.sql,
   }
   const { type } = activeResult
   const showsRefreshing =
-    slot.refreshing || (refreshingHeld && type !== "running")
+    refreshProgress || (refreshingHeld && type !== "running")
+  const showsBackgroundStop = useDelayedFlag(
+    slot.refreshing === "background" && !refreshProgress,
+    BACKGROUND_STOP_DELAY_MS,
+    BACKGROUND_STOP_MIN_VISIBLE_MS,
+  )
+  const displayedStatus =
+    retainedResultStatus !== undefined && slot.result?.type === "dql"
+      ? `${retainedResultStatus} Showing previous results.`
+      : retainedResultStatus
   const isError =
     type === "error" || (slot.refreshError !== undefined && type !== "running")
   const isCancelled = type === "cancelled"
@@ -83,6 +111,7 @@ export const StatusNotification: React.FC<Props> = ({
   const cancelButton = onCancelQuery && (
     <CancelButton
       variant="dangerGhost"
+      aria-label="Stop"
       onClick={() => {
         void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN_CANCEL)
         onCancelQuery(slot.key)
@@ -91,6 +120,18 @@ export const StatusNotification: React.FC<Props> = ({
       <Stop size="18px" />
     </CancelButton>
   )
+
+  // A settled line under a slow background round keeps its content and
+  // gains Stop beside it.
+  const steadyContent = (content: React.ReactNode) =>
+    showsBackgroundStop && cancelButton ? (
+      <Box gap="1rem" align="center">
+        {content}
+        {cancelButton}
+      </Box>
+    ) : (
+      content
+    )
 
   let body: React.ReactElement
   // A live run wins over refresh state; refresh state wins over the settled
@@ -126,13 +167,20 @@ export const StatusNotification: React.FC<Props> = ({
     body = (
       <Notification
         {...baseProps}
-        content={
-          <Box gap="1rem" align="center">
-            <ArrowClockwiseIcon size={16} />
-            <span>{`Refresh failed: ${slot.refreshError}`}</span>
-          </Box>
-        }
+        content={steadyContent(
+          <span>{`Refresh failed: ${slot.refreshError}`}</span>,
+        )}
         type={NotificationType.ERROR}
+      />
+    )
+  } else if (displayedStatus !== undefined) {
+    body = (
+      <Notification
+        {...baseProps}
+        content={steadyContent(
+          <Text color="contentPrimary">{displayedStatus}</Text>,
+        )}
+        type={NotificationType.INFO}
       />
     )
   } else if (slot.result === null) {
@@ -160,13 +208,13 @@ export const StatusNotification: React.FC<Props> = ({
     body = (
       <Notification
         {...baseProps}
-        content={
+        content={steadyContent(
           <span>
             {activeResult.reason === "priorFailure"
               ? "Skipped: a previous query failed"
               : "Cancelled by user"}
-          </span>
-        }
+          </span>,
+        )}
         type={NotificationType.ERROR}
       />
     )
@@ -174,7 +222,7 @@ export const StatusNotification: React.FC<Props> = ({
     body = (
       <Notification
         {...baseProps}
-        content={<span>{activeResult.error}</span>}
+        content={steadyContent(<span>{activeResult.error}</span>)}
         type={NotificationType.ERROR}
       />
     )
@@ -182,7 +230,7 @@ export const StatusNotification: React.FC<Props> = ({
     body = (
       <Notification
         {...baseProps}
-        content={
+        content={steadyContent(
           <QueryResult
             rowCount={activeResult.dataset.length}
             totalRowCount={activeResult.count}
@@ -191,8 +239,8 @@ export const StatusNotification: React.FC<Props> = ({
             authentication={slot.timings.authentication}
             execute={slot.timings.execute}
             fetch={slot.timings.fetch}
-          />
-        }
+          />,
+        )}
         type={
           notice !== undefined
             ? NotificationType.NOTICE
@@ -204,7 +252,7 @@ export const StatusNotification: React.FC<Props> = ({
     body = (
       <Notification
         {...baseProps}
-        content={<span>{notice ?? "OK"}</span>}
+        content={steadyContent(<span>{notice ?? "OK"}</span>)}
         type={
           notice !== undefined
             ? NotificationType.NOTICE
@@ -221,7 +269,7 @@ export const StatusNotification: React.FC<Props> = ({
         aria-live={isError || isCancelled ? "assertive" : "polite"}
         aria-atomic="true"
       >
-        {liveRegionMessage(slot)}
+        {liveRegionMessage(slot, displayedStatus)}
       </LiveRegion>
       {body}
     </NotificationContainer>

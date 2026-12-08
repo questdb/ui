@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest"
+import { describe, it, expect, beforeEach, vi } from "vitest"
+import { markTemplateColumnsCustomized } from "../../../store/templateColumns"
+import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
 import {
   loadNotebookColumnLayout,
   saveNotebookColumnLayout,
@@ -6,6 +8,10 @@ import {
   removeNotebookCellLayouts,
   removeNotebookBufferLayouts,
 } from "./notebookColumnLayoutStore"
+
+vi.mock("../../../store/templateColumns", () => ({
+  markTemplateColumnsCustomized: vi.fn(() => Promise.resolve()),
+}))
 
 // The store reads/writes this single localStorage entry.
 const STORAGE_KEY = "notebook.grid.layout"
@@ -37,8 +43,11 @@ const q = (n: number): string => `q${n}`
 const CELL = "cell-a"
 const OTHER_CELL = "cell-b"
 
-beforeEach(() => {
+beforeEach(async () => {
+  await enqueueBufferTask(1, () => {})
+  await enqueueBufferTask(2, () => {})
   installMemoryLocalStorage()
+  vi.mocked(markTemplateColumnsCustomized).mockClear()
 })
 
 describe("notebookColumnLayoutStore", () => {
@@ -214,5 +223,21 @@ describe("notebookColumnLayoutStore", () => {
     expect(loadNotebookColumnLayout(1, OTHER_CELL, q(0))).toEqual({
       columnSizing: { col_0: 7 },
     })
+  })
+})
+
+describe("monitoring customization from column layouts", () => {
+  it("marks the notebook when a layout change holds an arrangement", async () => {
+    saveNotebookColumnLayout(1, CELL, q(0), { pinnedColumns: ["col_0"] })
+    await enqueueBufferTask(1, () => {})
+    expect(markTemplateColumnsCustomized).toHaveBeenCalledWith(1)
+  })
+
+  it("does not mark the notebook for Reset layout on an untouched grid", async () => {
+    // Reset commits an empty pin list, then removes the entry.
+    saveNotebookColumnLayout(1, CELL, q(0), { pinnedColumns: [] })
+    removeNotebookColumnLayout(1, CELL, q(0))
+    await enqueueBufferTask(1, () => {})
+    expect(markTemplateColumnsCustomized).not.toHaveBeenCalled()
   })
 })

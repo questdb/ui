@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import {
   afterEach,
   beforeAll,
@@ -37,7 +39,12 @@ import { notebookErrorHint } from "../../utils/notebooks/notebookToolMessages"
 import { SettingContext } from "../SettingsProvider/context"
 import type { ConsoleConfig, ExampleDashboard } from "../SettingsProvider/types"
 import { ExampleList } from "../../scenes/TabsPanel/ExampleList"
+import { TabGroupList } from "../../scenes/TabsPanel/TabGroupList"
+import { Tabs } from "../../scenes/Editor/Monaco/tabs"
+import rootReducer from "../../store/reducers"
 import { StoreKey } from "../../utils/localStorage/types"
+import { monitoringTemplateId } from "../../utils/monitoring/identity"
+import type { MonitoringTarget } from "../../utils/monitoring/types"
 import type { ExampleStartup } from "../../utils/examples/exampleLink"
 import {
   getBufferActionSeq,
@@ -280,11 +287,11 @@ describe("EditorProvider: next active tab", () => {
       expect(editor.activeBuffer.id).toBe(a)
 
       // When the user switches to B and then removes B
-      await act(() =>
-        editor.setActiveBuffer(
+      await act(async () => {
+        await editor.setActiveBuffer(
           editor.buffers.find((x) => x.id === b) as Buffer,
-        ),
-      )
+        )
+      })
       await act(() => editor[remove](b))
 
       // Then the startup tab A becomes active instead of the neighbour C
@@ -307,11 +314,11 @@ describe("EditorProvider: next active tab", () => {
     renderProvider()
     await waitForReady()
     for (const id of [a, b, a, a]) {
-      await act(() =>
-        editor.setActiveBuffer(
+      await act(async () => {
+        await editor.setActiveBuffer(
           editor.buffers.find((x) => x.id === id) as Buffer,
-        ),
-      )
+        )
+      })
     }
 
     // When the revisited A is closed, followed by B
@@ -339,9 +346,11 @@ describe("EditorProvider: next active tab", () => {
     expect(editor.activeBuffer.id).toBe(a)
 
     // When the user switches to B and closes it
-    await act(() =>
-      editor.setActiveBuffer(editor.buffers.find((x) => x.id === b) as Buffer),
-    )
+    await act(async () => {
+      await editor.setActiveBuffer(
+        editor.buffers.find((x) => x.id === b) as Buffer,
+      )
+    })
     await act(() => editor.closeBuffer(b))
 
     // Then A was the actual outgoing tab and becomes active again
@@ -393,9 +402,11 @@ describe("EditorProvider: next active tab", () => {
     )
     renderProvider({}, true)
     await waitForReady()
-    await act(() =>
-      editor.setActiveBuffer(editor.buffers.find((x) => x.id === b) as Buffer),
-    )
+    await act(async () => {
+      await editor.setActiveBuffer(
+        editor.buffers.find((x) => x.id === b) as Buffer,
+      )
+    })
 
     // When B is closed and an agent reopens it in the background
     await act(() => editor.closeBuffer(b))
@@ -425,9 +436,11 @@ describe("EditorProvider: next active tab", () => {
 
     // When the user previews the closed tab, switches to C and reopens the preview in the background
     await act(() => editor.previewBuffer(closed))
-    await act(() =>
-      editor.setActiveBuffer(editor.buffers.find((x) => x.id === c) as Buffer),
-    )
+    await act(async () => {
+      await editor.setActiveBuffer(
+        editor.buffers.find((x) => x.id === c) as Buffer,
+      )
+    })
     await act(() => requireWorkspace().restoreTab(closed))
     await waitFor(() =>
       expect(editor.buffers.find((x) => x.id === closed)?.archived).toBe(false),
@@ -446,12 +459,16 @@ describe("EditorProvider: next active tab", () => {
     )
     renderProvider()
     await waitForReady()
-    await act(() =>
-      editor.setActiveBuffer(editor.buffers.find((x) => x.id === b) as Buffer),
-    )
-    await act(() =>
-      editor.setActiveBuffer(editor.buffers.find((x) => x.id === d) as Buffer),
-    )
+    await act(async () => {
+      await editor.setActiveBuffer(
+        editor.buffers.find((x) => x.id === b) as Buffer,
+      )
+    })
+    await act(async () => {
+      await editor.setActiveBuffer(
+        editor.buffers.find((x) => x.id === d) as Buffer,
+      )
+    })
 
     // When the active tab D is closed
     await act(() => editor.closeBuffer(d))
@@ -1495,7 +1512,7 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
     expect(await activeId()).toBe(a)
     expect(editor.activeBuffer.id).toBe(a)
     expect(toastInfo.mock.calls.map(([content]) => content)).toEqual([
-      "A script is running in the editor. View the agent's changes once it finishes.",
+      "A script is running. View the agent's changes once it finishes.",
     ])
     expect(toastError).not.toHaveBeenCalled()
     expect(agentChanges.hasUnseen).toBe(true)
@@ -2349,6 +2366,77 @@ describe("EditorProvider: reload during a preview", () => {
   })
 })
 
+describe("EditorProvider: selecting a closed tab's preview", () => {
+  it("reselects the visible preview from the tab bar without reopening the stored tab", async () => {
+    // Given a closed SQL tab opened as a preview from the Tabs panel
+    const [, closed] = await seed([
+      { label: "Pinned SQL", value: "select 1" },
+      {
+        label: "Closed SQL",
+        value: "select 2",
+        archived: true,
+        archivedAt: 1,
+        position: -1,
+      },
+    ])
+    // jsdom does not draw the tab bar's decorative canvas.
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+    const TabLists = () => {
+      const { buffers } = useEditor()
+      return (
+        <>
+          <Tabs />
+          <TabGroupList rows={buffers.filter((buffer) => buffer.archived)} />
+        </>
+      )
+    }
+    renderProvider(
+      {},
+      false,
+      <Provider store={createStore(rootReducer)}>
+        <TabLists />
+      </Provider>,
+    )
+    fireEvent.click(await screen.findByRole("treeitem", { name: "Closed SQL" }))
+    await screen.findByRole("tab", { name: "Closed SQL", selected: true })
+    expect(await db.buffers.get(closed)).toMatchObject({ archived: true })
+    expect((await db.buffers.get(closed))?.isTemporary).toBeUndefined()
+
+    const select = (name: string) => {
+      const handle = within(screen.getByRole("tab", { name })).getByRole(
+        "presentation",
+      )
+      // The drag handle selects on primary pointer down, not click.
+      fireEvent(
+        handle,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      )
+      fireEvent(
+        document,
+        new MouseEvent("pointerup", { bubbles: true, button: 0 }),
+      )
+    }
+
+    // When the user switches to the pinned tab, then back to the visible preview
+    select("Pinned SQL")
+    await screen.findByRole("tab", { name: "Pinned SQL", selected: true })
+    expect(
+      screen.getByRole("tab", { name: "Closed SQL", selected: false }),
+    ).toBeVisible()
+    select("Closed SQL")
+
+    // Then the closed SQL is shown as a preview and the stored row stays closed
+    await screen.findByRole("tab", { name: "Closed SQL", selected: true })
+    expect(editor.activeBuffer).toMatchObject({
+      id: closed,
+      value: "select 2",
+      isTemporary: true,
+    })
+    expect(await db.buffers.get(closed)).toMatchObject({ archived: true })
+    expect((await db.buffers.get(closed))?.isTemporary).toBeUndefined()
+  })
+})
+
 describe("EditorProvider: closing the previewed tab", () => {
   it.each([1, 2])(
     "ends the preview and keeps the closed tab next to %i open tab(s)",
@@ -2711,6 +2799,127 @@ describe("EditorProvider: user actions", () => {
 
     // Then nothing is reported back as a user action
     expect(tabEvents()).toEqual([])
+  })
+
+  it("does not report a failed notebook close, but reports a successful retry", async () => {
+    // Given an open notebook whose first archive write fails
+    const [notebook, other] = await seed([
+      { label: "Notes", notebookViewState: { cells: [] } },
+      { value: "select 1" },
+    ])
+    renderProvider()
+    await waitForReady()
+    const before = await bufferStore.getById(notebook)
+    const failed = new Error("Could not write archive")
+    vi.spyOn(db.buffers, "update").mockRejectedValueOnce(failed)
+
+    // When the user tries to close it
+    await act(async () => {
+      await expect(editor.closeBuffer(notebook)).rejects.toThrow(failed.message)
+    })
+
+    // Then the tab remains open and no close is reported to the assistant
+    expect(await bufferStore.getById(notebook)).toEqual(before)
+    expect(editor.activeBuffer.id).toBe(notebook)
+    expect(tabEvents()).toEqual([])
+
+    // A successful retry produces one completed event and selects the other tab
+    await act(() => editor.closeBuffer(notebook))
+    expect((await bufferStore.getById(notebook))?.archived).toBe(true)
+    expect(editor.activeBuffer.id).toBe(other)
+    expect(tabEvents()).toEqual([
+      {
+        kind: "user_archived_tab",
+        bufferId: notebook,
+        tabKind: "notebook",
+        label: "Notes",
+      },
+    ])
+  })
+
+  it("reports a close after saving the archive and before switching the active tab", async () => {
+    // Given an active SQL tab whose archive write is held before storage
+    const [a, b] = await seed([
+      { label: "A", value: "a" },
+      { label: "B", value: "b" },
+    ])
+    renderProvider()
+    await waitForReady()
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const update = bufferStore.update
+    const write = vi
+      .spyOn(bufferStore, "update")
+      .mockImplementationOnce(async (id, payload) => {
+        await released
+        return update(id, payload)
+      })
+    const activeWhenReported: Array<number | undefined> = []
+    const unsubscribe = on("user-action", (event) => {
+      if (event.kind === "user_archived_tab") {
+        activeWhenReported.push(editor.getActiveBufferId())
+      }
+    })
+
+    // When the user closes the tab
+    let closing = Promise.resolve()
+    act(() => {
+      closing = editor.closeBuffer(a)
+    })
+    try {
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+
+      // Then no completion is reported while the write is pending
+      expect(tabEvents()).toEqual([])
+    } finally {
+      await act(async () => {
+        release()
+        await closing
+      })
+      unsubscribe()
+    }
+    expect((await bufferStore.getById(a))?.archived).toBe(true)
+    expect(tabEvents()).toEqual([
+      { kind: "user_archived_tab", bufferId: a, tabKind: "sql", label: "A" },
+    ])
+    expect(activeWhenReported).toEqual([a])
+    expect(editor.activeBuffer.id).toBe(b)
+  })
+
+  it("reports the user's delete by the time the tab leaves the tab list", async () => {
+    // Given a SQL tab next to the active one and a delayed deletion result
+    const [, a] = await seed([{ value: "x" }, { label: "A", value: "a" }])
+    renderProvider()
+    await waitForReady()
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const remove = bufferStore.delete
+    vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
+      remove(id).then(() => released),
+    )
+    // When the user deletes it
+    let removing = Promise.resolve()
+    act(() => {
+      removing = editor.deleteBuffer(a)
+    })
+    try {
+      // Then the deletion is reported once the tab has left the list
+      await waitFor(() =>
+        expect(editor.buffers.some((buffer) => buffer.id === a)).toBe(false),
+      )
+      expect(tabEvents()).toEqual([
+        { kind: "user_deleted_tab", bufferId: a, tabKind: "sql", label: "A" },
+      ])
+    } finally {
+      await act(async () => {
+        release()
+        await removing
+      })
+    }
   })
 })
 
@@ -3075,6 +3284,43 @@ describe("EditorProvider: example dashboards", () => {
     expect(editor.openingExampleIds).toEqual([])
   })
 
+  it("opens a configured example separately from a monitoring template with the same id", async () => {
+    const example = {
+      id: "monitoring:table",
+      title: "Showcase",
+      path: "t.json",
+    }
+    const [, monitoringId] = await seed([
+      { value: "select 1" },
+      {
+        label: "Live monitoring",
+        templateId: example.id,
+        notebookViewState: initial,
+        monitoring: { target: { name: "trades", kind: "table" } },
+      },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    const fetchExample = vi.fn(() =>
+      Promise.resolve(new Response(JSON.stringify(exampleFile(example.title)))),
+    )
+    vi.stubGlobal("fetch", fetchExample)
+    renderProvider({ exampleDashboards: [example] })
+    await waitForReady()
+
+    await act(() => editor.openExampleDashboard(example))
+    expect(fetchExample).toHaveBeenCalledTimes(1)
+    const exampleId = editor.activeBuffer.id
+    expect(editor.activeBuffer.label).toBe(example.title)
+    expect(exampleId).not.toBe(monitoringId)
+
+    await act(() => editor.openExampleDashboard(example))
+    expect(fetchExample).toHaveBeenCalledTimes(1)
+    expect(editor.activeBuffer.id).toBe(exampleId)
+    expect((await bufferStore.getById(monitoringId))?.monitoring).toEqual({
+      target: { name: "trades", kind: "table" },
+    })
+  })
+
   it("loads a delayed example in the background when a script locks tabs", async () => {
     // Given an example starts loading while the SQL tab is active
     const [scriptId] = await seed([
@@ -3200,7 +3446,9 @@ describe("EditorProvider: example dashboards", () => {
     })
 
     // When the user activates tab B before the file arrives
-    await act(() => editor.setActiveBuffer(editor.buffers[1]))
+    await act(async () => {
+      await editor.setActiveBuffer(editor.buffers[1])
+    })
     await act(async () => {
       respond(new Response(JSON.stringify(exampleFile("Trades"))))
       await opening
@@ -3213,6 +3461,122 @@ describe("EditorProvider: example dashboards", () => {
     expect(examples).toHaveLength(1)
     expect(editor.activeBuffer.id).toBe(other)
     expect(await activeId()).toBe(other)
+  })
+
+  it("opens a delayed example asked for while the tab on screen was closing", async () => {
+    // Given tab B on screen and an example whose file is still being fetched
+    const [first] = await seed(
+      [
+        { label: "A", value: "select 1" },
+        { label: "B", value: "select 2" },
+      ],
+      1,
+    )
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    let respond: (response: Response) => void = () => undefined
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (respond = resolve))),
+    )
+    const example = { id: "trades", title: "Trades", path: "t.json" }
+    renderProvider({ exampleDashboards: [example] })
+    await waitForReady()
+
+    // When the user closes B and asks for the example before the next tab is
+    // on screen, and the file arrives once the console has put A there
+    let closing = Promise.resolve()
+    let opening = Promise.resolve()
+    act(() => {
+      closing = editor.closeBuffer(editor.activeBuffer.id as number)
+      opening = editor.openExampleDashboard(example)
+    })
+    await act(async () => {
+      await closing
+    })
+    expect(editor.activeBuffer.id).toBe(first)
+    await act(async () => {
+      respond(new Response(JSON.stringify(exampleFile("Trades"))))
+      await opening
+    })
+
+    // Then the example opens on screen: the console moved the user to A, they
+    // did not move away from their request
+    expect(editor.activeBuffer.templateId).toBe(example.id)
+    expect(await activeId()).toBe(editor.activeBuffer.id)
+  })
+
+  it("keeps an example opened while the closed tab's replacement was being chosen", async () => {
+    // Given tab B on screen, A visited before it, and B closed by the user:
+    // the close has stored B as closed and read that B is the active tab, and
+    // has not switched to A yet
+    await seed([
+      { label: "A", value: "select 1" },
+      { label: "B", value: "select 2" },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(new Response(JSON.stringify(exampleFile("Trades")))),
+      ),
+    )
+    const example = { id: "trades", title: "Trades", path: "t.json" }
+    renderProvider({ exampleDashboards: [example] })
+    await waitForReady()
+    await act(async () => {
+      await editor.setActiveBuffer(editor.buffers[1])
+    })
+    const update = bufferStore.update
+    const getActiveId = bufferStore.getActiveId
+    let readAfterArchive = false
+    let activeIdRead: () => void = () => undefined
+    const activeIdWasRead = new Promise<void>((resolve) => {
+      activeIdRead = resolve
+    })
+    let release: () => void = () => undefined
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const updateSpy = vi
+      .spyOn(bufferStore, "update")
+      .mockImplementation(async (id, payload) => {
+        const result = await update(id, payload)
+        if (payload.archived) readAfterArchive = true
+        return result
+      })
+    const getActiveIdSpy = vi
+      .spyOn(bufferStore, "getActiveId")
+      .mockImplementation(() => {
+        if (!readAfterArchive) return getActiveId()
+        readAfterArchive = false
+        return getActiveId().then(async (value) => {
+          activeIdRead()
+          await released
+          return value
+        })
+      })
+    try {
+      let closing = Promise.resolve()
+      act(() => {
+        closing = editor.closeBuffer(editor.activeBuffer.id as number)
+      })
+      await activeIdWasRead
+
+      // When the user opens the example meanwhile, and the close goes on
+      await act(() => editor.openExampleDashboard(example))
+      expect(editor.activeBuffer.templateId).toBe(example.id)
+      await act(async () => {
+        release()
+        await closing
+      })
+
+      // Then the example stays on screen
+      expect(editor.activeBuffer.templateId).toBe(example.id)
+      expect(await activeId()).toBe(editor.activeBuffer.id)
+    } finally {
+      updateSpy.mockRestore()
+      getActiveIdSpy.mockRestore()
+    }
   })
 
   it.each([
@@ -3834,6 +4198,77 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
       expect(runCell).toHaveBeenCalledTimes(1)
       expect(toastError).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe("EditorProvider: monitoring dashboards opened by two console tabs at once", () => {
+  const dashboardTab = (target: MonitoringTarget): Partial<Buffer> => ({
+    label: `${target.name} · monitoring`,
+    templateId: monitoringTemplateId(target.kind),
+    monitoring: { target },
+    notebookViewState: {
+      cells: [{ id: "c1", position: 0, value: "select 1" }],
+    },
+  })
+  const TRADES: MonitoringTarget = { kind: "table", name: "trades" }
+  // The second console tab's target, beside the first one's trades table.
+  const CASES: Array<{
+    other: string
+    target: MonitoringTarget
+    tabs: number
+  }> = [
+    { other: "the same table", target: TRADES, tabs: 1 },
+    {
+      other: "another table",
+      target: { kind: "table", name: "quotes" },
+      tabs: 2,
+    },
+    {
+      other: "the same name of another kind",
+      target: { kind: "matview", name: "trades" },
+      tabs: 2,
+    },
+    {
+      other: "the same name in another case",
+      target: { kind: "table", name: "TRADES" },
+      tabs: 2,
+    },
+  ]
+
+  it.each(CASES)(
+    "leaves $tabs dashboard tab(s) for trades and $other",
+    async ({ target, tabs }) => {
+      // Given two console tabs on one workspace
+      consoleTabs.length = 0
+      await seed([{ value: "" }])
+      for (const index of [0, 1]) {
+        renderProvider({}, false, <ConsoleTabProbe index={index} />)
+      }
+      await findHook("console-tab-ready-0")
+      await findHook("console-tab-ready-1")
+
+      // When both add a dashboard at once, each in the background
+      let added: Awaited<ReturnType<EditorContext["addOrReuseBuffer"]>>[] = []
+      await act(async () => {
+        added = await Promise.all([
+          consoleTabs[0].addOrReuseBuffer(dashboardTab(TRADES), {
+            activate: false,
+          }),
+          consoleTabs[1].addOrReuseBuffer(dashboardTab(target), {
+            activate: false,
+          }),
+        ])
+      })
+
+      // Then the same table's dashboard is added once and the other console
+      // tab gets that open copy; any other target gets its own tab
+      const dashboards = (await bufferStore.getAll()).filter(
+        (buffer) => buffer.monitoring !== undefined,
+      )
+      expect(dashboards).toHaveLength(tabs)
+      expect(added.filter((result) => result?.reused)).toHaveLength(2 - tabs)
+      expect(new Set(added.map((result) => result?.buffer.id)).size).toBe(tabs)
     },
   )
 })

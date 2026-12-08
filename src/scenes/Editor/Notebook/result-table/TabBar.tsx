@@ -1,10 +1,13 @@
 import React from "react"
 import { CheckmarkOutline, CloseOutline } from "../../../../components/icons"
 import { ArrowClockwiseIcon, MinusIcon, Queue } from "@phosphor-icons/react"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { LoadingIconSvg } from "../../Monaco/icons"
-import type { StatementSlotView } from "./statementSlotView"
+import {
+  showsRefreshProgress,
+  type StatementSlotView,
+} from "./statementSlotView"
 import {
   CancelledIcon,
   Tab,
@@ -21,11 +24,11 @@ const truncateQuery = (query: string, maxLen = 30): string => {
     : oneLine
 }
 
-// A refresh keeps the old rows on screen, so the tab — not the grid — carries
-// the refresh state: a spinner while in flight, a red refresh icon when the
-// last round failed. A statement with no result yet is neutral, never an error.
+// Keep the last status visible during polling. Manual runs and refreshes,
+// and polls of a slot with no status yet, show progress; a failed refresh
+// shows its error icon.
 const SlotIcon: React.FC<{ slot: StatementSlotView }> = ({ slot }) => {
-  if (slot.refreshing || slot.result?.type === "running") {
+  if (showsRefreshProgress(slot) || slot.result?.type === "running") {
     return (
       <TabSpinner data-hook="result-tab-loading">
         <LoadingIconSvg />
@@ -76,41 +79,46 @@ const SlotIcon: React.FC<{ slot: StatementSlotView }> = ({ slot }) => {
 }
 
 type Props = {
+  cellId: string
   slots: StatementSlotView[]
   activeSlotIndex: number
   onTabChange?: (statementKey: string) => void
 }
 
 export const TabBar: React.FC<Props> = ({
+  cellId,
   slots,
   activeSlotIndex,
   onTabChange,
-}) => (
-  <TabBarWrapper role="tablist">
-    {slots.map((slot, i) => (
-      <Tab
-        // Positional identity — duplicate SQL across statements is legal
-        // (e.g. `SELECT 1; SELECT 1;`) and would collapse if keyed on query.
-        // eslint-disable-next-line react/no-array-index-key
-        key={i}
-        $active={i === activeSlotIndex}
-        onClick={() => {
-          if (i !== activeSlotIndex) {
-            void trackEvent(ConsoleEvent.NOTEBOOK_RESULT_TAB_SWITCH, {
-              tabIndex: i,
-              tabCount: slots.length,
-              resultType: slot.result?.type ?? "none",
-            })
-          }
-          onTabChange?.(slot.key)
-        }}
-        title={slot.sql}
-        role="tab"
-        aria-selected={i === activeSlotIndex}
-      >
-        <SlotIcon slot={slot} />
-        <TabLabel>{truncateQuery(slot.sql)}</TabLabel>
-      </Tab>
-    ))}
-  </TabBarWrapper>
-)
+}) => {
+  const trackEvent = useNotebookTelemetry(cellId)
+  return (
+    <TabBarWrapper role="tablist">
+      {slots.map((slot, i) => (
+        <Tab
+          // Positional identity — duplicate SQL across statements is legal
+          // (e.g. `SELECT 1; SELECT 1;`) and would collapse if keyed on query.
+          // eslint-disable-next-line react/no-array-index-key
+          key={i}
+          $active={i === activeSlotIndex}
+          onClick={() => {
+            if (i !== activeSlotIndex) {
+              void trackEvent(ConsoleEvent.NOTEBOOK_RESULT_TAB_SWITCH, {
+                tabIndex: i,
+                tabCount: slots.length,
+                resultType: slot.result?.type ?? "none",
+              })
+            }
+            onTabChange?.(slot.key)
+          }}
+          title={slot.sql}
+          role="tab"
+          aria-selected={i === activeSlotIndex}
+        >
+          <SlotIcon slot={slot} />
+          <TabLabel>{truncateQuery(slot.sql)}</TabLabel>
+        </Tab>
+      ))}
+    </TabBarWrapper>
+  )
+}

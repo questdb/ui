@@ -492,14 +492,6 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
       // first, so Enter has a visible result and a second Enter picks it.
       const first = filtered.find((entry) => !entry.disabled)
       if (first) activate(first, "keyboard")
-    } else if (event.key === "Escape") {
-      event.preventDefault()
-      event.stopPropagation()
-      if (query) {
-        changeQuery("")
-      } else {
-        changeOpen(false)
-      }
     } else if (event.key === "Tab") {
       if (hasSelection && !event.shiftKey) return
       closeAndFocusTrigger()
@@ -562,11 +554,13 @@ export const SearchableSelect = <O extends SearchableSelectOption>({
               event.preventDefault()
               inputRef.current?.focus()
             }}
+            // The popover is an overlay: Radix delivers Escape here in the
+            // capture phase, and preventDefault claims it for outer layers
+            // (utils/escapeKey.ts). The first press clears the search.
             onEscapeKeyDown={(event) => {
               event.preventDefault()
               // Escape while an IME composes cancels the composition only.
               if (isComposing(event)) return
-              event.stopPropagation()
               if (query) changeQuery("")
               else changeOpen(false)
             }}

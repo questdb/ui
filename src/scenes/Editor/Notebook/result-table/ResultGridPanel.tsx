@@ -7,10 +7,11 @@ import {
   type ResultGridViewport,
 } from "../../../../components/ResultGrid"
 import type { DqlQueryResult } from "../../../../store/notebook"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import {
   loadNotebookColumnLayout,
+  registerNotebookColumnSizingFlush,
   saveNotebookColumnLayout,
   removeNotebookColumnLayout,
 } from "../notebookColumnLayoutStore"
@@ -48,7 +49,7 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -56,15 +57,6 @@ type Props = {
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
 }
-
-const trackHighlightOpen = () =>
-  void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_OPEN, { source: "notebook" })
-
-const trackHighlightCancel = (method: SettingsDismissMethod) =>
-  void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CANCEL, {
-    source: "notebook",
-    method,
-  })
 
 const useInitialGridState = ({
   bufferId,
@@ -101,6 +93,22 @@ const ResultGridPanelInner: React.FC<Props> = ({
   cellColumns,
   refreshIntervalMs,
 }) => {
+  const trackEvent = useNotebookTelemetry(cellId)
+  const trackHighlightOpen = useCallback(
+    () =>
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_OPEN, { source: "notebook" }),
+    [trackEvent],
+  )
+
+  const trackHighlightCancel = useCallback(
+    (method: SettingsDismissMethod) =>
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CANCEL, {
+        source: "notebook",
+        method,
+      }),
+    [trackEvent],
+  )
+
   const { queryKey, columnLayout, viewport } = useInitialGridState({
     bufferId,
     cellId,
@@ -127,6 +135,10 @@ const ResultGridPanelInner: React.FC<Props> = ({
     columnLayout?.pinnedColumns?.length ?? 0,
   )
   const gridRef = useRef<ResultGridHandle | null>(null)
+  const registerColumnSizingFlush = useCallback(
+    (flush: () => void) => registerNotebookColumnSizingFlush(bufferId, flush),
+    [bufferId],
+  )
   const dataSource = useMemo(
     () => inMemoryDataSource(data.columns, data.dataset, data.timestamp ?? -1),
     [data.columns, data.dataset, data.timestamp],
@@ -188,12 +200,13 @@ const ResultGridPanelInner: React.FC<Props> = ({
   return (
     <>
       <ResultActionsBar
+        cellId={cellId}
         data={data}
         gridRef={gridRef}
         isFrozen={pinnedCount > 0}
         hasSelection={hasSelection}
         isRunning={isRunning}
-        onReRun={() => onReRun(statementKey)}
+        onReRun={onReRun && (() => onReRun(statementKey))}
       />
       <ResultGrid
         ref={gridRef}
@@ -206,6 +219,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
         isFocused={isFocused}
         initialColumnSizing={columnLayout?.columnSizing}
+        registerColumnSizingFlush={registerColumnSizingFlush}
         initialColumnOrder={columnLayout?.columnOrder}
         initialPinnedColumns={columnLayout?.pinnedColumns}
         initialViewport={viewport ?? undefined}

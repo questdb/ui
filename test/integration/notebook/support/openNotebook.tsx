@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
 import { vi } from "vitest"
 
 import { useEditor } from "../../../../src/providers/EditorProvider"
@@ -8,6 +10,7 @@ import {
   useNotebookActions,
   type NotebookActions,
 } from "../../../../src/scenes/Editor/Notebook/NotebookProvider"
+import { rootReducer } from "../../../../src/store"
 import type { NotebookViewState } from "../../../../src/store/notebook"
 import {
   beginNotebookMount,
@@ -34,13 +37,13 @@ export type HeldServer = {
   queries: string[]
   // Answers every SQL check sent so far, and every later one at once.
   answerValidations: () => void
-  // Completes the statement at `index` with one row.
-  completeQuery: (index: number) => void
+  // Completes the statement at `index` with one row or a SQL error.
+  completeQuery: (index: number, error?: string) => void
 }
 
 export const holdServer = (): HeldServer => {
   const validationAnswers: Array<() => void> = []
-  const queryAnswers: Array<() => void> = []
+  const queryAnswers: Array<(error?: string) => void> = []
   const queryFailures = new Map<string, () => void>()
   const validations: string[] = []
   const queries: string[] = []
@@ -67,15 +70,19 @@ export const holdServer = (): HeldServer => {
       const queryId = `q${queries.length + 1}`
       queries.push(sql)
       const promise = new Promise((resolve, reject) => {
-        queryAnswers.push(() =>
-          resolve({
-            type: QuestDB.Type.DQL,
-            query: sql,
-            columns: [{ name: "x", type: "INT" }],
-            dataset: [[1]],
-            count: 1,
-            timings: { compiler: 0, count: 0, execute: 0, fetch: 0 },
-          }),
+        queryAnswers.push((error) =>
+          resolve(
+            error === undefined
+              ? {
+                  type: QuestDB.Type.DQL,
+                  query: sql,
+                  columns: [{ name: "x", type: "INT" }],
+                  dataset: [[1]],
+                  count: 1,
+                  timings: { compiler: 0, count: 0, execute: 0, fetch: 0 },
+                }
+              : { type: QuestDB.Type.ERROR, query: sql, error, position: 0 },
+          ),
         )
         // The client fails the request once it is aborted, as a fetch does.
         queryFailures.set(queryId, () => reject(aborted()))
@@ -92,7 +99,7 @@ export const holdServer = (): HeldServer => {
       validationsAnswered = true
       validationAnswers.splice(0).forEach((answer) => answer())
     },
-    completeQuery: (index) => queryAnswers[index](),
+    completeQuery: (index, error) => queryAnswers[index](error),
   }
 }
 
@@ -112,7 +119,13 @@ const NotebookControls = () => {
   return null
 }
 
-const MountedNotebook = ({ bufferId }: { bufferId: number }) => {
+const MountedNotebook = ({
+  bufferId,
+  children,
+}: {
+  bufferId: number
+  children?: React.ReactNode
+}) => {
   const [seed, setSeed] = useState<NotebookViewState | null>(null)
   useEffect(() => {
     let cancelled = false
@@ -128,11 +141,12 @@ const MountedNotebook = ({ bufferId }: { bufferId: number }) => {
   return (
     <NotebookProvider initialState={seed} bufferId={bufferId}>
       <NotebookControls />
+      {children}
     </NotebookProvider>
   )
 }
 
-export const OpenNotebook = () => {
+export const OpenNotebook = ({ children }: { children?: React.ReactNode }) => {
   const { activeBuffer } = useEditor()
   if (
     typeof activeBuffer.id !== "number" ||
@@ -141,25 +155,36 @@ export const OpenNotebook = () => {
   ) {
     return null
   }
-  return <MountedNotebook key={activeBuffer.id} bufferId={activeBuffer.id} />
+  return (
+    <MountedNotebook key={activeBuffer.id} bufferId={activeBuffer.id}>
+      {children}
+    </MountedNotebook>
+  )
 }
 
-// The console's connection to the server, as QuestProvider supplies it.
+// The console's connection to the server, as QuestProvider supplies it,
+// inside the console's Redux store, as the app root supplies it (the open
+// notebook adds its script run summary to the query log).
 export const ServerConnection = ({
   quest,
   children,
 }: {
   quest: Client
   children?: React.ReactNode
-}) => (
-  <QuestContext.Provider
-    value={{
-      quest,
-      questExecution,
-      buildVersion: { type: "oss", version: "" },
-      commitHash: "",
-    }}
-  >
-    {children}
-  </QuestContext.Provider>
-)
+}) => {
+  const [store] = useState(() => createStore(rootReducer))
+  return (
+    <Provider store={store}>
+      <QuestContext.Provider
+        value={{
+          quest,
+          questExecution,
+          buildVersion: { type: "oss", version: "" },
+          commitHash: "",
+        }}
+      >
+        {children}
+      </QuestContext.Provider>
+    </Provider>
+  )
+}

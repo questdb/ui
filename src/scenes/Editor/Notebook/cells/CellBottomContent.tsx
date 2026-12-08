@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo } from "react"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEngine"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookState,
+} from "../NotebookProvider"
 import {
   shallowEqual,
   useCellFetchSelector,
@@ -32,6 +36,7 @@ const selectSlotChannel = (
 ): SlotRefreshChannel | undefined =>
   state && {
     slotFetching: state.slotFetching,
+    manualGridRefresh: state.manualGridRefresh,
     slotErrors: state.slotErrors,
     slotVerifiedAt: state.slotVerifiedAt,
     slotVerifiedTimings: state.slotVerifiedTimings,
@@ -65,6 +70,15 @@ export const CellBottomContent: React.FC<Props> = ({
 }) => {
   const { setActiveStatement, cancelQuery, reRunResultAt } =
     useNotebookActions()
+  const { batchRun } = useNotebookState()
+  const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
+  const queued =
+    batchRun !== null && batchRun.index !== null && batchIndex > batchRun.index
+  const cancellation =
+    cell.lastRunStatus === "cancelled" && !isRunning
+      ? cell.lastRunError
+      : undefined
+  const retainedResultStatus = queued ? "Queued." : cancellation
   const bufferId = useNotebookBufferId()
   const cellRefresh = useCellRefresh()
   const fetchState = useCellFetchSelector(
@@ -156,7 +170,8 @@ export const CellBottomContent: React.FC<Props> = ({
         bufferId={bufferId}
         cellId={cell.id}
         isRunning={isRunning}
-        onReRun={reRunStatement}
+        onReRun={batchIndex === -1 ? reRunStatement : undefined}
+        retainedResultStatus={retainedResultStatus}
         onYieldFocus={onYieldFocus}
         viewportStore={viewportStore}
         highlightConfig={cell.highlightConfig}
@@ -172,7 +187,32 @@ export const CellBottomContent: React.FC<Props> = ({
       />
     )
   }
-  if (!expectingResult) return null
+  if (
+    cell.reserveResultPane &&
+    cell.lastRunError &&
+    !isRunning &&
+    !queued &&
+    (!cancellation || !expectingResult)
+  ) {
+    return (
+      <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">
+        {cell.lastRunError}
+      </PaneEmptyState>
+    )
+  }
+  if (!expectingResult) {
+    if (!cell.reserveResultPane) return null
+    const hadResult = cell.lastRunStatus && cell.lastRunStatus !== "none"
+    return (
+      <PaneEmptyState>
+        {queued
+          ? "Queued"
+          : hadResult
+            ? "Result is no longer available"
+            : "Not run"}
+      </PaneEmptyState>
+    )
+  }
   if (resultStatus === "failed") {
     return (
       <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">

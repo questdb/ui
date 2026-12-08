@@ -77,6 +77,8 @@ const CANCELLED_VERDICTS = {
   notebook_deleted: "settled",
   notebook_left: "retry",
   agent_switched: "retry",
+  // The user's script owns the cell, as a newer run would.
+  script_running: "settled",
   result_cleared: "notRun",
   cancelled: "notRun",
 } satisfies Record<RunCancellation, ConsoleRunVerdict>

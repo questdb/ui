@@ -60,6 +60,7 @@ export type NotebookCell = {
   bottomHeight?: number
   topResized?: boolean
   bottomResized?: boolean
+  reserveResultPane?: boolean
   spotlightEditorRatio?: number
   // Draw is persistent cell identity because it is also the marker used to
   // hydrate and refresh a chart whose result is not currently in memory.
@@ -70,8 +71,10 @@ export type NotebookCell = {
   // edit to the SQL never touches it.
   highlightConfig?: HighlightConfig
   autoRefresh?: AutoRefresh
-  // Stored pane arrangement for a cell with a result. A cell without one
-  // shows only the editor; that never rewrites it.
+  // Imported charts may show their captured frame, but must not silently
+  // execute SQL when that frame is unavailable. Explicit refresh/polling works.
+  deferInitialDraw?: boolean
+  // Stored pane arrangement for a cell with a visible result pane.
   paneView?: CellPaneView
   lastRunStatus?: RunStatus
   lastRunError?: string
@@ -88,6 +91,8 @@ export type DqlQueryResult = {
   timestamp?: number
   timings?: Timings
   notice?: string
+  // An editor result captured specifically to draw in a new notebook.
+  capturedForChart?: true
   // When the rows were fetched. Every constructor stamps it; hydration folds
   // it once into results persisted before it existed.
   fetchedAt?: number

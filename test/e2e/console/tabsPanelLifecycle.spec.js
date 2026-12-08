@@ -90,12 +90,13 @@ describe("Tabs panel lifecycle", () => {
 
     // Then the example loads in the background and both script statements finish
     cy.getEditorTabByTitle("Delayed example").should("exist")
-    cy.getEditorTabByTitle("Script A").should("have.attr", "active")
+    cy.getEditorTabByTitle("Script A – notebook").should("have.attr", "active")
     cy.then(() => releaseQuery())
     cy.getByDataHook("editor-tabs").should("exist")
-    cy.getByDataHook("notifications-collapsed")
-      .should("contain", "Running completed")
-      .and("contain", "2 successful")
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
     cy.then(() => {
       expect(queries).to.deep.equal(["select 1 as first", "select 2 as second"])
     })
@@ -166,31 +167,31 @@ describe("Tabs panel lifecycle", () => {
     row("Editor B").click()
     row("Editor B").trigger("keydown", { key: "Enter" })
 
-    // Then the script stays in A and owns its completion log
+    // Then the script stays in its notebook
     cy.getEditorTabs().then(($tabs) => {
       activeTabs.push($tabs.filter("[active]").attr("data-tab-title"))
     })
     cy.then(() => release())
     cy.getByDataHook("editor-tabs").should("exist")
     cy.then(() => {
-      expect(activeTabs).to.deep.equal(Array(4).fill("Script A"))
+      expect(activeTabs).to.deep.equal(Array(4).fill("Script A – notebook"))
       expect(disabledActions).not.to.be.empty
       expect(disabledActions.every(Boolean)).to.equal(true)
     })
-    cy.getByDataHook("notifications-collapsed").should(
-      "contain",
-      "Running completed",
-    )
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
 
     // And panel activation works again once the script finishes
     row("Editor B").click()
     cy.getEditorTabByTitle("Editor B").should("have.attr", "active")
     cy.clickRunQuery()
-    row("Script A").click()
-    cy.getByDataHook("expand-notifications").click()
-    cy.getByDataHook("notifications-expanded")
-      .should("contain", "Running completed")
-      .and("contain", "2 successful")
+    row("Script A – notebook").click()
+    cy.get("[data-notebook-cell]")
+      .eq(1)
+      .find('[data-hook="grid-row"]')
+      .should("contain", "2")
   })
 
   for (const { preview, fromNotebook } of [
