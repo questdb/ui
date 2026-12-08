@@ -190,6 +190,7 @@ export type QueryTab = {
 }
 
 export type DrawResolution = {
+  surface?: ChartSurface
   chart: ChartGlobals
   renderQueries: ResolvedQuery[] // enabled & x-compatible, anchor first — for echarts
   effectiveConfig: ChartConfig // dense, statement-aligned — for the settings drawer
@@ -363,7 +364,7 @@ export const resolveDraw = (
     if (it.idx >= 0) {
       tabs.push({
         index: it.idx,
-        label: queryLabel(it.idx),
+        label: surface === "result" ? `Q${it.idx + 1}` : queryLabel(it.idx),
         query: it.r.query,
         columns: it.r.columns,
         xColumn: ownX,
@@ -406,7 +407,7 @@ export const resolveDraw = (
     if (it.idx < 0) continue
     tabs.push({
       index: it.idx,
-      label: queryLabel(it.idx),
+      label: surface === "result" ? `Q${it.idx + 1}` : queryLabel(it.idx),
       query: it.r.query,
       columns: it.r.columns,
       xColumn: it.inferred.xColumn,
@@ -449,6 +450,7 @@ export const resolveDraw = (
   ) {
     // Keep an explicit source editable when its SQL has been removed.
     return {
+      surface,
       chart: { xColumn: savedX ?? null },
       renderQueries: [],
       effectiveConfig: { ...config },
@@ -456,6 +458,7 @@ export const resolveDraw = (
     }
   }
   return {
+    surface,
     chart: {
       xColumn: anchorX,
       leftAxis: config?.leftAxis,
@@ -530,6 +533,7 @@ export const mappingProblem = (
   tab: QueryTab,
   query: QueryChart,
   missing: string[],
+  legacy = false,
 ): string => {
   const roles = isRoleChartType(query.type) ? ROLE_COLUMNS[query.type] : []
   const saved = isRoleChartType(query.type)
@@ -538,18 +542,21 @@ export const mappingProblem = (
   const detail = missing.length
     ? `Missing ${missing
         .map((name) => {
+          if (legacy) return JSON.stringify(name)
           const fields = roles.filter(([role]) => saved?.[role] === name)
           const labels = fields.map(([, label]) => label).join(", ")
           return JSON.stringify(name) + (labels ? ` (${labels})` : "")
         })
         .join(", ")}.`
-    : `Choose columns for ${roles.map(([, label]) => label).join(", ")}.`
-  const label = queryTypeLabel({
-    type: query.type,
-    columns: tab.columns,
-    roles: query.range,
-  })
-  return `${queryLabel(tab.index)}: ${detail} Cannot draw ${label}.`
+    : `Choose columns for ${roles.map(([role, label]) => (legacy ? role : label)).join(", ")}.`
+  const label = legacy
+    ? query.type
+    : queryTypeLabel({
+        type: query.type,
+        columns: tab.columns,
+        roles: query.range,
+      })
+  return `${tab.label}: ${detail} Cannot draw ${label}.`
 }
 
 /**
@@ -561,6 +568,11 @@ export const drawProblems = (
   resolution: DrawResolution,
   config: ChartConfig | undefined,
 ): RenderProblem[] => {
+  const legacy = resolution.surface === "result"
+  const nameOf = (index: number) =>
+    legacy ? `Q${index + 1}` : queryLabel(index)
+  const typeOf = (query: ResolvedQuery) =>
+    legacy ? query.type : queryTypeLabel(query)
   const problems: RenderProblem[] = resolution.tabs
     .filter(
       (t) =>
@@ -573,9 +585,9 @@ export const drawProblems = (
         ),
     )
     .map((t) => ({
-      message: `${queryLabel(t.index)} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
+      message: `${nameOf(t.index)} was left out: its x-axis (${t.xColumn ?? "none"}) does not match the first query's.`,
       severity: "warning" as const,
-      structural: `${queryLabel(t.index)} was left out: its x-axis does not match the first query's.`,
+      structural: `${nameOf(t.index)} was left out: its x-axis does not match the first query's.`,
     }))
   ;(config?.queries ?? []).forEach((q, index) => {
     const tab = resolution.tabs.find((t) => t.index === index)
@@ -600,7 +612,7 @@ export const drawProblems = (
     for (const [name, role] of roles)
       if (missing(name))
         problems.push({
-          message: `${queryLabel(index)}: ${role} column ${JSON.stringify(name)} is not in the result.`,
+          message: `${nameOf(index)}: ${role} column ${JSON.stringify(name)} is not in the result.`,
           severity: "warning",
           structural: true,
         })
@@ -610,7 +622,7 @@ export const drawProblems = (
       for (const y of q.yColumns ?? [])
         if (missing(y))
           problems.push({
-            message: `${queryLabel(index)}: column "${y}" is not in the result and was left out.`,
+            message: `${nameOf(index)}: column "${y}" is not in the result and was left out.`,
             severity: "warning",
             structural: true,
           })
@@ -618,7 +630,7 @@ export const drawProblems = (
       for (const c of [q.scatter?.size, q.scatter?.color])
         if (missing(c))
           problems.push({
-            message: `${queryLabel(index)}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
+            message: `${nameOf(index)}: column "${c}" for the points' size or colour is not in the result; the points draw plain.`,
             severity: "warning",
             structural: true,
           })
@@ -632,7 +644,7 @@ export const drawProblems = (
     if (!drawn) return
     if (!drawn.roles) {
       problems.push({
-        message: mappingProblem(tab, q, missingRoles),
+        message: mappingProblem(tab, q, missingRoles, legacy),
         severity: "error",
         structural: true,
       })
@@ -645,7 +657,7 @@ export const drawProblems = (
   if (config?.horizontal && notBars.length > 0)
     problems.push({
       message: `horizontal is ignored: it lays down bars only, and ${notBars
-        .map((q) => `${queryLabel(q.index)} uses ${queryTypeLabel(q)}`)
+        .map((q) => `${nameOf(q.index)} ${legacy ? "is" : "uses"} ${typeOf(q)}`)
         .join(", ")}.`,
       severity: "warning",
       structural: true,
@@ -660,7 +672,7 @@ export const drawProblems = (
   if (anchorAlone)
     for (const q of rest)
       problems.push({
-        message: `${queryLabel(q.index)} was left out: the ${queryTypeLabel(anchor)} chart of ${queryLabel(anchor.index)} draws alone.`,
+        message: `${nameOf(q.index)} was left out: the ${typeOf(anchor)} chart of ${nameOf(anchor.index)} draws alone.`,
         severity: "warning",
         structural: true,
       })
@@ -670,8 +682,8 @@ export const drawProblems = (
         problems.push({
           message:
             q.type === "pie"
-              ? `${queryLabel(q.index)} was left out: a pie chart only shows as the only query.`
-              : `${queryLabel(q.index)} was left out: the ${queryTypeLabel(q)} chart draws alone, so it only shows as the first query.`,
+              ? `${nameOf(q.index)} was left out: a pie chart only shows as the only query.`
+              : `${nameOf(q.index)} was left out: ${legacy ? "a" : "the"} ${typeOf(q)} chart draws alone, so it only shows as the first query.`,
           severity: "warning",
           structural: true,
         })
