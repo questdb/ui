@@ -1,5 +1,6 @@
 import {
   QWP_EGRESS_CAPABILITY,
+  QWP_STATUS,
   QwpEgressQueryAbandonedError,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
@@ -41,8 +42,9 @@ export type QwpQueryOutcome =
     }
   | { kind: "statement"; operationType: number; stats?: QwpQueryStats }
   /**
-   * Nothing reached the server, the console cannot render the result, or a
-   * send failed and `resendFailedRequests` is on: run the request over HTTP.
+   * Nothing reached the server, QWP cannot carry the result or the console
+   * cannot render it, or a send failed and `resendFailedRequests` is on: run
+   * the request over HTTP.
    * After a failed QWP connection, the request reopens the cookie session,
    * which authenticates the QWP connections that offer no token, and reports
    * its success with `noteHttpSuccess()`.
@@ -61,6 +63,19 @@ class QwpCapabilityError extends Error {
 // of the NULL literal from a QuestDB that speaks only QWP version 1. `/exec`
 // renders them.
 const UNSUPPORTED_TYPE = /^QWP egress: unsupported (column|array element) type/
+
+// A row, or the result's schema and the symbol values new to a batch, too
+// large for one frame of the server's send buffer: `http.send.buffer.size`,
+// 2 MiB by default, which an array of 262,138 doubles outgrows. QWP sends a
+// row whole, while `/exec` sends a row's values, and an array's elements, in
+// parts.
+const EXCEEDS_SEND_BUFFER =
+  /^egress: (single row exceeds|table block header does not fit) send buffer/
+
+/** The server cannot send the query's result over QWP, and `/exec` can. */
+const isUnsendable = ({ status, message }: QwpEgressQueryError) =>
+  UNSUPPORTED_TYPE.test(message) ||
+  (status === QWP_STATUS.LIMIT_EXCEEDED && EXCEEDS_SEND_BUFFER.test(message))
 
 // QWP connections that may fail, each followed by an HTTP request that
 // reopened the cookie session, before QWP is given up for HTTP.
@@ -131,7 +146,9 @@ export type QwpQueryTransport = Pick<
 /**
  * Runs console SQL over QWP. Requests that QWP cannot serve resolve as
  * `unavailable`, for the caller to send them over HTTP instead: never after
- * anything was sent, unless a send failed and `resendFailedRequests` is on.
+ * anything was sent, except a query whose result QWP cannot carry or the
+ * console cannot render, and a request whose send failed while
+ * `resendFailedRequests` is on.
  *
  * Until a connection has worked, requests go to HTTP while one connection is
  * opened in the background, so a failing WebSocket upgrade never delays a
@@ -359,11 +376,10 @@ export class QwpTransport {
       if (signal.aborted) throw abortError()
       if (
         error instanceof QwpUnsupportedColumnError ||
-        (error instanceof QwpEgressQueryError &&
-          UNSUPPORTED_TYPE.test(error.message))
+        (error instanceof QwpEgressQueryError && isUnsendable(error))
       ) {
-        // A query whose result cannot be rendered from QWP: nothing it
-        // returned was shown, and HTTP renders it.
+        // A query whose result QWP cannot carry, or the console cannot render
+        // from QWP: nothing it returned was shown, and HTTP serves it.
         cancel()
         return { kind: "unavailable", reopenSession: false }
       }

@@ -88,8 +88,10 @@ SQL runs as. The browser's own Basic authentication and the password sign-in
 of the open-source edition, which has a single user, use the cookie session.
 
 Until a connection has worked, queries go to `exec` while the console opens
-one in the background. A query also goes to `exec` when QWP cannot serve it,
-such as a result with an `INTERVAL` column from a QuestDB that speaks only
+one in the background. A query also goes to `exec` when QWP cannot serve it:
+a row too large for QuestDB's send buffer (`http.send.buffer.size`, 2 MiB by
+default), such as a large `array_agg()` result, which `exec` sends in parts,
+or a result with an `INTERVAL` column from a QuestDB that speaks only
 version 1 of QWP. Version 1 does not send the declared types of `STRING`,
 `DECIMAL` and array columns either: there the console names `STRING` columns
 `VARCHAR`, gives a `DECIMAL` the widest precision of its storage, and takes an

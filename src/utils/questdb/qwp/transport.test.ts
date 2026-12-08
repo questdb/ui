@@ -250,20 +250,46 @@ describe("QwpTransport", () => {
     })
   })
 
-  it("leaves a result QWP cannot carry to HTTP", async () => {
-    // A QuestDB that speaks only QWP version 1 cannot send INTERVAL.
+  it.each([
+    [
+      // A QuestDB that speaks only QWP version 1 cannot send INTERVAL.
+      "a column type QWP cannot carry",
+      [],
+      new QwpEgressQueryError(
+        BigInt(1),
+        QWP_STATUS.INTERNAL_ERROR,
+        "QWP egress: unsupported column type INTERVAL",
+      ),
+    ],
+    [
+      // QWP sends a row in one frame, which `http.send.buffer.size` bounds:
+      // 2 MiB by default, which an array of 262,138 doubles outgrows.
+      "a row larger than the server's send buffer, after rows that fit",
+      [batch([1, 2])],
+      new QwpEgressQueryError(
+        BigInt(1),
+        QWP_STATUS.LIMIT_EXCEEDED,
+        "egress: single row exceeds send buffer [colCount=1, bufferSize=2097152, rowsBuffered=1]",
+      ),
+    ],
+    [
+      // The frame carries the result's schema, and the symbol values new to
+      // the batch, too.
+      "a batch header larger than the server's send buffer",
+      [],
+      new QwpEgressQueryError(
+        BigInt(1),
+        QWP_STATUS.LIMIT_EXCEEDED,
+        "egress: table block header does not fit send buffer [colCount=2, bufferSize=2097152, rowsBuffered=1024]",
+      ),
+    ],
+  ])("leaves a result with %s to HTTP", async (_case, batches, error) => {
+    // Given a session whose server fails a query with the error, and serves
+    // the next one
     const session = fakeSession([
       () =>
         Promise.resolve(
-          egressQuery({
-            completion: Promise.reject(
-              new QwpEgressQueryError(
-                BigInt(1),
-                QWP_STATUS.INTERNAL_ERROR,
-                "QWP egress: unsupported column type INTERVAL",
-              ),
-            ),
-          }),
+          egressQuery({ batches, completion: Promise.reject(error) }),
         ),
       () =>
         Promise.resolve(
@@ -272,16 +298,46 @@ describe("QwpTransport", () => {
     ])
     const { transport, connect } = await readyTransport(session)
 
-    await expect(transport.execute(request())).resolves.toEqual({
+    // When the query runs
+    const outcome = transport.execute(request())
+
+    // Then HTTP serves it, and the session stays in use
+    await expect(outcome).resolves.toEqual({
       kind: "unavailable",
       reopenSession: false,
     })
     await flush()
-    // The session stays in use.
     await expect(transport.execute(request())).resolves.toMatchObject({
       kind: "result",
     })
     expect(connect).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects a query the server ended at another limit", async () => {
+    // Given a query that runs past the server's query timeout, as it would
+    // over HTTP
+    const timeout = new QwpEgressQueryError(
+      BigInt(1),
+      QWP_STATUS.LIMIT_EXCEEDED,
+      "timeout, query aborted [fd=12, runtime=60001ms, timeout=60000ms]",
+      0,
+    )
+    const session = fakeSession([
+      () =>
+        Promise.resolve(egressQuery({ completion: Promise.reject(timeout) })),
+    ])
+    const { transport } = await readyTransport(session)
+
+    // When it runs
+    const failure = await transport.execute(request()).catch((e: unknown) => e)
+
+    // Then it fails with the server's error, rather than running again
+    expect(failure).toBeInstanceOf(QwpQueryFailure)
+    expect(failure).toMatchObject({
+      status: QWP_STATUS.LIMIT_EXCEEDED,
+      message: timeout.message,
+      position: 0,
+    })
   })
 
   it("releases an aborted request at once and cancels its query", async () => {
