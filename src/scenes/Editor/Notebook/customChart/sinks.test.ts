@@ -117,6 +117,46 @@ describe("enforceSinks", () => {
     })
   })
 
+  it.each([false, true])(
+    "checks styles in object-row datasets (array: %s)",
+    (list) => {
+      // Given written rows with ordinary data and a nested style
+      const source = [
+        {
+          name: "East",
+          count: 2,
+          label: { backgroundColor: { image: "not an image" } },
+        },
+      ]
+      const dataset = { id: "local", source }
+      const option = { dataset: list ? [dataset] : dataset }
+
+      // When checking the option and preparing it for drawing
+      const path = list ? "dataset[0]" : "dataset"
+      const problems = checkCustomOption(option, lightColors)
+      const { built } = prepareCustomOption(option, {
+        colors: lightColors,
+        statements: [],
+        live: false,
+      })
+
+      // Then the option keeps its data, and the same style check applies
+      expect(problems).toEqual([
+        expect.objectContaining({
+          path: `${path}.source[0].label.backgroundColor.image`,
+          severity: "error",
+        }),
+      ])
+      expect(built.option.dataset).toEqual([
+        {
+          id: "local",
+          source: [{ name: "East", count: 2, label: { backgroundColor: {} } }],
+        },
+      ])
+      expect(built.problems).toEqual(problems)
+    },
+  )
+
   it("leaves the cell's datasets, which are data shown as text, as they are", () => {
     const dataset = [{ source: [["image://https://x", "https://y"]] }]
     expect(problemsOf({ dataset }).safe.dataset).toBe(dataset)

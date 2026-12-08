@@ -36,13 +36,35 @@ const TREE_SERIES = new Set(["treemap", "sunburst"])
 const IMAGE_PREFIX = "image://"
 
 /**
- * The option with every sink made safe, and what was changed. `dataset` at
- * the root holds data, shown as text, and is left as it is.
+ * The option with every sink made safe, and what was changed. Object rows
+ * can also carry item options, while tuple and keyed-column data are values.
  */
 export const enforceSinks = (
   option: Record<string, unknown>,
   report: Report,
 ): Record<string, unknown> => {
+  const datasetOf = (dataset: unknown, path: string): unknown => {
+    if (Array.isArray(dataset)) {
+      const checked = dataset.map((entry, i) =>
+        datasetOf(entry, `${path}[${i}]`),
+      )
+      return checked.every((entry, i) => entry === dataset[i])
+        ? dataset
+        : checked
+    }
+    if (
+      !isRecord(dataset) ||
+      !Array.isArray(dataset.source) ||
+      !dataset.source.some(isRecord)
+    )
+      return dataset
+    return {
+      ...dataset,
+      source: dataset.source.map((row: unknown, i) =>
+        isRecord(row) ? walk(row, `${path}.source[${i}]`, false) : row,
+      ),
+    }
+  }
   const walk = (node: unknown, path: string, navigation: boolean): unknown => {
     if (typeof node === "string") {
       if (
@@ -62,7 +84,7 @@ export const enforceSinks = (
     for (const [key, value] of Object.entries(node)) {
       const at = path ? `${path}.${key}` : key
       if (path === "" && key === "dataset") {
-        out[key] = value
+        out[key] = datasetOf(value, at)
         continue
       }
       // The root is where a title falls back to for its link.
