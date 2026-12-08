@@ -405,6 +405,35 @@ describe("buildEchartsOption — timestamps render in UTC, like the result grid"
 })
 
 describe("buildEchartsOption — axis labels", () => {
+  it("formats numeric notebook X ticks using the resolved column", () => {
+    // Given a notebook line resolved to a numeric X column
+    const chart = { xColumn: null }
+    const queries = [
+      resolved({
+        columns: [col("ratio", "DOUBLE"), col("requests", "INT")],
+        dataset: [[0.5, 12]],
+        xColumn: "ratio",
+        yColumns: ["requests"],
+      }),
+    ]
+
+    // When the X column has a saved percent format
+    const plain = buildEchartsOption(chart, queries, { notebook: true })
+    const formatted = buildEchartsOption(chart, queries, {
+      notebook: true,
+      formats: { ratio: { kind: "percent", decimals: 2 } },
+    })
+
+    // Then only the display of numeric X ticks changes
+    const labels = firstAxis(formatted.xAxis).axisLabel as {
+      formatter?: (tick: number) => string
+    }
+    expect(labels.formatter?.(0.5)).toBe("50.00%")
+    expect(firstAxis(plain.xAxis).axisLabel).not.toHaveProperty("formatter")
+    expect(formatted.series).toEqual(plain.series)
+    expect(formatted.yAxis).toEqual(plain.yAxis)
+  })
+
   it("hides overlapping x-axis labels so a narrow chart thins them instead of colliding", () => {
     // Given a temporal x column with more ticks than a narrow chart can fit
     const columns = [col("ts", "TIMESTAMP"), col("v", "DOUBLE")]

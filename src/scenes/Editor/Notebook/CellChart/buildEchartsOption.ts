@@ -1267,6 +1267,11 @@ const formatterOf = (context: ChartContext, column: string | undefined) => {
   return (v: unknown) => formatValue(v, format)
 }
 
+const axisTickFormatter = (format: ColumnFormat) => {
+  const tickFormat = { ...format, prefix: "", suffix: "" }
+  return (v: number) => formatValue(v, tickFormat)
+}
+
 // "09:00 → 10:30 · 1h 30m": a span's ends, as time labels, and its length.
 export const spanLabel = (from: unknown, to: unknown): string => {
   const [a, b] = timeCategoryLabels([from, to])
@@ -1948,6 +1953,11 @@ const buildPresetOption = (
       ]
     : leftAxis
 
+  const formats = context.formats ?? {}
+  const formatOf = (name: unknown): ColumnFormat | undefined =>
+    typeof name === "string" ? formats[name] : undefined
+  const xFormat =
+    context.notebook && xMode === "value" ? formatOf(anchor.xColumn) : undefined
   const xAxisName = {
     name: chart.xColumn ?? "",
     nameLocation: "middle" as const,
@@ -1986,7 +1996,14 @@ const buildPresetOption = (
             : {}),
         }
       : xMode === "value"
-        ? { type: "value", scale: true, ...xAxisName }
+        ? {
+            type: "value",
+            scale: true,
+            ...xAxisName,
+            axisLabel: xFormat
+              ? { ...axisLabel, formatter: axisTickFormatter(xFormat) }
+              : axisLabel,
+          }
         : withCategoryNames(
             {
               type: "category" as const,
@@ -2009,13 +2026,10 @@ const buildPresetOption = (
     ...(hasCandle ? { axisPointer: { type: "cross" } } : {}),
   }
 
-  const formats = context.formats ?? {}
   const axisReadings: ((datum: AxisTooltipDatum) => string)[] = []
   let exactAxisTooltip = false
   // Series named after a column take that column's format in the tooltip;
   // an axis whose series all share one format labels with it.
-  const formatOf = (name: unknown): ColumnFormat | undefined =>
-    typeof name === "string" ? formats[name] : undefined
   const axisFormats: (ColumnFormat | undefined)[][] = [[], []]
   for (const q of plottedQueries) {
     const target = axisFormats[q.axis === "right" ? 1 : 0]
@@ -2166,8 +2180,7 @@ const buildPresetOption = (
           ...bounded,
           axisLabel: {
             ...(axis.axisLabel as object),
-            formatter: (v: number) =>
-              formatValue(v, { ...format, prefix: "", suffix: "" }),
+            formatter: axisTickFormatter(format),
           },
         }
       : bounded
