@@ -1,3 +1,4 @@
+import { NOTEBOOK_ROW_CAP } from "../../scenes/Editor/Notebook/notebookUtils"
 import type { MonitoringCellTemplate, MonitoringTemplateValues } from "./types"
 import {
   healthHighlights,
@@ -217,7 +218,7 @@ The footprint shows the current size, not growth over time. The grid lists activ
  WHERE p.attached AND t.table_name=${targetSql}
 )
 SELECT logical_partition AS "Partition", sum(disk_size)/1048576.0 AS "Disk MiB"
-FROM pieces GROUP BY logical_partition ORDER BY logical_partition`,
+FROM pieces GROUP BY logical_partition ORDER BY logical_partition LIMIT -${NOTEBOOK_ROW_CAP}`,
     chartConfig: {
       xColumn: "Partition",
       queries: [
