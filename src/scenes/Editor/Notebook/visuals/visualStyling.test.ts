@@ -1607,6 +1607,55 @@ it("selects NULL for an unbound click on a state timeline segment of a NULL lane
   expect(written).toBe("null")
 })
 
+it.each([false, true])(
+  "counts only mappable coordinates (valid point: %s)",
+  (valid) => {
+    // Given a point layer with a missing coordinate and an optional valid row
+    const result = mapOption({
+      visual: {
+        type: "map",
+        mapMode: "points",
+        columns: { lat: "lat", lon: "lon", label: "city", value: "magnitude" },
+      },
+      formats: {},
+      colors: lightColors,
+      statements: [
+        rows(
+          [
+            ["city", "SYMBOL"],
+            ["lat", "DOUBLE"],
+            ["lon", "DOUBLE"],
+            ["magnitude", "DOUBLE"],
+          ],
+          [
+            ["Missing", null, 10, 1000],
+            ...(valid ? [["Origin", 0, 0, 5]] : []),
+          ],
+        ),
+      ],
+    })
+
+    // Then only valid rows set the scale and count, with source indexes intact
+    if (valid) {
+      expect(result.drawn.points).toBe(1)
+      const [points] = series(result.option)
+      expect(points.data).toEqual([
+        {
+          name: "Origin",
+          value: [0, 0, 5],
+          pick: { statement: 0, rows: [1], column: 0 },
+        },
+      ])
+      expect(
+        (points.symbolSize as (value: number[]) => number)([0, 0, 5]),
+      ).toBe(24)
+    } else {
+      expect(result.option).toBeNull()
+      expect(result.problems[0].message).toBe("No rows have valid coordinates.")
+    }
+  },
+)
+
 it("keeps a World map point with a NULL value missing, not 0", () => {
   const { option } = mapOption({
     visual: { type: "map" },

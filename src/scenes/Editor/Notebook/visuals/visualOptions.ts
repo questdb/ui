@@ -986,14 +986,20 @@ export const mapOption = ({
       need(rows, lonIdx, "Longitude", c.lon)
     if (err) return missing(err)
 
-    // A NULL value stays missing: it is not a reading of 0.
-    const values = rows.rows.map((r) =>
-      valueIdx >= 0 ? toNumber(r[valueIdx]) : null,
-    )
+    const points = rows.rows.flatMap((row, index) => {
+      const lat = toNumber(row[latIdx])
+      const lon = toNumber(row[lonIdx])
+      if (lat === null || lon === null) return []
+      // A missing measurement still draws, with a hollow point.
+      const value = valueIdx >= 0 ? toNumber(row[valueIdx]) : null
+      return [{ row, index, lat, lon, value }]
+    })
+    if (points.length === 0) return missing("No rows have valid coordinates.")
+    const skipped = rows.rows.length - points.length
     // Sizes scale with magnitude, so the scale is the largest magnitude: a
     // negative value must not be measured against a positive (or no) maximum.
-    const max = values.reduce<number>(
-      (m, v) => (v === null ? m : Math.max(m, Math.abs(v))),
+    const max = points.reduce(
+      (m, { value }) => (value === null ? m : Math.max(m, Math.abs(value))),
       1e-9,
     )
     return {
@@ -1029,24 +1035,20 @@ export const mapOption = ({
                     v[2] === null
                       ? 6
                       : 6 + 18 * Math.sqrt(Math.abs(v[2]) / max),
-            data: rows.rows.map((r, i) => ({
-              name: labelIdx >= 0 ? toLabel(r[labelIdx]) : "",
+            data: points.map(({ row, index, lat, lon, value }) => ({
+              name: labelIdx >= 0 ? toLabel(row[labelIdx]) : "",
               ...markReadings([
-                values[i] === null
+                value === null
                   ? undefined
-                  : exactReading(r[valueIdx], rows.columns[valueIdx]?.type),
-                exactReading(r[latIdx], rows.columns[latIdx]?.type),
-                exactReading(r[lonIdx], rows.columns[lonIdx]?.type),
+                  : exactReading(row[valueIdx], rows.columns[valueIdx]?.type),
+                exactReading(row[latIdx], rows.columns[latIdx]?.type),
+                exactReading(row[lonIdx], rows.columns[lonIdx]?.type),
               ]),
               // A point is drawn from its row, named by its label column;
               // without one an unbound click selects nothing.
-              pick: pickOf(visual.source ?? 0, [i], labelIdx),
-              value:
-                valueIdx < 0
-                  ? [toNumber(r[lonIdx]), toNumber(r[latIdx])]
-                  : [toNumber(r[lonIdx]), toNumber(r[latIdx]), values[i]],
-              // A point with no value is drawn hollow, unlike a real 0.
-              ...(valueIdx >= 0 && values[i] === null
+              pick: pickOf(visual.source ?? 0, [index], labelIdx),
+              value: valueIdx < 0 ? [lon, lat] : [lon, lat, value],
+              ...(valueIdx >= 0 && value === null
                 ? {
                     itemStyle: {
                       color: "transparent",
@@ -1059,8 +1061,15 @@ export const mapOption = ({
           },
         ],
       },
-      drawn: { points: rows.rows.length },
-      problems: [],
+      drawn: { points: points.length },
+      problems: skipped
+        ? [
+            {
+              message: `Rows without valid coordinates were skipped (${skipped}).`,
+              severity: "warning",
+            },
+          ]
+        : [],
     }
   }
   const regionIdx = columnIndex(rows, c.region)
