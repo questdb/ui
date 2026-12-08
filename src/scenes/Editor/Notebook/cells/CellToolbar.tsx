@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react"
+import React, { type Ref, useMemo, useState } from "react"
 import { flushSync } from "react-dom"
 import styled, { css } from "styled-components"
 import {
@@ -80,6 +80,17 @@ export const CellIconButton = styled(IconButton)`
   }
 `
 
+const ChartRefreshDetails = styled.div`
+  padding: 0.2rem 0.8rem 0.4rem;
+  color: ${({ theme }) => theme.color.contentMuted};
+  font-size: ${({ theme }) => theme.fontSize.xs};
+  font-variant-numeric: tabular-nums;
+
+  &:empty {
+    display: none;
+  }
+`
+
 type Props = {
   cellId: string
   cell: NotebookCell
@@ -93,6 +104,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
 export const CellToolbar: React.FC<Props> = ({
@@ -108,6 +120,7 @@ export const CellToolbar: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed = false,
+  chartFreshnessRef,
 }) => {
   const {
     moveCellUp,
@@ -378,6 +391,14 @@ export const CellToolbar: React.FC<Props> = ({
                   Reset zoom
                 </DropdownMenu.Item>
               )}
+              {showChartSettings && (
+                <DropdownMenu.Item
+                  onSelect={() => handleChartSettings("open")}
+                  icon={<GearIcon size={16} />}
+                >
+                  Chart settings
+                </DropdownMenu.Item>
+              )}
               {showAutoRefreshItem && (
                 <DropdownMenu.Sub
                   open={refreshMenuOpen}
@@ -411,13 +432,8 @@ export const CellToolbar: React.FC<Props> = ({
                   Refresh now
                 </DropdownMenu.Item>
               )}
-              {showChartSettings && (
-                <DropdownMenu.Item
-                  onSelect={() => handleChartSettings("open")}
-                  icon={<GearIcon size={16} />}
-                >
-                  Chart settings
-                </DropdownMenu.Item>
+              {isChartView && chartFreshnessRef && (
+                <ChartRefreshDetails ref={chartFreshnessRef} />
               )}
               {showHighlightSettings && (
                 <DropdownMenu.Item

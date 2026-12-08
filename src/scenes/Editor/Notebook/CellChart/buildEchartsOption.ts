@@ -400,6 +400,7 @@ const buildScatterChartOption = (
 export const buildEchartsOption = (
   chart: ChartGlobals,
   queries: ResolvedQuery[],
+  onPlottedQuery?: (index: number) => void,
 ): EChartsOption => {
   const chartText = { fontSize: CHART_FONT_SIZE }
   const axisLabel = { fontSize: CHART_FONT_SIZE, hideOverlap: true }
@@ -417,16 +418,24 @@ export const buildEchartsOption = (
   const anchorCol = anchor.columns.find((c) => c.name === anchor.xColumn)
   const anchorRole = anchorCol ? classifyColumn(anchorCol) : "other"
 
-  if (single && anchor.type === "pie")
-    return buildPieChartOption(anchor, chartText, baseLegend)
-  if (single && anchor.type === "scatter" && anchorRole === "numeric")
-    return buildScatterChartOption(
-      anchor,
-      chartText,
-      baseLegend,
-      axisLabel,
-      axisName,
-    )
+  const singleOption =
+    single && anchor.type === "pie"
+      ? buildPieChartOption(anchor, chartText, baseLegend)
+      : single && anchor.type === "scatter" && anchorRole === "numeric"
+        ? buildScatterChartOption(
+            anchor,
+            chartText,
+            baseLegend,
+            axisLabel,
+            axisName,
+          )
+        : undefined
+  if (singleOption) {
+    const series = singleOption.series
+    if (series && (!Array.isArray(series) || series.length > 0))
+      onPlottedQuery?.(anchor.index)
+    return singleOption
+  }
 
   const xMode: XMode =
     anchorRole === "temporal"
@@ -474,10 +483,13 @@ export const buildEchartsOption = (
 
   const series: Series[] = []
   for (const q of queries) {
-    if (q.type === "candlestick") series.push(...buildCandlestickSeries(q, ctx))
-    else if (q.type === "pie")
-      continue // pie can't share an axis
-    else series.push(...buildCartesianSeries(q, ctx)) // line/area/bar/stackedBar/scatter
+    if (q.type === "pie") continue // pie can't share an axis
+    const plotted =
+      q.type === "candlestick"
+        ? buildCandlestickSeries(q, ctx)
+        : buildCartesianSeries(q, ctx)
+    if (plotted.length > 0) onPlottedQuery?.(q.index)
+    series.push(...plotted)
   }
 
   const overlaidByBars =

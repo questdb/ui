@@ -1,4 +1,10 @@
-import React, { type RefObject, useEffect, useRef, useState } from "react"
+import React, {
+  type Ref,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react"
 import styled from "styled-components"
 import {
   ArrowClockwiseIcon,
@@ -47,13 +53,6 @@ const Name = styled.span`
   white-space: nowrap;
 `
 
-const Title = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  min-width: 0;
-`
-
 const RefreshStatusLabel = styled.span`
   display: inline-flex;
   flex-shrink: 0;
@@ -69,6 +68,16 @@ const RefreshSpinner = styled(Spinner)`
   color: inherit;
 `
 
+const FreshnessSlot = styled.span`
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+
+  &:empty {
+    display: none;
+  }
+`
+
 // The CellWrapper shows `.cell-toolbar` on hover and on focus within the cell.
 const HoverActions = styled.div.attrs({ className: "cell-toolbar" })`
   display: flex;
@@ -76,6 +85,7 @@ const HoverActions = styled.div.attrs({ className: "cell-toolbar" })`
   align-items: center;
   gap: 0.4rem;
   opacity: 0;
+  margin-inline-start: auto;
   transition: opacity 0.1s;
 `
 
@@ -206,6 +216,7 @@ type Props = {
   isMaximized: boolean
   isRunning: boolean
   headerRef: RefObject<HTMLDivElement | null>
+  freshnessRef: Ref<HTMLSpanElement>
 }
 
 export const PreviewCellHeader = ({
@@ -215,19 +226,19 @@ export const PreviewCellHeader = ({
   isMaximized,
   isRunning,
   headerRef,
+  freshnessRef,
 }: Props) => (
   <Header ref={headerRef} data-hook="notebook-preview-cell-header">
-    <Title>
-      {cell.name && <Name title={cell.name}>{cell.name}</Name>}
-      {resolveCellView(cell) !== "none" && (
-        <RefreshStatus
-          cell={cell}
-          autoRefresh={autoRefresh}
-          isRunning={isRunning}
-        />
-      )}
-    </Title>
+    {cell.name && <Name title={cell.name}>{cell.name}</Name>}
+    {resolveCellView(cell) !== "none" && (
+      <RefreshStatus
+        cell={cell}
+        autoRefresh={autoRefresh}
+        isRunning={isRunning}
+      />
+    )}
     <HoverActions>
+      <FreshnessSlot ref={freshnessRef} />
       {cell.mode === "draw" && <ResetZoomButton cellId={cell.id} />}
       {showsSql && <CopySqlButton sql={cell.value} />}
       <MaximizeToggle cell={cell} isMaximized={isMaximized} />

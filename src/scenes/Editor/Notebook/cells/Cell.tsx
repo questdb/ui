@@ -169,6 +169,8 @@ const CellInner: React.FC<Props> = ({
     null,
   )
   const headerRef = useRef<HTMLDivElement | null>(null)
+  const [chartFreshnessTarget, setChartFreshnessTarget] =
+    useState<HTMLDivElement | null>(null)
 
   const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
   const { loading: chartLoading, stopVisible: chartStopVisible } =
@@ -442,6 +444,7 @@ const CellInner: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        chartFreshnessRef={setChartFreshnessTarget}
         left={
           <CellNameLabel
             name={cell.name}
@@ -624,6 +627,7 @@ const CellInner: React.FC<Props> = ({
               onConfigChange={handleChartConfigChange}
               onRetryUnmountWhileFocused={focusCellToolbar}
               onYieldFocus={() => editorRef.current?.focus()}
+              resultFreshnessTarget={chartFreshnessTarget}
             />
           </CellOverlayProvider>
         </BottomSlot>

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import styled from "styled-components"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
-import type { NotebookCell } from "../../../../store/notebook"
+import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import { buildEchartsOption } from "../CellChart/buildEchartsOption"
 import { FULL_ZOOM_WINDOW, type ZoomValues } from "../CellChart/chartZoomWindow"
@@ -13,7 +13,12 @@ import { chartSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
 import { ChartSettingsDrawer } from "../CellChart/ChartSettingsDrawer"
-import { resolveDraw, toChartResult } from "./drawCanvasUtils"
+import {
+  oldestPlottedFetchTime,
+  resolveDraw,
+  toChartResult,
+} from "./drawCanvasUtils"
+import { ResultFreshness } from "../cells/ResultFreshness"
 import { Button } from "../../../../components/Button"
 import { CircleNotchSpinner } from "../../Monaco/icons"
 import { eventBus } from "../../../../modules/EventBus"
@@ -107,11 +112,45 @@ const VisuallyHiddenStatus = styled.span`
   white-space: nowrap;
 `
 
+// Verification of unchanged rows should update the label, not the canvas.
+const selectVerifiedAt = (state: CellFetchState | undefined) =>
+  state?.slotVerifiedAt
+
+const ChartFreshness = ({
+  cellId,
+  frame,
+  queries,
+  plotted,
+  target,
+  previewing,
+}: {
+  cellId: string
+  frame: CellResult
+  queries: string[]
+  plotted: number[]
+  target: HTMLElement
+  previewing: boolean
+}) => {
+  const verifiedAt = useCellFetchSelector(cellId, selectVerifiedAt)
+  const fetchedAt = useMemo(
+    () => oldestPlottedFetchTime(frame, queries, plotted, verifiedAt),
+    [frame, queries, plotted, verifiedAt],
+  )
+  return fetchedAt === undefined ? null : (
+    <ResultFreshness
+      fetchedAt={fetchedAt}
+      target={target}
+      display={previewing ? "clock" : "text"}
+    />
+  )
+}
+
 type Props = {
   cell: NotebookCell
   refreshIntervalMs: number | undefined
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const DrawCanvas: React.FC<Props> = ({
@@ -119,6 +158,7 @@ export const DrawCanvas: React.FC<Props> = ({
   refreshIntervalMs,
   onConfigChange,
   onRetryUnmountWhileFocused,
+  resultFreshnessTarget,
 }) => {
   const trackEvent = useNotebookTelemetry(cell.id)
   const notebookChartSettingsTelemetry = useMemo<ChartSettingsTelemetry>(
@@ -201,10 +241,15 @@ export const DrawCanvas: React.FC<Props> = ({
     () => resolveDraw(queries, results, cell.chartConfig),
     [queries, results, cell.chartConfig],
   )
-  const option = useMemo(
-    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
-    [resolution],
-  )
+  const { option, plotted } = useMemo(() => {
+    const plotted: number[] = []
+    const option = buildEchartsOption(
+      resolution.chart,
+      resolution.renderQueries,
+      (index) => plotted.push(index),
+    )
+    return { option, plotted }
+  }, [resolution])
   const xAxis = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
   const xAxisKey = JSON.stringify([resolution.chart.xColumn, xAxis?.type])
   // Raw drag bounds belong to the axis that produced them. For a new axis,
@@ -327,6 +372,16 @@ export const DrawCanvas: React.FC<Props> = ({
         <PaneEmptyState aria-hidden="true">{emptyMessage}</PaneEmptyState>
       ) : (
         <Canvas data-hook="draw-canvas">
+          {resultFreshnessTarget && cell.result && (
+            <ChartFreshness
+              cellId={cell.id}
+              frame={cell.result}
+              queries={queries}
+              plotted={plotted}
+              target={resultFreshnessTarget}
+              previewing={previewing}
+            />
+          )}
           <ChartRenderer
             key={xAxisKey}
             ref={chartRendererRef}

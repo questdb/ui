@@ -58,6 +58,7 @@ type Props = {
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
   onYieldFocus: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const CellBottomContent: React.FC<Props> = ({
@@ -70,6 +71,7 @@ export const CellBottomContent: React.FC<Props> = ({
   onConfigChange,
   onRetryUnmountWhileFocused,
   onYieldFocus,
+  resultFreshnessTarget,
 }) => {
   const { setActiveStatement, cancelQuery, reRunResultAt } =
     useNotebookActions()
@@ -150,6 +152,7 @@ export const CellBottomContent: React.FC<Props> = ({
         refreshIntervalMs={refreshIntervalMs}
         onConfigChange={onConfigChange}
         onRetryUnmountWhileFocused={onRetryUnmountWhileFocused}
+        resultFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
       <ChartPlaceholder />
@@ -183,6 +186,7 @@ export const CellBottomContent: React.FC<Props> = ({
         highlightConfig={cell.highlightConfig}
         cellColumns={cellColumns}
         refreshIntervalMs={refreshIntervalMs}
+        previewFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
       <GridShimmer

@@ -97,6 +97,7 @@ const mount = async (
     >
   > = {},
   chrome?: React.ReactNode,
+  restoredAt?: number[],
 ) => {
   const value = statements.join("; ")
   const id = await db.buffers.add(
@@ -104,11 +105,35 @@ const mount = async (
       label: "Statement results",
       position: 0,
       notebookViewState: {
-        cells: [{ id: CELL_ID, position: 0, value, autoRefresh: false }],
+        notebookMode: restoredAt ? "preview" : undefined,
+        cells: [
+          {
+            id: CELL_ID,
+            position: 0,
+            value,
+            autoRefresh: false,
+            lastRunStatus: restoredAt ? "success" : undefined,
+          },
+        ],
       },
     }),
   )
   await db.editor_settings.add({ key: "activeBufferId", value: id })
+  if (restoredAt) {
+    await db.notebook_results.put({
+      bufferId: id,
+      cellId: CELL_ID,
+      savedAt: restoredAt[0],
+      results: statements.map((query, i) => ({
+        type: "dql",
+        query,
+        columns: [{ name: "n", type: "INT" }],
+        dataset: [[i === 0 ? 11 : 22]],
+        count: 1,
+        fetchedAt: restoredAt[i],
+      })),
+    })
+  }
   const server = holdServer()
   // Adapt the held transport's rows so a wrong selection is visible in the grid.
   const raw = server.quest.queryRaw.bind(server.quest)
@@ -152,7 +177,7 @@ const mount = async (
       </LocalStorageProvider>
     </ServerConnection>,
   )
-  await screen.findByRole("button", { name: "Preview" })
+  await screen.findByRole("button", { name: restoredAt ? "Edit" : "Preview" })
   return { id, server, value }
 }
 
@@ -329,6 +354,46 @@ it.each([
     expect(server.queries).toEqual(statements)
   },
 )
+
+it("shows the selected restored grid's fetch time on the Preview clock", async () => {
+  // Given two old results restored with auto-refresh off and different fetch times.
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US"])
+  const dates = ["2020-04-02T07:08:09.000Z", "2020-04-03T14:22:33.000Z"]
+  const { server } = await mount(
+    [READ_A, READ_B],
+    {},
+    undefined,
+    dates.map(Date.parse),
+  )
+  let lastRefresh = ""
+  for (const [i, sql] of [READ_A, READ_B].entries()) {
+    // When switching the result tab, including in Fullscreen.
+    if (i === 1)
+      fireEvent.click(screen.getByRole("button", { name: "Fullscreen" }))
+    fireEvent.click(await screen.findByRole("tab", { name: sql }))
+    expect(
+      await screen.findByRole("gridcell", { name: i === 0 ? "11" : "22" }),
+    ).toBeVisible()
+
+    // Then the clock dates the rows being displayed, not this session.
+    const clock = screen.getByRole("button", { name: "Last refresh" })
+    expect(clock.closest(".cell-toolbar")).toBeInTheDocument()
+    expect(clock.closest("time")).toHaveAttribute("datetime", dates[i])
+    expect(clock).toHaveTextContent(/^$/)
+    fireEvent.focus(clock)
+    const tooltip = await screen.findByRole("tooltip")
+    const prefix =
+      i === 0 ? "Last refresh: Apr 2, 2020 " : "Last refresh: Apr 3, 2020 "
+    expect(tooltip.textContent).toContain(prefix)
+    lastRefresh = tooltip.textContent!.slice(prefix.length)
+    fireEvent.blur(clock)
+  }
+  // The same result in Edit uses the same time, timezone and locale format.
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+  expect(await screen.findByRole("gridcell", { name: "22" })).toBeVisible()
+  expect(await screen.findByText(`[${lastRefresh}]`)).toBeVisible()
+  expect(server.queries).toEqual([])
+})
 
 it.each([
   { name: "a single statement", statements: [READ_EMPTY] },

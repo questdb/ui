@@ -1,4 +1,5 @@
 import React, { useEffect } from "react"
+import { ResultFreshness } from "../cells/ResultFreshness"
 import styled from "styled-components"
 import { ResultGridPanel } from "./ResultGridPanel"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
@@ -48,6 +49,7 @@ type Props = {
   highlightConfig: HighlightConfig | undefined
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
+  previewFreshnessTarget?: HTMLElement | null
 }
 
 export const InlineResultTable: React.FC<Props> = ({
@@ -67,12 +69,15 @@ export const InlineResultTable: React.FC<Props> = ({
   highlightConfig,
   cellColumns,
   refreshIntervalMs,
+  previewFreshnessTarget,
 }) => {
   const previewing = useNotebookMode() === "preview"
   const activeSlot = slots[activeSlotIndex] ?? slots[0]
   const activeResult = activeSlot?.result
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
+  const previewFetchedAt =
+    previewing && hasGrid ? activeSlot.fetchedAt : undefined
   const previewNotice = previewing && hasGrid ? activeResult.notice : undefined
   const previewTruncation =
     previewing && hasGrid
@@ -113,6 +118,12 @@ export const InlineResultTable: React.FC<Props> = ({
 
   return (
     <Wrapper>
+      {previewFreshnessTarget && previewFetchedAt !== undefined && (
+        <ResultFreshness
+          fetchedAt={previewFetchedAt}
+          target={previewFreshnessTarget}
+        />
+      )}
       {slots.length > 1 && (
         <TabBar
           cellId={cellId}

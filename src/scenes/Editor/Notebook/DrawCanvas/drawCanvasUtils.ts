@@ -1,7 +1,7 @@
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
-import { hasPendingResult } from "../statementIdentity"
+import { hasPendingResult, statementKeysFor } from "../statementIdentity"
 import { normalizeQueryText } from "../../Monaco/utils"
 import type { ChartConfig, QueryChart } from "../CellChart/chartTypes"
 import type {
@@ -98,6 +98,29 @@ export const toChartResult = (
     results: successResults(result.results.map(toExecResult)),
     hadError: result.results.some((r) => r.type === "error"),
   }
+}
+
+// A fresh series must not make an older series on the same chart look fresh.
+export const oldestPlottedFetchTime = (
+  frame: CellResult,
+  queries: string[],
+  plotted: number[],
+  verifiedAt: ReadonlyMap<string, number> | undefined,
+): number | undefined => {
+  const keys = statementKeysFor(queries)
+  let oldest: number | undefined
+  for (const index of plotted) {
+    const result = frame.results[index]
+    if (result?.type !== "dql") return undefined
+    const verified = verifiedAt?.get(keys[index])
+    const fetchedAt =
+      verified === undefined
+        ? result.fetchedAt
+        : Math.max(result.fetchedAt ?? verified, verified)
+    if (fetchedAt === undefined || !Number.isFinite(fetchedAt)) return undefined
+    oldest = oldest === undefined ? fetchedAt : Math.min(oldest, fetchedAt)
+  }
+  return oldest
 }
 
 export const resultsEquivalent = (

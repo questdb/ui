@@ -78,6 +78,47 @@ const renderToolbar = () =>
     />,
   )
 
+it.each(["standard", "expanded"] as const)(
+  "keeps chart settings ahead of refresh and exposes the timestamp at the %s width",
+  async (tier) => {
+    // Given an Edit chart whose renderer can supply a last-refresh timestamp.
+    const freshnessRef = vi.fn((target: HTMLDivElement | null) => {
+      if (target) target.textContent = "Last refresh: 2026-12-08 22:34:12 UTC"
+    })
+    renderComponent(
+      <CellToolbar
+        cellId="c1"
+        cell={{ ...cell, mode: "draw" }}
+        cellIndex={0}
+        totalCells={1}
+        layoutMode="list"
+        isMaximized={false}
+        toolbarTier={tier}
+        chartFreshnessRef={freshnessRef}
+        inline
+      />,
+    )
+
+    // When the reader opens More actions.
+    await openMoreActions()
+
+    // Then refresh information follows chart settings and is not actionable.
+    const settings = screen.getByRole("menuitem", { name: "Chart settings" })
+    const label = "Last refresh: 2026-12-08 22:34:12 UTC"
+    const timestamp = screen.getByText(label)
+    if (tier === "standard") {
+      const auto = autoRefreshItem()
+      const refresh = screen.getByRole("menuitem", { name: "Refresh now" })
+      expect(settings.nextElementSibling).toBe(auto)
+      expect(auto.nextElementSibling).toBe(refresh)
+      expect(refresh.nextElementSibling).toBe(timestamp)
+    } else {
+      expect(settings.nextElementSibling).toBe(timestamp)
+    }
+    expect(screen.queryByRole("menuitem", { name: label })).toBeNull()
+  },
+)
+
 const openMoreActions = () =>
   userEvent.click(screen.getByRole("button", { name: "More actions" }))
 const autoRefreshItem = () =>

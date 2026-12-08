@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from "react"
+import React, { useMemo, useRef, useState } from "react"
 import type { AutoRefresh, NotebookCell } from "../../../../store/notebook"
 import {
   SPLIT_HANDLE_PX,
@@ -45,6 +45,8 @@ const PreviewCellInner = ({
   })
   const scrollable = isFocused || isMaximized
   const headerRef = useRef<HTMLDivElement>(null)
+  const [freshnessTarget, setFreshnessTarget] =
+    useState<HTMLSpanElement | null>(null)
   const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
   const contentMode = useCellContentMode(cell.id)
   const resultStatus = useCellResultStatus(cell.id)
@@ -78,6 +80,7 @@ const PreviewCellInner = ({
         isMaximized={isMaximized}
         isRunning={isRunning}
         headerRef={headerRef}
+        freshnessRef={setFreshnessTarget}
       />
       {showsSql && (
         <ReadOnlyCellSql
@@ -115,6 +118,7 @@ const PreviewCellInner = ({
             onConfigChange={noop}
             onRetryUnmountWhileFocused={noop}
             onYieldFocus={noop}
+            resultFreshnessTarget={freshnessTarget}
           />
         </BottomSlot>
       )}
