@@ -30,24 +30,14 @@ export type MonitoringSource = {
 export type MonitoringTemplateValues = {
   // The target name as a quoted SQL string literal.
   targetSql: string
-  // The target name as a markdown code span.
-  targetName: string
   // Clamped chart windows for 1-minute and 5-second buckets.
   window1m: string
   window5s: string
-  // The most buckets a chart holds, and the minutes a 5-second chart covers,
-  // formatted for prose.
-  maxBuckets: string
-  maxMinutes5s: string
-  // Why a view's refresh charts and incidents are left out (telemetry is
-  // off, or its setting unknown); unset when they are shown.
-  hiddenRefreshReason?: string
 }
 
 export type MonitoringCellTemplate = {
   name: string
   value: string
-  type?: "markdown"
   row: number
   x: number
   w: number

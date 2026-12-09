@@ -39,6 +39,8 @@ const partsOf = (
   settings: {},
   maximizedCellId: null,
   focusedCellId: null,
+  notebookMode: "edit",
+  fullscreen: false,
   ...overrides,
 })
 
@@ -343,6 +345,25 @@ describe("setCellLayoutTransition", () => {
 })
 
 describe("applyNotebookStateTransition", () => {
+  it("keeps the notebook in Preview and Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const parts = partsOf([cell("a"), cell("b")], {
+      notebookMode: "preview",
+      fullscreen: true,
+    })
+
+    // When an agent replaces the cells with a full-state apply
+    const out = applyNotebookStateTransition(
+      parts,
+      { cells: [{ id: "a", value: "SELECT 2" }] },
+      unrequested,
+    )
+
+    // Then the notebook stays as the user shows it
+    expect(out.parts.notebookMode).toBe("preview")
+    expect(out.parts.fullscreen).toBe(true)
+  })
+
   it("carries every dropped cell in cleanup.cellIds for post-commit removal", () => {
     // Given a three-cell notebook
     const parts = partsOf([cell("a"), cell("b"), cell("c")])

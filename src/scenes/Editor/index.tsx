@@ -39,6 +39,7 @@ import { usePendingDiffEscape } from "./usePendingDiffEscape"
 import Monaco from "./Monaco"
 import { Tabs } from "./Monaco/tabs"
 import { useEditor } from "../../providers/EditorProvider"
+import { ExampleDashboardLoading } from "../../providers/EditorProvider/ExampleDashboardLoading"
 import {
   useAIConversation,
   useActiveConversationMessages,
@@ -66,6 +67,7 @@ import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { getLastTurnWithUnactionedDiff } from "../../utils/ai/turnView"
 import { getMonacoThemeName } from "../../utils/monacoInit"
 import { useSharedNotebookLink } from "./useSharedNotebookLink"
+import { ConsoleChrome } from "../Layout/fullscreen"
 
 type Props = Readonly<{
   style?: CSSProperties
@@ -180,8 +182,13 @@ const Editor = ({
 }: Props & { innerRef: Ref<HTMLDivElement> }) => {
   const theme = useTheme()
   const dispatch = useDispatch()
-  const { activeBuffer, addBuffer, cleanupExecutionRefs, executionRefs } =
-    useEditor()
+  const {
+    activeBuffer,
+    pendingDashboardTitle,
+    addBuffer,
+    cleanupExecutionRefs,
+    executionRefs,
+  } = useEditor()
   const hasSharedNotebookLink = useSharedNotebookLink()
   const {
     chatWindowState,
@@ -348,7 +355,9 @@ const Editor = ({
     <EditorPaneWrapper ref={innerRef} {...rest}>
       <NotebookWorkspaceBridge />
       <EditorLeftPane>
-        <Tabs />
+        <ConsoleChrome>
+          <Tabs />
+        </ConsoleChrome>
         {isPreviewingClosedTab && <PreviewBar />}
         <EditorContent>
           <EditorPane $readOnly={isPreviewingClosedTab}>
@@ -488,15 +497,21 @@ const Editor = ({
               {activeBuffer.metricsViewState && (
                 <Metrics key={activeBuffer.id} />
               )}
-              {activeBuffer.notebookViewState && (
-                <Notebook
-                  key={`${activeBuffer.id}:${activeBuffer.archived ? "archived" : "live"}`}
-                />
+              {pendingDashboardTitle !== undefined ? (
+                <ExampleDashboardLoading title={pendingDashboardTitle} inPane />
+              ) : (
+                activeBuffer.notebookViewState && (
+                  <Notebook
+                    key={`${activeBuffer.id}:${activeBuffer.archived ? "archived" : "live"}`}
+                  />
+                )
               )}
-              <Notifications
-                onClearNotifications={handleClearNotifications}
-                targetBufferId={targetNotificationsBufferId}
-              />
+              <ConsoleChrome>
+                <Notifications
+                  onClearNotifications={handleClearNotifications}
+                  targetBufferId={targetNotificationsBufferId}
+                />
+              </ConsoleChrome>
             </ReadOnlyGuard>
           </EditorPane>
           {isPreviewingClosedTab && <ReadOnlyOverlay />}

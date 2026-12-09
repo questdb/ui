@@ -51,10 +51,6 @@ import {
 import { promoteActivePreview } from "../../utils/buffers/previewPromotion"
 import { appendQueryTarget } from "../../utils/buffers/appendQueryTarget"
 import { tabLimitReachedMessage } from "../../utils/buffers/tabLimit"
-import {
-  fetchExampleDashboard,
-  type ExampleDashboardContent,
-} from "../../utils/examples/exampleDashboards"
 import type { ExampleDashboard } from "../SettingsProvider/types"
 import { useSettings } from "../SettingsProvider/context"
 import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
@@ -63,7 +59,10 @@ import {
   clearExampleLinkParams,
   planExampleStartup,
 } from "../../utils/examples/exampleLink"
-import { examplePersonalizationReason } from "../../utils/examples/examplePersonalization"
+import {
+  examplePersonalizationReason,
+  notebookExampleDefinitionChanged,
+} from "../../utils/examples/examplePersonalization"
 import { findOpenExampleCopy } from "../../utils/examples/findOpenExampleCopy"
 import { findRunAllNotebook } from "../../utils/notebooks/runAllNotebook"
 import { stripCellResults } from "../../scenes/Editor/Notebook/notebookUtils"
@@ -81,6 +80,11 @@ import {
 } from "../../store/buffers"
 import { toast } from "../../components/Toast"
 import { ExampleDashboardLoading } from "./ExampleDashboardLoading"
+import {
+  fetchExampleDefinition,
+  refreshStoredDashboard,
+  type StoredDashboardSource,
+} from "./refreshStoredExamples"
 import {
   createNotebookOpeners,
   exampleErrorMessage,
@@ -111,6 +115,7 @@ import {
   noteNotebookOpening,
   noteNotebookRemoval,
   releaseArchivedBuffer,
+  setNotebookFullscreen,
   withBoundNotebookReadOnly,
 } from "../../utils/notebooks/notebookController"
 import { enqueueBufferTask } from "../../utils/notebooks/notebookBufferQueue"
@@ -178,6 +183,7 @@ export type EditorContext = {
   setTabsDisabled: (disabled: boolean) => void
   buffers: Buffer[]
   activeBuffer: Buffer
+  pendingDashboardTitle?: string
   // The tab on screen and the script lock as the latest switch and lock left
   // them, before React renders them into activeBuffer and tabsDisabled. Code
   // that decides after an await reads these: a switch or a script that
@@ -284,6 +290,7 @@ const defaultValues = {
   setTabsDisabled: () => undefined,
   buffers: [],
   activeBuffer: fallbackBuffer,
+  pendingDashboardTitle: undefined,
   getActiveBuffer: () => fallbackBuffer,
   getActiveBufferId: () => fallbackBuffer.id,
   getTabsDisabled: () => false,
@@ -319,10 +326,6 @@ const defaultValues = {
   cleanupExecutionRefs: () => undefined,
   highlightQuery: () => Promise.resolve(false),
 }
-
-type ExampleFetchResult =
-  | { ok: true; content: ExampleDashboardContent }
-  | { ok: false; error: unknown }
 
 const isPendingImportDeletion = (buffer: Buffer) =>
   (buffer as Record<string, unknown>)._markedForDeletion === true
@@ -488,6 +491,13 @@ const ActiveBufferSummaryContext = createContext<ActiveBufferSummary>({
   canRerunResult: false,
 })
 
+const trackFullscreenLink = (notebookId: number) =>
+  void trackEvent(ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE, {
+    notebookId,
+    fullscreen: true,
+    trigger: "link",
+  })
+
 export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -563,10 +573,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Showcase deployments open the first example dashboard for a first-time
   // visitor, so the first paint is live charts rather than an empty editor.
-  // The file is fetched the moment the provider mounts, in parallel with the
-  // IndexedDB read, and the tab is created before the first render below.
-  // Decided once per browser, on the first load: after that the visitor's own
-  // tabs decide.
+  // SettingsProvider mounts us only after the configuration has loaded.
   const { consoleConfig } = useSettings()
   const [exampleLink] = useState(() =>
     readExampleLink({
@@ -576,14 +583,16 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     }),
   )
   const startupExample = exampleLink.fetchExample
-  const autoOpenRef = useRef<Promise<ExampleFetchResult> | null>(null)
-  if (autoOpenRef.current === null && startupExample) {
-    autoOpenRef.current = fetchExampleDashboard(startupExample.path).then(
-      (content): ExampleFetchResult => ({ ok: true, content }),
-      (error: unknown): ExampleFetchResult => ({ ok: false, error }),
-    )
-  }
-  const [autoOpenedId, setAutoOpenedId] = useState<number | null>(null)
+  const checkedDashboardIds = useRef(new Set<number>())
+  const [pendingDashboardRuns, setPendingDashboardRuns] = useState<number[]>([])
+  const dashboardChecks = useRef(new Map<number, Promise<boolean>>())
+  const [checkingDashboards, setCheckingDashboards] = useState(
+    () => new Map<number, string>(),
+  )
+  const pendingDashboardTitle =
+    typeof activeBuffer.id === "number" && !activeBuffer.isTemporary
+      ? checkingDashboards.get(activeBuffer.id)
+      : undefined
   // The first example is being fetched for a first-time visitor: a spinner
   // stands in for the console until the tab exists or the fetch fails.
   const [loadingFirstExample, setLoadingFirstExample] = useState(false)
@@ -601,14 +610,92 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   // A notebook whose example is no longer configured (the operator removed or
   // renamed it) becomes a regular notebook: listed with the user's tabs and
   // kept in history when closed.
-  const exampleIds = useMemo(
+  const examplesById = useMemo(
     () =>
-      new Set(
+      new Map(
         hasExampleDashboards(consoleConfig)
-          ? consoleConfig.exampleDashboards.map((example) => example.id)
+          ? consoleConfig.exampleDashboards.map((example) => [
+              example.id,
+              example,
+            ])
           : [],
       ),
     [consoleConfig],
+  )
+  const dashboardToCheck = useCallback(
+    (buffer: Buffer): StoredDashboardSource | undefined => {
+      if (
+        buffer.templateId === undefined ||
+        buffer.id === undefined ||
+        !buffer.notebookViewState ||
+        buffer.archived ||
+        buffer.isTemporary ||
+        checkedDashboardIds.current.has(buffer.id)
+      )
+        return
+      if (buffer.monitoring && isMonitoringDashboard(buffer))
+        return { monitoring: buffer.monitoring.target }
+      const example = examplesById.get(buffer.templateId)
+      if (example) return { example }
+    },
+    [examplesById],
+  )
+  const prepareDashboard = useCallback(
+    (buffer: Buffer, source: StoredDashboardSource, fullscreen = false) => {
+      const id = buffer.id as number
+      const inFlight = dashboardChecks.current.get(id)
+      if (inFlight) return inFlight
+
+      const title = "example" in source ? source.example.title : buffer.label
+      setCheckingDashboards((checks) => new Map(checks).set(id, title))
+      const stillActive = () =>
+        activeBufferRef.current.id === id &&
+        !activeBufferRef.current.isTemporary
+      const ready = refreshStoredDashboard(id, source)
+        .catch((error) => {
+          console.warn("Could not restore the dashboard:", error)
+          return { buffer, updated: undefined }
+        })
+        .then(async ({ buffer: current, updated }) => {
+          checkedDashboardIds.current.add(id)
+          if (updated) setPendingDashboardRuns((ids) => [...ids, id])
+          if (!stillActive()) return false
+
+          if (!current || current.archived) {
+            // Another window can close the tab during the check. Do not
+            // mount the stale copy or reclaim a tab the user switched away from.
+            const next = (await loadStoredBuffers()).find(
+              (tab) => tab.id !== id && !tab.archived,
+            )
+            if (next?.id !== undefined && stillActive()) {
+              await bufferStore.setActiveId(next.id, id)
+              if (stillActive()) {
+                activeBufferRef.current = next
+                setActiveBufferState(next)
+              }
+            }
+            return false
+          }
+          if (fullscreen && current.templateId === buffer.templateId) {
+            trackFullscreenLink(id)
+            void setNotebookFullscreen(id, true).catch(() => undefined)
+          }
+          activeBufferRef.current = current
+          setActiveBufferState(current)
+          return true
+        })
+        .finally(() => {
+          dashboardChecks.current.delete(id)
+          setCheckingDashboards((checks) => {
+            const next = new Map(checks)
+            next.delete(id)
+            return next
+          })
+        })
+      dashboardChecks.current.set(id, ready)
+      return ready
+    },
+    [],
   )
   useEffect(() => {
     if (!rawBuffers) return
@@ -616,22 +703,27 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       (buffer) =>
         typeof buffer.id === "number" &&
         buffer.templateId !== undefined &&
-        !exampleIds.has(buffer.templateId) &&
+        !examplesById.has(buffer.templateId) &&
         !isMonitoringDashboard(buffer),
     )
     if (stale.length === 0) return
     void db
       .transaction("rw", db.buffers, async () => {
         for (const buffer of stale) {
-          await db.buffers.update(buffer.id as number, {
-            templateId: undefined,
-          })
+          const id = buffer.id as number
+          const current = await db.buffers.get(id)
+          if (
+            current &&
+            current.templateId === buffer.templateId &&
+            !isMonitoringDashboard(current)
+          )
+            await db.buffers.update(id, { templateId: undefined })
         }
       })
       .catch((error: unknown) => {
         console.error("Could not detach removed example dashboards:", error)
       })
-  }, [rawBuffers, exampleIds])
+  }, [rawBuffers, examplesById])
 
   useSchemaCompletionProvider(loadedMonaco)
 
@@ -640,8 +732,11 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [])
 
   const setActiveBuffer = useCallback<EditorContext["setActiveBuffer"]>(
-    (buffer, options) => {
-      const switchBuffer = async () => {
+    (requestedBuffer, options) => {
+      const switchBuffer = async (): Promise<
+        boolean | { ready: Promise<boolean> }
+      > => {
+        const buffer = requestedBuffer
         const canActivate = options?.canActivate
         // A Run gesture belongs to this activation only. Reopening the
         // notebook later must never replay its SQL.
@@ -666,17 +761,21 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               buffer.id === currentActiveBufferId &&
               activeBufferRef.current.id === buffer.id
             ) {
+              const ready = dashboardChecks.current.get(buffer.id)
+              if (ready && !options?.notebookBatch) return { ready }
               // The open notebook takes a new batch at once, which would stop
               // the script holding the tabs.
               if (options?.notebookBatch && tabsDisabledRef.current)
                 return false
-              activeBufferRef.current = buffer
-              setActiveBufferState(buffer)
+              if (!ready) {
+                activeBufferRef.current = buffer
+                setActiveBufferState(buffer)
+              }
               if (options?.notebookBatch) {
                 queueNotebookBatch()
                 setNotebookBatchQueued((count) => count + 1)
               }
-              return true
+              return ready ? { ready } : true
             }
           }
 
@@ -732,6 +831,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               activeBufferId: buffer.id,
             }
           }
+          const dashboard = dashboardToCheck(buffer)
+          const ready = dashboard
+            ? prepareDashboard(buffer, dashboard)
+            : undefined
           activeBufferRef.current = buffer
           focusEditorOnMountRef.current = options?.focus !== false
           setActiveBufferState(buffer)
@@ -765,7 +868,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               editorRef.current.focus()
             }
           }
-          return true
+          return ready ? { ready } : true
         } catch (e) {
           if (canActivate) throw e
           console.warn("Error setting active buffer:", e)
@@ -777,9 +880,13 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         () => undefined,
         () => undefined,
       )
-      return request
+      // The tab switch is committed; don't keep the switch queue locked
+      // behind a definition fetch. Callers may still await the content.
+      return request.then((result) =>
+        typeof result === "boolean" ? result : result.ready,
+      )
     },
-    [],
+    [dashboardToCheck, prepareDashboard],
   )
 
   const takeNotebookBatch = useCallback((bufferId: number) => {
@@ -895,6 +1002,20 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       const { buffer, count, reused } = added
+      // A concurrent open may already have saved the definition we just fetched.
+      if (
+        buffer.id !== undefined &&
+        buffer.templateId !== undefined &&
+        (!reused ||
+          (buffer.label === newBuffer?.label &&
+            buffer.notebookViewState &&
+            newBuffer.notebookViewState &&
+            !notebookExampleDefinitionChanged(
+              buffer.notebookViewState,
+              newBuffer.notebookViewState,
+            )))
+      )
+        checkedDashboardIds.current.add(buffer.id)
       if (!reused) {
         void trackEvent(ConsoleEvent.TAB_ADD, {
           type: bufferTypeOf(newBuffer ?? {}),
@@ -973,23 +1094,36 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     if (ranOnce.current || !buffers || !activeBufferId) return
     ranOnce.current = true
 
-    const activateStored = () => {
-      const buffer =
-        buffers.find((buffer) => buffer.id === activeBufferId) ?? buffers[0]
-      const activeBuffers = buffers.filter((b) => !b.archived)
-      const nextBuffer = buffer.archived
-        ? (activeBuffers[0] ?? fallbackBuffer)
-        : buffer
-      activeBufferRef.current = nextBuffer
-      setActiveBufferState(nextBuffer)
-      // The stored id can point at a closed tab (the page was reloaded during
-      // its preview). Store the tab actually shown, or the next switch to the
-      // closed tab is taken for a no-op and keeps this tab's editor model.
-      if (
-        typeof nextBuffer.id === "number" &&
-        nextBuffer.id !== activeBufferId
-      ) {
-        void bufferStore.setActiveId(nextBuffer.id)
+    const stored = buffers.find((buffer) => buffer.id === activeBufferId)
+    const restored =
+      (stored && !stored.archived
+        ? stored
+        : buffers.find((buffer) => !buffer.archived)) ?? fallbackBuffer
+    const activate = (buffer: Buffer) => {
+      activeBufferRef.current = buffer
+      setActiveBufferState(buffer)
+      if (buffer.id !== undefined && buffer.id !== activeBufferId)
+        void bufferStore.setActiveId(buffer.id)
+    }
+    const restore = (buffer: Buffer, fullscreen = false) => {
+      const finish = (copy: Buffer) => {
+        if (
+          fullscreen &&
+          copy.templateId === buffer.templateId &&
+          copy.id === buffer.id &&
+          copy.id !== undefined
+        ) {
+          trackFullscreenLink(copy.id)
+          void setNotebookFullscreen(copy.id, true).catch(() => undefined)
+        }
+        activate(copy)
+      }
+      const dashboard = dashboardToCheck(buffer)
+      if (dashboard) {
+        void prepareDashboard(buffer, dashboard, fullscreen)
+        activate(buffer)
+      } else {
+        finish(buffer)
       }
     }
 
@@ -999,31 +1133,21 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       if (startup.error) toast.error(startup.error)
       if (startup.markAutoOpened)
         setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
-      activateStored()
+      restore(restored)
       return
     }
     if (startup.kind === "reuse") {
-      const open = startup.buffer
-      activeBufferRef.current = open
-      setActiveBufferState(open)
-      void bufferStore.setActiveId(open.id as number)
       void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
         id: startup.example.id,
         source: "link",
         reused: true,
       })
+      restore(startup.buffer, exampleLink.fullscreen)
       return
     }
-    const pending = autoOpenRef.current
-    if (!pending) {
-      activateStored()
-      return
-    }
-    // First visit on a showcase deployment, or a template link: create the
-    // example tab and make it the active one. A spinner shows while the file is
-    // fetched; a file that cannot be loaded is reported once and the visitor
-    // gets the stored tab. A copy another console tab opened meanwhile is
-    // activated instead of adding a second one.
+
+    // A first visit or a link to a new example loads its definition before
+    // inserting the tab. An existing stored tab remains the fallback.
     const { example, source, markAutoOpened } = startup
     setLoadingFirstExample(true)
     void trackEvent(ConsoleEvent.TAB_PANEL_EXAMPLE_OPEN, {
@@ -1031,43 +1155,36 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
       source,
       reused: false,
     })
-    void pending.then(async (result) => {
-      if (!result.ok) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
-          templateId: example.id,
-          source,
-          outcome: "error",
-        })
-        console.error("Could not load the example dashboard:", result.error)
-        toast.error(exampleErrorMessage(example.title, result.error))
-        if (markAutoOpened)
-          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
-        activateStored()
-        setLoadingFirstExample(false)
-        return
-      }
-      try {
+    void fetchExampleDefinition(example.path)
+      .then(async ({ notebookViewState }) => {
         const added = await addStoredBuffer({
           label: example.title,
-          notebookViewState: result.content.notebookViewState,
+          notebookViewState: exampleLink.fullscreen
+            ? { ...notebookViewState, fullscreen: true }
+            : notebookViewState,
           templateId: example.id,
         })
         if (!added) throw new Error(tabLimitReachedMessage(MAX_TABS))
         const { buffer, reused } = added
         const id = buffer.id as number
+        if (!reused) checkedDashboardIds.current.add(id)
+        if (exampleLink.fullscreen) {
+          trackFullscreenLink(id)
+          if (reused) await setNotebookFullscreen(id, true)
+        }
         await bufferStore.setActiveId(id)
-        if (markAutoOpened)
-          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
         activeBufferRef.current = buffer
         setActiveBufferState(buffer)
-        // The console tab that added the copy runs its cells.
-        if (!reused) setAutoOpenedId(id)
+        if (markAutoOpened)
+          setValue(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+        if (!reused) setPendingDashboardRuns((ids) => [...ids, id])
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
           source,
           outcome: "success",
         })
-      } catch (error) {
+      })
+      .catch((error) => {
         void trackEvent(ConsoleEvent.NOTEBOOK_EXAMPLE_LOAD, {
           templateId: example.id,
           source,
@@ -1075,30 +1192,32 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         })
         console.error("Could not open the example dashboard:", error)
         toast.error(exampleErrorMessage(example.title, error))
-        activateStored()
-      }
-      setLoadingFirstExample(false)
-    })
-  }, [buffers, activeBufferId])
+        restore(restored)
+      })
+      .finally(() => setLoadingFirstExample(false))
+  }, [buffers, activeBufferId, exampleLink, dashboardToCheck, prepareDashboard])
 
-  // The notebook has to be mounted (the provider renders children only once an
-  // active buffer exists and the loading spinner is gone) before its cells can
-  // be run.
+  // Wait for the workspace (including the notebook runtime) to mount before
+  // filling the result panes of new and updated dashboards.
   useEffect(() => {
     if (
+      pendingDashboardTitle ||
       loadingFirstExample ||
-      autoOpenedId === null ||
-      activeBuffer.id !== autoOpenedId
-    ) {
+      activeBuffer === fallbackBuffer ||
+      !pendingDashboardRuns.length
+    )
       return
-    }
-    void runNotebookAutomatically(autoOpenedId)
-    setAutoOpenedId(null)
-  }, [autoOpenedId, activeBuffer.id, loadingFirstExample])
+    for (const id of pendingDashboardRuns) void runNotebookAutomatically(id)
+    setPendingDashboardRuns([])
+  }, [
+    activeBuffer,
+    pendingDashboardTitle,
+    loadingFirstExample,
+    pendingDashboardRuns,
+  ])
 
-  if (loadingFirstExample && startupExample) {
+  if (loadingFirstExample && startupExample)
     return <ExampleDashboardLoading title={startupExample.title} />
-  }
 
   if (!buffers || !activeBufferId || activeBuffer === fallbackBuffer) {
     return null
@@ -1505,7 +1624,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const isTemplate = (target: Buffer) =>
       target.templateId !== undefined &&
-      (exampleIds.has(target.templateId) || isMonitoringDashboard(target))
+      (examplesById.has(target.templateId) || isMonitoringDashboard(target))
     if (isTemplate(buffer)) {
       // Keep the live handle if a tab switch unmounts it while close waits for
       // another removal. Its refs still contain any not-yet-persisted edit.
@@ -1856,6 +1975,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         setTabsDisabled,
         buffers,
         activeBuffer,
+        pendingDashboardTitle,
         getActiveBuffer,
         getActiveBufferId,
         getTabsDisabled,

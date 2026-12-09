@@ -47,6 +47,7 @@ import { AIChatWindowLazy } from "../Editor/AIChatWindow/AIChatWindowLazy"
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
 import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
+import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
   display: flex;
@@ -91,41 +92,48 @@ const Main = styled.div`
 
 const Layout = () => {
   return (
-    <SearchProvider>
-      <EditorProvider>
-        <AIConversationProvider>
-          <AIStatusProvider>
-            <MCPBridgeProvider>
-              <TopBar />
-              <Warnings />
-              <Root>
-                <Main>
-                  <Page>
-                    <Console />
-                  </Page>
-                </Main>
+    <EditorProvider>
+      <AIConversationProvider>
+        <AIStatusProvider>
+          <MCPBridgeProvider>
+            <FullscreenProvider>
+              <SearchProvider>
+                <ConsoleChrome>
+                  <TopBar />
+                  <Warnings />
+                </ConsoleChrome>
+                <Root>
+                  <Main>
+                    <Page>
+                      <Console />
+                    </Page>
+                  </Main>
 
-                <Sidebar align="top">
-                  <AIChatButton />
-                  <TableDetailsButton />
-                  <QueryActivityButton />
-                  <News />
-                  <Help />
-                </Sidebar>
-                <TableDetailsDrawer />
-                <QueryActivityDrawer />
-                <AIChatWindowLazy />
-              </Root>
+                  <ConsoleChrome>
+                    <Sidebar align="top">
+                      <AIChatButton />
+                      <TableDetailsButton />
+                      <QueryActivityButton />
+                      <News />
+                      <Help />
+                    </Sidebar>
+                  </ConsoleChrome>
+                  <TableDetailsDrawer />
+                  <QueryActivityDrawer />
+                  <AIChatWindowLazy />
+                </Root>
 
-              <SideMenu />
-
-              <Footer />
-              <NotebookOnboardingModal />
-            </MCPBridgeProvider>
-          </AIStatusProvider>
-        </AIConversationProvider>
-      </EditorProvider>
-    </SearchProvider>
+                <ConsoleChrome>
+                  <SideMenu />
+                  <Footer />
+                </ConsoleChrome>
+                <NotebookOnboardingModal />
+              </SearchProvider>
+            </FullscreenProvider>
+          </MCPBridgeProvider>
+        </AIStatusProvider>
+      </AIConversationProvider>
+    </EditorProvider>
   )
 }
 

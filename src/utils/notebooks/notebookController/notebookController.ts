@@ -3,7 +3,7 @@ import type {
   AutoRefresh,
   CellType,
   NotebookCell,
-  NotebookSettings,
+  NotebookMode,
   NotebookVariable,
   NotebookViewState,
 } from "../../../store/notebook"
@@ -30,6 +30,7 @@ import {
 import { snapshotResultsHaveMatchingStatement } from "../../../scenes/Editor/Notebook/statementIdentity"
 import { removeNotebookCellLayouts } from "../../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { clearChartZoom } from "../../../scenes/Editor/Notebook/cellVirtualization/chartZoomStore"
+import { clearChartLegends } from "../../../scenes/Editor/Notebook/cellVirtualization/chartLegendStore"
 import {
   deleteCellSnapshot,
   loadCellSnapshot,
@@ -160,8 +161,7 @@ export type NotebookControllerActions = {
     run: (parts: ViewParts) => NotebookTransitionResult<T>,
   ) => Promise<T>
   getCellsSnapshot: () => NotebookCell[]
-  getSettings: () => NotebookSettings
-  getMaximizedCellId: () => string | null
+  readDocument: () => Omit<ViewParts, "cells">
   flushChartSnapshots: () => Promise<void>
 }
 
@@ -188,6 +188,7 @@ export type ApplyNotebookStateRequest = {
   layoutMode?: "list" | "grid" | null
   autoRefreshDefault?: AutoRefresh | null
   maximizedCellId?: string | null
+  notebookMode?: NotebookMode | null
   variables?: NotebookVariable[] | null
   cells: ApplyNotebookStateCellRequest[]
 }
@@ -258,6 +259,7 @@ export const createNotebookController = (
     let withSnapshotsCleared: ((cellIds: string[]) => T) | undefined
     const result = await liveActionsRef.current.applyTransition((parts) => {
       const out = run(parts)
+      if (out.parts === parts) return out
       snapshotEdits = sqlEditsOf(parts.cells, out.parts.cells).filter(
         (edit) => !edit.heldResult,
       )
@@ -287,13 +289,16 @@ export const createNotebookController = (
     kind: "live",
     mutate,
     mutateWithResultStatus,
-    readView: () =>
-      Promise.resolve({
+    readView: () => {
+      const document = liveActionsRef.current.readDocument()
+      return Promise.resolve({
         cells: liveActionsRef.current.getCellsSnapshot(),
-        settings: { ...liveActionsRef.current.getSettings() },
-        maximizedCellId:
-          liveActionsRef.current.getMaximizedCellId() ?? undefined,
-      }),
+        settings: { ...document.settings },
+        maximizedCellId: document.maximizedCellId ?? undefined,
+        notebookMode: document.notebookMode,
+        fullscreen: document.fullscreen,
+      })
+    },
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),
@@ -439,12 +444,14 @@ export const createDexieNotebookController = (
   ): Promise<T> => {
     requireActive()
     requireUnclaimed()
-    const { result, touchedCellId } = await enqueueBufferTask(
+    const { result, touchedCellId, changed } = await enqueueBufferTask(
       bufferId,
       async () => {
         const view = await readNotebookView(bufferId)
-        const out = await produce(partsOf(view))
+        const parts = partsOf(view)
+        const out = await produce(parts)
         requireActive()
+        if (out.parts === parts) return { result: out.result, changed: false }
         const commit = await commitView(bufferId, out.parts)
         if (commit === "deleted") {
           throw notebookGone(bufferId)
@@ -474,6 +481,7 @@ export const createDexieNotebookController = (
             void deleteCellSnapshot(bufferId, cellId).catch(() => undefined)
             removeNotebookCellLayouts(bufferId, cellId)
             clearChartZoom(cellId)
+            clearChartLegends([cellId])
           }
         }
         const outdatedSnapshots = await snapshotsOutdatedBy(
@@ -496,10 +504,11 @@ export const createDexieNotebookController = (
             ? out.withSnapshotsCleared(outdatedSnapshots)
             : out.result,
           touchedCellId: out.touchedCellId,
+          changed: true,
         }
       },
     )
-    if (initiator !== "user") {
+    if (changed && initiator !== "user") {
       emitAgentEdit({ bufferId, cellId: touchedCellId })
     }
     return result

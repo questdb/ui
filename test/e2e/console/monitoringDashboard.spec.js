@@ -61,6 +61,19 @@ const statementsOf = (view) => {
     )
 }
 
+// The dashboard opens in Preview, where a grid shows its rows without the
+// status line above them; an error would still show.
+const expectHealthRow = (name) => {
+  cy.getByDataHook("notebook-cell-result-pane").within(() => {
+    cy.get('[data-hook="grid-row"]', { timeout: 20000 }).should(
+      "have.length",
+      1,
+    )
+    cy.contains(name).should("be.visible")
+  })
+  cy.getByDataHook("error-notification").should("not.exist")
+}
+
 const exec = (sql, limit = "0,5", variables) =>
   cy.request({
     method: "GET",
@@ -152,12 +165,7 @@ describe("monitoring dashboards on a real server", () => {
       .click()
     cy.contains("[data-notebook-cell]", "Live table health", {
       timeout: 20000,
-    }).within(() => {
-      cy.getByDataHook("success-notification", { timeout: 20000 }).should(
-        "be.visible",
-      )
-      cy.contains(TABLE).should("be.visible")
-    })
+    }).within(() => expectHealthRow(TABLE))
   })
 
   for (const [name, kind] of [
@@ -180,16 +188,12 @@ describe("monitoring dashboards on a real server", () => {
         "have.attr",
         "active",
       )
-      // What the user sees first: the live health panel runs and shows the row.
+      // What the user sees first: the dashboard in Preview, and the live
+      // health panel showing the row.
+      cy.getByDataHook("notebook-edit").should("be.visible")
       cy.contains("[data-notebook-cell]", /Live (table|view) health/, {
         timeout: 20000,
-      }).within(() => {
-        cy.getByDataHook("success-notification", { timeout: 20000 }).should(
-          "be.visible",
-        )
-        cy.getByDataHook("error-notification").should("not.exist")
-        cy.contains(name).should("be.visible")
-      })
+      }).within(() => expectHealthRow(name))
 
       // The console sends each panel's statement as written, its variables
       // in the `variables` parameter.
@@ -227,4 +231,110 @@ describe("monitoring dashboards on a real server", () => {
         }
       })
     })
+})
+
+describe("monitoring dashboards opened in the background", () => {
+  const BACKGROUND_TABLE = "integration_wal_preview"
+
+  before(() => {
+    cy.execAdminQuery(`CREATE TABLE ${BACKGROUND_TABLE} AS (
+      SELECT timestamp_sequence(1773577800000000, 1000000) ts, x amount
+      FROM long_sequence(3)
+    ) TIMESTAMP(ts) PARTITION BY DAY WAL`)
+  })
+  after(() => cy.dropTableIfExists(BACKGROUND_TABLE))
+
+  it("preserves the active tab when Table Details closes and View opens the populated dashboard in Preview", () => {
+    // Given a disposable WAL table and a first health read held in the background
+    const table = BACKGROUND_TABLE
+    const dashboard = `${table} · monitoring`
+    const healthQuery = /Suspend reason[\s\S]*integration_wal_preview/
+    // Hold later health reads too: the displayed row must come from the
+    // initial result, not from some refresh that happens after View.
+    let releaseInitial
+    const laterReads = []
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: healthQuery } },
+      (req) => {
+        req.alias = "initialHealth"
+        if (!releaseInitial) {
+          return new Cypress.Promise((resolve) => {
+            releaseInitial = () => {
+              req.continue()
+              resolve()
+            }
+          })
+        }
+        // Don't let a later refresh supply the row before View opens it.
+        return new Cypress.Promise((resolve) => {
+          laterReads.push(() => {
+            req.continue()
+            resolve()
+          })
+        })
+      },
+    )
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      { buffers: [{ label: "Analysis", value: "select 1;" }] },
+    )
+    cy.ensureDataSourcesPanel()
+    cy.expandTables()
+    cy.openDetailsDrawer(table, "table")
+    cy.getByDataHook("table-details-monitoring-dashboard")
+      .should("be.enabled")
+      .click()
+    cy.getByDataHook("table-details-monitoring-dashboard-progress").should(
+      "exist",
+    )
+    cy.wrap(null).should(() => expect(releaseInitial).to.be.a("function"))
+    cy.getEditorTabByTitle(dashboard).should("not.have.attr", "active")
+
+    // When the initiating drawer closes before the result is returned
+    cy.getByDataHook("sidebar-close-button").click()
+    cy.getByDataHook("table-details-drawer").should("not.exist")
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.then(() => releaseInitial())
+    cy.wait("@initialHealth")
+      .its("response.body.dataset.0")
+      .should((row) => {
+        // The console client can request quoted LONGs from QuestDB.
+        expect(
+          row.slice(0, 3).map(String),
+          "database health row",
+        ).to.deep.equal([table, "3", "Running"])
+      })
+
+    // Then exactly one ready toast offers View without stealing focus
+    const ready = `Monitoring dashboard for ${table} is ready.`
+    cy.get(".Toastify", { timeout: 6000 }).should(($toasts) => {
+      const matches = $toasts
+        .find('[role="alert"]')
+        .filter((_, alert) => alert.textContent.includes(ready))
+      expect(matches, "one background dashboard ready toast").to.have.length(1)
+    })
+    cy.getEditorTabByTitle("Analysis").should("have.attr", "active")
+    cy.get("@initialHealth.all").should("have.length", 1)
+    cy.contains('[role="alert"]', ready)
+      .contains("button", /^View$/)
+      .click()
+    cy.getEditorTabByTitle(dashboard).should("have.attr", "active")
+    cy.getByDataHook("notebook-edit").should("be.visible")
+    cy.contains("[data-notebook-cell]", "Live table health")
+      .find('[data-hook="notebook-cell-result-pane"] [data-hook="grid-row"]')
+      .should(($rows) => {
+        expect($rows).to.have.length(1)
+        const values = Array.from(
+          $rows[0].querySelectorAll('[data-hook="grid-cell"]'),
+          (cell) => cell.textContent.trim(),
+        )
+        expect(values.slice(0, 3), "restored health grid").to.deep.equal([
+          table,
+          "3",
+          "Running",
+        ])
+      })
+    cy.then(() => laterReads.forEach((reply) => reply()))
+  })
 })

@@ -20,10 +20,10 @@ export type ResolvedQuery = {
   name?: string
 }
 
-export type ChartGlobals = {
-  xColumn: string | null
-  rightAxis?: ChartConfig["rightAxis"]
-}
+export type ChartGlobals = Pick<
+  ChartConfig,
+  "xColumn" | "fitXAxisToData" | "rightAxis"
+>
 
 type Series = Record<string, unknown>
 
@@ -68,6 +68,29 @@ const toCategoryLabel = (v: unknown): string => {
 
 const extractColumnValues = (dataset: Dataset, idx: number): unknown[] =>
   dataset.map((row) => row[idx])
+
+const numericSeriesData = (
+  rows: Dataset,
+  xIdx: number,
+  yIdx: number,
+  type: ChartType,
+) => {
+  const points = rows.map((row) => [
+    toNumberOrNull(row[xIdx]),
+    toNumberOrNull(row[yIdx]),
+  ])
+  if (type !== "stepArea") return points
+
+  // ECharts extends the last step to the x of a trailing null. Trim only the
+  // edges of this series so gaps between its own points are preserved.
+  let start = 0
+  let end = points.length
+  while (start < end && points[start][1] === null) start++
+  while (end > start && points[end - 1][1] === null) end--
+  return start === 0 && end === points.length
+    ? points
+    : points.slice(start, end)
+}
 
 const resolveSeriesRenderSpec = (type: ChartType) => {
   const isStep = type === "stepLine" || type === "stepArea"
@@ -194,10 +217,7 @@ const buildCartesianSeries = (
           ctx.xMode === "time"
             ? rows.map((row) => [row[xIdx], toNumberOrNull(row[yIdx])])
             : ctx.xMode === "value"
-              ? rows.map((row) => [
-                  toNumberOrNull(row[xIdx]),
-                  toNumberOrNull(row[yIdx]),
-                ])
+              ? numericSeriesData(rows, xIdx, yIdx, q.type)
               : ctx.categoryUnion
                 ? alignRowsToCategoryUnion(rows, xIdx, yIdx, ctx.categoryUnion)
                 : rows.map((row) => toNumberOrNull(row[yIdx]))
@@ -223,10 +243,7 @@ const buildCartesianSeries = (
       ctx.xMode === "time"
         ? q.dataset.map((row) => [row[xIdx], toNumberOrNull(row[yIdx])])
         : ctx.xMode === "value"
-          ? q.dataset.map((row) => [
-              toNumberOrNull(row[xIdx]),
-              toNumberOrNull(row[yIdx]),
-            ])
+          ? numericSeriesData(q.dataset, xIdx, yIdx, q.type)
           : ctx.categoryUnion
             ? alignValuesToCategoryUnion(q, xIdx, yIdx, ctx.categoryUnion)
             : q.dataset.map((row) => toNumberOrNull(row[yIdx]))
@@ -383,6 +400,7 @@ const buildScatterChartOption = (
 export const buildEchartsOption = (
   chart: ChartGlobals,
   queries: ResolvedQuery[],
+  onPlottedQuery?: (index: number) => void,
 ): EChartsOption => {
   const chartText = { fontSize: CHART_FONT_SIZE }
   const axisLabel = { fontSize: CHART_FONT_SIZE, hideOverlap: true }
@@ -400,16 +418,24 @@ export const buildEchartsOption = (
   const anchorCol = anchor.columns.find((c) => c.name === anchor.xColumn)
   const anchorRole = anchorCol ? classifyColumn(anchorCol) : "other"
 
-  if (single && anchor.type === "pie")
-    return buildPieChartOption(anchor, chartText, baseLegend)
-  if (single && anchor.type === "scatter" && anchorRole === "numeric")
-    return buildScatterChartOption(
-      anchor,
-      chartText,
-      baseLegend,
-      axisLabel,
-      axisName,
-    )
+  const singleOption =
+    single && anchor.type === "pie"
+      ? buildPieChartOption(anchor, chartText, baseLegend)
+      : single && anchor.type === "scatter" && anchorRole === "numeric"
+        ? buildScatterChartOption(
+            anchor,
+            chartText,
+            baseLegend,
+            axisLabel,
+            axisName,
+          )
+        : undefined
+  if (singleOption) {
+    const series = singleOption.series
+    if (series && (!Array.isArray(series) || series.length > 0))
+      onPlottedQuery?.(anchor.index)
+    return singleOption
+  }
 
   const xMode: XMode =
     anchorRole === "temporal"
@@ -457,10 +483,13 @@ export const buildEchartsOption = (
 
   const series: Series[] = []
   for (const q of queries) {
-    if (q.type === "candlestick") series.push(...buildCandlestickSeries(q, ctx))
-    else if (q.type === "pie")
-      continue // pie can't share an axis
-    else series.push(...buildCartesianSeries(q, ctx)) // line/area/bar/stackedBar/scatter
+    if (q.type === "pie") continue // pie can't share an axis
+    const plotted =
+      q.type === "candlestick"
+        ? buildCandlestickSeries(q, ctx)
+        : buildCartesianSeries(q, ctx)
+    if (plotted.length > 0) onPlottedQuery?.(q.index)
+    series.push(...plotted)
   }
 
   const overlaidByBars =
@@ -529,6 +558,7 @@ export const buildEchartsOption = (
     axisLabel,
     nameTextStyle: axisName,
   }
+  const fitXAxisToData = chart.fitXAxisToData && anchor.type === "stepArea"
   const xAxis: EChartsOption["xAxis"] =
     xMode === "time"
       ? {
@@ -546,7 +576,14 @@ export const buildEchartsOption = (
             : {}),
         }
       : xMode === "value"
-        ? { type: "value", scale: true, ...xAxisName }
+        ? {
+            type: "value",
+            scale: true,
+            ...xAxisName,
+            // Clear exact bounds if the option is turned off on a mounted chart.
+            min: fitXAxisToData ? "dataMin" : undefined,
+            max: fitXAxisToData ? "dataMax" : undefined,
+          }
         : {
             type: "category",
             data: categoryAxisData,
@@ -573,12 +610,25 @@ export const buildEchartsOption = (
   }
 }
 
+// The legend shows the series the user left shown or hidden.
+export const withLegendSelection = (
+  option: EChartsOption,
+  selected: Record<string, boolean> | undefined,
+): EChartsOption =>
+  selected && option.legend && !Array.isArray(option.legend)
+    ? { ...option, legend: { ...option.legend, selected } }
+    : option
+
 // Every cartesian chart embeds both zoom components, and density only toggles
 // their visibility — never the option's structure, which would remount the
-// chart through its structural key. Wheel zoom arms while marks are merely
+// chart through its structural key. In-plot zoom arms while marks are merely
 // tight (it costs no plot space); the slider costs plot height, so it waits
 // until marks fall under the readable floor. The renderer measures the density
 // from its own width.
+//
+// In-plot zoom never takes a plain wheel, which scrolls the page: a drag
+// selects the range to zoom into, and Ctrl + wheel (a trackpad pinch) zooms.
+// The drag selection is the toolbox's dataZoom feature, its icons hidden.
 export const withZoomDensity = (
   option: EChartsOption,
   density: ChartZoomDensity,
@@ -590,8 +640,20 @@ export const withZoomDensity = (
       ...(option.grid as object),
       bottom: density.slider ? GRID_BOTTOM_WITH_ZOOM : GRID_BOTTOM_NO_ZOOM,
     },
+    toolbox: {
+      show: true,
+      itemSize: 0,
+      showTitle: false,
+      feature: { dataZoom: { yAxisIndex: "none" } },
+    },
     dataZoom: [
-      { type: "inside", disabled: !density.wheel },
+      {
+        type: "inside",
+        disabled: !density.wheel,
+        zoomOnMouseWheel: "ctrl",
+        moveOnMouseWheel: false,
+        moveOnMouseMove: false,
+      },
       {
         type: "slider",
         show: density.slider,

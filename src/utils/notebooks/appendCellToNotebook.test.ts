@@ -55,6 +55,8 @@ describe("appendCellToNotebook", () => {
       },
       maximizedCellId: null,
       focusedCellId: null,
+      notebookMode: "preview",
+      fullscreen: true,
     })
 
     // When a named result-only cell is appended to it
@@ -91,6 +93,8 @@ describe("appendCellToNotebook", () => {
           },
           maximizedCellId: null,
           focusedCellId: null,
+          notebookMode: "preview",
+          fullscreen: true,
         },
         result: "new",
         touchedCellId: "new",

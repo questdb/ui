@@ -88,7 +88,7 @@ const CASES: Array<{
     stored: "a dashboard with an id from before versions",
     buffer: dashboard({ templateId: "monitoring:table" }),
     request: [DASHBOARD_ID, TRADES],
-    reused: false,
+    reused: true,
   },
   {
     stored: "a configured example whose id is the dashboard's",

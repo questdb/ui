@@ -39,10 +39,8 @@ export const MonitoringDashboardAction = ({
     void open(
       {
         target: { kind, name },
-        // The startup read of the telemetry config may have failed: then the
-        // setting is unknown, and the dashboard says so.
+        // Only include telemetry panels when the server confirms it is enabled.
         telemetryEnabled: telemetryConfig?.enabled === true,
-        telemetryUnknown: telemetryConfig === undefined,
         refreshSchedule,
       },
       () => isCurrentTarget(name, kind),

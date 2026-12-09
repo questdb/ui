@@ -130,9 +130,9 @@ auth/SSO, Monaco.
 | Level | Step 2.5 | Discovery roles (cap) | Falsifiers | Gates |
 |---|---|---|---|---|
 | 0 | 2.5f only | parent, inline | parent, inline | typecheck, build |
-| 1 | 2.5a; 2.5e with test code | 1 + ≤2 of 2, 3, 9, 14, 15, 16, 18 | one per candidate | typecheck, build, tests |
-| 2 (default) | all; 2.5b exported only | 1 + ≤4 of 2-12, 14-16, 18 | one for all candidates | typecheck, build, tests |
-| 3 | all | ≤6 of 1-18, as below | one per candidate, rolling pool of 4 | typecheck, build, tests |
+| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate | typecheck, build, tests |
+| 2 (default) | all; 2.5b exported only | Agent 1 + up to 4 of 2–12, 14–16, 18 | one for all candidates | typecheck, build, tests |
+| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 4 | typecheck, build, tests |
 
 - Every level runs Steps 1, 1b, 2, 2.4, 2.5f, 2.6, 3b, 3c and 4; a failing
   typecheck or build in Step 1b ends the review there.
@@ -140,15 +140,27 @@ auth/SSO, Monaco.
   empty/error/NULL, UX, algorithms, tests, standards) and re-tests the 2.5f findings inline, and admits each candidate inline from
   a blank evidence form before drafting severity, fix or prose. Step 3c still
   launches its risk assessors.
-- **Feature changes:** for a `feat` PR (its title type), or without a PR a
-  `feat/…` branch, Agent 18 always runs at levels 1-3, outside the cap.
+- **Required discovery roles:** Agent 1 always runs at levels 1–3. Agent 18
+  also runs for a `feat` PR (by title type), or a `feat/…` branch when there
+  is no PR, and at level 3 when the change alters what a user sees, reads or
+  does. Reserve those slots first; both roles count toward the level's cap.
+- **Other discovery roles:** choose only applicable roles from the level's
+  pool. Agents 2–8, 10, 11, 14 and 15 apply only when their domain is
+  materially affected; Agent 9 when production behavior changes. Agent 13
+  runs only when a distinct adversarial pass is warranted; Agents 16–17
+  follow their test/fix selection rules below. At levels 1–2, Agent 18 can
+  also be selected for relevant user-facing changes that aren't features.
+- **Agent 12 vs. 15:** choose 12 for a changed contract with meaningful
+  unchanged callers at risk, and 15 for a change to notebook engine
+  behavior. If both apply, give them separate slots only when they cover
+  distinct risks and both fit. If they compete for the last slot, prefer
+  12 when the unchanged-caller risk is concrete; otherwise use 15 for the
+  engine risk. A notebook file path alone does not qualify Agent 15.
 - **Level 3** uses Cypress (rung 5) only when a lower rung cannot decide,
-  and headed Chrome (rung 6) only when needed and `--headed` is set. Agent 1
-  always; Agent 18 when the change alters what a user sees, reads or does;
-  Agent 12 for out-of-diff consumers; Agents 2-8, 10, 11, 14, 15 when their
-  domain is touched; Agent 9 when production behavior changes; Agents 16, 17
-  for changed tests or a fix claim; Agent 13 when a separate adversarial pass
-  is warranted. Depth comes from evidence, not agent count.
+  and headed Chrome (rung 6) only when needed and `--headed` is set.
+  Depth comes from producer and reachability evidence and independent
+  falsification, not from agent count. Never fill unused slots just to
+  reach the cap.
 
 Open with "Reviewing <target> at level <N> with <model>, thinking <level>,
 review-pr 2.0". Use client-reported model and effort; if not available say
@@ -160,7 +172,7 @@ Use Claude Code's `Agent` tool with an explicit `subagent_type`: `Explore`
 for discovery, `review-prober` for falsification, `risk-assessor` for risk.
 Use a new named non-fork agent per assignment and retry; never select `fork`,
 resume a child, or send the parent transcript. Use `high` effort for
-Explore and at most `xhigh` for other roles.
+Explore and at most `high` for other roles.
 
 A standalone review needs one agent layer; a cycle needs two. Claude Code
 2.1.325 defaults to three layers and 20 concurrent agents. Check any
@@ -180,8 +192,10 @@ below. Give source and artifact paths as absolute paths; read pinned
 scratch source, not the user's working tree or a moving branch. Never give
 out the private history directory or preload earlier role context.
 
-- **Step 3 discovery:** one static read-only agent per selected role; no
-  probes or edits. Give the saved diff, title and body, 2.4 verdicts,
+- **Step 3 discovery:** one static read-only agent per role selected under
+  "Review level"; no probes or edits. Queue selected roles that do not fit
+  the simultaneous leaf limit and launch them as slots free up. Give the
+  saved diff, title and body, 2.4 verdicts,
   `<RV>/surface.md`, the full Known bug classes, role text and discovery
   directive; Agent 13 gets only its narrower inputs, no map or PR body.
   Give Agent 9 the Vitest coverage after `<RV>/test-run.exit` exists.
@@ -595,11 +609,13 @@ nohup sh -c 'node "$REPO/scripts/with-slots.mjs" 3 -- env TZ=UTC yarn vitest run
 
 Read the uncovered files and lines in the Vitest output and check them
 against the diff. Inspect the tests for meaningful assertions: a line
-running is not proof the behavior was checked. Report only meaningful
-gaps in changed behavior, with the affected path, the consequence if it
-regresses, and the smallest useful test. No coverage table, percentage
-target, or explanation for every uncovered line. Cypress does not count
-toward Vitest coverage. Use the test layers in `web-console-tests`.
+running is not proof the behavior was checked. Report a gap as a finding
+only when it is Critical (below). Moderate and minor gaps go on a
+list-only line; they never enter the fix queue. For a Critical gap, give
+the affected path, the consequence if it regresses, and the smallest
+useful test. No coverage table, percentage target, or explanation for
+every uncovered line. Cypress does not count toward Vitest coverage.
+Use the test layers in `web-console-tests`.
 
 A gap is Critical only if it leaves a reachable path to wrong or lost
 data, an unintended write, a security failure, or a broken console
@@ -614,8 +630,9 @@ For base and probe worktrees, link `node_modules` from `$RV/head` if their
 
 ## Step 3: Change-specific candidate discovery
 
-Launch only roles whose domain the change materially touches, within the
-level's cap. Agent count is never evidence. Inputs: "Native review agents".
+Select discovery roles using the pool, required roles and priorities in
+"Review level". The cap is the total selected for this review, not a
+concurrency limit. Inputs: "Native review agents".
 
 ### Candidate-discovery directive (applies to all agents)
 
@@ -771,9 +788,13 @@ enforce (`Record<keyof T, …>`, `satisfies`).
 
 **Agent 9 — Test coverage.** Compare the Vitest report with the diff and
 read the assertions for materially changed behavior, including the relevant
-2.5d contexts. Flag only meaningful gaps (Step 2.6). A fix needs a test that
-fails without it; for a class fix, prefer a table-driven test over the
-registry. Prefer the cheapest stable layer; use browser tests only for
+2.5d contexts. Report a gap as a finding only when it is Critical (Step
+2.6). Moderate and minor gaps go on a list-only line; they never enter
+the fix queue. A bug fix needs one test that fails without it, or a
+stated `no test, because...`; that reason is valid and is not a finding
+unless the gap is Critical. For a class fix, one `it.each` table over
+the registry, in an existing test file unless none covers the registry.
+Prefer the cheapest stable layer; use browser tests only for
 flows that need them.
 
 **Agent 10 — Accessibility.** Missing ARIA labels on interactive elements;
@@ -824,9 +845,9 @@ or hook plus its callers up two levels) and answer:
 
 Output per callsite, not per failure mode: SAFE / CANDIDATE /
 INSUFFICIENT_EVIDENCE. A CANDIDATE is an atomic hypothesis for Step 3b; it has
-no severity yet. Select this role whenever changed symbols have meaningful
-out-of-diff consumers: small diffs to widely used symbols have the largest
-blast radius.
+no severity yet. This role applies when a changed contract puts meaningful
+out-of-diff consumers at risk. Use the Agent 12 vs. 15 priority in
+"Review level" when slots are limited.
 
 **Agent 13 — Fresh-context adversarial.** Receives ONLY the diff and changed
 file names (no maps, checklist or PR body) and one instruction: "generate a
@@ -865,26 +886,25 @@ and Unicode, dependencies; snapshot caps, truncated snapshots never shown
 complete, snapshot bindings equal its rows'; import/export versioning, round
 trip and duplicate identity; layout persistence; **a full redraw keeps view
 state** (zoom, pan, legend, scroll) across refresh, theme change and
-remount.
+remount. Select for a material notebook engine change, not for its file
+path alone. Use the Agent 12 vs. 15 priority in "Review level".
 
 **Agents 16-17** run only for changed test code or a fix claim; they get the
 diff, the surface map and 2.5e. Tests are not second-class code.
 
-**Agent 16 — Test efficacy and quality.** Vacuous assertions (`expect(true)`,
-self-comparison, `toBeDefined()` where the value is known, empty `waitFor`),
-no assertion; tests that pass without the change (trace symbol to assertion;
-a mock of the code under test counts); happy path only; async mistakes (real
-sleeps or wall-clock assertions instead of fake timers and controllable
-promises, missing `await`/`act`, swallowed rejections, order assumptions);
-unrestored timers, mocks, globals or IndexedDB; DOM rendering where a pure
-function shows it; reinvented helpers (name the 2.5e helper or `it.each`);
-mocks of internal collaborators instead of the boundary; unreadable tests (no
-`// Given`/`// When`/`// Then`, vague names, trivial cases); residue
-(`console.log`, commented code, `.only`, `.skip` without reason).
+**Agent 16 — Test efficacy and quality.** Moderate at most: a test that
+verifies nothing (vacuous assertion, no assertion, passes without the
+change; a mock of the code under test counts); async mistakes (real sleeps,
+missing `await`/`act`, swallowed rejections); unrestored timers, mocks,
+globals or IndexedDB; `.only` or `.skip` without reason. Minor at most:
+style, naming, `// Given`/`// When`/`// Then`, helper reuse, happy-path-only,
+DOM-vs-pure, `console.log` or commented code. Fix a minor by editing the
+test in place; never add a test for it.
 
 **Agent 17 — Regression-test verification.** For a fix claim: per test, the
 production line it depends on and what the assertion does when it is
-reverted. Skip for features and refactors.
+reverted. A stated `no test, because...` is valid and is not a finding
+unless the gap is Critical. Skip for features and refactors.
 
 **Agent 18 — User experience.** Whenever the change alters what a user sees,
 reads or does (UI, copy, defaults, errors, flows, agent-facing tool text).
@@ -935,7 +955,7 @@ difference with no named cost is none.
 
 Merge the outputs into a private **candidate ledger**: atomic propositions,
 deduplicated by proposition plus evidence, dependencies recorded. Then run
-Step 2.5f and add its findings, along with meaningful coverage gaps from
+Step 2.5f and add its findings, along with Critical coverage gaps from
 Step 2.6 and the parent's own candidates. **The ledger is complete before any falsifier
 starts:** every candidate goes into the one fanout. Only a dependent
 proposition a falsifier returns may join later. No prose, severity or fix
@@ -1273,10 +1293,7 @@ exit "$CYPRESS_STATUS"
 ```
 
 Record each `BROWSER_DIR` for cleanup. Each start uses a new database and
-free ports, never a user server. CI runs the console specs with HTTP auth
-on, and specs that log in need it: to match, put
-`QDB_HTTP_USER=admin QDB_HTTP_PASSWORD=quest` in the start command's environment
-(the script's readiness checks send them). The QuestDB process holds 2 slots until
+free ports, never a user server. The QuestDB process holds 2 slots until
 `stop`; preview is weight 0. Falsifiers get URLs and any named artifacts
 read-only, not cache publication access. Remove the temporary build worktrees using the
 same cleanup rules as the other review worktrees.
@@ -1476,15 +1493,17 @@ notebooks or letting an agent work, not the team, CI or release process.
 
 Every completion names its trigger, "user does X → sees Y". A behavioral
 candidate with no evidenced trigger is omitted, not kept as Moderate; static
-standards, maintainability and coverage findings fully established from
-changed source may still be Moderate or Minor.
+standards and maintainability findings fully established from
+changed source may still be Moderate or Minor. Coverage gaps that are
+not Critical are list-only, never findings.
 
 **Moderate:** bounded or developer-facing: a changed-line standards
-violation, a proved weak test, a Moderate gap, a bounded off-path cost, the
+violation, an Agent 16 item at its Moderate cap, a bounded off-path cost, the
 static skeleton of an unexecutable runtime claim. An unreachable runtime
 theory is omitted.
 
-**Minor:** naming, formatting, comment wording.
+**Minor:** naming, formatting, comment wording; an Agent 16 item at its
+Minor cap, fixed by editing the test in place, never by adding a test.
 
 **UX (Agent 18):** **Critical** for a wrong conclusion or lost work
 (misleading data, partial or stale shown as complete or current, failure
@@ -1611,8 +1630,8 @@ for a hostile-input failure.
 ### Tests and coverage
 
 Report the test-gate result and whether Vitest coverage was measured.
-Publish only admitted coverage gaps, under their severity. Do not list
-every uncovered line.
+Publish admitted Critical coverage gaps as findings. Moderate and minor
+gaps go on a list-only line; do not list every uncovered line.
 
 ### Summary
 

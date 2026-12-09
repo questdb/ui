@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from "react"
+import React, { useCallback, useContext, useEffect, useMemo } from "react"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEngine"
@@ -23,7 +23,10 @@ import {
 import { ChartPlaceholder } from "../cellVirtualization/ChartPlaceholder"
 import { GridShimmer } from "../cellVirtualization/GridShimmer"
 import { useCellResultStatus } from "../resultHydration/CellResultHydrationContext"
-import { createResultGridViewportStore } from "../result-table/resultGridViewportStore"
+import {
+  createResultGridViewportStore,
+  ResultGridViewportContext,
+} from "../result-table/resultGridViewportStore"
 import { cellColumnsOf } from "../result-table/highlightConfig"
 import { getQueriesFromText } from "../../Monaco/utils"
 import {
@@ -55,6 +58,7 @@ type Props = {
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
   onYieldFocus: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const CellBottomContent: React.FC<Props> = ({
@@ -67,6 +71,7 @@ export const CellBottomContent: React.FC<Props> = ({
   onConfigChange,
   onRetryUnmountWhileFocused,
   onYieldFocus,
+  resultFreshnessTarget,
 }) => {
   const { setActiveStatement, cancelQuery, reRunResultAt } =
     useNotebookActions()
@@ -87,7 +92,11 @@ export const CellBottomContent: React.FC<Props> = ({
     shallowEqual,
   )
   const resultStatus = useCellResultStatus(cell.id)
-  const viewportStore = useMemo(() => createResultGridViewportStore(), [])
+  // The cell's store outlives this content when the mode switches; a content
+  // rendered outside a cell keeps its own.
+  const ownViewportStore = useMemo(() => createResultGridViewportStore(), [])
+  const viewportStore =
+    useContext(ResultGridViewportContext) ?? ownViewportStore
 
   // Tabs follow the editor's statements; results attach to them by content.
   // A statement with no result renders the neutral "Not run" slot. A frame no
@@ -131,19 +140,19 @@ export const CellBottomContent: React.FC<Props> = ({
 
   useEffect(
     () => () => {
-      viewportStore.clear()
+      ownViewportStore.clear()
     },
-    [viewportStore],
+    [ownViewportStore],
   )
 
   if (cell.mode === "draw") {
     return contentMode === "full" ? (
       <DrawCanvas
         cell={cell}
-        isFocused={isFocused}
         refreshIntervalMs={refreshIntervalMs}
         onConfigChange={onConfigChange}
         onRetryUnmountWhileFocused={onRetryUnmountWhileFocused}
+        resultFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
       <ChartPlaceholder />
@@ -177,6 +186,7 @@ export const CellBottomContent: React.FC<Props> = ({
         highlightConfig={cell.highlightConfig}
         cellColumns={cellColumns}
         refreshIntervalMs={refreshIntervalMs}
+        previewFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
       <GridShimmer

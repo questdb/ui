@@ -354,7 +354,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell data values; no columns/rows/count. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
+    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `notebook_mode` is \"edit\" or \"preview\"; `fullscreen` reports the requested notebook's saved Fullscreen preference, applied when that notebook is active (read-only for agents). `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell data values; no columns/rows/count. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -683,6 +683,10 @@
           "type": ["string", "null"],
           "description": "Shared x-axis column (the first query's). Null preserves."
         },
+        "fit_x_axis_to_data": {
+          "type": ["boolean", "null"],
+          "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves."
+        },
         "queries": {
           "type": ["array", "null"],
           "description": "One config per `;`-split query, index-aligned. Send the FULL array — one entry per statement, never a partial subset: a non-null array REPLACES all per-query configs, so any omitted statement loses its config. A non-empty array whose length ≠ the cell's `;`-split statement count is REJECTED. Null (the whole array) preserves the current config; `[]` resets every statement to inference; a `null` entry infers just that statement.",
@@ -780,7 +784,7 @@
           "required": ["name", "min", "max"]
         }
       },
-      "required": ["buffer_id", "cell_id", "x_column", "queries", "right_axis"]
+      "required": ["buffer_id", "cell_id", "x_column", "fit_x_axis_to_data", "queries", "right_axis"]
     }
   },
   {
@@ -1121,6 +1125,11 @@
           "type": ["string", "null"],
           "description": "Spotlight one cell id, or null to clear. Pass null to clear."
         },
+        "notebook_mode": {
+          "type": ["string", "null"],
+          "enum": ["edit", "preview", null],
+          "description": "How the notebook is shown after this apply: \"edit\" or \"preview\" (read-only, SQL as text, no editing controls). Null preserves current."
+        },
         "variables": {
           "type": ["array", "null"],
           "items": {
@@ -1219,6 +1228,10 @@
                   "x_column": {
                     "type": ["string", "null"]
                   },
+                  "fit_x_axis_to_data": {
+                    "type": ["boolean", "null"],
+                    "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves the setting on an existing chart."
+                  },
                   "queries": {
                     "type": ["array", "null"],
                     "description": "One config per `;`-split query, index-aligned — send the FULL array, exactly one entry per statement (its length must equal the cell's `;`-split statement count, else REJECTED). These entries are the chart's per-query configs in full (apply is a PUT); a `null` entry infers that statement. To keep a chart unchanged, re-send its full config from <notebook_context>.",
@@ -1307,7 +1320,7 @@
                     "required": ["name", "min", "max"]
                   }
                 },
-                "required": ["x_column", "queries", "right_axis"]
+                "required": ["x_column", "fit_x_axis_to_data", "queries", "right_axis"]
               },
               "highlight_config": {
                 "type": ["object", "null"],
@@ -1544,6 +1557,7 @@
         "layout_mode",
         "auto_refresh_default",
         "maximized_cell_id",
+        "notebook_mode",
         "variables",
         "cells"
       ]
@@ -1569,6 +1583,28 @@
         }
       },
       "required": ["buffer_id", "cell_id"]
+    }
+  },
+  {
+    "name": "set_notebook_mode",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": true,
+    "createsNotebook": false,
+    "description": "Show the notebook in \"preview\" (read-only: SQL as text, no editing controls; cells keep their sizes, results keep refreshing) or back in \"edit\". Use preview to present a finished dashboard. The notebook remembers its mode. Your own edits still apply in preview.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["edit", "preview"]
+        }
+      },
+      "required": ["buffer_id", "mode"]
     }
   },
   {

@@ -14,14 +14,19 @@ export const findOpenExampleCopy = (
   buffers: Buffer[],
   templateId: string,
   monitoringTarget?: MonitoringTarget,
-): Buffer | undefined =>
-  buffers.find(
-    (buffer) =>
-      buffer.templateId === templateId &&
-      isMonitoringDashboard(buffer) === (monitoringTarget !== undefined) &&
-      (monitoringTarget === undefined ||
-        (buffer.monitoring?.target.kind === monitoringTarget.kind &&
-          buffer.monitoring.target.name === monitoringTarget.name)) &&
-      !buffer.archived &&
-      !buffer.isTemporary,
+): Buffer | undefined => {
+  const matches = (buffer: Buffer) =>
+    !buffer.archived &&
+    !buffer.isTemporary &&
+    (monitoringTarget === undefined
+      ? !isMonitoringDashboard(buffer) && buffer.templateId === templateId
+      : isMonitoringDashboard(buffer) &&
+        buffer.monitoring?.target.kind === monitoringTarget.kind &&
+        buffer.monitoring.target.name === monitoringTarget.name)
+  // Prefer the current template if a workspace already has multiple copies.
+  return (
+    buffers.find(
+      (buffer) => buffer.templateId === templateId && matches(buffer),
+    ) ?? buffers.find(matches)
   )
+}

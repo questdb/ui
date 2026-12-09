@@ -200,9 +200,17 @@ export const mountNotebook = async (
     actionsRef.current = {
       runCell,
       getCellsSnapshot: () => cellsRef.current,
-      getSettings: () => ({}),
-      getMaximizedCellId: () => null,
-    } as unknown as NotebookControllerActions
+      readDocument: () => ({
+        settings: view.settings ?? {},
+        maximizedCellId: view.maximizedCellId ?? null,
+        focusedCellId: view.focusedCellId ?? null,
+        notebookMode: view.notebookMode ?? "edit",
+        fullscreen: view.fullscreen ?? false,
+      }),
+    } satisfies Pick<
+      NotebookControllerActions,
+      "runCell" | "getCellsSnapshot" | "readDocument"
+    > as NotebookControllerActions
     return null
   }
   // Its runs update it from the controller, outside act, as they do in the

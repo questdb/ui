@@ -43,7 +43,7 @@ export const CELL_BASE_CHROME_PX = 44
 
 // The in-flow editor/result divider (the split ResizeHandle's $doubleView
 // variant) — rendered only when the editor and a bottom slot are both visible.
-const SPLIT_HANDLE_PX = 6
+export const SPLIT_HANDLE_PX = 6
 
 // Monaco's reported content height for an empty editor (one line + padding).
 // The editor auto-grows with content up to the shared pane ceiling and scrolls
@@ -595,6 +595,20 @@ export const computeCellHeights = (
 export const NOTEBOOK_GRID_COLS = 12
 export const NOTEBOOK_GRID_ROW_HEIGHT = 10
 export const NOTEBOOK_GRID_MARGIN_Y = 20
+// Preview tightens the gaps but keeps Edit's row pitch. SQL cells grow into
+// the gap they give up, while auto-sized Markdown uses its own content height.
+export const NOTEBOOK_PREVIEW_GRID_GAP = 8
+export const NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT =
+  NOTEBOOK_GRID_ROW_HEIGHT + NOTEBOOK_GRID_MARGIN_Y - NOTEBOOK_PREVIEW_GRID_GAP
+
+export const previewMarkdownGridRows = (contentHeight: number): number => {
+  // Only the top and bottom border remain. Preview has no drag header.
+  const cardHeight = Math.min(contentHeight, MAX_PANE_HEIGHT_PX) + 2
+  return Math.ceil(
+    (cardHeight + NOTEBOOK_PREVIEW_GRID_GAP) /
+      (NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT + NOTEBOOK_PREVIEW_GRID_GAP),
+  )
+}
 
 export const cellGridBoundsError = (pos: {
   x: number

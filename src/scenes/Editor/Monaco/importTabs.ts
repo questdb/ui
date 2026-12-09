@@ -23,7 +23,7 @@ import {
   type ValidationResult,
 } from "../Notebook/notebookCellSanitizer"
 import { LINE_NUMBER_HARD_LIMIT } from "./index"
-import { MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
+import { isNotebookMode, MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
 import {
   DEFAULT_METRIC_COLOR_TOKEN,
   toMetricColorToken,
@@ -203,6 +203,8 @@ const sanitizeNotebookSettings = (
   const settings: NotebookSettings = {}
   if (item.layoutMode === "list" || item.layoutMode === "grid")
     settings.layoutMode = item.layoutMode
+  if (item.previewMarkdownFillGrid === true)
+    settings.previewMarkdownFillGrid = true
   if (Array.isArray(item.layout)) {
     settings.layout = item.layout.filter((l): l is CellLayoutItem => {
       if (typeof l !== "object" || l === null) return false
@@ -240,6 +242,8 @@ const sanitizeNotebookViewState = (
     cells.some((c) => c.id === item.maximizedCellId)
   )
     state.maximizedCellId = item.maximizedCellId
+  // Fullscreen is how one browser showed the notebook; it is not imported.
+  if (isNotebookMode(item.notebookMode)) state.notebookMode = item.notebookMode
   if (typeof item.settings === "object" && item.settings !== null)
     state.settings = sanitizeNotebookSettings(
       item.settings as Record<string, unknown>,

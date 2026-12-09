@@ -6,6 +6,7 @@ import { matviewTemplate } from "./matviewTemplate"
 import type {
   MonitoringKind,
   MonitoringRefreshSchedule,
+  MonitoringTarget,
   MonitoringTemplateValues,
 } from "./types"
 
@@ -51,55 +52,24 @@ export const monitoringWindowMinutes = (
     : 30
 }
 
-// A fence longer than any backtick run in the text, padded when the text
-// starts or ends with a backtick (CommonMark strips one space on each side).
-const markdownCodeSpan = (text: string): string => {
-  const longestRun = Math.max(
-    0,
-    ...(text.match(/`+/g) ?? []).map((run) => run.length),
-  )
-  const fence = "`".repeat(longestRun + 1)
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : ""
-  return `${fence}${pad}${text}${pad}${fence}`
-}
-
 // Monitoring dashboards exist only for WAL tables and materialized views
 // (always WAL): their history comes from WAL telemetry.
 export const buildMonitoringDashboard = ({
   name,
   kind,
   telemetryEnabled,
-  telemetryUnknown = false,
   refreshSchedule,
 }: {
   name: string
   kind: MonitoringKind
   telemetryEnabled: boolean
-  // The server's telemetry setting could not be read: telemetry panels are
-  // left out, and the dashboard says why without claiming it is disabled.
-  telemetryUnknown?: boolean
   refreshSchedule?: MonitoringRefreshSchedule
 }): NotebookViewState => {
   // Only a view's refresh charts and incidents need enabled telemetry.
-  const refreshHistory = kind === "table" || telemetryEnabled
   const values: MonitoringTemplateValues = {
     targetSql: `'${name.replace(/'/g, "''")}'`,
-    // The name is shown as a code span: its text renders literally, and GFM
-    // autolinking, which runs on decoded text and so ignores backslash
-    // escapes and entities, leaves names such as `www.example.com` or
-    // `ops@example.com` alone.
-    targetName: markdownCodeSpan(name),
     window1m: clampedWindow(MONITORING_MAX_WINDOW_MINUTES),
     window5s: clampedWindow(MONITORING_MAX_5S_WINDOW_MINUTES),
-    maxBuckets: NOTEBOOK_ROW_CAP.toLocaleString("en-US"),
-    maxMinutes5s: MONITORING_MAX_5S_WINDOW_MINUTES.toLocaleString("en-US"),
-    ...(refreshHistory
-      ? {}
-      : {
-          hiddenRefreshReason: telemetryUnknown
-            ? "the server's telemetry setting could not be read"
-            : "telemetry is disabled",
-        }),
   }
   const templates = (
     kind === "matview" ? matviewTemplate(values) : tableTemplate(values)
@@ -108,18 +78,13 @@ export const buildMonitoringDashboard = ({
     return {
       ...createCell(position, template.value),
       name: template.name,
-      type: template.type,
-      topHeight: template.type === "markdown" ? template.height : 176,
+      topHeight: 176,
       topResized: true,
-      ...(template.type === "markdown"
-        ? {}
-        : {
-            bottomHeight: template.height,
-            bottomResized: true,
-            paneView: "result" as const,
-            autoRefresh: template.autoRefresh,
-            highlightConfig: template.highlightConfig,
-          }),
+      bottomHeight: template.height,
+      bottomResized: true,
+      paneView: "result" as const,
+      autoRefresh: template.autoRefresh,
+      highlightConfig: template.highlightConfig,
       ...(template.chartConfig
         ? {
             mode: "draw" as const,
@@ -139,10 +104,7 @@ export const buildMonitoringDashboard = ({
                 x: template.x,
                 y,
                 w: template.w,
-                h: computeAgentCellGridH(
-                  cells[index],
-                  template.type !== "markdown",
-                ),
+                h: computeAgentCellGridH(cells[index], true),
               },
             ]
           : [],
@@ -153,6 +115,7 @@ export const buildMonitoringDashboard = ({
   )
   return {
     cells,
+    notebookMode: "preview",
     settings: {
       layoutMode: "grid",
       layout,
@@ -171,6 +134,68 @@ export const buildMonitoringDashboard = ({
           ? [{ name: "incident_hours", value: "24" }]
           : []),
       ],
+    },
+  }
+}
+
+// Use the choices already made when creating this dashboard. In particular,
+// keep the timer-based chart window and the availability of refresh history
+// without requesting the current schedule or telemetry settings.
+export const rebuildMonitoringDashboard = (
+  target: MonitoringTarget,
+  previous: NotebookViewState,
+): NotebookViewState => {
+  const variables = new Map(
+    previous.settings?.variables?.map(({ name, value }) => [name, value]),
+  )
+  const next = buildMonitoringDashboard({
+    ...target,
+    telemetryEnabled: variables.has("incident_hours"),
+  })
+  // Display names identify the existing panels within one monitoring template.
+  // Preserve their IDs so a generated UUID doesn't count as a definition change.
+  const existing = new Map(
+    previous.cells
+      .filter((cell) => cell.type !== "markdown")
+      .map((cell) => [cell.name, cell]),
+  )
+  const idMap = new Map<string, string>()
+  const cells = next.cells.map((cell) => {
+    const old = existing.get(cell.name)
+    if (!old) return cell
+    idMap.set(cell.id, old.id)
+    return {
+      ...cell,
+      id: old.id,
+      paneView: old.paneView ?? cell.paneView,
+      spotlightEditorRatio: old.spotlightEditorRatio,
+      highlightConfig: cell.highlightConfig && {
+        ...cell.highlightConfig,
+        rules: cell.highlightConfig.rules.map((rule, index) => ({
+          ...rule,
+          id: old.highlightConfig?.rules[index]?.id ?? rule.id,
+        })),
+      },
+    }
+  })
+  const keepCell = (id?: string) =>
+    cells.some((cell) => cell.id === id) ? id : undefined
+  return {
+    ...next,
+    cells,
+    notebookMode: previous.notebookMode,
+    focusedCellId: keepCell(previous.focusedCellId),
+    maximizedCellId: keepCell(previous.maximizedCellId),
+    settings: {
+      ...next.settings,
+      layout: next.settings?.layout?.map((item) => ({
+        ...item,
+        i: idMap.get(item.i) ?? item.i,
+      })),
+      variables: next.settings?.variables?.map((variable) => ({
+        ...variable,
+        value: variables.get(variable.name) ?? variable.value,
+      })),
     },
   }
 }

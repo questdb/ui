@@ -78,9 +78,7 @@ describe("drawer monitoring dashboard action", () => {
     },
   )
 
-  // The startup telemetry config read runs once. If it failed, the setting is
-  // unknown: the dashboard says so instead of taking it for disabled.
-  it("passes an unknown telemetry setting when the config was never read", async () => {
+  it("leaves out telemetry panels when the config was never read", async () => {
     const server = catalog()
     opener.open.mockClear()
     const store = await mountDrawer("trades_mv", "matview")
@@ -92,7 +90,6 @@ describe("drawer monitoring dashboard action", () => {
     const [request] = opener.open.mock.calls[0]
     expect(request).toMatchObject({
       telemetryEnabled: false,
-      telemetryUnknown: true,
     })
   })
 
@@ -115,7 +112,6 @@ describe("drawer monitoring dashboard action", () => {
     const [request] = opener.open.mock.calls[0]
     expect(request).toMatchObject({
       telemetryEnabled: true,
-      telemetryUnknown: false,
       target: { kind: "matview", name: "trades_mv" },
     })
   })

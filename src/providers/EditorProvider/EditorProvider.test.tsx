@@ -25,6 +25,7 @@ import {
 } from "../../store/buffers"
 import { MetricType } from "../../scenes/Editor/Metrics/utils"
 import type { NotebookViewState } from "../../store/notebook"
+import { buildMonitoringDashboard } from "../../utils/monitoring/dashboard"
 import {
   enqueueBufferTask,
   bufferQueueDepth,
@@ -113,7 +114,14 @@ vi.mock("../../components/Toast", () => ({
 let editor: EditorContext
 const Probe = () => {
   editor = useEditor()
-  return <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+  return (
+    <>
+      <div data-hook="editor-ready">{editor.activeBuffer.label}</div>
+      {editor.pendingDashboardTitle === undefined && (
+        <div data-hook="editor-content">{editor.activeBuffer.label}</div>
+      )}
+    </>
+  )
 }
 
 // A console tab export holding one notebook, at the console's database version.
@@ -3766,27 +3774,60 @@ describe("EditorProvider: example dashboards", () => {
     )
   })
 
-  it("reports a first visitor's example that cannot be loaded and opens the stored tab", async () => {
-    // Given a fresh workspace on a showcase deployment whose file is missing
-    await seed([{ label: "SQL", value: "" }])
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve(new Response("", { status: 404 }))),
-    )
-    renderProvider({
-      exampleDashboards: [{ id: "trades", title: "Trades", path: "t.json" }],
-    })
+  it.each(["missing", "timed out"] as const)(
+    "retries the first visitor's example on reload when the file was %s",
+    async (failure) => {
+      // Given a fresh workspace whose first download will fail.
+      const [sqlId] = await seed([{ label: "SQL", value: "" }])
+      const config = {
+        exampleDashboards: [{ id: "trades", title: "Trades", path: "t.json" }],
+      }
+      const key = StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED
+      const timeout = new AbortController()
+      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal)
+      const fetch = vi
+        .fn<[url: string, init?: RequestInit], Promise<Response>>()
+        .mockImplementationOnce((_url, init) =>
+          failure === "missing"
+            ? Promise.resolve(new Response(null, { status: 404 }))
+            : new Promise<Response>((_resolve, reject) => {
+                const signal = init!.signal!
+                signal.addEventListener("abort", () => reject(signal.reason), {
+                  once: true,
+                })
+              }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify(exampleFile("Trades"))),
+        )
+      vi.stubGlobal("fetch", fetch)
 
-    // Then the stored tab opens and the failure is reported, once
-    await waitForReady()
-    expect(editor.activeBuffer.label).toBe("SQL")
-    expect(toastError).toHaveBeenCalledWith(
-      expect.stringContaining('Could not open the example dashboard "Trades"'),
-    )
-    expect(localStorage.getItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED)).toBe(
-      "true",
-    )
-  })
+      // When that download fails, the SQL tab opens and the error is reported.
+      const firstVisit = renderProvider(config)
+      if (failure === "timed out") {
+        await findHook("example-dashboard-loading")
+        act(() => timeout.abort(new DOMException("Timed out", "TimeoutError")))
+      }
+      await waitForReady()
+      expect(editor.activeBuffer.id).toBe(sqlId)
+      const openFailures = toastError.mock.calls.filter(([message]) =>
+        String(message).includes(
+          'Could not open the example dashboard "Trades"',
+        ),
+      )
+      expect(openFailures).toHaveLength(1)
+      expect(localStorage.getItem(key)).toBeNull()
+
+      // Then a fresh provider retries and marks auto-open done only on success.
+      firstVisit.unmount()
+      renderProvider(config)
+      await waitForReady()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(editor.activeBuffer.templateId).toBe("trades")
+      expect(await activeId()).toBe(editor.activeBuffer.id)
+      expect(localStorage.getItem(key)).toBe("true")
+    },
+  )
 })
 
 describe("EditorProvider: schema Query", () => {
@@ -3948,11 +3989,253 @@ describe("EditorProvider: schema Query", () => {
   })
 })
 
+describe("EditorProvider: monitoring definitions", () => {
+  it.each([
+    "older table",
+    "older view",
+    "unchanged view",
+    "personal view",
+  ] as const)(
+    "restores the stored %s without fetching a definition",
+    async (scenario) => {
+      // Given a stored monitoring notebook with the original refresh window.
+      const kind = scenario === "older table" ? "table" : "matview"
+      const view = buildMonitoringDashboard({
+        name: "trades",
+        kind,
+        telemetryEnabled: true,
+        refreshSchedule: {
+          refresh_type: "timer",
+          timer_interval: 1,
+          timer_interval_unit: "HOUR",
+        },
+      })
+      const health = view.cells[0]
+      view.fullscreen = true
+      view.focusedCellId = health.id
+      health.lastRunStatus = "success"
+      if (scenario.startsWith("older")) {
+        view.cells.push({
+          id: "old-intro",
+          position: view.cells.length,
+          type: "markdown",
+          value: "Old intro",
+        })
+        health.bottomHeight = 176
+      }
+      const personal = scenario === "personal view"
+      if (personal) health.value = "select 42"
+      const [id] = await seed([
+        {
+          label: "trades · monitoring",
+          templateId: personal ? undefined : `monitoring:${kind}:v1`,
+          monitoring: { target: { kind, name: "trades" } },
+          notebookViewState: view,
+        },
+      ])
+      const fetch = vi.fn()
+      vi.stubGlobal("fetch", fetch)
+
+      // When the stored tab opens without an example configured.
+      renderProvider()
+      expect(await findHook("editor-content")).toHaveTextContent(
+        "trades · monitoring",
+      )
+
+      // Then only stale linked definitions are replaced in the same tab.
+      expect(fetch).not.toHaveBeenCalled()
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(await db.buffers.count()).toBe(1)
+      const restored = editor.activeBuffer.notebookViewState!
+      if (scenario.startsWith("older")) {
+        expect(restored.cells.some((cell) => cell.id === "old-intro")).toBe(
+          false,
+        )
+        expect(restored.cells[0]).toMatchObject({
+          id: health.id,
+          bottomHeight: 106,
+        })
+        expect(restored.settings?.variables).toEqual(view.settings?.variables)
+        expect(restored.fullscreen).toBe(true)
+      } else {
+        expect(restored).toEqual(view)
+      }
+    },
+  )
+})
+
 describe("EditorProvider: example links", () => {
   const examples = [
     { id: "default", title: "Default", path: "default.json" },
     { id: "linked", title: "Linked", path: "linked.json" },
   ]
+
+  it.each(["updated", "unchanged", "offline", "timed out", "adopted"] as const)(
+    "restores the active example at startup when the definition is %s",
+    async (outcome) => {
+      // Given a linked active example and another example in the background.
+      const [example, inactive] = examples
+      const [id] = await seed([
+        {
+          label: example.title,
+          templateId: example.id,
+          notebookViewState: {
+            notebookMode: "preview",
+            fullscreen: true,
+            focusedCellId: "c1",
+            cells: [
+              {
+                id: "c1",
+                position: 0,
+                value: outcome === "unchanged" ? "select 1" : "select 42",
+                lastRunStatus: "success",
+              },
+            ],
+          },
+        },
+        {
+          label: inactive.title,
+          templateId: inactive.id,
+          notebookViewState: {
+            cells: [{ id: "c2", position: 0, value: "select 99" }],
+          },
+        },
+      ])
+      const original = await db.buffers.get(id)
+      localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+      const deadline = new AbortController()
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValueOnce(deadline.signal)
+      let respond!: (response: Response) => void
+      const fetch = vi.fn(
+        (_path: string, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            respond = resolve
+            const signal = init?.signal
+            signal?.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            })
+          }),
+      )
+      vi.stubGlobal("fetch", fetch)
+
+      // The shell opens on the same tab, but not its old notebook content.
+      renderProvider({ exampleDashboards: examples })
+      expect(await findHook("editor-ready")).toHaveTextContent(example.title)
+      expect(editor.pendingDashboardTitle).toBe(example.title)
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(queryHook("editor-content")).toBeNull()
+      expect(queryHook("example-dashboard-loading")).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(3000)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledWith(example.path, {
+        cache: "no-cache",
+        signal: deadline.signal,
+      })
+      if (outcome === "adopted") {
+        const stored = (await db.buffers.get(id))!
+        await bufferStore.update(id, {
+          notebookViewState: {
+            ...stored.notebookViewState!,
+            notebookMode: "edit",
+          },
+        })
+      }
+      if (outcome === "timed out") {
+        act(() => deadline.abort(new DOMException("Timed out", "TimeoutError")))
+      } else {
+        respond(
+          outcome === "offline"
+            ? new Response(null, { status: 503 })
+            : new Response(JSON.stringify(exampleFile(example.title))),
+        )
+      }
+      expect(await findHook("editor-content")).toHaveTextContent(example.title)
+
+      // Then the same tab is restored and only a successful linked update replaces its definition.
+      expect(editor.activeBuffer.id).toBe(id)
+      expect(await db.buffers.count()).toBe(2)
+      const stored = (await db.buffers.get(id))!
+      expect(stored.templateId).toBe(
+        outcome === "adopted" ? undefined : example.id,
+      )
+      expect(stored.notebookViewState?.fullscreen).toBe(true)
+      expect(stored.notebookViewState?.cells[0].value).toBe(
+        outcome === "updated" || outcome === "unchanged"
+          ? "select 1"
+          : "select 42",
+      )
+      if (
+        outcome === "unchanged" ||
+        outcome === "offline" ||
+        outcome === "timed out"
+      )
+        expect(stored).toEqual(original)
+      if (outcome === "adopted")
+        expect(editor.activeBuffer.templateId).toBeUndefined()
+    },
+  )
+
+  it("can leave and revisit a stored example while its definition is loading", async () => {
+    const [example] = examples
+    const [sqlId, id] = await seed([
+      { label: "SQL draft", value: "select 42" },
+      {
+        label: example.title,
+        templateId: example.id,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: "select 99" }],
+        },
+      },
+    ])
+    localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
+    let respond!: (response: Response) => void
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve
+        }),
+    )
+    vi.stubGlobal("fetch", fetch)
+    renderProvider({ exampleDashboards: examples })
+    await waitForReady()
+    const tab = (bufferId: number) =>
+      editor.buffers.find((buffer) => buffer.id === bufferId)!
+    const open = () => {
+      void editor.setActiveBuffer(tab(id))
+    }
+    const showSql = async () => {
+      await act(() => editor.setActiveBuffer(tab(sqlId)))
+      expect(await findHook("editor-content")).toHaveTextContent("SQL draft")
+    }
+
+    // The requested tab is visible with its pane held until the definition arrives.
+    act(open)
+    await waitFor(() =>
+      expect(editor.pendingDashboardTitle).toBe(example.title),
+    )
+    expect(editor.activeBuffer.id).toBe(id)
+    expect(queryHook("editor-content")).toBeNull()
+
+    // Switching away is immediate; revisiting joins the same fetch.
+    await showSql()
+    act(open)
+    await waitFor(() =>
+      expect(editor.pendingDashboardTitle).toBe(example.title),
+    )
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await showSql()
+    act(() => respond(new Response(JSON.stringify(exampleFile(example.title)))))
+    await waitFor(async () =>
+      expect(
+        (await db.buffers.get(id))?.notebookViewState?.cells[0].value,
+      ).toBe("select 1"),
+    )
+    expect(editor.activeBuffer.id).toBe(sqlId)
+    expect(await activeId()).toBe(sqlId)
+    expect(queryHook("editor-content")).toHaveTextContent("SQL draft")
+  })
 
   it("mounts a regular console when the example list is not an array", async () => {
     // Given a configuration whose exampleDashboards is malformed
@@ -3989,34 +4272,51 @@ describe("EditorProvider: example links", () => {
     expect(location.search + location.hash).toBe("?a=1&keep=yes#anchor")
   })
 
-  it("reuses an open example instead of creating a duplicate", async () => {
-    // Given an existing linked notebook and a different active tab
-    const [sqlId, notebookId] = await seed([
-      { value: "select 42" },
-      {
-        label: "Linked",
-        templateId: "linked",
-        notebookViewState: {
-          cells: [{ id: "c1", position: 0, value: "select 1" }],
+  it.each([
+    { link: "templateId=linked", fullscreen: undefined },
+    { link: "templateId=linked&fullscreen=true", fullscreen: true },
+  ])(
+    "reuses an open example and honors Fullscreen for $link",
+    async ({ link, fullscreen }) => {
+      // Given an open example without Fullscreen and a separate active SQL tab
+      const [sqlId, notebookId] = await seed([
+        { value: "select 42" },
+        {
+          label: "Linked",
+          templateId: "linked",
+          notebookViewState: {
+            cells: [{ id: "c1", position: 0, value: "select 1" }],
+          },
         },
-      },
-    ])
-    history.replaceState(null, "", "/?templateId=linked")
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() =>
-        Promise.resolve(new Response(JSON.stringify(exampleFile("Linked")))),
-      ),
-    )
-    // When the link opens
-    renderProvider({ exampleDashboards: examples })
-    await waitForReady()
-    // Then the existing notebook is selected and both tabs remain
-    expect(editor.activeBuffer.id).toBe(notebookId)
-    expect(editor.activeBuffer.id).not.toBe(sqlId)
-    await waitFor(async () => expect(await activeId()).toBe(notebookId))
-    expect(await db.buffers.count()).toBe(2)
-  })
+      ])
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve(new Response(JSON.stringify(exampleFile("Linked")))),
+        ),
+      )
+
+      // When the link opens
+      history.replaceState(null, "", `/?${link}`)
+      renderProvider({ exampleDashboards: examples })
+      await waitForReady()
+
+      // Then the existing notebook is selected, its stored Fullscreen state
+      // matches the request, and no tab is added or removed
+      expect(editor.activeBuffer.id).toBe(notebookId)
+      await waitFor(async () => {
+        expect(await activeId()).toBe(notebookId)
+        expect(
+          (await db.buffers.get(notebookId))?.notebookViewState?.fullscreen,
+        ).toBe(fullscreen)
+      })
+      expect(await db.buffers.toCollection().primaryKeys()).toEqual([
+        sqlId,
+        notebookId,
+      ])
+      expect(location.search).toBe("")
+    },
+  )
 
   it.each(["?keep=yes", "?templateId=missing", "?templateId="])(
     "preserves the workspace for %s",
@@ -4122,6 +4422,7 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
       if (sources.includes("manual")) {
         localStorage.setItem(StoreKey.EXAMPLE_DASHBOARD_AUTO_OPENED, "true")
       }
+      const timeout = vi.spyOn(AbortSignal, "timeout")
       const respond: Array<(response: Response) => void> = []
       vi.stubGlobal(
         "fetch",
@@ -4171,6 +4472,8 @@ describe("EditorProvider: one example opened by two console tabs at once", () =>
         })
       }
       await waitFor(() => expect(respond).toHaveLength(2))
+      // Each new open waits longer than a stored example's freshness check.
+      expect(timeout.mock.calls).toEqual([[30_000], [30_000]])
       await act(async () => {
         for (const release of respond) {
           release(new Response(JSON.stringify(exampleFile("Trades"))))

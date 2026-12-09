@@ -11,6 +11,7 @@ import {
   MAX_NOTEBOOK_CELLS,
 } from "../../../store/notebook"
 import type { CellResultStatusReader } from "./cellSizing"
+import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import {
   cellModeChangePatch,
   computeResultBottomHeight,
@@ -28,6 +29,7 @@ import {
   buildAppliedNotebookState,
   buildInitialScriptResults,
   buildPersistPayload,
+  shownMaximizedCell,
   capResultBytes,
   cellToolbarMenuFlags,
   cellToolbarTier,
@@ -420,6 +422,16 @@ describe("stripCellResults", () => {
 })
 
 describe("buildPersistPayload", () => {
+  const parts = (overrides: Partial<ViewParts> = {}): ViewParts => ({
+    cells: [],
+    settings: {},
+    focusedCellId: null,
+    maximizedCellId: null,
+    notebookMode: "edit",
+    fullscreen: false,
+    ...overrides,
+  })
+
   it("packs cells, focusedCellId, maximizedCellId and settings; results are stripped", () => {
     // Given a cell with an in-flight result
     const cells: NotebookCell[] = [
@@ -430,9 +442,9 @@ describe("buildPersistPayload", () => {
       }),
     ]
     // When the persist payload is built
-    const payload = buildPersistPayload(cells, "a", null, {
-      layoutMode: "list",
-    })
+    const payload = buildPersistPayload(
+      parts({ cells, focusedCellId: "a", settings: { layoutMode: "list" } }),
+    )
     // Then it packs the ids and the settings and collapses the result to a run status
     expect(payload).toEqual({
       cells: [
@@ -451,9 +463,33 @@ describe("buildPersistPayload", () => {
   })
 
   it("coerces null focusedCellId/maximizedCellId to undefined", () => {
-    const payload = buildPersistPayload([], null, null, {})
+    const payload = buildPersistPayload(parts())
     expect(payload.focusedCellId).toBeUndefined()
     expect(payload.maximizedCellId).toBeUndefined()
+  })
+
+  it("stores Preview and Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const view = parts({ notebookMode: "preview", fullscreen: true })
+
+    // When the persist payload is built
+    const payload = buildPersistPayload(view)
+
+    // Then the document remembers both
+    expect(payload.notebookMode).toBe("preview")
+    expect(payload.fullscreen).toBe(true)
+  })
+
+  it("leaves the default display state out of the document", () => {
+    // Given a notebook in Edit and not in Fullscreen
+    const view = parts()
+
+    // When the persist payload is built
+    const payload = buildPersistPayload(view)
+
+    // Then the document has no display state fields
+    expect(payload.notebookMode).toBeUndefined()
+    expect(payload.fullscreen).toBeUndefined()
   })
 })
 
@@ -2220,6 +2256,22 @@ describe("cloneNotebookViewState", () => {
     expect(out.focusedCellId).toBe("new-0")
   })
 
+  it("opens the copy in Edit and outside Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const src = {
+      ...source(),
+      notebookMode: "preview" as const,
+      fullscreen: true,
+    }
+
+    // When the notebook is cloned
+    const out = cloneNotebookViewState(src, seqIds())
+
+    // Then the copy has the default display state
+    expect(out.notebookMode).toBeUndefined()
+    expect(out.fullscreen).toBeUndefined()
+  })
+
   it("copies variables by value, not by reference", () => {
     const src = source()
     const out = cloneNotebookViewState(src, seqIds())
@@ -3310,5 +3362,29 @@ describe("summarizeCellResults", () => {
       queryCount: 0,
       results: [],
     })
+  })
+})
+
+describe("shownMaximizedCell", () => {
+  const sql: NotebookCell = { id: "sql", position: 0, value: "select 1" }
+  const notes: NotebookCell = {
+    id: "notes",
+    position: 1,
+    value: "## Notes",
+    type: "markdown",
+  }
+
+  it("shows the maximized cell in both modes", () => {
+    for (const mode of ["edit", "preview"] as const)
+      expect(shownMaximizedCell([sql, notes], "sql", mode)).toBe(sql)
+  })
+
+  it("shows a maximized Markdown cell at its normal size in Preview", () => {
+    expect(shownMaximizedCell([sql, notes], "notes", "edit")).toBe(notes)
+    expect(shownMaximizedCell([sql, notes], "notes", "preview")).toBeUndefined()
+  })
+
+  it("shows no cell when none is maximized", () => {
+    expect(shownMaximizedCell([sql, notes], null, "preview")).toBeUndefined()
   })
 })

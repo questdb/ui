@@ -171,14 +171,22 @@ export type NotebookVariable = {
 export type NotebookSettings = {
   layoutMode?: NotebookLayoutMode
   layout?: CellLayoutItem[]
+  previewMarkdownFillGrid?: boolean
   variables?: NotebookVariable[]
   autoRefreshDefault?: AutoRefresh
 }
+
+export type NotebookMode = "edit" | "preview"
+
+export const isNotebookMode = (value: unknown): value is NotebookMode =>
+  value === "edit" || value === "preview"
 
 export type NotebookViewState = {
   cells: NotebookCell[]
   focusedCellId?: string
   maximizedCellId?: string
+  notebookMode?: NotebookMode
+  fullscreen?: boolean
   settings?: NotebookSettings
 }
 

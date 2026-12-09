@@ -11,6 +11,7 @@ import {
 } from "../../store/notebook"
 import type {
   NotebookCell,
+  NotebookMode,
   NotebookSettings,
   NotebookViewState,
 } from "../../store/notebook"
@@ -149,6 +150,8 @@ export type ViewParts = {
   settings: NotebookSettings
   maximizedCellId: string | null
   focusedCellId: string | null
+  notebookMode: NotebookMode
+  fullscreen: boolean
 }
 
 export const partsOf = (view: NotebookViewState): ViewParts => ({
@@ -156,6 +159,8 @@ export const partsOf = (view: NotebookViewState): ViewParts => ({
   settings: view.settings ?? {},
   maximizedCellId: view.maximizedCellId ?? null,
   focusedCellId: view.focusedCellId ?? null,
+  notebookMode: view.notebookMode ?? "edit",
+  fullscreen: view.fullscreen ?? false,
 })
 
 export type CommitOutcome = "committed" | "archived" | "deleted"
@@ -178,12 +183,7 @@ export const commitView = async (
       if (!buffer) return "deleted"
       if (buffer.archived) return "archived"
       const updated = await bufferStore.update(bufferId, {
-        notebookViewState: buildPersistPayload(
-          parts.cells,
-          parts.focusedCellId,
-          parts.maximizedCellId,
-          parts.settings,
-        ),
+        notebookViewState: buildPersistPayload(parts),
       })
       return updated === 0 ? "deleted" : "committed"
     },

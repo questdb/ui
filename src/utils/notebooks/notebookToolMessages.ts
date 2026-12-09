@@ -98,13 +98,14 @@ export const staleNotebookResult = (
       STALE_RETRY_GUIDANCE,
   )
 
+// A full read must refresh the apply target, which may no longer be active.
 export const applyStaleNotebookResult = (
-  toolContext?: ToolExecutionContext,
+  bufferId: number,
 ): NotebookErrorResult =>
   errorResult(
     "stale",
     "STATE_STALE: The user changed the notebook while applying. " +
-      `Call ${reSyncTool(toolContext)} to re-sync, then retry. ` +
+      `Call get_notebook_state for buffer_id ${bufferId} to re-sync, then retry. ` +
       STALE_RETRY_GUIDANCE,
   )
 

@@ -19,6 +19,35 @@ const build = (kind: "table" | "matview" = "table", history = true) =>
   })
 
 describe("monitoring templates", () => {
+  it("opens the dashboard in Preview", () => {
+    // When a monitoring dashboard is built
+    const view = build()
+
+    // Then it shows only its results until the user edits it
+    expect(view.notebookMode).toBe("preview")
+  })
+
+  it.each([
+    ["table", true, "Live table health"],
+    ["table", false, "Live table health"],
+    ["matview", true, "Live view health"],
+    ["matview", false, "Live view health"],
+  ] as const)(
+    "opens %s with compact results and no Markdown (telemetry %s)",
+    (kind, telemetryEnabled, healthName) => {
+      // Given a newly generated dashboard
+      const view = build(kind, telemetryEnabled)
+
+      // When it opens in Preview, the status grid is at the top.
+      expect(view.cells[0].name).toBe(healthName)
+      expect(view.settings?.layout?.[0]).toMatchObject({ y: 0, h: 6, w: 12 })
+
+      // Then every cell is a result panel, with no intervening Markdown.
+      expect(view.cells.every((cell) => cell.paneView === "result")).toBe(true)
+      expect(view.cells.filter((cell) => cell.type === "markdown")).toEqual([])
+    },
+  )
+
   it.each([
     ["MINUTE", 1, 30],
     ["MINUTE", 10, 60],
@@ -106,7 +135,6 @@ describe("monitoring templates", () => {
           cell.value.match(/(?:table_name|view_name)\s*=\s*'[^']*'/g) ?? []
         literals.forEach((literal) => expect(literal).toContain(`'${name}'`))
       }
-      expect(view.cells[0].value).toContain(` · \`${name}\`\n`)
     },
   )
 
@@ -127,11 +155,6 @@ describe("monitoring templates", () => {
         expect(cell.value).toContain(`'${name}'`)
         expect(cell.value).not.toContain("__TARGET")
       }
-      // The title shows the name as a code span, with a longer fence when
-      // the name holds a backtick.
-      expect(view.cells[0].value).toContain(
-        name.includes("`") ? ` · \`\`${name}\`\`\n` : ` · \`${name}\`\n`,
-      )
     },
   )
 
@@ -194,20 +217,6 @@ describe("monitoring templates", () => {
     },
   )
 
-  it("says why telemetry panels are hidden when the setting is unknown", () => {
-    const view = buildMonitoringDashboard({
-      name: "trades",
-      kind: "matview",
-      telemetryEnabled: false,
-      telemetryUnknown: true,
-    })
-    const reading = view.cells.find((c) => c.name === "Reading the data")?.value
-    expect(reading).toContain(
-      "hidden because the server's telemetry setting could not be read",
-    )
-    expect(reading).not.toContain("telemetry is disabled")
-  })
-
   it.each(["table", "matview"] as const)(
     "keeps the %s panels aligned with no overlapping rows",
     (kind) => {
@@ -267,11 +276,7 @@ describe("monitoring templates", () => {
         "View write amplification",
       ]),
     )
-    expect(view.cells.map((c) => c.name)).not.toContain("Refresh incidents")
-    expect(view.cells[0].value).not.toContain("incident_hours")
-    expect(
-      view.cells.find((c) => c.name === "Reading the data")?.value,
-    ).toContain("hidden because telemetry is disabled")
+    expect(view.cells.map((c) => c.name)).not.toContain("Recent incidents")
   })
 })
 

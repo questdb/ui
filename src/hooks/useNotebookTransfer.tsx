@@ -4,6 +4,7 @@ import { MAX_TABS, useEditor } from "../providers/EditorProvider"
 import { bufferStore, MAX_BUFFER_NAME_LENGTH } from "../store/buffers"
 import { runAllTabLimitMessage } from "../utils/buffers/tabLimit"
 import { buildPersistPayload } from "../scenes/Editor/Notebook/notebookUtils"
+import { partsOf } from "../utils/notebooks/notebookDexieView"
 import { persistCellSnapshot } from "../scenes/Editor/Notebook/persistCellSnapshot"
 import {
   createTransferCells,
@@ -126,12 +127,7 @@ export const useNotebookTransfer = () => {
       const added = await addOrReuseBuffer(
         {
           label,
-          notebookViewState: buildPersistPayload(
-            view.cells,
-            view.focusedCellId ?? null,
-            null,
-            view.settings,
-          ),
+          notebookViewState: buildPersistPayload(partsOf(view)),
           ...(runAllSource ? { runAllSource } : {}),
         },
         {

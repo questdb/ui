@@ -32,6 +32,8 @@ export const EscapePriority = {
   notebookCell: 30,
   // A pending AI suggestion in the SQL editor (the Reject button shows Esc).
   editorDiff: 20,
+  // Fullscreen ends before a side panel it hides can close.
+  notebookFullscreen: 15,
   // A docked side panel (AI chat) closes last.
   sidePanel: 10,
 } as const

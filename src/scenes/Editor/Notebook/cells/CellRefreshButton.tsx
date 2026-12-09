@@ -33,7 +33,7 @@ const WRITE_BLOCK_TOOLTIP =
 // long: a cell polling at this rate or faster shows one continuous spinner
 // instead of a flicker, and a refresh by hand waits until the last one is a
 // moment old.
-const REFRESH_BUSY_MIN_MS = 1000
+export const REFRESH_BUSY_MIN_MS = 1000
 
 type RefreshTriggerProps = {
   cellId: string
