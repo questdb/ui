@@ -1,20 +1,51 @@
-import React, { useEffect, useRef, useState } from "react"
+import { trackEvent as trackConsoleEvent } from "../../../modules/ConsoleEventTracker"
+import { notebookFailureReason } from "../../../utils/notebooks/notebookFailureReason"
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react"
 import styled from "styled-components"
-import { Box, Button, IconButton, Spinner, Tooltip } from "../../../components"
+import {
+  Box,
+  Button,
+  IconButton,
+  Spinner,
+  Text,
+  Tooltip,
+} from "../../../components"
 import { AISparkle } from "../../../components/AISparkle"
 import {
+  ArrowUUpLeftIcon,
+  ArrowUUpRightIcon,
+  CornersInIcon,
+  CornersOutIcon,
   DownloadSimpleIcon,
+  EyeIcon,
   NotebookIcon,
   PencilSimpleLineIcon,
+  SelectionBackgroundIcon,
 } from "@phosphor-icons/react"
-import { CopyAlt } from "../../../components/icons"
+import { Stop } from "../../../components/icons"
 import { color } from "../../../utils"
 import { toast } from "../../../components/Toast"
-import { trackEvent } from "../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "./useNotebookTelemetry"
+import {
+  claimEscape,
+  isEscape,
+  isEscapeClaimed,
+} from "../../../utils/escapeKey"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { exportBuffers } from "../Monaco/exportTabs"
-import { useNotebookActions, useNotebookState } from "./NotebookProvider"
-import type { NotebookLayoutMode } from "../../../store/notebook"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookPreview,
+  useNotebookState,
+} from "./NotebookProvider"
+import type { NotebookLayoutMode, NotebookMode } from "../../../store/notebook"
 import { BufferType, MAX_BUFFER_NAME_LENGTH } from "../../../store/buffers"
 import { useEditor } from "../../../providers/EditorProvider"
 import { useAIConversationActions } from "../../../providers/AIConversationProvider"
@@ -27,13 +58,22 @@ import { VariablesPopover } from "./globals/VariablesPopover"
 import { NotebookRefreshControl } from "./NotebookRefreshControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
 import { NotebookRenameInput } from "./NotebookRenameInput"
+import { useCellEditActions } from "./cellEditing/useCellEditActions"
+import { CELL_SHORTCUT_LABELS } from "./cellEditing/cellShortcut"
+import {
+  peekRedoEntry,
+  peekUndoEntry,
+  subscribeUndoHistory,
+} from "./undo/notebookUndoHistory"
 
 const Toolbar = styled(Box).attrs({
   align: "center",
   justifyContent: "space-between",
-})`
+})<{ $batchActive?: boolean }>`
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
+  --notebook-identity-column: ${({ $batchActive }) =>
+    $batchActive ? "minmax(22rem, 1fr)" : "minmax(0, 1fr)"};
+  grid-template-columns: var(--notebook-identity-column) max-content;
   gap: 1rem;
   width: 100%;
   max-width: 100%;
@@ -73,6 +113,60 @@ const NotebookIdentity = styled(Box).attrs({ align: "center", gap: "1rem" })`
   min-width: 0;
   overflow: hidden;
 `
+
+const BatchControls = styled(Box).attrs({ align: "center", gap: "0.8rem" })`
+  min-width: 0;
+  white-space: nowrap;
+
+  > button {
+    flex-shrink: 0;
+  }
+`
+
+const BatchStatus = styled.span`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`
+
+const NotebookBatchControls = () => {
+  const { batchRun, batchSummary } = useNotebookState()
+  const { stopBatchRun } = useNotebookActions()
+  const status = batchRun?.stopping
+    ? "Stopping…"
+    : (batchRun?.label ?? batchSummary)
+  if (!status) return null
+  return (
+    <BatchControls>
+      <BatchStatus
+        role="status"
+        aria-atomic="true"
+        data-hook="notebook-batch-status"
+        title={status}
+      >
+        <Text color="contentSecondary">{status}</Text>
+      </BatchStatus>
+      {batchRun && (
+        <Button
+          variant="dangerGhost"
+          size="sm"
+          disabled={batchRun.stopping}
+          prefixIcon={<Stop size="16px" />}
+          data-hook="stop-notebook-batch"
+          onClick={stopBatchRun}
+        >
+          Stop run
+        </Button>
+      )}
+    </BatchControls>
+  )
+}
+
+export const MaximizedNotebookBatchControls = () => (
+  <Toolbar $batchActive>
+    <NotebookBatchControls />
+  </Toolbar>
+)
 
 const TitleContainer = styled(Box).attrs({ align: "center", gap: "0.5rem" })`
   min-width: 0;
@@ -136,9 +230,104 @@ const TooltipButton: React.FC<{
   </Tooltip>
 )
 
+const HistoryButtons = () => {
+  const bufferId = useNotebookBufferId()
+  const preview = useNotebookPreview()
+  const { undo, redo } = useCellEditActions()
+  const [, refresh] = useReducer((version: number) => version + 1, 0)
+
+  useLayoutEffect(() => {
+    const unsubscribe = subscribeUndoHistory(bufferId, refresh)
+    refresh()
+    return unsubscribe
+  }, [bufferId])
+
+  return (
+    <Box align="center" gap="0.4rem" role="group" aria-label="Notebook history">
+      <TooltipButton tooltip={`Undo (${CELL_SHORTCUT_LABELS.undo})`}>
+        <IconButton
+          label="Undo"
+          variant="secondary"
+          disabled={preview || !peekUndoEntry(bufferId)}
+          onClick={() => undo("button")}
+        >
+          <ArrowUUpLeftIcon size={18} />
+        </IconButton>
+      </TooltipButton>
+      <TooltipButton tooltip={`Redo (${CELL_SHORTCUT_LABELS.redo})`}>
+        <IconButton
+          label="Redo"
+          variant="secondary"
+          disabled={preview || !peekRedoEntry(bufferId)}
+          onClick={() => redo("button")}
+        >
+          <ArrowUUpRightIcon size={18} />
+        </IconButton>
+      </TooltipButton>
+    </Box>
+  )
+}
+
+const NotebookModeToggle = ({
+  notebookMode,
+  onChange,
+}: {
+  notebookMode: NotebookMode
+  onChange: (next: NotebookMode) => void
+}) =>
+  notebookMode === "preview" ? (
+    <Button
+      variant="secondary"
+      prefixIcon={<PencilSimpleLineIcon size={18} />}
+      onClick={() => onChange("edit")}
+      dataHook="notebook-edit"
+    >
+      Edit
+    </Button>
+  ) : (
+    <Button
+      variant="secondary"
+      prefixIcon={<EyeIcon size={18} />}
+      onClick={() => onChange("preview")}
+      dataHook="notebook-preview"
+    >
+      Preview
+    </Button>
+  )
+
+const FullscreenToggle = ({
+  fullscreen,
+  onChange,
+}: {
+  fullscreen: boolean
+  onChange: (next: boolean) => void
+}) => {
+  const label = fullscreen ? "Exit fullscreen" : "Fullscreen"
+  return (
+    <TooltipButton tooltip={label}>
+      <Button
+        variant="secondary"
+        onClick={() => onChange(!fullscreen)}
+        aria-label={label}
+        dataHook="notebook-fullscreen"
+      >
+        {fullscreen ? (
+          <CornersInIcon size={18} />
+        ) : (
+          <CornersOutIcon size={18} />
+        )}
+      </Button>
+    </TooltipButton>
+  )
+}
+
 export const NotebookToolbar: React.FC = () => {
-  const { cells, settings } = useNotebookState()
-  const { updateSettings } = useNotebookActions()
+  const trackEvent = useNotebookTelemetry()
+  const { cells, settings, batchRun, notebookMode, fullscreen } =
+    useNotebookState()
+  const { updateSettings, setNotebookMode, setFullscreen } =
+    useNotebookActions()
+  const previewing = notebookMode === "preview"
   const { activeBuffer, buffers, duplicateNotebook, updateBuffer } = useEditor()
   const { openNotebookChat } = useAIConversationActions()
   const { canUse, status: aiStatus } = useAIStatus()
@@ -172,12 +361,14 @@ export const NotebookToolbar: React.FC = () => {
   // still target the notebook the user actually edited.
   const renameTargetRef = useRef<{ id: number; label: string } | null>(null)
 
+  // Preview suspends an open rename without touching its draft or target.
+  const showRenameInput = isRenaming && !previewing
   useEffect(() => {
-    if (isRenaming) {
+    if (showRenameInput) {
       nameInputRef.current?.focus()
       nameInputRef.current?.select()
     }
-  }, [isRenaming])
+  }, [showRenameInput])
 
   useEffect(
     () => () => {
@@ -195,6 +386,7 @@ export const NotebookToolbar: React.FC = () => {
 
   // Blur is the single commit path: Enter/Escape both blur the input.
   const commitRename = () => {
+    if (!showRenameInput) return
     setIsRenaming(false)
     const target = renameTargetRef.current
     renameTargetRef.current = null
@@ -212,7 +404,8 @@ export const NotebookToolbar: React.FC = () => {
   const handleNameKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") {
       nameInputRef.current?.blur()
-    } else if (e.key === "Escape") {
+    } else if (isEscape(e) && !isEscapeClaimed(e)) {
+      claimEscape(e)
       cancelRenameRef.current = true
       nameInputRef.current?.blur()
     }
@@ -232,6 +425,23 @@ export const NotebookToolbar: React.FC = () => {
     }
   }
 
+  const handleNotebookModeChange = (next: NotebookMode) => {
+    if (setNotebookMode(next)) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+        mode: next,
+        trigger: "button",
+      })
+    }
+  }
+
+  const handleFullscreenChange = (next: boolean) => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE, {
+      fullscreen: next,
+      trigger: "button",
+    })
+    setFullscreen(next)
+  }
+
   const handleBuildWithAI = () => {
     if (typeof activeBuffer.id !== "number") return
     void trackEvent(ConsoleEvent.NOTEBOOK_BUILD_WITH_AI, {
@@ -241,15 +451,31 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   const handleDuplicate = async () => {
-    if (typeof activeBuffer.id !== "number" || isArchived || isDuplicating)
+    if (
+      typeof activeBuffer.id !== "number" ||
+      isArchived ||
+      isDuplicating ||
+      batchRun !== null
+    )
       return
-    void trackEvent(ConsoleEvent.NOTEBOOK_DUPLICATE, {
-      cellCount: cells.length,
-      layoutMode: mode,
-    })
+    const sourceNotebookId = activeBuffer.id
     setIsDuplicating(true)
     try {
-      await duplicateNotebook(activeBuffer.id)
+      const copied = await duplicateNotebook(sourceNotebookId)
+      void trackConsoleEvent(ConsoleEvent.NOTEBOOK_DUPLICATE, {
+        sourceNotebookId,
+        notebookId: copied?.id,
+        cellCount: cells.length,
+        layoutMode: mode,
+        outcome: copied ? "success" : "not_created",
+      })
+    } catch (error) {
+      void trackConsoleEvent(ConsoleEvent.NOTEBOOK_DUPLICATE, {
+        sourceNotebookId,
+        outcome: "error",
+        reason: notebookFailureReason(error),
+      })
+      toast.error("Could not duplicate this notebook.")
     } finally {
       if (isMountedRef.current) setIsDuplicating(false)
     }
@@ -266,10 +492,10 @@ export const NotebookToolbar: React.FC = () => {
   }
 
   return (
-    <Toolbar data-hook="notebook-toolbar">
+    <Toolbar data-hook="notebook-toolbar" $batchActive={batchRun !== null}>
       <NotebookIdentity data-hook="notebook-toolbar-identity">
         <NotebookGlyph aria-hidden="true" />
-        {isRenaming ? (
+        {showRenameInput ? (
           <ToolbarRenameInput
             ref={nameInputRef}
             value={draftName}
@@ -285,7 +511,7 @@ export const NotebookToolbar: React.FC = () => {
             <Name title={label} data-hook="notebook-toolbar-name">
               {label}
             </Name>
-            {hasBuffer && (
+            {hasBuffer && !previewing && (
               <Tooltip content="Rename notebook">
                 <EditButton
                   onClick={startRename}
@@ -298,21 +524,27 @@ export const NotebookToolbar: React.FC = () => {
             )}
           </TitleContainer>
         )}
+        <NotebookBatchControls />
       </NotebookIdentity>
       <ToolbarActions data-hook="notebook-toolbar-actions">
-        <TooltipButton tooltip={aiTooltip}>
-          <BuildWithAIButton
-            disabled={!canUse || isOperationInProgress || !hasBuffer}
-            onClick={handleBuildWithAI}
-            aria-label="Build with AI"
-          >
-            <AISparkle size={18} variant="hollow" />
-          </BuildWithAIButton>
-        </TooltipButton>
+        {/* The AI chat docks beside the notebook, which Fullscreen hides. */}
+        {!fullscreen && (
+          <TooltipButton tooltip={aiTooltip}>
+            <BuildWithAIButton
+              disabled={!canUse || isOperationInProgress || !hasBuffer}
+              onClick={handleBuildWithAI}
+              aria-label="Build with AI"
+            >
+              <AISparkle size={18} variant="hollow" />
+            </BuildWithAIButton>
+          </TooltipButton>
+        )}
         <TooltipButton tooltip="Duplicate notebook">
           <Button
             variant="secondary"
-            disabled={!hasBuffer || isArchived || isDuplicating}
+            disabled={
+              !hasBuffer || isArchived || isDuplicating || batchRun !== null
+            }
             onClick={() => void handleDuplicate()}
             aria-label="Duplicate notebook"
             aria-busy={isDuplicating}
@@ -320,7 +552,7 @@ export const NotebookToolbar: React.FC = () => {
             {isDuplicating ? (
               <Spinner size={18} style={{ opacity: 0.5 }} />
             ) : (
-              <CopyAlt size={18} />
+              <SelectionBackgroundIcon size={18} />
             )}
           </Button>
         </TooltipButton>
@@ -334,13 +566,28 @@ export const NotebookToolbar: React.FC = () => {
             <DownloadSimpleIcon size={18} />
           </Button>
         </TooltipButton>
-        <VariablesPopover />
+        {!previewing && <VariablesPopover />}
         <NotebookRefreshControl />
-        <NotebookLayoutToggle
-          mode={mode}
-          onChange={handleModeChange}
-          ariaLabel="Notebook layout"
-        />
+        {!previewing && <HistoryButtons />}
+        {!previewing && (
+          <NotebookLayoutToggle
+            mode={mode}
+            onChange={handleModeChange}
+            ariaLabel="Notebook layout"
+          />
+        )}
+        {!isArchived && (
+          <>
+            <FullscreenToggle
+              fullscreen={fullscreen}
+              onChange={handleFullscreenChange}
+            />
+            <NotebookModeToggle
+              notebookMode={notebookMode}
+              onChange={handleNotebookModeChange}
+            />
+          </>
+        )}
       </ToolbarActions>
     </Toolbar>
   )

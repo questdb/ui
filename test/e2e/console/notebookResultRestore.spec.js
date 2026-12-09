@@ -93,7 +93,73 @@ const probeGridCell = (options = {}) =>
     ),
   )
 
+const expectGridRows = (scope, rows) =>
+  scope()
+    .find('[data-hook="grid-row"]')
+    .should(($rows) => {
+      const rendered = Array.from($rows, (row) =>
+        Array.from(row.querySelectorAll('[data-hook="grid-cell"]'), (cell) =>
+          cell.textContent.trim(),
+        ),
+      )
+      expect(rendered, "rendered result grid rows").to.deep.equal(rows)
+    })
+
 describe("notebook result restore (e2e)", () => {
+  it("keeps the transferred grid values through Preview, Edit and reload without sending again", () => {
+    // Given a read in the SQL editor whose arithmetic result is not SQL text
+    const source = "Analysis"
+    const notebook = `${source} – notebook`
+    const cell = "[data-notebook-cell]"
+    const sent = []
+    const rows = [["517"], ["534"]]
+    cy.intercept(
+      { method: "GET", pathname: "/exec", query: { query: /copied_amount/ } },
+      (req) => {
+        sent.push(String(req.query.query))
+        req.alias = "copyRead"
+      },
+    )
+    cy.loadConsoleWithAuth(
+      false,
+      {},
+      {
+        buffers: [
+          {
+            label: source,
+            value:
+              "select x * 17 + 500 as copied_amount from long_sequence(2);",
+          },
+        ],
+      },
+    )
+    cy.clickRunIconInLine(1)
+    cy.wait("@copyRead").its("response.statusCode").should("eq", 200)
+    expectGridRows(() => cy.getGridViewport(), rows)
+
+    // When the displayed result (not merely the SQL) is sent into a notebook
+    cy.getByDataHook("result-add-notebook").should("be.enabled").click()
+    cy.getEditorTabByTitle(notebook).should("have.attr", "active")
+    const result = () =>
+      cy.get(cell).find('[data-hook="notebook-cell-result-pane"]')
+    expectGridRows(result, rows)
+    cy.getByDataHook("notebook-preview").click()
+
+    // Then the same values are visible in read-only Preview, then back in Edit
+    cy.getByDataHook("notebook-edit").should("be.visible")
+    cy.get(cell).find(".monaco-editor").should("not.exist")
+    cy.get(cell).find('button[aria-label="Run cell"]').should("not.exist")
+    expectGridRows(result, rows)
+    cy.getByDataHook("notebook-edit").click()
+    cy.getByDataHook("notebook-preview").should("be.visible")
+    expectGridRows(result, rows)
+    cy.reload()
+    cy.getEditorTabByTitle(notebook).should("have.attr", "active")
+    cy.getByDataHook("notebook-preview").should("be.visible")
+    expectGridRows(result, rows)
+    cy.then(() => expect(sent, "original editor read only").to.have.length(1))
+  })
+
   it("restores a run cell's grid after a far scroll round-trip and after a reload", () => {
     cy.useSqlOverHttp()
     const executions = []

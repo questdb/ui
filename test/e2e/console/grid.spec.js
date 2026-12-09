@@ -166,7 +166,10 @@ describe("questdb grid", () => {
         JSON.parse(win.localStorage.getItem("result.grid.layout") || "{}"),
       )
       expect(layouts).to.have.length(1)
-      expect(layouts[0].columnSizing).to.deep.equal({ col_0: defaults.a + 180 })
+      // The drag lands on whole screen pixels of the scaled test frame, so
+      // the stored width can differ by a pixel, as the rendered width can.
+      expect(Object.keys(layouts[0].columnSizing)).to.deep.equal(["col_0"])
+      expect(layouts[0].columnSizing.col_0).to.be.closeTo(defaults.a + 180, 2)
     })
     cy.selectGridCell(0, 0)
     cy.realPress(["Control", "b"])

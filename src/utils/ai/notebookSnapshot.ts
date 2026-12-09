@@ -15,6 +15,7 @@ import type {
   AutoRefresh,
   CellLayoutItem,
   NotebookCell,
+  NotebookMode,
   NotebookSettings,
 } from "../../store/notebook"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
@@ -47,6 +48,7 @@ export type { HighlightConfigWire }
 
 export type ChartConfigWire = {
   x_column: string | null
+  fit_x_axis_to_data: boolean
   queries: (ChartQueryWire | null)[]
   right_axis?: { name?: string; min?: number; max?: number }
 }
@@ -90,6 +92,8 @@ export type NotebookContextSnapshot =
       // Absent when the notebook has no configured default.
       auto_refresh_default?: AutoRefresh
       maximized_cell_id: string | null
+      notebook_mode: NotebookMode
+      fullscreen: boolean
       variables?: Array<{ name: string; value: string }>
       cells: NotebookContextCell[]
     }
@@ -122,6 +126,7 @@ const preview = (value: string): string =>
 
 export const toChartConfigWire = (cfg: ChartConfig): ChartConfigWire => ({
   x_column: cfg.xColumn,
+  fit_x_axis_to_data: cfg.fitXAxisToData ?? false,
   queries: cfg.queries.map((q) =>
     q == null
       ? null
@@ -265,6 +270,8 @@ export const buildSnapshot = async (
     label: meta.label,
     layout_mode: layoutMode,
     maximized_cell_id: maximizedCellId,
+    notebook_mode: view.notebookMode ?? "edit",
+    fullscreen: view.fullscreen ?? false,
     cells: cells.map((c) =>
       buildCell(
         c,
@@ -317,6 +324,8 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
       snap.maximized_cell_id ? JSON.stringify(snap.maximized_cell_id) : "null"
     }`,
   )
+  lines.push(`  notebook_mode: ${snap.notebook_mode}`)
+  lines.push(`  fullscreen: ${snap.fullscreen}`)
   if (snap.variables && snap.variables.length > 0) {
     lines.push("  variables:")
     for (const { name, value } of snap.variables) {
@@ -399,8 +408,19 @@ export const formatDigest = (digest: UserActionDigest): string => {
   if (digest.layoutModeTo) parts.push(`  layout_mode: ${digest.layoutModeTo}`)
   if (digest.autoRefreshDefaultTo !== undefined)
     parts.push(`  auto_refresh_default: ${digest.autoRefreshDefaultTo}`)
-  if (digest.notebookStatusChange)
-    parts.push(`  notebook_status: ${digest.notebookStatusChange}`)
+  for (const status of ["closed", "deleted"] as const) {
+    const changes = digest.tabChanges.filter((c) => c.status === status)
+    if (changes.length === 0) continue
+    const entries = changes
+      .map(
+        (c) =>
+          `{ buffer_id: ${c.bufferId}, label: ${JSON.stringify(
+            sanitizeForPromptContext(c.label),
+          )}, kind: ${c.kind} }`,
+      )
+      .join(", ")
+    parts.push(`  tabs_${status}: [${entries}]`)
+  }
   if (parts.length === 0) return ""
   return [
     `<user_events since_last_turn="true">`,
@@ -420,19 +440,20 @@ export const formatWorkspace = (ws: WorkspaceInfo): string => {
       )}, kind: ${ws.active.kind}${archived} }`,
     )
   }
-  if (ws.notebooks.length > 0) {
-    lines.push("  notebooks:")
-    for (const nb of ws.notebooks) {
+  if (ws.tabs.length > 0) {
+    lines.push("  tabs:")
+    for (const tab of ws.tabs) {
       const parts = [
-        `buffer_id: ${nb.buffer_id}`,
-        `label: ${JSON.stringify(sanitizeForPromptContext(nb.label))}`,
+        `buffer_id: ${tab.buffer_id}`,
+        `label: ${JSON.stringify(sanitizeForPromptContext(tab.label))}`,
+        `kind: ${tab.kind}`,
       ]
-      if (nb.archived) parts.push("archived: true")
-      if (nb.bound_to_this_chat) parts.push("bound_to_this_chat: true")
+      if (tab.archived) parts.push("archived: true")
+      if (tab.bound_to_this_chat) parts.push("bound_to_this_chat: true")
       lines.push(`    - { ${parts.join(", ")} }`)
     }
   } else {
-    lines.push("  notebooks: []")
+    lines.push("  tabs: []")
   }
   lines.push("</workspace>")
   return lines.join("\n")

@@ -227,7 +227,7 @@ export const getQueriesToRun = (
       }),
     })
     const clampedSelectionText = model.getValueInRange(clampedSelection)
-    if (!stripSQLComments(normalizeQueryText(clampedSelectionText))) {
+    if (getQueriesFromText(clampedSelectionText).length === 0) {
       return undefined
     }
     return selectionMode === "complete"

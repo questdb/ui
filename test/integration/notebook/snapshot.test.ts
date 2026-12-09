@@ -44,13 +44,26 @@ const makeController = (
   kind: "live",
   mutate: (transition) =>
     Promise.resolve(
-      transition({ cells, settings, maximizedCellId, focusedCellId: null })
-        .result,
+      transition({
+        cells,
+        settings,
+        maximizedCellId,
+        focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
+      }).result,
     ),
   mutateWithResultStatus: (transition) =>
     Promise.resolve(
       transition(
-        { cells, settings, maximizedCellId, focusedCellId: null },
+        {
+          cells,
+          settings,
+          maximizedCellId,
+          focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
+        },
         readResultStatus ?? (() => "unrequested"),
       ).result,
     ),
@@ -514,6 +527,7 @@ describe("buildSnapshot", () => {
       // Snake-case wire shape the model can copy straight back into apply_notebook_state.
       expect(snap.cells[0].chart_config).toEqual({
         x_column: "ts",
+        fit_x_axis_to_data: false,
         queries: [{ type: "line", y_columns: ["price", "volume"] }],
       })
       expect(snap.cells[0].name).toBe("Trades")
@@ -653,7 +667,7 @@ describe("formatSnapshot", () => {
     const id = await seedNotebook({ cells: [cell] })
     const out = formatSnapshot((await buildSnapshot(id))!)
     expect(out).toContain(
-      'chart_config: {"x_column":"ts","queries":[{"type":"line","y_columns":["price"]}]}',
+      'chart_config: {"x_column":"ts","fit_x_axis_to_data":false,"queries":[{"type":"line","y_columns":["price"]}]}',
     )
   })
 

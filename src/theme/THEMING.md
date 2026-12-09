@@ -265,6 +265,8 @@ bar is the structure cue.
 | `gridHeader`    | `#202126` / `#e7eaee` | Column header background. Header names are `contentPrimary` at weight 600. |
 | `gridSelection` | `#252830` / `#d8dce3` | Monaco selection substrate. The React grid does not read it.               |
 
+The SQL editor's result grid uses `gridHeaderEditor` (`#25262c` / `#e7eaee`) for its column headers.
+
 Grid interaction is composed from shared roles: row hover is one
 `interactionHover` over `gridRow`, the selected row is `interactionSelected`
 over `gridRow`, the focused cell stacks `statusInfoSurface` over that with a
@@ -408,9 +410,12 @@ building or reviewing a component.
 
 ### Hover, selection, and focus
 
-- Menu items, tree rows, search rows, chat history rows, choice cards, and
-  light-mode ghost buttons hover with `interactionHover`. Dark ghost buttons on
-  base chrome may lift to `surfaceRaised`; on a raised cell they must recede.
+- Menu items, tree rows, search rows, chat history rows, choice cards, and ghost
+  buttons hover with `interactionHover` in both modes; the ghost variant's
+  `aria-pressed` and `:active` states reuse that wash. A ghost button that needs
+  a raised latched look (the editor tab-rail history and options buttons) sets
+  `surfaceRaised` explicitly, at a specificity above the variant's pressed rule.
+  On a raised cell, ghost hovers must recede.
 - Selected rows, cards, and vertical tabs are `interactionNeutral` with
   `borderDefault`. Their hover sits one step below the selected well:
   `interactionNeutralHover` in dark, `surfaceBase` for light vertical tabs.

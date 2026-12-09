@@ -118,6 +118,24 @@ describe("QueryExecutionManager", () => {
     expect(abort).toHaveBeenCalledWith("superseded")
   })
 
+  it("aborts the active execution as superseded when the user confirms the pending one", async () => {
+    // Given an active run in a cell scope and a second run the user started
+    const manager = createManager()
+    const scopeKey = "notebook:1:cell-a"
+    const activeKey = "active@0-6" as QueryKey
+    const abort = vi.fn((_reason?: string) =>
+      manager.releaseExecution(activeKey, scopeKey),
+    )
+    request(manager, activeKey, vi.fn(), { abort, scopeKey })
+    request(manager, "pending@0-7" as QueryKey, vi.fn(), { scopeKey })
+
+    // When the user confirms cancelling the active run
+    await manager.confirmPending()
+
+    // Then the active run learns that the user's run replaced it
+    expect(abort.mock.calls).toEqual([["superseded"]])
+  })
+
   it("aborts only the requested scope", () => {
     const manager = createManager()
     const cellAKey = "cell-a@0-6" as QueryKey

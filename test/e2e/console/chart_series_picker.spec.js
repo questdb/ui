@@ -4,7 +4,7 @@ const QUERY =
   "SELECT timestamp_sequence(0, 1000000) ts, rnd_double() a, rnd_double() b, rnd_double() c FROM long_sequence(10);"
 
 const seriesTrigger = () =>
-  cy.getByDataHook("chart-settings-panel").find('button[aria-label^="Series"]')
+  cy.getByDataHook("chart-settings-drawer").find('button[aria-label^="Series"]')
 const rows = () =>
   cy.get('[role="listbox"][aria-label="Series"] [role="option"]')
 const search = () => cy.getByDataHook("chart-series-input")
@@ -12,17 +12,20 @@ const search = () => cy.getByDataHook("chart-series-input")
 describe("chart Series picker", () => {
   it("works from the keyboard and keeps keys after a click on empty space", () => {
     cy.useSqlOverHttp()
-    // Given: a result chart with three numeric series.
+    // Given: a result charted in a notebook ("Chart in notebook"), with three
+    // numeric series, and its chart settings open.
     cy.loadConsoleWithAuth(false, {}, { buffers: [{ value: QUERY }] })
     cy.intercept("**/exec*", (request) => {
       if (String(request.query.query).includes("long_sequence(10)")) {
-        request.alias = request.query.src === "vis" ? "chartData" : "run"
+        request.alias = "run"
       }
     })
     cy.clickRunIconInLine(1)
     cy.wait("@run")
     cy.getByDataHook("chart-panel-button").click()
-    cy.wait("@chartData")
+    cy.getByDataHook("draw-canvas").find("canvas").should("be.visible")
+    cy.get('[data-notebook-cell] button[aria-label="More actions"]').click()
+    cy.contains('[role="menuitem"]', "Chart settings").click()
     seriesTrigger().should("contain.text", "All (3)").focus()
 
     // When / Then: Space opens on the first series and toggles it each time.

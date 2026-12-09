@@ -43,6 +43,27 @@ const loadConsoleWithQuery = (value) =>
     buffers: [{ value }],
   })
 
+// Fails the test on a chat request no intercept of the test answers. A
+// chat's title request runs beside its answer and can reach the network
+// after the test that sent it has ended, so title requests are answered
+// here instead of failing the next test.
+const interceptUnhandledChatRequests = () => {
+  for (const [provider, name] of [
+    ["openai", "OpenAI"],
+    ["anthropic", "Anthropic"],
+  ]) {
+    cy.intercept("POST", PROVIDERS[provider].endpoint, (req) => {
+      if (isTitleRequest(provider, req.body)) {
+        req.reply(createChatTitleResponse(provider))
+        return
+      }
+      throw new Error(
+        `Unhandled ${name} request detected! Request body: ${JSON.stringify(req.body).slice(0, 200)}...`,
+      )
+    }).as(`unhandled${name}`)
+  }
+}
+
 /**
  * Intercepts AI requests with a custom response body.
  * Automatically detects streaming vs non-streaming based on request body.
@@ -76,17 +97,7 @@ function interceptAIRequestWithResponse(
 
 describe("ai assistant", () => {
   beforeEach(() => {
-    cy.intercept("POST", PROVIDERS.openai.endpoint, (req) => {
-      throw new Error(
-        `Unhandled OpenAI request detected! Request body: ${JSON.stringify(req.body).slice(0, 200)}...`,
-      )
-    }).as("unhandledOpenAI")
-
-    cy.intercept("POST", PROVIDERS.anthropic.endpoint, (req) => {
-      throw new Error(
-        `Unhandled Anthropic request detected! Request body: ${JSON.stringify(req.body).slice(0, 200)}...`,
-      )
-    }).as("unhandledAnthropic")
+    interceptUnhandledChatRequests()
 
     cy.intercept("GET", "https://api.openai.com/v1/models*", () => {
       throw new Error("Unhandled OpenAI model listing request detected!")
@@ -314,6 +325,7 @@ describe("ai assistant", () => {
       // Given
       const gate = createResponseGate()
       const transportAborted = cy.stub().as("transportAborted")
+      const answerRequested = cy.stub().as("answerRequested")
       cy.window().then((win) => {
         const fetch = win.fetch
         cy.stub(win, "fetch").callsFake((input, init) => {
@@ -332,6 +344,7 @@ describe("ai assistant", () => {
           return
         }
         req.alias = "cancelledAnswer"
+        answerRequested()
         await gate.promise
         req.reply(
           createResponse(
@@ -346,6 +359,9 @@ describe("ai assistant", () => {
       cy.getByDataHook("chat-input-textarea").type("Question to abort")
       cy.getByDataHook("chat-send-button").click()
       cy.getByDataHook("chat-stop-button").should("be.visible")
+      // Stop only once the answer request is on the wire; stopping earlier
+      // cancels it in the browser and the late answer never exists.
+      cy.get("@answerRequested").should("have.been.calledOnce")
       cy.getByDataHook("chat-window-close").click()
       cy.getByDataHook("ai-status-stop").click()
 
@@ -1441,17 +1457,7 @@ describe("custom providers", () => {
   })
 
   beforeEach(() => {
-    cy.intercept("POST", PROVIDERS.openai.endpoint, (req) => {
-      throw new Error(
-        `Unhandled OpenAI request detected! Request body: ${JSON.stringify(req.body).slice(0, 200)}...`,
-      )
-    }).as("unhandledOpenAI")
-
-    cy.intercept("POST", PROVIDERS.anthropic.endpoint, (req) => {
-      throw new Error(
-        `Unhandled Anthropic request detected! Request body: ${JSON.stringify(req.body).slice(0, 200)}...`,
-      )
-    }).as("unhandledAnthropic")
+    interceptUnhandledChatRequests()
   })
 
   it("configures a custom provider, accepts its SQL, and restores the chat after reload", () => {

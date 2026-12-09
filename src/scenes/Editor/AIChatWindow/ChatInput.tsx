@@ -145,8 +145,9 @@ export type NotebookContext = {
   onClick: () => void | Promise<void>
 }
 
-type ChatInputProps = {
-  onSend: (message: string) => void
+export type ChatInputProps = {
+  onSend: (message: string, onAccepted: () => void) => void
+  isSubmitting: boolean
   disabled?: boolean
   placeholder?: string
   contextSQL?: string
@@ -170,6 +171,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   (
     {
       onSend,
+      isSubmitting,
       disabled = false,
       placeholder = "Ask a question or request a refinement...",
       contextSQL,
@@ -180,6 +182,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     ref,
   ) => {
     const [input, setInput] = useState("")
+    const draftVersion = useRef(0)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const tables = useSelector(selectors.query.getTables)
 
@@ -221,17 +224,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         textareaRef.current.style.height = "auto"
         textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
       }
-    }, [input])
+    }, [input, isAIInProgress])
 
     const handleSend = () => {
       const trimmed = input.trim()
-      if (trimmed && !disabled && !isAIInProgress) {
-        onSend(trimmed)
-        setInput("")
-        if (textareaRef.current) {
-          textareaRef.current.style.height = "auto"
-        }
-      }
+      if (!trimmed || disabled || isSubmitting || isAIInProgress) return
+      const submittedVersion = draftVersion.current
+      onSend(trimmed, () => {
+        if (draftVersion.current === submittedVersion) setInput("")
+      })
     }
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -312,7 +313,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             <StyledTextArea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                draftVersion.current++
+                setInput(e.target.value)
+              }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               aria-label="Chat with AI assistant"
@@ -326,7 +330,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               label="Send message"
               variant="primary"
               onClick={handleSend}
-              disabled={!input.trim() || disabled}
+              disabled={!input.trim() || disabled || isSubmitting}
+              aria-busy={isSubmitting || undefined}
               title="Send (Enter) • New line (Shift+Enter)"
               data-hook="chat-send-button"
             >

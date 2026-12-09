@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import styled from "styled-components"
-import { Input, SelectMenuControl, TabButton } from "../../../../components"
+import {
+  Checkbox,
+  Input,
+  SelectMenuControl,
+  TabButton,
+} from "../../../../components"
 import type { ChartConfig, QueryChart } from "./chartTypes"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import { groupColumns } from "./inferChartConfig"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
+  CheckboxRow,
   Field,
   FieldGroup,
   FieldLabel,
@@ -166,6 +172,10 @@ const ChartSettings: React.FC<SettingsProps> = ({
       : undefined
 
   const hasRight = draft.queries.some((q) => q?.axis === "right")
+  const showFitXAxis =
+    anchorTab != null &&
+    draft.queries[anchorTab.index]?.type === "stepArea" &&
+    anchorGroups.numeric.some((column) => column.name === draft.xColumn)
 
   const pendingPieIndex =
     pendingPie != null && draft.queries[pendingPie.index] === pendingPie.query
@@ -249,6 +259,21 @@ const ChartSettings: React.FC<SettingsProps> = ({
           }))}
         />
       </Field>
+
+      {showFitXAxis && (
+        <CheckboxRow>
+          <Checkbox
+            checked={draft.fitXAxisToData === true}
+            onChange={(e) =>
+              updateDraft({
+                ...draft,
+                fitXAxisToData: e.target.checked || undefined,
+              })
+            }
+          />
+          Fit X-axis to data
+        </CheckboxRow>
+      )}
 
       {hasRight && (
         <FieldGroup>

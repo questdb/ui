@@ -9,6 +9,7 @@ export enum EventType {
   MSG_CONNECTION_UNAUTHORIZED = "query.connection.unauthorized",
   MSG_CONNECTION_FORBIDDEN = "query.connection.forbidden",
   MSG_AUTH_REFRESH_FAILED = "auth.refresh.failed",
+  TAB_REVEAL = "tab.reveal",
   METRICS_REFRESH_DATA = "metrics.refresh.data",
   BUFFERS_UPDATED = "buffers.updated",
   EXPLAIN_QUERY_EXEC = "ai.explain.query.exec",
