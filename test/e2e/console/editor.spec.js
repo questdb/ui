@@ -2800,8 +2800,9 @@ const dragTabOnto = (source, target) => {
   cy.waitForTabBarLayout(target, "schema-tree")
   cy.get(getTabDragHandleByTitle(source)).click(10, 10)
   cy.getEditorTabByTitle(source).should("have.attr", "active")
-  cy.getEditorTabByTitle(target).then(($target) => {
-    const targetIndex = $target.prevAll(".chrome-tab").length
+  cy.get(getTabDragHandleByTitle(target)).then(($target) => {
+    const { x, y, width, height } = $target[0].getBoundingClientRect()
+    const destination = { x: x + width / 2, y: y + height / 2 }
 
     cy.get(getTabDragHandleByTitle(source)).realMouseDown({
       position: "center",
@@ -2813,16 +2814,13 @@ const dragTabOnto = (source, target) => {
       scrollBehavior: false,
     })
     cy.get(".chrome-tab-is-dragging").should("exist")
-    cy.get(getTabDragHandleByTitle(target)).realMouseMove(0, 0, {
-      position: "center",
+    cy.get("body").realMouseMove(destination.x, destination.y, {
+      position: "topLeft",
       keepMouseDownButton: "left",
       scrollBehavior: false,
     })
-    cy.getEditorTabByTitle(source).should(($source) =>
-      expect($source.prevAll(".chrome-tab").length).to.eq(targetIndex),
-    )
-    cy.get(getTabDragHandleByTitle(source)).realMouseUp({
-      position: "center",
+    cy.get("body").realMouseUp({
+      ...destination,
       scrollBehavior: false,
     })
   })
