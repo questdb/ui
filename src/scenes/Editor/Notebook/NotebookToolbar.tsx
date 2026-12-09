@@ -1,6 +1,12 @@
 import { trackEvent as trackConsoleEvent } from "../../../modules/ConsoleEventTracker"
 import { notebookFailureReason } from "../../../utils/notebooks/notebookFailureReason"
-import React, { useEffect, useRef, useState } from "react"
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react"
 import styled from "styled-components"
 import {
   Box,
@@ -12,14 +18,17 @@ import {
 } from "../../../components"
 import { AISparkle } from "../../../components/AISparkle"
 import {
+  ArrowUUpLeftIcon,
+  ArrowUUpRightIcon,
   CornersInIcon,
   CornersOutIcon,
   DownloadSimpleIcon,
   EyeIcon,
   NotebookIcon,
   PencilSimpleLineIcon,
+  SelectionBackgroundIcon,
 } from "@phosphor-icons/react"
-import { CopyAlt, Stop } from "../../../components/icons"
+import { Stop } from "../../../components/icons"
 import { color } from "../../../utils"
 import { toast } from "../../../components/Toast"
 import { useNotebookTelemetry } from "./useNotebookTelemetry"
@@ -30,7 +39,12 @@ import {
 } from "../../../utils/escapeKey"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { exportBuffers } from "../Monaco/exportTabs"
-import { useNotebookActions, useNotebookState } from "./NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookPreview,
+  useNotebookState,
+} from "./NotebookProvider"
 import type { NotebookLayoutMode, NotebookMode } from "../../../store/notebook"
 import { BufferType, MAX_BUFFER_NAME_LENGTH } from "../../../store/buffers"
 import { useEditor } from "../../../providers/EditorProvider"
@@ -44,6 +58,13 @@ import { VariablesPopover } from "./globals/VariablesPopover"
 import { NotebookRefreshControl } from "./NotebookRefreshControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
 import { NotebookRenameInput } from "./NotebookRenameInput"
+import { useCellEditActions } from "./cellEditing/useCellEditActions"
+import { CELL_SHORTCUT_LABELS } from "./cellEditing/cellShortcut"
+import {
+  peekRedoEntry,
+  peekUndoEntry,
+  subscribeUndoHistory,
+} from "./undo/notebookUndoHistory"
 
 const Toolbar = styled(Box).attrs({
   align: "center",
@@ -208,6 +229,44 @@ const TooltipButton: React.FC<{
     <span style={{ display: "inline-flex" }}>{children}</span>
   </Tooltip>
 )
+
+const HistoryButtons = () => {
+  const bufferId = useNotebookBufferId()
+  const preview = useNotebookPreview()
+  const { undo, redo } = useCellEditActions()
+  const [, refresh] = useReducer((version: number) => version + 1, 0)
+
+  useLayoutEffect(() => {
+    const unsubscribe = subscribeUndoHistory(bufferId, refresh)
+    refresh()
+    return unsubscribe
+  }, [bufferId])
+
+  return (
+    <Box align="center" gap="0.4rem" role="group" aria-label="Notebook history">
+      <TooltipButton tooltip={`Undo (${CELL_SHORTCUT_LABELS.undo})`}>
+        <IconButton
+          label="Undo"
+          variant="secondary"
+          disabled={preview || !peekUndoEntry(bufferId)}
+          onClick={() => undo("button")}
+        >
+          <ArrowUUpLeftIcon size={18} />
+        </IconButton>
+      </TooltipButton>
+      <TooltipButton tooltip={`Redo (${CELL_SHORTCUT_LABELS.redo})`}>
+        <IconButton
+          label="Redo"
+          variant="secondary"
+          disabled={preview || !peekRedoEntry(bufferId)}
+          onClick={() => redo("button")}
+        >
+          <ArrowUUpRightIcon size={18} />
+        </IconButton>
+      </TooltipButton>
+    </Box>
+  )
+}
 
 const NotebookModeToggle = ({
   notebookMode,
@@ -493,7 +552,7 @@ export const NotebookToolbar: React.FC = () => {
             {isDuplicating ? (
               <Spinner size={18} style={{ opacity: 0.5 }} />
             ) : (
-              <CopyAlt size={18} />
+              <SelectionBackgroundIcon size={18} />
             )}
           </Button>
         </TooltipButton>
@@ -509,6 +568,7 @@ export const NotebookToolbar: React.FC = () => {
         </TooltipButton>
         {!previewing && <VariablesPopover />}
         <NotebookRefreshControl />
+        {!previewing && <HistoryButtons />}
         {!previewing && (
           <NotebookLayoutToggle
             mode={mode}

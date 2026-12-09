@@ -120,7 +120,7 @@ const setup = () => {
   let publishResult: (result: CellResult | undefined) => void = () => {}
   const executeSingle = vi.fn((sql: string) => Promise.resolve(zeroRows(sql)))
   const deps: CellRefreshDeps = {
-    executeSingle,
+    executorForRun: () => executeSingle,
     validateWithGlobals: () =>
       Promise.resolve({ query: "q", columns: [], timestamp: 0 }),
     setCellResult: (id, result) => {

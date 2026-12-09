@@ -102,6 +102,7 @@ import {
   flushNotebookColumnSizing,
   removeNotebookBufferLayouts,
 } from "../../scenes/Editor/Notebook/notebookColumnLayoutStore"
+import { deleteOrphanCellResults } from "../../scenes/Editor/Notebook/orphanCellResults"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import {
@@ -1079,6 +1080,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
     },
     [addOrReuseBuffer],
   )
+
+  // The page starts without the undo histories that kept deleted cells'
+  // stored results, so those results go before any notebook opens.
+  useEffect(() => {
+    void deleteOrphanCellResults()
+  }, [])
 
   useEffect(() => {
     let cancelled = false

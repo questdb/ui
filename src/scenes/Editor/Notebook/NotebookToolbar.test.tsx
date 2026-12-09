@@ -30,6 +30,8 @@ vi.mock("./NotebookProvider", () => ({
     fullscreen: notebook.fullscreen,
   }),
   useNotebookActions: () => notebook.actions,
+  useNotebookBufferId: () => 1,
+  useNotebookPreview: () => false,
 }))
 vi.mock("./useNotebookTelemetry", () => ({
   useNotebookTelemetry: () => notebook.track,
@@ -91,6 +93,8 @@ describe("NotebookToolbar", () => {
       "Rename notebook",
       "Variables",
       "Notebook layout",
+      "Undo",
+      "Redo",
       "Preview",
       "Fullscreen",
     ])
@@ -105,7 +109,13 @@ describe("NotebookToolbar", () => {
     renderComponent(<NotebookToolbar />)
 
     // Then the editing controls are gone
-    for (const name of ["Rename notebook", "Variables", "Notebook layout"])
+    for (const name of [
+      "Rename notebook",
+      "Variables",
+      "Notebook layout",
+      "Undo",
+      "Redo",
+    ])
       expect(button(name), name).not.toBeInTheDocument()
     // And the viewing controls stay
     expect(screen.getByText("Dashboard")).toBeInTheDocument()

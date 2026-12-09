@@ -46,7 +46,7 @@ vi.mock("../../../providers/EditorProvider", () => ({
   useEditor: () => mocks.editor,
 }))
 vi.mock("../../../hooks/useQueryExecution", () => ({
-  useQueryExecution: () => ({ executeSingle: vi.fn() }),
+  useQueryExecution: () => ({ executorForRun: () => vi.fn() }),
 }))
 vi.mock("./useCellExecution", () => ({
   useCellExecution: () => ({

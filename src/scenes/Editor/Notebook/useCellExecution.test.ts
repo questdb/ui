@@ -69,7 +69,7 @@ describe("useCellExecution at session end", () => {
         runCell = useCellExecution({
           bufferId: 1,
           cellsRef,
-          executeSingle,
+          executorForRun: () => executeSingle,
           validateWithGlobals: vi.fn(),
           updateCellResult: vi.fn(),
           updateCell,
@@ -179,7 +179,7 @@ describe("useCellExecution when its notebook goes away", () => {
         runCell = useCellExecution({
           bufferId: 1,
           cellsRef,
-          executeSingle,
+          executorForRun: () => executeSingle,
           validateWithGlobals,
           updateCellResult: vi.fn(),
           updateCell: vi.fn(),
@@ -336,7 +336,7 @@ describe("per-result refresh telemetry", () => {
         actions = useCellExecution({
           bufferId: 21,
           cellsRef,
-          executeSingle,
+          executorForRun: () => executeSingle,
           validateWithGlobals: vi.fn(),
           updateCell,
           updateCellResult: (cellId, index, result) => {

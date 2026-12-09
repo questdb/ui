@@ -9,6 +9,7 @@ import { getTabRowActions } from "./rowActions"
 import { DeleteTabDialog } from "./DeleteTabDialog"
 import { isOwnActivationKey } from "./keyboard"
 import { useRowActions } from "./useRowActions"
+import { noteUserOpenedNotebook } from "../Editor/Notebook/cellEditing/userOpenedNotebook"
 
 type Props = {
   // Open tabs first, then closed ones (see buildTabGroups).
@@ -21,10 +22,11 @@ export const TabGroupList = ({ rows }: Props) => {
   const rowActions = useRowActions()
   const locale = useMemo(() => getLocaleFromLanguage(fetchUserLocale()), [])
 
-  const activate = (buffer: Buffer) =>
-    buffer.archived
-      ? previewBuffer(buffer.id as number)
-      : setActiveBuffer(buffer)
+  const activate = (buffer: Buffer) => {
+    if (buffer.archived) return previewBuffer(buffer.id as number)
+    noteUserOpenedNotebook(buffer.id as number)
+    return setActiveBuffer(buffer)
+  }
 
   const closedAgo = (buffer: Buffer) =>
     buffer.archived && buffer.archivedAt ? (

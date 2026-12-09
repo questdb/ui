@@ -4127,7 +4127,9 @@ describe("EditorProvider: example links", () => {
       expect(editor.activeBuffer.id).toBe(id)
       expect(queryHook("editor-content")).toBeNull()
       expect(queryHook("example-dashboard-loading")).toBeNull()
-      expect(timeout).toHaveBeenCalledWith(3000)
+      // The check reads the stored tab after the startup sweep of deleted
+      // cells' stored rows, which holds the tabs while it runs.
+      await waitFor(() => expect(timeout).toHaveBeenCalledWith(3000))
       expect(fetch).toHaveBeenCalledTimes(1)
       expect(fetch).toHaveBeenCalledWith(example.path, {
         cache: "no-cache",

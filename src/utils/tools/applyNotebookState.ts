@@ -480,11 +480,14 @@ export const dispatchApplyNotebookState = async (
             throw new NotebookStateChangedError()
           }
           modeBefore = parts.notebookMode
-          return applyNotebookStateTransition(
-            parts,
-            withHighlightConfigs(parts.cells),
-            resultStatusOf,
-          )
+          return {
+            ...applyNotebookStateTransition(
+              parts,
+              withHighlightConfigs(parts.cells),
+              resultStatusOf,
+            ),
+            clearUndoHistory: true,
+          }
         }),
       signal,
     )

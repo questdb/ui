@@ -183,7 +183,7 @@ export const mountNotebook = async (
     const { runCell, cancelCell } = useCellExecution({
       bufferId,
       cellsRef,
-      executeSingle,
+      executorForRun: () => executeSingle,
       validateWithGlobals: (sql: string, signal?: AbortSignal) => {
         validations.push(sql)
         return validation === "answered"

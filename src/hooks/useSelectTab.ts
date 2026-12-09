@@ -2,6 +2,10 @@ import { useCallback } from "react"
 import { useEditor } from "../providers/EditorProvider"
 import { toastScriptRunning } from "../providers/EditorProvider/scriptRunningToast"
 import { bufferStore } from "../store/buffers"
+import {
+  forgetUserOpenedNotebook,
+  noteUserOpenedNotebook,
+} from "../scenes/Editor/Notebook/cellEditing/userOpenedNotebook"
 
 // What selecting a tab in the tab bar does, shared by the "View" of a notebook
 // that became ready in the background. Read fresh stored data to reject
@@ -22,10 +26,12 @@ export const useSelectTab = () => {
       }
       const target =
         isTemporary || tab.isTemporary ? { ...tab, isTemporary } : tab
-      await setActiveBuffer(target, {
+      noteUserOpenedNotebook(bufferId)
+      const activated = await setActiveBuffer(target, {
         canActivate: () =>
           !getTabsDisabled() && (!isTemporary || isStillPreviewed()),
       })
+      if (!activated) forgetUserOpenedNotebook(bufferId)
     },
     [getPreviewedBufferId, getTabsDisabled, setActiveBuffer],
   )

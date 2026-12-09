@@ -1,175 +1,260 @@
 // @vitest-environment jsdom
+import "../../../../test/fakeBroadcastChannel"
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
-import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
-import { requestTransferMonitor } from "../../../../utils/notebooks/notebookTransferState"
+import { MAX_NOTEBOOK_CELLS } from "../../../../store/notebook"
 import type { NotebookCell } from "../../../../store/notebook"
+import { authSessionState } from "../../../../modules/OAuth2/authSessionState"
+import { setCopiedCells } from "../cellEditing/copiedCellsStore"
+import type { CellToolbarTier } from "../notebookUtils"
 import { CellToolbar } from "./CellToolbar"
 
-const actions = vi.hoisted(() => ({
-  moveCellUp: vi.fn(),
-  moveCellDown: vi.fn(),
-  duplicateCell: vi.fn(),
-  deleteCell: vi.fn(),
-  setFocusedCell: vi.fn(),
-  setMaximizedCellId: vi.fn(),
-  setCellRefresh: vi.fn(),
-  setCellPaneView: vi.fn(),
-  setCellMode: vi.fn(),
-  clearCellResult: vi.fn(),
-}))
+// The wiring from the toolbar's inputs to the menu it renders. Which items
+// and dividers each state offers is cellToolbarMenuFlags's rule, proved on
+// every state in notebookUtils.test.ts.
+
+const notebook = vi.hoisted(() => ({ preview: false }))
+
 vi.mock("../NotebookProvider", () => ({
-  useNotebookActions: () => actions,
+  useNotebookActions: () => ({}),
   useNotebookBufferId: () => 1,
-}))
-vi.mock("../cellRefresh/CellRefreshContext", () => ({
-  selectWriteBlocked: () => false,
-  useCellFetchSelector: () => false,
+  useNotebookPreview: () => notebook.preview,
+  useCanEditStructure: () => !notebook.preview,
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
 }))
-vi.mock("../../../../utils/notebooks/notebookAIBridge", () => ({
-  emitUserAction: vi.fn(),
-  signalUserEdit: vi.fn(),
-}))
 
-afterEach(() => {
-  authSessionState.endSession()
-  actions.setCellRefresh.mockReset()
+const cell = (id: string): NotebookCell => ({
+  id,
+  position: 0,
+  value: `SELECT '${id}'`,
 })
 
-// A grid cell with a result: below the expanded toolbar tier its interval
-// control lives in the overflow menu's Auto-refresh submenu.
-const cell: NotebookCell = {
-  id: "c1",
+const markdownCell = (id: string): NotebookCell => ({
+  id,
   position: 0,
-  value: "select 1",
-  lastRunStatus: "success",
+  value: "# Title",
+  type: "markdown",
+})
+
+const ranCell = (id: string): NotebookCell => ({
+  ...cell(id),
   result: {
     results: [
       {
         type: "dql",
-        query: "select 1",
-        columns: [{ name: "x", type: "LONG" }],
-        dataset: [[1]],
+        query: `SELECT '${id}'`,
+        columns: [{ name: "x", type: "STRING" }],
+        dataset: [[id]],
         count: 1,
       },
     ],
     activeResultIndex: 0,
-    timestamp: 1,
+    timestamp: 0,
   },
+})
+
+const chartCell = (id: string): NotebookCell => ({ ...cell(id), mode: "draw" })
+
+const copyCells = (count: number) => {
+  if (count === 0) return
+  act(() =>
+    setCopiedCells({
+      cells: Array.from({ length: count }, (_, index) => ({
+        cell: cell(`copied-${index}`),
+      })),
+    }),
+  )
 }
 
-const renderToolbar = () =>
+const DIVIDER = "divider"
+
+// The open menu's entries in order: each item's name without its shortcut
+// or interval label, and DIVIDER for a divider (which has no role).
+const menuEntries = () =>
+  Array.from(screen.getByRole("menu").children).map((entry) =>
+    entry.getAttribute("role")?.startsWith("menuitem")
+      ? (entry.textContent?.replace(/ \(.*\)$/, "") ?? "")
+      : DIVIDER,
+  )
+
+type ToolbarState = {
+  cell: NotebookCell
+  layoutMode: "list" | "grid"
+  toolbarTier: CellToolbarTier
+  cellIndex: number
+  totalCells: number
+  chartZoomed?: boolean
+}
+
+const renderToolbar = ({ cell: toolbarCell, ...state }: ToolbarState) =>
   renderComponent(
     <CellToolbar
-      cellId="c1"
-      cell={cell}
-      cellIndex={0}
-      totalCells={1}
-      layoutMode="list"
+      cellId={toolbarCell.id}
+      cell={toolbarCell}
       isMaximized={false}
-      toolbarTier="standard"
-      inline
+      {...state}
     />,
   )
 
-it.each(["standard", "expanded"] as const)(
-  "keeps chart settings ahead of refresh and exposes the timestamp at the %s width",
-  async (tier) => {
-    // Given an Edit chart whose renderer can supply a last-refresh timestamp.
-    const freshnessRef = vi.fn((target: HTMLDivElement | null) => {
-      if (target) target.textContent = "Last refresh: 2026-12-08 22:34:12 UTC"
+// The ⋮ menu as the user finds it: null when the toolbar shows no ⋮
+// trigger, else the entries of the menu it opens.
+const openMenuIfShown = async (state: ToolbarState) => {
+  renderToolbar(state)
+  const trigger = screen.queryByRole("button", { name: "More actions" })
+  if (!trigger) return null
+  await userEvent.click(trigger)
+  return menuEntries()
+}
+
+const SQL_TABLE_ONLY_CELL_IN_GRID: ToolbarState = {
+  cell: ranCell("a"),
+  layoutMode: "grid",
+  toolbarTier: "expanded",
+  cellIndex: 0,
+  totalCells: 1,
+}
+
+beforeEach(() => {
+  // Nothing copied
+  authSessionState.endSession()
+  notebook.preview = false
+})
+
+describe("CellToolbar menu", () => {
+  it.each<[string, boolean, number, ToolbarState, string[] | null]>([
+    [
+      "leaves Cut and Delete out for a notebook's only cell",
+      false,
+      0,
+      {
+        cell: cell("a"),
+        layoutMode: "list",
+        toolbarTier: "compact",
+        cellIndex: 0,
+        totalCells: 1,
+      },
+      ["Run", "Draw", DIVIDER, "Duplicate", "Copy cell"],
+    ],
+    [
+      "leaves Paste out while the copied cells do not fit",
+      false,
+      2,
+      {
+        cell: cell("a"),
+        layoutMode: "list",
+        toolbarTier: "compact",
+        cellIndex: 0,
+        totalCells: MAX_NOTEBOOK_CELLS - 1,
+      },
+      [
+        "Run",
+        "Draw",
+        DIVIDER,
+        "Move down",
+        "Duplicate",
+        "Copy cell",
+        "Cut cell",
+        "Delete",
+      ],
+    ],
+    [
+      "divides the groups of a zoomed chart in the middle of a list",
+      false,
+      1,
+      {
+        cell: chartCell("a"),
+        layoutMode: "list",
+        toolbarTier: "compact",
+        cellIndex: 1,
+        totalCells: 3,
+        chartZoomed: true,
+      },
+      [
+        "View table",
+        "View chart",
+        "Show editor",
+        DIVIDER,
+        "Reset zoom",
+        "Chart settings",
+        "Auto-refresh",
+        "Refresh now",
+        DIVIDER,
+        "Move up",
+        "Move down",
+        "Duplicate",
+        "Copy cell",
+        "Cut cell",
+        "Paste cell below",
+        "Delete",
+      ],
+    ],
+    [
+      "places Highlight rules before the divider of the edit items",
+      false,
+      1,
+      SQL_TABLE_ONLY_CELL_IN_GRID,
+      ["Highlight rules", DIVIDER, "Duplicate", "Paste cell below"],
+    ],
+    [
+      "leaves the cell edit items out of an archived preview",
+      true,
+      1,
+      SQL_TABLE_ONLY_CELL_IN_GRID,
+      ["Highlight rules"],
+    ],
+    [
+      "shows no ⋮ in an archived preview where no item applies",
+      true,
+      1,
+      {
+        cell: markdownCell("a"),
+        layoutMode: "grid",
+        toolbarTier: "compact",
+        cellIndex: 0,
+        totalCells: 3,
+      },
+      null,
+    ],
+  ])("%s", async (_, preview, copiedCellCount, toolbar, entries) => {
+    // Given a cell in that state, editable or in an archived preview, with
+    // copiedCellCount cells copied
+    notebook.preview = preview
+    copyCells(copiedCellCount)
+
+    // When the user opens its ⋮ menu, wherever the toolbar shows one
+    const shown = await openMenuIfShown(toolbar)
+
+    // Then the menu lists the items the state offers, in their groups and
+    // with a divider only between two groups, or the toolbar shows no ⋮
+    expect(shown).toEqual(entries)
+  })
+})
+
+describe("CellToolbar Copy button", () => {
+  it.each<[CellToolbarTier, boolean]>([
+    ["compact", false],
+    ["standard", true],
+    ["expanded", true],
+  ])("in the %s tier shows the Copy cell button: %s", (toolbarTier, shown) => {
+    // Given a cell whose header width puts its toolbar in that tier
+    // When the toolbar renders
+    renderToolbar({
+      cell: cell("a"),
+      layoutMode: "list",
+      toolbarTier,
+      cellIndex: 0,
+      totalCells: 3,
     })
-    renderComponent(
-      <CellToolbar
-        cellId="c1"
-        cell={{ ...cell, mode: "draw" }}
-        cellIndex={0}
-        totalCells={1}
-        layoutMode="list"
-        isMaximized={false}
-        toolbarTier={tier}
-        chartFreshnessRef={freshnessRef}
-        inline
-      />,
+
+    // Then the button shows outside the compact tier, whose menu offers
+    // Copy cell instead
+    expect(screen.queryByRole("button", { name: "Copy cell" }) !== null).toBe(
+      shown,
     )
-
-    // When the reader opens More actions.
-    await openMoreActions()
-
-    // Then refresh information follows chart settings and is not actionable.
-    const settings = screen.getByRole("menuitem", { name: "Chart settings" })
-    const label = "Last refresh: 2026-12-08 22:34:12 UTC"
-    const timestamp = screen.getByText(label)
-    if (tier === "standard") {
-      const auto = autoRefreshItem()
-      const refresh = screen.getByRole("menuitem", { name: "Refresh now" })
-      expect(settings.nextElementSibling).toBe(auto)
-      expect(auto.nextElementSibling).toBe(refresh)
-      expect(refresh.nextElementSibling).toBe(timestamp)
-    } else {
-      expect(settings.nextElementSibling).toBe(timestamp)
-    }
-    expect(screen.queryByRole("menuitem", { name: label })).toBeNull()
-  },
-)
-
-const openMoreActions = () =>
-  userEvent.click(screen.getByRole("button", { name: "More actions" }))
-const autoRefreshItem = () =>
-  screen.getByRole("menuitem", { name: /^Auto-refresh/ })
-const intervalOptions = () => screen.queryAllByRole("menuitemradio")
-
-describe("cell toolbar Auto-refresh submenu", () => {
-  it("opens from the overflow menu and starts closed when the menu reopens", async () => {
-    renderToolbar()
-    await openMoreActions()
-    await userEvent.click(autoRefreshItem())
-    await waitFor(() => expect(intervalOptions().length).toBeGreaterThan(0))
-
-    await act(async () => {
-      await userEvent.keyboard("{Escape}")
-    })
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
-
-    await openMoreActions()
-    expect(autoRefreshItem()).toBeTruthy()
-    expect(intervalOptions()).toEqual([])
-  })
-
-  it("opens at its interval options for an auto-refresh transfer", async () => {
-    renderToolbar()
-    act(() => requestTransferMonitor(1, "c1"))
-    await waitFor(() => expect(intervalOptions().length).toBeGreaterThan(0))
-
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /^5s/ }))
-    expect(actions.setCellRefresh).toHaveBeenCalledWith("c1", "5s")
-  })
-
-  it("starts closed when the menu reopens after a transfer opened it", async () => {
-    renderToolbar()
-    act(() => requestTransferMonitor(1, "c1"))
-    await waitFor(() => expect(intervalOptions().length).toBeGreaterThan(0))
-
-    await act(async () => {
-      await userEvent.keyboard("{Escape}")
-    })
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
-
-    await openMoreActions()
-    expect(autoRefreshItem()).toBeTruthy()
-    expect(intervalOptions()).toEqual([])
-  })
-
-  it("ignores a transfer request for another cell", async () => {
-    renderToolbar()
-    act(() => requestTransferMonitor(1, "other"))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.queryByRole("menu")).toBeNull()
   })
 })

@@ -41,7 +41,7 @@ vi.mock("../../../providers/EditorProvider", () => ({
   }),
 }))
 vi.mock("../../../hooks/useQueryExecution", () => ({
-  useQueryExecution: () => ({ executeSingle: vi.fn() }),
+  useQueryExecution: () => ({ executorForRun: () => vi.fn() }),
 }))
 // Only the SQL boundary is controlled: provider, coordinator, gesture hook and
 // telemetry outcome classification all execute their production code.

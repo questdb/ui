@@ -5,7 +5,10 @@ import type {
   NotebookCell,
   SingleQueryResult,
 } from "../../../store/notebook"
-import type { QueryExecResult } from "../../../hooks/useQueryExecution"
+import type {
+  ExecuteSingle,
+  QueryExecResult,
+} from "../../../hooks/useQueryExecution"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { getQueriesFromText } from "../Monaco/utils"
@@ -160,11 +163,7 @@ export const launchStatement = async (
 type Options = {
   bufferId: number
   cellsRef: MutableRefObject<NotebookCell[]>
-  executeSingle: (
-    sql: string,
-    signal?: AbortSignal,
-    limit?: number,
-  ) => Promise<QueryExecResult>
+  executorForRun: () => ExecuteSingle
   validateWithGlobals: (
     sql: string,
     signal?: AbortSignal,
@@ -187,7 +186,7 @@ type Options = {
 export const useCellExecution = ({
   bufferId,
   cellsRef,
-  executeSingle,
+  executorForRun,
   validateWithGlobals,
   updateCellResult,
   updateCell,
@@ -304,6 +303,7 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      executeSingle: ExecuteSingle,
       presentation: RunPresentation,
     ): Promise<CellRunOutcome> => {
       if (queries.length === 0) return { ok: false, superseded: false }
@@ -475,7 +475,6 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executeSingle,
       updateCell,
       updateCellResult,
       setScriptSummary,
@@ -534,6 +533,7 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      executeSingle: ExecuteSingle,
       presentation: RunPresentation,
     ): Promise<CellRunOutcome> => {
       const prior = abortControllersRef.current.get(cellId)
@@ -695,7 +695,6 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executeSingle,
       updateCell,
       updateCellResult,
       setScriptSummary,
@@ -755,6 +754,8 @@ export const useCellExecution = ({
           ? "first-edit"
           : "first-other"
         : "refresh"
+      // Every statement of the run is sent with the variables read here.
+      const executeSingle = executorForRun()
       const claim = claimBarrier(cellId, externalSignal, presentation)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
         publishRunningCell(cellId)
@@ -812,6 +813,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          executeSingle,
           presentation,
         )
       }
@@ -822,6 +824,7 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          executeSingle,
           presentation,
         )
       }
@@ -909,7 +912,7 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executeSingle,
+      executorForRun,
       validateWithGlobals,
       updateCell,
       runScript,
@@ -938,6 +941,7 @@ export const useCellExecution = ({
       const target = cell.result.results[index]
       if (!target || !target.query.trim()) return notCommitted
       const sql = target.query
+      const executeSingle = executorForRun()
       const session = authSessionState.capture()
       const startedAt = performance.now()
       let executionOutcome: NotebookExecutionOutcome = "not_started"
@@ -1005,7 +1009,7 @@ export const useCellExecution = ({
     [
       bufferId,
       cellsRef,
-      executeSingle,
+      executorForRun,
       updateCellResult,
       stampRunHistory,
       persistSnapshot,

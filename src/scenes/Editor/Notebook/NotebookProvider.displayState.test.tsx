@@ -33,7 +33,7 @@ vi.mock("../../../providers/EditorProvider", () => ({
   }),
 }))
 vi.mock("../../../hooks/useQueryExecution", () => ({
-  useQueryExecution: () => ({ executeSingle: vi.fn() }),
+  useQueryExecution: () => ({ executorForRun: () => vi.fn() }),
 }))
 vi.mock("../../../store/notebookResults", () => ({
   pinNotebookSnapshots: () => () => {},

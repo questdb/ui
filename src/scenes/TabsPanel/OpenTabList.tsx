@@ -16,6 +16,7 @@ import { displayedIndexDuringDrag } from "../../components/TabBar/tabLayout"
 import { useOptimisticOrder } from "../../hooks/useOptimisticOrder"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
+import { noteUserOpenedNotebook } from "../Editor/Notebook/cellEditing/userOpenedNotebook"
 
 type Props = {
   buffers: Buffer[]
@@ -90,9 +91,14 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
     },
   })
 
+  const open = (buffer: Buffer) => {
+    noteUserOpenedNotebook(buffer.id as number)
+    void setActiveBuffer(buffer)
+  }
+
   const activate = (buffer: Buffer) => {
     if (consumeDrop()) return
-    void setActiveBuffer(buffer)
+    open(buffer)
   }
 
   const moveByKeyboard = async (buffer: Buffer, delta: -1 | 1) => {
@@ -131,7 +137,7 @@ export const OpenTabList = ({ buffers, reorderable }: Props) => {
             onKeyDown={(event) => {
               if (isOwnActivationKey(event)) {
                 event.preventDefault()
-                void setActiveBuffer(buffer)
+                open(buffer)
               }
               if (reorderable && event.altKey && event.key === "ArrowUp") {
                 event.preventDefault()

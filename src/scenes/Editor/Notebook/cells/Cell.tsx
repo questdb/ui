@@ -13,6 +13,7 @@ import { CellDragHeader } from "./CellDragHeader"
 import { CellRunDrawToggles } from "./CellRunDrawToggles"
 import { CellWideActions } from "./CellWideActions"
 import { CellViewToggle } from "./CellViewToggle"
+import { CloseResultsButton } from "./CloseResultsButton"
 import { CellStopButton } from "./CellStopButton"
 import { CellNameLabel } from "./CellNameLabel"
 import { useChartLoading } from "./useChartLoading"
@@ -40,6 +41,7 @@ import {
   MAX_PANE_HEIGHT_PX,
   MIN_EDITOR_HEIGHT,
   clampPaneHeight,
+  hasResultPane,
   isDoubleView,
   isExpectingResult,
   minBottomHeightFor,
@@ -90,6 +92,7 @@ const EditorContainer = styled.div<{ $spotlight: boolean }>`
 `
 
 export const BottomSlot = styled.div<{ $spotlight: boolean }>`
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -142,7 +145,6 @@ const CellInner: React.FC<Props> = ({
 }) => {
   const {
     setCellChartConfig,
-    clearCellResult,
     updateCell,
     scheduleSqlEditDigest,
     setFocusedCell,
@@ -197,7 +199,7 @@ const CellInner: React.FC<Props> = ({
   const paneLayout = resolveCellPaneLayout(cell, expectingResult)
 
   const resultOnly = paneLayout === "result"
-  const showBottomSlot = paneLayout !== "editor"
+  const showBottomSlot = hasResultPane(paneLayout)
   const isSplit = paneLayout === "split"
   const isCellBusy = isRunning || (isDrawMode && chartLoading)
   const runActive = !isDrawMode && (cell.result != null || expectingResult)
@@ -471,10 +473,6 @@ const CellInner: React.FC<Props> = ({
                 autoRefreshOn={effectiveAutoRefresh !== false}
                 showLabels={toolbarTier === "expanded"}
                 onRun={runAll}
-                onHideResult={() => {
-                  signalUserEdit(bufferIdForEvents)
-                  clearCellResult(cell.id)
-                }}
                 onDraw={() => {
                   void trackEvent(ConsoleEvent.NOTEBOOK_DRAW_TOGGLE, {
                     mode: isDrawMode ? "run" : "draw",
@@ -630,6 +628,14 @@ const CellInner: React.FC<Props> = ({
               resultFreshnessTarget={chartFreshnessTarget}
             />
           </CellOverlayProvider>
+          <CloseResultsButton
+            cellId={cell.id}
+            view={view}
+            paneLayout={paneLayout}
+            contentMode={contentMode}
+            isCellBusy={isCellBusy}
+            onClosedWhileFocused={focusCellToolbar}
+          />
         </BottomSlot>
       )}
     </CellWrapper>

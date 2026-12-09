@@ -1,4 +1,7 @@
-import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
+import type {
+  ExecuteSingle,
+  QueryExecResult,
+} from "../../../../hooks/useQueryExecution"
 import { runAdaptivePollLoop } from "../../../../hooks/useAdaptivePoll"
 import { runFixedIntervalPollLoop } from "../../../../utils/runFixedIntervalPollLoop"
 import { sleep } from "../../../../utils/sleep"
@@ -117,12 +120,9 @@ export type CellFetchState = {
 const REFRESH_READ = { background: true }
 
 export type CellRefreshDeps = {
-  executeSingle: (
-    sql: string,
-    signal?: AbortSignal,
-    limit?: number,
-    options?: { background?: boolean },
-  ) => Promise<QueryExecResult>
+  // Called once per round: every statement of the round is sent with the
+  // variables read when it starts.
+  executorForRun: () => ExecuteSingle
   validateWithGlobals: (
     sql: string,
     signal?: AbortSignal,
@@ -1291,6 +1291,7 @@ export class CellRefreshEngine {
     execution: { outcome: NotebookExecutionOutcome },
   ) {
     const deps = this.getDeps()
+    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
       // Runtime backstop: a user typing DDL into an already-draw cell would
@@ -1351,8 +1352,7 @@ export class CellRefreshEngine {
           const previous = carriedResults[index]
           if (previous) return Promise.resolve(toExecResult(previous))
           return this.limitRequest(
-            () =>
-              deps.executeSingle(q, ac.signal, NOTEBOOK_ROW_CAP, REFRESH_READ),
+            () => executeSingle(q, ac.signal, NOTEBOOK_ROW_CAP, REFRESH_READ),
             ac.signal,
           ).catch((e) => errorExecResult(q, e))
         }),
@@ -1470,6 +1470,7 @@ export class CellRefreshEngine {
     execution: { outcome: NotebookExecutionOutcome },
   ) {
     const deps = this.getDeps()
+    const executeSingle = deps.executorForRun()
     const { queries, queriesKey } = entry.state
     try {
       let classified: ClassifiedStatement[]
@@ -1542,7 +1543,7 @@ export class CellRefreshEngine {
           try {
             const exec = await this.limitRequest(
               () =>
-                deps.executeSingle(
+                executeSingle(
                   queries[index],
                   slotAbort.signal,
                   NOTEBOOK_ROW_CAP,

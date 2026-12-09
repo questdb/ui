@@ -465,6 +465,11 @@ export const resolveCellPaneLayout = (
   return storedCellPaneView(cell) === "result" ? "result" : "split"
 }
 
+// The result pane shows a table, a chart, or the place a stored result keeps
+// while it loads or after it failed to load. The user can close each of them.
+export const hasResultPane = (paneLayout: CellPaneLayout): boolean =>
+  paneLayout !== "editor"
+
 // bottomHeight seeding when a cell flips between run and draw. A user-resized
 // bottom slot is never overridden.
 export const cellModeChangePatch = (
