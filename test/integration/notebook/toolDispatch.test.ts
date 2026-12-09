@@ -1071,6 +1071,69 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(state.parts.settings.layout?.[0].w).toBe(4)
   })
 
+  it.each([false, true])(
+    "without Read layout writes return the same configuration whether a result is present (%s)",
+    async (hasResult) => {
+      // Given a grid cell with an explicitly configured result view
+      const { state } = mountLive(
+        1,
+        [
+          cell("c", "SELECT 1", {
+            paneView: "result",
+            ...(hasResult && { lastRunStatus: "success" as const }),
+          }),
+        ],
+        {
+          settings: {
+            layoutMode: "grid",
+            layout: [{ i: "c", x: 0, y: 0, w: 6, h: 10 }],
+          },
+        },
+      )
+      const permissions = { ...ALL_GRANTED, read: false }
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, cell_id: "c", ...input },
+          makeClient(),
+          noopStatus,
+          permissions,
+          dqlValidator,
+        )
+
+      // When the agent moves and resizes the cell, then switches to the editor
+      const moved = await call("set_cell_layout", { x: 0, y: 0, w: 4 })
+      const resized = await call("set_cell_dimensions", {
+        editor_height: 160,
+        result_height: null,
+        view: null,
+      })
+      const cleared = await call("set_cell_dimensions", {
+        editor_height: null,
+        result_height: null,
+        view: "editor",
+      })
+
+      // Then the writes succeed and the responses reveal only configuration
+      expect(JSON.parse(moved.content)).toEqual({
+        grid: { x: 0, y: 0, w: 4 },
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(resized.content)).toEqual({
+        view: "result",
+        mode: "run",
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(cleared.content)).toEqual({
+        view: "editor",
+        mode: null,
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(state.parts.settings.layout?.[0].w).toBe(4)
+      expect(cellById(state, "c")?.topHeight).toBe(160)
+    },
+  )
+
   it("apply_notebook_state never synthesizes auto_refresh for draw cells", async () => {
     // Given a notebook with no auto-refresh default
     const { state } = mountLive(1, [cell("a", "SELECT 1")])

@@ -53,6 +53,7 @@ import {
   isExpectingResult,
   mergeCellChartConfig,
   agentCellPresentation,
+  configuredAgentCellPresentation,
   type AgentCellPresentation,
   topHeightForSql,
   validateAgentCellDimensions,
@@ -570,6 +571,7 @@ export const setCellDimensionsTransition = (
   bufferId: number,
   cellId: string,
   requested: AgentCellDimensions,
+  canReadResults = true,
 ): NotebookTransitionResult<
   AgentCellPresentation & { result_discarded?: true }
 > => {
@@ -631,6 +633,11 @@ export const setCellDimensionsTransition = (
         }
       : item,
   )
+  const presentation: AgentCellPresentation = canReadResults
+    ? agentCellPresentation(nextCell, dimensions.resultStatus)
+    : wantsEditorOnly && nextCell.type !== "markdown"
+      ? { view: "editor", mode: null }
+      : configuredAgentCellPresentation(nextCell)
   return {
     parts: {
       ...parts,
@@ -643,8 +650,10 @@ export const setCellDimensionsTransition = (
           : { ...parts.settings, layout },
     },
     result: {
-      ...agentCellPresentation(nextCell, dimensions.resultStatus),
-      ...(discarding ? { result_discarded: true as const } : {}),
+      ...presentation,
+      ...(canReadResults && discarding
+        ? { result_discarded: true as const }
+        : {}),
     },
     touchedCellId: cellId,
     // A headless run has no persisted `running` placeholder, and a live run

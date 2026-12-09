@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { READ_DETAILS_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import { CHART_TYPES, VISUAL_TYPES } from "./CellChart/chartTypes"
 import type { NotebookCell } from "../../../store/notebook"
@@ -50,6 +50,37 @@ describe("render report on the agent wire", () => {
       drawn,
       problems: [],
     })
+  })
+
+  it("explains a stale chart report and keeps its age across reads", () => {
+    vi.useFakeTimers()
+    try {
+      // Given a chart that last drew for different inputs
+      setRenderReport(BUFFER_ID, cell.id, {
+        kind: "chart",
+        status: "drawn",
+        visualSource: {
+          statements: [{ sql: "SELECT 1", binding: "" }],
+          formats: undefined,
+        },
+        drawn: { points: 1 },
+        problems: [],
+      })
+      vi.advanceTimersByTime(10_000)
+
+      // When the agent reads the invalidated report without a new draw
+      const first = getCell(cell, true)
+      vi.advanceTimersByTime(3_000)
+      const later = getCell(cell, true)
+
+      // Then the status explains how to request a new draw and ages normally
+      expect(first).toMatchObject({ status: "waiting", seconds_ago: 0 })
+      expect(first?.problems[0]?.message).toContain("set_cell_maximized")
+      expect(later).toEqual({ ...first, seconds_ago: 3 })
+      expect(getCell(cell, false)).not.toHaveProperty("status")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each([

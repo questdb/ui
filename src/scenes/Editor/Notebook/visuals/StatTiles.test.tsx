@@ -11,8 +11,42 @@ import {
 } from "../CellChart/chartTypes"
 import { pickLiteral, type Pick } from "../interactions/selection"
 import { StatTiles, statTiles } from "./StatTiles"
-import type { StatementRows } from "./statementRows"
+import { statementResultsOf, type StatementRows } from "./statementRows"
 import { sparklinePointsOf } from "../../../../components/ResultGrid/cellVisuals"
+
+it.each([32, 20_000])("reports the full row total of %s tiles", (count) => {
+  // Given a one-tile-per-row visual whose result may be capped
+  const query = "SELECT reading FROM measurements"
+  const visual: VisualConfig = { type: "stat", columns: { value: "reading" } }
+  const results = statementResultsOf(
+    {
+      results: [
+        {
+          type: "dql",
+          query,
+          columns: [{ name: "reading", type: "INT" }],
+          dataset: Array.from({ length: Math.min(count, 10_000) }, (_, i) => [
+            i,
+          ]),
+          count,
+        },
+      ],
+      activeResultIndex: 0,
+      timestamp: 1,
+    },
+    [query],
+  )
+  if (results.kind !== "settled") throw new Error("Expected a settled result")
+
+  // When the display budget limits the number of tiles
+  const read = statTiles(visual, results.statements)
+
+  // Then the notice uses the query's total instead of the fetched row count
+  expect(read.tiles).toHaveLength(24)
+  expect(read.limitNotice).toBe(
+    `Showing 24 of ${count.toLocaleString("en-US")} tiles.`,
+  )
+})
 
 function renderSeries(
   calculation: StatCalculation,

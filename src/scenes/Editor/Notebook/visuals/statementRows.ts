@@ -31,6 +31,7 @@ export type StatementRows = {
   columns: QueryExecResult["columns"]
   rows: (QueryExecResult["dataset"][number][number] | unknown[])[][]
   partial?: true
+  totalRowCount?: number
 }
 
 export type StatementResults =
@@ -53,7 +54,7 @@ export const statementResultsOf = (
           columns: exec.columns,
           rows: exec.dataset,
           ...(exec.count > exec.dataset.length
-            ? { partial: true as const }
+            ? { partial: true as const, totalRowCount: exec.count }
             : {}),
         }
       : null

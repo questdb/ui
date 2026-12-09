@@ -502,7 +502,9 @@ export const statTiles = (
       ...(spark.length > 1 && { times, extent: samples.length - 1 }),
     }
   })
-  const limitNotice = statTileLimitNotice(rows.rows.length)
+  const limitNotice = statTileLimitNotice(
+    rows.totalRowCount ?? rows.rows.length,
+  )
   return {
     tiles,
     valueName: rows.columns[valueIdx].name,

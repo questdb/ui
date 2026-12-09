@@ -386,8 +386,14 @@ export const toneColor = (tone: Tone, colors: ColorShape): string =>
     ? colors[SEMANTIC_TOKENS[tone]]
     : paletteColor(colors, formatPaletteHue(tone) ?? "blue")
 
+export const isColumnTextTone = (
+  tone: Tone | undefined,
+): tone is "muted" | "neutral" => tone === "muted" || tone === "neutral"
+
 export const columnToneColor = (tone: Tone, colors: ColorShape): string =>
-  paletteColor(colors, formatPaletteHue(tone) ?? "blue")
+  isColumnTextTone(tone)
+    ? toneColor(tone, colors)
+    : paletteColor(colors, formatPaletteHue(tone) ?? "blue")
 
 /**
  * The colour of text drawn in a tone, where it differs from the tone's mark

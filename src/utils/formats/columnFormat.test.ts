@@ -1,11 +1,25 @@
 import { describe, expect, it } from "vitest"
+import { darkColors, lightColors } from "../../theme"
 import {
+  columnToneColor,
   formatTargetOf,
   formatsNumbers,
   formatValue,
   sanitizeColumnFormats,
   toneOf,
 } from "./columnFormat"
+
+it.each([
+  ["muted", "contentMuted"],
+  ["neutral", "contentPrimary"],
+] as const)(
+  "resolves the %s column tone to %s in both themes",
+  (tone, color) => {
+    for (const colors of [lightColors, darkColors]) {
+      expect(columnToneColor(tone, colors)).toBe(colors[color])
+    }
+  },
+)
 
 describe("formatValue", () => {
   it("formats numbers by kind", () => {

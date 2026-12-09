@@ -167,6 +167,10 @@ export const matchingRenderReport = (
   return undefined
 }
 
+// Remember when readers first saw a mismatch until the report matches again
+// or the renderer publishes a replacement.
+const waitingSince = new WeakMap<RenderReport, number>()
+
 export const renderReportForCell = (
   report: RenderReport | undefined,
   cell: NotebookCell,
@@ -176,25 +180,36 @@ export const renderReportForCell = (
 ): RenderReport | undefined => {
   if (cell.mode !== "draw" || cell.type === "markdown") return undefined
   if (!report?.visualSource) return report
-  return (
-    matchingRenderReport(
-      report,
-      cell,
-      variables,
-      savedFrameVersion,
-      heldStatements,
-    ) ?? {
-      kind: cell.chartConfig?.visual
-        ? "visual"
-        : cell.chartConfig?.custom
-          ? "custom"
-          : "chart",
-      status: "waiting",
-      drawn: {},
-      problems: [],
-      at: Date.now(),
-    }
+  const matching = matchingRenderReport(
+    report,
+    cell,
+    variables,
+    savedFrameVersion,
+    heldStatements,
   )
+  if (matching) {
+    waitingSince.delete(report)
+    return matching
+  }
+  const at = waitingSince.get(report) ?? Date.now()
+  waitingSince.set(report, at)
+  return {
+    kind: cell.chartConfig?.visual
+      ? "visual"
+      : cell.chartConfig?.custom
+        ? "custom"
+        : "chart",
+    status: "waiting",
+    drawn: {},
+    problems: [
+      {
+        severity: "warning",
+        message:
+          "The chart has not rendered for the current inputs. Bring the cell into view or use set_cell_maximized, then check again.",
+      },
+    ],
+    at,
+  }
 }
 
 export const currentRenderReport = (

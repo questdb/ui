@@ -1123,11 +1123,9 @@ const dispatchToolInner = async (
                 resultStatus: resultStatusOf(cell_id),
               }),
             signal,
-          )
-            .then((result) =>
-              perms.read ? result : { grid: result.grid, ...readNotice(false) },
-            )
-            .then((result) => (perms.read ? result : readNotice(false))),
+          ).then((result) =>
+            perms.read ? result : { grid: result.grid, ...readNotice(false) },
+          ),
         )
       }
       case "set_cell_dimensions": {
@@ -1144,14 +1142,20 @@ const dispatchToolInner = async (
           runTransitionWithResultStatus(
             buffer_id,
             (parts, resultStatusOf) =>
-              setCellDimensionsTransition(parts, buffer_id, cell_id, {
-                editorHeight: editor_height,
-                resultHeight: result_height,
-                view,
-                resultStatus: resultStatusOf(cell_id),
-              }),
+              setCellDimensionsTransition(
+                parts,
+                buffer_id,
+                cell_id,
+                {
+                  editorHeight: editor_height,
+                  resultHeight: result_height,
+                  view,
+                  resultStatus: resultStatusOf(cell_id),
+                },
+                perms.read,
+              ),
             signal,
-          ),
+          ).then((result) => ({ ...result, ...readNotice(perms.read) })),
         )
       }
       case "set_cell_mode": {

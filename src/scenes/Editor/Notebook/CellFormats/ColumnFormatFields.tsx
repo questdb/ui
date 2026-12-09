@@ -19,6 +19,7 @@ import {
   formatValue,
   columnToneColor,
   formatPaletteHue,
+  isColumnTextTone,
   toneTextColor,
   toneOf,
   type CellVisual,
@@ -128,15 +129,31 @@ export const ToneSelect: React.FC<{
   noneLabel?: string
 }> = ({ name, ariaLabel, value, onChange, noneLabel }) => {
   const theme = useTheme()
+  const textTone = isColumnTextTone(value) ? value : undefined
   return (
     <SettingsSelect
       name={name}
       ariaLabel={ariaLabel}
       menuMinWidth={noneLabel ? "12rem" : "6.4rem"}
-      value={formatPaletteHue(value) ?? ""}
-      onValueChange={(v) => onChange(isPaletteHue(v) ? v : undefined)}
+      value={textTone ?? formatPaletteHue(value) ?? ""}
+      onValueChange={(v) => {
+        if (v !== textTone) onChange(isPaletteHue(v) ? v : undefined)
+      }}
       options={[
         ...(noneLabel !== undefined ? [{ label: noneLabel, value: "" }] : []),
+        ...(textTone
+          ? [
+              {
+                ariaLabel: "Current color",
+                value: textTone,
+                label: (
+                  <ColorOptionSwatch
+                    $color={columnToneColor(textTone, theme.color)}
+                  />
+                ),
+              },
+            ]
+          : []),
         ...paletteHues.map((tone) => ({
           ariaLabel: paletteLabel(tone),
           value: tone,
