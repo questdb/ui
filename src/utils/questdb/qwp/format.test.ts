@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   QWP_COLUMN_TYPE,
   QWP_INTERVAL_UNIT,
@@ -76,9 +76,59 @@ describe("FLOAT values", () => {
     [0.0010000000474974513, 0.001],
     [9999999, 9999999],
     [1, 1],
+    // As `/exec` prints them: a tie, which rounds up
+    [Math.fround(277981.875), 277981.88],
+    [Math.fround(-277981.875), -277981.88],
+    // both ends of the range computed without printing
+    [Math.fround(1e-14), 1e-14],
+    [Math.fround(1e22), 1e22],
+    // and outside it
+    [Math.fround(1e-20), 1e-20],
+    [Math.fround(3e30), 3e30],
+    // next to, and at, a power of ten
+    [Math.fround(1000.00006103515625), 1000.00006],
+    [Math.fround(1e10), 1e10],
+    [Math.fround(8956.29), 8956.29],
   ])("reads %d as %d", (value, expected) => {
     expect(shortestFloat32(value)).toBe(expected)
   })
+
+  // The language leaves the precision of Math.log10() to the engine.
+  it.each([0, -0.5, 0.5])(
+    "agrees with the digits toPrecision() prints, Math.log10() off by %d",
+    (skew) => {
+      // Given: the shortest rounding that reads back, found by printing each
+      const printed = (value: number) => {
+        let low = 1
+        let high = 9
+        while (low < high) {
+          const middle = (low + high) >> 1
+          if (Math.fround(Number(value.toPrecision(middle))) === value)
+            high = middle
+          else low = middle + 1
+        }
+        return Number(value.toPrecision(low))
+      }
+      const log10 = Math.log10
+      const spy = vi
+        .spyOn(Math, "log10")
+        .mockImplementation((x) => log10(x) + skew)
+      const view = new DataView(new ArrayBuffer(4))
+      try {
+        for (let bits = 1; bits < 0x7f800000; bits += 0x00004f1b) {
+          // When
+          view.setUint32(0, bits)
+          const value = view.getFloat32(0)
+
+          // Then
+          expect(shortestFloat32(value)).toBe(printed(value))
+          expect(shortestFloat32(-value)).toBe(-printed(value))
+        }
+      } finally {
+        spy.mockRestore()
+      }
+    },
+  )
 
   it("reads every float back as itself", () => {
     const view = new DataView(new ArrayBuffer(4))
@@ -133,6 +183,23 @@ describe("value formatting", () => {
     [big(0), 25, "00000"],
     [big(85), 7, "1010101"],
     [big(1), 7, "0000001"],
+    // Above 30 bits, as QuestDB stores and `/exec` prints them
+    [big("0x47eafd"), 31, "0000000010001111110101011111101"],
+    [big("0x7ab24eefd"), 35, "ypk9vrx"],
+    [big("0xdab03d587"), 37, "0110110101011000000111101010110000111"],
+    [big("0x8c12ca312d"), 40, "jh9dnd9e"],
+    [
+      big("0x129c6cc5b04174"),
+      53,
+      "10010100111000110110011000101101100000100000101110100",
+    ],
+    [
+      big("0x3920e163b93428"),
+      54,
+      "111001001000001110000101100011101110010011010000101000",
+    ],
+    [big("0x52391c3deca51"), 55, "193k71xxkkj"],
+    [big("0xee77c6f3b61a2da"), 60, "xtvwewxq38qu"],
   ])("formats geohash %s of %d bits as %s", (bits, precisionBits, expected) => {
     expect(formatGeohash({ bits, precisionBits })).toBe(expected)
   })
