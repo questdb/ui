@@ -4,7 +4,9 @@ import {
   readDenied,
   readNotice,
   readResult,
+  runDenialForAgent,
   tableDetailsForAgent,
+  VALIDATION_REQUEST_FAILED,
 } from "./agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
@@ -124,14 +126,16 @@ import {
   type VisualWire,
 } from "./dashboardWire"
 import { lightColors } from "../../theme"
-import { checkCustomOption } from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
+import {
+  checkCustomOption,
+  rootCustomOptionError,
+} from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
 import {
   invalidBufferIdResult,
   notebookToolErrorResult,
   notFetchedNotebookResult,
   staleNotebookResult,
   validationErrorResult,
-  notebookErrorHint,
 } from "../notebooks/notebookToolMessages"
 import { toolArgumentsError } from "./toolArguments"
 import {
@@ -278,20 +282,7 @@ const routeNotebookResponse = async <T>(
       return staleNotebookResult(toolContext)
     }
     if (e instanceof NotebookToolError) {
-      return {
-        is_error: true,
-        content: JSON.stringify({
-          error_code: e.code,
-          message:
-            e.code === "validation"
-              ? `VALIDATION_ERROR: ${e.message}`
-              : diagnosticForAgent(
-                  canRead || e.code !== "persist_failed",
-                  e.message,
-                ),
-          hint: notebookErrorHint(e.code),
-        }),
-      }
+      return notebookToolErrorResult(e, canRead)
     }
     const message = e instanceof Error ? e.message : String(e)
     return {
@@ -442,15 +433,20 @@ const dispatchToolInner = async (
       throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
     }
   }
-  const validateSql = async (sql: string): Promise<ValidateQueryResult> => {
+  const validateRequest = async <T>(request: () => Promise<T>): Promise<T> => {
     requireCurrentRead()
     try {
-      return await rawValidateSql(sql)
+      return await request()
     } catch (error) {
       if (perms.read) throw error
-      throw new Error(diagnosticForAgent(false, ""))
+      throw new NotebookToolError(
+        "validation_unavailable",
+        VALIDATION_REQUEST_FAILED,
+      )
     }
   }
+  const validateSql = (sql: string) =>
+    validateRequest(() => rawValidateSql(sql))
   const routeNotebookTool = <T>(
     op: () => Promise<T>,
     context?: ToolExecutionContext,
@@ -589,7 +585,9 @@ const dispatchToolInner = async (
         if (!query) {
           return validationErrorResult("query must be a non-empty string.")
         }
-        const result = await modelToolsClient.validateQuery(query)
+        const result = await validateRequest(() =>
+          modelToolsClient.validateQuery(query),
+        )
         if (!perms.read && !result.valid) return readDenied()
         const content = {
           valid: result.valid,
@@ -872,7 +870,7 @@ const dispatchToolInner = async (
               return {
                 cellId,
                 ran: false,
-                error: diagnosticForAgent(perms.read, r.denied),
+                error: runDenialForAgent(perms.read, r.denied, r.deniedCode),
               }
             }
             if (r.skipped !== undefined) {
@@ -1076,17 +1074,18 @@ const dispatchToolInner = async (
             },
           )
           if (summary.denied !== undefined) {
-            deniedReason = summary.denied
+            deniedReason = runDenialForAgent(
+              perms.read,
+              summary.denied,
+              summary.deniedCode,
+            )
             return {}
           }
           if (!perms.read) return { cellId: cell_id, ...readNotice(false) }
           return summary
         })
-        if (deniedReason !== undefined) {
-          return perms.read
-            ? { content: deniedReason, is_error: true }
-            : readDenied()
-        }
+        if (deniedReason !== undefined)
+          return { content: deniedReason, is_error: true }
         return routed
       }
       case "set_layout_mode": {
@@ -1385,8 +1384,8 @@ const dispatchToolInner = async (
                 cell && getQueriesFromText(cell.value).length,
               )
             : []
-          if (problems.some((p) => p.severity === "error" && p.path === ""))
-            throw new NotebookToolError("validation", problems[0].message)
+          const error = rootCustomOptionError(problems)
+          if (error) throw new NotebookToolError("validation", error.message)
           await runTransition(
             buffer_id,
             (parts) =>
@@ -1735,7 +1734,7 @@ const dispatchToolInner = async (
     // A handler that reads the notebook before routeNotebookTool (run_cell,
     // set_cell_autorefresh, apply_notebook_state…) throws its typed errors here.
     if (error instanceof NotebookToolError) {
-      return notebookToolErrorResult(error)
+      return notebookToolErrorResult(error, perms.read)
     }
     return {
       content: diagnosticForAgent(

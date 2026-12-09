@@ -3,7 +3,6 @@ import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ColumnRole } from "./chartTypes"
 import {
   inferChartConfig,
-  isResultChartable,
   classifyColumn,
   availableChartTypes,
   groupColumns,
@@ -74,9 +73,7 @@ describe("availableChartTypes", () => {
   })
 })
 
-// Every column type string the server reports in a query result, with the
-// chart role it must get. Numeric, text and Boolean columns are the default
-// chart series (Q7); the others (UUID, BINARY, ...) cannot be plotted.
+// Server result types and their roles in notebook chart inference.
 const SERVER_COLUMN_TYPES: { type: string; role: ColumnRole }[] = [
   { type: "BOOLEAN", role: "categorical" },
   { type: "BYTE", role: "numeric" },
@@ -122,40 +119,6 @@ describe("classifyColumn", () => {
       expect(classifyColumn(column)).toBe(role)
     },
   )
-
-  it.each(SERVER_COLUMN_TYPES)(
-    "keeps a $type measure beside a known SQL result axis only when plottable",
-    ({ type, role }) => {
-      // Given a result with a recognizable time axis and a candidate measure
-      const columns = [col("ts", "TIMESTAMP"), col("v", type)]
-
-      // When its chart is inferred
-      const config = inferChartConfig(
-        columns,
-        [],
-        "SELECT ts, v FROM t",
-        "result",
-      )
-
-      // Then numeric measures use a line, and the fallback bar keeps text and Boolean.
-      expect(config.chart.type).toBe(role === "numeric" ? "line" : "bar")
-      expect(config.xColumn).toBe("ts")
-      expect(config.chart.yColumns).toEqual(
-        role === "numeric" || role === "categorical" ? ["v"] : [],
-      )
-    },
-  )
-})
-
-describe("isResultChartable", () => {
-  it("true with at least one numeric/temporal/categorical", () => {
-    expect(isResultChartable([col("p", "DOUBLE")])).toBe(true)
-  })
-  it("false when all columns are non-chartable", () => {
-    expect(isResultChartable([col("u", "UUID"), col("b", "BINARY")])).toBe(
-      false,
-    )
-  })
 })
 
 describe("inferChartConfig", () => {
@@ -331,6 +294,37 @@ describe("inferChartConfig", () => {
       chart: { type: "bar", yColumns: ["total"] },
     },
     {
+      name: "two numeric measures and two unnamed category columns",
+      columns: [
+        col("sym", "SYMBOL"),
+        col("side", "STRING"),
+        col("price", "DOUBLE"),
+        col("amount", "DOUBLE"),
+      ],
+      dataset: [["AAA", "buy", 10, 4]],
+      xColumn: "sym",
+      chart: { type: "bar", yColumns: ["price", "amount"] },
+    },
+    {
+      name: "two numeric measures without an axis alias",
+      columns: [col("price", "DOUBLE"), col("amount", "DOUBLE")],
+      dataset: [[10, 4]],
+      xColumn: "price",
+      chart: { type: "scatter", yColumns: ["amount"] },
+    },
+    {
+      name: "an explicit numeric axis and two unnamed category columns",
+      columns: [
+        col("sym", "SYMBOL"),
+        col("side", "STRING"),
+        col("amount", "DOUBLE"),
+        col("x", "DOUBLE"),
+      ],
+      dataset: [["AAA", "buy", 4, 10]],
+      xColumn: "x",
+      chart: { type: "scatter", yColumns: ["amount"] },
+    },
+    {
       name: "two unnamed temporal columns",
       columns: [
         col("opened", "TIMESTAMP"),
@@ -375,7 +369,6 @@ describe("inferChartConfig", () => {
         xColumn: "ts",
         chart: { type: "line", yColumns: ["v", "w"] },
       })
-      expect(isResultChartable(columns.slice(1))).toBe(true)
     },
   )
 
@@ -387,40 +380,21 @@ describe("inferChartConfig", () => {
     expect(config.chart.yColumns).toEqual([])
   })
 
-  it("uses SELECT order to choose and cap the last-resort SQL result series", () => {
-    // Given a mixed SQL result with a recognized time axis
+  it("caps default series in SELECT order", () => {
+    // Given a result with more numeric measures than the default chart shows
     const measures = Array.from({ length: MAX_DEFAULT_SERIES + 2 }, (_, i) =>
-      col(
-        `s${MAX_DEFAULT_SERIES + 2 - i}`,
-        i % 2 === 0 ? "BOOLEAN" : "VARCHAR",
-      ),
+      col(`c${i + 1}`, "DOUBLE"),
     )
-    const columns = [
-      col("ts", "TIMESTAMP"),
-      col("payload", "BINARY"),
-      ...measures,
-    ]
+    const columns = [col("ts", "TIMESTAMP"), ...measures]
 
-    // When it falls back to a bar chart, then the plottable series stay in SELECT order
-    expect(inferChartConfig(columns, [], "SELECT * FROM t", "result")).toEqual({
+    // When the chart is inferred, then the first measures are kept in order
+    expect(inferChartConfig(columns, [], "SELECT * FROM t")).toEqual({
       xColumn: "ts",
       chart: {
-        type: "bar",
-        yColumns: measures.slice(0, MAX_DEFAULT_SERIES).map((c) => c.name),
+        type: "line",
+        yColumns: measures.slice(0, MAX_DEFAULT_SERIES).map(({ name }) => name),
       },
     })
-  })
-
-  it("caps default series at MAX_DEFAULT_SERIES", () => {
-    const columns = [
-      col("ts", "TIMESTAMP"),
-      ...Array.from({ length: MAX_DEFAULT_SERIES + 4 }, (_, i) =>
-        col(`m${i}`, "DOUBLE"),
-      ),
-    ]
-    const config = inferChartConfig(columns, [], "SELECT * FROM t")
-    expect(config.chart.type).toBe("line")
-    expect(config.chart.yColumns).toHaveLength(MAX_DEFAULT_SERIES)
   })
 
   it("does not throw on empty columns", () => {

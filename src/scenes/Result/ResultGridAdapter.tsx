@@ -25,9 +25,9 @@ import {
   removeColumnLayout,
 } from "./columnLayoutStore"
 
-const AdapterRoot = styled.div<{ $visible: boolean }>`
+const AdapterRoot = styled.div`
   --result-grid-header-background: ${color("gridHeaderEditor")};
-  display: ${({ $visible }) => ($visible ? "flex" : "none")};
+  display: flex;
   flex-direction: column;
   flex: 1;
   width: 100%;
@@ -54,7 +54,6 @@ export type ResultGridAdapterHandle = {
 type ResultGridAdapterProps = {
   // Each new result object starts a new run, even when its query is the same.
   result: DqlResultInput | null
-  visible: boolean
   isFocused?: boolean
   paginationFn?: PaginationFn
   onSelectionChange: (hasSelection: boolean) => void
@@ -71,7 +70,6 @@ export const ResultGridAdapter = forwardRef<
   (
     {
       result,
-      visible,
       isFocused = true,
       paginationFn,
       onSelectionChange,
@@ -156,11 +154,7 @@ export const ResultGridAdapter = forwardRef<
     )
 
     return (
-      <AdapterRoot
-        ref={rootRef}
-        $visible={visible}
-        data-hook="result-grid-tanstack"
-      >
+      <AdapterRoot ref={rootRef} data-hook="result-grid-tanstack">
         {hasData && (
           <ResultGrid
             ref={gridImperativeRef}

@@ -753,7 +753,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
 
   return (
     <SettingsDrawerShell
-      presentation="drawer"
       open={open}
       appearInPlace={appearInPlace}
       title="Chart settings"
@@ -891,7 +890,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
           )}
           {draft.kind === "chart" && (
             <PresetChartFields
-              notebook
               initialChart={draft.initialChart}
               seriesColorPreviews={previews?.series}
               pieCategoryPreviews={previews?.pie}

@@ -196,13 +196,12 @@ const IncompatibleNote = styled.div`
 
 const RoleControls: React.FC<{
   type: RoleChartType
-  rangeKind?: "temporal" | "numeric"
+  rangeKind: "temporal" | "numeric"
   query: QueryChart
   groups: ReturnType<typeof groupColumns>
   idx: number
-  notebook?: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
-}> = ({ type, query, groups, idx, onUpdateQuery, rangeKind, notebook }) => {
+}> = ({ type, query, groups, idx, onUpdateQuery, rangeKind }) => {
   const field = ROLE_FIELD[type]
   const current = (query[field] ?? {}) as Record<string, string>
   return (
@@ -235,7 +234,7 @@ const RoleControls: React.FC<{
                 ...(current[role]
                   ? []
                   : [{ label: "Select column", value: "" }]),
-                ...(type === "rangeBar" && rangeKind
+                ...(type === "rangeBar"
                   ? groups[rangeKind]
                   : roleCandidates(type, role, groups)
                 ).map((c) => ({
@@ -247,8 +246,7 @@ const RoleControls: React.FC<{
           </MiniField>
         ))}
       </OhlcGrid>
-      {notebook &&
-        type === "heatmap" &&
+      {type === "heatmap" &&
         groups.numeric.some(
           (column) => column.name === query.heatmap?.value,
         ) && (
@@ -316,9 +314,8 @@ export type QueryControlsProps = {
   pieValueError: boolean
   onUpdateQuery: (patch: Partial<QueryChart>) => void
   telemetry?: ChartSettingsTelemetry
-  rangeKind?: "temporal" | "numeric"
-  typeMode?: "hidden" | "overlay"
-  notebook?: boolean
+  rangeKind: "temporal" | "numeric"
+  typeMode: "hidden" | "overlay"
   valueAxis?: { horizontal: boolean }
   seriesColorPreviews?: Map<string, HighlightHue>
   pieCategoryPreviews?: Map<string, HighlightHue>
@@ -343,7 +340,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   telemetry,
   typeMode,
   rangeKind,
-  notebook,
   valueAxis,
   seriesColorPreviews,
   pieCategoryPreviews,
@@ -352,12 +348,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
 }) => {
   const percentDescription = React.useId()
   const groups = groupColumns(activeTab.columns)
-  const nameField = seriesNameField(
-    query,
-    rangeKind === "temporal" ||
-      (rangeKind === undefined &&
-        groups.temporal.some((c) => c.name === query.range?.start)),
-  )
+  const nameField = seriesNameField(query, rangeKind === "temporal")
   const hasOhlc = !!findOhlc(groups.numeric)
   const baseTypes = availableChartTypes(groups, hasOhlc)
   const types = baseTypes.includes(query.type)
@@ -367,15 +358,12 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     label: c.name,
     value: c.name,
   }))
-  const hasXAxis = activeTab.columns.some((c) => c.name === xColumn)
   const seriesOptions = activeTab.columns
     .filter(
       (c) =>
         classifyColumn(c) === "numeric" ||
         (isBooleanColumn(c) &&
-          (notebook
-            ? activeTab.inferredChart.yColumns.includes(c.name)
-            : hasXAxis)),
+          activeTab.inferredChart.yColumns.includes(c.name)),
     )
     .map((c) => ({ label: c.name, value: c.name }))
   const selectedSeries = [...new Set(query.yColumns)]
@@ -385,7 +373,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
   const canStackToPercent = ["area", "stepArea", "stackedBar"].includes(
     query.type,
   )
-  const typeLabel = typeMode === "overlay" ? "Overlay type" : "Chart type"
   const idx = activeTab.index
   const pointColorColumn = query.scatter?.color
   const colorRole = colorRoleOf(query.type)
@@ -435,7 +422,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
     activeTab.columns.some((column) => column.name === name)
   const drawnMetrics = selectedSeries.filter(hasColumn)
   const showCategoryColors =
-    notebook &&
     showMetricColors &&
     activeTab.compatible &&
     (isAnchorTab || query.enabled !== false) &&
@@ -499,20 +485,19 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         </CheckboxRow>
       )}
 
-      {typeMode !== "hidden" && (
+      {typeMode === "overlay" && (
         <Field>
-          <FieldLabel>{typeLabel}</FieldLabel>
+          <FieldLabel>Overlay type</FieldLabel>
           <SettingsSelect
             name={`type-${idx}`}
-            ariaLabel={typeLabel}
+            ariaLabel="Overlay type"
             value={query.type}
             onValueChange={(value) => changeType(value as ChartType)}
             options={types
               .filter(
                 (t) =>
-                  typeMode !== "overlay" ||
-                  (!["pie", "heatmap", "boxplot"].includes(t) &&
-                    (t !== "rangeBar" || groups.numeric.length >= 2)),
+                  !["pie", "heatmap", "boxplot"].includes(t) &&
+                  (t !== "rangeBar" || groups.numeric.length >= 2),
               )
               .map((t) => ({ label: chartTypeLabel(t), value: t }))}
           />
@@ -571,7 +556,6 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
         {isRoleChartType(query.type) && (
           <RoleControls
             type={query.type}
-            notebook={notebook}
             rangeKind={rangeKind}
             query={query}
             groups={groups}
@@ -670,7 +654,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
               onReset={() => onUpdateQuery({ yColumns: [] })}
               placeholder="None selected"
               searchPlaceholder="Column name"
-              emptyLabel={notebook ? "No numeric columns" : "No series columns"}
+              emptyLabel="No numeric columns"
               noMatchLabel="No columns matched"
               dataHookBase="chart-series"
             />
@@ -683,8 +667,7 @@ export const QueryControls: React.FC<QueryControlsProps> = ({
           </SeriesColors>
         )}
 
-        {(valueAxis ||
-          (!notebook && !isAnchorTab && query.type !== "events")) && (
+        {valueAxis && (
           <Field>
             <FieldLabel>
               {valueAxis?.horizontal ? "Value axis" : "Y-axis"}

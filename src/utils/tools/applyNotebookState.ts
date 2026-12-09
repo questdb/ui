@@ -3,6 +3,7 @@ import {
   diagnosticForAgent,
   readNotice,
   readResult,
+  runDenialForAgent,
   settingChange,
 } from "./agentReadPolicy"
 import { sameVariableName } from "../../scenes/Editor/Notebook/variableName"
@@ -31,6 +32,11 @@ import { isNotebookMode } from "../../store/notebook"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  checkCustomOption,
+  rootCustomOptionError,
+} from "../../scenes/Editor/Notebook/customChart/prepareCustomOption"
+import { lightColors } from "../../theme"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
 import {
   denyReasonUnresolvedSql,
@@ -82,6 +88,7 @@ import { chartClickSettingsFor } from "./notebookInteractionsWire"
 import {
   applyStaleNotebookResult,
   notebookErrorHint,
+  notebookErrorMessageForAgent,
   validationErrorResult,
 } from "../notebooks/notebookToolMessages"
 import {
@@ -256,7 +263,7 @@ const runAppliedCells = async (
           return {
             cellId: r.cellId,
             success: false,
-            error: diagnosticForAgent(canRead, result.denied),
+            error: runDenialForAgent(canRead, result.denied, result.deniedCode),
           }
         }
         if (result.skipped !== undefined) {
@@ -557,13 +564,15 @@ export const dispatchApplyNotebookState = async (
               cfg.visual,
               `cells[${index}].chart_config.visual`,
             )
-          if (cfg.custom_option_json)
-            chartConfig.custom = {
-              option: parseCustomOption(
-                cfg.custom_option_json,
-                `cells[${index}].chart_config.custom_option_json`,
-              ),
-            }
+          if (cfg.custom_option_json) {
+            const field = `cells[${index}].chart_config.custom_option_json`
+            const option = parseCustomOption(cfg.custom_option_json, field)
+            const error = rootCustomOptionError(
+              checkCustomOption(option, lightColors),
+            )
+            if (error) throw new WireError(`${field}: ${error.message}`)
+            chartConfig.custom = { option }
+          }
           cell.chartConfig = chartConfig
         }
         if (c.formats && c.formats.length > 0)
@@ -786,10 +795,7 @@ export const dispatchApplyNotebookState = async (
         is_error: true,
         content: JSON.stringify({
           error_code: e.code,
-          message: diagnosticForAgent(
-            perms.read || e.code !== "persist_failed",
-            e.message,
-          ),
+          message: notebookErrorMessageForAgent(e, perms.read),
           hint: notebookErrorHint(e.code),
         }),
       }

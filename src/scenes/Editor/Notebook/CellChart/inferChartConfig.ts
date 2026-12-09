@@ -16,7 +16,6 @@ import type {
   RoleChartType,
 } from "./chartTypes"
 
-export type ChartSurface = "notebook" | "result"
 export type InferredChart = { xColumn: string | null; chart: QueryChart }
 
 // Charts read column types the way result highlighting does, so both agree
@@ -40,11 +39,6 @@ export const isBooleanColumn = (column: ColumnDefinition): boolean =>
 export const classifyColumn = (col: ColumnDefinition): ColumnRole =>
   ROLE_OF_KIND[columnKindOf(col)]
 
-// SQL result charts can use identifiers as category labels on the X-axis.
-export const isResultXAxisColumn = (column: ColumnDefinition): boolean =>
-  classifyColumn(column) !== "other" ||
-  ["UUID", "IPV4"].includes(column.type?.toUpperCase())
-
 export type ColumnGroups = {
   temporal: ColumnDefinition[]
   numeric: ColumnDefinition[]
@@ -63,13 +57,6 @@ export const groupColumns = (columns: ColumnDefinition[]): ColumnGroups => {
     groups[classifyColumn(col)].push(col)
   }
   return groups
-}
-
-export const isResultChartable = (columns: ColumnDefinition[]): boolean => {
-  const g = groupColumns(columns)
-  return (
-    g.numeric.length > 0 || g.categorical.length > 0 || g.temporal.length > 0
-  )
 }
 
 export const findOhlc = (
@@ -123,7 +110,6 @@ export const inferChartConfig = (
   columns: ColumnDefinition[],
   dataset: (boolean | string | number | null)[][],
   query: string,
-  surface: ChartSurface = "notebook",
 ): InferredChart => {
   const groups = groupColumns(columns)
   const hints = parseQueryHints(query)
@@ -134,8 +120,7 @@ export const inferChartConfig = (
       candidates.filter((column) => names.includes(column.name.toLowerCase())),
     )
   const time =
-    axis(groups.temporal, ["ts", "timestamp", "time"]) ??
-    (surface === "notebook" ? groups.temporal[0] : undefined)
+    axis(groups.temporal, ["ts", "timestamp", "time"]) ?? groups.temporal[0]
   const category = axis(groups.categorical, [
     "x",
     "category",
@@ -143,12 +128,8 @@ export const inferChartConfig = (
     "bucket",
   ])
   const numericX = axis(groups.numeric, ["x"])
-  const capSeries = (cols: ColumnDefinition[]): string[] => {
-    const names = cols.map((column) => column.name)
-    return names.length > MAX_DEFAULT_SERIES
-      ? names.sort().slice(0, MAX_DEFAULT_SERIES)
-      : names
-  }
+  const capSeries = (cols: ColumnDefinition[]): string[] =>
+    cols.slice(0, MAX_DEFAULT_SERIES).map((column) => column.name)
 
   if (time && groups.numeric.length >= 4) {
     const ohlc = findOhlc(groups.numeric)
@@ -207,80 +188,36 @@ export const inferChartConfig = (
     }
   }
 
-  if (category && groups.numeric.length > 0) {
+  // When no named axis resolves, preserve the first category for bars.
+  // An explicit numeric X still selects a scatter plot.
+  const barCategory =
+    category ??
+    (groups.numeric.length === 1 || !numericX
+      ? groups.categorical[0]
+      : undefined)
+  if (barCategory && groups.numeric.length > 0) {
     return {
-      xColumn: category.name,
+      xColumn: barCategory.name,
       chart: { type: "bar", yColumns: capSeries(groups.numeric) },
     }
   }
 
   if (groups.numeric.length >= 2 && groups.temporal.length === 0) {
-    // The SQL result chart plots the first numeric column against the next
-    // measures in SELECT order. Notebook axes require an unambiguous mapping.
-    const x = surface === "result" ? groups.numeric[0] : numericX
+    const x = numericX ?? groups.numeric[0]
     const measures = groups.numeric.filter((column) => column !== x)
     return {
-      xColumn: x?.name ?? null,
-      chart: {
-        type: "scatter",
-        yColumns: capSeries(
-          surface === "result"
-            ? measures.slice(0, MAX_DEFAULT_SERIES)
-            : measures,
-        ),
-      },
+      xColumn: x.name,
+      chart: { type: "scatter", yColumns: capSeries(measures) },
     }
   }
-
-  if (
-    surface === "result" &&
-    groups.temporal.length > 1 &&
-    groups.numeric.length === 1
-  ) {
-    // Keep the measure selected while the user chooses an X-axis.
-    return {
-      xColumn: null,
-      chart: { type: "bar", yColumns: [groups.numeric[0].name] },
-    }
-  }
-
-  // Keep the only measure on Y when no category has a recognized axis name.
-  if (
-    surface === "notebook" &&
-    groups.categorical.length > 0 &&
-    groups.numeric.length === 1
-  )
-    return {
-      xColumn: groups.categorical[0].name,
-      chart: { type: "bar", yColumns: [groups.numeric[0].name] },
-    }
 
   const x = time ?? category ?? numericX ?? uniqueColumn(columns)
-  const remaining = x ? columns.filter((column) => column !== x) : []
-  // SQL result charts retain SELECT order and skip unsupported fallback series.
-  const yColumns =
-    surface === "result"
-      ? remaining
-          .filter((column) => {
-            const role = classifyColumn(column)
-            return role === "numeric" || role === "categorical"
-          })
-          .slice(0, MAX_DEFAULT_SERIES)
-          .map((column) => column.name)
-      : capSeries(remaining)
-  if (
-    surface === "result" &&
-    x &&
-    yColumns.length === 0 &&
-    (groups.numeric.includes(x) || groups.categorical.includes(x)) &&
-    columns.some((column) => column !== x && isResultXAxisColumn(column))
-  ) {
-    // Keep the only measure on Y while the user chooses an X-axis.
-    return { xColumn: null, chart: { type: "bar", yColumns: [x.name] } }
-  }
   return {
     xColumn: x?.name ?? null,
-    chart: { type: "bar", yColumns },
+    chart: {
+      type: "bar",
+      yColumns: x ? capSeries(columns.filter((column) => column !== x)) : [],
+    },
   }
 }
 

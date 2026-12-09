@@ -54,7 +54,6 @@ import {
 import { actions, selectors } from "../../store"
 import { color, ErrorResult } from "../../utils"
 import * as QuestDB from "../../utils/questdb"
-import { ResultViewMode } from "scenes/Console/types"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { isSessionEnded } from "../../modules/OAuth2/session"
@@ -73,7 +72,6 @@ import {
   type ResultGridAdapterHandle,
 } from "./ResultGridAdapter"
 import { type PaginationFn } from "./usePagedDataSource"
-import { ResultChart, type ResultChartTransfer } from "./ResultChart"
 import { NotebookTransferActions } from "./NotebookTransferActions"
 import {
   ResultToolbarAction,
@@ -181,19 +179,12 @@ const DownloadMenuItem = styled(Button)`
   padding: 0 1rem;
 `
 
-const Result = ({
-  viewMode,
-  canRerun,
-}: {
-  viewMode: ResultViewMode
-  canRerun: boolean
-}) => {
+const Result = ({ canRerun }: { canRerun: boolean }) => {
   const { quest } = useContext(QuestContext)
   const [count, setCount] = useState<number | undefined>()
   const result = useSelector(selectors.query.getResult)
   const resultSource = useSelector(selectors.query.getResultSource)
   const showMonitor = useSelector(selectors.query.getResultHasRepeatedExecution)
-  const [chartTransfer, setChartTransfer] = useState<ResultChartTransfer>()
   const running = useSelector(selectors.query.getRunning)
   const { active: activeQueryExecution } = useQueryExecutionState()
   const gridRef = useRef<ResultGridAdapterHandle | null>(null)
@@ -207,9 +198,7 @@ const Result = ({
     const rootFontSize =
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 10
     const measure = (width: number) =>
-      setActionDensity(
-        resultActionDensity(viewMode === "chart", width / rootFontSize),
-      )
+      setActionDensity(resultActionDensity(width / rootFontSize))
     // Size the action before the first paint, so it doesn't swap its
     // element when the observer reports.
     const style = getComputedStyle(toolbar)
@@ -223,30 +212,25 @@ const Result = ({
     )
     observer.observe(toolbar)
     return () => observer.disconnect()
-  }, [viewMode])
+  }, [])
   const runningRef = useRef(running)
   const [gridFrozenColumns, setGridFrozenColumns] = useState<number>(0)
   const [gridHasSelection, setGridHasSelection] = useState<boolean>(false)
   const [downloadMenuActive, setDownloadMenuActive] = useState<boolean>(false)
   const dispatch = useDispatch()
-  const transferQuery =
-    viewMode === "chart"
-      ? chartTransfer && chartTransfer.seed === result
-        ? chartTransfer.query
-        : undefined
-      : result?.type === QuestDB.Type.DQL && resultSource
-        ? {
-            sql: result.query,
-            result: toTransferResult(result, resultSource.fetchedAt),
-          }
-        : undefined
-  const transferRequest: NotebookTransferRequest | undefined = transferQuery
-    ? {
-        queries: [transferQuery],
-        source: viewMode === "chart" ? "result_chart" : "result_grid",
-        sourceBufferId: resultSource?.bufferId,
-      }
-    : undefined
+  const transferRequest: NotebookTransferRequest | undefined =
+    result?.type === QuestDB.Type.DQL && resultSource
+      ? {
+          queries: [
+            {
+              sql: result.query,
+              result: toTransferResult(result, resultSource.fetchedAt),
+            },
+          ],
+          source: "result_grid",
+          sourceBufferId: resultSource.bufferId,
+        }
+      : undefined
 
   // On a failed fetch it surfaces a notification and never calls the renderer,
   // leaving the failing page unloaded.
@@ -422,12 +406,6 @@ const Result = ({
     downloadQueryResult(sql, format)
   }
 
-  const focusResultActions = () => {
-    resultActionsRef.current
-      ?.querySelector<HTMLButtonElement>("button")
-      ?.focus()
-  }
-
   return (
     <Root>
       <Wrapper>
@@ -440,23 +418,21 @@ const Result = ({
               {count === 1 ? "row" : "rows"}
             </ResultCountBadge>
           )}
-          {viewMode === "grid" &&
-            gridActions.map((action) => (
-              <Tooltip
-                key={action.tooltipText}
-                delay={350}
-                placement="bottom"
-                content={action.tooltipText}
-              >
-                {React.cloneElement(action.trigger, {
-                  "aria-label": action.tooltipText,
-                })}
-              </Tooltip>
-            ))}
+          {gridActions.map((action) => (
+            <Tooltip
+              key={action.tooltipText}
+              delay={350}
+              placement="bottom"
+              content={action.tooltipText}
+            >
+              {React.cloneElement(action.trigger, {
+                "aria-label": action.tooltipText,
+              })}
+            </Tooltip>
+          ))}
 
           <NotebookTransferActions
             request={transferRequest}
-            chart={viewMode === "chart"}
             showMonitor={showMonitor}
             density={actionDensity}
           />
@@ -511,18 +487,10 @@ const Result = ({
           <ResultGridAdapter
             ref={gridRef}
             result={dqlResult}
-            visible={viewMode === "grid"}
             paginationFn={paginationFn}
             onSelectionChange={setGridHasSelection}
             onYieldFocus={handleYieldFocus}
             onFrozenColumnsChange={setGridFrozenColumns}
-          />
-
-          <ResultChart
-            result={dqlResult}
-            onTransferChange={setChartTransfer}
-            visible={viewMode === "chart"}
-            onResetZoomFocus={focusResultActions}
           />
         </Content>
       </Wrapper>

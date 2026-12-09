@@ -266,6 +266,52 @@ const parsed = (result: { content: string }) =>
   JSON.parse(result.content) as Record<string, unknown>
 
 describe("dispatchTool — dashboard tools", () => {
+  it.each([1, 55])(
+    "reports the root custom option error on both write paths after %i style notices",
+    async (notices) => {
+      // Given a chart with style warnings and an unsupported timeline view
+      const initial = cell("c", "SELECT 1", { mode: "draw" })
+      const { state } = mountLive(1, [initial])
+      const json = JSON.stringify({
+        timeline: {},
+        series: [{ type: "bar", data: [1] }],
+        graphic: Array.from({ length: notices }, () => ({
+          type: "text",
+          style: { fontFamily: "Arial", text: "Caption" },
+        })),
+      })
+
+      // When the agent configures a cell directly or through the bulk apply
+      const direct = await call("set_cell_custom_chart", {
+        buffer_id: 1,
+        cell_id: "c",
+        option_json: json,
+      })
+      const bulk = await call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "c",
+            value: "SELECT 1",
+            mode: "draw",
+            chart_config: { custom_option_json: json },
+          },
+        ],
+      })
+
+      // Then both tools reject the same unsupported option before changing it
+      for (const reply of [direct, bulk]) {
+        expect(reply.is_error).toBe(true)
+        const { error_code, message } = parsed(reply)
+        expect(error_code).toBe("validation")
+        expect(message).toContain(
+          "Timeline and media options are not supported",
+        )
+      }
+      expect(state.parts.cells).toEqual([initial])
+    },
+  )
+
   it("round-trips notebook color scales through reads, patches and a full apply", async () => {
     // Given chart settings saved by the board, including dormant ramps on a point map
     const scatter = [

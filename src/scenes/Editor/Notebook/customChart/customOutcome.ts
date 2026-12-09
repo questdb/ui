@@ -17,7 +17,11 @@ import {
   partialDatasetWarnings,
 } from "./buildCustomOption"
 import type { CustomRenderData } from "./customRenderData"
-import { problemsOf, type PreparedCustomOption } from "./prepareCustomOption"
+import {
+  rootCustomOptionError,
+  problemsOf,
+  type PreparedCustomOption,
+} from "./prepareCustomOption"
 import type { OptionProblem } from "./sanitizeOption"
 
 export type CustomDraw = {
@@ -119,9 +123,7 @@ export const customDraw = ({
       }),
     )
 
-  const fatal = problems.find(
-    (problem) => problem.severity === "error" && problem.path === "",
-  )
+  const fatal = rootCustomOptionError(problems)
   if (fatal) return refuse(fatal)
   if (mapStatus === "error") {
     const problem: RenderProblem = {

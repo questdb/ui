@@ -15,8 +15,6 @@ import {
   tabPastCodeEditor,
 } from "../CellChart/codeEditorKeys"
 
-export type SettingsPresentation = "drawer" | "panel"
-
 export type SettingsDismissMethod = "backdrop" | "close" | "button" | "escape"
 
 const fadeIn = keyframes`
@@ -55,48 +53,27 @@ const Backdrop = styled.div<{ $exiting: boolean; $still: boolean }>`
 const DRAWER_WIDTH = "36rem"
 
 const Panel = styled.div<{
-  $presentation: SettingsPresentation
   $drawerWidth: string
   $exiting: boolean
   $still: boolean
 }>`
-  position: ${({ $presentation }) =>
-    $presentation === "drawer" ? "absolute" : "relative"};
-  top: ${({ $presentation }) => ($presentation === "drawer" ? "0" : "auto")};
-  right: ${({ $presentation }) => ($presentation === "drawer" ? "0" : "auto")};
-  bottom: ${({ $presentation }) => ($presentation === "drawer" ? "0" : "auto")};
-  width: ${({ $presentation, $drawerWidth }) =>
-    $presentation === "drawer"
-      ? `min(${$drawerWidth}, 90%)`
-      : "clamp(26rem, 30%, 34rem)"};
-  flex: ${({ $presentation }) =>
-    $presentation === "drawer" ? "0 0 auto" : "0 0 clamp(26rem, 30%, 34rem)"};
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: ${({ $drawerWidth }) => `min(${$drawerWidth}, 90%)`};
+  flex: 0 0 auto;
   min-width: 0;
   min-height: 0;
   pointer-events: ${({ $exiting }) => ($exiting ? "none" : "auto")};
-  z-index: ${({ $presentation }) => ($presentation === "drawer" ? "4" : "1")};
-  background: ${({ theme, $presentation }) =>
-    $presentation === "drawer"
-      ? theme.color.surfaceInset
-      : theme.color.surfaceRaised};
-  border-left: ${({ theme, $presentation }) =>
-    $presentation === "drawer"
-      ? `1px solid ${theme.color.interactionNeutral}`
-      : "none"};
-  border-right: ${({ theme, $presentation }) =>
-    $presentation === "panel"
-      ? `1px solid ${theme.color.borderSubtle}`
-      : "none"};
+  z-index: 4;
+  background: ${({ theme }) => theme.color.surfaceInset};
+  border-left: 1px solid ${({ theme }) => theme.color.interactionNeutral};
   display: flex;
   flex-direction: column;
-  animation-name: ${({ $presentation, $exiting, $still }) =>
-    $presentation !== "drawer" || $still
-      ? "none"
-      : $exiting
-        ? slideOut
-        : slideIn};
-  animation-duration: ${({ $presentation }) =>
-    $presentation === "drawer" ? "0.25s" : "0s"};
+  animation-name: ${({ $exiting, $still }) =>
+    $still ? "none" : $exiting ? slideOut : slideIn};
+  animation-duration: 0.25s;
   animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   animation-fill-mode: both;
 `
@@ -156,7 +133,7 @@ const hasOpenLayerOutside = (panel: HTMLElement | null) =>
     (layer) => !panel?.contains(layer),
   )
 
-type SharedProps = {
+type Props = {
   open: boolean
   title: string
   dataHookBase: string
@@ -169,22 +146,14 @@ type SharedProps = {
   // Shown next to the action buttons, e.g. a validation summary.
   footerNote?: React.ReactNode
   drawerWidth?: string
-  // Drawer only: true when the owner remounted mid-session (maximize,
+  // True when the owner remounted mid-session (maximize,
   // restore), so the drawer appears in place instead of sliding in again.
   appearInPlace?: boolean
   children: React.ReactNode
 }
 
-// A panel's secondary action resets the draft in place; a drawer's cancels.
-type PresentationProps =
-  | { presentation: "drawer" }
-  | { presentation: "panel"; onReset: () => void }
-
-type Props = SharedProps & PresentationProps
-
 export const SettingsDrawerShell: React.FC<Props> = (props) => {
   const {
-    presentation,
     open,
     title,
     dataHookBase,
@@ -204,16 +173,14 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
   const [exiting, setExiting] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
   const [still, setStill] = useState(open && appearInPlace)
-  const isDrawer = props.presentation === "drawer"
-  const secondaryAction = isDrawer ? () => onDismiss("button") : props.onReset
   // A closing drawer stays mounted until its slide-out ends. Reduced motion
   // drops it at once, as before.
   if (open !== wasOpen) {
     setWasOpen(open)
-    setExiting(!open && isDrawer && !prefersReducedMotion())
+    setExiting(!open && !prefersReducedMotion())
     setStill(false)
   }
-  const visible = !isDrawer || open || exiting
+  const visible = open || exiting
 
   // A dropdown in the drawer is non-modal, so the click that closes it also
   // reaches the backdrop. Radix unmounts the popper during pointerdown, so
@@ -246,7 +213,7 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
   // menu hands focus to its trigger once it is gone, and the drawer takes it
   // from there. Any other control hands over at once.
   useEffect(() => {
-    if (!isDrawer || !open) return
+    if (!open) return
     const controlOutside = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
       target !== document.body &&
@@ -279,7 +246,7 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
     document.addEventListener("focusin", adoptOpener)
     const timer = window.setTimeout(stopAdopting, OPENER_HANDBACK_WINDOW_MS)
     return stopAdopting
-  }, [open, isDrawer])
+  }, [open])
 
   // Handing focus back mid slide-out would let the keys meant for the drawer
   // reach the opener, e.g. Enter reopening the menu it came from.
@@ -300,7 +267,7 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
   }, [visible])
 
   useEffect(() => {
-    if (!open || !isDrawer) return
+    if (!open) return
     // An overlay over the cell. It listens on <body> in the capture phase, so
     // a Radix layer (a menu in the drawer, a dialog on top) closes first and
     // claims the press (utils/escapeKey.ts). Only a press from the drawer, or
@@ -336,47 +303,42 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
     document.body.addEventListener("keydown", onKey, { capture: true })
     return () =>
       document.body.removeEventListener("keydown", onKey, { capture: true })
-  }, [open, isDrawer, onDismiss])
+  }, [open, onDismiss])
 
   if (!visible) return null
 
-  const content = (
-    <>
-      {isDrawer && (
-        <Backdrop
-          $exiting={exiting}
-          $still={still}
-          onPointerDown={handleBackdropPointerDown}
-          onClick={handleBackdropClick}
-          aria-hidden
-        />
-      )}
+  return (
+    <CellOverlayPortal>
+      <Backdrop
+        $exiting={exiting}
+        $still={still}
+        onPointerDown={handleBackdropPointerDown}
+        onClick={handleBackdropClick}
+        aria-hidden
+      />
       <Panel
         ref={panelRef}
-        $presentation={presentation}
         $drawerWidth={drawerWidth}
         $exiting={exiting}
         $still={still}
         onAnimationEnd={handlePanelAnimationEnd}
-        role={isDrawer ? "dialog" : "region"}
-        aria-modal={isDrawer || undefined}
+        role="dialog"
+        aria-modal
         aria-label={title}
-        data-hook={`${dataHookBase}-${presentation}`}
+        data-hook={`${dataHookBase}-drawer`}
       >
         <Header>
           <Title ref={titleRef} tabIndex={-1}>
             {title}
           </Title>
-          {isDrawer && (
-            <Button
-              variant="ghost"
-              type="button"
-              onClick={() => onDismiss("close")}
-              aria-label={`Close ${title.toLowerCase()}`}
-            >
-              <XIcon size={18} />
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => onDismiss("close")}
+            aria-label={`Close ${title.toLowerCase()}`}
+          >
+            <XIcon size={18} />
+          </Button>
         </Header>
 
         <Body
@@ -391,8 +353,12 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
         <Footer>
           {footerStart && <FooterStart>{footerStart}</FooterStart>}
           {footerNote}
-          <Button type="button" variant="secondary" onClick={secondaryAction}>
-            {isDrawer ? "Cancel" : "Reset changes"}
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => onDismiss("button")}
+          >
+            Cancel
           </Button>
           <Button
             type="button"
@@ -402,12 +368,10 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
             aria-busy={committing}
             prefixIcon={committing ? <Spinner size={16} /> : undefined}
           >
-            {isDrawer ? "Save" : "Apply"}
+            Save
           </Button>
         </Footer>
       </Panel>
-    </>
+    </CellOverlayPortal>
   )
-
-  return isDrawer ? <CellOverlayPortal>{content}</CellOverlayPortal> : content
 }

@@ -1,6 +1,6 @@
 import type { HighlightHue } from "../../../../components/ResultGrid/highlight/types"
 import { queryLabel } from "../queryPreview"
-import React, { useCallback, useEffect, useState } from "react"
+import React from "react"
 import styled from "styled-components"
 import { LiteEditor } from "../../../../components/LiteEditor"
 import { Button, Checkbox, Input } from "../../../../components"
@@ -15,13 +15,8 @@ import {
 import { drawsAlone } from "./buildEchartsOption"
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import type { PresetQueryEdit } from "./drawSettings"
-import {
-  groupColumns,
-  isBooleanColumn,
-  isResultXAxisColumn,
-  MAX_DEFAULT_SERIES,
-} from "./inferChartConfig"
-import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
+import { groupColumns } from "./inferChartConfig"
+import { chartOptionsOffered } from "./chartOptions"
 import type { QueryTab } from "../DrawCanvas/drawCanvasUtils"
 import {
   CheckboxRow,
@@ -33,7 +28,6 @@ import {
   SectionTitle,
 } from "./chartSettingsStyles"
 import { QueryControls } from "./QueryControls"
-import { SettingsDrawerShell } from "../settingsDrawer/SettingsDrawerShell"
 import { SettingsTab, SettingsTabStrip } from "../settingsDrawer/SettingsTabs"
 
 const Row = styled.div`
@@ -55,13 +49,11 @@ const AxisSettings = ({
   title,
   axis,
   onChange,
-  notebook,
 }: {
   side: SeriesAxis
   title: string
   axis?: ValueAxisConfig
   onChange: (next: ValueAxisConfig) => void
-  notebook?: boolean
 }) => (
   <SettingsSection>
     <SectionTitle>{title}</SectionTitle>
@@ -69,7 +61,7 @@ const AxisSettings = ({
       <FieldLabel>Name</FieldLabel>
       <Input
         name={`${side}-axis-name`}
-        aria-label={notebook ? `${title} name` : undefined}
+        aria-label={`${title} name`}
         placeholder="Automatic"
         value={axis?.name ?? ""}
         onChange={(e) => onChange({ ...axis, name: e.target.value })}
@@ -83,12 +75,8 @@ const AxisSettings = ({
             <FieldLabel>{label}</FieldLabel>
             <Input
               name={`${side}-axis-${bound}`}
-              aria-label={
-                notebook ? `${title} ${label.toLowerCase()}` : undefined
-              }
-              aria-invalid={
-                notebook && axisBoundsProblem(axis) ? true : undefined
-              }
+              aria-label={`${title} ${label.toLowerCase()}`}
+              aria-invalid={axisBoundsProblem(axis) ? true : undefined}
               type="number"
               step="any"
               placeholder="Automatic"
@@ -135,7 +123,6 @@ type PresetFieldsProps = {
   saveAttempted: boolean
   telemetry?: ChartSettingsTelemetry
   timeline?: boolean
-  notebook?: boolean
   seriesColorPreviews?: Map<string, HighlightHue>
   pieCategoryPreviews?: Map<string, HighlightHue>
   onScatterColorScalesChange?: (
@@ -154,7 +141,6 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   onActiveIndexChange: setActiveIndex,
   saveAttempted,
   telemetry,
-  notebook,
   seriesColorPreviews,
   pieCategoryPreviews,
   timeline,
@@ -175,7 +161,6 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
     ...anchorGroups.temporal,
     ...anchorGroups.categorical,
     ...anchorGroups.numeric,
-    ...(notebook ? [] : anchorGroups.other.filter(isResultXAxisColumn)),
   ]
 
   const activeTab = tabs.find((t) => t.index === activeIndex) ?? tabs[0]
@@ -186,11 +171,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
       : undefined
 
   const xLabel =
-    notebook && query?.type === "pie"
-      ? "Category"
-      : timeline
-        ? "Lane"
-        : "X-axis"
+    query?.type === "pie" ? "Category" : timeline ? "Lane" : "X-axis"
 
   // An edit to the query that was waiting for a Pie value cancels the
   // conversion. Changes to other queries and chart-wide options keep it.
@@ -220,32 +201,11 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
     )
 
   const changeXColumn = (xColumn: string | null) => {
-    const defaultSeries =
-      !notebook && draft.xColumn === null && xColumn !== null
-        ? anchorGroups.categorical
-            .filter((c) => c.name !== xColumn && isBooleanColumn(c))
-            .slice(0, MAX_DEFAULT_SERIES)
-            .map((c) => c.name)
-        : []
     const chart = { ...draft, xColumn }
     const anchorQuery = anchorTab && draft.queries[anchorTab.index]
-    if (anchorTab && anchorQuery) {
-      const setSeries =
-        anchorQuery.type === "bar" &&
-        anchorQuery.yColumns.length === 0 &&
-        defaultSeries.length > 0
-      const dropPartition = anchorQuery.partitionByColumn === xColumn
-      if (setSeries || dropPartition) {
-        updateQuery(
-          anchorTab.index,
-          {
-            ...(setSeries && { yColumns: defaultSeries }),
-            ...(dropPartition && { partitionByColumn: undefined }),
-          },
-          chart,
-        )
-        return
-      }
+    if (anchorTab && anchorQuery && anchorQuery.partitionByColumn === xColumn) {
+      updateQuery(anchorTab.index, { partitionByColumn: undefined }, chart)
+      return
     }
     updateDraft(chart)
   }
@@ -253,7 +213,6 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
   const offered = chartOptionsOffered(draft, tabs)
   const horizontal = offered.lieDown && draft.horizontal === true
   const valueAxis =
-    notebook &&
     query &&
     activeTab &&
     offered.hasCartesianAxes &&
@@ -283,7 +242,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         setQuery(activeTab.index, activeTab.inferredChart)
       }}
     >
-      {notebook ? "Reset query settings" : "Reset all settings"}
+      Reset query settings
     </Button>
   )
   const editableAxes = (["left", "right"] as const).filter((side) => {
@@ -364,7 +323,6 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
 
       {activeTab && query && (
         <QueryControls
-          notebook={notebook}
           valueAxis={valueAxis}
           seriesColorPreviews={seriesColorPreviews}
           pieCategoryPreviews={pieCategoryPreviews}
@@ -383,14 +341,8 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
               onScatterColorScalesChange(next.length ? next : undefined)
             })
           }
-          rangeKind={notebook ? (timeline ? "temporal" : "numeric") : undefined}
-          typeMode={
-            notebook
-              ? tabs.length > 1 && !isAnchorTab
-                ? "overlay"
-                : "hidden"
-              : undefined
-          }
+          rangeKind={timeline ? "temporal" : "numeric"}
+          typeMode={tabs.length > 1 && !isAnchorTab ? "overlay" : "hidden"}
           activeTab={activeTab}
           query={query}
           xColumn={isAnchorTab ? draft.xColumn : activeTab.xColumn}
@@ -404,17 +356,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           telemetry={telemetry}
         />
       )}
-      {notebook && resetQuery}
-      {!notebook &&
-        activeTab &&
-        activeTab.index === offered.rightAxisQueryIndex && (
-          <AxisSettings
-            side="right"
-            title="Right axis"
-            axis={draft.rightAxis}
-            onChange={(rightAxis) => updateDraft({ ...draft, rightAxis })}
-          />
-        )}
+      {resetQuery}
 
       {offered.lieDown && (
         <SettingsSection>
@@ -434,105 +376,26 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           </CheckboxRow>
         </SettingsSection>
       )}
-      {notebook &&
-        editableAxes.map((side) => {
-          const key = side === "left" ? "leftAxis" : "rightAxis"
-          const title = horizontal
-            ? side === "left"
-              ? "Bottom axis"
-              : "Top axis"
-            : side === "left"
-              ? "Left Y-axis"
-              : "Right Y-axis"
-          return (
-            <AxisSettings
-              key={side}
-              notebook
-              side={side}
-              title={title}
-              axis={draft[key]}
-              onChange={(axis) => updateDraft({ ...draft, [key]: axis })}
-            />
-          )
-        })}
-      {!notebook && resetQuery}
+      {editableAxes.map((side) => {
+        const key = side === "left" ? "leftAxis" : "rightAxis"
+        const title = horizontal
+          ? side === "left"
+            ? "Bottom axis"
+            : "Top axis"
+          : side === "left"
+            ? "Left Y-axis"
+            : "Right Y-axis"
+        return (
+          <AxisSettings
+            key={side}
+            side={side}
+            title={title}
+            axis={draft[key]}
+            onChange={(axis) => updateDraft({ ...draft, [key]: axis })}
+          />
+        )
+      })}
     </>
-  )
-}
-
-type PanelProps = {
-  tabs: QueryTab[]
-  config: ChartConfig
-  onSave: (next: ChartConfig) => void
-  telemetry?: ChartSettingsTelemetry
-}
-
-/** The preset chart's settings beside a result chart (the Result view). */
-export const ChartSettingsPanel: React.FC<PanelProps> = ({
-  tabs,
-  config,
-  onSave,
-  telemetry,
-}) => {
-  const [draft, setDraft] = useState<ChartConfig>(config)
-  const [pendingPieIndex, setPendingPieIndex] = useState<number>()
-  const [activeIndex, setActiveIndex] = useState<number>(tabs[0]?.index ?? 0)
-  const [saveAttempted, setSaveAttempted] = useState(false)
-
-  const resetDraft = useCallback(() => {
-    setDraft(config)
-    setPendingPieIndex(undefined)
-    setActiveIndex(tabs[0]?.index ?? 0)
-    setSaveAttempted(false)
-  }, [config, tabs])
-
-  useEffect(() => {
-    setDraft(config)
-    setPendingPieIndex(undefined)
-    setActiveIndex((current) =>
-      tabs.some((tab) => tab.index === current)
-        ? current
-        : (tabs[0]?.index ?? 0),
-    )
-    setSaveAttempted(false)
-  }, [config, tabs])
-
-  const commit = () => {
-    const problem = chartSaveProblem(draft, pendingPieIndex)
-    if (problem) {
-      telemetry?.onSaveBlocked?.(problem.reason)
-      setSaveAttempted(true)
-      setActiveIndex(problem.index)
-      return
-    }
-    telemetry?.onSave?.(savePayloadOf(draft, tabs))
-    onSave(withoutUnofferedOptions(draft, tabs))
-  }
-
-  return (
-    <SettingsDrawerShell
-      presentation="panel"
-      onReset={resetDraft}
-      open
-      title="Chart settings"
-      dataHookBase="chart-settings"
-      onDismiss={(method) => telemetry?.onCancel?.(method)}
-      onCommit={commit}
-    >
-      <PresetChartFields
-        tabs={tabs}
-        draft={draft}
-        pendingPieIndex={pendingPieIndex}
-        onChange={(chart, waiting) => {
-          setDraft(chart)
-          setPendingPieIndex(waiting)
-        }}
-        activeIndex={activeIndex}
-        onActiveIndexChange={setActiveIndex}
-        saveAttempted={saveAttempted}
-        telemetry={telemetry}
-      />
-    </SettingsDrawerShell>
   )
 }
 

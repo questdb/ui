@@ -22,7 +22,6 @@ const Harness = ({ onDismiss }: { onDismiss: () => void }) => {
   return (
     <>
       <SettingsDrawerShell
-        presentation="drawer"
         open
         title="Chart settings"
         dataHookBase="chart-settings"

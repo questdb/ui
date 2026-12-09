@@ -68,11 +68,6 @@ export const chartOptionsOffered = (chart: ChartConfig, tabs: QueryTab[]) => {
   return {
     valueAxes,
     hasCartesianAxes: !ownAxes && drawn.some((q) => !drawsAlone(q)),
-    // The standalone result chart keeps its existing query-scoped controls.
-    rightAxisQueryIndex:
-      chart.singleQuery === undefined && !ownAxes
-        ? drawn.find((q) => q.axis === "right" && !drawsAlone(q))?.index
-        : undefined,
     lieDown:
       drawn.length > 0 &&
       !numericX &&

@@ -543,9 +543,18 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.content).not.toMatch(/columns|dataset|count|rows/)
   })
 
-  it.each(["denied", "skipped"] as const)(
-    "preserves the %s outcome without Read and withholds its diagnostics",
-    async (outcome) => {
+  it.each([
+    { outcome: "skipped" },
+    { outcome: "denied", message: "Read permission" },
+    { outcome: "denied", code: "permission", message: "'write' permission" },
+    {
+      outcome: "denied",
+      code: "classify_failed",
+      message: "QuestDB validation request failed",
+    },
+  ] as const)(
+    "reports the $outcome outcome ($code) without Read",
+    async ({ outcome, ...denial }) => {
       // Given a runner that stops before executing the cell
       const detail = "Internal classification detail"
       mountLive(1, [cell("c")], {
@@ -555,6 +564,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
             queryCount: 0,
             results: [],
             [outcome]: detail,
+            ...("code" in denial && { deniedCode: denial.code }),
           }),
       })
       const call = (tool: string, input: Record<string, unknown>) =>
@@ -586,14 +596,14 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       if (outcome === "skipped") {
         expect(addRun.skipped).toBe(true)
         expect(applyRun.skipped).toBe(true)
-      } else {
+      } else if ("message" in denial) {
         const explicit = await call("run_cell", { cell_id: "c" })
         expect(explicit.is_error).toBe(true)
-        expect(explicit.content).toContain("Read permission")
+        expect(explicit.content).toContain(denial.message)
         expect(explicit.content).not.toContain(detail)
-        expect(addRun.error).toContain("Read permission")
+        expect(addRun.error).toContain(denial.message)
         expect(applyRun.success).toBe(false)
-        expect(applyRun.error).toContain("Read permission")
+        expect(applyRun.error).toContain(denial.message)
       }
     },
   )
@@ -2120,11 +2130,16 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dispatchTool(name, input, client, noopStatus, ALL_GRANTED, dqlValidator)
     const read = await call("get_notebook_state", { buffer_id: 1 })
     expect(read.is_error).toBeUndefined()
-    const { cells } = JSON.parse(read.content)
-    expect(cells[0].chart_config.fit_x_axis_to_data).toBe(true)
+    const chartConfigOf = (response: { content: string }) =>
+      (
+        JSON.parse(response.content) as {
+          cells: { chart_config: Record<string, unknown> }[]
+        }
+      ).cells[0].chart_config
+    const chartConfig = chartConfigOf(read)
+    expect(chartConfig.fit_x_axis_to_data).toBe(true)
 
     // When the agent applies the chart it read, or omits the newer field.
-    const { chart_config: chartConfig } = cells[0]
     const apply = (config: unknown) =>
       call("apply_notebook_state", {
         buffer_id: 1,
@@ -2148,7 +2163,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
     expect(patch.is_error).toBeUndefined()
     const readOff = await call("get_notebook_state", { buffer_id: 1 })
-    expect(JSON.parse(readOff.content).cells[0].chart_config).toEqual({
+    expect(chartConfigOf(readOff)).toEqual({
       ...legacyConfig,
       fit_x_axis_to_data: false,
     })
@@ -3266,6 +3281,45 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(result.is_error).toBe(true)
     expect(JSON.parse(result.content)).toMatchObject({ error_code: "stale" })
     expect(cellById(state, "c")?.mode).toBeUndefined()
+  })
+
+  it("describes an unavailable validator without asking for Read", async () => {
+    // Given a draw cell and an unavailable QuestDB validation endpoint
+    const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
+    const unavailable = vi
+      .fn()
+      .mockRejectedValue(new TypeError("Failed to fetch"))
+    const permissions = { grantSchemaAccess: true, read: false, write: false }
+
+    // When a write checks the edited SQL and the standalone validator is called
+    const update = await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT 2" },
+      makeClient(),
+      noopStatus,
+      permissions,
+      unavailable,
+    )
+    const validate = await dispatchTool(
+      "validate_query",
+      { query: "SELECT 2" },
+      makeClient({ validateQuery: unavailable }),
+      noopStatus,
+      permissions,
+      unavailable,
+    )
+
+    // Then each reply identifies the request failure and leaves the cell alone
+    expect(update.is_error).toBe(true)
+    expect(update.content).toContain("QuestDB validation request failed")
+    expect(validate.is_error).toBe(true)
+    const { error_code, message } = JSON.parse(validate.content) as {
+      error_code: string
+      message: string
+    }
+    expect(error_code).toBe("validation_unavailable")
+    expect(message).toContain("QuestDB validation request failed")
+    expect(cellById(state, "c")?.value).toBe("SELECT 1")
   })
 
   it("denies update_cell on a draw cell when new SQL contains DDL/DML, even with write granted", async () => {

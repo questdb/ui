@@ -124,7 +124,11 @@ export const sanitizeOption = (
     message: string,
     severity: OptionProblem["severity"] = "warning",
   ) => {
-    if (problems.length < 50) problems.push({ path, message, severity })
+    const problem = { path, message, severity }
+    if (problems.length < 50) problems.push(problem)
+    // A root error prevents drawing even when the warning list is full.
+    else if (path === "" && severity === "error")
+      problems[problems.length - 1] = problem
   }
 
   const plain = copyPlainOption(raw)

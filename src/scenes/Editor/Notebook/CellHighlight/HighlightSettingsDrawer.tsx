@@ -534,7 +534,6 @@ export const HighlightSettingsDrawer: React.FC<Props> = ({
 
   return (
     <SettingsDrawerShell
-      presentation="drawer"
       open={open}
       appearInPlace={appearInPlace}
       title="Grid settings"

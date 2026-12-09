@@ -77,6 +77,13 @@ export const checkCustomOption = (
   return problems.slice(0, 50)
 }
 
+export const rootCustomOptionError = <
+  Problem extends { path?: string; severity: "error" | "warning" },
+>(
+  problems: readonly Problem[],
+): Problem | undefined =>
+  problems.find(({ path, severity }) => path === "" && severity === "error")
+
 /** What the sanitizer changed, and data that did not bind. Binding problems
  * can name result details; only those the builder made from the author's
  * configuration alone are structural, and one naming a value read from the

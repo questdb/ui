@@ -6,16 +6,12 @@ import { BUTTON_HEIGHTS, type ButtonProps } from "../../components/Button"
 export type ResultActionDensity = "full" | "compact" | "icon"
 
 // Toolbar content widths in rem, allowing room for a seven-digit row count.
-const MIN_TOOLBAR_WIDTH = {
-  grid: { full: 82, compact: 68 },
-  chart: { full: 52, compact: 48 },
-}
+const MIN_TOOLBAR_WIDTH = { full: 82, compact: 68 }
 
 export const resultActionDensity = (
-  chart: boolean,
   toolbarWidth: number,
 ): ResultActionDensity => {
-  const { full, compact } = MIN_TOOLBAR_WIDTH[chart ? "chart" : "grid"]
+  const { full, compact } = MIN_TOOLBAR_WIDTH
   if (toolbarWidth >= full) return "full"
   return toolbarWidth >= compact ? "compact" : "icon"
 }
