@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest"
 import {
+  decodeQwpEgressMessage,
+  encodeQwpFrame,
   QWP_COLUMN_TYPE,
+  QWP_EGRESS_MESSAGE,
+  QWP_FLAG_DELTA_SYMBOL_DICTIONARY,
+  QwpByteWriter,
+  QwpResultBatchDecoder,
+  writeQwpVarint,
   type QwpResultBatch,
   type QwpResultColumn,
 } from "@questdb/browser-client"
@@ -11,6 +18,31 @@ const batch = (columns: QwpResultColumn[]) =>
     columns,
     rowCount: columns[0]?.values.length ?? 0,
   }) as unknown as QwpResultBatch
+
+// A first RESULT_BATCH of one VARCHAR column `v`, as QuestDB sends it, with
+// each value's bytes as stored, decoded by the QWP client.
+const decodedVarchars = (values: Uint8Array[]) => {
+  const payload = new QwpByteWriter()
+  payload.writeUint8(QWP_EGRESS_MESSAGE.RESULT_BATCH).writeBigUint64(BigInt(0))
+  writeQwpVarint(payload, 0) // batch sequence
+  writeQwpVarint(payload, 0) // symbol dictionary delta start
+  writeQwpVarint(payload, 0) // symbol dictionary delta count
+  writeQwpVarint(payload, 0) // table name
+  writeQwpVarint(payload, values.length) // rows
+  writeQwpVarint(payload, 1) // columns
+  writeQwpVarint(payload, 1)
+  payload.writeUtf8("v").writeUint8(QWP_COLUMN_TYPE.VARCHAR)
+  payload.writeUint8(0) // no NULLs
+  let offset = 0
+  payload.writeUint32(offset)
+  for (const value of values) payload.writeUint32((offset += value.length))
+  for (const value of values) payload.writeBytes(value)
+  const message = decodeQwpEgressMessage(
+    encodeQwpFrame(payload.toUint8Array(), QWP_FLAG_DELTA_SYMBOL_DICTIONARY, 1),
+  )
+  if (message.kind !== "result-batch") throw new Error(message.kind)
+  return new QwpResultBatchDecoder().decode(message)
+}
 
 describe("QwpResultCollector", () => {
   it("collects rows across batches as /exec cells", () => {
@@ -44,6 +76,19 @@ describe("QwpResultCollector", () => {
       [null, null, "1970-01-01T00:00:00.000001Z"],
       ["3", "c", null],
     ])
+  })
+
+  it("shows a VARCHAR that is not valid UTF-8 as /exec does", () => {
+    // Given: what an ILP sender or a CSV import wrote in Latin-1, which QuestDB
+    // stores and returns as sent: "café" with é as the single byte 0xE9
+    const collector = new QwpResultCollector()
+    const latin1 = Uint8Array.of(0x63, 0x61, 0x66, 0xe9)
+
+    // When
+    collector.add(decodedVarchars([latin1, new TextEncoder().encode("ok")]))
+
+    // Then: as a browser decodes the same bytes in `/exec`'s answer
+    expect(collector.dataset).toEqual([["caf\uFFFD"], ["ok"]])
   })
 
   it("describes the columns of an empty result", () => {
