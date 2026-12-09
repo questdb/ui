@@ -9,12 +9,12 @@ import React, {
 } from "react"
 import ReactECharts from "echarts-for-react/lib/core"
 import type { EChartsOption, EChartsType } from "echarts"
-import { useTheme } from "styled-components"
+import { createGlobalStyle, useTheme } from "styled-components"
 import { echarts } from "./echartsSetup"
 import { withZoomDensity } from "./buildEchartsOption"
 import { fitLayout } from "./fitLayout"
 import { chartZoomDensity, type ChartZoomDensity } from "./chartDensity"
-import { createQuestdbTheme } from "./questdbTheme"
+import { CHART_TOOLTIP_CLASS, createQuestdbTheme } from "./questdbTheme"
 import { bindChartZoom, type ChartZoomBinding } from "./chartZoomBinding"
 import {
   withViewState,
@@ -28,6 +28,7 @@ import {
   chartRoamResets,
   subscribeChartZoom,
   chartZoomState,
+  resetChartZoom,
   resetOwnChartZoom,
   setChartZoomAxes,
   type ZoomScope,
@@ -52,6 +53,7 @@ type Props = {
   // False for options that manage their own zoom (custom options, visuals):
   // the renderer then adds no zoom controls.
   zoomable?: boolean
+  zoomGestures?: boolean
   /** Lay the option out for the panel's size (custom options, visuals). */
   fit?:
     | boolean
@@ -72,6 +74,25 @@ const NO_STATES = new Map<AxisKey, ZoomState>()
 const zoomControlsHidden = (density: ChartZoomDensity): boolean =>
   !density.slider && !density.wheel
 
+const armDragZoom = (instance: EChartsType, armed: boolean) =>
+  instance.dispatchAction(
+    {
+      type: "takeGlobalCursor",
+      key: "dataZoomSelect",
+      dataZoomSelectActive: armed,
+    },
+    { silent: true },
+  )
+
+const DRAG_SELECT_THRESHOLD_PX = 2
+
+// The tooltip lives in the document body, outside the chart wrapper.
+const HideChartTooltips = createGlobalStyle`
+  .${CHART_TOOLTIP_CLASS} {
+    visibility: hidden !important;
+  }
+`
+
 export const ChartRenderer = ({
   option,
   height = "100%",
@@ -80,6 +101,7 @@ export const ChartRenderer = ({
   animate = true,
   zoomScope,
   zoomable = true,
+  zoomGestures = false,
   fit = false,
   events: extraEvents,
   onInstance,
@@ -88,6 +110,7 @@ export const ChartRenderer = ({
   const bufferId = useNotebookBufferId()
   const theme = useTheme()
   const [zoomDensity, setZoomDensity] = useState<ChartZoomDensity | null>(null)
+  const [selectingRange, setSelectingRange] = useState(false)
   const reactEchartsRef = useRef<ReactECharts | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const optionRef = useRef(option)
@@ -116,12 +139,23 @@ export const ChartRenderer = ({
   )
   const optionToDraw = useMemo(() => {
     const zoomed =
-      !zoomable || density === null ? option : withZoomDensity(option, density)
+      !zoomable || density === null
+        ? option
+        : withZoomDensity(option, density, zoomGestures)
     if (!fit || !size) return zoomed
     return typeof fit === "function"
       ? fit(zoomed, size)
       : fitLayout(zoomed, size)
-  }, [option, density, zoomable, fit, size])
+  }, [option, density, zoomable, zoomGestures, fit, size])
+  const toolbox = optionToDraw.toolbox
+  const hasChartZoom = zoomGestures && zoomable && option.xAxis != null
+  const hasChartZoomRef = useRef(hasChartZoom)
+  const hasDragZoom =
+    hasChartZoom &&
+    !!toolbox &&
+    !Array.isArray(toolbox) &&
+    !!toolbox.feature?.dataZoom
+  const dragZoomArmed = hasDragZoom && density?.wheel === true
   const optionToDrawRef = useRef(optionToDraw)
   const measureSize = useCallback(
     (width: number, height: number) => {
@@ -246,7 +280,12 @@ export const ChartRenderer = ({
         )
         bindingRef.current = binding
         binding.drew(drawnRef.current.states)
+        // The same instance can switch from an axisless chart to a zoomable one.
+        instance.getZr().on("dblclick", () => {
+          if (hasChartZoomRef.current) resetChartZoom(scope)
+        })
       }
+      if (hasDragZoom) armDragZoom(instance, dragZoomArmed)
       onInstanceRef.current?.(instance)
       onOptionAppliedRef.current?.(instance)
       firstInstanceDoneRef.current = true
@@ -258,7 +297,7 @@ export const ChartRenderer = ({
         instance.on("finished", onFinished)
       }
     },
-    [bufferId, scope],
+    [bufferId, scope, hasDragZoom, dragZoomArmed],
   )
 
   // The density measurement reads the option from a layout effect, so the
@@ -271,6 +310,7 @@ export const ChartRenderer = ({
   // commit, which runs before this one).
   useLayoutEffect(() => {
     optionToDrawRef.current = optionToDraw
+    hasChartZoomRef.current = hasChartZoom
     drawnRef.current = drawn
     const resetRoam = lastRoamReset.current !== roamResets
     lastRoamReset.current = roamResets
@@ -279,23 +319,81 @@ export const ChartRenderer = ({
     // Roaming moves the live chart without changing the wrapper's option.
     // Reset must apply the fitted view even if the wrapper skipped its update.
     if (resetRoam) instance.setOption(drawn.option, { notMerge: true })
+    // A replacement option also replaces the toolbox's active cursor.
+    // Dispatch against the pending lazy draw so it takes effect in that draw.
+    if (hasDragZoom) armDragZoom(instance, dragZoomArmed)
     if (scope) setChartZoomAxes(scope, zoomAxes)
     bindingRef.current?.drew(drawn.states)
     onOptionAppliedRef.current?.(instance)
-  }, [drawn, optionToDraw, scope, zoomAxes, roamResets])
+  }, [
+    drawn,
+    optionToDraw,
+    scope,
+    zoomAxes,
+    roamResets,
+    hasChartZoom,
+    hasDragZoom,
+    dragZoomArmed,
+  ])
 
-  // Capture-phase wheel listener must intercept BEFORE ECharts' inner
-  // listeners so the page scrolls instead of ECharts preventDefaulting.
+  // During a range selection, hide the tooltip until the pointer is released.
   useEffect(() => {
-    if (isFocused) return
+    const node = wrapperRef.current
+    if (!node || !dragZoomArmed) return
+    let endPress: (() => void) | undefined
+    const onPointerDown = (down: PointerEvent) => {
+      if (down.button !== 0) return
+      const instance = instanceRef.current
+      if (!instance || instance.isDisposed()) return
+      const bounds = instance.getDom().getBoundingClientRect()
+      if (
+        !instance.containPixel({ gridIndex: 0 }, [
+          down.clientX - bounds.left,
+          down.clientY - bounds.top,
+        ])
+      )
+        return
+      endPress?.()
+      const onMove = (move: PointerEvent) => {
+        if (
+          Math.hypot(
+            move.clientX - down.clientX,
+            move.clientY - down.clientY,
+          ) >= DRAG_SELECT_THRESHOLD_PX
+        )
+          setSelectingRange(true)
+      }
+      const stop = () => {
+        setSelectingRange(false)
+        window.removeEventListener("pointermove", onMove)
+        window.removeEventListener("pointerup", stop)
+        window.removeEventListener("pointercancel", stop)
+        endPress = undefined
+      }
+      endPress = stop
+      window.addEventListener("pointermove", onMove)
+      window.addEventListener("pointerup", stop)
+      window.addEventListener("pointercancel", stop)
+    }
+    node.addEventListener("pointerdown", onPointerDown, { capture: true })
+    return () => {
+      node.removeEventListener("pointerdown", onPointerDown, { capture: true })
+      endPress?.()
+    }
+  }, [dragZoomArmed])
+
+  // ECharts consumes the wheel event even when the Ctrl-only zoom ignores it.
+  // Stop it before ECharts sees it so the browser can scroll the page.
+  useEffect(() => {
+    if (!hasChartZoom && isFocused) return
     const node = wrapperRef.current
     if (!node) return
     const stop = (e: WheelEvent) => {
-      e.stopPropagation()
+      if (!hasChartZoom || !e.ctrlKey) e.stopPropagation()
     }
     node.addEventListener("wheel", stop, { capture: true })
     return () => node.removeEventListener("wheel", stop, { capture: true })
-  }, [isFocused])
+  }, [hasChartZoom, isFocused])
 
   useEffect(() => {
     const wrapper = wrapperRef.current
@@ -354,6 +452,7 @@ export const ChartRenderer = ({
         height: typeof height === "number" ? `${height}px` : height,
       }}
     >
+      {selectingRange && <HideChartTooltips />}
       {density !== null && (!fit || size !== null) && (
         <ReactECharts
           key={key}

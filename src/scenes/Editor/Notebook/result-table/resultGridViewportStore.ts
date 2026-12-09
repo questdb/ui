@@ -1,3 +1,4 @@
+import { createContext } from "react"
 import type { ResultGridViewport } from "../../../../components/ResultGrid/types"
 
 const MAX_VIEWPORTS_PER_CELL = 20
@@ -47,3 +48,7 @@ export const createResultGridViewportStore = (): ResultGridViewportStore => {
     clear: () => entries.clear(),
   }
 }
+
+// The store of the cell around a result, if it has one (CellViewportScope).
+export const ResultGridViewportContext =
+  createContext<ResultGridViewportStore | null>(null)

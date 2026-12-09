@@ -3,7 +3,8 @@ import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
-import { renderComponent, requestUrl } from "../../../src/test/component"
+import { requestUrl } from "../../../src/test/component"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import type {
   NotebookCell,
   NotebookViewState,
@@ -34,7 +35,7 @@ const updateBuffer = vi.fn(
     Promise.resolve(),
 )
 vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer }),
+  useEditor: () => ({ updateBuffer, takeNotebookBatch: () => undefined }),
 }))
 
 const Selection = () => {
@@ -57,7 +58,7 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
   await db.open()
   // Given an agent baselined the notebook with station set to east
   const bufferId = 91
-  renderComponent(
+  renderWithRedux(
     <NotebookProvider
       bufferId={bufferId}
       initialState={{
@@ -95,7 +96,7 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
 it("neither saves nor re-queries when a selection sets the value it already has", async () => {
   await db.open()
   // Given a notebook with station set to east
-  renderComponent(
+  renderWithRedux(
     <NotebookProvider
       bufferId={92}
       initialState={{
@@ -151,7 +152,7 @@ const openChartSettings = async (
   await db.open()
   stubChartLayout()
   vi.stubGlobal("matchMedia", () => ({ matches: false }))
-  const { container } = renderComponent(
+  const { container } = renderWithRedux(
     <NotebookProvider
       bufferId={bufferId}
       initialState={{
@@ -308,7 +309,7 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
       ),
     )
   })
-  renderComponent(
+  renderWithRedux(
     <NotebookProvider
       bufferId={93}
       initialState={{

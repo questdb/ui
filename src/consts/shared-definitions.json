@@ -161,6 +161,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
+    "mutatesWorkspace": true,
     "description": "Switch the user's editor to the given notebook tab so it becomes visible and focused. ONLY call this after the user has explicitly agreed to be taken to the notebook (e.g. they accepted your offer to open it). Never call it to auto-switch while the user is working elsewhere.",
     "inputSchema": {
       "type": "object",
@@ -198,22 +199,109 @@
     }
   },
   {
-    "name": "delete_notebook",
+    "name": "archive_tab",
     "category": "free",
     "surfaces": ["ai", "mcp"],
-    "mutatesNotebook": true,
+    "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Archive (soft-delete) a notebook tab — the same as the user closing it with the X. It moves to history and the user can restore it; it is not permanently destroyed and query data is untouched. If this notebook is bound to the current chat, the binding goes stale (start a new one with create_notebook).",
+    "mutatesWorkspace": true,
+    "description": "Close a tab. Works for every tab kind: SQL editor, metrics, and notebook. The tab moves to the closed-tabs history with its content intact, even when it is empty; the user can reopen it from the Tabs panel or history. Nothing is destroyed and query data is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. If the tab is a notebook bound to the current chat, the binding goes stale (start a new one with create_notebook). Prefer this over delete_tab unless the user explicitly asks to delete.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "buffer_id": {
           "type": "number",
-          "description": "Notebook buffer id (from <notebook_context> prefix)."
+          "description": "Tab buffer id (from <notebook_context>, <workspace>, or active_buffer in get_workspace_state)."
         }
       },
       "required": ["buffer_id"]
+    }
+  },
+  {
+    "name": "delete_tab",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": false,
+    "createsNotebook": false,
+    "mutatesWorkspace": true,
+    "description": "Permanently delete a tab and its content: SQL text, metrics configuration, or notebook cells and saved results. Works for every tab kind and for open or closed tabs. This cannot be undone and the tab will not appear in history. Query data in the database is untouched. If it is the active tab, the console switches to the most recently used open tab automatically. Requires the user's confirmation: first name the tabs to delete and ask the user to confirm, then call this only after the user confirms in a later message. Otherwise use archive_tab.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number",
+          "description": "Tab buffer id (from <notebook_context>, <workspace>, or active_buffer in get_workspace_state)."
+        }
+      },
+      "required": ["buffer_id"]
+    }
+  },
+  {
+    "name": "restore_tab",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": false,
+    "createsNotebook": false,
+    "mutatesWorkspace": true,
+    "description": "Reopen a closed tab — the reverse of archive_tab. Works for every tab kind: SQL editor, metrics, and notebook. The tab returns to the end of the open tabs with its content intact. It does NOT become the active tab; the user switches to it themselves (for notebooks, call activate_notebook only if they explicitly ask). No-op if the tab is already open.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number",
+          "description": "Tab buffer id of a closed tab (archived: true in <workspace>.tabs)."
+        }
+      },
+      "required": ["buffer_id"]
+    }
+  },
+  {
+    "name": "activate_tab",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": false,
+    "createsNotebook": false,
+    "mutatesWorkspace": true,
+    "description": "Switch the user's editor to the given tab so it becomes visible. Works for every tab kind: SQL editor, metrics, and notebook (for a notebook, prefer activate_notebook when you also want to focus a cell). The tab must be open; call restore_tab first if it is closed. ONLY call this after the user has explicitly agreed to be taken there. Never call it to auto-switch while the user is working elsewhere.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number",
+          "description": "Tab buffer id of an open tab (from <workspace>.tabs)."
+        }
+      },
+      "required": ["buffer_id"]
+    }
+  },
+  {
+    "name": "rename_tab",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": false,
+    "createsNotebook": false,
+    "mutatesWorkspace": true,
+    "description": "Rename a tab. Works for every tab kind and for open or closed tabs. The label is trimmed and must be 1–100 characters. Users refer to tabs by label, so choose short, descriptive names and tell the user the new label afterwards.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number",
+          "description": "Tab buffer id (from <workspace>.tabs)."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "New tab label."
+        }
+      },
+      "required": ["buffer_id", "label"]
     }
   },
   {
@@ -266,7 +354,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell result rows or counts. Without Read, execution and refresh details are withheld, and view/mode describe stored settings. The writable variables list returns value:null for clicked or legacy values. With Read, those expressions are shown separately in current_variable_values. Writable protected chart settings similarly return null to keep; current_references and current_order_book_sides are Read-only inspection fields. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
+    "description": "Full structural snapshot of a notebook (layout, cells with previews, semantic pane dimensions, kind via `type`, last-run statuses). Cell `grid` contains x/y/w only; height is derived from editor_height, result_height, and view. `view` reports what a SQL/draw cell presents: \"editor\" while there is nothing to show, else the stored result or editor_result arrangement. Markdown has no pane-view state: it reports `view` and `result_height` as null. Other LIVE-ONLY fields are `refreshing: true`, `last_refresh_error`, and `auto_refresh_blocked: \"contains_write\"`; absence never means \"not refreshing\" or \"not blocked\". `last_run_status` is unrelated to refresh state: it stays the outcome of the last completed RUN. `auto_refresh_default` is omitted when the notebook has no configured default. `notebook_mode` is \"edit\" or \"preview\". `fullscreen` is the notebook’s saved Fullscreen preference and is read-only for agents. `type:\"markdown\"` marks a prose cell; SQL cells omit `type`. No cell result rows or counts. Without Read, execution and refresh details are withheld, and view/mode describe stored settings. The writable variables list returns value:null for clicked or legacy values. With Read, those expressions are shown separately in current_variable_values. Writable protected chart settings similarly return null to keep; current_references and current_order_book_sides are Read-only inspection fields. Previews are capped at 120 chars — cells cut carry `preview_truncated: true` + `full_length`; a preview is never a cell's real content to write back.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -617,6 +705,10 @@
         "x_column": {
           "type": ["string", "null"],
           "description": "Shared x-axis column (the first query's). Null preserves."
+        },
+        "fit_x_axis_to_data": {
+          "type": ["boolean", "null"],
+          "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves."
         },
         "queries": {
           "type": ["array", "null"],
@@ -2103,6 +2195,11 @@
           "type": ["string", "null"],
           "description": "Spotlight one cell id, or null to clear. Pass null to clear."
         },
+        "notebook_mode": {
+          "type": ["string", "null"],
+          "enum": ["edit", "preview", null],
+          "description": "How the notebook is shown after this apply: \"edit\" or \"preview\" (read-only, SQL as text, no editing controls). Null preserves current."
+        },
         "variables": {
           "type": ["array", "null"],
           "items": {
@@ -2225,6 +2322,10 @@
                 "properties": {
                   "x_column": {
                     "type": ["string", "null"]
+                  },
+                  "fit_x_axis_to_data": {
+                    "type": ["boolean", "null"],
+                    "description": "Fit the X axis to the data bounds for numeric-X step-area charts. False disables. Omitted or null preserves the setting on an existing chart."
                   },
                   "queries": {
                     "type": ["array", "null"],
@@ -3495,6 +3596,7 @@
         "layout_mode",
         "auto_refresh_default",
         "maximized_cell_id",
+        "notebook_mode",
         "variables",
         "cells",
         "chart_sync"
@@ -3521,6 +3623,28 @@
         }
       },
       "required": ["buffer_id", "cell_id"]
+    }
+  },
+  {
+    "name": "set_notebook_mode",
+    "category": "free",
+    "surfaces": ["ai", "mcp"],
+    "mutatesNotebook": true,
+    "createsNotebook": false,
+    "description": "Show the notebook in \"preview\" (read-only: SQL as text, no editing controls; cells keep their sizes, results keep refreshing) or back in \"edit\". Use preview to present a finished dashboard. The notebook remembers its mode. Your own edits still apply in preview.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buffer_id": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["edit", "preview"]
+        }
+      },
+      "required": ["buffer_id", "mode"]
     }
   },
   {

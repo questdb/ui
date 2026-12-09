@@ -18,6 +18,7 @@ import type { PresetQueryEdit } from "./drawSettings"
 import {
   groupColumns,
   isBooleanColumn,
+  isResultXAxisColumn,
   MAX_DEFAULT_SERIES,
 } from "./inferChartConfig"
 import { chartOptionsOffered, withoutUnofferedOptions } from "./chartOptions"
@@ -174,6 +175,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
     ...anchorGroups.temporal,
     ...anchorGroups.categorical,
     ...anchorGroups.numeric,
+    ...(notebook ? [] : anchorGroups.other.filter(isResultXAxisColumn)),
   ]
 
   const activeTab = tabs.find((t) => t.index === activeIndex) ?? tabs[0]
@@ -308,6 +310,23 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           }))}
         />
       </Field>
+
+      {anchorTab != null &&
+        draft.queries[anchorTab.index]?.type === "stepArea" &&
+        anchorGroups.numeric.some(({ name }) => name === draft.xColumn) && (
+          <CheckboxRow>
+            <Checkbox
+              checked={draft.fitXAxisToData === true}
+              onChange={(e) =>
+                updateDraft({
+                  ...draft,
+                  fitXAxisToData: e.target.checked || undefined,
+                })
+              }
+            />
+            Fit X-axis to data
+          </CheckboxRow>
+        )}
 
       {tabs.length > 1 && (
         <SettingsSection>

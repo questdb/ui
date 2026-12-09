@@ -5,13 +5,16 @@
 import React, { Profiler } from "react"
 import { act } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
-import { renderComponent } from "../../../test/component"
+import { renderWithRedux } from "../../../test/renderWithRedux"
 import type { CellResult, NotebookCell } from "../../../store/notebook"
 
 const counts = vi.hoisted(() => ({ chart: 0 }))
 
 vi.mock("../../../providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer: () => Promise.resolve() }),
+  useEditor: () => ({
+    updateBuffer: () => Promise.resolve(),
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 
 vi.mock("./CellChart/lazyCharts", () => ({
@@ -174,7 +177,7 @@ const settle = async () => {
 
 it("re-renders no other cell's grid or chart when one cell is typed in or refreshed", async () => {
   // Given a notebook with two grid cells and a chart cell
-  renderComponent(
+  renderWithRedux(
     <NotebookProvider
       bufferId={46}
       preview

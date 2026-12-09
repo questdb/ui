@@ -43,6 +43,9 @@ const visitCallback = (query, flow, credentials = {}) =>
     onBeforeLoad(win) {
       win.localStorage.clear()
       win.sessionStorage.clear()
+      // Cypress leaves IndexedDB intact between tests. Start on a SQL tab
+      // even if the preceding session ended in a notebook.
+      win.indexedDB.deleteDatabase("web-console")
       seedNotebookOnboarding(win)
       Object.entries(credentials).forEach(([key, value]) => {
         win.localStorage.setItem(key, value)
@@ -523,8 +526,7 @@ describe("Auth - OIDC ID token", () => {
       cy.getByDataHook("run-all-queries-confirm").click()
     }
 
-    // Signing in with a password does not leave the page, so the console
-    // still shows what the previous session left in the query log.
+    // Sign back in and reopen the notebook run left by the previous session.
     const signInWithPassword = () => {
       cy.intercept(
         {
@@ -548,17 +550,18 @@ describe("Auth - OIDC ID token", () => {
       cy.get('form[name="login"] input[name="username"]').type("admin")
       cy.get('form[name="login"] input[name="password"]').type("quest{enter}")
       cy.wait("@passwordSignIn")
-      cy.getEditor().should("be.visible")
+      cy.getByDataHook("notebook-toolbar").should("be.visible")
     }
 
     const expectStoppedAfterStatement1 = (statement1Outcome) => {
       cy.get("@statement2.all").should("have.length", 0)
       cy.get("@statement3.all").should("have.length", 0)
-      cy.expandNotifications()
-      cy.getExpandedNotifications()
-        .should("contain", statement1Outcome)
-        .invoke("text")
-        .should("match", /Stopped after running\s+1 failed\s+query/)
+      cy.get("[data-notebook-cell]").should("have.length", 3)
+      cy.get("[data-notebook-cell]")
+        .eq(0)
+        .should("contain.text", statement1Outcome)
+      cy.get("[data-notebook-cell]").eq(1).should("contain.text", "Not run")
+      cy.get("[data-notebook-cell]").eq(2).should("contain.text", "Not run")
     }
 
     it("stops before the next statement when signing in again, and says the interrupted one may have executed", () => {

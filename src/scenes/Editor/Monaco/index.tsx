@@ -1,8 +1,10 @@
 import Editor from "@monaco-editor/react"
 import type { Monaco } from "@monaco-editor/react"
+import { NotebookIcon } from "@phosphor-icons/react"
 import { Stop } from "../../../components/icons"
 import { Error as ErrorIcon } from "../../../components/icons"
 import type { editor } from "monaco-editor"
+import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
 import React, { useContext, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { useDispatch, useSelector } from "react-redux"
@@ -20,7 +22,7 @@ import {
   PaneContent,
   Text,
 } from "../../../components"
-import { formatTiming } from "../QueryResult"
+import { formatScriptRunSummary } from "../QueryResult"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { withAlpha } from "../../../theme"
@@ -34,7 +36,7 @@ import { useLocalStorage } from "../../../providers/LocalStorageProvider"
 import type { RunWithSelectionMode } from "../../../providers/LocalStorageProvider/types"
 import { actions, selectors } from "../../../store"
 import { RunningType } from "../../../store/Query/types"
-import { MAX_CELL_LINES } from "../../../store/notebook"
+import { MAX_CELL_LINES, MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
 import type { NotificationShape } from "../../../store/Query/types"
 import { NotificationType } from "../../../types"
 import type { ErrorResult } from "../../../utils"
@@ -61,10 +63,12 @@ import {
   getQueryRequestFromLastExecutedQuery,
   QuestDBLanguageName,
   getAllQueries,
+  getQueriesFromText,
   getQueriesInRange,
   normalizeQueryText,
   QueryKey,
   createQueryKey,
+  createDetachedQueryKey,
   parseQueryKey,
   createQueryKeyFromRequest,
   InflightQuery,
@@ -85,7 +89,6 @@ import {
   pinMonacoContextMenu,
 } from "./utils"
 import { toast } from "../../../components/Toast"
-import { LiteEditor } from "../../../components/LiteEditor"
 import { copyToClipboard } from "../../../utils/copyToClipboard"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
@@ -95,6 +98,9 @@ import {
   sessionEndedQueryMessage,
 } from "../../../modules/OAuth2/session"
 import ButtonBar from "../ButtonBar"
+import { SharedSqlConfirmationDialog } from "../SharedSqlConfirmationDialog"
+import { type SharedSqlConfirmation, validateSharedSql } from "../sharedSql"
+import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
 import { QueryDropdown } from "./QueryDropdown"
 import {
   createGlyphWidget,
@@ -107,6 +113,7 @@ import { minOf } from "../../../utils/values"
 
 type IndividualQueryResult = {
   success: boolean
+  fetchedAt?: number
   result?: QuestDB.QueryRawResult
   notification:
     | (Partial<NotificationShape> & { content: ReactNode; query: QueryKey })
@@ -116,12 +123,14 @@ type IndividualQueryResult = {
 type ScriptRunPlan = Readonly<{
   runAll: boolean
   queries?: readonly Request[]
+  stopAfterFailure?: boolean
   bufferId: number
   model: editor.ITextModel
   modelVersionId: number
 }>
 
 export const LINE_NUMBER_HARD_LIMIT = MAX_CELL_LINES
+const QUERY_BATCH_LIMIT_ERROR = `Cannot run more than ${MAX_NOTEBOOK_CELLS} queries`
 
 const Content = styled(PaneContent)<{ $hidden?: boolean }>`
   position: relative;
@@ -265,32 +274,31 @@ const EditorWrapper = styled.div`
   background: ${color("editorCanvas")};
 `
 
-const ShareLinkDescription = styled.div`
-  font-size: 1.4rem;
-  margin-top: 2rem;
-  padding: 0 2rem;
-  color: ${({ theme }) => theme.color.contentPrimary};
-  max-height: 70vh;
-  overflow-y: auto;
-`
-
-const StyledErrorIcon = styled(ErrorIcon)`
-  flex-shrink: 0;
-  align-self: flex-start;
-  margin-top: 0.2rem;
-`
-
 const getDefaultLineNumbersMinChars = (canUseAI: boolean) => {
   return canUseAI ? 7 : 5
 }
 
-const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
+const MonacoEditor = ({
+  hidden = false,
+  ignoreShareLink = false,
+}: {
+  hidden?: boolean
+  ignoreShareLink?: boolean
+}) => {
   const theme = useTheme()
   const editorContext = useEditor()
+  const notebookTransfer = useNotebookTransfer()
+  const notebookTransferRef = useRef(notebookTransfer)
+  notebookTransferRef.current = notebookTransfer
+  // Editor actions and legacy bus handlers are registered once in onMount; read
+  // the context through a ref so they always call the latest provider
+  // callbacks (current tab list, limit, positions), not mount-time ones.
+  const editorContextRef = useRef(editorContext)
+  editorContextRef.current = editorContext
   const { executionRefs, cleanupExecutionRefs } = editorContext
   const {
-    tabsDisabled,
     setTabsDisabled,
+    getTabsDisabled,
     editorRef,
     monacoRef,
     activeBuffer,
@@ -299,6 +307,9 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     queryParamProcessedRef,
     isNavigatingFromSearchRef,
   } = editorContext
+  const [hasMultipleStatements, setHasMultipleStatements] = useState(
+    () => getQueriesFromText(activeBuffer.value).length > 1,
+  )
   const { quest, questExecution } = useContext(QuestContext)
   const { canUse: canUseAI, status: aiStatus } = useAIStatus()
   const { runWithSelectionMode } = useLocalStorage()
@@ -313,13 +324,8 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [scriptConfirmationOpen, setScriptConfirmationOpen] = useState(false)
   const scriptConfirmationOpenRef = useRef(false)
-  const tabsDisabledRef = useRef(false)
-  const [shareLinkConfirmation, setShareLinkConfirmation] = useState<{
-    sql: string
-    statementCount: number
-    writeQueryTypes: string[]
-    unclassified?: boolean
-  } | null>(null)
+  const [shareLinkConfirmation, setShareLinkConfirmation] =
+    useState<SharedSqlConfirmation | null>(null)
   const shareLinkRunRef = useRef<(() => void) | null>(null)
   const editorQueryIdRef = useRef<QuestDB.QueryId | null>(null)
   const scriptQueryKeyRef = useRef<QueryKey | null>(null)
@@ -336,7 +342,10 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   >([])
   const pendingScriptRunRef = useRef<ScriptRunPlan | undefined>(undefined)
   const scriptRunPlanRef = useRef<ScriptRunPlan | undefined>(undefined)
-  const pendingQueryRequestRef = useRef<Request | undefined>(undefined)
+  const pendingQueryRequestRef = useRef<{
+    request: Request
+    resultSource?: { bufferId?: number }
+  }>(undefined)
   const queriesToRunRef = useRef<Request[]>([])
   const scriptStopRef = useRef(false)
   const stopAfterFailureRef = useRef(true)
@@ -346,6 +355,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const requestRef = useRef(request)
   const inflightQueryRef = useRef<InflightQuery | null>(null)
   const runSeqRef = useRef(0)
+  const settledRunCountRef = useRef(0)
   const queryNotificationsRef = useRef(queryNotifications)
   const activeNotificationRef = useRef(activeNotification)
   const canUseAIRef = useRef(canUseAI)
@@ -379,15 +389,39 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const isAIDropdownRef = useRef<boolean>(false)
   const cleanupActionsRef = useRef<(() => void)[]>([])
 
+  // A running script keeps the editor locked: its per-query glyphs and
+  // markers are keyed by line, so edits mid-run would shift them. So does a
+  // shared link's run while its queries are checked: it locks the tabs too.
+  // The lock is read live: a tab switch can render after it was set.
+  const syncReadOnly = (editor: editor.IStandaloneCodeEditor) => {
+    editor.updateOptions({
+      readOnly:
+        isRunningScriptRef.current ||
+        getTabsDisabled() ||
+        activeBufferRef.current.isTemporary === true,
+    })
+  }
+
+  const revertModelToBufferValue = () => {
+    if (editorRef.current && currentBufferValueRef.current !== undefined) {
+      editorRef.current.setValue(currentBufferValueRef.current)
+    }
+  }
+
   const handleBufferContentChange = (value: string | undefined) => {
+    if (activeBufferRef.current.isTemporary) {
+      if (value !== currentBufferValueRef.current) {
+        revertModelToBufferValue()
+      }
+      return
+    }
     const lineCount = editorRef.current?.getModel()?.getLineCount()
     if (lineCount && lineCount > LINE_NUMBER_HARD_LIMIT) {
-      if (editorRef.current && currentBufferValueRef.current !== undefined) {
-        editorRef.current.setValue(currentBufferValueRef.current)
-      }
+      revertModelToBufferValue()
       toast.error("Maximum line limit reached")
       return
     }
+    setHasMultipleStatements(getQueriesFromText(value ?? "").length > 1)
     currentBufferValueRef.current = value
     void updateBuffer(activeBuffer.id as number, { value })
   }
@@ -578,36 +612,48 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   const syncQueriesToRun = (
     editor: editor.IStandaloneCodeEditor,
     selectionMode: RunWithSelectionMode,
+    useAllStatementOffsets = false,
   ): Request[] => {
     const queriesToRun = getQueriesToRun(
       editor,
-      queryOffsetsRef.current ?? [],
+      useAllStatementOffsets
+        ? getStatementOffsets(editor)
+        : (queryOffsetsRef.current ?? []),
       selectionMode,
+      { queryOffsetsAreFresh: useAllStatementOffsets },
     )
     queriesToRunRef.current = queriesToRun
     dispatch(actions.query.setQueriesToRun(queriesToRun))
     return queriesToRun
   }
 
+  // A run plan binds the editor's model to the live active tab: a switch
+  // swaps the model before React renders it and before activeBufferRef follows.
   const createScriptRunPlan = (
     runAll: boolean,
     queries?: readonly Request[],
+    bufferId = editorContextRef.current.getActiveBufferId(),
   ): ScriptRunPlan | undefined => {
     const model = editorRef.current?.getModel()
-    if (!model) return
+    if (!model || bufferId === undefined) return
 
     return {
       runAll,
       queries: queries ? [...queries] : undefined,
-      bufferId: activeBufferRef.current.id as number,
+      bufferId,
       model,
       modelVersionId: model.getVersionId(),
     }
   }
 
+  const isCurrentScriptRunPlan = (plan: ScriptRunPlan) =>
+    editorContextRef.current.getActiveBufferId() === plan.bufferId &&
+    editorRef.current?.getModel() === plan.model &&
+    plan.model.getVersionId() === plan.modelVersionId
+
   const handlePrimaryRun = () => {
     const editor = editorRef.current
-    if (!editor) return
+    if (!editor || activeBufferRef.current.isTemporary) return
 
     const selectionMode = runWithSelectionModeRef.current
     const selectedText = getSelectedText(editor)
@@ -695,7 +741,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
           )
           return
         }
-        pendingQueryRequestRef.current = query
+        pendingQueryRequestRef.current = { request: query }
         if (!preserveSelection) {
           setCursorBeforeRunning(query)
         }
@@ -705,24 +751,51 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     })
   }
 
-  const executePendingScriptRun = () => {
-    const pending = pendingScriptRunRef.current
-    if (!pending || !editorRef.current) return
-
-    pendingScriptRunRef.current = undefined
-
-    if (
-      activeBufferRef.current.id !== pending.bufferId ||
-      editorRef.current.getModel() !== pending.model ||
-      pending.model.getVersionId() !== pending.modelVersionId
-    ) {
+  const startScriptRun = (plan: ScriptRunPlan) => {
+    const editor = editorRef.current
+    if (!editor || !isCurrentScriptRunPlan(plan)) {
       toast.error(
         "The editor changed before the queries could run. Run them again.",
       )
       return
     }
-    scriptRunPlanRef.current = pending
+
+    const queries = plan.queries ?? getAllQueries(editor)
+    if (queries.length > 1) {
+      const { transfer, busy } = notebookTransferRef.current
+      if (busy) return
+      stopAfterFailureRef.current = true
+      if (queries.length > MAX_NOTEBOOK_CELLS) {
+        toast.error(QUERY_BATCH_LIMIT_ERROR)
+        return
+      }
+      void transfer({
+        queries: queries.map((query) => ({
+          sql: normalizeQueryText(query.selection?.queryText ?? query.query),
+        })),
+        source: "editor_run",
+        sourceBufferId: plan.bufferId,
+        compare: true,
+        canActivate: () =>
+          isCurrentScriptRunPlan(plan) && !scriptConfirmationOpenRef.current,
+        runBatch: {
+          stopAfterFailure: plan.runAll && plan.stopAfterFailure === true,
+        },
+        // The model is still the plan's version (isCurrentScriptRunPlan).
+        ...(plan.runAll ? { runAllScript: plan.model.getValue() } : {}),
+      })
+      return
+    }
+
+    scriptRunPlanRef.current = plan
     dispatch(actions.query.toggleRunning(RunningType.SCRIPT))
+  }
+
+  const executePendingScriptRun = () => {
+    const pending = pendingScriptRunRef.current
+    if (!pending) return
+    pendingScriptRunRef.current = undefined
+    startScriptRun(pending)
   }
 
   const handleAskAI = async (query?: Request) => {
@@ -1025,6 +1098,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         addExtraSpaceOnTop: false,
       },
     })
+    syncReadOnly(editor)
     editor.setModel(
       monaco.editor.createModel(activeBuffer.value, QuestDBLanguageName),
     )
@@ -1035,8 +1109,30 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     cleanupActionsRef.current.push(
       registerLegacyEventBusEvents({
         editor,
+        onRefresh: (result) => {
+          const request =
+            result && getQueryRequestFromLastExecutedQuery(result.q)
+          pendingQueryRequestRef.current = request
+            ? { request, resultSource: { bufferId: result.sourceBufferId } }
+            : undefined
+          toggleRunning(RunningType.REFRESH)
+        },
         toggleRunning,
         getRunning: () => runningValueRef.current,
+        isPreviewing: () => activeBufferRef.current.isTemporary === true,
+        openQueryInNewTab: async (query) => {
+          try {
+            const created = await editorContextRef.current.addBuffer(
+              { value: query },
+              { shouldSelectAll: true },
+            )
+            return created !== undefined
+          } catch (error) {
+            console.error("Could not open the query in a new tab:", error)
+            toast.error("Could not open the query in a new tab.")
+            return false
+          }
+        },
       }),
     )
     cleanupActionsRef.current.push(
@@ -1055,10 +1151,10 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         copyQueriesLink: () => {
           handleCopyLinkAllQueries(true)
         },
-        deleteBuffer: (id: number) => editorContext.deleteBuffer(id),
+        deleteBuffer: (id: number) => editorContextRef.current.deleteBuffer(id),
         addBuffer: () => {
-          if (tabsDisabledRef.current) return
-          void editorContext.addBuffer()
+          if (editorContextRef.current.getTabsDisabled()) return
+          void editorContextRef.current.addBuffer()
         },
       }),
     )
@@ -1077,11 +1173,20 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         window.clearTimeout(cursorChangeTimeoutRef.current)
       }
 
+      const settledRunCountAtMove = settledRunCountRef.current
       cursorChangeTimeoutRef.current = window.setTimeout(() => {
         syncQueriesToRun(editor, runWithSelectionModeRef.current)
 
         if (monacoRef.current && editorRef.current) {
-          applyLineMarkings(monaco, editor, e.source)
+          // A run that settled after this move has just shown its
+          // notification; the earlier move must not replace it.
+          applyLineMarkings(
+            monaco,
+            editor,
+            settledRunCountRef.current === settledRunCountAtMove
+              ? e.source
+              : "run-finished",
+          )
         }
         cursorChangeTimeoutRef.current = null
       }, 50)
@@ -1346,11 +1451,14 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
 
     // Insert query, if one is found in the URL.
     // Support multi-line queries (URL encoded).
-    const { query, executeQuery } = readShareLinkParams()
+    const { query, executeQuery } = ignoreShareLink
+      ? { query: null, executeQuery: null }
+      : readShareLinkParams()
     const model = editor.getModel()
 
     // Using IIFE to await the new buffer creation before computing/executing the queries against the model.
     void (async () => {
+      let sharedBufferId = activeBufferRef.current.id
       if (query && model && !queryParamProcessedRef.current) {
         const trimmedQuery = query.trim()
         // Find if the query is already in the editor
@@ -1367,10 +1475,11 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
           })
           // otherwise, open the query in a new buffer
         } else {
-          await editorContext.addBuffer(
+          const source = await editorContext.addBuffer(
             { label: "Shared Query", value: trimmedQuery },
             { shouldSelectAll: true },
           )
+          sharedBufferId = source?.id
         }
         queryParamProcessedRef.current = true
       }
@@ -1394,17 +1503,20 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       const queriesToRun = syncQueriesToRun(
         editor,
         runsShareLinkSelection ? "complete" : runWithSelectionModeRef.current,
+        runsShareLinkSelection,
       )
 
-      if (!query || !executeQuery) {
+      if (!query || !executeQuery || sharedBufferId === undefined) {
         triggerJitValidation()
-      } else if (queriesToRun.length > 0) {
+      } else if (queriesToRun.length === 1) {
+        const runPlan = createScriptRunPlan(false, queriesToRun, sharedBufferId)
+        if (!runPlan) {
+          clearShareLinkParams()
+          return
+        }
         const runQueries = () => {
-          if (queriesToRun.length > 1) {
-            handleTriggerRunScript(false, queriesToRun)
-          } else {
-            handleRunQuery(queriesToRun[0], true)
-          }
+          if (!isCurrentScriptRunPlan(runPlan)) return
+          handleRunQuery(queriesToRun[0], true)
         }
 
         const statements = queriesToRun.map((q) =>
@@ -1415,16 +1527,12 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         editor.updateOptions({ readOnly: true })
         const unlockEditor = () => {
           setTabsDisabled(false)
-          editorRef.current?.updateOptions({ readOnly: false })
+          if (editorRef.current) syncReadOnly(editorRef.current)
         }
-        void Promise.all(statements.map((sql) => quest.validateQuery(sql)))
-          .then((results) => {
-            const writeQueryTypes = results
-              .map((r) =>
-                !("error" in r) && !("columns" in r) ? r.queryType : undefined,
-              )
-              .filter((t): t is string => t !== undefined)
+        void validateSharedSql(statements, (sql) => quest.validateQuery(sql))
+          .then(({ writeQueryTypes }) => {
             unlockEditor()
+            if (!isCurrentScriptRunPlan(runPlan)) return
             if (writeQueryTypes.length > 0) {
               shareLinkRunRef.current = runQueries
               setShareLinkConfirmation({
@@ -1438,6 +1546,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
           })
           .catch(() => {
             unlockEditor()
+            if (!isCurrentScriptRunPlan(runPlan)) return
             shareLinkRunRef.current = runQueries
             setShareLinkConfirmation({
               sql: sharedSql,
@@ -1448,7 +1557,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
           })
       }
 
-      clearShareLinkParams()
+      if (!ignoreShareLink) clearShareLinkParams()
     })()
   }
 
@@ -1514,6 +1623,10 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       editorQueryIdRef.current = scriptQueryId
 
       const result = await scriptQueryPromise
+      const fetchedAt = Date.now()
+      if (result.type === QuestDB.Type.DQL) {
+        dispatch(actions.query.recordQueryExecution(result.query))
+      }
 
       const bufferIdStr = activeBufferId.toString()
       if (executionRefs.current[bufferIdStr]) {
@@ -1576,16 +1689,20 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       }
 
       if (isLast) {
-        dispatch(actions.query.setResult(result))
+        dispatch(actions.query.setResult(result, activeBufferId, fetchedAt))
       }
 
       return {
         success: true,
+        fetchedAt,
         notification,
         result,
       }
     } catch (_error: unknown) {
       const error = _error as ErrorResult
+      const message = isSessionEnded(error)
+        ? sessionEndedQueryMessage(error)
+        : error.error || "Query failed"
 
       // A session end or failed renewal is no SQL error: it has no position
       // to mark in the query.
@@ -1607,13 +1724,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
 
       notification = {
         query: queryKey,
-        content: (
-          <Text color="statusDanger">
-            {isSessionEnded(error)
-              ? sessionEndedQueryMessage(error)
-              : error.error}
-          </Text>
-        ),
+        content: <Text color="statusDanger">{message}</Text>,
         sideContent: <QueryInNotification query={query.query} />,
         type: NotificationType.ERROR,
       }
@@ -1634,21 +1745,24 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     runAll?: boolean,
     selectedQueries?: readonly Request[],
   ) => {
+    if (activeBufferRef.current.isTemporary) return
     if (runningValueRef.current === RunningType.SCRIPT && runAll) {
       dispatch(actions.query.toggleRunning())
       return
     }
 
     const runPlan = createScriptRunPlan(Boolean(runAll), selectedQueries)
-    if (!runPlan) return
+    if (runPlan) triggerScriptRun(runPlan)
+  }
 
+  const triggerScriptRun = (runPlan: ScriptRunPlan) => {
     if (!runPlan.runAll && (!runPlan.queries || runPlan.queries.length < 2)) {
       return
     }
 
     void trackEvent(ConsoleEvent.EDITOR_RUN_MULTIPLE, {
       queryCount: runPlan.queries?.length ?? 0,
-      runAll,
+      runAll: runPlan.runAll,
     })
 
     if (
@@ -1658,8 +1772,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       if (runPlan.runAll) {
         setScriptConfirmation(true)
       } else {
-        scriptRunPlanRef.current = runPlan
-        dispatch(actions.query.toggleRunning(RunningType.SCRIPT))
+        startScriptRun(runPlan)
       }
       return
     }
@@ -1673,7 +1786,12 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
 
     questExecution.cancelActive()
 
+    const stopAfterFailure = stopAfterFailureRef.current
     if (pendingScriptRunRef.current) {
+      pendingScriptRunRef.current = {
+        ...pendingScriptRunRef.current,
+        stopAfterFailure,
+      }
       if (runningValueRef.current === RunningType.NONE) {
         executePendingScriptRun()
       } else {
@@ -1684,8 +1802,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
 
     const runPlan = createScriptRunPlan(true)
     if (!runPlan) return
-    scriptRunPlanRef.current = runPlan
-    dispatch(actions.query.toggleRunning(RunningType.SCRIPT))
+    startScriptRun({ ...runPlan, stopAfterFailure })
   }
 
   const handleToggleDialog = (open: boolean) => {
@@ -1722,12 +1839,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     if (!editor || !monaco) return
     const runPlan = scriptRunPlanRef.current
     scriptRunPlanRef.current = undefined
-    if (
-      !runPlan ||
-      activeBufferRef.current.id !== runPlan.bufferId ||
-      editor.getModel() !== runPlan.model ||
-      runPlan.model.getVersionId() !== runPlan.modelVersionId
-    ) {
+    if (!runPlan || !isCurrentScriptRunPlan(runPlan)) {
       toast.error(
         "The editor changed before the queries could run. Run them again.",
       )
@@ -1740,6 +1852,9 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     }
     const queriesToRun = runPlan.runAll ? undefined : runPlan.queries
     const runningAllQueries = !queriesToRun
+    const stopAfterFailure =
+      runningAllQueries &&
+      (runPlan.stopAfterFailure ?? stopAfterFailureRef.current)
     // Clear all notifications & execution refs for the buffer
     const activeBufferId = activeBuffer.id as number
     if (runningAllQueries) {
@@ -1785,10 +1900,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       } else {
         failedQueries++
       }
-      if (
-        scriptStopRef.current ||
-        (failedQueries > 0 && stopAfterFailureRef.current && runningAllQueries)
-      ) {
+      if (scriptStopRef.current || (failedQueries > 0 && stopAfterFailure)) {
         break
       }
     }
@@ -1797,7 +1909,13 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
 
     const lastResult = individualQueryResults[individualQueryResults.length - 1]
     if (lastResult && lastResult.result?.type === QuestDB.Type.DQL) {
-      dispatch(actions.query.setResult(lastResult.result))
+      dispatch(
+        actions.query.setResult(
+          lastResult.result,
+          activeBufferId,
+          lastResult.fetchedAt,
+        ),
+      )
     }
 
     const querySchemaMessageTypes = [
@@ -1851,7 +1969,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     const completedGracefully = queries.length === individualQueryResults.length
     if (
       completedGracefully ||
-      (failedQueries > 0 && stopAfterFailureRef.current && runningAllQueries) ||
+      (failedQueries > 0 && stopAfterFailure) ||
       scriptStopRef.current
     ) {
       isRunningScriptRef.current = false
@@ -1862,30 +1980,18 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
       }
     }
 
-    const notificationPrefix = completedGracefully
-      ? `Running completed in ${formatTiming(duration)} with `
-      : "Stopped after running "
-
     dispatch(
       actions.query.addNotification(
         {
-          query: `${activeBufferRef.current.label}@${LINE_NUMBER_HARD_LIMIT + 1}-${LINE_NUMBER_HARD_LIMIT + 1}`,
+          query: `${activeBuffer.label}@${LINE_NUMBER_HARD_LIMIT + 1}-${LINE_NUMBER_HARD_LIMIT + 1}`,
+          createdAt: new Date(),
           content: (
             <Text color="contentPrimary">
-              {!completedGracefully && individualQueryResults.length === 0 ? (
-                "Stopped before running any query"
-              ) : (
-                <>
-                  {notificationPrefix}
-                  {successfulQueries > 0
-                    ? `${successfulQueries} successful`
-                    : ""}
-                  {successfulQueries > 0 && failedQueries > 0 ? " and " : ""}
-                  {failedQueries > 0 ? `${failedQueries} failed` : ""}{" "}
-                  {failedQueries + successfulQueries > 1
-                    ? " queries"
-                    : " query"}
-                </>
+              {formatScriptRunSummary(
+                duration,
+                successfulQueries,
+                failedQueries,
+                completedGracefully,
               )}
             </Text>
           ),
@@ -1893,13 +1999,13 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
             ? NotificationType.SUCCESS
             : NotificationType.ERROR,
         },
-        activeBufferRef.current.id,
+        activeBufferId,
       ),
     )
     setTabsDisabled(false)
     isRunningScriptRef.current = false
     stopAfterFailureRef.current = true
-    editor.updateOptions({ readOnly: false })
+    syncReadOnly(editor)
     if (scriptStopRef.current) {
       scriptStopRef.current = false
       if (!scriptConfirmationOpenRef.current) {
@@ -1932,10 +2038,6 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   useEffect(() => {
     activeNotificationRef.current = activeNotification
   }, [activeNotification])
-
-  useEffect(() => {
-    tabsDisabledRef.current = tabsDisabled
-  }, [tabsDisabled])
 
   useEffect(() => {
     const gridNotificationKeySuffix = `@${LINE_NUMBER_HARD_LIMIT + 1}-${LINE_NUMBER_HARD_LIMIT + 1}`
@@ -2001,30 +2103,39 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
     if (![RunningType.NONE, RunningType.SCRIPT].includes(running)) {
       applyGlyphsAndLineMarkings(monaco, editor)
 
-      const capturedRequest = pendingQueryRequestRef.current
+      const captured = pendingQueryRequestRef.current
+      const capturedRequest = captured?.request
       pendingQueryRequestRef.current = undefined
       const request =
         running === RunningType.REFRESH
-          ? getQueryRequestFromLastExecutedQuery(lastExecutedQuery)
+          ? (capturedRequest ??
+            getQueryRequestFromLastExecutedQuery(lastExecutedQuery))
           : (capturedRequest ??
             getQueryRequestFromEditor(editor, runWithSelectionModeRef.current))
 
       const isRunningExplain = running === RunningType.EXPLAIN
 
       const targetBufferId = activeBufferRef.current.id as number
+      // The active editor owns the execution guard; the tab that produced
+      // the displayed grid owns the refresh result and query log entries.
+      const outputBufferId = captured?.resultSource
+        ? captured.resultSource.bufferId
+        : targetBufferId
 
       if (request?.query) {
         const parentQuery = request.query
         const runStartOffset = getQueryStartOffset(editor, request)
         const runModelVersionId = editor.getModel()?.getVersionId() ?? null
-        const parentQueryKey = createQueryKey(parentQuery, runStartOffset)
+        // A refresh of another tab's result has no position in this editor.
+        const anchoredToEditor = outputBufferId === targetBufferId
+        const parentQueryKey = anchoredToEditor
+          ? createQueryKey(parentQuery, runStartOffset)
+          : createDetachedQueryKey(parentQuery)
         const runSeq = ++runSeqRef.current
         const isCurrentRun = () => runSeqRef.current === runSeq
-        inflightQueryRef.current = createInflightQuery(
-          targetBufferId,
-          parentQuery,
-          runStartOffset,
-        )
+        inflightQueryRef.current = anchoredToEditor
+          ? createInflightQuery(targetBufferId, parentQuery, runStartOffset)
+          : null
         questExecution.markActive(targetBufferId, parentQueryKey, () => {
           if (editorQueryIdRef.current !== null) {
             quest.abort(editorQueryIdRef.current)
@@ -2075,7 +2186,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                   ),
                   sideContent: <QueryInNotification query={queryToRun} />,
                 },
-                targetBufferId,
+                outputBufferId,
               ),
             )
           }
@@ -2088,6 +2199,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
           if (!isCurrentRun()) {
             return { inflightQuery: null, currentQueryKey: parentQueryKey }
           }
+          settledRunCountRef.current += 1
           if (notificationTimeoutRef.current) {
             window.clearTimeout(notificationTimeoutRef.current)
             notificationTimeoutRef.current = null
@@ -2154,7 +2266,10 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
               }
             }
 
-            dispatch(actions.query.setResult(result))
+            if (result.type === QuestDB.Type.DQL && !isRunningExplain) {
+              dispatch(actions.query.recordQueryExecution(result.query))
+            }
+            dispatch(actions.query.setResult(result, outputBufferId))
 
             if (
               result.type === QuestDB.Type.DDL ||
@@ -2167,7 +2282,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                     isExplain: isRunningExplain,
                     content: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2190,7 +2305,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.NOTICE,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               eventBus.publish(EventType.MSG_QUERY_SCHEMA)
@@ -2212,7 +2327,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                     ),
                     sideContent: <QueryInNotification query={queryToRun} />,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
             }
@@ -2240,7 +2355,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
               return
@@ -2337,7 +2452,7 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                     sideContent: <QueryInNotification query={queryToRun} />,
                     type: NotificationType.ERROR,
                   },
-                  targetBufferId,
+                  outputBufferId,
                 ),
               )
             }
@@ -2404,7 +2519,9 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   useEffect(() => {
     activeBufferRef.current = activeBuffer
     currentBufferValueRef.current = activeBuffer.value
+    setHasMultipleStatements(getQueriesFromText(activeBuffer.value).length > 1)
     if (monacoRef.current && editorRef.current) {
+      syncReadOnly(editorRef.current)
       clearModelMarkers(monacoRef.current, editorRef.current)
 
       applyGlyphsAndLineMarkings(monacoRef.current, editorRef.current)
@@ -2531,12 +2648,13 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
   return (
     <>
       <Content $hidden={hidden}>
-        {!hidden && (
+        {!hidden && !activeBuffer.isTemporary && (
           <ButtonBar
             onRunQuery={handlePrimaryRun}
             onTriggerRunScript={handleTriggerRunScript}
             onCopyLinkAllQueries={handleCopyLinkAllQueries}
-            isTemporary={activeBuffer.isTemporary}
+            hasMultipleStatements={hasMultipleStatements}
+            creatingNotebook={notebookTransfer.busy}
           />
         )}
         <EditorWrapper>
@@ -2633,7 +2751,9 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
               <Text color="contentPrimary">
                 {isPendingSelectionRun
                   ? `You are about to run ${pendingScriptRunRef.current?.queries?.length ?? 0} selected queries. This action may modify or delete your data permanently.`
-                  : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
+                  : hasMultipleStatements
+                    ? "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently."
+                    : "You are about to run all queries in this tab. This action may modify or delete your data permanently."}
               </Text>
               {!isPendingSelectionRun && (
                 <Box gap="1rem" margin="1.6rem 0">
@@ -2673,6 +2793,13 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
                 variant="primary"
                 data-hook="run-all-queries-confirm"
                 onClick={handleConfirmRunScript}
+                prefixIcon={
+                  (isPendingSelectionRun || hasMultipleStatements) && (
+                    <NotebookActionIcon>
+                      <NotebookIcon size={16} aria-hidden="true" />
+                    </NotebookActionIcon>
+                  )
+                }
               >
                 {isPendingSelectionRun
                   ? "Run selected queries"
@@ -2683,78 +2810,12 @@ const MonacoEditor = ({ hidden = false }: { hidden?: boolean }) => {
         </Dialog.Portal>
       </Dialog.Root>
 
-      <Dialog.Root
-        open={shareLinkConfirmation !== null}
-        onOpenChange={(open) => {
-          if (!open) handleCancelShareLinkRun()
-        }}
-      >
-        <Dialog.Portal>
-          <ForwardRef>
-            <Overlay primitive={Dialog.Overlay} />
-          </ForwardRef>
-
-          <Dialog.Content
-            onEscapeKeyDown={handleCancelShareLinkRun}
-            onInteractOutside={handleCancelShareLinkRun}
-            data-hook="share-link-confirmation-dialog"
-            maxwidth="56rem"
-          >
-            <Dialog.Title>
-              {(shareLinkConfirmation?.statementCount ?? 0) > 1
-                ? "Run shared queries?"
-                : "Run shared query?"}
-            </Dialog.Title>
-
-            <ShareLinkDescription>
-              <Box margin="0 0 2rem 0" gap="0.5rem">
-                <StyledErrorIcon
-                  size="16px"
-                  color={theme.color.statusWarning}
-                />
-                <Text color="statusWarning">
-                  {shareLinkConfirmation?.unclassified
-                    ? "Could not classify the shared SQL. Review it before running."
-                    : `This link contains ${
-                        shareLinkConfirmation?.writeQueryTypes.length === 1
-                          ? "a write statement"
-                          : "write statements"
-                      } that may modify or delete data.\nOnly run shared queries from sources you trust.`}
-                </Text>
-              </Box>
-              {shareLinkConfirmation && (
-                <LiteEditor
-                  value={shareLinkConfirmation.sql}
-                  scrollable
-                  onOpenInEditor={handleCancelShareLinkRun}
-                />
-              )}
-            </ShareLinkDescription>
-
-            <Dialog.ActionButtons>
-              <Dialog.Close asChild>
-                <DialogButton
-                  variant="secondary"
-                  onClick={handleCancelShareLinkRun}
-                  data-hook="share-link-confirmation-cancel"
-                >
-                  Cancel
-                </DialogButton>
-              </Dialog.Close>
-
-              <DialogButton
-                variant="primary"
-                data-hook="share-link-confirmation-confirm"
-                onClick={handleConfirmShareLinkRun}
-              >
-                {(shareLinkConfirmation?.statementCount ?? 0) > 1
-                  ? "Run queries"
-                  : "Run query"}
-              </DialogButton>
-            </Dialog.ActionButtons>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <SharedSqlConfirmationDialog
+        confirmation={shareLinkConfirmation}
+        onConfirm={handleConfirmShareLinkRun}
+        onCancel={handleCancelShareLinkRun}
+        onOpenInEditor={handleCancelShareLinkRun}
+      />
     </>
   )
 }

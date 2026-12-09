@@ -196,6 +196,7 @@ export type ChartConfig = {
   // A standalone preset reads this SQL statement even if earlier ones fail.
   singleQuery?: number
   xColumn: string | null
+  fitXAxisToData?: boolean
   queries: (QueryChart | null)[]
   leftAxis?: ValueAxisConfig
   rightAxis?: ValueAxisConfig

@@ -85,6 +85,7 @@ vi.mock("./NotebookProvider", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react")
   return {
     ...(await importOriginal<typeof import("./NotebookProvider")>()),
+    useNotebookMode: () => "edit",
     useNotebookSettings: () => ({
       variables: useSyncExternalStore(live.subscribe, () => live.variables),
     }),

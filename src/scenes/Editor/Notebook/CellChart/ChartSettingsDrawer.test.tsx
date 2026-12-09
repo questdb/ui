@@ -104,9 +104,9 @@ const setup = (
     await user.click(button(field))
     await user.click(screen.getByRole("menuitemradio", { name: option }))
   }
-  const plotted = () => {
+  const plotOption = () => {
     const { chart, renderQueries } = resolve(onSave.mock.calls[0]?.[0])
-    return buildEchartsOption(chart, renderQueries).series
+    return buildEchartsOption(chart, renderQueries)
   }
   return {
     user,
@@ -115,7 +115,8 @@ const setup = (
     choose,
     onSave,
     onSaveBlocked,
-    plotted,
+    plotOption,
+    plotted: () => plotOption().series,
     openSettings,
   }
 }
@@ -151,6 +152,30 @@ describe("chart settings field pickers", () => {
       expect(sizes).toEqual(sizes.map(([name]) => [name, "1.3rem"]))
     },
   )
+})
+
+it("fits a numeric step area's X-axis to the data only when opted in", async () => {
+  // Given a numeric step area with the default padded axis.
+  const { user, save, plotOption } = setup(
+    [{ name: "bucket", type: "DOUBLE" }, sales],
+    [
+      [-6.5, 10],
+      [8.3, 20],
+    ],
+    { type: "stepArea", yColumns: ["sales"] },
+  )
+  const fit = screen.getByRole("checkbox", { name: "Fit X-axis to data" })
+  expect(fit).not.toBeChecked()
+  const initialAxis = plotOption().xAxis
+  expect(initialAxis).not.toHaveProperty("min", "dataMin")
+  expect(initialAxis).not.toHaveProperty("max", "dataMax")
+
+  // When the user opts in and saves.
+  await user.click(fit)
+  await save()
+
+  // Then the chart uses the endpoints of its data, not rounded bounds.
+  expect(plotOption().xAxis).toMatchObject({ min: "dataMin", max: "dataMax" })
 })
 
 describe("chart settings Series and Pie conversion", () => {

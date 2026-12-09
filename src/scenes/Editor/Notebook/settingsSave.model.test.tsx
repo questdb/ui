@@ -68,6 +68,7 @@ const VARIABLES = vi.hoisted(() => [
 
 vi.mock("./NotebookProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./NotebookProvider")>()),
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => ({ variables: VARIABLES }),
 }))
 

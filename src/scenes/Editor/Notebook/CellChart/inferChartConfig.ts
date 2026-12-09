@@ -1,4 +1,8 @@
 import { parseToAst } from "@questdb/sql-parser"
+import {
+  columnKindOf,
+  type ColumnKind,
+} from "../../../../components/ResultGrid/highlight/columnKind"
 import { maskParserBlockComments } from "../../../../utils/parserSql"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type {
@@ -15,17 +19,15 @@ import type {
 export type ChartSurface = "notebook" | "result"
 export type InferredChart = { xColumn: string | null; chart: QueryChart }
 
-const TEMPORAL = new Set(["TIMESTAMP", "TIMESTAMP_NS", "DATE"])
-const NUMERIC = new Set([
-  "DOUBLE",
-  "FLOAT",
-  "INT",
-  "LONG",
-  "SHORT",
-  "BYTE",
-  "DECIMAL",
-])
-const CATEGORICAL = new Set(["SYMBOL", "STRING", "VARCHAR", "CHAR", "BOOLEAN"])
+// Charts read column types the way result highlighting does, so both agree
+// on which server types (DECIMAL(p,s) included) are numbers.
+const ROLE_OF_KIND: Record<ColumnKind, ColumnRole> = {
+  numeric: "numeric",
+  temporal: "temporal",
+  text: "categorical",
+  boolean: "categorical",
+  other: "other",
+}
 
 export const MAX_DEFAULT_SERIES = 10
 const PIE_THRESHOLD = 12
@@ -35,14 +37,13 @@ export const MAX_PARTITION_SERIES = 30
 export const isBooleanColumn = (column: ColumnDefinition): boolean =>
   column.type?.toUpperCase() === "BOOLEAN"
 
-export const classifyColumn = (col: ColumnDefinition): ColumnRole => {
-  const t = col.type?.toUpperCase()
-  if (!t) return "other"
-  if (TEMPORAL.has(t)) return "temporal"
-  if (NUMERIC.has(t) || t.startsWith("DECIMAL(")) return "numeric"
-  if (CATEGORICAL.has(t)) return "categorical"
-  return "other"
-}
+export const classifyColumn = (col: ColumnDefinition): ColumnRole =>
+  ROLE_OF_KIND[columnKindOf(col)]
+
+// SQL result charts can use identifiers as category labels on the X-axis.
+export const isResultXAxisColumn = (column: ColumnDefinition): boolean =>
+  classifyColumn(column) !== "other" ||
+  ["UUID", "IPV4"].includes(column.type?.toUpperCase())
 
 export type ColumnGroups = {
   temporal: ColumnDefinition[]
@@ -255,12 +256,31 @@ export const inferChartConfig = (
     }
 
   const x = time ?? category ?? numericX ?? uniqueColumn(columns)
+  const remaining = x ? columns.filter((column) => column !== x) : []
+  // SQL result charts retain SELECT order and skip unsupported fallback series.
+  const yColumns =
+    surface === "result"
+      ? remaining
+          .filter((column) => {
+            const role = classifyColumn(column)
+            return role === "numeric" || role === "categorical"
+          })
+          .slice(0, MAX_DEFAULT_SERIES)
+          .map((column) => column.name)
+      : capSeries(remaining)
+  if (
+    surface === "result" &&
+    x &&
+    yColumns.length === 0 &&
+    (groups.numeric.includes(x) || groups.categorical.includes(x)) &&
+    columns.some((column) => column !== x && isResultXAxisColumn(column))
+  ) {
+    // Keep the only measure on Y while the user chooses an X-axis.
+    return { xColumn: null, chart: { type: "bar", yColumns: [x.name] } }
+  }
   return {
     xColumn: x?.name ?? null,
-    chart: {
-      type: "bar",
-      yColumns: x ? capSeries(columns.filter((column) => column !== x)) : [],
-    },
+    chart: { type: "bar", yColumns },
   }
 }
 

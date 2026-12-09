@@ -37,6 +37,7 @@ import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFr
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
+    takeNotebookBatch: () => undefined,
     updateBuffer: () => Promise.resolve(),
     activeBuffer: { id: 908 },
     buffers: [],
@@ -249,7 +250,7 @@ it("Chat Stop during mounted run validation cancels the run and its queued selec
         >
           Assistant runs grid
         </Button>
-        <ChatInput onSend={noop} onContextClick={noop} />
+        <ChatInput isSubmitting={false} onSend={noop} onContextClick={noop} />
       </>
     )
   }

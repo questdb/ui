@@ -61,6 +61,9 @@ export type NotebookCell = {
   bottomHeight?: number
   topResized?: boolean
   bottomResized?: boolean
+  reserveResultPane?: boolean
+  // Captured imports wait for explicit refresh when their frame is unavailable.
+  deferInitialDraw?: boolean
   spotlightEditorRatio?: number
   // Draw is persistent cell identity because it is also the marker used to
   // hydrate and refresh a chart whose result is not currently in memory.
@@ -94,6 +97,8 @@ export type DqlQueryResult = {
   timestamp?: number
   timings?: Timings
   notice?: string
+  // An editor result captured specifically to draw in a new notebook.
+  capturedForChart?: true
   // When the rows were fetched. Every constructor stamps it; hydration folds
   // it once into results persisted before it existed.
   fetchedAt?: number
@@ -191,10 +196,16 @@ export type NotebookVariable = {
 export type NotebookSettings = {
   layoutMode?: NotebookLayoutMode
   layout?: CellLayoutItem[]
+  previewMarkdownFillGrid?: boolean
   variables?: NotebookVariable[]
   autoRefreshDefault?: AutoRefresh
   chartSync?: ChartSync
 }
+
+export type NotebookMode = "edit" | "preview"
+
+export const isNotebookMode = (value: unknown): value is NotebookMode =>
+  value === "edit" || value === "preview"
 
 export type NotebookViewState = {
   // The notebook format this state was written in; see notebookFormat.ts.
@@ -202,6 +213,8 @@ export type NotebookViewState = {
   cells: NotebookCell[]
   focusedCellId?: string
   maximizedCellId?: string
+  notebookMode?: NotebookMode
+  fullscreen?: boolean
   settings?: NotebookSettings
 }
 

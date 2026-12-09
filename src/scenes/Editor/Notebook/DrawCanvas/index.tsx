@@ -1,8 +1,10 @@
+import { primaryXControls } from "../CellChart/liveZoom"
+import { ResultFreshness } from "../cells/ResultFreshness"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import styled, { useTheme } from "styled-components"
 import type { EChartsType } from "echarts"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
-import type { NotebookCell } from "../../../../store/notebook"
+import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import { chartSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
@@ -13,7 +15,11 @@ import {
   type DrawSettings,
 } from "../CellChart/drawSettings"
 import { changedSettings } from "../cellSettings"
-import { resolveDraw, toChartResult } from "./drawCanvasUtils"
+import {
+  oldestPlottedFetchTime,
+  resolveDraw,
+  toChartResult,
+} from "./drawCanvasUtils"
 import { presetDraw } from "./presetOutcome"
 import { PieMarkSelection } from "./PieMarkSelection"
 import { Button } from "../../../../components/Button"
@@ -30,13 +36,14 @@ import {
   type CellFetchState,
 } from "../cellRefresh/cellRefreshEngine"
 import { useChartLoading } from "../cells/useChartLoading"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import type { ChartSettingsTelemetry } from "../CellChart/chartSettingsTelemetry"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import {
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookMode,
   useNotebookSettings,
 } from "../NotebookProvider"
 import { statementResultsOf } from "../visuals/statementRows"
@@ -77,6 +84,7 @@ const WAITING_FOR_RENDERER = notDrawn("waiting", DRAWING)
 const RENDERER_LOAD_FAILED = notDrawn("failed", CHART_CODE_FAILED, {
   structural: true,
 })
+const TRANSFERRED_CHART = "Chart saved. Draw to load its data."
 
 const ReportOutcome = ({
   args,
@@ -134,7 +142,9 @@ const selectDrawState = (
     fetchCancelled: state.fetchCancelled,
   }
 
-const notebookChartSettingsTelemetry: ChartSettingsTelemetry = {
+const chartSettingsTelemetry = (
+  trackEvent: ReturnType<typeof useNotebookTelemetry>,
+): ChartSettingsTelemetry => ({
   onCancel: (method) => {
     void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_CANCEL, { method })
   },
@@ -150,10 +160,7 @@ const notebookChartSettingsTelemetry: ChartSettingsTelemetry = {
   onResetAuto: (chartType) => {
     void trackEvent(ConsoleEvent.NOTEBOOK_CHART_RESET_AUTO, { chartType })
   },
-}
-
-const trackChartSettingsCancel = (method: SettingsDismissMethod) =>
-  notebookChartSettingsTelemetry.onCancel?.(method)
+})
 
 const Wrapper = styled.div`
   display: flex;
@@ -177,6 +184,39 @@ const CancelledState = styled(PaneEmptyState)`
   gap: 1rem;
 `
 
+// Verification of unchanged rows should update the label, not the canvas.
+const selectVerifiedAt = (state: CellFetchState | undefined) =>
+  state?.slotVerifiedAt
+
+const ChartFreshness = ({
+  cellId,
+  frame,
+  queries,
+  plotted,
+  target,
+  previewing,
+}: {
+  cellId: string
+  frame: CellResult
+  queries: string[]
+  plotted: number[]
+  target: HTMLElement
+  previewing: boolean
+}) => {
+  const verifiedAt = useCellFetchSelector(cellId, selectVerifiedAt)
+  const fetchedAt = useMemo(
+    () => oldestPlottedFetchTime(frame, queries, plotted, verifiedAt),
+    [frame, queries, plotted, verifiedAt],
+  )
+  return fetchedAt === undefined ? null : (
+    <ResultFreshness
+      fetchedAt={fetchedAt}
+      target={target}
+      display={previewing ? "clock" : "text"}
+    />
+  )
+}
+
 type Props = {
   cell: NotebookCell
   isFocused: boolean
@@ -184,6 +224,7 @@ type Props = {
   // The fields a save changed.
   onSettingsChange: (patch: Partial<DrawSettings>) => void
   onRetryUnmountWhileFocused: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const DrawCanvas: React.FC<Props> = ({
@@ -192,6 +233,7 @@ export const DrawCanvas: React.FC<Props> = ({
   refreshIntervalMs,
   onSettingsChange,
   onRetryUnmountWhileFocused,
+  resultFreshnessTarget,
 }) => {
   // What the drawer edits. An open drawer closes when one of these fields
   // changes elsewhere (the assistant), compared field by field so a remount
@@ -205,11 +247,21 @@ export const DrawCanvas: React.FC<Props> = ({
       }),
     [cell.chartConfig, cell.formats, cell.interactions],
   )
+  const trackEvent = useNotebookTelemetry(cell.id)
+  const notebookChartSettingsTelemetry = useMemo(
+    () => chartSettingsTelemetry(trackEvent),
+    [trackEvent],
+  )
+  const trackChartSettingsCancel = useCallback(
+    (method: SettingsDismissMethod) =>
+      notebookChartSettingsTelemetry.onCancel?.(method),
+    [notebookChartSettingsTelemetry],
+  )
   const trackSettingsOpen = useCallback(() => {
     void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_OPEN, {
       chartType: cell.chartConfig?.queries.find((q) => q != null)?.type,
     })
-  }, [cell.chartConfig])
+  }, [trackEvent, cell.chartConfig])
   const settingsDrawer = useSettingsDrawerSession({
     sessions: chartSettingsSessions,
     cellId: cell.id,
@@ -252,20 +304,28 @@ export const DrawCanvas: React.FC<Props> = ({
   const handleRetry = (e: React.MouseEvent) => {
     if (e.currentTarget.matches(":focus-visible")) onRetryUnmountWhileFocused()
     signalUserEdit(bufferId)
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW)
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+      phase: "requested",
+      trigger: "manual",
+    })
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
+  const previewing = useNotebookMode() === "preview"
   const theme = useTheme()
   const settings = useNotebookSettings()
   const preciseTimePointer = settings.chartSync?.crosshair === "line"
   const sharedTimePointer =
     preciseTimePointer || settings.chartSync?.crosshair === "tooltip"
   const formats = useMemo(() => cell.formats ?? {}, [cell.formats])
-  const { setVariableValues, updateSettings, getVariables } =
+  const { setVariableValues, updateCell, updateSettings, getVariables } =
     useNotebookActions()
   // A save adds the variables the Interactions section created, then the
   // settings it changed: the drawer hands back the others as saved.
+  const chartInstance = useRef<EChartsType | null>(null)
+  const carryXZoom = useRef<
+    { column: string | null; start: number; end: number } | undefined
+  >(undefined)
   const saveSettings = useCallback(
     (next: DrawSettings, newVariables: NotebookVariable[]) => {
       if (newVariables.length > 0)
@@ -275,6 +335,22 @@ export const DrawCanvas: React.FC<Props> = ({
             newVariables,
           ),
         })
+      const instance = chartInstance.current
+      const before = savedSettings.chartConfig
+      const after = next.chartConfig
+      if (
+        before.xColumn !== after.xColumn &&
+        !after.visual &&
+        !after.custom &&
+        instance &&
+        !instance.isDisposed()
+      ) {
+        const range = primaryXControls(instance)[0]?.getPercentRange()
+        carryXZoom.current =
+          range && (range[0] !== 0 || range[1] !== 100)
+            ? { column: after.xColumn, start: range[0], end: range[1] }
+            : undefined
+      }
       onSettingsChange(changedSettings(savedSettings, next))
     },
     [updateSettings, getVariables, onSettingsChange, savedSettings],
@@ -322,38 +398,49 @@ export const DrawCanvas: React.FC<Props> = ({
   )
   // A preset chart's option and what it shows, from the statements that
   // returned rows (visuals and custom charts derive their own).
-  const preset = useMemo(
-    () =>
-      drawKind === "chart"
-        ? presetDraw({
-            results,
-            statementErrors,
-            resolution,
-            statements,
-            config: cell.chartConfig,
-            formats,
-            context: {
-              colors: theme.color,
-              clickEnabled: cell.interactions?.click !== undefined,
-              preciseTimePointer,
-              sharedTimePointer,
-            },
-          })
-        : null,
-    [
-      drawKind,
+  const preset = useMemo(() => {
+    if (drawKind !== "chart") return null
+    const plotted: number[] = []
+    const draw = presetDraw({
       results,
       statementErrors,
       resolution,
       statements,
-      cell.chartConfig,
+      config: cell.chartConfig,
       formats,
-      theme.color,
-      cell.interactions,
-      preciseTimePointer,
-      sharedTimePointer,
-    ],
-  )
+      context: {
+        colors: theme.color,
+        clickEnabled: cell.interactions?.click !== undefined,
+        preciseTimePointer,
+        sharedTimePointer,
+        onPlottedQuery: (index) => plotted.push(index),
+      },
+    })
+    return { ...draw, plotted }
+  }, [
+    drawKind,
+    results,
+    statementErrors,
+    resolution,
+    statements,
+    cell.chartConfig,
+    formats,
+    theme.color,
+    cell.interactions,
+    preciseTimePointer,
+    sharedTimePointer,
+  ])
+  const freshness = (plotted: number[]) =>
+    resultFreshnessTarget && cell.result && plotted.length > 0 ? (
+      <ChartFreshness
+        cellId={cell.id}
+        frame={cell.result}
+        queries={queries}
+        plotted={plotted}
+        target={resultFreshnessTarget}
+        previewing={previewing}
+      />
+    ) : null
   const live = !animatesAt(refreshIntervalMs)
 
   // Clicks read the rows of the latest settled statements, the ones the chart
@@ -375,8 +462,25 @@ export const DrawCanvas: React.FC<Props> = ({
   )
   const click = cell.interactions?.click
   const leaveSyncRef = useRef<(() => void) | null>(null)
+  const carryWindow = useCallback(
+    (instance: EChartsType) => {
+      const window = carryXZoom.current
+      if (!window || resolution.chart.xColumn !== window.column) return
+      carryXZoom.current = undefined
+      const control = primaryXControls(instance)[0]
+      if (control)
+        instance.dispatchAction({
+          type: "dataZoom",
+          dataZoomIndex: control.componentIndex,
+          start: window.start,
+          end: window.end,
+        })
+    },
+    [resolution.chart.xColumn],
+  )
   const handleInstance = useCallback(
     (instance: EChartsType | null) => {
+      chartInstance.current = instance
       leaveSyncRef.current?.()
       leaveSyncRef.current = null
       if (!instance) return
@@ -399,6 +503,15 @@ export const DrawCanvas: React.FC<Props> = ({
   )
   const settledForCurrentSql =
     settledKey === queriesKey && sqlApplied && chartResult.kind === "settled"
+  // The handoff defers only the initial draw. Even a zero-row result ends it.
+  const drewTransferredChart =
+    cell.deferInitialDraw === true &&
+    sqlApplied &&
+    chartResult.kind === "settled"
+  useEffect(() => {
+    if (drewTransferredChart)
+      updateCell(cell.id, { deferInitialDraw: undefined })
+  }, [drewTransferredChart, cell.id, updateCell])
   // Rows to draw: a preset chart draws the statements that returned rows; a
   // visual or custom chart every statement that succeeded, rows or none.
   const hasFrame =
@@ -407,6 +520,15 @@ export const DrawCanvas: React.FC<Props> = ({
       : statementResults.kind === "settled" &&
         statements.some((s) => s !== null)
   const cancelled = state.fetchCancelled && results.length === 0 && !loading
+  const waitingForDraw =
+    cell.deferInitialDraw === true &&
+    sqlApplied &&
+    settledKey === queriesKey &&
+    queries.length > 0 &&
+    chartResult.kind !== "settled" &&
+    !loading &&
+    !cancelled &&
+    classifyBlock === null
   // The states every kind shares; null once there are settled rows to draw.
   const fetched = useMemo(
     () =>
@@ -432,9 +554,10 @@ export const DrawCanvas: React.FC<Props> = ({
     ],
   )
   // What the pane shows instead of a chart or component, if anything.
-  const shown =
-    fetched ??
-    (preset && preset.outcome.status !== "drawn" ? preset.outcome : null)
+  const shown = waitingForDraw
+    ? notDrawn("waiting", TRANSFERRED_CHART)
+    : (fetched ??
+      (preset && preset.outcome.status !== "drawn" ? preset.outcome : null))
   // When a chart is needed, its loader or renderer reports what is on screen.
   useReportOutcome(bufferId, cell.id, drawKind, shown, visual, reportSource)
   const report = (outcome: DrawOutcome) => (
@@ -475,6 +598,13 @@ export const DrawCanvas: React.FC<Props> = ({
             Retry
           </Button>
         </CancelledState>
+      ) : waitingForDraw ? (
+        <CancelledState data-hook="draw-canvas-transferred">
+          <span aria-hidden="true">{TRANSFERRED_CHART}</span>
+          <Button variant="secondary" size="sm" onClick={handleRetry}>
+            Draw
+          </Button>
+        </CancelledState>
       ) : shown ? (
         <DrawOutcomePane outcome={shown} announced />
       ) : (
@@ -489,6 +619,7 @@ export const DrawCanvas: React.FC<Props> = ({
                 cellId={cell.id}
                 references={cell.chartConfig?.references}
                 visual={visual}
+                freshness={freshness([visual.source ?? 0])}
                 reportSource={reportSource}
                 statements={statements}
                 statementErrors={statementErrors}
@@ -512,6 +643,7 @@ export const DrawCanvas: React.FC<Props> = ({
                 bufferId={bufferId}
                 cellId={cell.id}
                 rawOption={custom.option}
+                freshness={freshness}
                 reportSource={reportSource}
                 statements={statements}
                 statementErrors={statementErrors}
@@ -524,15 +656,27 @@ export const DrawCanvas: React.FC<Props> = ({
             ) : (
               preset && (
                 <PresetRenderer
+                  key={JSON.stringify([
+                    resolution.chart.xColumn,
+                    (Array.isArray(preset.option.xAxis)
+                      ? preset.option.xAxis[0]
+                      : preset.option.xAxis
+                    )?.type,
+                  ])}
+                  onOptionApplied={carryWindow}
                   option={preset.option}
                   zoomScope={zoomScope}
                   isFocused={isFocused}
+                  zoomGestures
                   animate={animatesAt(refreshIntervalMs)}
                   events={events}
                   onInstance={handleInstance}
-                  report={(ready) =>
-                    report(ready ? preset.outcome : WAITING_FOR_RENDERER)
-                  }
+                  report={(ready) => (
+                    <>
+                      {report(ready ? preset.outcome : WAITING_FOR_RENDERER)}
+                      {ready && freshness(preset.plotted)}
+                    </>
+                  )}
                 />
               )
             )}
@@ -540,7 +684,7 @@ export const DrawCanvas: React.FC<Props> = ({
         </Canvas>
       )}
       <DrawSettingsDrawer
-        open={settingsDrawer.open}
+        open={!previewing && settingsDrawer.open}
         appearInPlace={settingsDrawer.appearInPlace}
         onClose={settingsDrawer.close}
         initialDraft={settingsDrawer.initialDraft}

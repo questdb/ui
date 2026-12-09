@@ -10,6 +10,8 @@ import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import { clearRenderReport } from "../renderReports"
 import { serializeCell } from "../../../../utils/ai/notebookSnapshot"
 import { db } from "../../../../store/db"
+import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
 import { applyCellSettings } from "../cellSettings"
@@ -21,6 +23,10 @@ import {
 import { resultOf, testChartInstance } from "./chartTestHarness"
 
 const BUFFER_ID = 46
+
+vi.mock("../../../../modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
 
 vi.mock("../cellRefresh/CellRefreshContext", async (orig) => {
   const actual = await orig<Record<string, unknown>>()
@@ -60,6 +66,7 @@ vi.mock("../cells/useChartLoading", () => ({
 }))
 const actions = {
   setVariableValues: (_values: Record<string, string>) => undefined,
+  updateCell: vi.fn(),
   updateSettings: () => undefined,
   getVariables: () => [],
 }
@@ -67,6 +74,7 @@ const state = { settings: {} }
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => actions,
   useNotebookBufferId: () => 46,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => state.settings,
 }))
 vi.mock("../CellChart/lazyCharts", () => ({
@@ -172,9 +180,49 @@ const getCell = (cell: NotebookCell, canReadResults = true) =>
 
 afterEach(() => {
   state.settings = {}
+  actions.updateCell.mockClear()
   clearRenderReport(BUFFER_ID, "c1")
   ;(globalThis as unknown as { __fetch?: unknown }).__fetch = undefined
   vi.unstubAllGlobals()
+})
+
+it("prompts to draw a transferred chart, then clears deferral even if its query returns zero rows", async () => {
+  // Given a transferred chart whose snapshot is missing
+  const cell = {
+    ...cellWith(dql(0)),
+    result: undefined,
+    deferInitialDraw: true,
+  }
+  vi.stubGlobal("__sql", cell.value)
+  const refresh = vi.fn()
+  eventBus.subscribe(EventType.NOTEBOOK_CELL_REFRESH_CHART, refresh)
+  try {
+    const { rerender } = renderComponent(ui(cell))
+    expect(screen.getByRole("status")).toHaveTextContent("Chart saved")
+    expect(actions.updateCell).not.toHaveBeenCalled()
+
+    // When Draw runs and settles with no data rows
+    await userEvent.click(screen.getByRole("button", { name: "Draw" }))
+    expect(refresh).toHaveBeenCalledWith({ cellId: cell.id })
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+      notebookId: BUFFER_ID,
+      cellId: cell.id,
+      phase: "requested",
+      trigger: "manual",
+    })
+    rerender(ui({ ...cell, result: dql(0) }))
+
+    // Then it displays an ordinary empty chart and will fetch again as needed
+    expect(actions.updateCell).toHaveBeenCalledWith(cell.id, {
+      deferInitialDraw: undefined,
+    })
+    expect(screen.queryByRole("button", { name: "Draw" })).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The query returned no rows.",
+    )
+  } finally {
+    eventBus.unsubscribe(EventType.NOTEBOOK_CELL_REFRESH_CHART, refresh)
+  }
 })
 
 it.each([

@@ -3,11 +3,12 @@ import React from "react"
 import { Button } from "../../../src/components/Button"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
-import { renderComponent } from "../../../src/test/component"
-import { db } from "../../../src/store/db"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
+import { QueryExecutionManager } from "../../../src/utils/questdb"
 import {
   NotebookProvider,
   useNotebookState,
@@ -31,7 +32,10 @@ const drawnValues = (chart: { getOption(): unknown }) =>
   ).map((point) => point.value)
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer: () => Promise.resolve() }),
+  useEditor: () => ({
+    updateBuffer: () => Promise.resolve(),
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -138,7 +142,7 @@ it("a pointer click on the Area preset selects the item name and refreshes the d
       ) as unknown as CanvasRenderingContext2D
     } as unknown as typeof HTMLCanvasElement.prototype.getContext,
   )
-  await db.open()
+  await seedNotebookBuffer(bufferId, initial)
   expect(
     await persistCellSnapshot({
       bufferId,
@@ -185,9 +189,10 @@ it("a pointer click on the Area preset selects the item name and refreshes the d
     }),
   )
   const context = {
+    questExecution: new QueryExecutionManager(),
     quest: { queryRaw, validateQuery, abort: noop },
   } as unknown as React.ContextType<typeof QuestContext>
-  const { container } = renderComponent(
+  const { container } = renderWithRedux(
     <QuestContext.Provider value={context}>
       <NotebookProvider bufferId={bufferId} initialState={initial}>
         <MountedCells />

@@ -555,12 +555,18 @@ describe("preset options", () => {
     expect(first(option.xAxis)).toMatchObject({ type: "value", scale: false })
     expect(seriesOf(option)[0]).toMatchObject({ xAxisIndex: 0 })
     // The renderer zooms along the rows
-    const zoomed = withZoomDensity(option, { slider: false, wheel: true })
+    const zoomed = withZoomDensity(option, { slider: false, wheel: true }, true)
     expect((zoomed.dataZoom as Loose[])[0]).toMatchObject({
       type: "inside",
       yAxisIndex: 0,
       disabled: false,
+      zoomOnMouseWheel: "ctrl",
+      moveOnMouseWheel: false,
     })
+    expect((zoomed.dataZoom as Loose[])[0]).not.toHaveProperty(
+      "moveOnMouseMove",
+      false,
+    )
   })
 
   it("does not swap dimensions for a bar with a numeric base axis", () => {

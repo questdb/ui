@@ -18,7 +18,7 @@ export type MetaToolContext = {
 }
 
 const noNotebookOpenPayload = (ws: WorkspaceInfo | null): TextToolContent[] => {
-  const hasNotebooks = !!ws && ws.notebooks.length > 0
+  const hasNotebooks = !!ws && ws.tabs.some((tab) => tab.kind === "notebook")
   const status = JSON.stringify({
     status: "no_notebook_open",
     hint: hasNotebooks
@@ -28,7 +28,8 @@ const noNotebookOpenPayload = (ws: WorkspaceInfo | null): TextToolContent[] => {
       : "Call create_notebook to start a new notebook, or ask the user to " +
         "open an existing one.",
   })
-  const parts = hasNotebooks ? [formatWorkspace(ws), status] : [status]
+  const parts =
+    ws && ws.tabs.length > 0 ? [formatWorkspace(ws), status] : [status]
   return [{ type: "text", text: parts.join("\n") }]
 }
 

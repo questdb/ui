@@ -1,6 +1,33 @@
 import { describe, expect, it } from "vitest"
 
-import { getHealthIssuePrompt } from "./prompts"
+import { getHealthIssuePrompt, NOTEBOOK_INSTRUCTION } from "./prompts"
+
+// The instruction lines that tell the agent what to do on a tool error code.
+const rulesForErrorCode = (code: string): string[] =>
+  NOTEBOOK_INSTRUCTION.split("\n").filter((line) =>
+    new RegExp(`error_code ${code}\\b`).test(line),
+  )
+
+describe("NOTEBOOK_INSTRUCTION lifecycle rules", () => {
+  it("reopens a closed tab with restore_tab instead of forbidding the retry", () => {
+    // Given the rule for error_code archived, which a closed tab returns
+    const rules = rulesForErrorCode("archived")
+
+    // Then one rule covers it, reopening the tab and retrying
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).toContain("call restore_tab, then retry")
+    expect(rules[0]).not.toContain("do NOT retry")
+  })
+
+  it("keeps a deleted tab off limits", () => {
+    // Given the rule for error_code deleted, which a removed tab returns
+    const rules = rulesForErrorCode("deleted")
+
+    // Then one rule covers it and forbids retrying the same buffer
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).toContain("do NOT retry the same buffer")
+  })
+})
 
 describe("getHealthIssuePrompt", () => {
   it("should preserve unsafe LONG trend samples without locale separators", () => {

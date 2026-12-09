@@ -35,6 +35,7 @@ type Props = {
   bufferId: number
   cellId: string
   rawOption: Record<string, unknown>
+  freshness?: (indexes: number[]) => React.ReactNode
   reportSource?: VisualReportSource
   statements: (StatementRows | null)[]
   // Each statement's error, null for one that succeeded.
@@ -51,6 +52,7 @@ export const CustomChart = ({
   bufferId,
   cellId,
   rawOption,
+  freshness,
   reportSource,
   statements,
   statementErrors,
@@ -195,9 +197,31 @@ export const CustomChart = ({
   useReportOutcome(bufferId, cellId, "custom", outcome, undefined, reportSource)
 
   if (!render) return <DrawOutcomePane outcome={outcome} />
+  // Use only unambiguous, successful SQL bindings. The clock does not
+  // estimate which rows arbitrary ECharts transforms or graphics drew.
+  const plots = built.plots ?? []
+  const bound =
+    plots.length > 0 &&
+    plots.every(
+      (plot) =>
+        !plot.inline &&
+        !plot.missing &&
+        plot.statements.length > 0 &&
+        plot.statements.every((i) => statements[i]?.rows.length),
+    )
+  const sources = new Set(plots.flatMap((plot) => plot.statements))
+  const timestamp =
+    outcome.status === "drawn" &&
+    observed?.option === option &&
+    bound &&
+    sources.size === 1 &&
+    !built.graphicBindings?.length
+      ? freshness?.([...sources])
+      : null
   const notices = [...bindingProblems, ...graphicGaps, ...partial]
   return (
     <>
+      {timestamp}
       {notices.length > 0 && (
         <PartialNotice role="status">
           {notices.map(({ message }) => message).join(" ")}

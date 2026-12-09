@@ -1,8 +1,12 @@
-import React, { useCallback, useEffect, useMemo } from "react"
+import React, { useCallback, useContext, useEffect, useMemo } from "react"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { DrawSettings } from "../CellChart/drawSettings"
 import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEngine"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookState,
+} from "../NotebookProvider"
 import {
   shallowEqual,
   useCellFetchSelector,
@@ -19,7 +23,10 @@ import {
 import { ChartPlaceholder } from "../cellVirtualization/ChartPlaceholder"
 import { GridShimmer } from "../cellVirtualization/GridShimmer"
 import { useCellResultStatus } from "../resultHydration/CellResultHydrationContext"
-import { createResultGridViewportStore } from "../result-table/resultGridViewportStore"
+import {
+  createResultGridViewportStore,
+  ResultGridViewportContext,
+} from "../result-table/resultGridViewportStore"
 import { cellColumnsOf } from "../result-table/highlightConfig"
 import { getQueriesFromText } from "../../Monaco/utils"
 import {
@@ -32,8 +39,10 @@ const selectSlotChannel = (
 ): SlotRefreshChannel | undefined =>
   state && {
     slotFetching: state.slotFetching,
+    manualGridRefresh: state.manualGridRefresh,
     slotErrors: state.slotErrors,
     slotVerifiedAt: state.slotVerifiedAt,
+    slotVerifiedTimings: state.slotVerifiedTimings,
   }
 
 // A chart draws its own frame, so a draw cell selects nothing here.
@@ -49,6 +58,7 @@ type Props = {
   onSettingsChange: (patch: Partial<DrawSettings>) => void
   onRetryUnmountWhileFocused: () => void
   onYieldFocus: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const CellBottomContent: React.FC<Props> = ({
@@ -61,9 +71,19 @@ export const CellBottomContent: React.FC<Props> = ({
   onSettingsChange,
   onRetryUnmountWhileFocused,
   onYieldFocus,
+  resultFreshnessTarget,
 }) => {
   const { setActiveStatement, cancelQuery, reRunResultAt } =
     useNotebookActions()
+  const { batchRun } = useNotebookState()
+  const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
+  const queued =
+    batchRun !== null && batchRun.index !== null && batchIndex > batchRun.index
+  const cancellation =
+    cell.lastRunStatus === "cancelled" && !isRunning
+      ? cell.lastRunError
+      : undefined
+  const retainedResultStatus = queued ? "Queued." : cancellation
   const bufferId = useNotebookBufferId()
   const cellRefresh = useCellRefresh()
   const fetchState = useCellFetchSelector(
@@ -72,7 +92,11 @@ export const CellBottomContent: React.FC<Props> = ({
     shallowEqual,
   )
   const resultStatus = useCellResultStatus(cell.id)
-  const viewportStore = useMemo(createResultGridViewportStore, [cell.id])
+  // The cell's store outlives this content when the mode switches; a content
+  // rendered outside a cell keeps its own.
+  const ownViewportStore = useMemo(() => createResultGridViewportStore(), [])
+  const viewportStore =
+    useContext(ResultGridViewportContext) ?? ownViewportStore
 
   // Tabs follow the editor's statements; results attach to them by content.
   // A statement with no result renders the neutral "Not run" slot. A frame no
@@ -116,19 +140,20 @@ export const CellBottomContent: React.FC<Props> = ({
 
   useEffect(
     () => () => {
-      viewportStore.clear()
+      ownViewportStore.clear()
     },
-    [viewportStore],
+    [ownViewportStore],
   )
 
   if (cell.mode === "draw") {
     return contentMode === "full" ? (
       <DrawCanvas
         cell={cell}
-        isFocused={isFocused}
         refreshIntervalMs={refreshIntervalMs}
         onSettingsChange={onSettingsChange}
         onRetryUnmountWhileFocused={onRetryUnmountWhileFocused}
+        resultFreshnessTarget={resultFreshnessTarget}
+        isFocused={isFocused}
       />
     ) : (
       <ChartPlaceholder />
@@ -155,7 +180,8 @@ export const CellBottomContent: React.FC<Props> = ({
         bufferId={bufferId}
         cellId={cell.id}
         isRunning={isRunning}
-        onReRun={reRunStatement}
+        onReRun={batchIndex === -1 ? reRunStatement : undefined}
+        retainedResultStatus={retainedResultStatus}
         onYieldFocus={onYieldFocus}
         viewportStore={viewportStore}
         highlightConfig={cell.highlightConfig}
@@ -163,6 +189,7 @@ export const CellBottomContent: React.FC<Props> = ({
         refreshIntervalMs={refreshIntervalMs}
         formats={cell.formats}
         interactions={cell.interactions}
+        previewFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
       <GridShimmer
@@ -174,7 +201,32 @@ export const CellBottomContent: React.FC<Props> = ({
       />
     )
   }
-  if (!expectingResult) return null
+  if (
+    cell.reserveResultPane &&
+    cell.lastRunError &&
+    !isRunning &&
+    !queued &&
+    (!cancellation || !expectingResult)
+  ) {
+    return (
+      <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">
+        {cell.lastRunError}
+      </PaneEmptyState>
+    )
+  }
+  if (!expectingResult) {
+    if (!cell.reserveResultPane) return null
+    const hadResult = cell.lastRunStatus && cell.lastRunStatus !== "none"
+    return (
+      <PaneEmptyState>
+        {queued
+          ? "Queued"
+          : hadResult
+            ? "Result is no longer available"
+            : "Not run"}
+      </PaneEmptyState>
+    )
+  }
   if (resultStatus === "failed") {
     return (
       <PaneEmptyState role="alert" aria-live="assertive" aria-atomic="true">

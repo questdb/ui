@@ -167,7 +167,7 @@ const LiteEditorToolbar = ({
   actions,
 }: {
   diffEditor: boolean
-  onOpenInEditor: () => void
+  onOpenInEditor?: () => void
   onCopy: () => void
   copied: boolean
   compact?: boolean
@@ -181,24 +181,26 @@ const LiteEditorToolbar = ({
       $compact={compact}
       className={compact && actions ? "open-in-editor-btn" : undefined}
     >
-      <OpenInEditorButton
-        $compact={compact}
-        className="open-in-editor-btn"
-        onClick={() => {
-          void trackEvent(ConsoleEvent.AI_OPEN_IN_EDITOR, {
-            diffEditor,
-          })
-          onOpenInEditor()
-        }}
-        title={label}
-        data-hook="ai-open-in-editor-button"
-      >
-        {!compact && label}
-        <Icon
-          size={compact ? "16px" : "1.8rem"}
-          color={appTheme.color.contentSecondary}
-        />
-      </OpenInEditorButton>
+      {onOpenInEditor && (
+        <OpenInEditorButton
+          $compact={compact}
+          className="open-in-editor-btn"
+          onClick={() => {
+            void trackEvent(ConsoleEvent.AI_OPEN_IN_EDITOR, {
+              diffEditor,
+            })
+            onOpenInEditor()
+          }}
+          title={label}
+          data-hook="ai-open-in-editor-button"
+        >
+          {!compact && label}
+          <Icon
+            size={compact ? "16px" : "1.8rem"}
+            color={appTheme.color.contentSecondary}
+          />
+        </OpenInEditorButton>
+      )}
       {actions}
       {!compact && (
         <CopyButtonBase

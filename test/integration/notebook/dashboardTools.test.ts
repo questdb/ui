@@ -79,6 +79,8 @@ const mountLive = (
       settings: opts.settings ?? {},
       maximizedCellId: opts.maximizedCellId ?? null,
       focusedCellId: null,
+      notebookMode: "edit",
+      fullscreen: false,
     },
   }
   const inner =
@@ -175,8 +177,12 @@ const makeClient = (
       activated: true,
     }),
   ),
-  deleteNotebook: vi.fn(() => Promise.resolve()),
+  archiveTab: vi.fn(async () => {}),
+  restoreTab: vi.fn(async () => {}),
+  activateTab: vi.fn(async () => {}),
   activateNotebook: vi.fn(() => Promise.resolve(true)),
+  renameTab: vi.fn(async () => {}),
+  deleteTab: vi.fn(async () => {}),
   ...overrides,
 })
 
@@ -854,7 +860,7 @@ describe("dispatchTool — dashboard tools", () => {
         references: null,
       })
       expect(context.content).toContain(
-        'chart_config: {"x_column":"step","queries":[null]}',
+        'chart_config: {"x_column":"step","fit_x_axis_to_data":false,"queries":[null]}',
       )
     },
   )

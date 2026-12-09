@@ -13,19 +13,28 @@ export {
   type QueryExecResult,
 } from "../utils/executeSingleRaw"
 
-export const useQueryExecution = (globals?: NotebookVariable[]) => {
+export type ExecuteSingle = (
+  sql: string,
+  signal?: AbortSignal,
+  limit?: number,
+  options?: { background?: boolean },
+) => Promise<QueryExecResult>
+
+// `executorForRun` reads the variables once, when a run starts, and every
+// statement sent through the executor it returns carries those values, so a
+// change applied mid-run reaches the next run only. It reads them live, not
+// from the last render, so a run started in the same event that changed them
+// still carries them.
+export const useQueryExecution = (
+  getGlobals: () => NotebookVariable[] | undefined,
+) => {
   const { quest } = useContext(QuestContext)
 
-  const executeSingle = useCallback(
-    (
-      sql: string,
-      signal?: AbortSignal,
-      limit: number = RESULT_DISPLAY_LIMIT,
-      options?: { background?: boolean },
-    ): Promise<QueryExecResult> =>
-      executeSingleRaw(quest, sql, globals, signal, limit, options),
-    [quest, globals],
-  )
+  const executorForRun = useCallback((): ExecuteSingle => {
+    const globals = getGlobals()
+    return (sql, signal, limit = RESULT_DISPLAY_LIMIT, options) =>
+      executeSingleRaw(quest, sql, globals, signal, limit, options)
+  }, [quest, getGlobals])
 
-  return { executeSingle }
+  return { executorForRun }
 }

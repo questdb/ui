@@ -43,6 +43,7 @@ const notebook: { chartSync?: ChartSync } = {}
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 931,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => notebook,
   useNotebookActions: () => ({
     setVariableValues: () => undefined,
@@ -179,6 +180,11 @@ type Edit = (config: ChartConfig, query: QueryChart) => void
 // One entry per field of the preset settings. A field added to ChartConfig,
 // QueryChart or DrawSettings does not compile until it has its variations.
 const CHART_VARIATIONS = {
+  fitXAxisToData: [
+    (c) => {
+      c.fitXAxisToData = true
+    },
+  ],
   singleQuery: [(c) => void (c.singleQuery = 0)],
   xColumn: [(c) => void (c.xColumn = "side")],
   queries: [], // the query fields below

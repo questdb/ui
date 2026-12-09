@@ -1,6 +1,14 @@
 import styled, { css } from "styled-components"
 import { color } from "../../../../utils"
 
+const focusedStyles = css`
+  border-color: ${color("contentAccent")};
+  box-shadow:
+    0 0 0 3px ${color("interactionAccentActive")},
+    0 1px 2px ${color("shadowSubtle")},
+    0 4px 10px ${color("shadowSoft")};
+`
+
 // `data-notebook-cell` marker is read by the container's click-outside-to-blur logic to detect clicks landing inside a cell.
 export const CellWrapper = styled.div.attrs({
   "data-notebook-cell": "true",
@@ -17,15 +25,7 @@ export const CellWrapper = styled.div.attrs({
   min-width: 0;
   transition: all 0.15s ease;
 
-  ${({ $focused }) =>
-    $focused &&
-    css`
-      border-color: ${color("contentAccent")};
-      box-shadow:
-        0 0 0 3px ${color("interactionAccentActive")},
-        0 1px 2px ${color("shadowSubtle")},
-        0 4px 10px ${color("shadowSoft")};
-    `}
+  ${({ $focused }) => $focused && focusedStyles}
 
   ${({ $focused }) =>
     !$focused &&
@@ -37,6 +37,10 @@ export const CellWrapper = styled.div.attrs({
           0 3px 8px ${color("shadowSoft")};
       }
     `}
+
+  &&[data-revealed="true"] {
+    ${focusedStyles}
+  }
 
   ${({ $maximized }) =>
     $maximized &&
@@ -78,4 +82,27 @@ export const CellWrapper = styled.div.attrs({
   &:focus-within .cell-toolbar {
     opacity: 1;
   }
+
+  /* Close results stays out of the way until the cell is in use. Hidden, it
+     takes no clicks, so a stray click cannot clear the results. */
+  .cell-close-results {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.1s;
+  }
+
+  &:hover .cell-close-results,
+  &:focus-within .cell-close-results {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  ${({ $focused }) =>
+    $focused &&
+    css`
+      .cell-close-results {
+        opacity: 1;
+        pointer-events: auto;
+      }
+    `}
 `

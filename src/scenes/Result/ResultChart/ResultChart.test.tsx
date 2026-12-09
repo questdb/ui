@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { renderComponent } from "../../../test/component"
+import type { ResultChartTransfer } from "./index"
 import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
-import { describe, expect, it, vi } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import {
   instanceIn,
   stubChartLayout,
@@ -56,6 +57,11 @@ const result = {
 }
 type Result = NonNullable<React.ComponentProps<typeof ResultChart>["result"]>
 
+beforeAll(async () => {
+  // Keep the first chart assertion independent of Vitest's cold import time.
+  await import("../../Editor/Notebook/CellChart/ChartRenderer")
+})
+
 const renderResult = (first: Result) => {
   stubChartLayout()
   const value = {
@@ -91,6 +97,7 @@ const renderResult = (first: Result) => {
             scrollDataIndex: number
           }[]
           dataZoom?: { start: number; end: number }[]
+          xAxis?: { type: string; data?: unknown[] }[]
         }
       | undefined
   return {
@@ -104,6 +111,82 @@ const renderResult = (first: Result) => {
 }
 
 describe("result chart settings", () => {
+  it("enables #640 zoom gestures on the SQL result chart", async () => {
+    // Given enough rows for in-plot zoom in the SQL result chart
+    const dataset = Array.from({ length: 700 }, (_, i) => [
+      new Date(i * 1000).toISOString(),
+      i + 1,
+    ])
+    const { instance, options } = renderResult({
+      ...result,
+      dataset,
+      count: dataset.length,
+    })
+    await waitFor(() =>
+      expect(options()?.dataZoom?.[0]).toMatchObject({
+        disabled: false,
+        zoomOnMouseWheel: "ctrl",
+        moveOnMouseMove: false,
+      }),
+    )
+
+    // When a zoomed plot is double-clicked, the reset button disappears
+    const chart = instance()!
+    act(() => chart.dispatchAction({ type: "dataZoom", start: 20, end: 80 }))
+    expect(
+      screen.getByRole("button", { name: "Reset zoom" }),
+    ).toBeInTheDocument()
+    fireEvent.doubleClick(chart.getDom().querySelector("canvas")!)
+    expect(screen.queryByRole("button", { name: "Reset zoom" })).toBeNull()
+    expect(options()?.dataZoom?.[0]).toMatchObject({ start: 0, end: 100 })
+  })
+
+  it("resets zoom by double-click after a chart first draws as Pie", async () => {
+    const dataset = Array.from({ length: 700 }, (_, i) => [`s${i}`, i + 1])
+    const categories = {
+      ...result,
+      query: "select sym, v from t",
+      columns: [
+        { name: "sym", type: "SYMBOL" },
+        { name: "v", type: "DOUBLE" },
+      ],
+      dataset,
+      count: dataset.length,
+    }
+    const { instance, options, run } = renderResult(categories)
+    const chartType = () => options()?.series?.[0]?.type
+    const applyType = async (name: string) => {
+      fireEvent.keyDown(screen.getByRole("button", { name: /^Chart type/ }), {
+        key: "Enter",
+      })
+      fireEvent.click(await screen.findByRole("menuitemradio", { name }))
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }))
+    }
+
+    await waitFor(() => expect(chartType()).toBe("bar"))
+    await applyType("Pie")
+    await waitFor(() => expect(chartType()).toBe("pie"))
+    const previous = instance()
+    run({ ...categories })
+    await waitFor(() => {
+      expect(chartType()).toBe("pie")
+      expect(instance()).not.toBe(previous)
+    })
+    const chart = instance()!
+
+    await applyType("Line")
+    await waitFor(() => {
+      expect(chartType()).toBe("line")
+      expect(options()?.dataZoom?.[0]).toMatchObject({ disabled: false })
+    })
+    expect(instance()).toBe(chart)
+    act(() => chart.dispatchAction({ type: "dataZoom", start: 20, end: 80 }))
+    expect(screen.getByRole("button", { name: "Reset zoom" })).toBeVisible()
+    fireEvent.doubleClick(chart.getDom().querySelector("canvas")!)
+    expect(screen.queryByRole("button", { name: "Reset zoom" })).toBeNull()
+    expect(options()?.dataZoom?.[0]).toMatchObject({ start: 0, end: 100 })
+  })
+
   it("keeps Line until Apply commits Bar with the fetched values", async () => {
     // Given
     const { options } = renderResult(result)
@@ -223,6 +306,53 @@ describe("result chart settings", () => {
       ]),
     )
   })
+
+  it.each([
+    {
+      type: "UUID",
+      ids: [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+      ],
+    },
+    { type: "IPv4", ids: ["192.0.2.1", "192.0.2.2"] },
+  ])(
+    "keeps the only measure on Y and asks for an X-axis when IDs are $type",
+    async ({ type, ids }) => {
+      // Given a result with an identifier and a single measure
+      const { options, instance } = renderResult({
+        ...result,
+        query: "select id, value from readings",
+        columns: [
+          { name: "id", type },
+          { name: "value", type: "DOUBLE" },
+        ],
+        dataset: [
+          [ids[0], 2.5],
+          [ids[1], 6.5],
+        ],
+        count: 2,
+      })
+      expect(
+        await screen.findByText("Choose an X-axis column in Chart settings."),
+      ).toBeVisible()
+      expect(instance()).toBeUndefined()
+
+      // When the user applies the identifier as X without changing Series
+      const user = userEvent.setup()
+      await user.click(screen.getByRole("button", { name: /^X-axis/ }))
+      await user.click(await screen.findByRole("menuitemradio", { name: "id" }))
+      await user.click(screen.getByRole("button", { name: "Apply" }))
+
+      // Then the original measure plots against the chosen category axis
+      await waitFor(() =>
+        expect(options()).toMatchObject({
+          xAxis: [{ type: "category", data: ids }],
+          series: [{ type: "bar", name: "value", data: [2.5, 6.5] }],
+        }),
+      )
+    },
+  )
 
   it("plots Boolean measures after choosing an X-axis and lets the user change the selection", async () => {
     // Given an application-named category and a Boolean measure, with no inferred X.
@@ -471,5 +601,61 @@ describe("result chart settings", () => {
 
     // Then the chart code starts loading while the query runs
     expect(preloadChartCode).toHaveBeenCalledOnce()
+  })
+})
+
+describe("result chart notebook transfer", () => {
+  it("offers the frame only once its data is ready, with the applied settings", async () => {
+    let respond!: (response: Response) => void
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            respond = resolve
+          }),
+      ),
+    )
+    const onTransferChange = vi.fn<[ResultChartTransfer | undefined], void>()
+    renderComponent(
+      <QuestContext.Provider
+        value={{
+          quest: new Client(),
+          questExecution: {} as React.ContextType<
+            typeof QuestContext
+          >["questExecution"],
+          buildVersion: { type: "oss", version: "test" },
+          commitHash: "test",
+        }}
+      >
+        <ResultChart
+          result={result}
+          visible
+          onResetZoomFocus={() => undefined}
+          onTransferChange={onTransferChange}
+        />
+      </QuestContext.Provider>,
+    )
+    const latest = (): ResultChartTransfer | undefined =>
+      onTransferChange.mock.calls.at(-1)?.[0]
+    expect(latest()).toBeUndefined()
+
+    respond(new Response(JSON.stringify(result), { status: 200 }))
+    await waitFor(() => expect(latest()).toBeDefined())
+    expect(latest()?.seed).toBe(result)
+    expect(latest()?.query).toMatchObject({
+      sql: result.query,
+      result: { type: "dql", dataset: result.dataset },
+    })
+    expect(latest()?.query.chartConfig?.queries[0]?.type).toBe("line")
+
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Chart type/ }), {
+      key: "Enter",
+    })
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Bar" }))
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }))
+    await waitFor(() =>
+      expect(latest()?.query.chartConfig?.queries[0]?.type).toBe("bar"),
+    )
   })
 })

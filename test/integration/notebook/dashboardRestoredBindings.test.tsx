@@ -2,12 +2,13 @@
 import React from "react"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
-import { renderComponent } from "../../../src/test/component"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { Button } from "../../../src/components/Button"
-import { db } from "../../../src/store/db"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
+import { QueryExecutionManager } from "../../../src/utils/questdb"
 import {
   NotebookProvider,
   useNotebookState,
@@ -24,7 +25,7 @@ const updateBuffer = vi.fn(
     Promise.resolve(),
 )
 vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer }),
+  useEditor: () => ({ updateBuffer, takeNotebookBatch: () => undefined }),
 }))
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -86,7 +87,6 @@ it.each([true, false])(
       new DOMRect(0, 0, 800, 600),
     )
     updateBuffer.mockClear()
-    await db.open()
     const bufferId = referenced ? 94 : 95
     const variables = [
       { name: "station", value: "'east'" },
@@ -104,6 +104,7 @@ it.each([true, false])(
       ],
       settings: { variables },
     }
+    await seedNotebookBuffer(bufferId, initial)
     expect(
       await persistCellSnapshot({
         bufferId,
@@ -148,10 +149,11 @@ it.each([true, false])(
       }),
     )
     const context = {
+      questExecution: new QueryExecutionManager(),
       quest: { queryRaw, validateQuery, abort: noop },
     } as unknown as React.ContextType<typeof QuestContext>
     const mount = (state: NotebookViewState, grid = false) =>
-      renderComponent(
+      renderWithRedux(
         <QuestContext.Provider value={context}>
           <NotebookProvider bufferId={bufferId} initialState={state}>
             {grid ? <RunGrid /> : <VariablesPopover />}

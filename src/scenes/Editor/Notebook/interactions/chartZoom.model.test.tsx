@@ -41,6 +41,7 @@ const notebook: { chartSync?: ChartSync } = {}
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 977,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => notebook,
   useNotebookActions: () => ({
     setVariableValues: () => undefined,

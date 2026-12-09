@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react"
-import type { Dispatch, MutableRefObject, SetStateAction } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { MutableRefObject } from "react"
 import type {
   CellResult,
   NotebookCell,
   SingleQueryResult,
 } from "../../../store/notebook"
-import type { QueryExecResult } from "../../../hooks/useQueryExecution"
+import type {
+  ExecuteSingle,
+  QueryExecResult,
+} from "../../../hooks/useQueryExecution"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { getQueriesFromText } from "../Monaco/utils"
@@ -38,7 +41,19 @@ import {
 import { hasPendingResult, statementKeysFor } from "./statementIdentity"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import { updateCellSnapshotActiveIndex } from "../../../store/notebookResults"
-import { authSessionState } from "../../../modules/OAuth2/authSessionState"
+import {
+  authSessionState,
+  type AuthSession,
+} from "../../../modules/OAuth2/authSessionState"
+import {
+  isSessionEnded,
+  sessionEndedQueryMessage,
+} from "../../../modules/OAuth2/session"
+import {
+  trackNotebookExecution,
+  type NotebookExecutionOutcome,
+} from "../../../modules/ConsoleEventTracker/notebookExecutionEvents"
+import { openNotebookEndReason } from "../../../utils/notebooks/notebookController"
 
 export type DrawGateOutcome =
   | { granted: true }
@@ -72,10 +87,12 @@ const supersedeCellRun = (
   runGenerations.set(cellId, (runGenerations.get(cellId) ?? 0) + 1)
 }
 
+// `reason` names why the runs stop, before or after their SQL is sent.
 export const abortCellRunsOnUnmount = (
   barrierControllers: Map<string, Set<AbortController>>,
   requestControllers: Map<string, AbortController[]>,
   runGenerations: Map<string, number>,
+  reason?: RunCancelReason,
 ): void => {
   const cellIds = new Set([
     ...barrierControllers.keys(),
@@ -83,29 +100,18 @@ export const abortCellRunsOnUnmount = (
   ])
   cellIds.forEach((cellId) => supersedeCellRun(runGenerations, cellId))
   barrierControllers.forEach((claims) => {
-    claims.forEach((controller) => controller.abort())
+    claims.forEach((controller) => controller.abort(reason))
   })
   requestControllers.forEach((controllers) => {
-    controllers.forEach((controller) => controller.abort())
+    controllers.forEach((controller) => controller.abort(reason))
   })
   barrierControllers.clear()
   requestControllers.clear()
 }
 
-const clearRunningCell = (
-  abortControllersRef: MutableRefObject<Map<string, AbortController[]>>,
-  autoFocusRef: MutableRefObject<Map<string, boolean>>,
-  setRunningCellIds: Dispatch<SetStateAction<Set<string>>>,
-  cellId: string,
-) => {
-  abortControllersRef.current.delete(cellId)
-  autoFocusRef.current.delete(cellId)
-  setRunningCellIds((prev) => {
-    const next = new Set(prev)
-    next.delete(cellId)
-    return next
-  })
-}
+// A pending frame can belong to either a first run or a refresh. Keep that
+// distinction on its execution, independently of whether Edit started it.
+type RunPresentation = "first-edit" | "first-other" | "refresh"
 
 const cancelledExecResult = (query: string): QueryExecResult => ({
   type: "error",
@@ -119,6 +125,17 @@ const cancelledExecResult = (query: string): QueryExecResult => ({
 type StatementLaunch =
   | { launched: true; exec: QueryExecResult }
   | { launched: false }
+
+const interruptedRunMessage = (
+  launch: StatementLaunch,
+  session: AuthSession,
+) => {
+  if (session.isCurrent()) return undefined
+  if (!launch.launched) {
+    return sessionEndedQueryMessage({ requestNotSent: true })
+  }
+  if (isSessionEnded(launch.exec)) return sessionEndedQueryMessage(launch.exec)
+}
 
 // The limiter rejects a queued statement when its signal aborts, before any
 // request exists. Only a launched statement can have reached the server, so
@@ -146,11 +163,7 @@ export const launchStatement = async (
 type Options = {
   bufferId: number
   cellsRef: MutableRefObject<NotebookCell[]>
-  executeSingle: (
-    sql: string,
-    signal?: AbortSignal,
-    limit?: number,
-  ) => Promise<QueryExecResult>
+  executorForRun: () => ExecuteSingle
   validateWithGlobals: (
     sql: string,
     signal?: AbortSignal,
@@ -173,7 +186,7 @@ type Options = {
 export const useCellExecution = ({
   bufferId,
   cellsRef,
-  executeSingle,
+  executorForRun,
   validateWithGlobals,
   updateCellResult,
   updateCell,
@@ -181,7 +194,16 @@ export const useCellExecution = ({
   setScriptSummary,
   onSnapshotPersisted,
 }: Options) => {
-  const [runningCellIds, setRunningCellIds] = useState<Set<string>>(new Set())
+  const [runningCells, setRunningCells] = useState<
+    Map<string, RunPresentation>
+  >(() => new Map())
+  const { runningCellIds, firstRunCellIds } = useMemo(() => {
+    const firstRunCellIds = new Set<string>()
+    for (const [cellId, presentation] of runningCells) {
+      if (presentation === "first-edit") firstRunCellIds.add(cellId)
+    }
+    return { runningCellIds: new Set(runningCells.keys()), firstRunCellIds }
+  }, [runningCells])
 
   const abortControllersRef = useRef<Map<string, AbortController[]>>(new Map())
 
@@ -192,6 +214,50 @@ export const useCellExecution = ({
   const runGenerationRef = useRef<Map<string, number>>(new Map())
 
   const autoFocusRef = useRef<Map<string, boolean>>(new Map())
+
+  const presentationByOwner = useRef(
+    new WeakMap<AbortController | AbortController[], RunPresentation>(),
+  )
+
+  // Prefer the newest validation claim over a previous request that's still
+  // unwinding. Either phase can finish without clearing the other's UI.
+  const publishRunningCell = useCallback((cellId: string) => {
+    let owner: AbortController | AbortController[] | undefined =
+      abortControllersRef.current.get(cellId)
+    barrierAbortsRef.current.get(cellId)?.forEach((claim) => {
+      owner = claim
+    })
+    const presentation = owner && presentationByOwner.current.get(owner)
+    setRunningCells((prev) => {
+      if (prev.get(cellId) === presentation) return prev
+      const next = new Map(prev)
+      if (presentation === undefined) next.delete(cellId)
+      else next.set(cellId, presentation)
+      return next
+    })
+  }, [])
+
+  const registerRequest = useCallback(
+    (
+      cellId: string,
+      controllers: AbortController[],
+      presentation: RunPresentation,
+    ) => {
+      presentationByOwner.current.set(controllers, presentation)
+      abortControllersRef.current.set(cellId, controllers)
+      publishRunningCell(cellId)
+    },
+    [publishRunningCell],
+  )
+
+  const clearRunningCell = useCallback(
+    (cellId: string) => {
+      abortControllersRef.current.delete(cellId)
+      autoFocusRef.current.delete(cellId)
+      publishRunningCell(cellId)
+    },
+    [publishRunningCell],
+  )
 
   // Persist a byte-capped copy of the cell's result so it survives tab-switch /
   // reload. One record per cell, restored by cell id alone.
@@ -238,6 +304,8 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      executeSingle: ExecuteSingle,
+      presentation: RunPresentation,
     ): Promise<CellRunOutcome> => {
       if (queries.length === 0) return { ok: false, superseded: false }
 
@@ -261,7 +329,7 @@ export const useCellExecution = ({
           once: true,
         })
       }
-      abortControllersRef.current.set(cellId, controllers)
+      registerRequest(cellId, controllers, presentation)
       autoFocusRef.current.set(cellId, true)
 
       const startTime = Date.now()
@@ -274,8 +342,6 @@ export const useCellExecution = ({
       updateCell(cellId, { result: initialCellResult })
 
       const finalResults = buildInitialScriptResults(queries)
-
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
 
       let successCount = 0
       let failedCount = 0
@@ -394,12 +460,7 @@ export const useCellExecution = ({
       } finally {
         externalSignal?.removeEventListener("abort", onExternalAbort)
         if (isCurrentRun()) {
-          clearRunningCell(
-            abortControllersRef,
-            autoFocusRef,
-            setRunningCellIds,
-            cellId,
-          )
+          clearRunningCell(cellId)
         }
       }
 
@@ -415,12 +476,13 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executeSingle,
       updateCell,
       updateCellResult,
       setScriptSummary,
       stampRunHistory,
       persistSnapshot,
+      registerRequest,
+      clearRunningCell,
     ],
   )
 
@@ -429,7 +491,11 @@ export const useCellExecution = ({
   // neither a pending claim nor an in-flight request. Cancel, delete and an
   // agent mode change reach a validating phase through the claim's signal.
   const claimBarrier = useCallback(
-    (cellId: string, externalSignal?: AbortSignal) => {
+    (
+      cellId: string,
+      externalSignal: AbortSignal | undefined,
+      presentation: RunPresentation,
+    ) => {
       const ac = new AbortController()
       const onExternalAbort = () => ac.abort(externalSignal?.reason)
       externalSignal?.addEventListener("abort", onExternalAbort, { once: true })
@@ -437,29 +503,24 @@ export const useCellExecution = ({
         barrierAbortsRef.current.get(cellId) ?? new Set<AbortController>()
       claims.add(ac)
       barrierAbortsRef.current.set(cellId, claims)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      presentationByOwner.current.set(ac, presentation)
+      publishRunningCell(cellId)
       return {
         signal: ac.signal,
         release: () => {
           externalSignal?.removeEventListener("abort", onExternalAbort)
           claims.delete(ac)
-          if (claims.size === 0) barrierAbortsRef.current.delete(cellId)
+          if (
+            claims.size === 0 &&
+            barrierAbortsRef.current.get(cellId) === claims
+          ) {
+            barrierAbortsRef.current.delete(cellId)
+          }
         },
       }
     },
-    [],
+    [publishRunningCell],
   )
-
-  const releaseIdleCell = useCallback((cellId: string) => {
-    if (barrierAbortsRef.current.has(cellId)) return
-    if (abortControllersRef.current.has(cellId)) return
-    setRunningCellIds((prev) => {
-      if (!prev.has(cellId)) return prev
-      const next = new Set(prev)
-      next.delete(cellId)
-      return next
-    })
-  }, [])
 
   // Parallel run for refreshable (non-write) cells: every DQL statement
   // launches at once through the shared limiter; an invalid statement is
@@ -473,6 +534,8 @@ export const useCellExecution = ({
       externalSignal: AbortSignal | undefined,
       expectFullValue: boolean,
       valueAtRunStart: string,
+      executeSingle: ExecuteSingle,
+      presentation: RunPresentation,
     ): Promise<CellRunOutcome> => {
       const prior = abortControllersRef.current.get(cellId)
       prior?.forEach((c) => c.abort("superseded" satisfies RunCancelReason))
@@ -493,7 +556,7 @@ export const useCellExecution = ({
           once: true,
         })
       }
-      abortControllersRef.current.set(cellId, controllers)
+      registerRequest(cellId, controllers, presentation)
       autoFocusRef.current.set(cellId, false)
 
       const startTime = Date.now()
@@ -505,10 +568,11 @@ export const useCellExecution = ({
         },
       })
       const finalResults = buildInitialScriptResults(queries)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
 
       let failedCount = 0
       let cancelledCount = 0
+      let sessionEndedError: string | undefined
+      const session = authSessionState.capture()
       const runSucceeded = () => failedCount === 0 && cancelledCount === 0
       const cancelStatement = (index: number, sql: string) => {
         cancelledCount++
@@ -541,7 +605,12 @@ export const useCellExecution = ({
               perQuery.signal,
               sql,
             )
-            if (!isCurrentRun()) return
+            if (!isCurrentRun()) {
+              if (queries.length === 1) {
+                sessionEndedError = interruptedRunMessage(launch, session)
+              }
+              return
+            }
             if (!launch.launched) {
               cancelStatement(index, sql)
               return
@@ -563,6 +632,7 @@ export const useCellExecution = ({
             ok: runSucceeded(),
             superseded: true,
             cancelled: cancellationOf(controllers),
+            ...(sessionEndedError && { sessionEndedError }),
           }
         }
         const liveCell = cellsRef.current.find((c) => c.id === cellId)
@@ -614,12 +684,7 @@ export const useCellExecution = ({
       } finally {
         externalSignal?.removeEventListener("abort", onExternalAbort)
         if (isCurrentRun()) {
-          clearRunningCell(
-            abortControllersRef,
-            autoFocusRef,
-            setRunningCellIds,
-            cellId,
-          )
+          clearRunningCell(cellId)
         }
       }
 
@@ -635,12 +700,13 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
-      executeSingle,
       updateCell,
       updateCellResult,
       setScriptSummary,
       stampRunHistory,
       persistSnapshot,
+      registerRequest,
+      clearRunningCell,
     ],
   )
 
@@ -651,6 +717,7 @@ export const useCellExecution = ({
       externalSignal?: AbortSignal,
       expectFullValue: boolean = false,
       gate?: RunCellGate,
+      fromEdit = false,
     ): Promise<CellRunOutcome> => {
       const notRun: CellRunOutcome = { ok: false, superseded: false }
       const cell = cellsRef.current.find((c) => c.id === cellId)
@@ -676,11 +743,27 @@ export const useCellExecution = ({
 
       // The run claims the cell before the barrier: the attribution baseline
       // is the gesture-time value, and the claim keeps the running window open
-      // while the run is still validating.
+      // while the run is still validating. A replacement inherits a pending
+      // frame's provenance, not its predecessor's Edit/agent presentation.
       const valueAtRunStart = cell.value
-      const claim = claimBarrier(cellId, externalSignal)
+      const priorControllers = abortControllersRef.current.get(cellId)
+      const priorPresentation =
+        priorControllers && presentationByOwner.current.get(priorControllers)
+      const firstFrame =
+        cell.result == null ||
+        (hasPendingResult(cell.result) &&
+          priorPresentation !== undefined &&
+          priorPresentation !== "refresh")
+      const presentation: RunPresentation = firstFrame
+        ? fromEdit
+          ? "first-edit"
+          : "first-other"
+        : "refresh"
+      // Every statement of the run is sent with the variables read here.
+      const executeSingle = executorForRun()
+      const claim = claimBarrier(cellId, externalSignal, presentation)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
-        releaseIdleCell(cellId)
+        publishRunningCell(cellId)
         return outcome
       }
 
@@ -711,7 +794,12 @@ export const useCellExecution = ({
         })
       }
       if (barrier.action === "denied") {
-        return bail({ ok: false, superseded: false, denied: barrier.reason })
+        return bail({
+          ok: false,
+          superseded: false,
+          denied: barrier.reason,
+          deniedCode: barrier.code,
+        })
       }
       if (barrier.action === "skipped") {
         return bail({ ok: false, superseded: false, skipped: barrier.reason })
@@ -730,6 +818,8 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          executeSingle,
+          presentation,
         )
       }
       if (queries.length > 1) {
@@ -739,6 +829,8 @@ export const useCellExecution = ({
           externalSignal,
           expectFullValue,
           valueAtRunStart,
+          executeSingle,
+          presentation,
         )
       }
 
@@ -754,7 +846,7 @@ export const useCellExecution = ({
       externalSignal?.addEventListener("abort", onExternalAbort, {
         once: true,
       })
-      abortControllersRef.current.set(cellId, [ac])
+      registerRequest(cellId, [ac], presentation)
 
       // Record the parsed statement, never the raw cell text: display and
       // carryover attach results by statement content, and comments around the
@@ -767,7 +859,7 @@ export const useCellExecution = ({
       }
       updateCell(cellId, { result: runningResult })
 
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      const session = authSessionState.capture()
       try {
         const launch = await launchStatement(
           () => executeSingle(queryText, ac.signal, NOTEBOOK_ROW_CAP),
@@ -777,10 +869,12 @@ export const useCellExecution = ({
         const ok = launch.launched && launch.exec.type !== "error"
         // A newer run (or a cancel) superseded this one; don't write its result.
         if (!isCurrentRun()) {
+          const sessionEndedError = interruptedRunMessage(launch, session)
           return {
             ok,
             superseded: true,
             cancelled: cancellationOf([ac]),
+            ...(sessionEndedError && { sessionEndedError }),
           }
         }
         if (launch.launched) publishSchemaIfMutating(launch.exec)
@@ -821,23 +915,22 @@ export const useCellExecution = ({
       } finally {
         externalSignal?.removeEventListener("abort", onExternalAbort)
         if (isCurrentRun()) {
-          clearRunningCell(
-            abortControllersRef,
-            autoFocusRef,
-            setRunningCellIds,
-            cellId,
-          )
+          clearRunningCell(cellId)
         }
       }
     },
     [
       cellsRef,
-      executeSingle,
+      executorForRun,
       validateWithGlobals,
       updateCell,
       runScript,
       runParallel,
       persistSnapshot,
+      claimBarrier,
+      publishRunningCell,
+      registerRequest,
+      clearRunningCell,
     ],
   )
 
@@ -857,14 +950,17 @@ export const useCellExecution = ({
       const target = cell.result.results[index]
       if (!target || !target.query.trim()) return notCommitted
       const sql = target.query
+      const executeSingle = executorForRun()
+      const session = authSessionState.capture()
+      const startedAt = performance.now()
+      let executionOutcome: NotebookExecutionOutcome = "not_started"
 
       const isCurrentRun = beginCellRun(runGenerationRef.current, cellId)
       const controllers = abortControllersRef.current.get(cellId) ?? []
       controllers[index]?.abort()
       const ac = new AbortController()
       controllers[index] = ac
-      abortControllersRef.current.set(cellId, controllers)
-      setRunningCellIds((prev) => new Set(prev).add(cellId))
+      registerRequest(cellId, controllers, "refresh")
 
       updateCellResult(cellId, index, { type: "running", query: sql })
 
@@ -885,31 +981,49 @@ export const useCellExecution = ({
             error: "Cancelled by user",
           }
         }
-        if (ac.signal.aborted || !isCurrentRun()) return notCommitted
+        if (ac.signal.aborted || !isCurrentRun()) {
+          executionOutcome = ac.signal.aborted ? "cancelled" : "superseded"
+          return notCommitted
+        }
         publishSchemaIfMutating(execResult)
         const liveCell = cellsRef.current.find((c) => c.id === cellId)
-        if (!liveCell?.result) return notCommitted
+        if (!liveCell?.result) {
+          executionOutcome = "unverified"
+          return notCommitted
+        }
+        executionOutcome = execResult.requestNotSent
+          ? "unverified"
+          : execResult.type === "error"
+            ? "error"
+            : "success"
         updateCellResult(cellId, index, singleResultFromExec(execResult, sql))
         stampRunHistory(cellId)
         persistSnapshot(cellId)
         return { committed: true, ok: execResult.type !== "error" }
       } finally {
-        if (isCurrentRun()) {
-          clearRunningCell(
-            abortControllersRef,
-            autoFocusRef,
-            setRunningCellIds,
+        if (session.isCurrent())
+          trackNotebookExecution({
+            notebookId: bufferId,
             cellId,
-          )
+            mode: "grid",
+            trigger: "manual_refresh",
+            outcome: executionOutcome,
+            durationMs: performance.now() - startedAt,
+          })
+        if (isCurrentRun()) {
+          clearRunningCell(cellId)
         }
       }
     },
     [
+      bufferId,
       cellsRef,
-      executeSingle,
+      executorForRun,
       updateCellResult,
       stampRunHistory,
       persistSnapshot,
+      registerRequest,
+      clearRunningCell,
     ],
   )
 
@@ -926,7 +1040,11 @@ export const useCellExecution = ({
       if (!cell || cell.type === "markdown") return { granted: false }
       const valueAtStart = cell.value
       const modeAtStart = cell.mode
-      const claim = claimBarrier(cellId, externalSignal)
+      const claim = claimBarrier(
+        cellId,
+        externalSignal,
+        cell.result == null ? "first-edit" : "refresh",
+      )
       let decision: PermissionDecision
       try {
         decision = await requireAllDQL(valueAtStart, (stmt) =>
@@ -937,7 +1055,7 @@ export const useCellExecution = ({
         )
       } finally {
         claim.release()
-        releaseIdleCell(cellId)
+        publishRunningCell(cellId)
       }
       if (claim.signal.aborted || externalSignal?.aborted) {
         return { granted: false }
@@ -949,7 +1067,7 @@ export const useCellExecution = ({
       }
       return { granted: true }
     },
-    [cellsRef, claimBarrier, releaseIdleCell, validateWithGlobals],
+    [cellsRef, claimBarrier, publishRunningCell, validateWithGlobals],
   )
 
   // Silently discard an in-flight run: no cancelled markers, no snapshot
@@ -964,14 +1082,9 @@ export const useCellExecution = ({
       // Supersede the in-flight run so its late resolution can't write back
       supersedeCellRun(runGenerationRef.current, cellId)
       controllers.forEach((ac) => ac.abort(reason))
-      clearRunningCell(
-        abortControllersRef,
-        autoFocusRef,
-        setRunningCellIds,
-        cellId,
-      )
+      clearRunningCell(cellId)
     },
-    [],
+    [clearRunningCell],
   )
 
   const cancelCell = useCallback((cellId: string, reason?: RunCancelReason) => {
@@ -1043,24 +1156,28 @@ export const useCellExecution = ({
     // Supersede before aborting so both validation- and request-phase
     // continuations bail instead of launching after teardown or overwriting
     // the cell's last good snapshot with an abort result.
-    const abortRuns = () =>
+    const abortRuns = (reason?: RunCancelReason) =>
       abortCellRunsOnUnmount(
         barrierControllersMap,
         controllersMap,
         runGenerations,
+        reason,
       )
     // Session end aborts every request before React runs this cleanup, so
     // the aborted results would still count as current runs. Supersede them
     // as soon as the session ends instead.
-    const stopOnSessionEnd = authSessionState.beforeEnd(abortRuns)
+    const stopOnSessionEnd = authSessionState.beforeEnd(() => abortRuns())
+    // The unmount names why the notebook went away: its tab's deletion or
+    // archive when one was noted, or else the user leaving it.
     return () => {
       stopOnSessionEnd()
-      abortRuns()
+      abortRuns(openNotebookEndReason(bufferId))
     }
-  }, [])
+  }, [bufferId])
 
   return {
     runningCellIds,
+    firstRunCellIds,
     isCellRunning: (cellId: string) => abortControllersRef.current.has(cellId),
     runCell,
     validateForDraw,

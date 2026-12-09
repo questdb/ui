@@ -2,11 +2,12 @@
 import React, { useEffect, useState } from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
-import { renderComponent } from "../../../src/test/component"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { Button } from "../../../src/components/Button"
 import { db } from "../../../src/store/db"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
+import { QueryExecutionManager } from "../../../src/utils/questdb"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import {
   NotebookProvider,
@@ -23,7 +24,10 @@ import { getRenderReport } from "../../../src/scenes/Editor/Notebook/renderRepor
 import { getController } from "../../../src/utils/notebooks/notebookController"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer: () => Promise.resolve() }),
+  useEditor: () => ({
+    updateBuffer: () => Promise.resolve(),
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -124,9 +128,10 @@ it.each(["SQL", "binding", "held binding"])(
       }
     })
     const context = {
+      questExecution: new QueryExecutionManager(),
       quest: { queryRaw, validateQuery, abort: noop },
     } as unknown as React.ContextType<typeof QuestContext>
-    renderComponent(
+    renderWithRedux(
       <QuestContext.Provider value={context}>
         <NotebookProvider
           bufferId={bufferId}
@@ -268,9 +273,10 @@ it("keeps inspection waiting for the renderer and reports a chart code download 
     }),
   })
   const context = {
+    questExecution: new QueryExecutionManager(),
     quest: { queryRaw, validateQuery, abort: noop },
   } as unknown as React.ContextType<typeof QuestContext>
-  renderComponent(
+  renderWithRedux(
     <QuestContext.Provider value={context}>
       <NotebookProvider
         bufferId={bufferId}

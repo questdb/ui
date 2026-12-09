@@ -143,12 +143,10 @@ auth/SSO, Monaco.
 - **Feature changes:** for a `feat` PR (its title type), or without a PR a
   `feat/…` branch, Agent 18 always runs at levels 1-3, inside the cap (it's one of the 3).
 - **Level 3** uses Cypress (rung 5) only when a lower rung cannot decide,
-  and headed Chrome (rung 6) only when needed and `--headed` is set. Agent 1
-  always; Agent 18 when the change alters what a user sees, reads or does;
-  Agent 12 for out-of-diff consumers; Agents 2-8, 10, 11, 14, 15 when their
-  domain is touched; Agent 9 when production behavior changes; Agents 16, 17
-  for changed tests or a fix claim; Agent 13 when a separate adversarial pass
-  is warranted. Depth comes from evidence, not agent count.
+  and headed Chrome (rung 6) only when needed and `--headed` is set.
+  Depth comes from producer and reachability evidence and independent
+  falsification, not from agent count. Never fill unused slots just to
+  reach the cap.
 
 Open with "Reviewing <target> at level <N> with <model>, thinking <level>,
 review-pr 2.0". Use client-reported model and effort; if not available say
@@ -180,8 +178,10 @@ below. Give source and artifact paths as absolute paths; read pinned
 scratch source, not the user's working tree or a moving branch. Never give
 out the private history directory or preload earlier role context.
 
-- **Step 3 discovery:** one static read-only agent per selected role; no
-  probes or edits. Give the saved diff, title and body, 2.4 verdicts,
+- **Step 3 discovery:** one static read-only agent per role selected under
+  "Review level"; no probes or edits. Queue selected roles that do not fit
+  the simultaneous leaf limit and launch them as slots free up. Give the
+  saved diff, title and body, 2.4 verdicts,
   `<RV>/surface.md`, the full Known bug classes, role text and discovery
   directive; Agent 13 gets only its narrower inputs, no map or PR body.
   Give Agent 9 the Vitest coverage after `<RV>/test-run.exit` exists.
@@ -616,8 +616,9 @@ For base and probe worktrees, link `node_modules` from `$RV/head` if their
 
 ## Step 3: Change-specific candidate discovery
 
-Launch only roles whose domain the change materially touches, within the
-level's cap. Agent count is never evidence. Inputs: "Native review agents".
+Select discovery roles using the pool, required roles and priorities in
+"Review level". The cap is the total selected for this review, not a
+concurrency limit. Inputs: "Native review agents".
 
 ### Candidate-discovery directive (applies to all agents)
 
@@ -830,9 +831,9 @@ or hook plus its callers up two levels) and answer:
 
 Output per callsite, not per failure mode: SAFE / CANDIDATE /
 INSUFFICIENT_EVIDENCE. A CANDIDATE is an atomic hypothesis for Step 3b; it has
-no severity yet. Select this role whenever changed symbols have meaningful
-out-of-diff consumers: small diffs to widely used symbols have the largest
-blast radius.
+no severity yet. This role applies when a changed contract puts meaningful
+out-of-diff consumers at risk. Use the Agent 12 vs. 15 priority in
+"Review level" when slots are limited.
 
 **Agent 13 — Fresh-context adversarial.** Receives ONLY the diff and changed
 file names (no maps, checklist or PR body) and one instruction: "generate a
@@ -871,7 +872,8 @@ and Unicode, dependencies; snapshot caps, truncated snapshots never shown
 complete, snapshot bindings equal its rows'; import/export versioning, round
 trip and duplicate identity; layout persistence; **a full redraw keeps view
 state** (zoom, pan, legend, scroll) across refresh, theme change and
-remount.
+remount. Select for a material notebook engine change, not for its file
+path alone. Use the Agent 12 vs. 15 priority in "Review level".
 
 **Agents 16-17** run only for changed test code or a fix claim; they get the
 diff, the surface map and 2.5e. Tests are not second-class code.

@@ -52,6 +52,7 @@ type Props = {
   cellId: string
   references?: ChartReference[]
   visual: VisualConfig
+  freshness?: React.ReactNode
   reportSource?: VisualReportSource
   statements: (StatementRows | null)[]
   statementErrors?: (string | null)[]
@@ -71,6 +72,7 @@ export const VisualCanvas = ({
   bufferId,
   cellId,
   visual,
+  freshness,
   reportSource,
   references,
   statements,
@@ -145,72 +147,82 @@ export const VisualCanvas = ({
 
   if (outcome.status !== "drawn" || !read)
     return <DrawOutcomePane outcome={outcome} />
-  switch (read.kind) {
-    case "stat":
-      return (
-        <StatTiles
-          read={read.read}
-          visual={visual}
-          formats={formats}
-          queriesKey={queriesKey}
-          selectedValue={click ? clickVariableValue : undefined}
-          pickLiteral={pickable}
-          onSelect={select}
-        />
-      )
-    case "orderBook":
-      return (
-        <OrderBook
-          read={read.read}
-          formats={formats}
-          animateDigits={visual.animateDigits}
-          queriesKey={queriesKey}
-          pickLiteral={pickable}
-          onSelect={select}
-        />
-      )
-    case "bullet":
-      return <Bullets read={read.read} visual={visual} formats={formats} />
-    case "planTree":
-      return (
-        <PlanTree tree={read.tree} scope={zoomScope} isFocused={isFocused} />
-      )
-    case "uptime":
-      return (
-        <UptimeBars
-          read={read.read}
-          visual={visual}
-          pickLiteral={pickable}
-          onSelect={select}
-        />
-      )
-    case "echarts": {
-      const chart = (
-        <Fill>
-          <ChartRenderer
-            option={read.option}
-            isFocused={isFocused}
-            animate={!live}
-            zoomScope={zoomScope}
-            zoomable={false}
-            fit={visual.type === "gauge" ? fitGauge : true}
-            events={events}
-            onInstance={handleInstance}
+  const shown = () => {
+    switch (read.kind) {
+      case "stat":
+        return (
+          <StatTiles
+            read={read.read}
+            visual={visual}
+            formats={formats}
+            queriesKey={queriesKey}
+            selectedValue={click ? clickVariableValue : undefined}
+            pickLiteral={pickable}
+            onSelect={select}
           />
-        </Fill>
-      )
-      const warning =
-        visual.type === "map" &&
-        outcome.problems.find((p) => p.severity === "warning")
-      return visual.type === "map" || read.guideWarnings.length > 0 ? (
-        <ChartWithNotice>
-          <GuideWarnings messages={read.guideWarnings} />
-          {warning && <CountryMatchStatus warning message={warning.message} />}
-          {chart}
-        </ChartWithNotice>
-      ) : (
-        chart
-      )
+        )
+      case "orderBook":
+        return (
+          <OrderBook
+            read={read.read}
+            formats={formats}
+            animateDigits={visual.animateDigits}
+            queriesKey={queriesKey}
+            pickLiteral={pickable}
+            onSelect={select}
+          />
+        )
+      case "bullet":
+        return <Bullets read={read.read} visual={visual} formats={formats} />
+      case "planTree":
+        return (
+          <PlanTree tree={read.tree} scope={zoomScope} isFocused={isFocused} />
+        )
+      case "uptime":
+        return (
+          <UptimeBars
+            read={read.read}
+            visual={visual}
+            pickLiteral={pickable}
+            onSelect={select}
+          />
+        )
+      case "echarts": {
+        const chart = (
+          <Fill>
+            <ChartRenderer
+              option={read.option}
+              isFocused={isFocused}
+              animate={!live}
+              zoomScope={zoomScope}
+              zoomable={false}
+              fit={visual.type === "gauge" ? fitGauge : true}
+              events={events}
+              onInstance={handleInstance}
+            />
+          </Fill>
+        )
+        const warning =
+          visual.type === "map" &&
+          outcome.problems.find((p) => p.severity === "warning")
+        return visual.type === "map" || read.guideWarnings.length > 0 ? (
+          <ChartWithNotice>
+            <GuideWarnings messages={read.guideWarnings} />
+            {warning && (
+              <CountryMatchStatus warning message={warning.message} />
+            )}
+            {chart}
+          </ChartWithNotice>
+        ) : (
+          chart
+        )
+      }
     }
   }
+  return (
+    <>
+      {(read.kind !== "echarts" || chartInstance) && freshness}
+      {shown()}
+    </>
+  )
 }

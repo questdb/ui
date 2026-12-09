@@ -84,6 +84,7 @@ vi.mock("./cells/useChartLoading", () => ({
 }))
 vi.mock("./NotebookProvider", () => ({
   useNotebookBufferId: () => 607,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => ({}),
   useNotebookActions: () => ({
     setVariableValues: () => undefined,

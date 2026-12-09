@@ -35,6 +35,12 @@ import type { QueryRawResult } from "../../../utils/questdb"
 import { Type } from "../../../utils/questdb"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { useChartQuery } from "./useChartQuery"
+import type { TransferQuery } from "../../../utils/notebooks/notebookTransfer"
+
+export type ResultChartTransfer = {
+  seed: ResultChartData
+  query: TransferQuery
+}
 
 type ResultChartData = Extract<QueryRawResult, { type: Type.DQL }>
 
@@ -45,6 +51,7 @@ type Props = {
   result: ResultChartData | null
   visible: boolean
   onResetZoomFocus: () => void
+  onTransferChange?: (value: ResultChartTransfer | undefined) => void
 }
 
 type SavedConfig = {
@@ -164,6 +171,7 @@ export const ResultChart: React.FC<Props> = ({
   result,
   visible,
   onResetZoomFocus,
+  onTransferChange,
 }) => {
   const chartQuery = useChartQuery({ seed: result, enabled: visible })
   // The chart code loads while the chart's query runs, not after it.
@@ -246,6 +254,37 @@ export const ResultChart: React.FC<Props> = ({
     chartResult !== null &&
     chartResult.dataset.length > 0 &&
     hasSeries
+
+  useEffect(() => {
+    onTransferChange?.(
+      canDraw &&
+        chartResult &&
+        result &&
+        chartQuery.status === "ready" &&
+        resolution
+        ? {
+            seed: result,
+            query: {
+              sql: chartResult.query,
+              chartConfig: resolution.effectiveConfig,
+              result: {
+                ...chartResult,
+                type: "dql",
+                fetchedAt: chartQuery.fetchedAt,
+              },
+            },
+          }
+        : undefined,
+    )
+  }, [
+    canDraw,
+    chartResult,
+    result,
+    resolution,
+    chartQuery.status,
+    chartQuery.status === "ready" ? chartQuery.fetchedAt : undefined,
+    onTransferChange,
+  ])
 
   useEffect(() => {
     if (
@@ -347,6 +386,7 @@ export const ResultChart: React.FC<Props> = ({
             <LazyChartRenderer
               option={option}
               zoomScope={zoomScope}
+              zoomGestures
               animateEntry={false}
             />
           </ChartSuspense>

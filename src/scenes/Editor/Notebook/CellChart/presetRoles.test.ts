@@ -59,6 +59,48 @@ const clickWrites = (
   return written[0]?.v
 }
 
+it("reports the SQL indexes producing preset series, ignoring guide-only statements", () => {
+  // Given an overlay with two plotted queries and a query-backed guide.
+  const cols = [col("ts", "TIMESTAMP"), col("value", "DOUBLE")]
+  const data = [["2026-05-02T00:00:00Z", 8]]
+  const chart = {
+    xColumn: "ts",
+    queries: [
+      { type: "line", yColumns: ["value"] },
+      { type: "line", yColumns: ["value"] },
+    ],
+    references: [
+      { type: "line", axis: "x", kind: "time", source: 2, value: "ts" },
+    ],
+  } as const
+  const configured = {
+    ...chart,
+    queries: chart.queries.map((q) => ({ ...q, yColumns: [...q.yColumns] })),
+    references: [...chart.references],
+  }
+  const queries = ["a", "b", "guide"]
+  const results = queries.map((query, statementIndex) => ({
+    type: "dql" as const,
+    columns: cols,
+    dataset: data,
+    query,
+    count: 1,
+    statementIndex,
+  }))
+  const plotted: number[] = []
+  // When the renderer config is built for the combined chart.
+  presetDraw({
+    results,
+    statementErrors: undefined,
+    resolution: resolveDraw(queries, results, configured),
+    config: configured,
+    formats: {},
+    context: { onPlottedQuery: (index) => plotted.push(index) },
+  })
+  // Then the guide is excluded from the chart's result freshness.
+  expect(plotted).toEqual([0, 1])
+})
+
 describe("preset chart interactions", () => {
   it("keeps the unplotted bound field on each numeric range bar", () => {
     const bars = query({

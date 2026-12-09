@@ -270,6 +270,10 @@ const editedPresetOf = (draft: DrawDraft, tabs: QueryTab[]): ChartConfig => {
   )
   const next = { ...savedChart, queries: authorQueries(draft) }
   if (chart.xColumn !== initialChart.xColumn) next.xColumn = chart.xColumn
+  if (chart.fitXAxisToData !== initialChart.fitXAxisToData) {
+    if (chart.fitXAxisToData) next.fitXAxisToData = true
+    else delete next.fitXAxisToData
+  }
   if (chart.leftAxis !== initialChart.leftAxis) next.leftAxis = chart.leftAxis
   if (chart.rightAxis !== initialChart.rightAxis)
     next.rightAxis = chart.rightAxis

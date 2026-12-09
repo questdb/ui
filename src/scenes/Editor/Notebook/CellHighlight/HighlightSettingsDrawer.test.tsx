@@ -18,6 +18,7 @@ import {
   CellOverlayProvider,
   CellOverlaySlot,
 } from "../settingsDrawer/CellOverlayContext"
+import { hasOpenModalIn } from "../cellEditing/cellShortcut"
 
 const configuration = {
   identityColumns: ["k"],
@@ -840,3 +841,18 @@ it.each(["pointer", "keyboard", "typed"])(
     expect(trigger).toHaveTextContent("v, k")
   },
 )
+
+describe("highlight settings drawer", () => {
+  it("is a modal of its cell, which stops the cell's shortcuts", async () => {
+    // Given
+    const { container } = renderComponent(<Fixture onSave={vi.fn()} />)
+    expect(hasOpenModalIn(container)).toBe(false)
+
+    // When
+    fireEvent.click(screen.getByRole("button", { name: "Grid settings" }))
+    await screen.findByRole("dialog")
+
+    // Then
+    expect(hasOpenModalIn(container)).toBe(true)
+  })
+})

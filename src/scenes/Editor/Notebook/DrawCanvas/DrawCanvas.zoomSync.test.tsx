@@ -17,6 +17,7 @@ import { DrawCanvas } from "./index"
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 909,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => ({
     chartSync: { crosshair: "off", zoom: true },
   }),

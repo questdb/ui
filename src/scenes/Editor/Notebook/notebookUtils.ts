@@ -1,3 +1,4 @@
+import type { RunDenialCode } from "../../../utils/tools/permissions"
 import { normalizeVariables } from "./declareUtils"
 import isEqual from "lodash.isequal"
 import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
@@ -21,6 +22,7 @@ import type {
   CellType,
   ErrorQueryResult,
   NotebookCell,
+  NotebookMode,
   NotebookSettings,
   NotebookVariable,
   NotebookViewState,
@@ -35,6 +37,7 @@ import {
   exceedsCellNameLimit,
 } from "../../../store/notebook"
 import { sanitizeForPromptContext } from "../../../utils/ai/sanitizeForPromptContext"
+import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { sqlHash } from "../../../utils/sqlHash"
 import {
@@ -206,9 +209,16 @@ export type CellToolbarMenuFlags = {
   showMoveUp: boolean
   showMoveDown: boolean
   showDuplicate: boolean
+  showCopy: boolean
+  showCut: boolean
+  showPaste: boolean
   showDelete: boolean
-  groupAHasItems: boolean
-  groupBHasItems: boolean
+  // A divider follows a group of items only when an item comes after it,
+  // so the menu never starts, ends or doubles with one.
+  dividerAfterGroupA: boolean
+  dividerAfterGroupB: boolean
+  // At least one item shows; the toolbar renders its ⋮ trigger only then.
+  menuHasItems: boolean
 }
 
 // Which items the "more actions" menu shows. An item appears only when it is
@@ -217,7 +227,11 @@ export type CellToolbarMenuFlags = {
 // disabled/greyed action. The compact tier has no inline view controls, so the
 // menu carries the same three controls the wider tiers show in the header:
 // the table/chart segments and the editor toggle, as checkable items.
-// Markdown cells (no run/draw views) keep just the move/duplicate/delete items.
+// Markdown cells (no run/draw views) keep just the move and edit items.
+// An edit item that adds or removes cells appears only while the notebook
+// stays within its bounds: at least one cell, at most MAX_NOTEBOOK_CELLS.
+// `copiedCellCount` is the number of cells a paste would add, 0 when none.
+// An archived notebook's `preview` is never saved, so it has no edit items.
 export const cellToolbarMenuFlags = (params: {
   tier: CellToolbarTier
   view: CellView
@@ -227,6 +241,8 @@ export const cellToolbarMenuFlags = (params: {
   isGridMode: boolean
   cellIndex: number
   totalCells: number
+  copiedCellCount: number
+  preview: boolean
 }): CellToolbarMenuFlags => {
   const {
     tier,
@@ -237,6 +253,8 @@ export const cellToolbarMenuFlags = (params: {
     isGridMode,
     cellIndex,
     totalCells,
+    copiedCellCount,
+    preview,
   } = params
   const isCompact = tier === "compact"
   const isChartView = view === "chart"
@@ -257,8 +275,34 @@ export const cellToolbarMenuFlags = (params: {
   const showHighlightSettings = hasResultGrid
   const showMoveUp = !isGridMode && cellIndex > 0
   const showMoveDown = !isGridMode && cellIndex < totalCells - 1
-  const showDuplicate = totalCells < MAX_NOTEBOOK_CELLS
-  const showDelete = totalCells > 1
+  const canEditCells = !preview
+  const showDuplicate = canEditCells && totalCells < MAX_NOTEBOOK_CELLS
+  // The wider tiers show Copy as a toolbar button.
+  const showCopy = canEditCells && isCompact
+  // Cut and Delete remove the cell, and a notebook keeps its only cell.
+  const canRemoveCell = canEditCells && totalCells > 1
+  const showCut = canRemoveCell
+  const showDelete = canRemoveCell
+  const showPaste =
+    canEditCells &&
+    copiedCellCount > 0 &&
+    totalCells + copiedCellCount <= MAX_NOTEBOOK_CELLS
+
+  const groupAHasItems = showViewTable || showViewChart || showEditorToggleItem
+  const groupBHasItems =
+    showResetZoom ||
+    showAutoRefreshItem ||
+    showRefreshItem ||
+    showChartSettings ||
+    showHighlightSettings
+  const groupCHasItems =
+    showMoveUp ||
+    showMoveDown ||
+    showDuplicate ||
+    showCopy ||
+    showCut ||
+    showPaste ||
+    showDelete
 
   return {
     showViewTable,
@@ -272,14 +316,13 @@ export const cellToolbarMenuFlags = (params: {
     showMoveUp,
     showMoveDown,
     showDuplicate,
+    showCopy,
+    showCut,
+    showPaste,
     showDelete,
-    groupAHasItems: showViewTable || showViewChart || showEditorToggleItem,
-    groupBHasItems:
-      showResetZoom ||
-      showAutoRefreshItem ||
-      showRefreshItem ||
-      showChartSettings ||
-      showHighlightSettings,
+    dividerAfterGroupA: groupAHasItems && (groupBHasItems || groupCHasItems),
+    dividerAfterGroupB: groupBHasItems && groupCHasItems,
+    menuHasItems: groupAHasItems || groupBHasItems || groupCHasItems,
   }
 }
 
@@ -403,6 +446,18 @@ export const MOUNTED_MID_RUN_NOTE =
   "the result was not recorded. Call get_notebook_state to see the current " +
   "cell state, and verify before re-running anything with side effects."
 
+// How the agent's own tab tools open a notebook: an activation, or the removal
+// of the active tab, after which the console opens the next one.
+export const AGENT_OPENING_WAYS =
+  "by switching to it, or by closing or deleting the active tab, which " +
+  "opened it next"
+
+export const AGENT_OPENED_MID_RUN_NOTE =
+  "Run completed, but the agent opened this notebook while it was running " +
+  `(${AGENT_OPENING_WAYS}), so the result was not recorded. Call ` +
+  "get_notebook_state to see the current cell state, and verify before " +
+  "re-running anything with side effects."
+
 export const USER_CHANGED_MID_RUN_NOTE =
   "Run completed, but the user changed this notebook while it was running, so " +
   "the result was not recorded. Call get_notebook_state to see the current " +
@@ -446,9 +501,11 @@ export type CellRunOutcome = {
   // Why a cancelled run stopped. With notStarted it was stopped before any
   // SQL launched; otherwise the result was discarded at commit.
   cancelled?: RunCancellation
+  sessionEndedError?: string
   // Barrier decisions for gated (agent) runs: a permission denial or an
   // auto-run write skip. Nothing executed when either is set.
   denied?: string
+  deniedCode?: RunDenialCode
   skipped?: string
   // The result THIS run produced, set only when it committed. Consumers that
   // report the run's output must read this instead of cell.result — a draw
@@ -522,17 +579,31 @@ export const stripCellResults = (cells: NotebookCell[]): NotebookCell[] =>
     return persisted
   })
 
-export const buildPersistPayload = (
+// Default display state is left out, so a notebook nobody switched to Preview
+// or Fullscreen keeps the document shape it had before either existed.
+// The maximized cell is shared by both modes, but Preview shows a maximized
+// Markdown cell at its normal size: there is nothing to read more of.
+export const shownMaximizedCell = (
   cells: NotebookCell[],
-  focusedCellId: string | null,
   maximizedCellId: string | null,
-  settings: NotebookViewState["settings"],
-): NotebookViewState => ({
+  notebookMode: NotebookMode,
+): NotebookCell | undefined =>
+  maximizedCellId === null
+    ? undefined
+    : cells.find(
+        (cell) =>
+          cell.id === maximizedCellId &&
+          (notebookMode === "edit" || cell.type !== "markdown"),
+      )
+
+export const buildPersistPayload = (parts: ViewParts): NotebookViewState => ({
   formatVersion: NOTEBOOK_FORMAT_VERSION,
-  cells: stripCellResults(cells),
-  focusedCellId: focusedCellId ?? undefined,
-  maximizedCellId: maximizedCellId ?? undefined,
-  settings,
+  cells: stripCellResults(parts.cells),
+  focusedCellId: parts.focusedCellId ?? undefined,
+  maximizedCellId: parts.maximizedCellId ?? undefined,
+  notebookMode: parts.notebookMode === "preview" ? "preview" : undefined,
+  fullscreen: parts.fullscreen ? true : undefined,
+  settings: parts.settings,
 })
 
 type MergeLayoutOptions = {
@@ -607,7 +678,7 @@ export const upsertCellLayout = (
 
 // Identity-preserving so React.memo'd siblings skip re-render when one
 // cell is added or removed.
-const reindex = (cells: NotebookCell[]): NotebookCell[] =>
+export const reindexCells = (cells: NotebookCell[]): NotebookCell[] =>
   cells.map((c, i) => (c.position === i ? c : { ...c, position: i }))
 
 export const insertCell = (
@@ -634,7 +705,144 @@ export const insertCell = (
       : { ...created, topHeight: topHeightForSql(created.value) }
   const next = [...cells]
   next.splice(insertIndex, 0, newCell)
-  return reindex(next)
+  return reindexCells(next)
+}
+
+export const insertCellsAfter = (
+  cells: NotebookCell[],
+  afterCellId: string | undefined,
+  inserted: NotebookCell[],
+): NotebookCell[] => {
+  const insertIndex =
+    afterCellId !== undefined
+      ? cells.findIndex((c) => c.id === afterCellId) + 1
+      : cells.length
+  const next = [...cells]
+  next.splice(insertIndex, 0, ...inserted)
+  return reindexCells(next)
+}
+
+// An inserted item starts one row into the cell it follows. Vertical
+// compaction places items by row, so it keeps that cell in place and drops
+// the item right below it, whatever the item's column. With no such cell, the
+// first item goes to the bottom of the grid. An unsaved layout stays unsaved,
+// as the default layout already follows the cell order.
+export const insertCellsLayout = (
+  layout: CellLayoutItem[] | undefined,
+  afterCellId: string | undefined,
+  inserted: { id: string; gridWidth?: number }[],
+): CellLayoutItem[] | undefined => {
+  if (!layout || layout.length === 0) return layout
+  let next = layout
+  let anchor = layout.find((l) => l.i === afterCellId)
+  for (const { id, gridWidth } of inserted) {
+    const w = Math.min(
+      gridWidth ?? anchor?.w ?? NOTEBOOK_GRID_COLS,
+      NOTEBOOK_GRID_COLS,
+    )
+    const position = anchor
+      ? {
+          x: Math.min(anchor.x, NOTEBOOK_GRID_COLS - w),
+          y: anchor.y + 1,
+          w,
+          h: anchor.h,
+        }
+      : { ...nextGridSeedPosition(next), w }
+    next = upsertCellLayout(next, id, position)
+    anchor = { i: id, ...position }
+  }
+  return next
+}
+
+// Where a cell sits in the document, kept so the cell can return to the same
+// place. The cell keeps its id and run history but not its rows: those stay in
+// the stored snapshot and load again on return.
+export type CellPlacement = {
+  cell: NotebookCell
+  index: number
+  afterCellId: string | null
+  layoutItem?: CellLayoutItem
+}
+
+export const cellPlacementsOf = (
+  cells: NotebookCell[],
+  layout: CellLayoutItem[] | undefined,
+  cellIds: string[],
+): CellPlacement[] =>
+  cells.flatMap((cell, index) => {
+    if (!cellIds.includes(cell.id)) return []
+    const { result: _result, ...definition } = cell
+    const layoutItem = layout?.find((item) => item.i === cell.id)
+    return [
+      {
+        cell: definition,
+        index,
+        afterCellId: index > 0 ? cells[index - 1].id : null,
+        ...(layoutItem ? { layoutItem } : {}),
+      },
+    ]
+  })
+
+// Placements in document order: each one lands after its recorded neighbour
+// when that cell is present, else at its recorded index.
+export const insertPlacedCells = (
+  cells: NotebookCell[],
+  placements: CellPlacement[],
+): NotebookCell[] => {
+  const next = [...cells]
+  for (const { cell, index, afterCellId } of placements) {
+    const afterIndex =
+      afterCellId === null ? -1 : next.findIndex((c) => c.id === afterCellId)
+    const insertIndex =
+      afterIndex >= 0 || afterCellId === null
+        ? afterIndex + 1
+        : Math.min(index, next.length)
+    next.splice(insertIndex, 0, cell)
+  }
+  return reindexCells(next)
+}
+
+// The cells in the order the user sees them. A list shows the notebook's
+// order. A grid places the cells by its layout, so a drag changes the order
+// on screen and not the notebook's: row by row, left to right, as the grid's
+// vertical compaction reads it. A cell the layout does not hold yet sits
+// below the others, in the notebook's order (see mergeCellLayout).
+export const cellIdsInViewOrder = (
+  cells: NotebookCell[],
+  settings: Pick<NotebookSettings, "layoutMode" | "layout">,
+): string[] => {
+  const cellIds = cells.map((cell) => cell.id)
+  if (settings.layoutMode !== "grid") return cellIds
+  const itemOf = new Map((settings.layout ?? []).map((item) => [item.i, item]))
+  const placed = cellIds.flatMap((id) => {
+    const item = itemOf.get(id)
+    return item ? [item] : []
+  })
+  placed.sort((a, b) => a.y - b.y || a.x - b.x)
+  return [
+    ...placed.map((item) => item.i),
+    ...cellIds.filter((id) => !itemOf.has(id)),
+  ]
+}
+
+// The cell the user sees take the place of the removed ones: the first one
+// after them on screen, else the last one before them. Read before they go.
+export const neighbourOfRemovedCells = (
+  cells: NotebookCell[],
+  settings: Pick<NotebookSettings, "layoutMode" | "layout">,
+  removedIds: string[],
+): string | undefined => {
+  const order = cellIdsInViewOrder(cells, settings)
+  const lastIndex = order.reduce(
+    (last, id, index) => (removedIds.includes(id) ? index : last),
+    -1,
+  )
+  if (lastIndex < 0) return undefined
+  const remaining = (id: string) => !removedIds.includes(id)
+  return (
+    order.slice(lastIndex + 1).find(remaining) ??
+    order.slice(0, lastIndex).reverse().find(remaining)
+  )
 }
 
 export const removeCell = (
@@ -644,7 +852,7 @@ export const removeCell = (
   if (cells.length <= 1) return cells
   const found = cells.some((c) => c.id === cellId)
   if (!found) return cells
-  return reindex(cells.filter((c) => c.id !== cellId))
+  return reindexCells(cells.filter((c) => c.id !== cellId))
 }
 
 export const swapCellUp = (
@@ -655,7 +863,7 @@ export const swapCellUp = (
   if (idx <= 0) return cells
   const next = [...cells]
   ;[next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]
-  return reindex(next)
+  return reindexCells(next)
 }
 
 export const swapCellDown = (
@@ -666,7 +874,7 @@ export const swapCellDown = (
   if (idx < 0 || idx >= cells.length - 1) return cells
   const next = [...cells]
   ;[next[idx], next[idx + 1]] = [next[idx + 1], next[idx]]
-  return reindex(next)
+  return reindexCells(next)
 }
 
 export const duplicateCellAt = (
@@ -677,8 +885,10 @@ export const duplicateCellAt = (
   const idx = cells.findIndex((c) => c.id === cellId)
   if (idx < 0) return cells
   const original = cells[idx]
+  // Snapshot deferral belongs to the transferred cell's original id.
+  const { deferInitialDraw: _deferInitialDraw, ...definition } = original
   const copy: NotebookCell = {
-    ...original,
+    ...definition,
     id: newId,
     position: idx + 1,
     result: null,
@@ -687,7 +897,7 @@ export const duplicateCellAt = (
   }
   const next = [...cells]
   next.splice(idx + 1, 0, copy)
-  return reindex(next)
+  return reindexCells(next)
 }
 
 export const setResultAt = (
@@ -796,8 +1006,9 @@ export const cloneNotebookViewStateWithCellIdMap = (
   const cells: NotebookCell[] = source.cells.map((cell) => {
     const id = newId()
     idMap.set(cell.id, id)
+    const { deferInitialDraw: _deferInitialDraw, ...definition } = cell
     return {
-      ...cell,
+      ...definition,
       id,
       result: undefined,
       lastRunStatus: carriedRunStatus(cell),
@@ -870,12 +1081,14 @@ export const sameChartQueries = (
 
 const normalizeChartConfig = (
   cfg: ChartConfig | null | undefined,
+  previousFitXAxisToData?: boolean,
 ): ChartConfig | undefined => {
   if (!cfg) return undefined
   const next: ChartConfig = {
     xColumn: cfg.xColumn ?? null,
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
+  if (cfg.fitXAxisToData ?? previousFitXAxisToData) next.fitXAxisToData = true
   if (cfg.singleQuery !== undefined) next.singleQuery = cfg.singleQuery
   if (cfg.leftAxis) next.leftAxis = cfg.leftAxis
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
@@ -980,7 +1193,10 @@ export const buildAppliedCells = (
       )
     }
 
-    const chartConfig = normalizeChartConfig(req.chartConfig)
+    const chartConfig = normalizeChartConfig(
+      req.chartConfig,
+      existing?.chartConfig?.fitXAxisToData,
+    )
     const boundsProblem = chartAxisBoundsProblem(
       chartConfig,
       existing?.chartConfig,
@@ -1158,7 +1374,10 @@ export const buildAppliedCells = (
         resultsCleared.push(existing.id)
       }
       if (isDraw) next.mode = "draw"
-      else delete next.mode
+      else {
+        delete next.mode
+        delete next.deferInitialDraw
+      }
       if ((existing.mode === "draw") !== isDraw) {
         Object.assign(next, cellModeChangePatch(next, resolvedMode ?? "run"))
       }

@@ -3,7 +3,7 @@ import React from "react"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
-import { renderComponent } from "../../../test/component"
+import { renderWithRedux } from "../../../test/renderWithRedux"
 import { bufferStore } from "../../../store/buffers"
 import { db } from "../../../store/db"
 import { chartSyncOf } from "./cellVirtualization/chartZoomStore"
@@ -24,7 +24,11 @@ const editor = vi.hoisted(() => ({
   isNavigatingFromSearchRef: { current: false },
 }))
 vi.mock("../../../providers/EditorProvider", () => ({
-  useEditor: () => ({ ...editor, updateBuffer: bufferStore.update }),
+  useEditor: () => ({
+    ...editor,
+    updateBuffer: bufferStore.update,
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../providers/AIConversationProvider", () => ({
   useAIConversationActions: () => ({}),
@@ -39,7 +43,7 @@ it("keeps the selected crosshair and tooltips when toggling linked zoom", async 
   const user = userEvent.setup()
   vi.stubGlobal("matchMedia", () => ({ matches: false }))
   await db.buffers.put(editor.activeBuffer)
-  renderComponent(<Notebook />)
+  renderWithRedux(<Notebook />)
   const open = async () =>
     user.click(await screen.findByRole("button", { name: "Link time charts" }))
   const item = (name: string) => screen.getByRole("menuitemcheckbox", { name })

@@ -24,12 +24,13 @@ const emptyDigest = (): UserActionDigest => ({
   deleted: new Set(),
   edited: new Set(),
   ran: new Map(),
+  tabChanges: [],
 })
 
 const minimalMetaCtx = (): MetaToolContext => ({
   getActiveBufferId: () => 1,
   getWorkspace: () => ({
-    notebooks: [{ buffer_id: 1, label: "n1", archived: false }],
+    tabs: [{ buffer_id: 1, label: "n1", kind: "notebook", archived: false }],
     active: { buffer_id: 1, label: "n1", kind: "notebook" },
   }),
   getDigest: () => emptyDigest(),
@@ -40,7 +41,11 @@ const minimalWorkspace = () => ({
     Promise.resolve({ bufferId: 1, label: "n1", activated: true }),
   duplicateNotebook: () =>
     Promise.resolve({ bufferId: 2, label: "n1 (copy)", activated: true }),
-  deleteNotebook: () => Promise.resolve(),
+  archiveTab: () => Promise.resolve(),
+  restoreTab: () => Promise.resolve(),
+  activateTab: () => Promise.resolve(),
+  renameTab: () => Promise.resolve(),
+  deleteTab: () => Promise.resolve(),
   activateNotebook: () => Promise.resolve(true),
   getBufferMeta: () => ({
     kind: "active" as const,
@@ -50,7 +55,6 @@ const minimalWorkspace = () => ({
       settings: { layoutMode: "list" as const },
     },
   }),
-  listNotebookBuffers: () => [],
 })
 
 const makeCall = (
@@ -218,5 +222,31 @@ describe("dispatchMCPTool — envelope shape", () => {
     expect(out.isError).toBe(true)
     // Tool body still leads the payload; the suffix follows.
     expect(textOf(out.content[0])).toMatch(/^boom/)
+  })
+})
+
+describe("notebook telemetry before response decoration", () => {
+  it("extracts the created ID before adding permission notices and the workspace digest", async () => {
+    vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
+      content: JSON.stringify({ bufferId: 23, label: "private name" }),
+    })
+    const context = ctx()
+    context.permissions.consumeDirty = () => true
+    const onNotebookTelemetry = vi.fn()
+    const response = await dispatchMCPTool(
+      makeCall("create_notebook", { label: "private name" }),
+      { ...context, onNotebookTelemetry },
+    )
+    expect(onNotebookTelemetry).toHaveBeenCalledWith({ notebookId: 23 })
+    expect(textOf(response.content[0])).toContain("Permissions updated")
+    expect(textOf(response.content[0])).toContain("since_last_check")
+  })
+  it("keeps the notebook target but not the unresolved cell when denied", async () => {
+    const onNotebookTelemetry = vi.fn()
+    await dispatchMCPTool(
+      makeCall("update_cell", { buffer_id: 99, cell_id: "c" }),
+      { ...ctx("unfetched"), onNotebookTelemetry },
+    )
+    expect(onNotebookTelemetry).toHaveBeenCalledWith({ notebookId: 99 })
   })
 })

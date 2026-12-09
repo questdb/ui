@@ -25,11 +25,18 @@ jobs:
           distribution: "temurin"
           cache: maven
 
+      # The archive is rebuilt only when what goes into it changes: the
+      # submodule revision (which pins its own submodules, the Java client, and
+      # the Rust toolchain and Cargo.lock of the native library), the JDK that
+      # jlink packs as the runtime, and the Maven profiles. ImageOS (ubuntu24)
+      # stays because the Rust library is linked against the runner's glibc;
+      # the image version is left out: image updates keep the OS release and
+      # its glibc, and a new JDK patch changes the java version in the key.
       - name: Resolve QuestDB build inputs
         id: questdb
         run: |
           echo "revision=$(git -C test/e2e/questdb rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "image=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+          echo "os=${ImageOS}" >> "$GITHUB_OUTPUT"
           v=$(grep -m1 -oE '<questdb\.client\.version>[^<]+' test/e2e/questdb/core/pom.xml | sed 's/.*>//')
           profiles=build-binaries
           if [[ "$v" == *-SNAPSHOT ]]; then
@@ -43,7 +50,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: test/e2e/questdb/core/target/questdb-*-rt-linux-x86-64.tar.gz
-          key: questdb-runtime-v1-${{ steps.questdb.outputs.image }}-${{ runner.arch }}-${{ steps.java.outputs.distribution }}-${{ steps.java.outputs.version }}-${{ steps.questdb.outputs.revision }}-${{ steps.questdb.outputs.profiles-key }}-skip-tests
+          key: questdb-runtime-v1-${{ steps.questdb.outputs.os }}-${{ runner.arch }}-${{ steps.java.outputs.distribution }}-${{ steps.java.outputs.version }}-${{ steps.questdb.outputs.revision }}-${{ steps.questdb.outputs.profiles-key }}-skip-tests
 
       - name: Build QuestDB
         if: steps.questdb-cache.outputs.cache-hit != 'true'

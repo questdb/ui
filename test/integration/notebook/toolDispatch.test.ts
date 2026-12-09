@@ -13,6 +13,7 @@ import {
   getBufferActionSeq,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
+import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
 import {
   __resetNotebookControllerForTests,
@@ -47,6 +48,12 @@ import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+
+vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
 
 const cell = (
   id: string,
@@ -84,6 +91,8 @@ const mountLive = (
       settings: opts.settings ?? {},
       maximizedCellId: opts.maximizedCellId ?? null,
       focusedCellId: null,
+      notebookMode: "edit",
+      fullscreen: false,
     },
   }
   const inner =
@@ -190,7 +199,11 @@ const makeClient = (
       activated: true,
     }),
   ),
-  deleteNotebook: vi.fn(() => Promise.resolve()),
+  archiveTab: vi.fn(() => Promise.resolve()),
+  restoreTab: vi.fn(() => Promise.resolve()),
+  activateTab: vi.fn(() => Promise.resolve()),
+  renameTab: vi.fn(() => Promise.resolve()),
+  deleteTab: vi.fn(() => Promise.resolve()),
   activateNotebook: vi.fn(() => Promise.resolve(true)),
   ...overrides,
 })
@@ -206,6 +219,11 @@ const ALL_GRANTED: Permissions = {
 }
 const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
+
+// The recovery the agent gets for error_code archived: a closed tab of any
+// kind is reopened with restore_tab, or by the user when the agent lacks it.
+const CLOSED_TAB_HINT =
+  "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry."
 
 // A default live controller for buffer 1 with an empty notebook, so reads
 // (readBasics / cellValueOf) in gate-rejection and no-op tests have a bound
@@ -994,11 +1012,14 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what editor_height accepts, and the cell is
+    // untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain(
-      "editor_height must be a number, auto, or null",
-    )
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "c")?.topHeight).toBeUndefined()
   })
 
@@ -2081,6 +2102,63 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(parsed.applied.deleted).toEqual(["c"])
   })
 
+  it("keeps the X-axis fit setting when applying a chart read from notebook state", async () => {
+    // Given a numeric step-area chart with a fitted X axis.
+    const { state } = mountLive(1, [
+      {
+        ...cell("a", "SELECT 1 AS x, 2 AS y"),
+        mode: "draw",
+        chartConfig: {
+          xColumn: "x",
+          queries: [{ type: "stepArea", yColumns: ["y"] }],
+          fitXAxisToData: true,
+        },
+      },
+    ])
+    const client = makeClient()
+    const call = (name: string, input: Record<string, unknown>) =>
+      dispatchTool(name, input, client, noopStatus, ALL_GRANTED, dqlValidator)
+    const read = await call("get_notebook_state", { buffer_id: 1 })
+    expect(read.is_error).toBeUndefined()
+    const { cells } = JSON.parse(read.content)
+    expect(cells[0].chart_config.fit_x_axis_to_data).toBe(true)
+
+    // When the agent applies the chart it read, or omits the newer field.
+    const { chart_config: chartConfig } = cells[0]
+    const apply = (config: unknown) =>
+      call("apply_notebook_state", {
+        buffer_id: 1,
+        layout_mode: null,
+        maximized_cell_id: null,
+        cells: [{ id: "a", preserve_value: true, chart_config: config }],
+      })
+
+    // Both a read/write round trip and an older caller preserve the setting.
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+    const { fit_x_axis_to_data: _, ...legacyConfig } = chartConfig
+    expect((await apply(legacyConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+
+    // The per-cell patch can disable fit, and reads report that explicit off state.
+    const patch = await call("set_cell_chart_config", {
+      buffer_id: 1,
+      cell_id: "a",
+      fit_x_axis_to_data: false,
+    })
+    expect(patch.is_error).toBeUndefined()
+    const readOff = await call("get_notebook_state", { buffer_id: 1 })
+    expect(JSON.parse(readOff.content).cells[0].chart_config).toEqual({
+      ...legacyConfig,
+      fit_x_axis_to_data: false,
+    })
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(
+      (await apply({ ...chartConfig, fit_x_axis_to_data: false })).is_error,
+    ).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBeUndefined()
+  })
+
   it("apply_notebook_state stores auto_refresh_default, including Off; null preserves", async () => {
     // Given a notebook without a default
     const { state } = mountLive(1, [cell("a", "SELECT 1")])
@@ -2438,36 +2516,56 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(live.state.parts.cells).toHaveLength(1)
   })
 
-  it("apply_notebook_state rejects as STATE_STALE when the user edits during validation", async () => {
-    // Given a user edit that lands while validation awaits
-    const client = makeClient()
-    // The user edits a cell (keystroke) while the per-variable validation awaits.
-    const validateSql = vi.fn(() => {
-      signalUserEdit(1)
-      return Promise.resolve({
-        query: "SELECT 1",
-        columns: [{ name: "1", type: "INT" }],
-        timestamp: 0,
+  it.each(["direct", "in-app"] as const)(
+    "apply_notebook_state rejects and names the target after a user edit during %s validation",
+    async (surface) => {
+      // Given a user edit that lands while validation awaits
+      const client = makeClient()
+      const context =
+        surface === "in-app"
+          ? {
+              notebookFreshness: createNotebookFreshness([
+                [1, getBufferActionSeq(1)],
+              ]),
+            }
+          : undefined
+      // The user edits a cell (keystroke) while the per-variable validation awaits.
+      const validateSql = vi.fn(() => {
+        signalUserEdit(1)
+        return Promise.resolve({
+          query: "SELECT 1",
+          columns: [{ name: "1", type: "INT" }],
+          timestamp: 0,
+        })
       })
-    })
-    // When the agent applies a variable
-    const res = await dispatchTool(
-      "apply_notebook_state",
-      {
-        buffer_id: 1,
-        variables: [{ name: "base", value: "10" }],
-        cells: [{ value: "SELECT @base" }],
-      },
-      client,
-      noopStatus,
-      ALL_GRANTED,
-      validateSql,
-    )
-    // Then the apply is rejected as stale
-    expect(res.is_error).toBe(true)
-    const parsed = JSON.parse(res.content) as { error_code?: string }
-    expect(parsed.error_code).toBe("stale")
-  })
+      // When the agent applies a variable
+      const res = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables: [{ name: "base", value: "10" }],
+          cells: [{ value: "SELECT @base" }],
+        },
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        validateSql,
+        undefined,
+        context,
+      )
+      // Then the apply is rejected and tells the agent to refresh that notebook
+      expect(res.is_error).toBe(true)
+      const parsed = JSON.parse(res.content) as {
+        error_code: string
+        message: string
+      }
+      expect(parsed.error_code).toBe("stale")
+      expect(parsed.message).toContain(
+        "Call get_notebook_state for buffer_id 1 to re-sync, then retry.",
+      )
+      expect(parsed.message).not.toContain("get_workspace_state")
+    },
+  )
 
   it("apply_notebook_state rejects STATE_STALE on a user edit since the read baseline (in-app generation window)", async () => {
     // Given a user action after the agent's read baseline
@@ -2504,6 +2602,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         settings: {},
         maximizedCellId: null,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       },
     }
     const controller: NotebookController = {
@@ -2915,6 +3015,155 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("validation")
     expect(parsed.message).toMatch(/VALIDATION_ERROR/)
+  })
+
+  it("set_notebook_mode switches the notebook to Preview and reports the change once", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent switches it to Preview, twice
+    for (let i = 0; i < 2; i++) {
+      const res = await dispatchTool(
+        "set_notebook_mode",
+        { buffer_id: 1, mode: "preview" },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+      expect(res.is_error).toBeFalsy()
+    }
+
+    // Then the notebook is in Preview, and only the real change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(
+      vi
+        .mocked(trackEvent)
+        .mock.calls.filter(
+          ([event]) => event === ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        ),
+    ).toEqual([
+      [
+        ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        { notebookId: 1, mode: "preview", trigger: "agent" },
+      ],
+    ])
+  })
+
+  it.each([
+    { before: "edit", after: "preview" },
+    { before: "preview", after: "edit" },
+  ] as const)(
+    "set_notebook_mode only persists and announces a real background switch to $after",
+    async ({ before, after }) => {
+      // Given an unmounted notebook and an observer of background edits
+      unregisterController(1)
+      await db.buffers.update(1, {
+        notebookViewState: {
+          cells: [cell("notes", "# Notes", { type: "markdown" })],
+          notebookMode: before === "preview" ? before : undefined,
+        },
+      })
+      const client = makeClient()
+      const requestMode = (mode: "edit" | "preview") =>
+        dispatchTool(
+          "set_notebook_mode",
+          { buffer_id: 1, mode },
+          client,
+          noopStatus,
+          ALL_GRANTED,
+          dqlValidator,
+        )
+      const edit = vi.fn()
+      const stop = onAgentEdit(edit)
+      const write = vi.fn()
+      db.buffers.hook("updating", write)
+      vi.mocked(trackEvent).mockClear()
+      try {
+        // When the agent repeats the current mode, then queues two identical
+        // requests for the other mode without waiting for the first to save
+        const same = await requestMode(before)
+        const queued = await Promise.all([
+          requestMode(after),
+          requestMode(after),
+        ])
+
+        // Then all requests succeed but only the real change writes and
+        // informs the unread observer and mode telemetry.
+        expect([same, ...queued]).toEqual([
+          { content: "{}" },
+          { content: "{}" },
+          { content: "{}" },
+        ])
+        expect((await db.buffers.get(1))?.notebookViewState?.notebookMode).toBe(
+          after === "preview" ? "preview" : undefined,
+        )
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(edit.mock.calls).toEqual([[{ bufferId: 1 }]])
+        expect(vi.mocked(trackEvent).mock.calls).toEqual([
+          [
+            ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+            { notebookId: 1, mode: after, trigger: "agent" },
+          ],
+        ])
+      } finally {
+        db.buffers.hook("updating").unsubscribe(write)
+        stop()
+      }
+    },
+  )
+
+  it("set_notebook_mode rejects a mode other than edit or preview", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+
+    // When the agent asks for an unknown mode
+    const res = await dispatchTool(
+      "set_notebook_mode",
+      { buffer_id: 1, mode: "present" },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the call fails and the notebook stays in Edit
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: mode must be one of "edit", "preview"; got "present".',
+    })
+    expect(state.parts.notebookMode).toBe("edit")
+  })
+
+  it("apply_notebook_state switches the mode with notebook_mode", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("a", "SELECT 1")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent applies a state in Preview
+    await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        notebook_mode: "preview",
+        cells: [{ id: "a", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the notebook is in Preview, and the change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+      notebookId: 1,
+      mode: "preview",
+      trigger: "agent",
+    })
   })
 
   it("set_cell_maximized allows null to clear the spotlight", async () => {
@@ -3878,7 +4127,7 @@ describe("dispatchTool — NotebookToolError envelope", () => {
     expect(res.is_error).toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("archived")
-    expect(parsed.hint).toMatch(/unarchive|create_notebook/)
+    expect(parsed.hint).toBe(CLOSED_TAB_HINT)
   })
 
   it("deleted → error_code 'deleted'", async () => {
@@ -4241,9 +4490,14 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what the cell's editor_height accepts, and the
+    // cell is untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain("has an invalid editor_height")
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
   })
 })
@@ -4399,5 +4653,226 @@ describe("dispatchTool — apply_notebook_state preserve_value", () => {
     expect(runCell).toHaveBeenCalledWith("sel-1", undefined, "SELECT 1", {
       kind: "autoRun",
     })
+  })
+})
+
+describe("dispatchTool — tab management", () => {
+  it("archive_tab routes to the workspace without a notebook read", async () => {
+    // Given a workspace client and no prior get_notebook_state call
+    const client = makeClient()
+
+    // When the agent closes a tab
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is archived and no freshness gate blocks it
+    expect(res.is_error).toBeUndefined()
+    expect(client.archiveTab).toHaveBeenCalledWith(7)
+  })
+
+  it("restore_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent reopens a closed tab
+    const res = await dispatchTool(
+      "restore_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is restored
+    expect(res.is_error).toBeUndefined()
+    expect(client.restoreTab).toHaveBeenCalledWith(7)
+  })
+
+  it("activate_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent switches to a tab
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is activated
+    expect(res.is_error).toBeUndefined()
+    expect(client.activateTab).toHaveBeenCalledWith(7)
+  })
+
+  it("rename_tab routes to the workspace and echoes the trimmed label", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent renames a tab
+    const res = await dispatchTool(
+      "rename_tab",
+      { buffer_id: 7, label: "  Trades  " },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the workspace receives the label and the result echoes it trimmed
+    expect(res.is_error).toBeUndefined()
+    expect(client.renameTab).toHaveBeenCalledWith(7, "  Trades  ")
+    expect(JSON.parse(res.content)).toEqual({ buffer_id: 7, label: "Trades" })
+  })
+
+  it("delete_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent deletes a tab
+    const res = await dispatchTool(
+      "delete_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is deleted
+    expect(res.is_error).toBeUndefined()
+    expect(client.deleteTab).toHaveBeenCalledWith(7)
+  })
+
+  it.each([
+    ["archive_tab", { buffer_id: 7 }, "archiveTab"],
+    ["restore_tab", { buffer_id: 7 }, "restoreTab"],
+    ["activate_tab", { buffer_id: 7 }, "activateTab"],
+    ["rename_tab", { buffer_id: 7, label: "Trades" }, "renameTab"],
+    ["delete_tab", { buffer_id: 7 }, "deleteTab"],
+    ["delete_notebook", { buffer_id: 7 }, "archiveTab"],
+    [
+      "activate_notebook",
+      { buffer_id: 7, cell_to_focus: null },
+      "activateNotebook",
+    ],
+  ] as const)(
+    "%s marks the turn replay-unsafe without requiring a notebook read",
+    async (toolName, input, method) => {
+      // Given an AI flow context that has never read buffer 7
+      const client = makeClient()
+      const toolContext: ToolExecutionContext = {
+        notebookFreshness: createNotebookFreshness(),
+      }
+
+      // When the agent runs a tab-management tool
+      const res = await dispatchTool(
+        toolName,
+        input,
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        undefined,
+        toolContext,
+      )
+
+      // Then the freshness gate does not block it
+      expect(res.is_error).toBeUndefined()
+      expect(client[method]).toHaveBeenCalled()
+      // And a retryable provider error can no longer replay the turn
+      expect(toolContext.notebookMutated).toBe(true)
+    },
+  )
+
+  it("activate_tab on a closed tab points the agent to restore_tab", async () => {
+    // Given a workspace whose tab 7 is closed
+    const client = makeClient({
+      activateTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError(
+            "archived",
+            "Tab 7 is closed. Call restore_tab first.",
+          ),
+        ),
+      ),
+    })
+
+    // When the agent tries to switch to it
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the message and the hint both lead to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: "Tab 7 is closed. Call restore_tab first.",
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("a notebook tool on a closed notebook points the agent to restore_tab", async () => {
+    // Given notebook 1 is closed and no longer mounted
+    __resetNotebookControllerForTests()
+    await db.buffers.update(1, { archived: true })
+
+    // When the agent lists its cells
+    const res = await dispatchTool(
+      "list_cells",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the hint leads to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: 'Notebook "nb-1" is archived.',
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("surfaces the last_tab guard as a tool error", async () => {
+    // Given a workspace that refuses to close the only open tab
+    const client = makeClient({
+      archiveTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError("last_tab", "Cannot close the only open tab."),
+        ),
+      ),
+    })
+
+    // When the agent tries to close it
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 1 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the error code reaches the agent
+    expect(res.is_error).toBe(true)
+    const parsed = JSON.parse(res.content) as { error_code: string }
+    expect(parsed.error_code).toBe("last_tab")
   })
 })

@@ -291,6 +291,7 @@ type Props = {
   isFocused?: boolean
   initialColumnSizing?: Record<string, number>
   onColumnSizingCommit?: (sizing: Record<string, number>) => void
+  registerColumnSizingFlush?: (flush: () => void) => () => void
   initialColumnOrder?: string[]
   onColumnOrderCommit?: (order: string[]) => void
   initialPinnedColumns?: string[]
@@ -302,6 +303,7 @@ type Props = {
   onSelectionChange?: (hasSelection: boolean) => void
   onCellCopy?: () => void
   onColumnCopy?: () => void
+  lockColumnLayout?: boolean
 }
 
 export type ResultGridHandle = {
@@ -365,6 +367,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       isFocused = true,
       initialColumnSizing,
       onColumnSizingCommit,
+      registerColumnSizingFlush,
       initialColumnOrder,
       onColumnOrderCommit,
       initialPinnedColumns,
@@ -376,6 +379,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       onSelectionChange,
       onCellCopy,
       onColumnCopy,
+      lockColumnLayout = false,
     },
     ref,
   ) => {
@@ -398,17 +402,19 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const gridRef = useRef<HTMLDivElement>(null)
     const scrollRef = useRef<HTMLDivElement>(null)
 
-    useLayoutEffect(
-      () => () => {
-        const viewport = scrollRef.current
-        if (!viewport) return
-        onViewportSave?.({
-          scrollTop: viewport.scrollTop,
-          scrollLeft: viewport.scrollLeft,
-        })
-      },
-      [onViewportSave],
-    )
+    const saveViewport = useCallback(() => {
+      const viewport = scrollRef.current
+      if (!viewport) return
+      onViewportSave?.({
+        scrollTop: viewport.scrollTop,
+        scrollLeft: viewport.scrollLeft,
+      })
+    }, [onViewportSave])
+
+    // Saved on unmount, and on every scroll: a grid that replaces this one in
+    // the same commit (a notebook switching Edit and Preview) reads it before
+    // this one unmounts.
+    useLayoutEffect(() => () => saveViewport(), [saveViewport])
 
     const containerWidth = useContainerWidth(gridRef)
     const fontsReady = useFontsReady()
@@ -496,10 +502,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     )
     const frozenCount = leftHeaders.length
     const frozenWidth = table.getLeftTotalSize()
-    const { columnSizing, commitSizingDebounced } = useColumnSizing(
-      table,
-      onColumnSizingCommit,
-    )
+    const { columnSizing, commitSizingDebounced, cancelPendingSizing } =
+      useColumnSizing(table, onColumnSizingCommit, registerColumnSizingFlush)
 
     // Must follow the visual layout (pinned columns first), the same order as
     // `headers`. getVisibleLeafColumns() ignores pinning, so deriving the data
@@ -601,13 +605,14 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     )
 
     const resetLayout = useCallback(() => {
+      cancelPendingSizing()
       table.setColumnSizing({})
       setColumnOrder([])
       setColumnPinning({ left: [], right: [] })
       onPinnedColumnsCommit?.([])
       if (scrollRef.current) scrollRef.current.scrollLeft = 0
       onResetLayout?.()
-    }, [table, onResetLayout, onPinnedColumnsCommit])
+    }, [table, onResetLayout, onPinnedColumnsCommit, cancelPendingSizing])
 
     const scrollContextRef = useRef<{
       scrollElement: HTMLElement
@@ -722,7 +727,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const handleViewportScroll = useCallback(() => {
       hideCellTooltip()
       handleScroll()
-    }, [hideCellTooltip, handleScroll])
+      saveViewport()
+    }, [hideCellTooltip, handleScroll, saveViewport])
 
     useEffect(() => {
       hideCellTooltip()
@@ -754,18 +760,18 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           onYieldFocus?.()
           return
         }
-        // stopPropagation so "/" doesn't reach DocSearch's global shortcut.
+        // Keep "/" from reaching DocSearch even when column moves are locked.
         if (e.key === "/" && !e.metaKey && !e.ctrlKey && focusedCell) {
           e.preventDefault()
           e.stopPropagation()
-          shuffleFocusedColumnToFront()
+          if (!lockColumnLayout) shuffleFocusedColumnToFront()
           return
         }
         // preventDefault stops the browser's bookmark shortcut.
         if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
           e.preventDefault()
           e.stopPropagation()
-          resetLayout()
+          if (!lockColumnLayout) resetLayout()
           return
         }
         if (
@@ -848,6 +854,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
         onYieldFocus,
         setFocusedCell,
         resetLayout,
+        lockColumnLayout,
       ],
     )
 
@@ -951,7 +958,9 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             e.preventDefault()
             const step = e.shiftKey ? 40 : 10
             const delta = e.key === "ArrowRight" ? step : -step
-            const next = Math.max(60, header.getSize() + delta)
+            const previous = header.getSize()
+            const next = Math.max(MIN_COLUMN_WIDTH, previous + delta)
+            if (next === previous) return
             const nextSizing = {
               ...table.getState().columnSizing,
               [header.column.id]: next,
@@ -1019,7 +1028,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
               />
             </HeaderNameRow>
             <HeaderType title={formattedType}>{formattedType}</HeaderType>
-            {onFormatColumn &&
+            {!lockColumnLayout &&
+              onFormatColumn &&
               col &&
               // Formats change how numbers and arrays read: those columns,
               // or one that already has a format.
@@ -1047,7 +1057,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
                   <SlidersHorizontalIcon size={12} />
                 </HeaderFormatButton>
               )}
-            {!pos.frozen && renderResizer(header)}
+            {!pos.frozen && !lockColumnLayout && renderResizer(header)}
           </HeaderCell>
         )
       }
@@ -1079,6 +1089,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       onFormatColumn,
       columnFormats,
       renderResizer,
+      lockColumnLayout,
     ])
 
     const sizingInfo = table.getState().columnSizingInfo
@@ -1230,7 +1241,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             style={{ left: frozenWidth }}
           />
         )}
-        {(frozenCount > 0 || headers.length > 1) && (
+        {!lockColumnLayout && (frozenCount > 0 || headers.length > 1) && (
           <FreezeHandle
             data-hook="grid-freeze-handle"
             $dragging={freezeDragX !== null}
@@ -1244,7 +1255,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             }
           />
         )}
-        {frozenCount > 0 && (
+        {frozenCount > 0 && !lockColumnLayout && (
           <ResizerOverlay>
             {headers.slice(0, frozenCount).map((header) =>
               renderResizer(header, {

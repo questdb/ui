@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest"
 import {
   drawProblems,
+  oldestPlottedFetchTime,
   resolveDraw,
   resultMatchesQueries,
   resultsEquivalent,
@@ -12,6 +13,7 @@ import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ChartConfig } from "../CellChart/chartTypes"
+import { statementKeysFor } from "../statementIdentity"
 
 const dql = (
   columns: ColumnDefinition[],
@@ -44,6 +46,29 @@ const cellResult = (queries: string[]): CellResult => ({
   })),
   activeResultIndex: 0,
   timestamp: 0,
+})
+
+it("dates the chart from the oldest plotted result, counting only successful verifications", () => {
+  // Given three results, the oldest of which isn't plotted.
+  const queries = ["SELECT 1", "SELECT 2", "SELECT 3"]
+  const frame = cellResult(queries)
+  frame.results = frame.results.map((result, i) => ({
+    ...result,
+    fetchedAt: [1000, 2000, 3000][i],
+  }))
+  const [first, second] = statementKeysFor(queries)
+  // When an unchanged poll verifies the first plotted result only.
+  const verifiedAt = new Map([
+    [first, 6000],
+    [second, 4000],
+  ])
+  // Then its newer stamp doesn't make the other plotted result look fresh.
+  expect(oldestPlottedFetchTime(frame, queries, [1, 2], verifiedAt)).toBe(3000)
+  expect(oldestPlottedFetchTime(frame, queries, [0, 1], verifiedAt)).toBe(4000)
+  expect(oldestPlottedFetchTime(frame, queries, [], verifiedAt)).toBeUndefined()
+  expect(
+    oldestPlottedFetchTime(frame, queries, [3], verifiedAt),
+  ).toBeUndefined()
 })
 
 describe("successResults", () => {

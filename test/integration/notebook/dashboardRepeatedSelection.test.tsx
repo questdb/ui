@@ -6,11 +6,13 @@ import React from "react"
 import { Button } from "../../../src/components/Button"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
-import { renderComponent } from "../../../src/test/component"
-import { db } from "../../../src/store/db"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
+import { clickChartMark } from "../../../src/scenes/Editor/Notebook/DrawCanvas/chartTestHarness"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
+import { QueryExecutionManager } from "../../../src/utils/questdb"
 import {
   NotebookProvider,
   useNotebookState,
@@ -35,7 +37,10 @@ const drawnValues = (chart: { getOption(): unknown }) =>
   ).map((point) => point.value)
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
-  useEditor: () => ({ updateBuffer: () => Promise.resolve() }),
+  useEditor: () => ({
+    updateBuffer: () => Promise.resolve(),
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -141,7 +146,7 @@ const setup = async (
       ) as unknown as CanvasRenderingContext2D
     } as unknown as typeof HTMLCanvasElement.prototype.getContext,
   )
-  await db.open()
+  await seedNotebookBuffer(bufferId, initial)
   expect(
     await persistCellSnapshot({
       bufferId,
@@ -208,9 +213,10 @@ const setup = async (
     }),
   )
   const context = {
+    questExecution: new QueryExecutionManager(),
     quest: { queryRaw, validateQuery, abort },
   } as unknown as React.ContextType<typeof QuestContext>
-  const { container } = renderComponent(
+  const { container } = renderWithRedux(
     <QuestContext.Provider value={context}>
       <NotebookProvider bufferId={bufferId} initialState={initial}>
         <MountedCells />
@@ -237,26 +243,8 @@ const setup = async (
     act(() => new Promise((resolve) => setTimeout(resolve, 400)))
   // The chart can be drawn again on a new instance (its code loads lazily, a
   // remount): click the live one, once it can place the mark.
-  const clickMark = async (name: string, value: number) => {
-    const { live, x, y } = await waitFor(() => {
-      const host = container.querySelector<HTMLElement>("[_echarts_instance_]")
-      const live = host ? echarts.getInstanceByDom(host) : undefined
-      const at = live?.convertToPixel({ seriesIndex: 0 }, [name, value])
-      expect(at?.every(Number.isFinite)).toBe(true)
-      return { live: live!, x: at![0], y: at![1] }
-    })
-    const canvas = live.getDom().querySelector("canvas")!
-    const coordinates = { clientX: Math.round(x), clientY: Math.round(y) }
-    const pointer = (ev: string) =>
-      fireEvent(canvas, new MouseEvent(ev, { bubbles: true, ...coordinates }))
-    act(() => {
-      pointer("mousemove")
-      live.getZr().flush()
-      pointer("mousedown")
-      pointer("mouseup")
-      pointer("click")
-    })
-  }
+  const clickMark = (name: string, value: number) =>
+    clickChartMark(container, name, value)
 
   return { observation, settle, clickMark }
 }

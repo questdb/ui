@@ -7,6 +7,8 @@ import {
   LoadingSpinner,
   PaneWrapper,
   PaneContent,
+  PaneHeader,
+  PaneHeaderRow,
   SegmentedControlButton,
 } from "../../components"
 import { SearchService, SearchResult } from "./service"
@@ -26,6 +28,7 @@ import {
   SearchCancelledError,
   terminateSearchWorker,
 } from "../../utils/textSearch"
+import { claimEscape, isEscape, isEscapeClaimed } from "../../utils/escapeKey"
 
 export type BufferUpdatePayload =
   | {
@@ -66,19 +69,6 @@ const Content = styled(PaneContent)`
   && {
     background: ${({ theme }) => theme.color.surfaceRaised};
   }
-`
-
-const SearchInputContainer = styled.div`
-  padding: 1.2rem 1.4rem 1rem;
-  border-bottom: 1px solid ${({ theme }) => theme.color.borderSubtle};
-`
-
-const InputWrapper = styled.div`
-  position: relative;
-  height: 4.5rem;
-  display: flex;
-  align-items: center;
-  width: 100%;
 `
 
 const StyledInput = styled(Input)`
@@ -710,13 +700,6 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
       return () => clearTimeout(timeoutId)
     }, [performSearch])
 
-    useEffectIgnoreFirst(() => {
-      if (inputRef.current && open) {
-        inputRef.current.focus()
-        inputRef.current.select()
-      }
-    }, [open])
-
     const toggleOption = (option: keyof SearchOptions) => {
       setSearchOptions((prev) => ({
         ...prev,
@@ -769,8 +752,8 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
     return (
       <Wrapper $open={open}>
         <Content>
-          <SearchInputContainer>
-            <InputWrapper>
+          <PaneHeader>
+            <PaneHeaderRow>
               <StyledInput
                 ref={inputRef}
                 placeholder="Search in tabs..."
@@ -779,7 +762,8 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     void performSearch()
-                  } else if (e.key === "Escape") {
+                  } else if (isEscape(e) && !isEscapeClaimed(e)) {
+                    claimEscape(e)
                     if (searchQuery.length > 0) {
                       setSearchQuery("")
                     } else {
@@ -826,7 +810,7 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
                   .*
                 </ToggleButton>
               </ToggleButtonsContainer>
-            </InputWrapper>
+            </PaneHeaderRow>
 
             <CheckboxWrapper>
               <Checkbox
@@ -850,7 +834,7 @@ export const SearchPanel = React.forwardRef<SearchPanelRef, SearchPanelProps>(
                 {searchError.message}
               </SearchError>
             )}
-          </SearchInputContainer>
+          </PaneHeader>
 
           <SearchSummary data-hook="search-summary">
             {getSummaryText()}

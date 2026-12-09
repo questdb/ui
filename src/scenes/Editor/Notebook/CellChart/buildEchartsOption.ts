@@ -1,3 +1,4 @@
+import { LINE_SYMBOL } from "./questdbTheme"
 import { columnIndexesOf } from "../../../../utils/questdb/columnBindings"
 import {
   paletteHueForColor,
@@ -102,6 +103,7 @@ export type ResolvedEvents = {
 }
 
 export type ChartGlobals = {
+  fitXAxisToData?: boolean
   xColumn: string | null
   leftAxis?: ChartConfig["leftAxis"]
   rightAxis?: ChartConfig["rightAxis"]
@@ -115,6 +117,7 @@ export type ChartGlobals = {
 // Theme colours and column formats; without them the chart draws with the
 // theme defaults and unformatted values.
 export type ChartContext = {
+  onPlottedQuery?: (index: number) => void
   notebook?: boolean
   onGuideProblem?: (message: string) => void
   colors?: ColorShape
@@ -200,14 +203,10 @@ const resolveSeriesRenderSpec = (type: ChartType, clickEnabled: boolean) => {
       ? "line"
       : "bar"
   const lineExtras: Record<string, unknown> = {}
-  if (isArea) {
-    lineExtras.areaStyle = {}
-    // ECharts uses a temporary point for hover. It must have a shape to
-    // deliver the clicked row, even though regular point symbols stay hidden.
-    lineExtras.symbol = clickEnabled ? "circle" : "none"
-    lineExtras.showSymbol = false
-  }
+  if (isArea) lineExtras.areaStyle = {}
   if (isStep) lineExtras.step = "end"
+  // A clickable area needs a shape for ECharts' temporary hover target.
+  const restingSymbol = isArea && !clickEnabled ? "none" : LINE_SYMBOL
   // Scatter/bar use `large` for big point/bar sets; lines downsample with LTTB.
   const perfExtras: {
     sampling?: "lttb"
@@ -218,7 +217,7 @@ const resolveSeriesRenderSpec = (type: ChartType, clickEnabled: boolean) => {
     : isScatter
       ? { large: true, animation: false }
       : { large: true }
-  return { seriesType, lineExtras, perfExtras, isStacked }
+  return { seriesType, lineExtras, restingSymbol, perfExtras, isStacked }
 }
 
 // A clickable point: its value and the rows it was drawn from.
@@ -675,6 +674,26 @@ const toPercentShares = (series: Series[]) => {
   }
 }
 
+// The theme hides line symbols and a line needs two points to draw a
+// segment, so a series with fewer than two values (a single sampled bucket)
+// would draw nothing. Show its points instead. Both keys are always set:
+// chart updates merge into the prior option, so an omitted key would keep
+// the points of an earlier sparse result on screen.
+const lineSymbolExtras = (
+  seriesType: "line" | "bar" | "scatter",
+  restingSymbol: string,
+  data: unknown[],
+): Record<string, unknown> => {
+  if (seriesType !== "line") return {}
+  let values = 0
+  for (const point of data) {
+    const y = Array.isArray(point) ? (point as unknown[])[1] : point
+    if (y !== null && y !== undefined && ++values >= 2)
+      return { showSymbol: false, symbol: restingSymbol }
+  }
+  return { showSymbol: true, symbol: LINE_SYMBOL }
+}
+
 const buildCartesianSeries = (
   q: ResolvedQuery,
   ctx: SeriesContext,
@@ -693,7 +712,7 @@ const buildCartesianSeries = (
 }
 
 const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
-  const { seriesType, lineExtras, perfExtras, isStacked } =
+  const { seriesType, lineExtras, restingSymbol, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type, ctx.clickEnabled === true)
   const scatter = scatterEncoding(q, ctx.notebook)
   const metrics = ctx.notebook ? [...new Set(q.yColumns)] : q.yColumns
@@ -710,6 +729,22 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   if (xIdx === undefined) return []
   // A point is drawn from its row's x.
   const pointsFor = (rows: number[], yIdx: number): unknown[] => {
+    if (ctx.xMode === "value" && q.type === "stepArea") {
+      // A step would extend to the x of an edge null. Keep gaps inside the series.
+      let start = 0
+      let end = rows.length
+      while (
+        start < end &&
+        toNumberOrNull(q.dataset[rows[start]][yIdx]) === null
+      )
+        start++
+      while (
+        end > start &&
+        toNumberOrNull(q.dataset[rows[end - 1]][yIdx]) === null
+      )
+        end--
+      if (start !== 0 || end !== rows.length) rows = rows.slice(start, end)
+    }
     const keepReading = ctx.notebook
     const toPoint = (i: number) => {
       const row = q.dataset[i]
@@ -833,6 +868,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           yAxisIndex,
           data,
           ...lineExtras,
+          ...lineSymbolExtras(seriesType, restingSymbol, data),
           ...perfExtras,
           ...(scatter
             ? scatter.extras(
@@ -862,6 +898,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       yAxisIndex,
       data,
       ...lineExtras,
+      ...lineSymbolExtras(seriesType, restingSymbol, data),
       ...perfExtras,
       ...(scatter
         ? scatter.extras(
@@ -1822,8 +1859,31 @@ const buildPresetOption = (
   const anchorCol = anchor.columns.find((c) => c.name === anchor.xColumn)
   const anchorRole = anchorCol ? classifyColumn(anchorCol) : "other"
 
+  const standaloneOption = (option: EChartsOption) => {
+    const plotted = Array.isArray(option.series)
+      ? option.series
+      : [option.series]
+    if (
+      standalone &&
+      plotted.some((series) => {
+        const data = series && "data" in series ? series.data : undefined
+        return (
+          Array.isArray(data) &&
+          data.some((item) =>
+            standalone.type === "heatmap"
+              ? drawsHeatmapCell(item)
+              : item != null,
+          )
+        )
+      })
+    )
+      context.onPlottedQuery?.(standalone.index)
+    return option
+  }
   if (standalone?.type === "pie")
-    return buildPieChartOption(standalone, chartText, baseLegend, context)
+    return standaloneOption(
+      buildPieChartOption(standalone, chartText, baseLegend, context),
+    )
   const standaloneContext: StandaloneContext = {
     chartText,
     axisLabel,
@@ -1833,11 +1893,11 @@ const buildPresetOption = (
   }
   // These draw on axes of their own, so they show alone.
   if (standalone?.type === "heatmap")
-    return buildHeatmapOption(standalone, standaloneContext)
+    return standaloneOption(buildHeatmapOption(standalone, standaloneContext))
   if (standalone?.type === "boxplot")
-    return buildBoxplotOption(standalone, standaloneContext)
+    return standaloneOption(buildBoxplotOption(standalone, standaloneContext))
   if (standalone?.type === "rangeBar")
-    return buildGanttOption(standalone, standaloneContext)
+    return standaloneOption(buildGanttOption(standalone, standaloneContext))
 
   const xMode: XMode =
     anchorRole === "temporal"
@@ -1906,7 +1966,17 @@ const buildPresetOption = (
             : buildCartesianSeries(q, ctx)
     if (defaultColor && colors)
       applyNotebookSeriesColors(drawn, q, defaultColor, colors)
-    if (drawn.length > 0) plottedQueries.push(q)
+    if (drawn.length > 0) {
+      plottedQueries.push(q)
+      if (
+        drawn.some(
+          (series) =>
+            Array.isArray(series.data) &&
+            series.data.some((item) => item != null),
+        )
+      )
+        context.onPlottedQuery?.(q.index)
+    }
     series.push(...drawn)
     if (context.notebook) for (const _series of drawn) slots.push(q.index)
   }
@@ -1937,7 +2007,7 @@ const buildPresetOption = (
       ? (rightQueries[0].name ?? drawnColumns(rightQueries[0])[0] ?? "")
       : "")
 
-  const rightPadding = 36
+  const rightPadding = 46
 
   const grid: EChartsOption["grid"] = {
     left: 24,
@@ -1977,7 +2047,10 @@ const buildPresetOption = (
           scale: !barsOnly("right"),
           position: "right",
           name: rightTitle,
-          nameTextStyle: axisName,
+          // The name ends at the axis line and grows to the left. Centred,
+          // it ran past the chart's right edge and under the cell's Close
+          // results button, which floats over the top-right corner.
+          nameTextStyle: { ...axisName, align: "right" },
           axisLabel,
           splitLine: { show: !hasLeft },
           ...(chart.rightAxis?.min !== undefined
@@ -2037,6 +2110,9 @@ const buildPresetOption = (
             type: "value",
             scale: true,
             ...xAxisName,
+            ...(chart.fitXAxisToData && anchor.type === "stepArea"
+              ? { min: "dataMin", max: "dataMax" }
+              : {}),
             axisLabel: xFormat
               ? { ...axisLabel, formatter: axisTickFormatter(xFormat) }
               : axisLabel,
@@ -2495,22 +2571,41 @@ const layDown = (option: EChartsOption): EChartsOption => {
   }
 }
 
+// The legend shows the series the user left shown or hidden.
+export const withLegendSelection = (
+  option: EChartsOption,
+  selected: Record<string, boolean> | undefined,
+): EChartsOption =>
+  selected && option.legend && !Array.isArray(option.legend)
+    ? { ...option, legend: { ...option.legend, selected } }
+    : option
+
 // Every cartesian chart embeds both zoom components, and density only toggles
 // their visibility — never the option's structure, which would remount the
-// chart through its structural key. Wheel zoom arms while marks are merely
+// chart through its structural key. In-plot zoom arms while marks are merely
 // tight (it costs no plot space); the slider costs plot height, so it waits
 // until marks fall under the readable floor. The renderer measures the density
 // from its own width.
+//
+// When enabled, Ctrl + wheel zooms and a plain wheel scrolls the page.
+// Drag selection uses the hidden toolbox, while horizontal bars pan their rows.
 export const withZoomDensity = (
   option: EChartsOption,
   density: ChartZoomDensity,
+  zoomGestures = false,
 ): EChartsOption => {
   if (option.xAxis == null) return option
+  const wheelGestures = zoomGestures
+    ? {
+        zoomOnMouseWheel: "ctrl" as const,
+        moveOnMouseWheel: false,
+      }
+    : {}
   const typeOf = (axis: unknown) =>
     (Array.isArray(axis) ? axis[0] : axis) as
       | { type?: string; axisLabel?: { formatter?: unknown } }
       | undefined
-  // Bars lying down zoom along their rows, by wheel only.
+  // Bars lying down zoom and pan along their rows.
   if (
     typeOf(option.xAxis)?.type === "value" &&
     typeOf(option.yAxis)?.type !== "value"
@@ -2518,7 +2613,12 @@ export const withZoomDensity = (
     return {
       ...option,
       dataZoom: [
-        { type: "inside", yAxisIndex: 0, disabled: !density.wheel },
+        {
+          type: "inside",
+          yAxisIndex: 0,
+          disabled: !density.wheel,
+          ...wheelGestures,
+        },
         { type: "slider", yAxisIndex: 0, show: false },
       ],
     }
@@ -2536,10 +2636,20 @@ export const withZoomDensity = (
       ...(option.grid as object),
       bottom: density.slider ? GRID_BOTTOM_WITH_ZOOM : GRID_BOTTOM_NO_ZOOM,
     },
+    toolbox: {
+      show: true,
+      itemSize: 0,
+      showTitle: false,
+      feature: { dataZoom: { yAxisIndex: "none" } },
+    },
     dataZoom: [
-      own
-        ? { ...(own as object), type: "inside", disabled: !density.wheel }
-        : { type: "inside", disabled: !density.wheel },
+      {
+        ...wheelGestures,
+        ...(zoomGestures && { moveOnMouseMove: false }),
+        ...(own as object | undefined),
+        type: "inside",
+        disabled: !density.wheel,
+      },
       {
         type: "slider",
         show: density.slider,

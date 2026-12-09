@@ -2,6 +2,7 @@ import "../../test/stubBrowserGlobals"
 import { describe, it, expect, beforeEach } from "vitest"
 
 import {
+  buildSnapshot,
   formatDigest,
   formatNotebookContextPrefix,
   formatSnapshot,
@@ -11,6 +12,7 @@ import {
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { __resetNotebookControllerForTests } from "../notebooks/notebookController"
 import { __resetNotebookBufferQueuesForTests } from "../notebooks/notebookBufferQueue"
+import { bufferStore } from "../../store/buffers"
 import { db } from "../../store/db"
 import type { NotebookCell } from "../../store/notebook"
 import { createEmptyDigest } from "../../providers/AIConversationProvider/userActionDigest"
@@ -43,6 +45,8 @@ describe("formatSnapshot variables", () => {
       label: "Notebook",
       layout_mode: "list",
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       variables: [{ name: "picked", value: null }],
       cells: [],
     } satisfies NotebookContextSnapshot
@@ -102,6 +106,34 @@ describe("summarizeCells", () => {
   })
 })
 
+describe("buildSnapshot", () => {
+  it("reports saved fullscreen for an open background notebook", async () => {
+    // Given two open notebooks, with fullscreen saved only on the inactive one
+    const activeId = await db.buffers.add({
+      label: "Editor",
+      value: "",
+      position: 0,
+      notebookViewState: { cells: [] },
+    })
+    const backgroundId = await db.buffers.add({
+      label: "Dashboard",
+      value: "",
+      position: 1,
+      notebookViewState: { cells: [], fullscreen: true },
+    })
+    await bufferStore.setActiveId(activeId)
+    expect((await bufferStore.getActiveId())?.value).toBe(activeId)
+
+    // When the agent snapshots each notebook by ID
+    const active = await buildSnapshot(activeId)
+    const background = await buildSnapshot(backgroundId)
+
+    // Then fullscreen describes the requested notebook, not the visible tab
+    expect(active).toMatchObject({ status: "ok", fullscreen: false })
+    expect(background).toMatchObject({ status: "ok", fullscreen: true })
+  })
+})
+
 describe("formatSnapshot", () => {
   it("emits a warning-variant block for archived status", () => {
     const snap: NotebookContextSnapshot = {
@@ -125,6 +157,8 @@ describe("formatSnapshot", () => {
       label: "x",
       layout_mode: "list",
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       chart_sync: { crosshair: "line", zoom: true },
       cells: [
         {
@@ -136,6 +170,7 @@ describe("formatSnapshot", () => {
           view: null,
           chart_config: {
             x_column: null,
+            fit_x_axis_to_data: false,
             queries: [],
             custom_option_json: JSON.stringify({ data: "x".repeat(3000) }),
           },
@@ -175,14 +210,21 @@ describe("formatDigest", () => {
     d.edited.add("e1")
     d.ran.set("r1", "error")
     d.layoutModeTo = "grid"
-    d.notebookStatusChange = "archived"
+    d.tabChanges.push({
+      bufferId: 7,
+      kind: "notebook",
+      label: "Old",
+      status: "closed",
+    })
     const out = formatDigest(d)
     expect(out).toContain("added: [a1]")
     expect(out).toContain("deleted: [d1]")
     expect(out).toContain("edited: [e1]")
     expect(out).toContain("ran: { r1: error }")
     expect(out).toContain("layout_mode: grid")
-    expect(out).toContain("notebook_status: archived")
+    expect(out).toContain(
+      'tabs_closed: [{ buffer_id: 7, label: "Old", kind: notebook }]',
+    )
   })
 
   it("prints an Off autorefresh default — false is a value, not an absence", () => {
@@ -208,6 +250,8 @@ describe("formatNotebookContextPrefix", () => {
       layout_mode: "list",
       auto_refresh_default: true,
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       cells: [],
     }
     const digest = createEmptyDigest()
@@ -226,15 +270,18 @@ describe("formatNotebookContextPrefix", () => {
       layout_mode: "list",
       auto_refresh_default: true,
       maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
       cells: [],
     }
     const digest = createEmptyDigest()
     digest.added.add("a")
     const prefix = formatNotebookContextPrefix(snap, digest, {
-      notebooks: [
+      tabs: [
         {
           buffer_id: 2,
           label: "Notebook 1",
+          kind: "notebook",
           archived: false,
           bound_to_this_chat: true,
         },
@@ -251,9 +298,9 @@ describe("formatNotebookContextPrefix", () => {
 
   it("emits <workspace> alone for unbound chats with notebook tabs", () => {
     const prefix = formatNotebookContextPrefix(null, undefined, {
-      notebooks: [
-        { buffer_id: 5, label: "Sales", archived: false },
-        { buffer_id: 9, label: "Old", archived: true },
+      tabs: [
+        { buffer_id: 5, label: "Sales", kind: "notebook", archived: false },
+        { buffer_id: 9, label: "Old", kind: "notebook", archived: true },
       ],
       active: { buffer_id: 5, label: "Sales", kind: "notebook" },
     })
@@ -267,7 +314,9 @@ describe("formatNotebookContextPrefix", () => {
 
   it("workspace block quotes labels and exposes buffer_id / kind", () => {
     const prefix = formatNotebookContextPrefix(null, undefined, {
-      notebooks: [{ buffer_id: 42, label: "Trades", archived: false }],
+      tabs: [
+        { buffer_id: 42, label: "Trades", kind: "notebook", archived: false },
+      ],
       active: { buffer_id: 3, label: "Query 1", kind: "sql" },
     })
     expect(prefix).toContain(
@@ -279,7 +328,7 @@ describe("formatNotebookContextPrefix", () => {
 
   it("flags the active buffer as archived when previewing an archived notebook", () => {
     const prefix = formatNotebookContextPrefix(null, undefined, {
-      notebooks: [{ buffer_id: 7, label: "Old", archived: true }],
+      tabs: [{ buffer_id: 7, label: "Old", kind: "notebook", archived: true }],
       active: { buffer_id: 7, label: "Old", kind: "notebook", archived: true },
     })
     expect(prefix).toContain(

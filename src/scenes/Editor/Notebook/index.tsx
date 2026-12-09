@@ -18,6 +18,8 @@ import {
 import { absoluteStrategy } from "react-grid-layout/core"
 import "react-grid-layout/css/styles.css"
 import "react-resizable/css/styles.css"
+import { useNotebookOpenTelemetry } from "../../../hooks/useNotebookOpenTelemetry"
+import { notebookFailureReason } from "../../../utils/notebooks/notebookFailureReason"
 import { useEditor } from "../../../providers/EditorProvider"
 import type { CellLayoutItem, NotebookViewState } from "../../../store/notebook"
 import {
@@ -32,32 +34,40 @@ import {
   NotebookProvider,
   useNotebookActions,
   useNotebookBufferId,
+  useNotebookMode,
   useNotebookState,
 } from "./NotebookProvider"
 import { Cell } from "./cells/Cell"
 import { MarkdownCell } from "./cells/MarkdownCell"
+import { PreviewCell } from "./cells/PreviewCell"
+import { PreviewMarkdownCell } from "./cells/PreviewMarkdownCell"
 import type { AutoRefresh, NotebookCell } from "../../../store/notebook"
 import { AddCellBottom, AddCellBetween } from "./cells/AddCellButton"
 import { Button, LoadingSpinner } from "../../../components"
-import { NotebookToolbar } from "./NotebookToolbar"
+import {
+  MaximizedNotebookBatchControls,
+  NotebookToolbar,
+} from "./NotebookToolbar"
 import { NotebookMcpPromo } from "./NotebookMcpPromo"
+import { PaneEmptyState } from "./PaneEmptyState"
 import { renderEdgeHandle } from "./resize"
 import {
   generateDefaultLayout as generateDefaultLayoutPure,
   mergeCellLayout,
+  shownMaximizedCell,
 } from "./notebookUtils"
+import { CellViewportScope } from "./result-table/CellViewportScope"
 import {
-  paneHeightsFromGridRows,
   computeCellGridBounds,
   isExpectingResult,
   NOTEBOOK_GRID_COLS,
   NOTEBOOK_GRID_MARGIN_Y,
   NOTEBOOK_GRID_ROW_HEIGHT,
+  NOTEBOOK_PREVIEW_GRID_GAP,
+  NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT,
+  previewMarkdownGridRows,
 } from "./cellSizing"
-import {
-  emitUserAction,
-  on as onUserAction,
-} from "../../../utils/notebooks/notebookAIBridge"
+import { on as onUserAction } from "../../../utils/notebooks/notebookAIBridge"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
@@ -72,6 +82,8 @@ import {
   useResultStatusVersion,
 } from "./resultHydration/CellResultHydrationContext"
 import { editorStageSurfaceStyles } from "../sharedStyles"
+import { useCellShortcuts } from "./cellEditing/useCellShortcuts"
+import { useGridLayoutGestures } from "./useGridLayoutGestures"
 
 const GRID_COLS = NOTEBOOK_GRID_COLS
 const ROW_HEIGHT = NOTEBOOK_GRID_ROW_HEIGHT
@@ -87,13 +99,17 @@ const NotebookWrapper = styled.div.attrs({ "data-notebook-root": "true" })`
   overflow: hidden;
 `
 
-const CellListContainer = styled.div<{ $maximized?: boolean }>`
+const CellListContainer = styled.div<{
+  $maximized?: boolean
+  $previewing?: boolean
+}>`
   display: flex;
   flex-direction: column;
   flex: 1;
   overflow-y: ${({ $maximized }) => ($maximized ? "hidden" : "auto")};
-  padding: ${({ $maximized }) => ($maximized ? "0" : "3rem")};
-  gap: 2.4rem;
+  padding: ${({ $maximized, $previewing }) =>
+    $maximized ? "0" : $previewing ? "0.8rem" : "3rem"};
+  gap: ${({ $previewing }) => ($previewing ? "0.8rem" : "2.4rem")};
   ${editorStageSurfaceStyles}
   /* Scroll anchoring fights arrow-key reordering: on a move-up React keeps the
      focused cell's DOM node in place, the browser anchors to it and adjusts
@@ -117,14 +133,12 @@ const CellItem = styled.div<{ $maximized?: boolean }>`
 
 type GridCellWrapperProps = React.HTMLAttributes<HTMLDivElement> & {
   cellId: string
-  focused?: boolean
 }
 const GridCellWrapper = React.forwardRef<HTMLDivElement, GridCellWrapperProps>(
-  ({ children, style, className, cellId, focused, ...rest }, ref) => (
+  ({ children, style, className, cellId, ...rest }, ref) => (
     <div
       ref={ref}
       data-cell-id={cellId}
-      data-cell-focused={focused ? "true" : undefined}
       style={{
         ...style,
         display: "flex",
@@ -142,10 +156,13 @@ const GridCellWrapper = React.forwardRef<HTMLDivElement, GridCellWrapperProps>(
   ),
 )
 
-const GridScrollContainer = styled.div<{ $suppressTransitions: boolean }>`
+const GridScrollContainer = styled.div<{
+  $suppressTransitions: boolean
+  $previewing: boolean
+}>`
   flex: 1;
   overflow-y: auto;
-  padding: 3rem;
+  padding: ${({ $previewing }) => ($previewing ? "0.8rem" : "3rem")};
   ${editorStageSurfaceStyles}
 
   .react-grid-item.react-grid-placeholder {
@@ -159,11 +176,6 @@ const GridScrollContainer = styled.div<{ $suppressTransitions: boolean }>`
 
   .react-grid-item {
     border-radius: 0.4rem;
-  }
-
-  /* A selected cell keeps its corner resize handles visible without hover. */
-  [data-cell-focused="true"] .edge-handle--corner {
-    opacity: 1;
   }
 
   /* Height is excluded: a pane switch mounts its content in the same commit
@@ -199,6 +211,10 @@ const MIN_CELL_H = 5
 const GRID_MARGIN_X = 20
 const GRID_MARGIN_Y = NOTEBOOK_GRID_MARGIN_Y
 const GRID_MARGIN: [number, number] = [GRID_MARGIN_X, GRID_MARGIN_Y]
+const PREVIEW_GRID_MARGIN: [number, number] = [
+  NOTEBOOK_PREVIEW_GRID_GAP,
+  NOTEBOOK_PREVIEW_GRID_GAP,
+]
 const GRID_CONTAINER_PADDING: [number, number] = [0, 0]
 const GRID_BREAKPOINTS = { lg: 0 }
 const GRID_COLS_MAP = { lg: GRID_COLS }
@@ -212,6 +228,7 @@ const RESIZE_CONFIG = {
   handles: ["se", "sw", "s", "e", "w"] as const,
   handleComponent: renderResizeHandle,
 }
+const DISABLED_GRID_INTERACTION = { enabled: false }
 
 const LAYOUT_OPTS = {
   gridCols: GRID_COLS,
@@ -368,30 +385,74 @@ type CellViewProps = {
   isFocused: boolean
   isMaximized: boolean
   isRunning: boolean
+  previewMarkdownFillGrid?: boolean
+  onPreviewMarkdownHeight?: (cellId: string, height: number) => void
 }
 
-const CellView: React.FC<CellViewProps> = ({ autoRefreshDefault, ...props }) =>
-  props.cell.type === "markdown" ? (
+const CellForMode: React.FC<CellViewProps> = ({
+  autoRefreshDefault,
+  previewMarkdownFillGrid,
+  onPreviewMarkdownHeight,
+  ...props
+}) => {
+  const notebookMode = useNotebookMode()
+  if (notebookMode === "preview") {
+    return props.cell.type === "markdown" ? (
+      <PreviewMarkdownCell
+        cell={props.cell}
+        layoutMode={props.layoutMode}
+        isFocused={props.isFocused}
+        fillGridSlot={previewMarkdownFillGrid}
+        onContentHeight={onPreviewMarkdownHeight}
+      />
+    ) : (
+      <PreviewCell
+        cell={props.cell}
+        layoutMode={props.layoutMode}
+        autoRefreshDefault={autoRefreshDefault}
+        isFocused={props.isFocused}
+        isMaximized={props.isMaximized}
+        isRunning={props.isRunning}
+      />
+    )
+  }
+  return props.cell.type === "markdown" ? (
     <MarkdownCell {...props} />
   ) : (
     <Cell {...props} autoRefreshDefault={autoRefreshDefault} />
   )
+}
+
+const CellView: React.FC<CellViewProps> = (props) => (
+  <CellViewportScope cellId={props.cell.id}>
+    <CellForMode {...props} />
+  </CellViewportScope>
+)
 
 const ListLayout: React.FC = () => {
-  const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
-    useNotebookState()
+  const {
+    cells,
+    settings,
+    focusedCellId,
+    maximizedCellId,
+    runningCellIds,
+    notebookMode,
+  } = useNotebookState()
   const { setFocusedCell } = useNotebookActions()
+  const previewing = notebookMode === "preview"
   useScrollUserAddedCellIntoView()
 
   return (
     <CellListContainer
       id="notebook-scroll-container"
+      $previewing={previewing}
       onMouseDown={(e) => {
         const target = e.target as HTMLElement
-        if (!target.closest("[data-notebook-cell]")) setFocusedCell(null)
+        if (!previewing && !target.closest("[data-notebook-cell]"))
+          setFocusedCell(null)
       }}
     >
-      <NotebookMcpPromo />
+      {!previewing && <NotebookMcpPromo />}
       {cells.map((cell, index) => (
         <React.Fragment key={cell.id}>
           <CellItem>
@@ -406,25 +467,37 @@ const ListLayout: React.FC = () => {
               isRunning={runningCellIds.has(cell.id)}
             />
           </CellItem>
-          {index < cells.length - 1 && <AddCellBetween afterCellId={cell.id} />}
+          {!previewing && index < cells.length - 1 && (
+            <AddCellBetween afterCellId={cell.id} />
+          )}
         </React.Fragment>
       ))}
-      <AddCellBottom
-        afterCellId={cells.length > 0 ? cells[cells.length - 1].id : undefined}
-      />
+      {!previewing && (
+        <AddCellBottom
+          afterCellId={
+            cells.length > 0 ? cells[cells.length - 1].id : undefined
+          }
+        />
+      )}
     </CellListContainer>
   )
 }
 
 const GridLayout: React.FC = () => {
-  const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
-    useNotebookState()
+  const {
+    cells,
+    settings,
+    focusedCellId,
+    maximizedCellId,
+    runningCellIds,
+    notebookMode,
+  } = useNotebookState()
+  const previewing = notebookMode === "preview"
   const resultHydration = useCellResultHydrationEngine()
   // Re-render when a cell's known-missing state flips — the only status
   // boundary the layout math below reads (via statusOf).
   const resultStatusVersion = useResultStatusVersion()
-  const { setFocusedCell, updateSettings, updateCell } = useNotebookActions()
-  const { activeBuffer } = useEditor()
+  const { setFocusedCell } = useNotebookActions()
   // measureBeforeMount: don't render the grid until the container width is
   // measured, so cells first paint at their real width instead of animating
   // from the guessed initialWidth (react-grid-layout transitions the change).
@@ -439,11 +512,19 @@ const GridLayout: React.FC = () => {
   )
   useScrollUserAddedCellIntoView()
 
-  // Derive each cell's grid h from topHeight + bottomHeight + chrome.
-  // The h value in settings.layout is ignored on read — it's a stale
-  // shadow that only matters when react-grid-layout consumes it. The
-  // memo recomputes when the layout, the cells or a statusOf boundary
-  // (resultStatusVersion) changes
+  // Preview measurements are local to this grid, not notebook edits.
+  const [markdownRows, setMarkdownRows] = useState<Record<string, number>>({})
+  const measurePreviewMarkdown = useCallback(
+    (cellId: string, height: number) => {
+      const rows = previewMarkdownGridRows(height)
+      setMarkdownRows((current) =>
+        current[cellId] === rows ? current : { ...current, [cellId]: rows },
+      )
+    },
+    [],
+  )
+
+  // Derive grid height instead of reusing the h stored in settings.layout.
   const { computedLayout, layoutKey } = useMemo(() => {
     const mergedLayout = mergeCellLayout(
       settings.layout && settings.layout.length > 0
@@ -456,6 +537,10 @@ const GridLayout: React.FC = () => {
     const computed = mergedLayout.map((item) => {
       const cell = cellById.get(item.i)
       if (!cell) return item
+      if (previewing && cell.type === "markdown" && !cell.topResized) {
+        const h = markdownRows[cell.id]
+        if (typeof h === "number") return { ...item, h, minH: h, maxH: h }
+      }
       const expectingResult = isExpectingResult(
         cell,
         resultHydration?.statusOf(cell.id) ?? "unrequested",
@@ -479,7 +564,14 @@ const GridLayout: React.FC = () => {
         )
         .join("|"),
     }
-  }, [settings.layout, cells, resultHydration, resultStatusVersion])
+  }, [
+    settings.layout,
+    cells,
+    resultHydration,
+    resultStatusVersion,
+    previewing,
+    markdownRows,
+  ])
 
   const currentLayout = useMemo(() => computedLayout, [layoutKey])
   const gridLayouts = useMemo(
@@ -487,142 +579,19 @@ const GridLayout: React.FC = () => {
     [currentLayout],
   )
 
-  const mapLayoutXYW = useCallback(
-    (rglLayout: Layout): CellLayoutItem[] => {
-      const cellIds = new Set(cells.map((c) => c.id))
-      return [...rglLayout]
-        .filter((item: LayoutItem) => cellIds.has(item.i))
-        .map((item: LayoutItem) => ({
-          i: item.i,
-          x: item.x,
-          y: item.y,
-          w: item.w,
-          // Persist whatever h react-grid-layout reports; it's recomputed
-          // on next render by computeCellGridH anyway. Keeping it here
-          // means we don't have to special-case the persisted shape.
-          h: item.h,
-        }))
-    },
-    [cells],
+  const { handleDragStop, handleResizeStop } = useGridLayoutGestures(
+    currentLayout,
+    autoScroll.stop,
   )
-
-  // Drag-stop = move (x/y change). Just persist positions.
-  const handleDragStop = useCallback<EventCallback>(
-    (newLayout, oldItem, newItem) => {
-      if (
-        oldItem &&
-        newItem &&
-        (oldItem.x !== newItem.x || oldItem.y !== newItem.y)
-      ) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, { method: "drag" })
-      }
-      autoScroll.stop()
-      updateSettings({ layout: mapLayoutXYW(newLayout) })
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    },
-    [autoScroll, mapLayoutXYW, updateSettings, activeBuffer.id],
-  )
-
-  const handleResizeStop = useCallback<EventCallback>(
-    (newLayout, oldItem, newItem, _placeholder, _event, element) => {
-      const region = element?.dataset.axis
-      if (
-        region &&
-        oldItem &&
-        newItem &&
-        (oldItem.x !== newItem.x ||
-          oldItem.w !== newItem.w ||
-          oldItem.h !== newItem.h)
-      ) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, { region })
-      }
-      updateSettings({ layout: mapLayoutXYW(newLayout) })
-      if (oldItem && newItem && oldItem.h !== newItem.h) {
-        const cell = cells.find((candidate) => candidate.id === newItem.i)
-        if (cell) {
-          const expectingResult = isExpectingResult(
-            cell,
-            resultHydration?.statusOf(cell.id) ?? "unrequested",
-          )
-          const patch = paneHeightsFromGridRows(
-            cell,
-            newItem.h,
-            ROW_HEIGHT,
-            GRID_MARGIN_Y,
-            expectingResult,
-          )
-          if (Object.keys(patch).length > 0) updateCell(cell.id, patch)
-        }
-      }
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    },
-    [
-      mapLayoutXYW,
-      updateSettings,
-      updateCell,
-      cells,
-      activeBuffer.id,
-      resultHydration,
-    ],
-  )
-
-  useEffect(() => {
-    const handler = (payload?: {
-      cellId?: string
-      kind?: "full" | "right" | "left"
-    }) => {
-      const cellId = payload?.cellId
-      const kind = payload?.kind
-      if (!cellId || !kind) return
-      const cur = currentLayout.find((l) => l.i === cellId)
-      if (!cur) return
-      let nextX = cur.x
-      let nextW = cur.w
-      if (kind === "full") {
-        nextX = 0
-        nextW = GRID_COLS
-      } else if (kind === "right") {
-        nextW = GRID_COLS - cur.x
-      } else if (kind === "left") {
-        nextX = 0
-        nextW = cur.x + cur.w
-      }
-      if (nextX === cur.x && nextW === cur.w) return
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind })
-      const nextLayout: CellLayoutItem[] = currentLayout.map((l) =>
-        l.i === cellId
-          ? { i: l.i, x: nextX, y: l.y, w: nextW, h: l.h }
-          : { i: l.i, x: l.x, y: l.y, w: l.w, h: l.h },
-      )
-      updateSettings({ layout: nextLayout })
-      if (typeof activeBuffer.id === "number") {
-        emitUserAction({
-          kind: "user_changed_grid_layout",
-          bufferId: activeBuffer.id,
-        })
-      }
-    }
-    eventBus.subscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-    return () =>
-      eventBus.unsubscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-  }, [currentLayout, updateSettings, activeBuffer.id])
 
   return (
     <GridScrollContainer
       ref={containerRef}
       id="notebook-scroll-container"
       $suppressTransitions={suppressTransitions}
+      $previewing={previewing}
       onMouseDown={(e) => {
+        if (previewing) return
         const target = e.target as HTMLElement
         const gridItem = target.closest<HTMLElement>("[data-cell-id]")
         if (gridItem?.dataset.cellId) {
@@ -632,9 +601,11 @@ const GridLayout: React.FC = () => {
         }
       }}
     >
-      <PromoGridSlot>
-        <NotebookMcpPromo />
-      </PromoGridSlot>
+      {!previewing && (
+        <PromoGridSlot>
+          <NotebookMcpPromo />
+        </PromoGridSlot>
+      )}
       {/* No `key` on ResponsiveGridLayout: keying it on cellIds would
        * unmount every Cell/DrawCanvas on add/remove and wipe chart state.
        * rgl reconciles children by their own key matched against
@@ -645,11 +616,11 @@ const GridLayout: React.FC = () => {
           layouts={gridLayouts}
           breakpoints={GRID_BREAKPOINTS}
           cols={GRID_COLS_MAP}
-          rowHeight={ROW_HEIGHT}
-          margin={GRID_MARGIN}
+          rowHeight={previewing ? NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT : ROW_HEIGHT}
+          margin={previewing ? PREVIEW_GRID_MARGIN : GRID_MARGIN}
           containerPadding={GRID_CONTAINER_PADDING}
-          dragConfig={DRAG_CONFIG}
-          resizeConfig={RESIZE_CONFIG}
+          dragConfig={previewing ? DISABLED_GRID_INTERACTION : DRAG_CONFIG}
+          resizeConfig={previewing ? DISABLED_GRID_INTERACTION : RESIZE_CONFIG}
           compactor={verticalCompactor}
           onDragStart={autoScroll.onDragStart}
           onDrag={autoScroll.onDrag}
@@ -658,16 +629,14 @@ const GridLayout: React.FC = () => {
           positionStrategy={absoluteStrategy}
         >
           {cells.map((cell, index) => (
-            <GridCellWrapper
-              key={cell.id}
-              cellId={cell.id}
-              focused={focusedCellId === cell.id}
-            >
+            <GridCellWrapper key={cell.id} cellId={cell.id}>
               <CellView
                 cell={cell}
                 index={index}
                 totalCells={cells.length}
                 layoutMode="grid"
+                previewMarkdownFillGrid={settings.previewMarkdownFillGrid}
+                onPreviewMarkdownHeight={measurePreviewMarkdown}
                 autoRefreshDefault={settings.autoRefreshDefault}
                 isFocused={focusedCellId === cell.id}
                 isMaximized={maximizedCellId === cell.id}
@@ -677,26 +646,43 @@ const GridLayout: React.FC = () => {
           ))}
         </ResponsiveGridLayout>
       )}
-      <AddCellBottom
-        afterCellId={cells.length > 0 ? cells[cells.length - 1].id : undefined}
-      />
+      {!previewing && (
+        <AddCellBottom
+          afterCellId={
+            cells.length > 0 ? cells[cells.length - 1].id : undefined
+          }
+        />
+      )}
     </GridScrollContainer>
   )
 }
 
 const REVEAL_SCROLL_RETRIES = 8
 
+const REVEAL_FLASH_MS = 2000
+
 // The cell may not be in the DOM yet on a cold (grid) mount; retry across frames
 // until it appears. A cell that no longer exists (deleted while away) never
 // resolves and is silently skipped once the retries are exhausted.
-const scrollNotebookCellIntoView = (cellId: string, attempt = 0): void => {
-  const node = document.querySelector<HTMLElement>(
-    `[data-notebook-cell][data-cell-id="${CSS.escape(cellId)}"]`,
-  )
-  if (node) {
-    node.scrollIntoView({ block: "center" })
-  } else if (attempt < REVEAL_SCROLL_RETRIES) {
-    requestAnimationFrame(() => scrollNotebookCellIntoView(cellId, attempt + 1))
+const withNotebookCellNode = (
+  cellId: string,
+  apply: (node: HTMLElement) => void,
+): (() => void) => {
+  let frame: number | undefined
+  const find = (attempt: number) => {
+    frame = undefined
+    const node = document.querySelector<HTMLElement>(
+      `[data-notebook-cell][data-cell-id="${CSS.escape(cellId)}"]`,
+    )
+    if (node) {
+      apply(node)
+    } else if (attempt < REVEAL_SCROLL_RETRIES) {
+      frame = requestAnimationFrame(() => find(attempt + 1))
+    }
+  }
+  find(0)
+  return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
   }
 }
 
@@ -709,26 +695,47 @@ const useScrollFocusedCellIntoViewOnOpen = (focusedCellId: string | null) => {
   useEffect(() => {
     const cellId = focusedOnOpenRef.current
     if (!cellId || getPendingReveal()) return
-    scrollNotebookCellIntoView(cellId)
+    return withNotebookCellNode(cellId, (node) =>
+      node.scrollIntoView({ block: "center" }),
+    )
   }, [])
 }
 
 // Scroll + glow the cell a search result points at, drained on mount and on the nudge.
-const useNotebookSearchReveal = () => {
+// A result the user picked in the Search panel also counts as going into the
+// notebook, so the cell shortcuts act on it (`onSearchResultPicked`).
+const useNotebookSearchReveal = (onSearchResultPicked: () => void) => {
   const { activeBuffer, isNavigatingFromSearchRef } = useEditor()
-  const { setFocusedCell, setMaximizedCellId, getCellsSnapshot } =
-    useNotebookActions()
-  const { maximizedCellId } = useNotebookState()
+  const {
+    setFocusedCell,
+    setMaximizedCellId,
+    setNotebookMode,
+    getCellsSnapshot,
+  } = useNotebookActions()
+  const { maximizedCellId, notebookMode } = useNotebookState()
 
   const bufferId = activeBuffer.id
   const maximizedCellIdRef = useRef(maximizedCellId)
+  const notebookModeRef = useRef(notebookMode)
   useEffect(() => {
     maximizedCellIdRef.current = maximizedCellId
   }, [maximizedCellId])
+  useEffect(() => {
+    notebookModeRef.current = notebookMode
+  }, [notebookMode])
 
   useEffect(() => {
     // Monaco/Metrics reset isNavigatingFromSearchRef on mount; notebooks must too.
     isNavigatingFromSearchRef.current = false
+
+    const flashTimers = new Map<HTMLElement, number>()
+    let cancelScroll: (() => void) | undefined
+    const clearFlash = (node: HTMLElement) => {
+      const timer = flashTimers.get(node)
+      if (timer !== undefined) window.clearTimeout(timer)
+      flashTimers.delete(node)
+      delete node.dataset.revealed
+    }
 
     const applyReveal = () => {
       const request = getPendingReveal()
@@ -740,8 +747,26 @@ const useNotebookSearchReveal = () => {
       ) {
         setMaximizedCellId(null)
       }
-      setFocusedCell(request.cellId)
-      scrollNotebookCellIntoView(request.cellId)
+      const previewing = notebookModeRef.current === "preview"
+      const flash = previewing && request.mode === "highlight"
+      if (previewing && request.mode === "edit") setNotebookMode("edit")
+      if (flash) consumeReveal(request.token)
+      else setFocusedCell(request.cellId)
+      // Only a reveal that selects the cell lets the cell shortcuts act on
+      // it; a Preview flash selects nothing.
+      if (request.fromSearch && !flash) onSearchResultPicked()
+      cancelScroll?.()
+      cancelScroll = withNotebookCellNode(request.cellId, (node) => {
+        node.scrollIntoView({ block: "center" })
+        if (!flash) return
+        // Preview highlights the whole cell. Restart only this node's timer.
+        clearFlash(node)
+        node.dataset.revealed = "true"
+        flashTimers.set(
+          node,
+          window.setTimeout(() => clearFlash(node), REVEAL_FLASH_MS),
+        )
+      })
       // SQL cell matches flash in their own editor (which consumes the request);
       // markdown/chart matches have no in-editor consumer, so clear here.
       if (
@@ -754,20 +779,46 @@ const useNotebookSearchReveal = () => {
 
     applyReveal()
     eventBus.subscribe(EventType.NOTEBOOK_REVEAL_CELL, applyReveal)
-    return () =>
+    return () => {
       eventBus.unsubscribe(EventType.NOTEBOOK_REVEAL_CELL, applyReveal)
+      cancelScroll?.()
+      for (const node of flashTimers.keys()) clearFlash(node)
+    }
   }, [
     bufferId,
     getCellsSnapshot,
     setFocusedCell,
     setMaximizedCellId,
+    setNotebookMode,
     isNavigatingFromSearchRef,
+    onSearchResultPicked,
   ])
 }
 
 const NotebookContent: React.FC = () => {
-  const { cells, settings, focusedCellId, maximizedCellId, runningCellIds } =
-    useNotebookState()
+  const {
+    cells,
+    settings,
+    focusedCellId,
+    maximizedCellId,
+    runningCellIds,
+    batchRun,
+    batchSummary,
+    notebookMode,
+    fullscreen,
+  } = useNotebookState()
+  const { setFocusedCell } = useNotebookActions()
+  const clearPreviewFocusOutsideCell = (
+    e: React.MouseEvent<HTMLDivElement>,
+  ) => {
+    if (notebookMode !== "preview" || !focusedCellId) return
+    const target = e.target as HTMLElement
+    if (
+      e.currentTarget.contains(target) &&
+      !target.closest("[data-notebook-cell]")
+    )
+      setFocusedCell(null)
+  }
   const bufferId = useNotebookBufferId()
   useLayoutEffect(() => {
     setChartSync(bufferId, settings.chartSync)
@@ -777,7 +828,8 @@ const NotebookContent: React.FC = () => {
   const layoutMode = settings.layoutMode ?? "list"
   useScrollRestoredCellIntoView(maximizedCellId)
   useScrollFocusedCellIntoViewOnOpen(focusedCellId)
-  useNotebookSearchReveal()
+  const { enterNotebook } = useCellShortcuts(focusedCellId)
+  useNotebookSearchReveal(enterNotebook)
   useCellBandObservers({
     onNearBand: useCallback(
       (cellId, inBand, distancePx) => {
@@ -807,21 +859,30 @@ const NotebookContent: React.FC = () => {
     return (
       <NotebookWrapper>
         <NotebookToolbar />
-        <CellListContainer>
-          <NotebookMcpPromo />
-          <AddCellBottom alignCenter />
-        </CellListContainer>
+        {notebookMode === "preview" ? (
+          <CellListContainer $previewing>
+            <PaneEmptyState>No cells yet</PaneEmptyState>
+          </CellListContainer>
+        ) : (
+          <CellListContainer>
+            <NotebookMcpPromo />
+            <AddCellBottom alignCenter />
+          </CellListContainer>
+        )}
       </NotebookWrapper>
     )
   }
 
-  const maximizedCell = maximizedCellId
-    ? cells.find((c) => c.id === maximizedCellId)
-    : undefined
+  const maximizedCell = shownMaximizedCell(cells, maximizedCellId, notebookMode)
   if (maximizedCell) {
     const cell = maximizedCell
     return (
-      <NotebookWrapper>
+      <NotebookWrapper onMouseDown={clearPreviewFocusOutsideCell}>
+        {fullscreen ? (
+          <NotebookToolbar />
+        ) : (
+          (batchRun || batchSummary) && <MaximizedNotebookBatchControls />
+        )}
         <CellListContainer $maximized>
           <CellItem $maximized>
             <CellView
@@ -841,7 +902,7 @@ const NotebookContent: React.FC = () => {
   }
 
   return (
-    <NotebookWrapper>
+    <NotebookWrapper onMouseDown={clearPreviewFocusOutsideCell}>
       <NotebookToolbar />
       {layoutMode === "grid" ? <GridLayout /> : <ListLayout />}
     </NotebookWrapper>
@@ -851,6 +912,7 @@ const NotebookContent: React.FC = () => {
 const NotebookArea = styled.div`
   display: flex;
   flex-direction: column;
+  background-color: ${color("surfaceStage")};
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -887,7 +949,7 @@ type SeedError = { message: string; retryable: boolean }
 // buffer object: the queue orders the read behind every committed agent write,
 // and the mount claim reroutes later agent ops to the live controller.
 export const Notebook: React.FC = () => {
-  const { activeBuffer } = useEditor()
+  const { activeBuffer, takeNotebookBatch } = useEditor()
   const [seed, setSeed] = useState<NotebookViewState | null>(null)
   const [seedError, setSeedError] = useState<SeedError | null>(null)
   const [seedAttempt, setSeedAttempt] = useState(0)
@@ -896,6 +958,8 @@ export const Notebook: React.FC = () => {
   const bufferId = typeof activeBuffer.id === "number" ? activeBuffer.id : null
   const isNotebook = !!activeBuffer.notebookViewState
   const archived = !!activeBuffer.archived
+  const mounted = isNotebook && !archived && !!seed && !seedError
+  useNotebookOpenTelemetry(bufferId, mounted)
   const previewView = activeBuffer.notebookViewState
 
   const previewSeed = useMemo(
@@ -907,7 +971,7 @@ export const Notebook: React.FC = () => {
   )
 
   const retrySeed = () => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_LOAD_RETRY)
+    void trackEvent(ConsoleEvent.NOTEBOOK_LOAD_RETRY, { notebookId: bufferId })
     setSeedAttempt((attempt) => attempt + 1)
   }
 
@@ -923,13 +987,25 @@ export const Notebook: React.FC = () => {
       (result) => {
         if (cancelled) return
         if (result instanceof NotebookToolError) {
+          takeNotebookBatch(bufferId)
+          void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
+            notebookId: bufferId,
+            stage: "load",
+            reason: notebookFailureReason(result),
+          })
           setSeedError({ message: result.message, retryable: false })
         } else {
           setSeed(result)
         }
       },
-      () => {
+      (error) => {
         if (!cancelled) {
+          takeNotebookBatch(bufferId)
+          void trackEvent(ConsoleEvent.NOTEBOOK_OPEN_FAILED, {
+            notebookId: bufferId,
+            stage: "load",
+            reason: notebookFailureReason(error),
+          })
           setSeedError({
             message: "Could not load this notebook.",
             retryable: true,
@@ -942,7 +1018,14 @@ export const Notebook: React.FC = () => {
       window.clearTimeout(spinnerTimer)
       cancelNotebookMount(bufferId)
     }
-  }, [bufferId, isNotebook, archived, seedAttempt])
+  }, [
+    trackEvent,
+    bufferId,
+    isNotebook,
+    archived,
+    seedAttempt,
+    takeNotebookBatch,
+  ])
 
   if (bufferId === null || !isNotebook) {
     return null

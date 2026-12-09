@@ -681,7 +681,7 @@ class Mount {
   constructor(private world: World) {
     const bindingKeys = createBindingKeys()
     const deps: CellRefreshDeps = {
-      executeSingle: (sql, signal) =>
+      executorForRun: () => (sql, signal) =>
         world.exec("engine", sql, world.vars, signal),
       validateWithGlobals: (sql) =>
         Promise.resolve({ query: sql, columns: [], timestamp: 0 }),
@@ -748,7 +748,7 @@ class Mount {
       useCellExecution({
         bufferId: BUFFER_ID,
         cellsRef: world.cellsRef,
-        executeSingle: (sql, signal) =>
+        executorForRun: () => (sql, signal) =>
           world.exec("foreground", sql, world.vars, signal),
         validateWithGlobals: (sql, signal) =>
           new Promise((resolve, reject) => {

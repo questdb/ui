@@ -7,10 +7,11 @@ import {
   type ResultGridViewport,
 } from "../../../../components/ResultGrid"
 import type { DqlQueryResult } from "../../../../store/notebook"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import {
   loadNotebookColumnLayout,
+  registerNotebookColumnSizingFlush,
   saveNotebookColumnLayout,
   removeNotebookColumnLayout,
 } from "../notebookColumnLayoutStore"
@@ -24,7 +25,11 @@ import { eventBus } from "../../../../modules/EventBus"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
-import { useNotebookActions, useNotebookSettings } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookMode,
+  useNotebookSettings,
+} from "../NotebookProvider"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { EventType } from "../../../../modules/EventBus/types"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
@@ -64,7 +69,7 @@ type Props = {
   bufferId: number
   cellId: string
   isRunning: boolean
-  onReRun: (statementKey: string) => void
+  onReRun?: (statementKey: string) => void
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
@@ -75,15 +80,6 @@ type Props = {
   formats?: ColumnFormats
   interactions?: CellInteractions
 }
-
-const trackHighlightOpen = () =>
-  void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_OPEN, { source: "notebook" })
-
-const trackHighlightCancel = (method: SettingsDismissMethod) =>
-  void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CANCEL, {
-    source: "notebook",
-    method,
-  })
 
 const useInitialGridState = ({
   bufferId,
@@ -123,6 +119,22 @@ const ResultGridPanelInner: React.FC<Props> = ({
   formats,
   interactions,
 }) => {
+  const trackEvent = useNotebookTelemetry(cellId)
+  const trackHighlightOpen = useCallback(
+    () =>
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_OPEN, { source: "notebook" }),
+    [trackEvent],
+  )
+
+  const trackHighlightCancel = useCallback(
+    (method: SettingsDismissMethod) =>
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CANCEL, {
+        source: "notebook",
+        method,
+      }),
+    [trackEvent],
+  )
+
   const { queryKey, columnLayout, viewport } = useInitialGridState({
     bufferId,
     cellId,
@@ -134,6 +146,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
   const { maxColumnWidth } = useLocalStorage()
   const { setCellSettings, setVariableValues, updateSettings, getVariables } =
     useNotebookActions()
+  const previewing = useNotebookMode() === "preview"
   const trendStore = useResultTrendStore()
   // What the grid drawer edits; compared field by field, so a remount
   // keeps an open drawer and a change made elsewhere closes it.
@@ -161,6 +174,10 @@ const ResultGridPanelInner: React.FC<Props> = ({
     columnLayout?.pinnedColumns?.length ?? 0,
   )
   const gridRef = useRef<ResultGridHandle | null>(null)
+  const registerColumnSizingFlush = useCallback(
+    (flush: () => void) => registerNotebookColumnSizingFlush(bufferId, flush),
+    [bufferId],
+  )
   const highlightConfig = useMemo(
     () => resolveHighlightConfig(savedHighlightConfig, data),
     [savedHighlightConfig, data],
@@ -305,14 +322,17 @@ const ResultGridPanelInner: React.FC<Props> = ({
 
   return (
     <>
-      <ResultActionsBar
-        data={data}
-        gridRef={gridRef}
-        isFrozen={pinnedCount > 0}
-        hasSelection={hasSelection}
-        isRunning={isRunning}
-        onReRun={() => onReRun(statementKey)}
-      />
+      {!previewing && (
+        <ResultActionsBar
+          cellId={cellId}
+          data={data}
+          gridRef={gridRef}
+          isFrozen={pinnedCount > 0}
+          hasSelection={hasSelection}
+          isRunning={isRunning}
+          onReRun={onReRun && (() => onReRun(statementKey))}
+        />
+      )}
       <ResultGrid
         ref={gridRef}
         dataSource={dataSource}
@@ -330,7 +350,9 @@ const ResultGridPanelInner: React.FC<Props> = ({
         flashStartedAt={capturedAt}
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
         isFocused={isFocused}
+        lockColumnLayout={previewing}
         initialColumnSizing={columnLayout?.columnSizing}
+        registerColumnSizingFlush={registerColumnSizingFlush}
         initialColumnOrder={columnLayout?.columnOrder}
         initialPinnedColumns={columnLayout?.pinnedColumns}
         initialViewport={viewport ?? undefined}
@@ -365,27 +387,29 @@ const ResultGridPanelInner: React.FC<Props> = ({
           })
         }
       />
-      <HighlightSettingsDrawer
-        key={highlightDrawer.generation}
-        open={highlightDrawer.open}
-        appearInPlace={highlightDrawer.appearInPlace}
-        initialDraft={highlightDrawer.initialDraft}
-        onDraftChange={highlightDrawer.keepDraft}
-        columns={cellColumns}
-        formatColumns={formatColumns}
-        columnRange={columnRange}
-        config={highlightConfig}
-        formats={formats}
-        interactions={interactions}
-        variables={variables}
-        samples={samples}
-        focus={highlightDrawer.request?.focus}
-        defaultIdentity={defaultIdentity}
-        savedConfig={savedHighlightConfig}
-        duplicateCountOf={duplicateCountOf}
-        onSave={saveGridSettings}
-        onCancel={highlightDrawer.cancel}
-      />
+      {!previewing && (
+        <HighlightSettingsDrawer
+          key={highlightDrawer.generation}
+          open={highlightDrawer.open}
+          appearInPlace={highlightDrawer.appearInPlace}
+          initialDraft={highlightDrawer.initialDraft}
+          onDraftChange={highlightDrawer.keepDraft}
+          columns={cellColumns}
+          formatColumns={formatColumns}
+          columnRange={columnRange}
+          config={highlightConfig}
+          formats={formats}
+          interactions={interactions}
+          variables={variables}
+          samples={samples}
+          focus={highlightDrawer.request?.focus}
+          defaultIdentity={defaultIdentity}
+          savedConfig={savedHighlightConfig}
+          duplicateCountOf={duplicateCountOf}
+          onSave={saveGridSettings}
+          onCancel={highlightDrawer.cancel}
+        />
+      )}
     </>
   )
 }

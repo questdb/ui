@@ -1,16 +1,12 @@
-import React, { useMemo, useState } from "react"
+import React, { type Ref, useMemo, useState } from "react"
+import { flushSync } from "react-dom"
 import styled, { css } from "styled-components"
-import {
-  ChevronUp,
-  ChevronDown,
-  CopyAlt,
-  Trash,
-  Reset,
-} from "../../../../components/icons"
+import { ChevronUp, ChevronDown, Reset } from "../../../../components/icons"
 import {
   DotsThreeVerticalIcon,
   CornersOutIcon,
   CornersInIcon,
+  CopyIcon,
   ArrowClockwiseIcon,
   GearIcon,
   TableIcon,
@@ -21,6 +17,7 @@ import {
 import { DropdownMenu, IconButton, Tooltip } from "../../../../components"
 import { AutoRefreshOptions } from "./AutoRefreshOptions"
 import { useTriggerTooltip } from "./useTriggerTooltip"
+import { useTransferMonitorMenu } from "./useTransferMonitorMenu"
 import {
   autoRefreshLabel,
   cellToolbarMenuFlags,
@@ -32,7 +29,11 @@ import type { SettingsDrawerRequest } from "../settingsDrawer/settingsDrawerSess
 import type { CellToolbarTier } from "../notebookUtils"
 import type { CellPaneLayout } from "../cellSizing"
 import type { AutoRefresh, NotebookCell } from "../../../../store/notebook"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookPreview,
+} from "../NotebookProvider"
 import {
   selectWriteBlocked,
   useCellFetchSelector,
@@ -43,9 +44,16 @@ import {
 } from "../../../../utils/notebooks/notebookAIBridge"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useCellViewActions } from "./useCellViewActions"
+import {
+  CellEditMenuItems,
+  keepFocusInAnotherCell,
+} from "../cellEditing/CellEditMenuItems"
+import { CELL_SHORTCUT_LABELS } from "../cellEditing/cellShortcut"
+import { useCopiedCells } from "../cellEditing/copiedCellsStore"
+import { useCellEditActions } from "../cellEditing/useCellEditActions"
 
 const ToolbarWrapper = styled.div<{
   $inline?: boolean
@@ -69,12 +77,38 @@ const ToolbarWrapper = styled.div<{
         `}
 `
 
-const CellIconButton = styled(IconButton)`
+export const CellIconButton = styled(IconButton)`
   &&:hover:not(:disabled):not([aria-disabled="true"]) {
     background: ${({ theme }) =>
       theme.mode === "light"
         ? theme.color.surfaceBase
         : theme.color.surfaceRaised};
+  }
+`
+
+const CopyCellButton = ({ cellId }: { cellId: string }) => {
+  const { copyCell } = useCellEditActions()
+  return (
+    <Tooltip content={`Copy cell (${CELL_SHORTCUT_LABELS.copy})`}>
+      <CellIconButton
+        label="Copy cell"
+        variant="ghost"
+        onClick={() => copyCell(cellId, "button")}
+      >
+        <CopyIcon size={20} />
+      </CellIconButton>
+    </Tooltip>
+  )
+}
+
+const ChartRefreshDetails = styled.div`
+  padding: 0.2rem 0.8rem 0.4rem;
+  color: ${({ theme }) => theme.color.contentMuted};
+  font-size: ${({ theme }) => theme.fontSize.xs};
+  font-variant-numeric: tabular-nums;
+
+  &:empty {
+    display: none;
   }
 `
 
@@ -91,6 +125,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
 export const CellToolbar: React.FC<Props> = ({
@@ -106,17 +141,15 @@ export const CellToolbar: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed = false,
+  chartFreshnessRef,
 }) => {
-  const {
-    moveCellUp,
-    moveCellDown,
-    duplicateCell,
-    deleteCell,
-    setFocusedCell,
-    setMaximizedCellId,
-    setCellRefresh,
-  } = useNotebookActions()
+  const { moveCellUp, moveCellDown, setMaximizedCellId, setCellRefresh } =
+    useNotebookActions()
   const bufferId = useNotebookBufferId()
+  const preview = useNotebookPreview()
+  const tier = toolbarTier ?? "compact"
+  const showInlineCopy = isMaximized || tier !== "compact"
+  const trackEvent = useNotebookTelemetry(cellId)
 
   // Grid positions cells via settings.layout, so swapping array order doesn't
   // move them visually — hide move up/down there.
@@ -133,7 +166,9 @@ export const CellToolbar: React.FC<Props> = ({
   // A write cell never ticks, so the menu must not offer an interval the
   // engine would ignore — same gate the inline selector applies.
   const autoRefreshBlocked = useCellFetchSelector(cellId, selectWriteBlocked)
+  const copiedCells = useCopiedCells()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [refreshMenuOpen, setRefreshMenuOpen] = useState(false)
   const moreActionsTooltip = useTriggerTooltip()
   const {
     viewTable: handleViewTable,
@@ -160,11 +195,15 @@ export const CellToolbar: React.FC<Props> = ({
     showMoveUp,
     showMoveDown,
     showDuplicate,
+    showCopy,
+    showCut,
+    showPaste,
     showDelete,
-    groupAHasItems,
-    groupBHasItems,
+    dividerAfterGroupA,
+    dividerAfterGroupB,
+    menuHasItems,
   } = cellToolbarMenuFlags({
-    tier: toolbarTier ?? "compact",
+    tier,
     view,
     isMarkdown,
     chartZoomed,
@@ -172,7 +211,21 @@ export const CellToolbar: React.FC<Props> = ({
     isGridMode,
     cellIndex,
     totalCells,
+    copiedCellCount: copiedCells?.cells.length ?? 0,
+    preview,
   })
+
+  useTransferMonitorMenu(
+    cellId,
+    showAutoRefreshItem && !autoRefreshBlocked && !isMaximized,
+    () => {
+      // The Auto-refresh submenu opens inside the rendered overflow menu: one
+      // batched render of both leaves the submenu closed.
+      flushSync(() => setMenuOpen(true))
+      setRefreshMenuOpen(true)
+      moreActionsTooltip.onMenuOpenChange(true)
+    },
+  )
 
   const handleMaximizeCell = () => {
     void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MAXIMIZE, {
@@ -185,7 +238,10 @@ export const CellToolbar: React.FC<Props> = ({
   const handleRefreshNow = () => {
     signalUserEdit(bufferId)
     if (isChartView) {
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW)
+      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+        phase: "requested",
+        trigger: "manual",
+      })
       eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId })
       return
     }
@@ -205,6 +261,7 @@ export const CellToolbar: React.FC<Props> = ({
   }
   const handleMenuOpenChange = (open: boolean) => {
     setMenuOpen(open)
+    if (!open) setRefreshMenuOpen(false)
     moreActionsTooltip.onMenuOpenChange(open)
   }
   const handleRefreshSelect = (value: AutoRefresh | undefined) => {
@@ -227,29 +284,6 @@ export const CellToolbar: React.FC<Props> = ({
     void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, { method: "menu" })
     moveCellDown(cellId)
     emitUserAction({ kind: "user_moved_cell", bufferId, cellId })
-  }
-  const handleDuplicate = async () => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DUPLICATE, {
-      cellType: cell.type ?? "sql",
-      view,
-    })
-    const newCellId = await duplicateCell(cellId)
-    if (newCellId) {
-      setFocusedCell(newCellId)
-      emitUserAction({
-        kind: "user_duplicated_cell",
-        bufferId,
-        cellId,
-        newCellId,
-      })
-    }
-  }
-  const handleDelete = () => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DELETE, {
-      cellType: cell.type ?? "sql",
-    })
-    deleteCell(cellId)
-    emitUserAction({ kind: "user_deleted_cell", bufferId, cellId })
   }
 
   return (
@@ -274,6 +308,7 @@ export const CellToolbar: React.FC<Props> = ({
           </CellIconButton>
         </Tooltip>
       )}
+      {!preview && showInlineCopy && <CopyCellButton cellId={cellId} />}
       <Tooltip content={isMaximized ? "Restore" : "Maximize"}>
         <CellIconButton
           label={isMaximized ? "Restore" : "Maximize"}
@@ -287,7 +322,7 @@ export const CellToolbar: React.FC<Props> = ({
           )}
         </CellIconButton>
       </Tooltip>
-      {!isMaximized && (
+      {!isMaximized && menuHasItems && (
         <DropdownMenu.Root open={menuOpen} onOpenChange={handleMenuOpenChange}>
           <Tooltip content="More actions" {...moreActionsTooltip.tooltipProps}>
             <DropdownMenu.Trigger asChild>
@@ -297,7 +332,11 @@ export const CellToolbar: React.FC<Props> = ({
             </DropdownMenu.Trigger>
           </Tooltip>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={4}>
+            <DropdownMenu.Content
+              align="end"
+              sideOffset={4}
+              onCloseAutoFocus={keepFocusInAnotherCell(cellId)}
+            >
               {showViewTable &&
                 (isNoneView ? (
                   <DropdownMenu.Item
@@ -346,7 +385,7 @@ export const CellToolbar: React.FC<Props> = ({
                 </DropdownMenu.CheckboxItem>
               )}
 
-              {groupAHasItems && <DropdownMenu.Divider />}
+              {dividerAfterGroupA && <DropdownMenu.Divider />}
 
               {showResetZoom && (
                 <DropdownMenu.Item
@@ -356,8 +395,19 @@ export const CellToolbar: React.FC<Props> = ({
                   Reset zoom
                 </DropdownMenu.Item>
               )}
+              {showChartSettings && (
+                <DropdownMenu.Item
+                  onSelect={() => handleChartSettings("open")}
+                  icon={<GearIcon size={16} />}
+                >
+                  Chart settings
+                </DropdownMenu.Item>
+              )}
               {showAutoRefreshItem && (
-                <DropdownMenu.Sub>
+                <DropdownMenu.Sub
+                  open={refreshMenuOpen}
+                  onOpenChange={setRefreshMenuOpen}
+                >
                   <DropdownMenu.SubTrigger disabled={autoRefreshBlocked}>
                     {autoRefreshBlocked
                       ? "Auto-refresh (contains DDL/DML)"
@@ -386,13 +436,8 @@ export const CellToolbar: React.FC<Props> = ({
                   Refresh now
                 </DropdownMenu.Item>
               )}
-              {showChartSettings && (
-                <DropdownMenu.Item
-                  onSelect={() => handleChartSettings("open")}
-                  icon={<GearIcon size={16} />}
-                >
-                  Chart settings
-                </DropdownMenu.Item>
+              {isChartView && chartFreshnessRef && (
+                <ChartRefreshDetails ref={chartFreshnessRef} />
               )}
               {showHighlightSettings && (
                 <DropdownMenu.Item
@@ -403,7 +448,7 @@ export const CellToolbar: React.FC<Props> = ({
                 </DropdownMenu.Item>
               )}
 
-              {groupBHasItems && <DropdownMenu.Divider />}
+              {dividerAfterGroupB && <DropdownMenu.Divider />}
 
               {showMoveUp && (
                 <DropdownMenu.Item
@@ -421,23 +466,15 @@ export const CellToolbar: React.FC<Props> = ({
                   Move down
                 </DropdownMenu.Item>
               )}
-              {showDuplicate && (
-                <DropdownMenu.Item
-                  onSelect={handleDuplicate}
-                  icon={<CopyAlt size={16} />}
-                >
-                  Duplicate
-                </DropdownMenu.Item>
-              )}
-              {showDelete && (
-                <DropdownMenu.Item
-                  tone="danger"
-                  onSelect={handleDelete}
-                  icon={<Trash size={16} />}
-                >
-                  Delete
-                </DropdownMenu.Item>
-              )}
+              <CellEditMenuItems
+                cellId={cellId}
+                showDuplicate={showDuplicate}
+                showCopy={showCopy}
+                showCut={showCut}
+                showPaste={showPaste}
+                showDelete={showDelete}
+                onClose={() => handleMenuOpenChange(false)}
+              />
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>

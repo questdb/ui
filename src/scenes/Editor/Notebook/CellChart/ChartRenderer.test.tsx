@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, waitFor } from "@testing-library/react"
+import { act, fireEvent, waitFor } from "@testing-library/react"
 import type { EChartsOption, EChartsType } from "echarts"
 import { ThemeProvider } from "styled-components"
 import { expect, it, vi } from "vitest"
@@ -99,6 +99,67 @@ it("does not retain a removed overlay when a plain series takes its slot", async
     expect(options.series.map((s) => s.name)).toEqual(["Price", "Volume"])
     expect(options.series.some((s) => s.markLine != null)).toBe(false)
   })
+})
+
+it("routes wheel gestures in a notebook chart and resets zoom on double-click", async () => {
+  // Given a focused notebook time chart with enough points for in-plot zoom
+  setChartSize()
+  const scope = { bufferId: 61, cellId: "gestures" }
+  const option: EChartsOption = {
+    xAxis: { type: "time" },
+    yAxis: { type: "value" },
+    series: [
+      {
+        type: "line",
+        data: Array.from({ length: 500 }, (_, i) => [i * 1000, i]),
+      },
+    ],
+  }
+  const { container } = renderComponent(
+    <ChartRenderer
+      animate={false}
+      height={400}
+      isFocused
+      zoomGestures
+      option={option}
+      zoomScope={scope}
+    />,
+  )
+  const host = container.querySelector<HTMLElement>("[_echarts_instance_]")!
+  await waitFor(() =>
+    expect(echarts.getInstanceByDom(host)?.getOption()?.dataZoom).toBeDefined(),
+  )
+  const instance = echarts.getInstanceByDom(host)!
+  const controls = () =>
+    instance.getOption()?.dataZoom as Record<string, unknown>[] | undefined
+
+  // When plain and modified wheel events reach the notebook chart
+  const wheel = vi.fn()
+  host.addEventListener("wheel", wheel)
+  const plain = new WheelEvent("wheel", { bubbles: true, cancelable: true })
+  host.dispatchEvent(plain)
+  expect(plain.defaultPrevented).toBe(false)
+  expect(wheel).not.toHaveBeenCalled()
+  host.dispatchEvent(new WheelEvent("wheel", { bubbles: true, ctrlKey: true }))
+  expect(wheel).toHaveBeenCalledTimes(1)
+  expect(controls()).toContainEqual(
+    expect.objectContaining({
+      type: "inside",
+      zoomOnMouseWheel: "ctrl",
+      moveOnMouseWheel: false,
+      moveOnMouseMove: false,
+    }),
+  )
+
+  // Then double-click uses the same zoom state that drives the reset button
+  act(() => instance.dispatchAction({ type: "dataZoom", start: 25, end: 75 }))
+  expect(chartZoomed(scope)).toBe(true)
+  fireEvent.doubleClick(host.querySelector("canvas")!)
+  expect(chartZoomed(scope)).toBe(false)
+  expect(controls()).toContainEqual(
+    expect.objectContaining({ type: "inside", start: 0, end: 100 }),
+  )
+  clearChartZoom(scope)
 })
 
 it("removes a horizontal bar chart's unused top scale", async () => {

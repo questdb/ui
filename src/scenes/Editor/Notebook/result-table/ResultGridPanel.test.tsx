@@ -37,7 +37,9 @@ const notebook = vi.hoisted(() => ({
   state: { settings: {} } as { settings: Record<string, unknown> },
 }))
 vi.mock("../NotebookProvider", () => ({
+  useNotebookBufferId: () => 0,
   useNotebookActions: () => notebook.actions,
+  useNotebookMode: () => "edit",
   useNotebookSettings: () => notebook.state.settings,
 }))
 
@@ -599,7 +601,7 @@ describe("dashboard grid", () => {
     const engine = new CellRefreshEngine(
       1,
       () => ({
-        executeSingle,
+        executorForRun: () => executeSingle,
         validateWithGlobals: () =>
           Promise.resolve({ query: initial.query, columns: [], timestamp: 0 }),
         getCellResult: () => cell.result,

@@ -3,6 +3,11 @@ import styled, { keyframes } from "styled-components"
 import { XIcon } from "@phosphor-icons/react"
 import { Button, Spinner } from "../../../../components"
 import { prefersReducedMotion } from "../../../../utils/prefersReducedMotion"
+import {
+  claimEscape,
+  isEscape,
+  isEscapeClaimed,
+} from "../../../../utils/escapeKey"
 import { CellOverlayPortal } from "./CellOverlayContext"
 import {
   CODE_EDITOR_FRAME,
@@ -141,8 +146,15 @@ const FooterStart = styled.div`
 // How long after opening a menu may still hand focus back to its trigger.
 const OPENER_HANDBACK_WINDOW_MS = 1000
 
-const isRadixPopperOpen = () =>
-  document.querySelector("[data-radix-popper-content-wrapper]") !== null
+// An open menu, listbox or popover outside the panel: a dropdown opened from
+// the drawer renders in a portal. Tooltips are not layers the click closes.
+const OPEN_LAYER =
+  '[role="menu"][data-state="open"], [role="listbox"][data-state="open"], [role="dialog"][data-state="open"]'
+
+const hasOpenLayerOutside = (panel: HTMLElement | null) =>
+  Array.from(document.querySelectorAll(OPEN_LAYER)).some(
+    (layer) => !panel?.contains(layer),
+  )
 
 type SharedProps = {
   open: boolean
@@ -207,7 +219,7 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
   // reaches the backdrop. Radix unmounts the popper during pointerdown, so
   // whether one was open has to be read before that click arrives.
   const handleBackdropPointerDown = () => {
-    popperOpenAtPointerDownRef.current = isRadixPopperOpen()
+    popperOpenAtPointerDownRef.current = hasOpenLayerOutside(panelRef.current)
   }
 
   const handleBackdropClick = () => {
@@ -289,14 +301,21 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
 
   useEffect(() => {
     if (!open || !isDrawer) return
+    // An overlay over the cell. It listens on <body> in the capture phase, so
+    // a Radix layer (a menu in the drawer, a dialog on top) closes first and
+    // claims the press (utils/escapeKey.ts). Only a press from the drawer, or
+    // with focus nowhere, closes it: Escape typed elsewhere, e.g. in the AI
+    // chat, is not meant for it.
     const onKey = (e: KeyboardEvent) => {
       // Tab from a code editor's frame (where Escape left the editor) moves
       // on to the next control instead of back into the editor.
       if (tabPastCodeEditor(e, panelRef.current)) return
-      if (e.key !== "Escape") return
-      if (isRadixPopperOpen()) return
+      if (!isEscape(e) || isEscapeClaimed(e)) return
+      if (hasOpenLayerOutside(panelRef.current)) return
       // A foreground dialog owns the key before it reaches our drawer.
       const target = e.target instanceof Element ? e.target : null
+      if (target !== document.body && !panelRef.current?.contains(target))
+        return
       const dialog = target?.closest('[role="dialog"], [role="alertdialog"]')
       if (dialog && dialog !== panelRef.current) return
       // In a code editor, Escape first closes the editor's own widgets
@@ -311,11 +330,12 @@ export const SettingsDrawerShell: React.FC<Props> = (props) => {
         e.stopImmediatePropagation()
         return
       }
+      claimEscape(e)
       onDismiss("escape")
-      e.stopImmediatePropagation()
     }
-    window.addEventListener("keydown", onKey, { capture: true })
-    return () => window.removeEventListener("keydown", onKey, { capture: true })
+    document.body.addEventListener("keydown", onKey, { capture: true })
+    return () =>
+      document.body.removeEventListener("keydown", onKey, { capture: true })
   }, [open, isDrawer, onDismiss])
 
   if (!visible) return null
