@@ -419,7 +419,7 @@ const Result = ({
       return
     }
 
-    downloadQueryResult(sql, format)
+    void downloadQueryResult(sql, format)
   }
 
   const focusResultActions = () => {

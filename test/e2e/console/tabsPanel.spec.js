@@ -569,6 +569,41 @@ describe("tabs panel", () => {
     )
   })
 
+  it("updates the tab bar after dragging a tab in the List view", () => {
+    createTab("Alpha", "select 1;")
+    createTab("Beta", "select 2;")
+    setViewMode("list")
+    cy.getByDataHook("tabs-panel-sort").click()
+    cy.getByDataHook("tabs-panel-sort-tab-bar").click()
+    expectTabTitles(["SQL", "Alpha", "Beta"])
+
+    openRow("Alpha").then(($alpha) => {
+      const { left, top, width, height } = $alpha[0].getBoundingClientRect()
+      const x = left + width / 2
+      const y = top + height / 2
+      openRow("Beta").realMouseDown({ scrollBehavior: false })
+      cy.get("body").realMouseMove(x, y, {
+        position: "topLeft",
+        keepMouseDownButton: "left",
+        scrollBehavior: false,
+      })
+      cy.get("body").realMouseUp({ x, y, scrollBehavior: false })
+    })
+
+    expectTabTitles(["SQL", "Beta", "Alpha"])
+  })
+})
+
+describe("tabs panel while a script runs", () => {
+  beforeEach(() => {
+    // The script's first statement is held at `/exec`, which carries the
+    // console's SQL only over HTTP.
+    cy.useSqlOverHttp()
+    cy.loadConsoleWithAuth()
+    cy.getEditorContent().should("be.visible")
+    openTabsPanel()
+  })
+
   it("keeps the editor read-only when the running tab is activated from its row", () => {
     // Given a script whose first statement is held in flight
     const script = "select 1;"
@@ -607,30 +642,6 @@ describe("tabs panel", () => {
     cy.getByDataHook("button-cancel-script").should("not.exist")
     readOnly().should("eq", false)
     setViewMode("groups")
-  })
-
-  it("updates the tab bar after dragging a tab in the List view", () => {
-    createTab("Alpha", "select 1;")
-    createTab("Beta", "select 2;")
-    setViewMode("list")
-    cy.getByDataHook("tabs-panel-sort").click()
-    cy.getByDataHook("tabs-panel-sort-tab-bar").click()
-    expectTabTitles(["SQL", "Alpha", "Beta"])
-
-    openRow("Alpha").then(($alpha) => {
-      const { left, top, width, height } = $alpha[0].getBoundingClientRect()
-      const x = left + width / 2
-      const y = top + height / 2
-      openRow("Beta").realMouseDown({ scrollBehavior: false })
-      cy.get("body").realMouseMove(x, y, {
-        position: "topLeft",
-        keepMouseDownButton: "left",
-        scrollBehavior: false,
-      })
-      cy.get("body").realMouseUp({ x, y, scrollBehavior: false })
-    })
-
-    expectTabTitles(["SQL", "Beta", "Alpha"])
   })
 })
 

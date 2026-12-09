@@ -77,12 +77,47 @@ not decide its category. Do not add Cypress mount tests.
 `yarn test` runs all Vitest tests once. The separate Vitest workflow needs no
 app build or QuestDB server. Each category also has its own command above.
 
+### SQL over QWP
+
+The console runs SQL over QWP, QuestDB's binary WebSocket protocol, through
+`@questdb/browser-client`. The connections use the `/read/v1` endpoint beside
+`exec`, and each one authenticates as the login of its tab. An SSO sign-in's
+token, or the REST token of a password sign-in, travels in the WebSocket
+subprotocol, so a session cookie, which every tab shares, cannot decide who the
+SQL runs as. The browser's own Basic authentication and the password sign-in
+of the open-source edition, which has a single user, use the cookie session.
+
+Until a connection has worked, queries go to `exec` while the console opens
+one in the background. A query also goes to `exec` when QWP cannot serve it:
+a row too large for QuestDB's send buffer (`http.send.buffer.size`, 2 MiB by
+default), such as a large `array_agg()` result, which `exec` sends in parts,
+or a result with an `INTERVAL` column from a QuestDB that speaks only
+version 1 of QWP. Version 1 does not send the declared types of `STRING`,
+`DECIMAL` and array columns either: there the console names `STRING` columns
+`VARCHAR`, gives a `DECIMAL` the widest precision of its storage, and takes an
+array's dimensions from its first value. Nor does version 1 report the
+designated timestamp, which the grids then leave uncolored, or leave out the
+bytes of `BINARY` values, which the grid shows as `[]` all the same. When QWP
+connections keep failing while `exec` works, for example behind a proxy
+without WebSocket support, the console uses `exec` until the page reloads. To
+use `exec` only, run
+`localStorage.setItem("feature.qwp", "false")` in the browser and reload.
+
+The development and preview servers forward `/read/v1` to QuestDB too.
+
 ### Running E2E Tests
 
 E2E tests use the preview server at `localhost:9999`, which forwards API requests
 to QuestDB at `localhost:9000`. The E2E workflow builds both once and runs the
 auth and console suites. It then restarts QuestDB with a context path and runs
 only `contextPath.spec.js`.
+
+Tests wait for a query with `cy.markSqlRequests()` and `cy.waitForSqlRequest()`,
+which count answers over both QWP and `exec`. `cy.intercept()` sees `exec`
+requests only, so a test that stubs or inspects them calls `cy.useSqlOverHttp()`
+before it loads the console, and a spec of such tests sets
+`Cypress.expose("sqlTransport", "http")`. Pass `--expose sqlTransport=http` to
+run a whole suite over HTTP.
 
 ### QuestDB Submodule
 
