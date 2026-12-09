@@ -3289,9 +3289,9 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     // Given a draw cell and an unavailable QuestDB validation endpoint
     const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
     const quest = new Client()
-    const unavailable = vi
-      .spyOn(quest, "validateQuery")
-      .mockRejectedValue(new TypeError("Failed to fetch"))
+    vi.spyOn(quest, "validateQuery").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    )
     const client = createModelToolsClient(quest)
     const permissions = { grantSchemaAccess: true, read: false, write: false }
 
@@ -3299,10 +3299,10 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     const update = await dispatchTool(
       "update_cell",
       { buffer_id: 1, cell_id: "c", value: "SELECT 2" },
-      makeClient(),
+      client,
       noopStatus,
       permissions,
-      unavailable,
+      client.validateSqlRaw,
     )
     const validate = await dispatchTool(
       "validate_query",
@@ -3310,7 +3310,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       client,
       noopStatus,
       permissions,
-      unavailable,
+      client.validateSqlRaw,
     )
 
     // Then each reply identifies the request failure and leaves the cell alone
