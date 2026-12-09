@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import styled from "styled-components"
 import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
-import type { NotebookCell } from "../../../../store/notebook"
+import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import { buildEchartsOption } from "../CellChart/buildEchartsOption"
+import { FULL_ZOOM_WINDOW, type ZoomValues } from "../CellChart/chartZoomWindow"
 import {
   ChartRenderer,
   type ChartRendererHandle,
@@ -12,7 +13,12 @@ import { chartSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
 import { ChartSettingsDrawer } from "../CellChart/ChartSettingsDrawer"
-import { resolveDraw, toChartResult } from "./drawCanvasUtils"
+import {
+  oldestPlottedFetchTime,
+  resolveDraw,
+  toChartResult,
+} from "./drawCanvasUtils"
+import { ResultFreshness } from "../cells/ResultFreshness"
 import { Button } from "../../../../components/Button"
 import { CircleNotchSpinner } from "../../Monaco/icons"
 import { eventBus } from "../../../../modules/EventBus"
@@ -29,12 +35,21 @@ import { useChartLoading } from "../cells/useChartLoading"
 import {
   getChartZoom,
   setChartZoom,
+  type StoredChartZoom,
 } from "../cellVirtualization/chartZoomStore"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import {
+  getChartLegend,
+  setChartLegend,
+} from "../cellVirtualization/chartLegendStore"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import type { ChartSettingsTelemetry } from "../CellChart/chartSettingsTelemetry"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
-import { useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookMode,
+} from "../NotebookProvider"
 import { PaneEmptyState } from "../PaneEmptyState"
 
 const NO_RESULTS: QueryExecResult[] = []
@@ -62,27 +77,6 @@ const selectDrawState = (
     classifyBlock: state.classifyBlock,
     fetchCancelled: state.fetchCancelled,
   }
-
-const notebookChartSettingsTelemetry: ChartSettingsTelemetry = {
-  onCancel: (method) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_CANCEL, { method })
-  },
-  onSave: (payload) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_SAVE, payload)
-  },
-  onSaveBlocked: (reason) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SAVE_BLOCKED, { reason })
-  },
-  onTypeChange: (from, to) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CHART_TYPE_CHANGE, { from, to })
-  },
-  onResetAuto: (chartType) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CHART_RESET_AUTO, { chartType })
-  },
-}
-
-const trackChartSettingsCancel = (method: SettingsDismissMethod) =>
-  notebookChartSettingsTelemetry.onCancel?.(method)
 
 const Wrapper = styled.div`
   display: flex;
@@ -118,26 +112,87 @@ const VisuallyHiddenStatus = styled.span`
   white-space: nowrap;
 `
 
+// Verification of unchanged rows should update the label, not the canvas.
+const selectVerifiedAt = (state: CellFetchState | undefined) =>
+  state?.slotVerifiedAt
+
+const ChartFreshness = ({
+  cellId,
+  frame,
+  queries,
+  plotted,
+  target,
+  previewing,
+}: {
+  cellId: string
+  frame: CellResult
+  queries: string[]
+  plotted: number[]
+  target: HTMLElement
+  previewing: boolean
+}) => {
+  const verifiedAt = useCellFetchSelector(cellId, selectVerifiedAt)
+  const fetchedAt = useMemo(
+    () => oldestPlottedFetchTime(frame, queries, plotted, verifiedAt),
+    [frame, queries, plotted, verifiedAt],
+  )
+  return fetchedAt === undefined ? null : (
+    <ResultFreshness
+      fetchedAt={fetchedAt}
+      target={target}
+      display={previewing ? "clock" : "text"}
+    />
+  )
+}
+
 type Props = {
   cell: NotebookCell
-  isFocused: boolean
   refreshIntervalMs: number | undefined
   onConfigChange: (config: ChartConfig) => void
   onRetryUnmountWhileFocused: () => void
+  resultFreshnessTarget?: HTMLElement | null
 }
 
 export const DrawCanvas: React.FC<Props> = ({
   cell,
-  isFocused,
   refreshIntervalMs,
   onConfigChange,
   onRetryUnmountWhileFocused,
+  resultFreshnessTarget,
 }) => {
+  const trackEvent = useNotebookTelemetry(cell.id)
+  const notebookChartSettingsTelemetry = useMemo<ChartSettingsTelemetry>(
+    () => ({
+      onCancel: (method) => {
+        void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_CANCEL, { method })
+      },
+      onSave: (payload) => {
+        void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_SAVE, payload)
+      },
+      onSaveBlocked: (reason) => {
+        void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SAVE_BLOCKED, { reason })
+      },
+      onTypeChange: (from, to) => {
+        void trackEvent(ConsoleEvent.NOTEBOOK_CHART_TYPE_CHANGE, { from, to })
+      },
+      onResetAuto: (chartType) => {
+        void trackEvent(ConsoleEvent.NOTEBOOK_CHART_RESET_AUTO, { chartType })
+      },
+    }),
+    [trackEvent],
+  )
+
+  const trackChartSettingsCancel = useCallback(
+    (method: SettingsDismissMethod) =>
+      notebookChartSettingsTelemetry.onCancel?.(method),
+    [notebookChartSettingsTelemetry],
+  )
+
   const trackSettingsOpen = useCallback(() => {
     void trackEvent(ConsoleEvent.NOTEBOOK_CHART_SETTINGS_OPEN, {
       chartType: cell.chartConfig?.queries.find((q) => q != null)?.type,
     })
-  }, [cell.chartConfig])
+  }, [trackEvent, cell.chartConfig])
   const settingsDrawer = useSettingsDrawerSession({
     sessions: chartSettingsSessions,
     cellId: cell.id,
@@ -149,14 +204,12 @@ export const DrawCanvas: React.FC<Props> = ({
       "Chart settings were updated by the assistant. Reopen chart configuration to edit.",
   })
   const bufferId = useNotebookBufferId()
+  const previewing = useNotebookMode() === "preview"
   const drawState = useCellFetchSelector(cell.id, selectDrawState, shallowEqual)
   const { loading } = useChartLoading(cell)
 
-  const [zoomStart, setZoomStart] = useState(
-    () => getChartZoom(cell.id)?.start ?? 0,
-  )
-  const [zoomEnd, setZoomEnd] = useState(
-    () => getChartZoom(cell.id)?.end ?? 100,
+  const [zoom, setZoom] = useState<StoredChartZoom>(
+    () => getChartZoom(cell.id) ?? FULL_ZOOM_WINDOW,
   )
 
   const chartRendererRef = useRef<ChartRendererHandle | null>(null)
@@ -174,45 +227,88 @@ export const DrawCanvas: React.FC<Props> = ({
     chartResult.kind === "settled" ? chartResult.results : NO_RESULTS
   const hadError = chartResult.kind === "settled" && chartResult.hadError
 
-  const handleZoomChange = useCallback(
-    (start: number, end: number) => {
-      setZoomStart(start)
-      setZoomEnd(end)
-      setChartZoom(cell.id, start, end)
-    },
-    [cell.id],
-  )
-
-  const handleResetZoom = useCallback(() => {
-    chartRendererRef.current?.resetZoom()
-    setZoomStart(0)
-    setZoomEnd(100)
-    setChartZoom(cell.id, 0, 100)
-  }, [cell.id])
+  // A transferred chart defers only its initial draw. Once a frame for the
+  // current SQL is on screen, it is an ordinary chart: an empty result reads
+  // "No data to plot", not the transfer prompt.
+  const { updateCell } = useNotebookActions()
+  const drawnOnce =
+    cell.deferInitialDraw === true && chartResult.kind === "settled"
+  useEffect(() => {
+    if (drawnOnce) updateCell(cell.id, { deferInitialDraw: undefined })
+  }, [drawnOnce, cell.id, updateCell])
 
   const resolution = useMemo(
     () => resolveDraw(queries, results, cell.chartConfig),
     [queries, results, cell.chartConfig],
   )
+  const { option, plotted } = useMemo(() => {
+    const plotted: number[] = []
+    const option = buildEchartsOption(
+      resolution.chart,
+      resolution.renderQueries,
+      (index) => plotted.push(index),
+    )
+    return { option, plotted }
+  }, [resolution])
+  const xAxis = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis
+  const xAxisKey = JSON.stringify([resolution.chart.xColumn, xAxis?.type])
+  // Raw drag bounds belong to the axis that produced them. For a new axis,
+  // start a fresh ECharts instance and carry over only the percentage window.
+  const zoomToRestore =
+    zoom.values && zoom.xAxisKey !== xAxisKey
+      ? { start: zoom.start, end: zoom.end }
+      : zoom
+
+  const handleZoomChange = useCallback(
+    (start: number, end: number, values?: ZoomValues) => {
+      const axisValues = values ? { values, xAxisKey } : undefined
+      setZoom({ start, end, ...axisValues })
+      setChartZoom(cell.id, start, end, axisValues)
+    },
+    [cell.id, xAxisKey],
+  )
+
+  const handleResetZoom = useCallback(() => {
+    chartRendererRef.current?.resetZoom()
+    setZoom(FULL_ZOOM_WINDOW)
+    setChartZoom(cell.id, 0, 100)
+  }, [cell.id])
 
   // The refresh replaces the cancelled state, and Retry with it; a focused
   // Retry hands its focus on first, like the Stop button does on unmount.
   const handleRetry = (e: React.MouseEvent) => {
     if (e.currentTarget.matches(":focus-visible")) onRetryUnmountWhileFocused()
     signalUserEdit(bufferId)
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW)
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+      phase: "requested",
+      trigger: "manual",
+    })
     eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, { cellId: cell.id })
   }
 
-  const option = useMemo(
-    () => buildEchartsOption(resolution.chart, resolution.renderQueries),
-    [resolution],
+  const getLegendSelection = useCallback(
+    () => getChartLegend(cell.id),
+    [cell.id],
+  )
+  const handleLegendSelect = useCallback(
+    (selected: Record<string, boolean>) => setChartLegend(cell.id, selected),
+    [cell.id],
   )
 
-  const empty =
-    classifyBlock !== null || queries.length === 0 || results.length === 0
+  const hasSeries =
+    option.series != null &&
+    (!Array.isArray(option.series) || option.series.length > 0)
+  const empty = classifyBlock !== null || queries.length === 0 || !hasSeries
   const settledForCurrentQueries = settledKey === queriesKey
   const cancelled = state.fetchCancelled && results.length === 0 && !loading
+  const waitingForDraw =
+    cell.deferInitialDraw &&
+    !loading &&
+    !hadError &&
+    !state.fetchCancelled &&
+    queries.length > 0 &&
+    results.length === 0 &&
+    classifyBlock === null
   let emptyMessage: string
   if (classifyBlock?.kind === "write") {
     emptyMessage = `Cannot draw a write query ('${classifyBlock.queryType}'). Switch to Run mode to execute this SQL.`
@@ -224,6 +320,8 @@ export const DrawCanvas: React.FC<Props> = ({
     emptyMessage = "Drawing…"
   } else if (hadError) {
     emptyMessage = "Query failed: check the SQL editor for the error."
+  } else if (results.length > 0) {
+    emptyMessage = "No chartable series."
   } else {
     emptyMessage = "No data to plot."
   }
@@ -263,31 +361,52 @@ export const DrawCanvas: React.FC<Props> = ({
             Retry
           </Button>
         </CancelledState>
+      ) : waitingForDraw ? (
+        <CancelledState data-hook="draw-canvas-transferred">
+          <span>Chart saved. Draw to load its data.</span>
+          <Button variant="secondary" size="sm" onClick={handleRetry}>
+            Draw
+          </Button>
+        </CancelledState>
       ) : empty ? (
         <PaneEmptyState aria-hidden="true">{emptyMessage}</PaneEmptyState>
       ) : (
         <Canvas data-hook="draw-canvas">
+          {resultFreshnessTarget && cell.result && (
+            <ChartFreshness
+              cellId={cell.id}
+              frame={cell.result}
+              queries={queries}
+              plotted={plotted}
+              target={resultFreshnessTarget}
+              previewing={previewing}
+            />
+          )}
           <ChartRenderer
+            key={xAxisKey}
             ref={chartRendererRef}
             option={option}
             onZoomChange={handleZoomChange}
-            isFocused={isFocused}
+            getLegendSelection={getLegendSelection}
+            onLegendSelect={handleLegendSelect}
             animate={animatesAt(refreshIntervalMs)}
-            zoomWindow={{ start: zoomStart, end: zoomEnd }}
+            zoomWindow={zoomToRestore}
           />
         </Canvas>
       )}
-      <ChartSettingsDrawer
-        open={settingsDrawer.open}
-        appearInPlace={settingsDrawer.appearInPlace}
-        onClose={settingsDrawer.close}
-        initialDraft={settingsDrawer.initialDraft}
-        onDraftChange={settingsDrawer.keepDraft}
-        tabs={resolution.tabs}
-        config={resolution.effectiveConfig}
-        onSave={onConfigChange}
-        telemetry={notebookChartSettingsTelemetry}
-      />
+      {!previewing && (
+        <ChartSettingsDrawer
+          open={settingsDrawer.open}
+          appearInPlace={settingsDrawer.appearInPlace}
+          onClose={settingsDrawer.close}
+          initialDraft={settingsDrawer.initialDraft}
+          onDraftChange={settingsDrawer.keepDraft}
+          tabs={resolution.tabs}
+          config={resolution.effectiveConfig}
+          onSave={onConfigChange}
+          telemetry={notebookChartSettingsTelemetry}
+        />
+      )}
     </Wrapper>
   )
 }

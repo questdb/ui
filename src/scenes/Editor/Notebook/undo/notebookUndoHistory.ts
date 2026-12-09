@@ -1,4 +1,5 @@
 import { deleteCellSnapshot } from "../../../../store/notebookResults"
+import { discardTransferSnapshot } from "../../../../utils/notebooks/notebookTransferState"
 import { removeNotebookCellLayouts } from "../notebookColumnLayoutStore"
 import type { CellPlacement } from "../notebookUtils"
 import {
@@ -91,6 +92,9 @@ const releaseCells = (
   for (const cellId of cellIds) {
     if (history.released.has(cellId)) continue
     history.released.add(cellId)
+    // A staged transfer frame goes first: it fences its pending disk write,
+    // which would otherwise land after the row is deleted.
+    discardTransferSnapshot(bufferId, cellId)
     void deleteCellSnapshot(bufferId, cellId).catch(() => undefined)
     removeNotebookCellLayouts(bufferId, cellId)
   }

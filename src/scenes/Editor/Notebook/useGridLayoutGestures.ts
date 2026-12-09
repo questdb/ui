@@ -5,9 +5,9 @@ import type { CellLayoutItem } from "../../../store/notebook"
 import { emitUserAction } from "../../../utils/notebooks/notebookAIBridge"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
-import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { useNotebookActions, useNotebookState } from "./NotebookProvider"
+import { useNotebookTelemetry } from "./useNotebookTelemetry"
 import { useCellResultHydrationEngine } from "./resultHydration/CellResultHydrationContext"
 import {
   isExpectingResult,
@@ -33,6 +33,7 @@ export const useGridLayoutGestures = (
   const resultHydration = useCellResultHydrationEngine()
   const { updateSettings, updateCell, arrange } = useNotebookActions()
   const { activeBuffer } = useEditor()
+  const trackEvent = useNotebookTelemetry()
 
   const mapLayoutXYW = useCallback(
     (rglLayout: Layout): CellLayoutItem[] => {
@@ -62,7 +63,10 @@ export const useGridLayoutGestures = (
         newItem &&
         (oldItem.x !== newItem.x || oldItem.y !== newItem.y)
       if (moved) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, { method: "drag" })
+        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_MOVE, {
+          method: "drag",
+          cellId: newItem.i,
+        })
       }
       onDragEnd()
       const saveLayout = () =>
@@ -76,7 +80,14 @@ export const useGridLayoutGestures = (
         })
       }
     },
-    [onDragEnd, mapLayoutXYW, updateSettings, arrange, activeBuffer.id],
+    [
+      trackEvent,
+      onDragEnd,
+      mapLayoutXYW,
+      updateSettings,
+      arrange,
+      activeBuffer.id,
+    ],
   )
 
   const handleResizeStop = useCallback<EventCallback>(
@@ -89,7 +100,10 @@ export const useGridLayoutGestures = (
           oldItem.w !== newItem.w ||
           oldItem.h !== newItem.h)
       if (region && resized) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, { region })
+        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RESIZE, {
+          region,
+          cellId: newItem.i,
+        })
       }
       const saveResize = () => {
         updateSettings({ layout: mapLayoutXYW(newLayout) })
@@ -121,6 +135,7 @@ export const useGridLayoutGestures = (
       }
     },
     [
+      trackEvent,
       mapLayoutXYW,
       updateSettings,
       updateCell,
@@ -153,7 +168,7 @@ export const useGridLayoutGestures = (
         nextW = cur.x + cur.w
       }
       if (nextX === cur.x && nextW === cur.w) return
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind })
+      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH, { kind, cellId })
       const nextLayout: CellLayoutItem[] = currentLayout.map((l) =>
         l.i === cellId
           ? { i: l.i, x: nextX, y: l.y, w: nextW, h: l.h }
@@ -170,7 +185,7 @@ export const useGridLayoutGestures = (
     eventBus.subscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
     return () =>
       eventBus.unsubscribe(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, handler)
-  }, [currentLayout, updateSettings, arrange, activeBuffer.id])
+  }, [trackEvent, currentLayout, updateSettings, arrange, activeBuffer.id])
 
   return { handleDragStop, handleResizeStop }
 }

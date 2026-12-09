@@ -60,6 +60,8 @@ const createNotebook = (cells: NotebookCell[], settings: NotebookSettings) => {
     settings,
     maximizedCellId: null,
     focusedCellId: null,
+    notebookMode: "edit",
+    fullscreen: false,
   }
   const deps = () => ({
     cells: parts.cells,
@@ -370,6 +372,8 @@ const CHANGES_AFTER_ADD: {
   bottomHeight: { to: 300, undo: "removes the cell" },
   topResized: { to: true, undo: "removes the cell" },
   bottomResized: { to: true, undo: "removes the cell" },
+  reserveResultPane: { to: true, undo: "removes the cell" },
+  deferInitialDraw: { to: true, undo: "removes the cell" },
   spotlightEditorRatio: { to: 0.5, undo: "removes the cell" },
   paneView: { to: "result", undo: "removes the cell" },
   lastRunStatus: { to: "success", undo: "removes the cell" },
@@ -481,6 +485,41 @@ describe("stepUndoHistory", () => {
       expect(step).toEqual({ kind: "removed", cellIds: ["added"] })
       expect(idsOf(notebook.parts())).toEqual(["a"])
     }
+  })
+
+  it("undoes the add of a chart after the notebook clears its first-draw and pane flags", () => {
+    // Given a chart added waiting for its first frame, with a reserved pane
+    const notebook = createNotebook(
+      [
+        cell("a", "SELECT 1"),
+        cell("added", "SELECT 2", {
+          mode: "draw",
+          deferInitialDraw: true,
+          reserveResultPane: true,
+        }),
+      ],
+      {},
+    )
+    recordUndoEntry(BUFFER_ID, {
+      change: "insert",
+      placements: cellPlacementsOf(notebook.parts().cells, undefined, [
+        "added",
+      ]),
+    })
+
+    // When the first draw and the result sizing clear both flags
+    notebook.editWithoutHistory((current) => ({
+      ...current,
+      cells: current.cells.map((c) => {
+        if (c.id !== "added") return c
+        const { deferInitialDraw: _draw, reserveResultPane: _pane, ...rest } = c
+        return rest
+      }),
+    }))
+
+    // Then undo of the add still removes the cell
+    expect(notebook.undo()).toEqual({ kind: "removed", cellIds: ["added"] })
+    expect(idsOf(notebook.parts())).toEqual(["a"])
   })
 
   it.each(

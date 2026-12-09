@@ -114,6 +114,7 @@ export const useCellEditActions = () => {
     runCell,
     setFocusedCell,
     getMaximizedCellId,
+    canEditStructure,
   } = useNotebookActions()
   const bufferId = useNotebookBufferId()
   const trackEvent = useNotebookTelemetry()
@@ -232,6 +233,7 @@ export const useCellEditActions = () => {
   // runs selects the cell it changed; one that does not run says why.
   const stepHistory = useCallback(
     (direction: HistoryDirection, method: CellEditMethod) => {
+      if (!canEditStructure()) return
       const pending =
         direction === "undo" ? peekUndoEntry(bufferId) : peekRedoEntry(bufferId)
       if (!pending) return
@@ -260,6 +262,7 @@ export const useCellEditActions = () => {
     },
     [
       bufferId,
+      canEditStructure,
       getMaximizedCellId,
       viewOfNotebook,
       trackEvent,
@@ -318,6 +321,7 @@ export const useCellEditActions = () => {
 
   const copyCell = useCallback(
     (cellId: string, method: CellEditMethod) => {
+      if (!canEditStructure()) return
       const payload = putOnClipboard(cellId)
       if (!payload) return
       void trackEvent(ConsoleEvent.NOTEBOOK_CELL_COPY, {
@@ -330,12 +334,12 @@ export const useCellEditActions = () => {
         autoClose: BRIEF_TOAST_MS,
       })
     },
-    [putOnClipboard, trackEvent],
+    [canEditStructure, putOnClipboard, trackEvent],
   )
 
   const cutCell = useCallback(
     (cellId: string, method: CellEditMethod) => {
-      if (refusedInMaximizedCell("cut")) return
+      if (!canEditStructure() || refusedInMaximizedCell("cut")) return
       const payload = putOnClipboard(cellId)
       if (!payload) return
       if (!removeCell(cellId)) {
@@ -352,7 +356,14 @@ export const useCellEditActions = () => {
       })
       offerUndo(`Cell cut. ${PASTE_HINT}`)
     },
-    [refusedInMaximizedCell, putOnClipboard, removeCell, offerUndo, trackEvent],
+    [
+      canEditStructure,
+      refusedInMaximizedCell,
+      putOnClipboard,
+      removeCell,
+      offerUndo,
+      trackEvent,
+    ],
   )
 
   const warnCellLimit = useCallback(() => {
@@ -366,7 +377,7 @@ export const useCellEditActions = () => {
   // unless the user moved on while its stored rows were copied.
   const duplicateCell = useCallback(
     async (cellId: string, method: CellEditMethod) => {
-      if (refusedInMaximizedCell("duplicate")) return
+      if (!canEditStructure() || refusedInMaximizedCell("duplicate")) return
       const cells = getCellsSnapshot()
       const cell = cells.find((c) => c.id === cellId)
       if (!cell) return
@@ -394,6 +405,7 @@ export const useCellEditActions = () => {
       selectCellSetAfterAwait(newCellId, start)
     },
     [
+      canEditStructure,
       refusedInMaximizedCell,
       getCellsSnapshot,
       duplicateInNotebook,
@@ -406,6 +418,7 @@ export const useCellEditActions = () => {
 
   const deleteCell = useCallback(
     (cellId: string, method: CellEditMethod) => {
+      if (!canEditStructure()) return
       const cell = getCellsSnapshot().find((c) => c.id === cellId)
       if (!cell) return
       if (!removeCell(cellId)) {
@@ -422,14 +435,16 @@ export const useCellEditActions = () => {
       })
       offerUndo("Cell deleted.")
     },
-    [getCellsSnapshot, removeCell, offerUndo, trackEvent],
+    [canEditStructure, getCellsSnapshot, removeCell, offerUndo, trackEvent],
   )
 
   // The auto-run gate never executes DDL/DML; those cells wait for the user.
+  // The paste is the user's, and so is the run it starts.
   const fetchPastedCell = useCallback(
     (cellId: string) =>
       void runCell(cellId, undefined, undefined, false, {
         kind: "autoRun",
+        initiator: "user",
       }).then((outcome) => {
         if (outcome.skipped !== undefined) {
           toast.info(
@@ -458,7 +473,9 @@ export const useCellEditActions = () => {
       afterCellId: string | undefined,
       method: CellEditMethod,
     ) => {
-      if (refusedInMaximizedCell("paste")) return
+      // A paste from the system clipboard lands after the key press: the
+      // notebook may have left Edit since.
+      if (!canEditStructure() || refusedInMaximizedCell("paste")) return
       if (
         getCellsSnapshot().length + payload.cells.length >
         MAX_NOTEBOOK_CELLS
@@ -513,6 +530,7 @@ export const useCellEditActions = () => {
       }
     },
     [
+      canEditStructure,
       refusedInMaximizedCell,
       getCellsSnapshot,
       getSettings,

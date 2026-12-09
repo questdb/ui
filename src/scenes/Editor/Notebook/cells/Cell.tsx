@@ -4,7 +4,11 @@ import { color } from "../../../../utils"
 import { Editor } from "@monaco-editor/react"
 import { QuestDBLanguageName, stripSQLComments } from "../../Monaco/utils"
 import { QuestContext } from "../../../../providers/QuestProvider"
-import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookBufferId,
+  useNotebookState,
+} from "../NotebookProvider"
 import { CellDragHeader } from "./CellDragHeader"
 import { CellRunDrawToggles } from "./CellRunDrawToggles"
 import { CellWideActions } from "./CellWideActions"
@@ -24,10 +28,7 @@ import { exceedsCellLineLimit } from "../../../../store/notebook"
 import { useCellSelectionDecoration } from "./useCellSelectionDecoration"
 import { useMonacoCellEditor } from "./useMonacoCellEditor"
 import { useCellReveal } from "./useCellReveal"
-import {
-  emitUserAction,
-  signalUserEdit,
-} from "../../../../utils/notebooks/notebookAIBridge"
+import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { toast } from "../../../../components/Toast"
 import {
   autoRefreshIntervalMs,
@@ -54,7 +55,7 @@ import { useCellResultStatus } from "../resultHydration/CellResultHydrationConte
 import { EditorShimmer } from "../cellVirtualization/EditorShimmer"
 import { useValidateWithGlobals } from "../globals/useValidateWithGlobals"
 import { useCellRunActions } from "./useCellRunActions"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useCellResizeOrchestration } from "./useCellResizeOrchestration"
 import { CellBottomContent } from "./CellBottomContent"
@@ -90,7 +91,7 @@ const EditorContainer = styled.div<{ $spotlight: boolean }>`
         `}
 `
 
-const BottomSlot = styled.div<{ $spotlight: boolean }>`
+export const BottomSlot = styled.div<{ $spotlight: boolean }>`
   position: relative;
   display: flex;
   flex-direction: column;
@@ -142,11 +143,20 @@ const CellInner: React.FC<Props> = ({
   isMaximized,
   isRunning,
 }) => {
-  const { setCellChartConfig, updateCell, setFocusedCell } =
-    useNotebookActions()
+  const {
+    setCellChartConfig,
+    updateCell,
+    scheduleSqlEditDigest,
+    setFocusedCell,
+  } = useNotebookActions()
+  const { batchRun, firstRunCellIds } = useNotebookState()
+  const isGridLoading = firstRunCellIds.has(cell.id)
+  const batchIndex = batchRun?.cellIds.indexOf(cell.id) ?? -1
+  const inBatch = batchIndex !== -1
   const theme = useTheme()
   const { quest } = React.useContext(QuestContext)
   const bufferIdForEvents = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry(cell.id)
   const isDrawMode = cell.mode === "draw"
 
   const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
@@ -161,6 +171,8 @@ const CellInner: React.FC<Props> = ({
     null,
   )
   const headerRef = useRef<HTMLDivElement | null>(null)
+  const [chartFreshnessTarget, setChartFreshnessTarget] =
+    useState<HTMLDivElement | null>(null)
 
   const toolbarTier = useCellToolbarTier(headerRef, isMaximized)
   const { loading: chartLoading, stopVisible: chartStopVisible } =
@@ -190,9 +202,9 @@ const CellInner: React.FC<Props> = ({
   const showBottomSlot = hasResultPane(paneLayout)
   const isSplit = paneLayout === "split"
   const isCellBusy = isRunning || (isDrawMode && chartLoading)
-  const runActive = !isDrawMode && doubleView
+  const runActive = !isDrawMode && (cell.result != null || expectingResult)
   const view = resolveCellView(cell)
-  const canRun = !!stripSQLComments(cell.value).trim()
+  const canRun = !inBatch && !!stripSQLComments(cell.value).trim()
   const effectiveAutoRefresh = resolveAutoRefresh(
     cell.autoRefresh,
     autoRefreshDefault,
@@ -300,48 +312,21 @@ const CellInner: React.FC<Props> = ({
       editorRef.current?.getContentHeight() ?? null
   }, [editorRef])
 
-  const {
-    runAll,
-    runSingleFromEditor,
-    runSingleFromResult,
-    handleDrawClick,
-    isGridLoading,
-  } = useCellRunActions({
-    cell,
-    isRunning,
-    editorRef,
-    applyHighlight,
-    clearHighlight,
-  })
+  const { runAll, runSingleFromEditor, runSingleFromResult, handleDrawClick } =
+    useCellRunActions({
+      cell,
+      isRunning,
+      editorRef,
+      applyHighlight,
+      clearHighlight,
+    })
 
   // Stop exists for the first run or the first chart fetch only: a refresh
   // keeps its rows or frame on screen and never locks the cell.
-  const showStopButton = isDrawMode ? chartStopVisible : isGridLoading
+  const showStopButton =
+    !inBatch && (isDrawMode ? chartStopVisible : isGridLoading)
 
   const isExternalSyncRef = useRef(false)
-
-  // 500 ms-debounced — one event per cell per typing burst keeps the digest tiny.
-  const updateEmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const scheduleUpdateEvent = useCallback(() => {
-    if (updateEmitTimerRef.current !== null) {
-      clearTimeout(updateEmitTimerRef.current)
-    }
-    updateEmitTimerRef.current = setTimeout(() => {
-      updateEmitTimerRef.current = null
-      emitUserAction({
-        kind: "user_updated_cell",
-        bufferId: bufferIdForEvents,
-        cellId: cell.id,
-      })
-    }, 500)
-  }, [bufferIdForEvents, cell.id])
-  useEffect(() => {
-    return () => {
-      if (updateEmitTimerRef.current !== null) {
-        clearTimeout(updateEmitTimerRef.current)
-      }
-    }
-  }, [])
 
   const handleEditorChange = useCallback(
     (value: string | undefined) => {
@@ -357,9 +342,9 @@ const CellInner: React.FC<Props> = ({
       const viewState = editorRef.current?.saveViewState() ?? undefined
       updateCell(cell.id, { value, editorViewState: viewState })
       signalUserEdit(bufferIdForEvents)
-      scheduleUpdateEvent()
+      scheduleSqlEditDigest(cell.id)
     },
-    [cell.id, bufferIdForEvents, updateCell, editorRef, scheduleUpdateEvent],
+    [cell.id, bufferIdForEvents, updateCell, editorRef, scheduleSqlEditDigest],
   )
 
   // <Editor defaultValue> only seeds on mount — push external edits (AI
@@ -424,8 +409,9 @@ const CellInner: React.FC<Props> = ({
       // Any focus landing in the cell pins it (keyboard/SR users reach grid
       // and chart controls without mousedown or Monaco focus), so the focused
       // subtree can't virtualize away beneath them.
-      onFocusCapture={() => {
-        setFocusedCell(cell.id)
+      onFocusCapture={(e) => {
+        if (!e.currentTarget.contains(e.target)) return
+        wrapperHandlers.onFocusCapture(e)
         if (contentMode !== "full")
           virtualizationEngine?.ensureFullContent(cell.id)
       }}
@@ -460,6 +446,7 @@ const CellInner: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        chartFreshnessRef={setChartFreshnessTarget}
         left={
           <CellNameLabel
             name={cell.name}
@@ -553,6 +540,7 @@ const CellInner: React.FC<Props> = ({
               onMount={handleRevealMount}
               onChange={handleEditorChange}
               options={{
+                readOnly: inBatch,
                 useShadowDOM: false,
                 automaticLayout: true,
                 occurrencesHighlight: "off",
@@ -617,6 +605,7 @@ const CellInner: React.FC<Props> = ({
           pane's own height instead of borrowing the editor allocation. */}
       {showBottomSlot && (
         <BottomSlot
+          data-hook="notebook-cell-result-pane"
           ref={resultRef}
           $spotlight={isMaximized}
           style={
@@ -636,6 +625,7 @@ const CellInner: React.FC<Props> = ({
               onConfigChange={handleChartConfigChange}
               onRetryUnmountWhileFocused={focusCellToolbar}
               onYieldFocus={() => editorRef.current?.focus()}
+              resultFreshnessTarget={chartFreshnessTarget}
             />
           </CellOverlayProvider>
           <CloseResultsButton

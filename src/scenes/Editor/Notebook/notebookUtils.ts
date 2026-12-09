@@ -1,3 +1,4 @@
+import type { RunDenialCode } from "../../../utils/tools/permissions"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import {
   isSessionEnded,
@@ -16,6 +17,7 @@ import type {
   CellType,
   ErrorQueryResult,
   NotebookCell,
+  NotebookMode,
   NotebookSettings,
   NotebookVariable,
   NotebookViewState,
@@ -30,6 +32,7 @@ import {
   exceedsCellNameLimit,
 } from "../../../store/notebook"
 import { sanitizeForPromptContext } from "../../../utils/ai/sanitizeForPromptContext"
+import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { sqlHash } from "../../../utils/sqlHash"
 import type { ChartConfig, QueryChart } from "./CellChart/chartTypes"
@@ -432,6 +435,18 @@ export const MOUNTED_MID_RUN_NOTE =
   "the result was not recorded. Call get_notebook_state to see the current " +
   "cell state, and verify before re-running anything with side effects."
 
+// How the agent's own tab tools open a notebook: an activation, or the removal
+// of the active tab, after which the console opens the next one.
+export const AGENT_OPENING_WAYS =
+  "by switching to it, or by closing or deleting the active tab, which " +
+  "opened it next"
+
+export const AGENT_OPENED_MID_RUN_NOTE =
+  "Run completed, but the agent opened this notebook while it was running " +
+  `(${AGENT_OPENING_WAYS}), so the result was not recorded. Call ` +
+  "get_notebook_state to see the current cell state, and verify before " +
+  "re-running anything with side effects."
+
 export const USER_CHANGED_MID_RUN_NOTE =
   "Run completed, but the user changed this notebook while it was running, so " +
   "the result was not recorded. Call get_notebook_state to see the current " +
@@ -475,9 +490,11 @@ export type CellRunOutcome = {
   // Why a cancelled run stopped. With notStarted it was stopped before any
   // SQL launched; otherwise the result was discarded at commit.
   cancelled?: RunCancellation
+  sessionEndedError?: string
   // Barrier decisions for gated (agent) runs: a permission denial or an
   // auto-run write skip. Nothing executed when either is set.
   denied?: string
+  deniedCode?: RunDenialCode
   skipped?: string
   // The result THIS run produced, set only when it committed. Consumers that
   // report the run's output must read this instead of cell.result — a draw
@@ -551,16 +568,30 @@ export const stripCellResults = (cells: NotebookCell[]): NotebookCell[] =>
     return persisted
   })
 
-export const buildPersistPayload = (
+// Default display state is left out, so a notebook nobody switched to Preview
+// or Fullscreen keeps the document shape it had before either existed.
+// The maximized cell is shared by both modes, but Preview shows a maximized
+// Markdown cell at its normal size: there is nothing to read more of.
+export const shownMaximizedCell = (
   cells: NotebookCell[],
-  focusedCellId: string | null,
   maximizedCellId: string | null,
-  settings: NotebookViewState["settings"],
-): NotebookViewState => ({
-  cells: stripCellResults(cells),
-  focusedCellId: focusedCellId ?? undefined,
-  maximizedCellId: maximizedCellId ?? undefined,
-  settings,
+  notebookMode: NotebookMode,
+): NotebookCell | undefined =>
+  maximizedCellId === null
+    ? undefined
+    : cells.find(
+        (cell) =>
+          cell.id === maximizedCellId &&
+          (notebookMode === "edit" || cell.type !== "markdown"),
+      )
+
+export const buildPersistPayload = (parts: ViewParts): NotebookViewState => ({
+  cells: stripCellResults(parts.cells),
+  focusedCellId: parts.focusedCellId ?? undefined,
+  maximizedCellId: parts.maximizedCellId ?? undefined,
+  notebookMode: parts.notebookMode === "preview" ? "preview" : undefined,
+  fullscreen: parts.fullscreen ? true : undefined,
+  settings: parts.settings,
 })
 
 type MergeLayoutOptions = {
@@ -842,8 +873,10 @@ export const duplicateCellAt = (
   const idx = cells.findIndex((c) => c.id === cellId)
   if (idx < 0) return cells
   const original = cells[idx]
+  // Snapshot deferral belongs to the transferred cell's original id.
+  const { deferInitialDraw: _deferInitialDraw, ...definition } = original
   const copy: NotebookCell = {
-    ...original,
+    ...definition,
     id: newId,
     position: idx + 1,
     result: null,
@@ -958,8 +991,9 @@ export const cloneNotebookViewStateWithCellIdMap = (
   const cells: NotebookCell[] = source.cells.map((cell) => {
     const id = newId()
     idMap.set(cell.id, id)
+    const { deferInitialDraw: _deferInitialDraw, ...definition } = cell
     return {
-      ...cell,
+      ...definition,
       id,
       result: undefined,
       lastRunStatus: carriedRunStatus(cell),
@@ -1010,12 +1044,16 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
 
 const normalizeChartConfig = (
   cfg: ChartConfig | null | undefined,
+  previousFitXAxisToData?: boolean,
 ): ChartConfig | undefined => {
   if (!cfg) return undefined
   const next: ChartConfig = {
     xColumn: cfg.xColumn ?? null,
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
+  // Older clients don't send this field. Keep their existing fit unless
+  // they explicitly disable it on the replacement chart config.
+  if (cfg.fitXAxisToData ?? previousFitXAxisToData) next.fitXAxisToData = true
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
   return next
 }
@@ -1112,7 +1150,10 @@ export const buildAppliedCells = (
       )
     }
 
-    const chartConfig = normalizeChartConfig(req.chartConfig)
+    const chartConfig = normalizeChartConfig(
+      req.chartConfig,
+      existing?.chartConfig?.fitXAxisToData,
+    )
     // PUT semantics like chartConfig: an omitted config clears the rules.
     const highlightConfig = req.highlightConfig ?? undefined
 
@@ -1278,7 +1319,10 @@ export const buildAppliedCells = (
         resultsCleared.push(existing.id)
       }
       if (isDraw) next.mode = "draw"
-      else delete next.mode
+      else {
+        delete next.mode
+        delete next.deferInitialDraw
+      }
       if ((existing.mode === "draw") !== isDraw) {
         Object.assign(next, cellModeChangePatch(next, resolvedMode ?? "run"))
       }

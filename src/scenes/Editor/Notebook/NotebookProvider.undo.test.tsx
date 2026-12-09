@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import "../../../test/fakeBroadcastChannel"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -21,6 +25,9 @@ import {
   recordUndoEntry,
 } from "./undo/notebookUndoHistory"
 import { useCellEditActions } from "./cellEditing/useCellEditActions"
+import { getCopiedCells, setCopiedCells } from "./cellEditing/copiedCellsStore"
+import { on as onUserAction } from "../../../utils/notebooks/notebookAIBridge"
+import type { NotebookMode } from "../../../store/notebook"
 import { dismissUndoToast } from "./cellEditing/undoToast"
 import { dispatchTool } from "../../../utils/tools/dispatch"
 import { appendCellToNotebook } from "../../../utils/notebooks/appendCellToNotebook"
@@ -115,13 +122,15 @@ const storedRows = (query: string): SingleQueryResult => ({
 
 const mountNotebook = (cells: NotebookCell[], preview = false) =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{ cells }}
-      preview={preview}
-    >
-      <Probe />
-    </NotebookProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{ cells }}
+        preview={preview}
+      >
+        <Probe />
+      </NotebookProvider>
+    </Provider>,
   )
 
 // Holds every document write until the returned release is called.
@@ -500,18 +509,20 @@ describe("NotebookProvider undo wiring", () => {
   it("records the grid position of a Query Picker cell, so redo puts it back", async () => {
     // Given an open grid notebook
     renderComponent(
-      <NotebookProvider
-        bufferId={BUFFER_ID}
-        initialState={{
-          cells: [cell("a")],
-          settings: {
-            layoutMode: "grid",
-            layout: [{ i: "a", x: 0, y: 0, w: 12, h: 10 }],
-          },
-        }}
-      >
-        <Probe />
-      </NotebookProvider>,
+      <Provider store={createStore(rootReducer)}>
+        <NotebookProvider
+          bufferId={BUFFER_ID}
+          initialState={{
+            cells: [cell("a")],
+            settings: {
+              layoutMode: "grid",
+              layout: [{ i: "a", x: 0, y: 0, w: 12, h: 10 }],
+            },
+          }}
+        >
+          <Probe />
+        </NotebookProvider>
+      </Provider>,
     )
 
     // When a query is appended from the Query Picker
@@ -761,15 +772,16 @@ describe("NotebookProvider undo wiring", () => {
     act(() => probe.actions?.deleteCell("b"))
     act(() => probe.actions?.moveCellDown("a"))
 
-    // Then the undo history stays empty, so nothing carries over to the
-    // notebook once it is restored, and undo has nothing to step
+    // Then the delete is refused, as every cell list command is there, and
+    // the undo history stays empty, so nothing carries over to the notebook
+    // once it is restored, and undo has nothing to step
     expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
     let step: ReturnType<NotebookActions["undo"]> | undefined
     act(() => {
       step = probe.actions?.undo()
     })
     expect(step).toEqual({ kind: "empty" })
-    expect(probe.cellIds).toEqual(["c", "a"])
+    expect(probe.cellIds).toEqual(["b", "a", "c"])
   })
 
   it("keeps the stored results of a cell an outdated undo expects gone", () => {
@@ -822,5 +834,151 @@ describe("NotebookProvider undo wiring", () => {
       "gone",
     )
     expect(storage.removeNotebookCellLayouts).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("NotebookProvider cell commands in Preview", () => {
+  const mountInMode = (cells: NotebookCell[], notebookMode: NotebookMode) =>
+    renderComponent(
+      <Provider store={createStore(rootReducer)}>
+        <NotebookProvider
+          bufferId={BUFFER_ID}
+          initialState={{ cells, notebookMode }}
+        >
+          <Probe />
+        </NotebookProvider>
+      </Provider>,
+    )
+
+  it("changes neither the cells, the history nor the clipboard, and Edit gets them back", async () => {
+    // Given a cell deleted in Edit, with its toast's Undo, and a cell copied
+    mountInMode([cell("a"), cell("b"), cell("c")], "edit")
+    act(() => probe.edits?.deleteCell("b", "shortcut"))
+    const deletion = peekUndoEntry(BUFFER_ID)
+    const toastContent = toast.success.mock.calls[0][0]
+    const copied = { cells: [{ cell: cell("copied") }] }
+    setCopiedCells(copied)
+
+    // When the notebook is presented, and every cell command is tried there
+    act(() => {
+      probe.actions?.setNotebookMode("preview")
+    })
+    await act(async () => {
+      probe.edits?.deleteCell("a", "shortcut")
+      probe.edits?.cutCell("a", "menu")
+      probe.edits?.copyCell("c", "menu")
+      probe.edits?.pasteCells(copied, "a", "shortcut")
+      probe.edits?.undo("shortcut")
+      probe.edits?.redo("button")
+      await probe.edits?.duplicateCell("a", "shortcut")
+      await flushMicrotasks()
+    })
+    const shown = renderComponent(<>{toastContent}</>)
+    fireEvent.click(shown.getByText("Undo"))
+
+    // Then nothing changed
+    expect(probe.cellIds).toEqual(["a", "c"])
+    expect(peekUndoEntry(BUFFER_ID)).toBe(deletion)
+    expect(getCopiedCells()).toBe(copied)
+    expect(storage.copyNotebookSnapshots).not.toHaveBeenCalled()
+
+    // And back in Edit, the same history undoes the delete
+    act(() => {
+      probe.actions?.setNotebookMode("edit")
+    })
+    act(() => probe.edits?.undo("shortcut"))
+    expect(probe.cellIds).toEqual(["a", "b", "c"])
+  })
+
+  it("drops a Duplicate whose stored rows finish copying after the notebook left Edit", async () => {
+    // Given a Duplicate in Edit still copying the cell's stored rows
+    mountInMode([cell("a"), cell("b")], "edit")
+    let finishCopy!: (copied: number) => void
+    storage.copyNotebookSnapshots.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          finishCopy = resolve
+        }),
+    )
+    let duplicated!: Promise<string> | undefined
+    await act(async () => {
+      duplicated = probe.actions?.duplicateCell("a")
+      await flushMicrotasks()
+    })
+
+    // When the notebook is presented before the copy ends
+    act(() => {
+      probe.actions?.setNotebookMode("preview")
+    })
+    await act(async () => {
+      finishCopy(1)
+      expect(await duplicated).toBe("")
+    })
+
+    // Then no copy is added, and its copied rows go
+    expect(probe.cellIds).toEqual(["a", "b"])
+    expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
+    expect(storage.deleteCellSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("clears the history when the agent edits the presented notebook", async () => {
+    // Given a user change on the history, then the notebook presented
+    mountInMode([cell("a"), cell("b"), cell("c")], "edit")
+    act(() => probe.edits?.deleteCell("c", "shortcut"))
+    act(() => {
+      probe.actions?.setNotebookMode("preview")
+    })
+    expect(peekUndoEntry(BUFFER_ID)).toBeDefined()
+
+    // When the agent reorders the cells
+    let response!: Awaited<ReturnType<typeof dispatchTool>>
+    await act(async () => {
+      response = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: BUFFER_ID,
+          cells: ["b", "a"].map((id) => ({ id, preserve_value: true })),
+        },
+        {} as Parameters<typeof dispatchTool>[2],
+        () => undefined,
+        { grantSchemaAccess: true, read: true, write: true },
+        () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+      )
+    })
+
+    // Then the earlier history no longer applies
+    expect(response.is_error).toBeFalsy()
+    expect(probe.cellIds).toEqual(["b", "a"])
+    expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
+  })
+})
+
+describe("NotebookProvider delete of a cell being typed into", () => {
+  it("reports the delete, not the typing that had not settled", () => {
+    // Given SQL typed into cell b, its edit report still waiting
+    mountNotebook([cell("a"), cell("b"), cell("c")])
+    const reported: string[] = []
+    const stop = onUserAction("user-action", (event) =>
+      reported.push(`${event.kind}`),
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    act(() => {
+      probe.actions?.updateCell("b", { value: "SELECT 'typed'" })
+      probe.actions?.scheduleSqlEditDigest("b")
+    })
+
+    // When the user deletes the cell before the typing settles
+    act(() => probe.edits?.deleteCell("b", "shortcut"))
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    stop()
+
+    // Then the agent hears of the delete only
+    expect(reported).toEqual(["user_deleted_cell"])
+
+    // And undo brings the cell back with the typed SQL
+    act(() => probe.edits?.undo("shortcut"))
+    expect(probe.cells?.find((c) => c.id === "b")?.value).toBe("SELECT 'typed'")
   })
 })

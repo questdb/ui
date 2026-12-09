@@ -1,5 +1,9 @@
 import type { ColorShape } from "../../../../types"
 
+export const CHART_TOOLTIP_CLASS = "qdb-chart-tooltip"
+// The symbol of a line series' points; the theme hides them by default.
+export const LINE_SYMBOL = "circle"
+
 export const createQuestdbTheme = (colors: ColorShape) => {
   const seriesPalette = [
     colors.chartSeries1,
@@ -44,6 +48,7 @@ export const createQuestdbTheme = (colors: ColorShape) => {
     },
     tooltip: {
       appendToBody: true,
+      className: CHART_TOOLTIP_CLASS,
       backgroundColor: colors.surfaceRaised,
       borderColor: colors.borderDefault,
       borderWidth: 1,
@@ -65,7 +70,7 @@ export const createQuestdbTheme = (colors: ColorShape) => {
       itemStyle: { borderWidth: 0 },
       lineStyle: { width: 1.5 },
       showSymbol: false,
-      symbol: "circle",
+      symbol: LINE_SYMBOL,
       symbolSize: 6,
       smooth: false,
       textStyle: { fontSize: 12 },
@@ -102,6 +107,9 @@ export const createQuestdbTheme = (colors: ColorShape) => {
     toolbox: {
       iconStyle: { borderColor: colors.contentSecondary },
       emphasis: { iconStyle: { borderColor: colors.contentPrimary } },
+      feature: {
+        dataZoom: { brushStyle: { color: colors.interactionAccentActive } },
+      },
     },
   }
 }

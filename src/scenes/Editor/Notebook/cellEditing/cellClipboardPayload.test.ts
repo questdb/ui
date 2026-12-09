@@ -188,6 +188,35 @@ describe("cell clipboard payload", () => {
     expect(pasted).not.toHaveProperty("lastRunError")
   })
 
+  it("copies a transferred chart without its wait for the transfer snapshot, in this tab and through the clipboard", () => {
+    // Given a chart transferred from the editor, still waiting for its first
+    // frame, fitted to its data on the x axis, with a reserved result pane
+    const cell = sqlCell({
+      mode: "draw",
+      deferInitialDraw: true,
+      reserveResultPane: true,
+      chartConfig: {
+        xColumn: "ts",
+        queries: [{ type: "line", yColumns: ["price"] }],
+        fitXAxisToData: true,
+      },
+    })
+
+    // When it is copied in this tab, and through the clipboard
+    const copied = buildCellClipboardPayload([cell], {}).cells[0].cell
+    const received = roundTrip([cell])?.cells[0].cell
+
+    // Then both copies draw like a new chart, and keep the chart's settings
+    for (const pasted of [copied, received]) {
+      expect(pasted).not.toHaveProperty("deferInitialDraw")
+      expect(pasted).toMatchObject({
+        mode: "draw",
+        reserveResultPane: true,
+        chartConfig: { fitXAxisToData: true },
+      })
+    }
+  })
+
   it.each(RUN_AFTER_PASTE)(
     "runs a pasted copy of %s: %s",
     (_, overrides, expected) => {

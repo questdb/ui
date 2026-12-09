@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import "../../../../test/fakeBroadcastChannel"
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../../store"
 import React from "react"
 import { act, fireEvent, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -137,12 +140,14 @@ describe("MarkdownCell", () => {
     ({ layoutMode, perform, height }) => {
       // Given a notebook with a note pinned to 200 px
       renderComponent(
-        <NotebookProvider
-          bufferId={BUFFER_ID}
-          initialState={{ cells: [note], settings: { layoutMode } }}
-        >
-          <Notebook layoutMode={layoutMode} />
-        </NotebookProvider>,
+        <Provider store={createStore(rootReducer)}>
+          <NotebookProvider
+            bufferId={BUFFER_ID}
+            initialState={{ cells: [note], settings: { layoutMode } }}
+          >
+            <Notebook layoutMode={layoutMode} />
+          </NotebookProvider>
+        </Provider>,
       )
 
       // When the user resizes the note or resets its height

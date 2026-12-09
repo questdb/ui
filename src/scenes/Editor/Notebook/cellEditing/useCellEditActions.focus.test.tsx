@@ -45,6 +45,7 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => notebook.actions,
   useNotebookBufferId: () => BUFFER_ID,
   useNotebookPreview: () => false,
+  useCanEditStructure: () => true,
 }))
 vi.mock("../../../../components/Toast", () => ({
   toast: {
@@ -151,6 +152,7 @@ const FakeNotebook: React.FC = () => {
       redo: stepHistory,
       setFocusedCell: setSelectedCellId,
       getMaximizedCellId: () => null,
+      canEditStructure: () => true,
     }),
     [],
   )

@@ -87,8 +87,17 @@ describe("deleteOrphanCellResults", () => {
     // Given notebook x whose only stored rows are those of deleted cell b,
     // and ten older notebooks with stored rows
     const x = await seedNotebook(["a"], ["b"])
-    const others = Array.from({ length: 10 }, (_, i) => 8001 + i)
-    for (const [i, bufferId] of others.entries()) {
+    const others: number[] = []
+    for (let i = 0; i < 10; i++) {
+      // Pruning drops the rows of a notebook tab that no longer exists, so
+      // each of the ten is a saved notebook.
+      const bufferId = await db.buffers.add({
+        label: `nb ${i}`,
+        value: "",
+        position: i + 1,
+        notebookViewState: { cells: [cell("c")] },
+      })
+      others.push(bufferId)
       await saveCellSnapshot({
         bufferId,
         cellId: "c",

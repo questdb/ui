@@ -23,9 +23,14 @@ import { useCellResize } from "./useCellResize"
 import { ResizeHandle } from "../resize"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { ctrlCmd } from "../../../../utils/platform"
+import {
+  claimEscape,
+  isEscape,
+  isEscapeClaimed,
+} from "../../../../utils/escapeKey"
 import {
   hasAgentVisibleCellHeightChanged,
   MIN_MARKDOWN_HEIGHT_PX,
@@ -228,8 +233,9 @@ const MarkdownCellInner: React.FC<Props> = ({
   isFocused,
   isMaximized,
 }) => {
-  const { updateCell, arrange } = useNotebookActions()
+  const { updateCell, arrange, setFocusedCell } = useNotebookActions()
   const bufferIdForEvents = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry(cell.id)
 
   const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
     cellId: cell.id,
@@ -299,7 +305,7 @@ const MarkdownCellInner: React.FC<Props> = ({
         cellId: cell.id,
       })
     },
-    [bufferIdForEvents, cell.id],
+    [trackEvent, bufferIdForEvents, cell.id],
   )
 
   const edit = useCallback(() => setEditing(true), [])
@@ -420,6 +426,13 @@ const MarkdownCellInner: React.FC<Props> = ({
                   e.preventDefault()
                   e.stopPropagation()
                   apply("shortcut")
+                } else if (isEscape(e) && !isEscapeClaimed(e)) {
+                  // A text field with text owns Escape (utils/escapeKey.ts),
+                  // so the cell layer never sees it: finish editing here.
+                  // Leaving focus applies the edit (the isFocused effect).
+                  claimEscape(e)
+                  setFocusedCell(null)
+                  e.currentTarget.blur()
                 }
               }}
             />
@@ -462,3 +475,5 @@ const MarkdownCellInner: React.FC<Props> = ({
 }
 
 export const MarkdownCell = React.memo(MarkdownCellInner)
+
+export { Body as MarkdownBody, Rendered as RenderedMarkdown }

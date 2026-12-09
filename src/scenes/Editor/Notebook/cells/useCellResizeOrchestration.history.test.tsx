@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../../store"
 import React, { createRef } from "react"
 import { act } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
@@ -202,15 +205,17 @@ describe("useCellResizeOrchestration on the undo history", () => {
     ({ view, steps, after }) => {
       // Given a notebook with a SQL cell whose panes the user has pinned
       renderComponent(
-        <NotebookProvider
-          bufferId={BUFFER_ID}
-          initialState={{
-            cells: [sqlCell],
-            settings: { layoutMode: view.layoutMode },
-          }}
-        >
-          <Notebook {...view} />
-        </NotebookProvider>,
+        <Provider store={createStore(rootReducer)}>
+          <NotebookProvider
+            bufferId={BUFFER_ID}
+            initialState={{
+              cells: [sqlCell],
+              settings: { layoutMode: view.layoutMode },
+            }}
+          >
+            <Notebook {...view} />
+          </NotebookProvider>
+        </Provider>,
       )
 
       // When the user resizes a pane or resets it

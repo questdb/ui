@@ -11,12 +11,12 @@ import type { CellType } from "../../../../store/notebook"
 import { MAX_NOTEBOOK_CELLS } from "../../../../store/notebook"
 import {
   useNotebookActions,
+  useCanEditStructure,
   useNotebookBufferId,
-  useNotebookPreview,
   useNotebookState,
 } from "../NotebookProvider"
 import { emitUserAction } from "../../../../utils/notebooks/notebookAIBridge"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { cellsToPaste, useCopiedCells } from "../cellEditing/copiedCellsStore"
 import { useCellEditActions } from "../cellEditing/useCellEditActions"
@@ -140,6 +140,7 @@ const useUserAddCell = () => {
   const { addCell } = useNotebookActions()
   const { cells } = useNotebookState()
   const bufferId = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry()
   const atLimit = cells.length >= MAX_NOTEBOOK_CELLS
   const emit = (cellId: string) => {
     if (cellId) {
@@ -151,11 +152,16 @@ const useUserAddCell = () => {
     }
   }
   const add = (afterCellId?: string, type?: CellType) => {
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_ADD, { cellType: type ?? "sql" })
+    const cellId = addCell(afterCellId, undefined, type)
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_ADD, {
+      cellId: cellId || undefined,
+      cellType: type ?? "sql",
+      outcome: cellId ? "success" : "not_created",
+    })
     if (cells.length + 1 >= MAX_NOTEBOOK_CELLS) {
       void trackEvent(ConsoleEvent.NOTEBOOK_CELL_LIMIT_REACHED)
     }
-    emit(addCell(afterCellId, undefined, type))
+    emit(cellId)
   }
   return { add, atLimit }
 }
@@ -220,9 +226,9 @@ const PasteCellAction: React.FC<PasteCellActionProps> = ({
 }) => {
   const copiedCells = useCopiedCells()
   const { pasteCells } = useCellEditActions()
-  const preview = useNotebookPreview()
+  const canEditStructure = useCanEditStructure()
 
-  if (!copiedCells || preview) return null
+  if (!copiedCells || !canEditStructure) return null
 
   return (
     <AddAction

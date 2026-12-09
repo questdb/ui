@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import React from "react"
 import { act } from "@testing-library/react"
 import type { LayoutItem } from "react-grid-layout"
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
 import type { CellLayoutItem, NotebookCell } from "../../../store/notebook"
 import { eventBus } from "../../../modules/EventBus"
@@ -24,6 +27,12 @@ import {
   NOTEBOOK_GRID_ROW_HEIGHT,
 } from "./cellSizing"
 import { useGridLayoutGestures } from "./useGridLayoutGestures"
+import { trackEvent } from "../../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
+
+vi.mock("../../../modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(() => Promise.resolve()),
+}))
 
 const BUFFER_ID = 52
 
@@ -61,15 +70,17 @@ const GridProbe = () => {
 
 const mountGrid = (layout = START_LAYOUT) =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{
-        cells: [sqlCell("a"), sqlCell("b")],
-        settings: { layoutMode: "grid", layout },
-      }}
-    >
-      <GridProbe />
-    </NotebookProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{
+          cells: [sqlCell("a"), sqlCell("b")],
+          settings: { layoutMode: "grid", layout },
+        }}
+      >
+        <GridProbe />
+      </NotebookProvider>
+    </Provider>,
   )
 
 const itemOf = (layout: CellLayoutItem[], cellId: string): LayoutItem =>
@@ -98,6 +109,7 @@ const editorHeightForRows = (rows: number) =>
 
 beforeEach(() => {
   __resetNotebookUndoHistoryForTests()
+  vi.mocked(trackEvent).mockClear()
 })
 
 describe("useGridLayoutGestures", () => {
@@ -277,6 +289,73 @@ describe("useGridLayoutGestures", () => {
       // Then the reported layout is saved, and the undo history stays empty
       expect(probe.layout).toEqual(START_LAYOUT)
       expect(peekUndoEntry(BUFFER_ID)).toBeUndefined()
+    },
+  )
+
+  it.each<{
+    gesture: string
+    perform: (gestures: ReturnType<typeof useGridLayoutGestures>) => void
+    event: ConsoleEvent
+    payload: Record<string, unknown>
+  }>([
+    {
+      gesture: "a drag",
+      perform: (gestures) =>
+        gestures.handleDragStop(
+          ...stopArgs([
+            { i: "a", x: 0, y: 7, w: 6, h: 7 },
+            { i: "b", x: 6, y: 0, w: 6, h: 7 },
+          ]),
+        ),
+      event: ConsoleEvent.NOTEBOOK_CELL_MOVE,
+      payload: { method: "drag" },
+    },
+    {
+      gesture: "a resize",
+      perform: (gestures) => {
+        const [layout, oldItem, newItem, placeholder, mouseUp] = stopArgs([
+          { i: "a", x: 0, y: 0, w: 4, h: 7 },
+          { i: "b", x: 6, y: 0, w: 6, h: 7 },
+        ])
+        const handle = document.createElement("span")
+        handle.dataset.axis = "x"
+        gestures.handleResizeStop(
+          layout,
+          oldItem,
+          newItem,
+          placeholder,
+          mouseUp,
+          handle,
+        )
+      },
+      event: ConsoleEvent.NOTEBOOK_CELL_RESIZE,
+      payload: { region: "x" },
+    },
+    {
+      gesture: "an expand to the full width",
+      perform: () =>
+        eventBus.publish(EventType.NOTEBOOK_CELL_EXPAND_WIDTH, {
+          cellId: "a",
+          kind: "full",
+        }),
+      event: ConsoleEvent.NOTEBOOK_CELL_EXPAND_WIDTH,
+      payload: { kind: "full" },
+    },
+  ])(
+    "reports $gesture for the cell in its own notebook",
+    ({ perform, event, payload }) => {
+      // Given a grid notebook with two cells side by side
+      mountGrid()
+
+      // When the user makes the gesture on cell "a"
+      act(() => perform(probe.gestures!))
+
+      // Then the event names the cell and the notebook it belongs to
+      expect(trackEvent).toHaveBeenCalledWith(event, {
+        ...payload,
+        cellId: "a",
+        notebookId: BUFFER_ID,
+      })
     },
   )
 })

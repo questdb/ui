@@ -6,6 +6,7 @@ import {
   type CellPaneView,
   type CellType,
   type NotebookCell,
+  type NotebookMode,
 } from "../../../store/notebook"
 import { NotebookToolError } from "../notebookToolError"
 import type { ViewParts } from "../notebookDexieView"
@@ -86,8 +87,8 @@ import type {
 //
 // Identity contract: untouched cells keep object identity (the composed
 // notebookUtils helpers guarantee it), and `parts.settings` is returned by
-// reference when unchanged, so shells can `!==` a slice to decide whether to
-// write it.
+// reference when unchanged. Returning the input `parts` itself is a no-op:
+// the shells return its result without persisting or applying side effects.
 
 export type NotebookTransitionResult<T = void> = {
   parts: ViewParts
@@ -674,7 +675,12 @@ export const setCellModeTransition = (
     ...cellModeChangePatch(cell, mode),
   }
   if (mode === "draw") nextCell.mode = "draw"
-  else delete nextCell.mode
+  else {
+    delete nextCell.mode
+    // A transferred chart defers only its first draw; once the cell leaves
+    // draw mode it is an ordinary cell.
+    delete nextCell.deferInitialDraw
+  }
   return {
     parts: {
       ...parts,
@@ -770,6 +776,30 @@ export const setCellMaximizedTransition = (
   }
 }
 
+export const setNotebookModeTransition = (
+  parts: ViewParts,
+  notebookMode: NotebookMode,
+): NotebookTransitionResult<boolean> =>
+  notebookMode === parts.notebookMode
+    ? { parts, result: false }
+    : {
+        parts: {
+          ...parts,
+          notebookMode,
+          focusedCellId:
+            notebookMode === "preview" ? null : parts.focusedCellId,
+        },
+        result: true,
+      }
+
+export const setFullscreenTransition = (
+  parts: ViewParts,
+  fullscreen: boolean,
+): NotebookTransitionResult => ({
+  parts: { ...parts, fullscreen },
+  result: undefined,
+})
+
 // `resultsCleared` lists every cell whose whole result the apply discarded:
 // a view:"editor" discard, or an SQL rewrite that kept none of its
 // statements' results.
@@ -812,6 +842,7 @@ export const applyNotebookStateTransition = (
       cells: next.cells,
       settings: next.settings,
       maximizedCellId: next.maximizedCellId,
+      notebookMode: request.notebookMode ?? parts.notebookMode,
       // A full-state apply can drop the focused cell; a dangling id would aim
       // the next mount's scroll at a ghost.
       focusedCellId:

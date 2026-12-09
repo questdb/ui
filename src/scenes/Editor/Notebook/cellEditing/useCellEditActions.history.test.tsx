@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../../store"
 import React, { useState } from "react"
 import { act, fireEvent, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -11,6 +14,7 @@ import {
   type NotebookActions,
 } from "../NotebookProvider"
 import { NotebookToolbar } from "../NotebookToolbar"
+import { noteUserOpenedNotebook } from "./userOpenedNotebook"
 import {
   __resetNotebookUndoHistoryForTests,
   peekRedoEntry,
@@ -67,6 +71,7 @@ vi.mock("../../../../providers/EditorProvider", () => ({
     buffers: [],
     duplicateNotebook: vi.fn(),
     updateBuffer: vi.fn(),
+    takeNotebookBatch: () => undefined,
   }),
 }))
 vi.mock("../../../../providers/AIConversationProvider", () => ({
@@ -289,12 +294,17 @@ beforeEach(() => {
 const pendingEntry = (direction: Direction) =>
   direction === "undo" ? peekUndoEntry(BUFFER_ID) : peekRedoEntry(BUFFER_ID)
 
-const mountNotebook = (cells = [cell("a"), cell("b"), cell("c")]) =>
-  renderComponent(
-    <NotebookProvider bufferId={BUFFER_ID} initialState={{ cells }}>
-      <Notebook />
-    </NotebookProvider>,
+// The user opened the notebook's tab, so its shortcuts act once it mounts.
+const mountNotebook = (cells = [cell("a"), cell("b"), cell("c")]) => {
+  noteUserOpenedNotebook(BUFFER_ID)
+  return renderComponent(
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider bufferId={BUFFER_ID} initialState={{ cells }}>
+        <Notebook />
+      </NotebookProvider>
+    </Provider>,
   )
+}
 
 describe("undo and redo entries", () => {
   it.each(CASES)("%s", async (_, entry, view) => {

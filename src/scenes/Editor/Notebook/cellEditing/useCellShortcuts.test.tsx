@@ -8,6 +8,7 @@ import { renderComponent } from "../../../../test/component"
 import { Button, DropdownMenu } from "../../../../components"
 import type { NotebookCell } from "../../../../store/notebook"
 import type { NotebookActions } from "../NotebookProvider"
+import type { NotebookMode } from "../../../../store/notebook"
 import {
   CELL_CLIPBOARD_MIME,
   serializeCellClipboardPayload,
@@ -29,18 +30,26 @@ import {
   clearNotebookUndoHistory,
   recordUndoEntry,
 } from "../undo/notebookUndoHistory"
+import {
+  __resetUserOpenedNotebookForTests,
+  noteUserOpenedNotebook,
+} from "./userOpenedNotebook"
 
 const notebook = vi.hoisted(() => ({
   actions: null as Partial<NotebookActions> | null,
   enterNotebook: null as (() => void) | null,
   preview: false,
+  mode: "edit" as NotebookMode,
   pasted: [] as string[][],
 }))
+
+const canEditStructure = () => !notebook.preview && notebook.mode === "edit"
 
 vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => notebook.actions,
   useNotebookBufferId: () => 1,
   useNotebookPreview: () => notebook.preview,
+  useCanEditStructure: () => canEditStructure(),
   useNotebookState: () => ({ cells: [] }),
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
@@ -133,6 +142,7 @@ const FakeNotebook: React.FC<Props> = ({
       },
       undo: onUndo,
       redo: nothingToStep,
+      canEditStructure,
       setFocusedCell: setFocusedCellId,
       getMaximizedCellId: () => maximizedCellId ?? null,
     }),
@@ -200,7 +210,11 @@ beforeEach(() => {
   // shows it in the next one, so an earlier test's toasts would show here.
   toast.dismiss()
   notebook.preview = false
+  notebook.mode = "edit"
   notebook.pasted = []
+  // Each notebook here is one the user opened from its tab.
+  __resetUserOpenedNotebookForTests()
+  noteUserOpenedNotebook(1)
   // jsdom has no layout, so no scrolling.
   Element.prototype.scrollIntoView = () => undefined
   Object.defineProperty(document, "execCommand", {
@@ -899,6 +913,123 @@ describe("useCellShortcuts", () => {
 
       expect(notHandled).toBe(true)
       expect(getCopiedCells()).toBe(existing)
+    })
+  })
+
+  describe("in Preview", () => {
+    beforeEach(() => {
+      notebook.mode = "preview"
+    })
+
+    it.each([
+      ["Delete", { key: "Delete" }],
+      ["Cmd+Backspace", { key: "Backspace", metaKey: true }],
+      ["Cmd+X", { key: "x", metaKey: true }],
+      ["Cmd+D", { key: "d", metaKey: true }],
+      ["Cmd+C", { key: "c", metaKey: true }],
+      ["Cmd+V", { key: "v", metaKey: true }],
+      ["Cmd+Z", { key: "z", metaKey: true }],
+      ["Cmd+Shift+Z", { key: "z", metaKey: true, shiftKey: true }],
+    ])(
+      "leaves the cells, the clipboard and the history alone on %s",
+      (_, init) => {
+        // Given a presented notebook with cell "a" selected after a click on
+        // it, a cell copied earlier and a change on the history
+        const onPaste = vi.fn()
+        const onUndo = vi.fn(nothingToStep)
+        const existing = { cells: [{ cell: cell("already-copied") }] }
+        setCopiedCells(existing)
+        recordUndoableChange()
+        renderComponent(
+          <FakeNotebook selectedCellId="a" onPaste={onPaste} onUndo={onUndo} />,
+        )
+        fireEvent.pointerDown(screen.getByText("More actions a"))
+
+        // When the user presses the key
+        const notHandled = fireEvent.keyDown(document.body, init)
+
+        // Then nothing changes, and the browser keeps the key
+        expect(notHandled).toBe(true)
+        expect(screen.getByText("More actions a")).toBeInTheDocument()
+        expect(screen.queryByText("More actions a-copy")).toBeNull()
+        expect(document.querySelector("[data-clipboard-paste-sink]")).toBeNull()
+        expect(getCopiedCells()).toBe(existing)
+        expect(onPaste).not.toHaveBeenCalled()
+        expect(onUndo).not.toHaveBeenCalled()
+      },
+    )
+
+    it("pastes nothing from the system clipboard once the notebook left Edit", () => {
+      // Given Cmd+V pressed in Edit with cells only on the system clipboard,
+      // as after a sign-out
+      act(() => authSessionState.endSession())
+      notebook.mode = "edit"
+      const onPaste = vi.fn()
+      renderComponent(<FakeNotebook selectedCellId="a" onPaste={onPaste} />)
+      fireEvent.keyDown(document.body, { key: "v", metaKey: true })
+
+      // When the notebook switches to Preview before the browser pastes
+      notebook.mode = "preview"
+      pasteFromSystemClipboard(copiedElsewhere("elsewhere"))
+
+      // Then nothing is pasted
+      expect(onPaste).not.toHaveBeenCalled()
+      expect(notebook.pasted).toEqual([])
+    })
+  })
+
+  describe("on a notebook the user did not open", () => {
+    beforeEach(() => {
+      __resetUserOpenedNotebookForTests()
+    })
+
+    it("leaves the selected cell alone until the user interacts with the notebook", () => {
+      // Given a notebook brought on screen for the user, e.g. by a transfer,
+      // with its stored selection
+      renderComponent(<FakeNotebook selectedCellId="a" />)
+
+      // When the user presses Delete with focus on the page
+      const notHandled = fireEvent.keyDown(document.body, { key: "Delete" })
+
+      // Then the cell stays
+      expect(notHandled).toBe(true)
+      expect(screen.getByText("More actions a")).toBeInTheDocument()
+
+      // And when the user clicks into the notebook and presses Delete
+      fireEvent.pointerDown(screen.getByText("More actions b"))
+      fireEvent.keyDown(document.body, { key: "Delete" })
+
+      // Then the selected cell goes
+      expect(screen.queryByText("More actions a")).not.toBeInTheDocument()
+    })
+
+    it("does not count a tab opening the user moved on from before the mount", () => {
+      // Given the notebook's tab opened by the user, then a click elsewhere
+      // while the notebook was not on screen yet
+      const elsewhere = document.createElement("button")
+      document.body.append(elsewhere)
+      noteUserOpenedNotebook(1)
+      fireEvent.pointerDown(elsewhere)
+      renderComponent(<FakeNotebook selectedCellId="a" />)
+
+      // When the user presses Delete
+      fireEvent.keyDown(document.body, { key: "Delete" })
+
+      // Then the cell stays
+      expect(screen.getByText("More actions a")).toBeInTheDocument()
+      elsewhere.remove()
+    })
+
+    it("counts the tab the user opened when nothing happened before the mount", () => {
+      // Given the notebook's tab opened by the user
+      noteUserOpenedNotebook(1)
+      renderComponent(<FakeNotebook selectedCellId="a" />)
+
+      // When the user presses Delete
+      fireEvent.keyDown(document.body, { key: "Delete" })
+
+      // Then the selected cell goes
+      expect(screen.queryByText("More actions a")).not.toBeInTheDocument()
     })
   })
 })

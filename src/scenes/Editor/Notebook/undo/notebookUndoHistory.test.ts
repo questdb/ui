@@ -14,6 +14,11 @@ import {
   type CellListEntry,
   type UndoEntry,
 } from "./notebookUndoHistory"
+import {
+  hasTransferSnapshot,
+  reserveTransferSnapshotWrite,
+  stageTransferSnapshot,
+} from "../../../../utils/notebooks/notebookTransferState"
 
 vi.mock("../../../../store/notebookResults", () => ({
   deleteCellSnapshot: vi.fn(() => Promise.resolve()),
@@ -206,5 +211,34 @@ describe("notebookUndoHistory", () => {
       // Then only the new move is on the history
       expect(undoAll()).toEqual([secondMove])
     })
+  })
+
+  it("lets go of a held cell's staged transfer frame before its stored rows", () => {
+    // Given a deleted transferred cell whose result is staged, with its disk
+    // write not started yet
+    stageTransferSnapshot({
+      bufferId: BUFFER_ID,
+      cellId: "moved",
+      results: [],
+      savedAt: 1,
+    })
+    const write = reserveTransferSnapshotWrite(BUFFER_ID, "moved")
+    recordUndoEntry(BUFFER_ID, entry("remove", "moved"))
+    let discardedBeforeRowDelete: boolean | undefined
+    vi.mocked(deleteCellSnapshot).mockImplementationOnce(() => {
+      discardedBeforeRowDelete = write.wasDiscarded()
+      return Promise.resolve()
+    })
+
+    // Then the history keeps the staged frame for an undo
+    expect(hasTransferSnapshot(BUFFER_ID, "moved")).toBe(true)
+
+    // When the history drops the entry for good
+    clearNotebookUndoHistory(BUFFER_ID)
+
+    // Then the frame goes, and its write is called off before the row goes
+    expect(hasTransferSnapshot(BUFFER_ID, "moved")).toBe(false)
+    expect(discardedBeforeRowDelete).toBe(true)
+    write.release()
   })
 })

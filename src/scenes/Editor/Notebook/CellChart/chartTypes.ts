@@ -33,6 +33,7 @@ export type QueryChart = {
 
 export type ChartConfig = {
   xColumn: string | null
+  fitXAxisToData?: boolean
   queries: (QueryChart | null)[]
   rightAxis?: { name?: string; min?: number; max?: number }
 }

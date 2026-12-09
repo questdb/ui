@@ -14,10 +14,10 @@ import {
   unhandledCellShortcutOf,
 } from "./cellShortcut"
 import { useCellEditActions } from "./useCellEditActions"
-import { useNotebookPreview } from "../NotebookProvider"
+import { useCanEditStructure } from "../NotebookProvider"
 
 // The show flags come from cellToolbarMenuFlags, which also turns them off in
-// an archived notebook's preview.
+// an archived notebook's preview. The menu's keys follow useCanEditStructure.
 type Props = {
   cellId: string
   showDuplicate: boolean
@@ -49,12 +49,12 @@ export const keepFocusInAnotherCell =
 const useMenuShortcuts = (
   cellId: string,
   onClose: () => void,
-  preview: boolean,
+  canEditStructure: boolean,
 ) => {
   const { pasteCells, runCellShortcut } = useCellEditActions()
 
   useEffect(() => {
-    if (preview) return
+    if (!canEditStructure) return
     const onKeyDown = (event: KeyboardEvent) => {
       const shortcut = unhandledCellShortcutOf(event)
       if (!shortcut) return
@@ -74,7 +74,7 @@ const useMenuShortcuts = (
     }
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
-  }, [cellId, onClose, pasteCells, runCellShortcut, preview])
+  }, [cellId, onClose, pasteCells, runCellShortcut, canEditStructure])
 }
 
 export const CellEditMenuItems: React.FC<Props> = ({
@@ -88,8 +88,8 @@ export const CellEditMenuItems: React.FC<Props> = ({
 }) => {
   const { copyCell, cutCell, duplicateCell, deleteCell, pasteCells } =
     useCellEditActions()
-  const preview = useNotebookPreview()
-  useMenuShortcuts(cellId, onClose, preview)
+  const canEditStructure = useCanEditStructure()
+  useMenuShortcuts(cellId, onClose, canEditStructure)
 
   return (
     <>

@@ -1,6 +1,6 @@
 name = "risk-assessor"
 description = "Independently rates the evidenced cost and likelihood of one admitted Web Console defect."
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "high"
 developer_instructions = '''
 You rate the risk of one defect in the QuestDB Web Console for a parent
 session: what a user who hits it loses, and how likely users are to hit it.

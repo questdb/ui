@@ -3,7 +3,8 @@ import { cellsToPaste } from "./copiedCellsStore"
 import { hasOpenModalIn, unhandledCellShortcutOf } from "./cellShortcut"
 import { isPasteSink, redirectNextPaste } from "./systemClipboard"
 import { useCellEditActions } from "./useCellEditActions"
-import { useNotebookPreview } from "../NotebookProvider"
+import { useCanEditStructure, useNotebookBufferId } from "../NotebookProvider"
+import { forgetUserOpenedNotebook, wasOpenedByUser } from "./userOpenedNotebook"
 
 const NOTEBOOK_ROOT_SELECTOR = "[data-notebook-root]"
 
@@ -20,12 +21,19 @@ const isCellUnderDrawer = (focusedCellId: string | null): boolean =>
   )
 
 // The focused cell id outlives clicks outside the notebook, so the shortcuts
-// also require the last pointer or focus interaction to be inside it. The
-// notebook mounts when the user opens its tab, which counts as one, and so
-// does picking a search result in it (see enterNotebook), although keyboard
-// focus stays in the Search panel.
-const useLastInteractionInNotebook = () => {
-  const insideRef = useRef(true)
+// also require the last pointer or focus interaction to be inside it. A mount
+// counts as one only when the user opened the notebook's tab and did nothing
+// elsewhere before it mounted (userOpenedNotebook): a notebook the agent, a
+// transfer or a dashboard check brought on screen waits for the user to
+// interact with it. Picking a search result that selects a cell counts too
+// (see enterNotebook), although keyboard focus stays in the Search panel.
+const useLastInteractionInNotebook = (bufferId: number) => {
+  const insideRef = useRef<boolean | null>(null)
+  if (insideRef.current === null) insideRef.current = wasOpenedByUser(bufferId)
+
+  useEffect(() => {
+    forgetUserOpenedNotebook(bufferId)
+  }, [bufferId])
 
   useEffect(() => {
     const trackInteraction = (event: Event) => {
@@ -48,11 +56,14 @@ export const useCellShortcuts = (
   focusedCellId: string | null,
 ): { enterNotebook: () => void } => {
   const { pasteCells, undo, redo, runCellShortcut } = useCellEditActions()
-  const lastInteractionInNotebookRef = useLastInteractionInNotebook()
-  const preview = useNotebookPreview()
+  const bufferId = useNotebookBufferId()
+  const lastInteractionInNotebookRef = useLastInteractionInNotebook(bufferId)
+  // Off in Preview and in an archived notebook's preview. Each action also
+  // checks the mode when it runs.
+  const canEditStructure = useCanEditStructure()
 
   useEffect(() => {
-    if (preview) return
+    if (!canEditStructure) return
     const onKeyDown = (event: KeyboardEvent) => {
       const shortcut = unhandledCellShortcutOf(event)
       if (!shortcut || !lastInteractionInNotebookRef.current) return
@@ -74,6 +85,9 @@ export const useCellShortcuts = (
           return
         }
         redirectNextPaste((data) => {
+          // The browser paste lands after the key press: the user may have
+          // moved on from the notebook since.
+          if (!lastInteractionInNotebookRef.current) return
           const payload = cellsToPaste(data)
           if (payload) pasteCells(payload, afterCellId, "shortcut")
         })
@@ -92,7 +106,7 @@ export const useCellShortcuts = (
     redo,
     runCellShortcut,
     lastInteractionInNotebookRef,
-    preview,
+    canEditStructure,
   ])
 
   const enterNotebook = useCallback(() => {

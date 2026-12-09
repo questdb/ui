@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../../store"
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -80,15 +83,17 @@ const Probe = () => {
 
 const mountNotebook = () =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{
-        cells: [{ id: "a", position: 0, value: "SELECT 'a'" }],
-        settings: { variables: [] },
-      }}
-    >
-      <Probe />
-    </NotebookProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{
+          cells: [{ id: "a", position: 0, value: "SELECT 'a'" }],
+          settings: { variables: [] },
+        }}
+      >
+        <Probe />
+      </NotebookProvider>
+    </Provider>,
   )
 
 const readByAgent = async (
@@ -355,12 +360,14 @@ const takeSourceStep = async (step: SourceStep) => {
 
 const mountSource = (source: NotebookCell) =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{ cells: [source], settings: { variables: [] } }}
-    >
-      <Probe />
-    </NotebookProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{ cells: [source], settings: { variables: [] } }}
+      >
+        <Probe />
+      </NotebookProvider>
+    </Provider>,
   )
 
 const SELECT_1_RAN: NotebookCell = {

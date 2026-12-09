@@ -53,6 +53,7 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   }
   if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
     config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
+  if (obj.fitXAxisToData === true) config.fitXAxisToData = true
   return config
 }
 
@@ -74,7 +75,8 @@ const clampPaneHeights = (cell: NotebookCell): NotebookCell => ({
 })
 
 // Whitelists notebook content fields; session/display state (results,
-// editorViewState) is dropped, so an imported or pasted cell starts fresh.
+// editorViewState and deferInitialDraw) is dropped. An imported or pasted
+// chart has no source snapshot to wait for, so it uses normal auto-run.
 export const sanitizeNotebookCell = (
   item: Record<string, unknown>,
   index: number,
@@ -106,6 +108,7 @@ export const sanitizeNotebookCell = (
     item.isViewMaximized === true
   if (item.type !== "markdown") {
     if (item.mode === "draw") cell.mode = "draw"
+    if (item.reserveResultPane === true) cell.reserveResultPane = true
     const chartConfig = sanitizeChartConfig(item.chartConfig)
     if (chartConfig) cell.chartConfig = chartConfig
     const highlightConfig = sanitizeHighlightConfig(item.highlightConfig)

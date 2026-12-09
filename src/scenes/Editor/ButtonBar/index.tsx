@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect, useRef } from "react"
+import { NotebookIcon } from "@phosphor-icons/react"
 import styled, { css } from "styled-components"
 import { useDispatch, useSelector } from "react-redux"
 import { Stop } from "../../../components/icons"
@@ -11,12 +12,15 @@ import { color } from "../../../utils"
 import { ctrlCmd, altOption } from "../../../utils/platform"
 import { RunningType } from "../../../store/Query/types"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
+import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
+import { NotebookFromEditorButton } from "../Monaco/NotebookFromEditorMenu"
 
 type ButtonBarProps = {
   onRunQuery: () => void
   onTriggerRunScript: (runAll?: boolean) => void
   onCopyLinkAllQueries: () => void
-  isTemporary: boolean | undefined
+  hasMultipleStatements: boolean
+  creatingNotebook: boolean
 }
 
 const ButtonBarWrapper = styled.div<{
@@ -37,7 +41,7 @@ const ButtonBarWrapper = styled.div<{
     align-items: center;
   `}
 
-  @media (max-width: 768px) {
+  @media (max-width: 767px) {
     display: none;
   }
 `
@@ -182,7 +186,8 @@ const ButtonBar = ({
   onRunQuery,
   onTriggerRunScript,
   onCopyLinkAllQueries,
-  isTemporary,
+  hasMultipleStatements,
+  creatingNotebook,
 }: ButtonBarProps) => {
   const dispatch = useDispatch()
   const running = useSelector(selectors.query.getRunning)
@@ -298,11 +303,18 @@ const ButtonBar = ({
         disabled={
           running !== RunningType.NONE ||
           activeQueryExecution !== null ||
-          isTemporary
+          (hasMultipleStatements && creatingNotebook)
         }
         {...menuProps}
       >
-        Run all queries
+        <Box align="center" gap="0.6rem">
+          {hasMultipleStatements && (
+            <NotebookActionIcon>
+              <NotebookIcon size={16} aria-hidden="true" />
+            </NotebookActionIcon>
+          )}
+          Run all queries
+        </Box>
         <RunShortcut>
           <Key keyString={ctrlCmd} color={color("contentSecondary")} />
           <Key keyString="⇧" color={color("contentSecondary")} />
@@ -346,11 +358,18 @@ const ButtonBar = ({
           data-hook="button-run-query"
           title={shortcutTitles[RunningType.QUERY]}
           onClick={handleClickQueryButton}
+          prefixIcon={
+            queriesToRun.length > 1 && (
+              <NotebookActionIcon>
+                <NotebookIcon size={16} aria-hidden="true" />
+              </NotebookActionIcon>
+            )
+          }
           disabled={
             running !== RunningType.NONE ||
             activeQueryExecution !== null ||
             queriesToRun.length === 0 ||
-            isTemporary
+            (queriesToRun.length > 1 && creatingNotebook)
           }
         >
           {getQueryButtonText()}
@@ -391,7 +410,6 @@ const ButtonBar = ({
               data-hook="button-copy-query-link"
               title={copyLinkShortcutTitle}
               onClick={handleClickCopyLink}
-              disabled={isTemporary}
               {...{ role: "menuitem" as const }}
             >
               Copy link to all queries
@@ -409,6 +427,7 @@ const ButtonBar = ({
 
   return (
     <ButtonBarWrapper $searchWidgetType={searchWidgetType}>
+      {hasMultipleStatements && <NotebookFromEditorButton />}
       {running === RunningType.SCRIPT
         ? renderRunScriptButton()
         : renderRunQueryButton()}

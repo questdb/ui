@@ -3,7 +3,7 @@ name: risk-assessor
 description: Independently rates the evidenced cost and likelihood of one admitted Web Console defect.
 tools: Bash, Read, Grep, Glob, Write
 model: inherit
-effort: xhigh
+effort: high
 omitClaudeMd: true
 ---
 

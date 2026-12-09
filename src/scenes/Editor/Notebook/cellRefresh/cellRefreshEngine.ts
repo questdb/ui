@@ -11,7 +11,10 @@ import type {
   NotebookCell,
   SingleQueryResult,
 } from "../../../../store/notebook"
-import type { ValidateQueryResult } from "../../../../utils/questdb/types"
+import type {
+  Timings,
+  ValidateQueryResult,
+} from "../../../../utils/questdb/types"
 import {
   classifyStatements,
   type ClassifiedStatement,
@@ -56,6 +59,14 @@ import {
 import { persistCellSnapshot } from "../persistCellSnapshot"
 import { PerKeyListeners } from "../perKeyListeners"
 import { resetChartZoom } from "../cellVirtualization/chartZoomStore"
+import {
+  trackNotebookExecution,
+  type NotebookExecutionOutcome,
+} from "../../../../modules/ConsoleEventTracker/notebookExecutionEvents"
+import {
+  trackMonitoringChartFailure,
+  type InitialChartFailure,
+} from "../../../../utils/monitoring/telemetry"
 
 const REFRESH_MIN_MS = 2000
 const REFRESH_MAX_MS = 60000
@@ -88,6 +99,7 @@ export type CellFetchState = {
   // slotErrors from their settled frame so both views feed one
   // last_refresh_error surface.
   slotFetching: ReadonlySet<StatementKey>
+  manualGridRefresh: boolean
   slotErrors: ReadonlyMap<StatementKey, string>
   cancelledSlots: ReadonlySet<StatementKey>
   // Session overlay: when a poll last returned identical rows for a slot. The
@@ -96,6 +108,9 @@ export type CellFetchState = {
   // seeded or carried — a reload or a new entry shows the rows' fetch time
   // until the next tick.
   slotVerifiedAt: ReadonlyMap<StatementKey, number>
+  // Timing of the verifying response, even when its rows are unchanged. An
+  // explicit undefined means the latest response supplied no timing data.
+  slotVerifiedTimings: ReadonlyMap<StatementKey, Timings | undefined>
   // The user stopped the in-flight round. Until the next round starts, a
   // chart with no data settles on a cancelled state instead of loading.
   fetchCancelled: boolean
@@ -143,9 +158,11 @@ const initialFetchState = (queries: string[]): CellFetchState => ({
   classifyBlock: null,
   classifiedKey: null,
   slotFetching: new Set(),
+  manualGridRefresh: false,
   slotErrors: new Map(),
   cancelledSlots: new Set(),
   slotVerifiedAt: new Map(),
+  slotVerifiedTimings: new Map(),
   fetchCancelled: false,
 })
 
@@ -198,15 +215,17 @@ const verifiedSlots = (
   entry: Entry,
   out: QueryExecResult[],
   carriedResults: Array<SingleQueryResult | undefined>,
-): Map<StatementKey, number> => {
+): Pick<CellFetchState, "slotVerifiedAt" | "slotVerifiedTimings"> => {
   const now = Date.now()
   const slotKeys = statementKeysFor(entry.state.queries)
   const slotVerifiedAt = new Map(entry.state.slotVerifiedAt)
+  const slotVerifiedTimings = new Map(entry.state.slotVerifiedTimings)
   out.forEach((result, index) => {
     if (result.type === "error" || carriedResults[index]) return
     slotVerifiedAt.set(slotKeys[index], now)
+    slotVerifiedTimings.set(slotKeys[index], result.timings)
   })
-  return slotVerifiedAt
+  return { slotVerifiedAt, slotVerifiedTimings }
 }
 
 const errorMessage = (cause: unknown): string => {
@@ -244,7 +263,10 @@ const entryKindFor = (cell: NotebookCell): CellEntryKind | null => {
   return null
 }
 
-type EntrySyncKey = Pick<NotebookCell, "id" | "value" | "autoRefresh"> & {
+type EntrySyncKey = Pick<
+  NotebookCell,
+  "id" | "value" | "autoRefresh" | "deferInitialDraw"
+> & {
   kind: CellEntryKind
 }
 
@@ -258,6 +280,7 @@ const sameEntryCells = (
       previous[index].id === cell.id &&
       previous[index].value === cell.value &&
       previous[index].autoRefresh === cell.autoRefresh &&
+      previous[index].deferInitialDraw === cell.deferInitialDraw &&
       previous[index].kind === kind,
   )
 
@@ -306,6 +329,7 @@ type Entry = {
   cellId: string
   sql: string
   autoRefresh: AutoRefresh
+  deferInitialDraw: boolean
   visible: boolean
   pendingManualRefresh: boolean
   manualRefreshInFlight: boolean
@@ -337,6 +361,8 @@ type Entry = {
 }
 
 export class CellRefreshEngine {
+  private initialExecutions = new Set<string>()
+  private initialChartOutcomes = new Set<string>()
   private entries = new Map<string, Entry>()
   private listeners = new PerKeyListeners()
   private visibilityByCell = new Map<string, boolean>()
@@ -435,6 +461,7 @@ export class CellRefreshEngine {
       id: cell.id,
       value: cell.value,
       autoRefresh: cell.autoRefresh,
+      deferInitialDraw: cell.deferInitialDraw,
       kind,
     }))
     const present = new Set<string>()
@@ -504,16 +531,11 @@ export class CellRefreshEngine {
 
   cancelSlot(cellId: string, statementKey: StatementKey) {
     const entry = this.entries.get(cellId)
-    if (!entry || entry.kind !== "grid") return
-    const slotAbort = entry.slotAborts.get(statementKey)
-    if (slotAbort) {
-      slotAbort.abort()
-      return
-    }
-    if (!entry.inFlight) return
+    if (!entry || entry.kind !== "grid" || !entry.inFlight) return
     const cancelledSlots = new Set(entry.state.cancelledSlots)
     cancelledSlots.add(statementKey)
     this.setState(entry, { cancelledSlots })
+    entry.slotAborts.get(statementKey)?.abort()
   }
 
   refreshAll(): { refreshed: number; skippedWrites: number } {
@@ -679,6 +701,7 @@ export class CellRefreshEngine {
     this.setState(entry, {
       slotErrors: new Map(),
       slotVerifiedAt: new Map(),
+      slotVerifiedTimings: new Map(),
     })
   }
 
@@ -744,6 +767,7 @@ export class CellRefreshEngine {
     const entry: Entry = {
       kind,
       cellId: cell.id,
+      deferInitialDraw: cell.deferInitialDraw === true,
       sql: cell.value,
       autoRefresh: resolveAutoRefresh(
         cell.autoRefresh,
@@ -783,6 +807,10 @@ export class CellRefreshEngine {
   }
 
   private updateEntry(entry: Entry, cell: NotebookCell) {
+    // Deferral belongs to the initial transfer. applySqlState clears it when
+    // the user edits the SQL, and so does a drawn frame clearing the cell's
+    // flag; later unrelated syncs must not re-arm it.
+    if (cell.deferInitialDraw !== true) entry.deferInitialDraw = false
     const autoRefresh = resolveAutoRefresh(
       cell.autoRefresh,
       this.autoRefreshDefault,
@@ -838,11 +866,16 @@ export class CellRefreshEngine {
     for (const abort of entry.slotAborts.values()) abort.abort()
     entry.slotAborts.clear()
     if (entry.state.fetching || entry.state.slotFetching.size > 0) {
-      this.setState(entry, { fetching: false, slotFetching: new Set() })
+      this.setState(entry, {
+        fetching: false,
+        slotFetching: new Set(),
+        manualGridRefresh: false,
+      })
     }
   }
 
   private applySqlState(entry: Entry, sql: string) {
+    entry.deferInitialDraw = false
     this.abortRound(entry)
     entry.manualRefreshInFlight = false
     this.stopResultLoadWait(entry)
@@ -874,6 +907,11 @@ export class CellRefreshEngine {
     const slotVerifiedAt = new Map(
       [...entry.state.slotVerifiedAt].filter(([key]) => slotKeySet.has(key)),
     )
+    const slotVerifiedTimings = new Map(
+      [...entry.state.slotVerifiedTimings].filter(([key]) =>
+        slotKeySet.has(key),
+      ),
+    )
     this.setState(entry, {
       queries,
       queriesKey,
@@ -883,6 +921,7 @@ export class CellRefreshEngine {
       fetchCancelled: false,
       slotErrors,
       slotVerifiedAt,
+      slotVerifiedTimings,
       ...(sameQueries ? { settledKey: queriesKey } : {}),
     })
     if (entry.kind === "grid") this.ensureClassified(entry)
@@ -965,9 +1004,15 @@ export class CellRefreshEngine {
     }
     const current = this.getDeps().getCellResult(entry.cellId)
     const chartResult = toChartResult(current, queries)
+    // A transferred chart shows the captured editor result, even if empty.
+    // An ordinary Run → Draw with no rows should fetch on first draw.
     if (
       chartResult.kind === "settled" &&
-      (chartResult.results.length > 0 || settledKey === queriesKey)
+      (chartResult.results.length > 0 ||
+        settledKey === queriesKey ||
+        current?.results.every(
+          (result) => result.type === "dql" && result.capturedForChart === true,
+        ))
     ) {
       this.setState(entry, { settledKey: queriesKey })
       this.deriveChartSlotErrors(entry)
@@ -989,6 +1034,10 @@ export class CellRefreshEngine {
       entry.poll = null
       entry.pollKey = null
       this.updatePoll(entry)
+      return
+    }
+    if (entry.deferInitialDraw) {
+      this.setState(entry, { settledKey: queriesKey })
       return
     }
     if (entry.visible && !this.documentHidden && !entry.state.fetchCancelled)
@@ -1191,9 +1240,32 @@ export class CellRefreshEngine {
     // A refresh-all click on a polling cell redeems itself through the poll
     // loop's first tick, so the manual intent rides on the entry, not the call.
     const userAsked = manual || entry.manualRefreshInFlight
-    if (entry.kind === "grid") await this.runGridRound(entry, ac, userAsked)
-    else await this.runChartFetch(entry, ac, reason)
-    return performance.now() - start
+    const initial = !this.initialExecutions.has(entry.cellId)
+    this.initialExecutions.add(entry.cellId)
+    const session = authSessionState.capture()
+    const execution: { outcome: NotebookExecutionOutcome } = {
+      outcome: "not_started",
+    }
+    try {
+      if (entry.kind === "grid")
+        await this.runGridRound(entry, ac, userAsked, execution)
+      else await this.runChartFetch(entry, ac, reason, execution)
+      return performance.now() - start
+    } catch (error) {
+      execution.outcome = "error"
+      throw error
+    } finally {
+      // Report manual actions and the first fetch, never recurring poll ticks.
+      if ((userAsked || initial) && session.isCurrent())
+        trackNotebookExecution({
+          notebookId: this.bufferId,
+          cellId: entry.cellId,
+          mode: entry.kind,
+          trigger: userAsked ? "manual_refresh" : "initial_load",
+          outcome: ac.signal.aborted ? "cancelled" : execution.outcome,
+          durationMs: performance.now() - start,
+        })
+    }
   }
 
   // One classification per launch: the barrier result is the single decision
@@ -1216,6 +1288,7 @@ export class CellRefreshEngine {
     entry: Entry,
     ac: AbortController,
     reason: FetchReason,
+    execution: { outcome: NotebookExecutionOutcome },
   ) {
     const deps = this.getDeps()
     const executeSingle = deps.executorForRun()
@@ -1231,16 +1304,19 @@ export class CellRefreshEngine {
         classified = await this.classifyForRound(entry, ac)
       } catch (e) {
         if (ac.signal.aborted) return
+        execution.outcome = "validation_failed"
         const message = e instanceof Error ? e.message : "validate failed"
         this.setState(entry, {
           classifyBlock: { kind: "failed", message },
           settledKey: queriesKey,
         })
+        this.recordInitialChartOutcome(entry, "validation_failed")
         return
       }
       if (ac.signal.aborted || !deps.isDrawCell(entry.cellId)) return
       const offender = classified.find((s) => s.klass === "DDL_DML")
       if (offender) {
+        execution.outcome = "skipped"
         this.setState(entry, {
           classifyBlock: {
             kind: "write",
@@ -1250,6 +1326,7 @@ export class CellRefreshEngine {
           settledKey: queriesKey,
         })
         // The cell now holds a write — drop any stale rows the grid would show.
+        this.recordInitialChartOutcome(entry, "write_blocked")
         this.clearCellData(entry)
         return
       }
@@ -1288,6 +1365,19 @@ export class CellRefreshEngine {
       // SQL, or one without rows), it shows the failure, but still leaves the
       // snapshot.
       const notExecuted = out.some(isNotExecuted)
+      execution.outcome = notExecuted
+        ? "unverified"
+        : out.some((result) => result.type === "error")
+          ? "error"
+          : "success"
+      this.recordInitialChartOutcome(
+        entry,
+        notExecuted
+          ? "request_not_sent"
+          : out.some((result) => result.type === "error")
+            ? "query_error"
+            : undefined,
+      )
       // Compare against the CURRENT cell.result, not a retained copy — the
       // hydration engine may have released or replaced it since the last tick,
       // and an unchanged frame must still be re-written in that case.
@@ -1305,7 +1395,7 @@ export class CellRefreshEngine {
       ) {
         this.setState(entry, {
           settledKey: queriesKey,
-          slotVerifiedAt: verifiedSlots(entry, out, carriedResults),
+          ...verifiedSlots(entry, out, carriedResults),
         })
         this.deriveChartSlotErrors(entry)
         // This round repeats the failure an earlier unexecuted round put on
@@ -1338,7 +1428,24 @@ export class CellRefreshEngine {
         activeResultIndex: 0,
         timestamp: Date.now(),
       })
-      this.setState(entry, { settledKey: queriesKey })
+      // Freshly written rows carry their own timings. Only carried slots may
+      // still need an overlay from an earlier verification of those rows.
+      const carriedKeys = new Set(
+        statementKeysFor(queries).filter((_, index) => carriedResults[index]),
+      )
+      this.setState(entry, {
+        settledKey: queriesKey,
+        slotVerifiedAt: new Map(
+          [...entry.state.slotVerifiedAt].filter(([key]) =>
+            carriedKeys.has(key),
+          ),
+        ),
+        slotVerifiedTimings: new Map(
+          [...entry.state.slotVerifiedTimings].filter(([key]) =>
+            carriedKeys.has(key),
+          ),
+        ),
+      })
       this.deriveChartSlotErrors(entry)
       if (notExecuted) return
       // The disk copy follows the frame on screen, carried rows included.
@@ -1360,6 +1467,7 @@ export class CellRefreshEngine {
     entry: Entry,
     round: AbortController,
     manual: boolean,
+    execution: { outcome: NotebookExecutionOutcome },
   ) {
     const deps = this.getDeps()
     const executeSingle = deps.executorForRun()
@@ -1370,6 +1478,7 @@ export class CellRefreshEngine {
         classified = await this.classifyForRound(entry, round)
       } catch (e) {
         if (round.signal.aborted) return
+        execution.outcome = "validation_failed"
         const message = e instanceof Error ? e.message : "validate failed"
         this.setState(entry, {
           classifyBlock: { kind: "failed", message },
@@ -1380,6 +1489,7 @@ export class CellRefreshEngine {
       if (round.signal.aborted) return
       const offender = classified.find((s) => s.klass === "DDL_DML")
       if (offender) {
+        execution.outcome = "skipped"
         // A write cell is a blocked entry: no execution, old rows stay.
         this.setState(entry, {
           classifyBlock: {
@@ -1393,6 +1503,7 @@ export class CellRefreshEngine {
         return
       }
       const slotKeys = statementKeysFor(queries)
+      execution.outcome = "success"
       const invalidSlots: Array<{ key: StatementKey; message: string }> = []
       const launchSlots: Array<{ key: StatementKey; index: number }> = []
       slotKeys.forEach((key, index) => {
@@ -1405,10 +1516,12 @@ export class CellRefreshEngine {
         }
       })
       const launchPatch: Partial<CellFetchState> = {
+        manualGridRefresh: manual,
         classifyBlock: null,
         classifiedKey: queriesKey,
       }
       if (invalidSlots.length > 0) {
+        execution.outcome = "error"
         const slotErrors = new Map(entry.state.slotErrors)
         invalidSlots.forEach(({ key, message }) =>
           slotErrors.set(key, message.trim()),
@@ -1446,6 +1559,7 @@ export class CellRefreshEngine {
               return
             }
             if (exec.type === "error") {
+              execution.outcome = "error"
               this.setSlotError(entry, key, exec.error ?? "Query failed")
             } else {
               // Changed rows are written with their fetch time. Identical
@@ -1457,10 +1571,11 @@ export class CellRefreshEngine {
                 previous !== undefined &&
                 resultsEquivalent([toExecResult(previous)], [exec])
               if (!unchanged) this.commitSlotResult(entry, key, exec)
-              this.settleSlotSuccess(entry, key)
+              this.settleSlotSuccess(entry, key, exec.timings)
             }
           } catch (e) {
             if (slotAbort.signal.aborted || round.signal.aborted) return
+            execution.outcome = "error"
             this.setSlotError(entry, key, errorMessage(e))
           } finally {
             // A superseded round's late settle must not clobber the slot the
@@ -1474,6 +1589,8 @@ export class CellRefreshEngine {
         }),
       )
       if (round.signal.aborted) return
+      if (notExecutedSlots.size > 0) execution.outcome = "unverified"
+      if (entry.state.cancelledSlots.size > 0) execution.outcome = "cancelled"
       this.setState(entry, { settledKey: queriesKey })
       // A round that could not execute a statement changes nothing on disk.
       if (notExecutedSlots.size === 0) this.persistGridFrame(entry, manual)
@@ -1489,7 +1606,11 @@ export class CellRefreshEngine {
       entry.inFlight = null
       entry.manualRefreshInFlight = false
       entry.lastFetchedAt = Date.now()
-      this.setState(entry, { fetching: false, slotFetching: new Set() })
+      this.setState(entry, {
+        fetching: false,
+        slotFetching: new Set(),
+        manualGridRefresh: false,
+      })
     }
   }
 
@@ -1570,6 +1691,16 @@ export class CellRefreshEngine {
     this.setState(entry, { slotErrors })
   }
 
+  private recordInitialChartOutcome(
+    entry: Entry,
+    failure?: InitialChartFailure,
+  ) {
+    if (this.initialChartOutcomes.has(entry.cellId)) return
+    this.initialChartOutcomes.add(entry.cellId)
+    if (failure)
+      void trackMonitoringChartFailure(this.bufferId, entry.cellId, failure)
+  }
+
   private clearSlotError(entry: Entry, key: StatementKey) {
     if (!entry.state.slotErrors.has(key)) return
     const slotErrors = new Map(entry.state.slotErrors)
@@ -1581,17 +1712,29 @@ export class CellRefreshEngine {
     if (!entry.state.slotVerifiedAt.has(key)) return
     const slotVerifiedAt = new Map(entry.state.slotVerifiedAt)
     slotVerifiedAt.delete(key)
-    this.setState(entry, { slotVerifiedAt })
+    const slotVerifiedTimings = new Map(entry.state.slotVerifiedTimings)
+    slotVerifiedTimings.delete(key)
+    this.setState(entry, { slotVerifiedAt, slotVerifiedTimings })
   }
 
   // A settle is one patch — overlay stamp, error clear and fetching flip land
   // in a single notify, so a round of S slots costs S renders, not 3S.
-  private settleSlotSuccess(entry: Entry, key: StatementKey) {
+  private settleSlotSuccess(
+    entry: Entry,
+    key: StatementKey,
+    timings: Timings | undefined,
+  ) {
     const slotVerifiedAt = new Map(entry.state.slotVerifiedAt)
     slotVerifiedAt.set(key, Date.now())
+    const slotVerifiedTimings = new Map(entry.state.slotVerifiedTimings)
+    slotVerifiedTimings.set(key, timings)
     const slotFetching = new Set(entry.state.slotFetching)
     slotFetching.delete(key)
-    const patch: Partial<CellFetchState> = { slotVerifiedAt, slotFetching }
+    const patch: Partial<CellFetchState> = {
+      slotVerifiedAt,
+      slotVerifiedTimings,
+      slotFetching,
+    }
     if (entry.state.slotErrors.has(key)) {
       const slotErrors = new Map(entry.state.slotErrors)
       slotErrors.delete(key)

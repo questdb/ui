@@ -22,6 +22,7 @@ vi.mock("../NotebookProvider", () => ({
   useNotebookActions: () => ({}),
   useNotebookBufferId: () => 1,
   useNotebookPreview: () => notebook.preview,
+  useCanEditStructure: () => !notebook.preview,
 }))
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -179,9 +180,9 @@ describe("CellToolbar menu", () => {
         "Show editor",
         DIVIDER,
         "Reset zoom",
+        "Chart settings",
         "Auto-refresh",
         "Refresh now",
-        "Chart settings",
         DIVIDER,
         "Move up",
         "Move down",

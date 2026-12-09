@@ -1,3 +1,4 @@
+import { trackNotebookExecution } from "../../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
   ExecuteSingle,
@@ -30,6 +31,7 @@ import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
 } from "../../../../utils/questdb/requestLimiter"
 import { clearStatementClassCache } from "../../../../utils/tools/permissions"
+import { createTransferCells } from "../../../../utils/notebooks/notebookTransfer"
 import { deriveStatementFrame, statementKeysFor } from "../statementIdentity"
 import { buildStatementSlotViews } from "../result-table/statementSlotView"
 import { toChartResult } from "../DrawCanvas/drawCanvasUtils"
@@ -38,6 +40,19 @@ import {
   getChartZoom,
   setChartZoom,
 } from "../cellVirtualization/chartZoomStore"
+
+import { trackMonitoringChartFailure } from "../../../../utils/monitoring/telemetry"
+
+vi.mock("../../../../utils/monitoring/telemetry", () => ({
+  trackMonitoringChartFailure: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock(
+  "../../../../modules/ConsoleEventTracker/notebookExecutionEvents",
+  () => ({
+    trackNotebookExecution: vi.fn(),
+  }),
+)
 
 vi.mock("../persistCellSnapshot", () => ({
   persistCellSnapshot: vi.fn().mockResolvedValue(true),
@@ -233,6 +248,124 @@ describe("CellRefreshEngine", () => {
     vi.clearAllMocks()
   })
 
+  it("distinguishes initial loading from manual refresh and never reports poll ticks", async () => {
+    syncOnScreen([drawCell("c1", "select 1", "1s")])
+    await flushAsync()
+    expect(trackNotebookExecution).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookId: BUFFER_ID,
+        cellId: "c1",
+        mode: "chart",
+        trigger: "initial_load",
+        outcome: "success",
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(trackNotebookExecution).toHaveBeenCalledTimes(1)
+    await engine.refresh("c1")
+    expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        notebookId: BUFFER_ID,
+        cellId: "c1",
+        trigger: "manual_refresh",
+        outcome: "success",
+      }),
+    )
+    expect(trackNotebookExecution).toHaveBeenCalledTimes(2)
+  })
+
+  it("reports refresh failure despite a previous successful frame", async () => {
+    syncOnScreen([drawCell("c1", "select 1", false)])
+    await flushAsync()
+    deps.executeSingle.mockResolvedValue({
+      ...dqlResult("select 1"),
+      type: "error",
+      error: "private query",
+    })
+    await engine.refresh("c1")
+    expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        notebookId: BUFFER_ID,
+        cellId: "c1",
+        trigger: "manual_refresh",
+        outcome: "error",
+      }),
+    )
+    expect(
+      JSON.stringify(vi.mocked(trackNotebookExecution).mock.calls),
+    ).not.toContain("private query")
+  })
+
+  it("never reports an unexecuted refresh as success from cached rows", async () => {
+    syncOnScreen([drawCell("c1", "select 1", false)])
+    await flushAsync()
+    deps.executeSingle.mockResolvedValue({
+      ...dqlResult("select 1"),
+      type: "error",
+      error: "private auth failure",
+      requestNotSent: true,
+    })
+    await engine.refresh("c1")
+    expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        trigger: "manual_refresh",
+        outcome: "unverified",
+      }),
+    )
+  })
+
+  // The same vocabulary as NotebookProvider.runCell: a write that is not run
+  // is "skipped", SQL that could not be classified is "validation_failed".
+  it("reports a blocked write as skipped", async () => {
+    deps.validateWithGlobals.mockResolvedValue({ queryType: "update" })
+    syncOnScreen([drawCell("c1", "update t set x = 1", false)])
+    await flushAsync()
+    expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+      expect.objectContaining({ trigger: "initial_load", outcome: "skipped" }),
+    )
+  })
+
+  it("reports a classification outage as validation_failed", async () => {
+    deps.validateWithGlobals.mockRejectedValue(new Error("network down"))
+    syncOnScreen([drawCell("c1", "select 1", false)])
+    await flushAsync()
+    expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        trigger: "initial_load",
+        outcome: "validation_failed",
+      }),
+    )
+  })
+
+  it("reports an initial chart failure once without flooding telemetry on polls", async () => {
+    deps.executeSingle.mockResolvedValue({
+      ...dqlResult("select 1"),
+      type: "error",
+      error: "private server error",
+    })
+    syncOnScreen([drawCell("c1", "select 1", "1s")])
+    await flushAsync()
+    expect(trackMonitoringChartFailure).toHaveBeenCalledWith(
+      BUFFER_ID,
+      "c1",
+      "query_error",
+    )
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(trackMonitoringChartFailure).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not classify a later poll failure as an initial chart failure", async () => {
+    syncOnScreen([drawCell("c1", "select 1", "1s")])
+    await flushAsync()
+    deps.executeSingle.mockResolvedValue({
+      ...dqlResult("select 1"),
+      type: "error",
+      error: "private server error",
+    })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(trackMonitoringChartFailure).not.toHaveBeenCalled()
+  })
+
   it("fetches once for a draw cell with auto-refresh off", async () => {
     // Given a draw cell with auto-refresh disabled and no prior data
     const cell = drawCell("c1", "select 1", false)
@@ -255,6 +388,91 @@ describe("CellRefreshEngine", () => {
     // And no further fetches happen over time
     await vi.advanceTimersByTimeAsync(120_000)
     expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for explicit refresh when a transferred chart has no faithful snapshot", async () => {
+    const cell = {
+      ...drawCell("c1", "select 1", false),
+      deferInitialDraw: true,
+    }
+    harness.beginLoadOnRequest()
+    syncOnScreen([cell])
+    await flushAsync()
+    const frame = dqlCellResult("select 1")
+    frame.results[0] = {
+      ...frame.results[0],
+      truncated: true,
+    } as SingleQueryResult
+    harness.settleLoad("c1", frame)
+    await flushAsync()
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+    expect(engine.getState("c1")?.settledKey).toBe(
+      engine.getState("c1")?.queriesKey,
+    )
+    await engine.refresh("c1")
+    expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it("refetches a drawn transferred chart whose frame later comes back unusable", async () => {
+    // Given a transferred chart that drew its faithful in-memory frame
+    const cell = {
+      ...drawCell("c1", "select 1", false),
+      deferInitialDraw: true,
+    }
+    harness.beginLoadOnRequest()
+    syncOnScreen([cell])
+    await flushAsync()
+    harness.settleLoad("c1", dqlCellResult("select 1"))
+    await flushAsync()
+    // and the drawn frame cleared the cell's deferral
+    syncOnScreen([{ ...cell, deferInitialDraw: undefined }])
+    await flushAsync()
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+
+    // When the frame is released and only a truncated copy reloads
+    const truncated = dqlCellResult("select 1")
+    truncated.results[0] = {
+      ...truncated.results[0],
+      truncated: true,
+    } as SingleQueryResult
+    cellResults.set("c1", truncated)
+    engine.setVisible("c1", false)
+    engine.setVisible("c1", true)
+    await flushAsync()
+
+    // Then the chart fetches instead of settling with no data
+    expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it("allows explicitly selected polling for a transferred chart", async () => {
+    const cell = {
+      ...drawCell("c1", "select 1", false),
+      deferInitialDraw: true,
+    }
+    syncOnScreen([cell])
+    await flushAsync()
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+    syncOnScreen([{ ...cell, autoRefresh: "1s" }])
+    await flushAsync()
+    expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+  })
+
+  it("resumes normal chart execution after editing transferred SQL", async () => {
+    const cell = {
+      ...drawCell("c1", "select 1", false),
+      deferInitialDraw: true,
+    }
+    syncOnScreen([cell])
+    await flushAsync()
+    expect(deps.executeSingle).not.toHaveBeenCalled()
+    syncOnScreen([{ ...cell, value: "select 2" }])
+    await vi.advanceTimersByTimeAsync(301)
+    await flushAsync()
+    expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+    syncOnScreen([{ ...cell, value: "select 3" }])
+    await vi.advanceTimersByTimeAsync(301)
+    await flushAsync()
+    expect(deps.executeSingle).toHaveBeenCalledTimes(2)
   })
 
   it("writes fetched results into the cell result", async () => {
@@ -881,6 +1099,70 @@ describe("CellRefreshEngine", () => {
       expect(deps.setCellResult).not.toHaveBeenCalled()
       const state = engine.getState("c1")
       expect(state?.settledKey).toBe(state?.queriesKey)
+    })
+
+    it("fetches newly available rows when opening a chart after an empty notebook run", async () => {
+      // Given an ordinary cell with a successful zero-row Run result
+      const sql = "select x, y from readings"
+      const chart = drawCell("c1", sql, false)
+      cellResults.set(chart.id, {
+        ...dqlCellResult(sql),
+        results: [{ ...dqlResult(sql), type: "dql", dataset: [], count: 0 }],
+      })
+      syncOnScreen([{ ...chart, mode: undefined }])
+      await flushAsync()
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+
+      // When rows become available and the user opens the chart for the same SQL
+      const rows = [
+        [1, 12],
+        [2, 24],
+      ]
+      deps.executeSingle.mockResolvedValue({
+        ...dqlResult(sql),
+        dataset: rows,
+        count: 2,
+      })
+      syncOnScreen([chart])
+      await flushAsync()
+
+      // Then Draw issues one fresh read and settles on the new rows
+      expect(deps.executeSingle).toHaveBeenCalledTimes(1)
+      expect(deps.executeSingle).toHaveBeenCalledWith(
+        sql,
+        expect.any(AbortSignal),
+        10_000,
+        { background: true },
+      )
+      expect(toChartResult(cellResults.get(chart.id), [sql])).toMatchObject({
+        kind: "settled",
+        results: [{ dataset: rows }],
+      })
+      expect(engine.getState(chart.id)?.settledKey).toBe(sql)
+    })
+
+    it("keeps a captured empty editor result when transferred directly as a chart", async () => {
+      // Given an editor result captured by the Chart in notebook action
+      const sql = "select x, y from readings"
+      const [chart] = createTransferCells([
+        {
+          sql,
+          mode: "draw",
+          result: { ...dqlResult(sql), type: "dql", dataset: [], count: 0 },
+        },
+      ])
+      harness.beginLoadOnRequest()
+
+      // When the new notebook hydrates the captured result
+      const captured = chart.result!
+      syncOnScreen([{ ...chart, result: undefined }])
+      harness.settleLoad(chart.id, captured)
+      await flushAsync()
+
+      // Then it shows that empty result without rerunning the editor query
+      expect(deps.executeSingle).not.toHaveBeenCalled()
+      expect(cellResults.get(chart.id)).toBe(captured)
+      expect(engine.getState(chart.id)?.settledKey).toBe(sql)
     })
 
     it("fetches when the result holds running leftovers from an aborted run", async () => {
@@ -1822,9 +2104,11 @@ describe("CellRefreshEngine", () => {
       classifyBlock: null,
       classifiedKey: null,
       slotFetching: new Set<string>(),
+      manualGridRefresh: false,
       slotErrors: new Map<string, string>(),
       cancelledSlots: new Set<string>(),
       slotVerifiedAt: new Map<string, number>(),
+      slotVerifiedTimings: new Map(),
       fetchCancelled: false,
     }
 
@@ -3062,6 +3346,64 @@ describe("CellRefreshEngine", () => {
       expect(deps.executeSingle).toHaveBeenCalledTimes(2)
     })
 
+    it.each(["manual", "poll"])(
+      "updates %s refresh timing even when an 8s result's rows are unchanged",
+      async (kind) => {
+        const cell = gridCell(
+          "g1",
+          "select 1",
+          ["select 1"],
+          kind === "manual" ? false : "1s",
+        )
+        const frame = cell.result!
+        const previous = frame.results[0]
+        if (previous.type !== "dql") throw new Error("Expected DQL fixture")
+        previous.fetchedAt = Date.now() - 1000
+        previous.timings = {
+          compiler: 0,
+          authentication: 0,
+          count: 0,
+          execute: 7_000_000_000,
+          fetch: 8_000_000_000,
+        }
+        const freshTimings = {
+          compiler: 0,
+          authentication: 0,
+          count: 0,
+          execute: 400_000_000,
+          fetch: 500_000_000,
+        }
+        deps.executeSingle.mockResolvedValue({
+          type: "dql",
+          query: previous.query,
+          columns: previous.columns,
+          dataset: previous.dataset,
+          count: previous.count,
+          timings: freshTimings,
+        })
+        syncOnScreen([cell])
+        await flushAsync()
+        if (kind === "manual") {
+          void engine.refresh("g1")
+          await flushAsync()
+        }
+        expect(deps.executeSingle).toHaveBeenCalledOnce()
+        expect(deps.setCellResult).not.toHaveBeenCalled()
+        expect(cellResults.get("g1")).toBe(frame)
+        const slots = buildStatementSlotViews(
+          deriveStatementFrame(["select 1"], frame)!,
+          engine.getState("g1"),
+        )
+        expect(slots[0].result).toBe(previous)
+        expect(slots[0].timings).toEqual(freshTimings)
+        expect(slots[0].fetchedAt).toBeGreaterThan(previous.fetchedAt)
+
+        // A later explicit run owns its own timings, not this refresh overlay.
+        engine.noteCellRan("g1")
+        expect(engine.getState("g1")?.slotVerifiedTimings.size).toBe(0)
+      },
+    )
+
     it("skips the commit on identical rows, while the fetch time advances", async () => {
       // Given a polling grid whose first tick swapped fresh rows in
       const cell = gridCell("g1", "select 1", ["select 1"], "1s")
@@ -3592,6 +3934,15 @@ describe("CellRefreshEngine", () => {
       engine.cancelSlot("g1", keyOf("select 2"))
       await flushAsync()
 
+      expect(trackNotebookExecution).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          notebookId: BUFFER_ID,
+          cellId: "g1",
+          trigger: "manual_refresh",
+          outcome: "cancelled",
+        }),
+      )
+
       // Then the slot keeps its rows with no error, the sibling settled, and
       // the round finished
       const state = engine.getState("g1")
@@ -4066,6 +4417,7 @@ describe("CellRefreshEngine", () => {
       // Then the overlay is gone — the status line must follow the run, not
       // the superseded refresh round
       expect(engine.getState("g1")?.slotVerifiedAt.size).toBe(0)
+      expect(engine.getState("g1")?.slotVerifiedTimings.size).toBe(0)
     })
 
     it("a per-statement rerun clears only that statement's stamp", async () => {
@@ -4090,6 +4442,8 @@ describe("CellRefreshEngine", () => {
       const state = engine.getState("g1")
       expect(state?.slotVerifiedAt.has(keyOf("select 1"))).toBe(false)
       expect(state?.slotVerifiedAt.has(keyOf("select 2"))).toBe(true)
+      expect(state?.slotVerifiedTimings.has(keyOf("select 1"))).toBe(false)
+      expect(state?.slotVerifiedTimings.has(keyOf("select 2"))).toBe(true)
     })
 
     it("a superseded round's late settle leaves the replacement round's slot state intact", async () => {
@@ -4175,11 +4529,13 @@ describe("CellRefreshEngine", () => {
       // Then the ticks are skipped instead of aborting the manual round
       expect(deps.executeSingle.mock.calls.length).toBe(settledCalls + 1)
       expect(engine.getState("g1")?.fetching).toBe(true)
+      expect(engine.getState("g1")?.manualGridRefresh).toBe(true)
 
       // And the user's own round settles
       resolveManual()
       await flushAsync()
       expect(engine.getState("g1")?.fetching).toBe(false)
+      expect(engine.getState("g1")?.manualGridRefresh).toBe(false)
     })
 
     it("a mid-edit collapse drops the frame but keeps the persisted snapshot", async () => {

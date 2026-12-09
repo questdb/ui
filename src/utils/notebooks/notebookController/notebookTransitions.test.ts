@@ -45,6 +45,8 @@ const partsOf = (
   settings: {},
   maximizedCellId: null,
   focusedCellId: null,
+  notebookMode: "edit",
+  fullscreen: false,
   ...overrides,
 })
 
@@ -361,6 +363,25 @@ describe("setCellLayoutTransition", () => {
 })
 
 describe("applyNotebookStateTransition", () => {
+  it("keeps the notebook in Preview and Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const parts = partsOf([cell("a"), cell("b")], {
+      notebookMode: "preview",
+      fullscreen: true,
+    })
+
+    // When an agent replaces the cells with a full-state apply
+    const out = applyNotebookStateTransition(
+      parts,
+      { cells: [{ id: "a", value: "SELECT 2" }] },
+      unrequested,
+    )
+
+    // Then the notebook stays as the user shows it
+    expect(out.parts.notebookMode).toBe("preview")
+    expect(out.parts.fullscreen).toBe(true)
+  })
+
   it("carries every dropped cell in cleanup.cellIds for post-commit removal", () => {
     // Given a three-cell notebook
     const parts = partsOf([cell("a"), cell("b"), cell("c")])
@@ -724,6 +745,19 @@ describe("setCellModeTransition", () => {
     expect(toRun.cancelRuns).toBeUndefined()
     expect(toRun.parts.cells[0].mode).toBeUndefined()
     expect(stillDraw.cancelRuns).toBeUndefined()
+  })
+
+  it("ends a transferred chart's deferred first draw when it leaves draw mode", () => {
+    // Given a chart transferred from the editor, still waiting to draw
+    const parts = partsOf([
+      cell("a", "select 1", { mode: "draw", deferInitialDraw: true }),
+    ])
+    // When it switches to run and back to draw
+    const toRun = setCellModeTransition(parts, BUFFER_ID, "a", "run")
+    const back = setCellModeTransition(toRun.parts, BUFFER_ID, "a", "draw")
+    // Then it draws like any chart instead of waiting again
+    expect(toRun.parts.cells[0].deferInitialDraw).toBeUndefined()
+    expect(back.parts.cells[0].deferInitialDraw).toBeUndefined()
   })
 
   it.each(["draw", "run"] as const)(

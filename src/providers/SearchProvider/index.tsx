@@ -4,12 +4,15 @@ import React, {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react"
 import { useLocalStorage } from "../LocalStorageProvider"
-import { LeftPanelType, LeftPanelState } from "../LocalStorageProvider/types"
-import { getValue, setValue } from "../../utils/localStorage"
-import { SearchPanelRef } from "../../scenes/Search/SearchPanel"
-import { StoreKey } from "../../utils/localStorage/types"
+import { LeftPanelType } from "../LocalStorageProvider/types"
+import type { SearchPanelRef } from "../../scenes/Search/SearchPanel"
+import {
+  useFullscreen,
+  useRevealSelectedPanel,
+} from "../../scenes/Layout/fullscreen"
 
 export type SearchState = {
   isSearchPanelOpen: boolean
@@ -32,7 +35,24 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { leftPanelState, updateLeftPanelState } = useLocalStorage()
   const isSearchPanelOpen = leftPanelState.type === LeftPanelType.SEARCH
+  const fullscreen = useFullscreen()
+  const revealSelectedPanel = useRevealSelectedPanel()
   const searchPanelRef = useRef<SearchPanelRef>(null)
+  const wasSearchPanelOpen = useRef(isSearchPanelOpen)
+  const [keyboardFocusRequested, setKeyboardFocusRequested] = useState(false)
+
+  useEffect(() => {
+    const justOpened = isSearchPanelOpen && !wasSearchPanelOpen.current
+    wasSearchPanelOpen.current = isSearchPanelOpen
+
+    // A selected panel can still be hidden until the Fullscreen exit commits.
+    // Retain the shortcut's focus request while hidden, unless Search closes.
+    if (isSearchPanelOpen && fullscreen) return
+    if (keyboardFocusRequested) setKeyboardFocusRequested(false)
+    if (isSearchPanelOpen && (justOpened || keyboardFocusRequested)) {
+      searchPanelRef.current?.focusSearchInput()
+    }
+  }, [fullscreen, isSearchPanelOpen, keyboardFocusRequested])
 
   const setSearchPanelOpen = useCallback(
     (open: boolean) => {
@@ -41,6 +61,9 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
           type: LeftPanelType.SEARCH,
           width: leftPanelState.width,
         })
+        // A changed selection already ends Fullscreen. Reselecting Search
+        // needs an explicit request to reveal it.
+        if (isSearchPanelOpen) revealSelectedPanel?.()
       } else {
         updateLeftPanelState({
           type: null,
@@ -48,33 +71,20 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
         })
       }
     },
-    [leftPanelState.width, updateLeftPanelState],
+    [
+      isSearchPanelOpen,
+      leftPanelState.width,
+      revealSelectedPanel,
+      updateLeftPanelState,
+    ],
   )
 
-  const toggleSearchPanel = useCallback(() => {
-    const getCurrentState = (): LeftPanelState => {
-      const stored = getValue(StoreKey.LEFT_PANEL_STATE)
-      if (stored) {
-        try {
-          return JSON.parse(stored) as LeftPanelState
-        } catch (e) {
-          return { type: null, width: 350 }
-        }
-      }
-      return { type: null, width: 350 }
-    }
-
-    const currentState = getCurrentState()
-    const isCurrentlyOpen = currentState.type === LeftPanelType.SEARCH
-
-    const newState: LeftPanelState = {
-      type: isCurrentlyOpen ? null : LeftPanelType.SEARCH,
-      width: currentState.width,
-    }
-
-    setValue(StoreKey.LEFT_PANEL_STATE, JSON.stringify(newState))
-    updateLeftPanelState(newState)
-  }, [updateLeftPanelState])
+  // From the panel on screen: the showcase default or another console window
+  // can leave a different panel stored.
+  const toggleSearchPanel = useCallback(
+    () => setSearchPanelOpen(!isSearchPanelOpen),
+    [isSearchPanelOpen, setSearchPanelOpen],
+  )
 
   const handleGlobalSearch = useCallback(
     (event: KeyboardEvent) => {
@@ -84,10 +94,8 @@ export const SearchProvider: React.FC<{ children: React.ReactNode }> = ({
         (event.key === "f" || event.key === "F")
       ) {
         event.preventDefault()
+        setKeyboardFocusRequested(true)
         setSearchPanelOpen(true)
-        setTimeout(() => {
-          searchPanelRef.current?.focusSearchInput()
-        }, 100)
       }
     },
     [setSearchPanelOpen],

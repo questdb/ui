@@ -1,4 +1,4 @@
-import React, { type RefObject } from "react"
+import React, { type Ref, type RefObject } from "react"
 import styled from "styled-components"
 import { CellToolbar } from "./CellToolbar"
 import { eventBus } from "../../../../modules/EventBus"
@@ -63,6 +63,7 @@ type Props = {
   toolbarTier?: CellToolbarTier
   paneLayout?: CellPaneLayout
   chartZoomed?: boolean
+  chartFreshnessRef?: Ref<HTMLDivElement>
 }
 
 export const CellDragHeader: React.FC<Props> = ({
@@ -80,6 +81,7 @@ export const CellDragHeader: React.FC<Props> = ({
   toolbarTier,
   paneLayout,
   chartZoomed,
+  chartFreshnessRef,
 }) => (
   <HeaderBar
     ref={headerRef}
@@ -114,6 +116,7 @@ export const CellDragHeader: React.FC<Props> = ({
         toolbarTier={toolbarTier}
         paneLayout={paneLayout}
         chartZoomed={chartZoomed}
+        chartFreshnessRef={chartFreshnessRef}
       />
     </RightSide>
   </HeaderBar>

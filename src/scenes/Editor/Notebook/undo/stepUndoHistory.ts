@@ -26,6 +26,10 @@ const CELL_FIELD_KINDS: Record<keyof NotebookCell, "content" | "state"> = {
   bottomHeight: "state",
   topResized: "state",
   bottomResized: "state",
+  // The notebook sets and clears these itself: the result pane's reserved
+  // space, and a transferred chart's wait for its first frame.
+  reserveResultPane: "state",
+  deferInitialDraw: "state",
   spotlightEditorRatio: "state",
   mode: "content",
   chartConfig: "content",

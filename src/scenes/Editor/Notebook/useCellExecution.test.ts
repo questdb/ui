@@ -1,15 +1,24 @@
 // @vitest-environment jsdom
+import { trackNotebookExecution } from "../../../modules/ConsoleEventTracker/notebookExecutionEvents"
 import { createElement } from "react"
-import { act, render } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { act, render, type RenderResult } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
-import { SESSION_ENDED_MESSAGE } from "../../../modules/OAuth2/session"
+import {
+  SESSION_ENDED_MESSAGE,
+  sessionEndedQueryMessage,
+} from "../../../modules/OAuth2/session"
 import type { CellResult, NotebookCell } from "../../../store/notebook"
 import {
   MAX_ACTIVE_STATEMENT_REQUESTS,
   statementRequestLimiter,
 } from "../../../utils/questdb/requestLimiter"
+import {
+  __resetNotebookControllerForTests,
+  noteAgentSwitchedAway,
+  noteNotebookRemoval,
+} from "../../../utils/notebooks/notebookController"
 import { persistCellSnapshot } from "./persistCellSnapshot"
 import {
   abortCellRunsOnUnmount,
@@ -17,83 +26,190 @@ import {
   useCellExecution,
 } from "./useCellExecution"
 
+vi.mock("../../../modules/ConsoleEventTracker/notebookExecutionEvents", () => ({
+  trackNotebookExecution: vi.fn(),
+}))
+
 vi.mock("./persistCellSnapshot", () => ({
   persistCellSnapshot: vi.fn().mockResolvedValue(true),
 }))
 
 describe("useCellExecution at session end", () => {
-  it("drops a run aborted by the session end instead of recording it", async () => {
-    // Given a cell with a last good result, re-run with a statement in flight
-    const sql = "insert into trades values (1)"
-    const lastGood: CellResult = {
-      results: [{ type: "dml", query: sql, fetchedAt: 1 }],
-      activeResultIndex: 0,
-      timestamp: 1,
-    }
-    const cellsRef = {
-      current: [
-        { id: "c1", position: 0, value: sql, result: lastGood },
-      ] as NotebookCell[],
-    }
-    let finish!: (exec: QueryExecResult) => void
-    const executeSingle = vi.fn(
-      () =>
-        new Promise<QueryExecResult>((resolve) => {
-          finish = resolve
-        }),
-    )
-    const updateCell = vi.fn(
-      (cellId: string, updates: Partial<NotebookCell>) => {
-        cellsRef.current = cellsRef.current.map((cell) =>
-          cell.id === cellId ? { ...cell, ...updates } : cell,
-        )
-      },
-    )
-    let runCell!: ReturnType<typeof useCellExecution>["runCell"]
-    const Harness = () => {
-      runCell = useCellExecution({
-        bufferId: 1,
-        cellsRef,
-        executorForRun: () => executeSingle,
-        validateWithGlobals: vi.fn(),
-        updateCellResult: vi.fn(),
-        updateCell,
-        updateCells: vi.fn(),
-        setScriptSummary: vi.fn(),
-        onSnapshotPersisted: vi.fn(),
-      }).runCell
-      return null
-    }
-    const { unmount } = render(createElement(Harness))
-    let run!: ReturnType<typeof runCell>
-    await act(async () => {
-      run = runCell("c1")
-      await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
-    })
-    expect(updateCell).toHaveBeenCalledOnce()
-
-    // When logout ends the session before React unmounts the notebook, and
-    // the aborted request settles
-    act(() => authSessionState.endSession())
-    await act(async () => {
-      finish({
-        type: "error",
-        query: sql,
-        columns: [],
-        dataset: [],
-        count: 0,
-        error: SESSION_ENDED_MESSAGE,
-        sessionEnded: true,
+  it.each([false, true])(
+    "returns the session-end message without saving a result (not executed: %s)",
+    async (requestNotSent) => {
+      // Given a cell with a last good result, re-run with a statement in flight
+      const sql = "insert into trades values (1)"
+      const lastGood: CellResult = {
+        results: [{ type: "dml", query: sql, fetchedAt: 1 }],
+        activeResultIndex: 0,
+        timestamp: 1,
+      }
+      const cellsRef = {
+        current: [
+          { id: "c1", position: 0, value: sql, result: lastGood },
+        ] as NotebookCell[],
+      }
+      let finish!: (exec: QueryExecResult) => void
+      const executeSingle = vi.fn(
+        () =>
+          new Promise<QueryExecResult>((resolve) => {
+            finish = resolve
+          }),
+      )
+      const updateCell = vi.fn(
+        (cellId: string, updates: Partial<NotebookCell>) => {
+          cellsRef.current = cellsRef.current.map((cell) =>
+            cell.id === cellId ? { ...cell, ...updates } : cell,
+          )
+        },
+      )
+      let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+      const Harness = () => {
+        runCell = useCellExecution({
+          bufferId: 1,
+          cellsRef,
+          executorForRun: () => executeSingle,
+          validateWithGlobals: vi.fn(),
+          updateCellResult: vi.fn(),
+          updateCell,
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        }).runCell
+        return null
+      }
+      const { unmount } = render(createElement(Harness))
+      let run!: ReturnType<typeof runCell>
+      await act(async () => {
+        run = runCell("c1")
+        await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
       })
-      await run
-    })
+      expect(updateCell).toHaveBeenCalledOnce()
 
-    // Then the run is superseded: the last good result and run history stay
-    await expect(run).resolves.toMatchObject({ superseded: true })
-    expect(updateCell).toHaveBeenCalledOnce()
-    expect(persistCellSnapshot).not.toHaveBeenCalled()
-    unmount()
-  })
+      // When logout ends the session before React unmounts the notebook, and
+      // the aborted request settles
+      act(() => authSessionState.endSession())
+      await act(async () => {
+        finish({
+          type: "error",
+          query: sql,
+          columns: [],
+          dataset: [],
+          count: 0,
+          error: SESSION_ENDED_MESSAGE,
+          sessionEnded: true,
+          requestNotSent,
+        })
+        await run
+      })
+
+      // Then the run is superseded: the last good result and run history stay
+      await expect(run).resolves.toMatchObject({
+        superseded: true,
+        sessionEndedError: sessionEndedQueryMessage({ requestNotSent }),
+      })
+      expect(updateCell).toHaveBeenCalledOnce()
+      expect(persistCellSnapshot).not.toHaveBeenCalled()
+      unmount()
+    },
+  )
+})
+
+describe("useCellExecution when its notebook goes away", () => {
+  // How a notebook's runs end for good, and how the runs report it.
+  const ENDINGS = [
+    {
+      ending: "the user leaves the notebook",
+      end: (view: RenderResult) => view.unmount(),
+      cancelled: "notebook_left",
+    },
+    {
+      ending: "its tab is deleted",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_deleted")
+        view.unmount()
+      },
+      cancelled: "notebook_deleted",
+    },
+    {
+      ending: "its tab is closed into the history",
+      end: (view: RenderResult) => {
+        noteNotebookRemoval(1, "notebook_archived")
+        view.unmount()
+      },
+      cancelled: "notebook_archived",
+    },
+    {
+      ending: "an agent switches to another tab",
+      end: (view: RenderResult) => {
+        noteAgentSwitchedAway(1)
+        view.unmount()
+      },
+      cancelled: "agent_switched",
+    },
+    {
+      ending: "the session ends",
+      end: () => authSessionState.endSession(),
+      cancelled: "cancelled",
+    },
+  ] as const
+
+  beforeEach(() => __resetNotebookControllerForTests())
+
+  it.each(ENDINGS)(
+    "reports a run still checking its SQL as not started when $ending",
+    async ({ end, cancelled }) => {
+      // Given an automatic run of a cell whose SQL the server is still checking
+      const sql = "select 1"
+      const cellsRef = {
+        current: [{ id: "c1", position: 0, value: sql }] as NotebookCell[],
+      }
+      const validateWithGlobals = vi.fn(
+        (_sql: string, signal?: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            )
+          }),
+      )
+      const executeSingle = vi.fn()
+      let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+      const Harness = () => {
+        runCell = useCellExecution({
+          bufferId: 1,
+          cellsRef,
+          executorForRun: () => executeSingle,
+          validateWithGlobals,
+          updateCellResult: vi.fn(),
+          updateCell: vi.fn(),
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        }).runCell
+        return null
+      }
+      const view = render(createElement(Harness))
+      const run = runCell("c1", undefined, undefined, true, {
+        kind: "autoRun",
+        initiator: "user",
+      })
+      await vi.waitFor(() => expect(validateWithGlobals).toHaveBeenCalledOnce())
+
+      // When the notebook's runs end this way
+      act(() => end(view))
+
+      // Then the run sent nothing and names why it stopped
+      await expect(run).resolves.toEqual({
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled,
+      })
+      expect(executeSingle).not.toHaveBeenCalled()
+      view.unmount()
+    },
+  )
 })
 
 describe("abortCellRunsOnUnmount", () => {
@@ -181,4 +297,100 @@ describe("launchStatement", () => {
       exec: { type: "error", error: "Cancelled by user" },
     })
   })
+})
+
+describe("per-result refresh telemetry", () => {
+  it.each(["success", "error", "unverified", "cancelled"] as const)(
+    "records %s for the owning notebook and cell",
+    async (expected) => {
+      vi.mocked(trackNotebookExecution).mockClear()
+      const query = "select private_value from private_table"
+      const cellsRef: { current: NotebookCell[] } = {
+        current: [
+          {
+            id: "result-cell",
+            position: 0,
+            value: query,
+            result: {
+              activeResultIndex: 0,
+              timestamp: 0,
+              results: [{ type: "ddl", query }],
+            },
+          },
+        ],
+      }
+      let finish!: (value: QueryExecResult) => void
+      const executeSingle = vi.fn(
+        () =>
+          new Promise<QueryExecResult>((resolve) => {
+            finish = resolve
+          }),
+      )
+      const updateCell = (cellId: string, patch: Partial<NotebookCell>) => {
+        cellsRef.current = cellsRef.current.map((cell) =>
+          cell.id === cellId ? { ...cell, ...patch } : cell,
+        )
+      }
+      let actions!: ReturnType<typeof useCellExecution>
+      const Harness = () => {
+        actions = useCellExecution({
+          bufferId: 21,
+          cellsRef,
+          executorForRun: () => executeSingle,
+          validateWithGlobals: vi.fn(),
+          updateCell,
+          updateCellResult: (cellId, index, result) => {
+            const cell = cellsRef.current.find((cell) => cell.id === cellId)!
+            const frame = cell.result!
+            updateCell(cellId, {
+              result: {
+                ...frame,
+                results: frame.results.map((old, i) =>
+                  i === index ? result : old,
+                ),
+              },
+            })
+          },
+          updateCells: vi.fn(),
+          setScriptSummary: vi.fn(),
+          onSnapshotPersisted: vi.fn(),
+        })
+        return null
+      }
+      const { unmount } = render(createElement(Harness))
+      try {
+        let promise!: Promise<{ committed: boolean; ok: boolean }>
+        await act(async () => {
+          promise = actions.reRunResultAt("result-cell", 0)
+          await vi.waitFor(() => expect(executeSingle).toHaveBeenCalledOnce())
+          if (expected === "cancelled") actions.cancelCell("result-cell")
+          finish({
+            type: expected === "success" ? "dql" : "error",
+            query,
+            dataset: [],
+            columns: [],
+            count: 0,
+            ...(expected === "unverified" ? { requestNotSent: true } : {}),
+            error: "private server details",
+          })
+          await promise
+        })
+        expect(trackNotebookExecution).toHaveBeenCalledTimes(1)
+        expect(trackNotebookExecution).toHaveBeenCalledWith(
+          expect.objectContaining({
+            notebookId: 21,
+            cellId: "result-cell",
+            mode: "grid",
+            trigger: "manual_refresh",
+            outcome: expected,
+          }),
+        )
+        expect(
+          JSON.stringify(vi.mocked(trackNotebookExecution).mock.calls),
+        ).not.toContain("private")
+      } finally {
+        unmount()
+      }
+    },
+  )
 })

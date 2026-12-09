@@ -1,10 +1,13 @@
 import type { ModelToolsClient } from "../ai/aiAssistant"
 import { dispatchTool } from "../tools/dispatch"
+import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
 import {
   INVALID_BUFFER_ID_MESSAGE,
+  notebookToolErrorResult,
   STATE_NOT_FETCHED_MESSAGE,
   STATE_STALE_MESSAGE,
 } from "../notebooks/notebookToolMessages"
+import { toolArgumentsError } from "../tools/toolArguments"
 import { formatDigest } from "../ai/notebookSnapshot"
 import { sanitizeForPromptContext } from "../ai/sanitizeForPromptContext"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
@@ -35,6 +38,7 @@ export type PermissionsRefs = {
 }
 
 export type DispatchContext = {
+  onNotebookTelemetry?: (payload: Record<string, unknown>) => void
   modelToolsClient: ModelToolsClient
   freshness: NotebookFreshness
   metaToolContext: MetaToolContext
@@ -151,6 +155,9 @@ export const dispatchMCPTool = async (
   ctx: DispatchContext,
 ): Promise<ToolResultPayload> => {
   const result = await dispatchInner(call, ctx)
+  ctx.onNotebookTelemetry?.(
+    mcpNotebookTelemetry(call.name, call.arguments, result),
+  )
   // Suppress dirty-notice on a denial — the deny reason already names
   // the missing permission.
   const dirty = ctx.permissions.consumeDirty()
@@ -181,6 +188,11 @@ const dispatchInner = async (
   // for a notebook the new connection never saw.
   const readGeneration = ctx.freshness.generation()
   if (isMcpMetaToolName(call.name)) {
+    // dispatchTool checks every other tool's arguments; these never reach it.
+    const argumentsError = toolArgumentsError(call.name, call.arguments)
+    if (argumentsError) {
+      return errorPayload(notebookToolErrorResult(argumentsError).content)
+    }
     if (call.name === "get_workspace_state") {
       const activeId = ctx.metaToolContext.getActiveBufferId()
       const seqBeforeRead = activeId !== null ? captureReadSeq(activeId) : null

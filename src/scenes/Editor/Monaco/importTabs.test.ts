@@ -1026,6 +1026,69 @@ describe("sanitizeBuffer", () => {
       expect(state?.settings?.variables).toEqual([{ name: "v", value: "1" }])
     })
 
+    it("keeps the notebook mode and drops fullscreen", () => {
+      // Given an exported notebook that was in Preview and Fullscreen
+      const input = {
+        label: "Dashboard",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: "SELECT 1" }],
+          notebookMode: "preview",
+          fullscreen: true,
+        },
+      }
+
+      // When the buffer is sanitized
+      const state = sanitizeBuffer(input).notebookViewState
+
+      // Then the notebook opens in Preview, outside Fullscreen
+      expect(state?.notebookMode).toBe("preview")
+      expect(state?.fullscreen).toBeUndefined()
+    })
+
+    it("drops an unknown notebook mode", () => {
+      // Given an exported notebook with a mode this console does not know
+      const input = {
+        label: "Dashboard",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [{ id: "c1", position: 0, value: "SELECT 1" }],
+          notebookMode: "present",
+        },
+      }
+
+      // When the buffer is sanitized
+      const state = sanitizeBuffer(input).notebookViewState
+
+      // Then the notebook opens in its default mode
+      expect(state?.notebookMode).toBeUndefined()
+    })
+
+    it("lets an imported transferred chart load because its source result is absent", () => {
+      const { notebookViewState } = sanitizeBuffer({
+        label: "Notebook",
+        value: "",
+        position: 0,
+        notebookViewState: {
+          cells: [
+            {
+              id: "chart",
+              value: "select 1",
+              mode: "draw",
+              autoRefresh: false,
+              deferInitialDraw: true,
+            },
+          ],
+        },
+      })
+      const chart = notebookViewState?.cells[0]
+      expect(chart?.mode).toBe("draw")
+      expect(chart?.autoRefresh).toBe(false)
+      expect(chart?.deferInitialDraw).toBeUndefined()
+    })
+
     it("round-trips settings.autoRefreshDefault and drops an invalid token", () => {
       const input = {
         label: "Notebook",

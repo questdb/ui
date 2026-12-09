@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { Provider } from "react-redux"
+import { createStore } from "redux"
+import { rootReducer } from "../../../store"
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -193,22 +196,24 @@ const multiStatementRuns: MultiStatementRun[] = [
 // A notebook with @sym = 'A' and one SQL cell of the given statements.
 const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
   renderComponent(
-    <NotebookProvider
-      bufferId={BUFFER_ID}
-      initialState={{
-        cells: [
-          {
-            id: "c",
-            position: 0,
-            value: statements.map((sql) => `${sql};`).join("\n"),
-            ...cell,
-          },
-        ],
-        settings: { variables: [{ name: "sym", value: "'A'" }] },
-      }}
-    >
-      <Probe />
-    </NotebookProvider>,
+    <Provider store={createStore(rootReducer)}>
+      <NotebookProvider
+        bufferId={BUFFER_ID}
+        initialState={{
+          cells: [
+            {
+              id: "c",
+              position: 0,
+              value: statements.map((sql) => `${sql};`).join("\n"),
+              ...cell,
+            },
+          ],
+          settings: { variables: [{ name: "sym", value: "'A'" }] },
+        }}
+      >
+        <Probe />
+      </NotebookProvider>
+    </Provider>,
   )
 
 const applySym = (value: string) =>

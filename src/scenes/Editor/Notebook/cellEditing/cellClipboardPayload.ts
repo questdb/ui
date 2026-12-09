@@ -25,13 +25,16 @@ export type CellClipboardPayload = {
 
 // A copy holds the cell's content and presentation, not its rows or run
 // history: the pasted cell has not run in its notebook until the paste runs
-// it, and that run records its own history.
+// it, and that run records its own history. Nor does it wait for a transfer
+// snapshot: that belongs to the transferred cell's id, so a pasted chart
+// draws like any new one, from this tab or from another.
 const toCopiedCell = (cell: NotebookCell): NotebookCell => {
   const {
     result: _result,
     editorViewState: _editorViewState,
     lastRunStatus: _lastRunStatus,
     lastRunError: _lastRunError,
+    deferInitialDraw: _deferInitialDraw,
     ...copied
   } = cell
   return copied

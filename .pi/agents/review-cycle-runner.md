@@ -2,7 +2,7 @@
 name: review-cycle-runner
 description: Runs one review-cycle end to end as its orchestrator, launching the cycle's reviews and fixers, and reports the final summary
 tools: read, grep, find, ls, bash, write, subagent, contact_supervisor
-thinking: xhigh
+thinking: high
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false

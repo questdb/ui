@@ -14,13 +14,18 @@ import type {
   AgentCellView,
   CellMode,
   NotebookCell,
+  NotebookMode,
 } from "../../store/notebook"
 import {
   MAX_CELL_NAME_LENGTH,
   exceedsCellNameLimit,
+  isNotebookMode,
 } from "../../store/notebook"
 import {
+  BufferType,
   MAX_BUFFER_NAME_LENGTH,
+  bufferStore,
+  bufferTypeOf,
   exceedsBufferNameLimit,
 } from "../../store/buffers"
 import type { ChartConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
@@ -37,6 +42,7 @@ import { stringifyWithBigInts } from "../questdb/serialize"
 import {
   categoryFor,
   mutatesNotebook,
+  mutatesWorkspace,
   requiresFreshNotebookRead,
 } from "./tools"
 import { getQueriesFromText } from "../../scenes/Editor/Monaco/utils"
@@ -48,6 +54,8 @@ import {
 import { snapshotResultsMatchQueries } from "../../scenes/Editor/Notebook/statementIdentity"
 import { buildRunQueryPayload, RUN_QUERY_DEFAULT_LIMIT } from "./runQuery"
 import { eventBus } from "../../modules/EventBus"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { EventType } from "../../modules/EventBus/types"
 import type { ToolExecutionContext } from "../ai/shared"
 import { formatSql } from "../formatSql"
@@ -68,11 +76,16 @@ import {
 import { loadCellSnapshot } from "../../store/notebookResults"
 import {
   invalidBufferIdResult,
-  notebookErrorHint,
+  notebookToolErrorResult,
   notFetchedNotebookResult,
   staleNotebookResult,
+  validationErrorResult,
 } from "../notebooks/notebookToolMessages"
-import { captureReadSeq } from "../notebooks/notebookFreshness"
+import { toolArgumentsError } from "./toolArguments"
+import {
+  captureReadSeq,
+  NotebookStateChangedError,
+} from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
   withBoundNotebookReadOnly,
@@ -90,6 +103,7 @@ import {
   setCellModeTransition,
   setLayoutModeTransition,
   setNotebookAutoRefreshTransition,
+  setNotebookModeTransition,
   updateCellTransition,
   type ViewParts,
   type NotebookTransitionResult,
@@ -110,7 +124,6 @@ import {
 // Runs a transition on the bound notebook (live or passive) — the one path
 // every mutation takes. The transition validates and throws typed errors
 // identically on both routes.
-class NotebookStateChangedError extends Error {}
 class DuplicateSourceChangedError extends Error {}
 
 const requireUnchangedSince = (
@@ -205,17 +218,7 @@ const routeNotebookTool = async <T>(
       return staleNotebookResult(toolContext)
     }
     if (e instanceof NotebookToolError) {
-      return {
-        is_error: true,
-        content: JSON.stringify({
-          error_code: e.code,
-          message:
-            e.code === "validation"
-              ? `VALIDATION_ERROR: ${e.message}`
-              : e.message,
-          hint: notebookErrorHint(e.code),
-        }),
-      }
+      return notebookToolErrorResult(e)
     }
     const message = e instanceof Error ? e.message : String(e)
     return {
@@ -242,12 +245,7 @@ const dispatchRunQuery = async (
   const { sql, limit } =
     (input as { sql?: string; limit?: number | null }) || {}
   if (typeof sql !== "string" || sql.trim().length === 0) {
-    return {
-      content: JSON.stringify({
-        error: "sql parameter is required and must be a non-empty string.",
-      }),
-      is_error: true,
-    }
+    return validationErrorResult("sql must be a non-empty SQL statement.")
   }
   const decision = await classifyAndCheckSqlForRunQuery(sql, perms, validateSql)
   if (!decision.granted) {
@@ -319,7 +317,12 @@ export const dispatchTool = async (
   if (!gate.granted) {
     return { content: gate.reason, is_error: true }
   }
-  if (toolContext && mutatesNotebook(toolName)) {
+  // Any user-visible side effect makes the turn unsafe to replay on a
+  // retryable provider error (see tryWithRetries' isReplaySafe).
+  if (
+    toolContext &&
+    (mutatesNotebook(toolName) || mutatesWorkspace(toolName))
+  ) {
     toolContext.notebookMutated = true
   }
   // Read-before-write gate, same predicate as the MCP surface: every
@@ -341,15 +344,17 @@ export const dispatchTool = async (
         return staleNotebookResult(toolContext)
     }
   }
+  // Every handler below reads its arguments as its schema declares them.
+  const argumentsError = toolArgumentsError(toolName, input)
+  if (argumentsError) {
+    return notebookToolErrorResult(argumentsError)
+  }
   try {
     switch (toolName) {
       case "suggest_query": {
         const query = (input as { query: string })?.query
         if (!query) {
-          return {
-            content: "Error: query parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("query must be a non-empty string.")
         }
         if (toolContext) {
           toolContext.suggestedSQL = query
@@ -396,10 +401,7 @@ export const dispatchTool = async (
           }
         }
         if (!tableName) {
-          return {
-            content: "Error: table_name parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("table_name must be a non-empty string.")
         }
         setStatus(AIOperationStatus.InvestigatingTable, {
           name: tableName,
@@ -421,10 +423,7 @@ export const dispatchTool = async (
           }
         }
         if (!tableName) {
-          return {
-            content: "Error: table_name parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("table_name must be a non-empty string.")
         }
         setStatus(AIOperationStatus.InvestigatingTable, {
           name: tableName,
@@ -442,10 +441,7 @@ export const dispatchTool = async (
         setStatus(AIOperationStatus.ValidatingQuery)
         const query = (input as { query: string })?.query
         if (!query) {
-          return {
-            content: "Error: query parameter is required",
-            is_error: true,
-          }
+          return validationErrorResult("query must be a non-empty string.")
         }
         const result = await modelToolsClient.validateQuery(query)
         const content = {
@@ -464,10 +460,9 @@ export const dispatchTool = async (
         const { category, items } =
           (input as { category: string; items: string[] }) || {}
         if (!category || !items || !Array.isArray(items)) {
-          return {
-            content: "Error: category and items parameters are required",
-            is_error: true,
-          }
+          return validationErrorResult(
+            "category and items are required: a documentation category and an array of item names.",
+          )
         }
         const parsedItems = parseDocItems(items)
 
@@ -486,13 +481,9 @@ export const dispatchTool = async (
       case "create_notebook": {
         const { label } = (input as { label?: string }) || {}
         if (typeof label === "string" && exceedsBufferNameLimit(label)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: label must be at most ${MAX_BUFFER_NAME_LENGTH} characters.`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `label must be at most ${MAX_BUFFER_NAME_LENGTH} characters.`,
+          )
         }
         setStatus(AIOperationStatus.BuildingNotebook, { label })
         return routeNotebookTool(async () => {
@@ -543,12 +534,53 @@ export const dispatchTool = async (
           }
         })
       }
+      case "archive_tab": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.ClosingTab)
+        return routeNotebookTool(() => modelToolsClient.archiveTab(buffer_id))
+      }
+      // Retired for archive_tab (RETIRED_MCP_TOOL_REPLACEMENTS); the bridge at
+      // EXPECTED_MCP_VERSION still offers it to close a notebook tab.
       case "delete_notebook": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.DeletingNotebook)
-        return routeNotebookTool(() =>
-          modelToolsClient.deleteNotebook(buffer_id),
-        )
+        setStatus(AIOperationStatus.ClosingTab)
+        return routeNotebookTool(async () => {
+          const buffer =
+            typeof buffer_id === "number"
+              ? await bufferStore.getById(buffer_id)
+              : undefined
+          if (buffer && bufferTypeOf(buffer) !== BufferType.NOTEBOOK) {
+            throw new NotebookToolError(
+              "not_a_notebook",
+              `Buffer ${buffer_id} is not a notebook.`,
+            )
+          }
+          await modelToolsClient.archiveTab(buffer_id)
+        })
+      }
+      case "restore_tab": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.RestoringTab)
+        return routeNotebookTool(() => modelToolsClient.restoreTab(buffer_id))
+      }
+      case "activate_tab": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.ActivatingTab)
+        return routeNotebookTool(() => modelToolsClient.activateTab(buffer_id))
+      }
+      case "rename_tab": {
+        const { buffer_id, label } =
+          (input as { buffer_id: number; label: string }) || {}
+        setStatus(AIOperationStatus.RenamingTab)
+        return routeNotebookTool(async () => {
+          await modelToolsClient.renameTab(buffer_id, label)
+          return { buffer_id, label: label.trim() }
+        })
+      }
+      case "delete_tab": {
+        const { buffer_id } = (input as { buffer_id: number }) || {}
+        setStatus(AIOperationStatus.DeletingTab)
+        return routeNotebookTool(() => modelToolsClient.deleteTab(buffer_id))
       }
       case "list_cells": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
@@ -960,11 +992,19 @@ export const dispatchTool = async (
         )
       }
       case "set_cell_chart_config": {
-        const { buffer_id, cell_id, x_column, queries, right_axis } =
+        const {
+          buffer_id,
+          cell_id,
+          x_column,
+          fit_x_axis_to_data,
+          queries,
+          right_axis,
+        } =
           (input as {
             buffer_id: number
             cell_id: string
             x_column?: string | null
+            fit_x_axis_to_data?: boolean | null
             queries?: (ToolQueryChart | null)[] | null
             right_axis?: ToolRightAxis | null
           }) || {}
@@ -975,6 +1015,8 @@ export const dispatchTool = async (
         const patch: Partial<ChartConfig> = {}
         if (x_column !== undefined && x_column !== null)
           patch.xColumn = x_column
+        if (typeof fit_x_axis_to_data === "boolean")
+          patch.fitXAxisToData = fit_x_axis_to_data || undefined
         if (queries !== undefined && queries !== null)
           patch.queries = queries.map((q) => (q ? mapQueryChart(q) : null))
         if (right_axis !== undefined && right_axis !== null)
@@ -984,14 +1026,9 @@ export const dispatchTool = async (
             (q) => q != null && q.type === "candlestick" && !q.ohlc,
           )
         ) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            "a candlestick query requires an ohlc mapping (open/high/low/close). Provide ohlc, or use a non-candlestick type.",
+          )
         }
         // A non-null queries array REPLACES every per-query config
         if (patch.queries && patch.queries.length > 0) {
@@ -999,17 +1036,13 @@ export const dispatchTool = async (
           if (cellSql !== null) {
             const statementCount = getQueriesFromText(cellSql).length
             if (statementCount > 0 && patch.queries.length !== statementCount) {
-              return {
-                content: JSON.stringify({
-                  error_code: "validation",
-                  message: `VALIDATION_ERROR: queries has ${patch.queries.length} ${
-                    patch.queries.length === 1 ? "entry" : "entries"
-                  } but the cell has ${statementCount} \`;\`-split statement${
-                    statementCount === 1 ? "" : "s"
-                  }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
-                }),
-                is_error: true,
-              }
+              return validationErrorResult(
+                `queries has ${patch.queries.length} ${
+                  patch.queries.length === 1 ? "entry" : "entries"
+                } but the cell has ${statementCount} \`;\`-split statement${
+                  statementCount === 1 ? "" : "s"
+                }. A non-null queries array replaces all per-query configs, so send exactly one entry per statement (index-aligned). Use queries:[] to reset to inference, or omit queries to preserve the existing config.`,
+              )
             }
           }
         }
@@ -1076,13 +1109,9 @@ export const dispatchTool = async (
             name?: string | null
           }) || {}
         if (typeof name === "string" && exceedsCellNameLimit(name)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: name must be at most ${MAX_CELL_NAME_LENGTH} characters.`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `name must be at most ${MAX_CELL_NAME_LENGTH} characters.`,
+          )
         }
         setStatus(AIOperationStatus.UpdatingCell, { cellId: cell_id })
         return routeNotebookTool(() =>
@@ -1104,13 +1133,9 @@ export const dispatchTool = async (
             value: unknown
           }) || {}
         if (value !== null && !isAutoRefresh(value)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: value must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `value must be true, false, null, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+          )
         }
         // Markdown cells hold prose and never run, so an interval on them is
         // meaningless — mirrors run_cell's markdown refusal.
@@ -1118,14 +1143,9 @@ export const dispatchTool = async (
           (c) => c.id === cell_id,
         )
         if (autoRefreshCell?.type === "markdown") {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message:
-                "VALIDATION_ERROR: markdown cells are never executed, so auto-refresh does not apply to them.",
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            "markdown cells are never executed, so auto-refresh does not apply to them.",
+          )
         }
         setStatus(AIOperationStatus.ConfiguringAutoRefresh, { cellId: cell_id })
         return routeNotebookTool(() =>
@@ -1149,13 +1169,9 @@ export const dispatchTool = async (
             reset_cell_overrides?: boolean
           }) || {}
         if (!isAutoRefresh(value)) {
-          return {
-            content: JSON.stringify({
-              error_code: "validation",
-              message: `VALIDATION_ERROR: value must be true, false, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
-            }),
-            is_error: true,
-          }
+          return validationErrorResult(
+            `value must be true, false, or an interval of digits plus ms, s or m from 50ms to 60m, e.g. "250ms", "5s", "15m".`,
+          )
         }
         setStatus(AIOperationStatus.ConfiguringAutoRefresh)
         return routeNotebookTool(() =>
@@ -1196,6 +1212,37 @@ export const dispatchTool = async (
           ),
         )
       }
+      case "set_notebook_mode": {
+        const { buffer_id, mode } =
+          (input as { buffer_id: number; mode: NotebookMode }) || {}
+        if (!isNotebookMode(mode)) {
+          return {
+            content: `Invalid mode: ${String(mode)}. Use "edit" or "preview".`,
+            is_error: true,
+          }
+        }
+        const baseline =
+          toolContext?.notebookFreshness?.getReadSeq(buffer_id) ??
+          captureReadSeq(buffer_id)
+        setStatus(AIOperationStatus.ConfiguringLayout)
+        return routeNotebookTool(async () => {
+          const changed = await runTransition(
+            buffer_id,
+            (parts) => {
+              requireUnchangedSince(buffer_id, baseline)
+              return setNotebookModeTransition(parts, mode)
+            },
+            signal,
+          )
+          if (changed) {
+            void trackEvent(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+              notebookId: buffer_id,
+              mode,
+              trigger: "agent",
+            })
+          }
+        }, toolContext)
+      }
       case "run_query": {
         return dispatchRunQuery(
           input,
@@ -1211,6 +1258,11 @@ export const dispatchTool = async (
         return { content: `Unknown tool: ${toolName}`, is_error: true }
     }
   } catch (error) {
+    // A handler that reads the notebook before routeNotebookTool (run_cell,
+    // set_cell_autorefresh, apply_notebook_state…) throws its typed errors here.
+    if (error instanceof NotebookToolError) {
+      return notebookToolErrorResult(error)
+    }
     return {
       content: `Tool execution error: ${error instanceof Error ? error.message : "Unknown error"}`,
       is_error: true,

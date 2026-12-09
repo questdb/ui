@@ -33,6 +33,7 @@ vi.mock("../NotebookProvider", () => ({
     runCell: notebook.runCell,
     setFocusedCell: () => undefined,
     getMaximizedCellId: () => null,
+    canEditStructure: () => true,
   }),
   useNotebookBufferId: () => 1,
 }))
@@ -96,14 +97,14 @@ describe("useCellEditActions paste", () => {
     paste(payload)
 
     // Then it runs only through the auto-run gate, which never executes
-    // DDL/DML, so the write is not repeated
+    // DDL/DML, so the write is not repeated, as the user's run
     expect(notebook.runCell).toHaveBeenCalledTimes(1)
     expect(notebook.runCell).toHaveBeenCalledWith(
       "pasted",
       undefined,
       undefined,
       false,
-      { kind: "autoRun" },
+      { kind: "autoRun", initiator: "user" },
     )
   })
 
@@ -183,7 +184,7 @@ describe("useCellEditActions paste", () => {
       undefined,
       undefined,
       false,
-      { kind: "autoRun" },
+      { kind: "autoRun", initiator: "user" },
     )
   })
 
