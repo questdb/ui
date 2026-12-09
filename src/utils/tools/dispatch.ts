@@ -433,16 +433,15 @@ const dispatchToolInner = async (
       throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
     }
   }
+  const validationUnavailable = () =>
+    new NotebookToolError("validation_unavailable", VALIDATION_REQUEST_FAILED)
   const validateRequest = async <T>(request: () => Promise<T>): Promise<T> => {
     requireCurrentRead()
     try {
       return await request()
     } catch (error) {
       if (perms.read) throw error
-      throw new NotebookToolError(
-        "validation_unavailable",
-        VALIDATION_REQUEST_FAILED,
-      )
+      throw validationUnavailable()
     }
   }
   const validateSql = (sql: string) =>
@@ -588,7 +587,10 @@ const dispatchToolInner = async (
         const result = await validateRequest(() =>
           modelToolsClient.validateQuery(query),
         )
-        if (!perms.read && !result.valid) return readDenied()
+        if (!perms.read && !result.valid) {
+          if (result.requestFailed) throw validationUnavailable()
+          return readDenied()
+        }
         const content = {
           valid: result.valid,
           error: result.valid ? undefined : result.error,

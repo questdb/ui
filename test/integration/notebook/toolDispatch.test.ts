@@ -3,9 +3,10 @@ import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
-import type {
-  ModelToolsClient,
-  StatusCallback,
+import {
+  createModelToolsClient,
+  type ModelToolsClient,
+  type StatusCallback,
 } from "../../../src/utils/ai/aiAssistant"
 import {
   __resetNotebookAIBridgeForTests,
@@ -42,6 +43,7 @@ import {
   clearStatementClassCache,
   type RunCellGate,
 } from "../../../src/utils/tools/permissions"
+import { Client } from "../../../src/utils/questdb/client"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
@@ -3286,9 +3288,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   it("describes an unavailable validator without asking for Read", async () => {
     // Given a draw cell and an unavailable QuestDB validation endpoint
     const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
+    const quest = new Client()
     const unavailable = vi
-      .fn()
+      .spyOn(quest, "validateQuery")
       .mockRejectedValue(new TypeError("Failed to fetch"))
+    const client = createModelToolsClient(quest)
     const permissions = { grantSchemaAccess: true, read: false, write: false }
 
     // When a write checks the edited SQL and the standalone validator is called
@@ -3303,7 +3307,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     const validate = await dispatchTool(
       "validate_query",
       { query: "SELECT 2" },
-      makeClient({ validateQuery: unavailable }),
+      client,
       noopStatus,
       permissions,
       unavailable,

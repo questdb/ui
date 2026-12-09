@@ -48,7 +48,7 @@ export interface AiAssistantAPIError {
 
 export type AiAssistantValidateQueryResult =
   | { valid: true }
-  | { valid: false; error: string; position: number }
+  | { valid: false; error: string; position: number; requestFailed?: true }
 
 export interface TokenUsage {
   inputTokens: number
@@ -166,6 +166,7 @@ export function createModelToolsClient(
           valid: false,
           error: errorMessage,
           position: -1,
+          requestFailed: true,
         }
       }
     },
