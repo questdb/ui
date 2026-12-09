@@ -107,6 +107,7 @@ const expectGridRows = (scope, rows) =>
 
 describe("notebook result restore (e2e)", () => {
   it("keeps the transferred grid values through Preview, Edit and reload without sending again", () => {
+    cy.useSqlOverHttp()
     // Given a read in the SQL editor whose arithmetic result is not SQL text
     const source = "Analysis"
     const notebook = `${source} – notebook`
