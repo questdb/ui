@@ -17,6 +17,28 @@ and this project adheres to
 - `Security` in case of vulnerabilities.
 
 
+## 2.0.6 - 2026.12.10
+### Added
+- a Tabs panel, showcase example dashboards and AI tab tools [#627](https://github.com/questdb/ui/pull/627)
+- connect SQL workflows to notebooks and monitoring dashboards [#634](https://github.com/questdb/ui/pull/634)
+- Preview and Fullscreen modes to notebooks [#640](https://github.com/questdb/ui/pull/640)
+- copy, paste and undo notebook cells, and a close results button [#629](https://github.com/questdb/ui/pull/629)
+- notebook dashboards [#635](https://github.com/questdb/ui/pull/635)
+
+### Changed
+- upgrade to React 19 [#633](https://github.com/questdb/ui/pull/633)
+
+### Removed
+- delete_notebook tool fallback for MCP 0.5.0 (expects MCP server 0.6.0) [#646](https://github.com/questdb/ui/pull/646)
+
+### Fixed
+- remove the instance ID from the news request [#615](https://github.com/questdb/ui/pull/615)
+- show query errors correctly when QuestDB returns a malformed or late error [#616](https://github.com/questdb/ui/pull/616)
+- upgrade SQL parser to 0.1.22 and align editor completion and highlighting [#630](https://github.com/questdb/ui/pull/630)
+- show retrying mat view refresh and sync tree status with table details drawer [#619](https://github.com/questdb/ui/pull/619)
+- run notebook cells with variables even when the console cannot parse the SQL [#632](https://github.com/questdb/ui/pull/632)
+
+
 ## 2.0.5 - 2026.10.21
 ### Changed
 - bump @questdb/sql-parser to 0.1.20 [#618](https://github.com/questdb/ui/pull/618)
