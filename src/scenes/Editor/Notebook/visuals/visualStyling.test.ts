@@ -1832,7 +1832,6 @@ describe("volumeProfileOption", () => {
         name: "S",
         data: [{ value: [10, 1], pick: { rows: [1, 4] } }, { value: [3, 2] }],
       },
-      { markLine: { data: [{ yAxis: 1 }] } },
     ])
     // Without an interval, repeated raw prices still share one bar.
     const exact = volumeProfileOption({
@@ -1851,13 +1850,14 @@ describe("volumeProfileOption", () => {
       { value: 7 },
       { value: 3 },
     ])
-    expect(series(exact.option)[1]).toMatchObject({
-      markLine: { data: [{ yAxis: 0 }] },
-    })
+    expect(series(exact.option)).toHaveLength(1)
   })
-  it("anchors POC to the winning bar, not a rounded display label", () => {
-    const result = volumeProfileOption({
+  it("draws the configured volume guide without changing rounded price labels", () => {
+    // Given prices that round to the same display label and a user-defined guide
+    const { outcome, read } = visualDraw({
       ...common,
+      mapStatus: "ready",
+      references: [{ type: "line", axis: "x", kind: "number", value: 8 }],
       visual: {
         type: "volumeProfile",
         columns: { price: "price", value: "volume" },
@@ -1876,13 +1876,17 @@ describe("volumeProfileOption", () => {
         ),
       ],
     })
-    expect(result.option?.yAxis).toMatchObject({ data: ["100", "100"] })
-    expect(result.option?.series).toMatchObject([
+    // Then both prices keep their labels and only the configured guide draws
+    expect(outcome.status).toBe("drawn")
+    if (read?.kind !== "echarts") throw new Error("Expected volume profile")
+    expect(read.guideWarnings).toEqual([])
+    expect(read.option.yAxis).toMatchObject({ data: ["100", "100"] })
+    expect(read.option.series).toMatchObject([
       { type: "bar" },
-      { markLine: { data: [{ yAxis: 0 }] } },
+      { markLine: { data: [{ xAxis: 8 }] } },
     ])
   })
-  it("does not mark a point of control for two absent volumes", () => {
+  it("reports no point of control for two absent volumes", () => {
     const rendered = volumeProfileOption({
       ...common,
       visual: {
@@ -1954,10 +1958,6 @@ describe("volumeProfileOption", () => {
       ],
     })
     expect(result.drawn.pointOfControl).toBe("100")
-    expect(result.option?.series).toMatchObject([
-      { type: "bar" },
-      { markLine: { data: [{ yAxis: 1 }] } },
-    ])
   })
   it("shows exact aggregated quantities for single and split volume bars", () => {
     // Given trades with exact sums and sparse split groups

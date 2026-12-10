@@ -2663,7 +2663,7 @@ describe("draw settings drawer", () => {
       "Price interval must be greater than zero.",
     )
     expect(onSave).not.toHaveBeenCalled()
-    // Then a positive interval can be saved and the automatic marker has no toggle
+    // Then a positive interval can be saved without a point-of-control setting
     fireEvent.change(interval, { target: { value: "0.1" } })
     expect(
       ui.queryByRole("checkbox", { name: "Highlight highest-volume bar" }),

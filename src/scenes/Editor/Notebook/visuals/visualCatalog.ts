@@ -329,7 +329,7 @@ export const VISUAL_CATALOG: VisualSpec[] = [
     options: [],
     partialResult: {
       refuse:
-        "Volume profile requires a complete result to calculate the point of control. Aggregate by price in SQL or narrow the query.",
+        "Volume profile requires a complete result to sum volumes at each price. Aggregate by price in SQL or narrow the query.",
     },
   },
   {

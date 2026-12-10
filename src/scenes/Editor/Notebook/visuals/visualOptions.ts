@@ -1497,29 +1497,6 @@ export const volumeProfileOption = ({
       data,
     }
   })
-  const series: EChartsOption["series"] = [...bars]
-  // The point of control reflects all groups, including hidden ones.
-  if (poc >= 0)
-    series.push({
-      id: "volume-profile-point-of-control",
-      name: "",
-      type: "line",
-      data: [],
-      markLine: {
-        symbol: "none",
-        tooltip: {
-          trigger: "item",
-          formatter: "Point of control · Highest total volume",
-        },
-        lineStyle: { color: colors.statusWarning, type: "dashed" },
-        label: {
-          formatter: "Point of control",
-          color: colors.statusWarning,
-          position: "insideEndTop",
-        },
-        data: [{ yAxis: poc }],
-      },
-    })
   return {
     option: {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
@@ -1539,12 +1516,8 @@ export const volumeProfileOption = ({
         data: prices,
         inverse: true,
         axisTick: { show: false },
-        axisLabel: {
-          formatter: (v: string, i: number) => (i === poc ? `{poc|${v}}` : v),
-          rich: { poc: { color: colors.statusWarning, fontWeight: "bold" } },
-        },
       },
-      series,
+      series: bars,
     },
     drawn: { levels: levels.length, pointOfControl },
     problems: [],

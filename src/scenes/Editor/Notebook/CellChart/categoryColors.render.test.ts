@@ -282,9 +282,9 @@ describe.each([
       )
     }))
 
-  it("keeps volume profile colors distinct and the point of control visible as groups are hidden", () =>
+  it("keeps volume profile colors distinct without an automatic guide", () =>
     draw((chart) => {
-      // Given four groups, including two that share the highest-volume price level
+      // Given four groups, including two that share a price level
       const rows = [
         [null, "R", 6, 4],
         ["", "R", 7, 5],
@@ -326,28 +326,17 @@ describe.each([
         name: string
         type: string
       }[]
-      const groupNames = series
-        .filter(({ type }) => type === "bar")
-        .map(({ name }) => name)
+      const groupNames = series.map(({ name }) => name)
 
-      // Then the four legend entries are distinct and only toggle the group bars
+      // Then the four legend entries are distinct and there are only group bars
+      expect(series.map(({ type }) => type)).toEqual(Array(4).fill("bar"))
       expect(new Set(groupNames).size).toBe(4)
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries5))
       expect(chart.renderToSVGString()).toMatch(legendColor(colors.dataSeries6))
 
-      // When the last group, then every group, is hidden
-      const marker = new RegExp(
-        `stroke="${colors.statusWarning}"[^>]*stroke-dasharray`,
-      )
-      for (const name of [...groupNames].reverse()) {
-        chart.dispatchAction({ type: "legendUnSelect", name })
-        // Then the dashed marker for the original total still renders
-        const svg = chart.renderToSVGString()
-        expect(svg).toMatch(marker)
-        expect(svg).toContain(">Point of control</text>")
-      }
       expect(legend.data).toEqual(groupNames)
+      expect(chart.renderToSVGString()).not.toContain("Point of control")
       // A new blank pin works on NULL too. Older explicit NULL pins still win.
       set({
         ...visual,
