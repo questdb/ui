@@ -561,10 +561,11 @@ describe("DrawCanvas render report", () => {
     // Then the cell is drawing, and the agent is told the draw is pending,
     // not that it has no data
     expect(screen.getAllByText("Drawing…").length).toBeGreaterThan(0)
-    expect(getCell(edited).render_report).toMatchObject({
-      status: "waiting",
-      problems: [],
-    })
+    const report = getCell(edited).render_report
+    expect(report?.status).toBe("waiting")
+    expect(report?.problems[0]?.message).toContain(
+      "has not rendered for the current inputs",
+    )
   })
 })
 
