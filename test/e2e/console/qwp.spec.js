@@ -24,6 +24,23 @@ const loadConsole = (query, onBeforeLoad) => {
   cy.window().its("__sqlRequests.qwp").should("be.above", 0)
 }
 
+// Waits until QuestDB no longer runs a query whose text holds the mark, and
+// fails once the deadline has passed.
+const awaitQueryStopped = (mark, deadline) =>
+  cy
+    .execAdminQuery(
+      // The split mark keeps this query from finding itself.
+      `select query_id from query_activity() where query like '%${mark.slice(0, -3)}' || '${mark.slice(-3)}%'`,
+    )
+    .then(({ body }) => {
+      if (body.dataset.length === 0) return
+      if (Date.now() > deadline) {
+        throw new Error(`QuestDB still runs the query marked ${mark}`)
+      }
+      cy.wait(250)
+      awaitQueryStopped(mark, deadline)
+    })
+
 const sentOverHttp = (text) =>
   cy.then(() => httpQueries.filter((query) => query?.includes(text)))
 
@@ -256,6 +273,9 @@ describeQwp("SQL over QWP", () => {
     cy.getByDataHook("button-run-query").should("be.visible")
     cy.expandNotifications()
     cy.getExpandedNotifications().should("contain", "Cancelled by user")
+    // QuestDB stops it too, long before its 30 seconds, as it does when the
+    // console aborts an /exec request.
+    cy.then(() => awaitQueryStopped("qwp_cancel_journey", Date.now() + 10000))
 
     // When
     cy.clearEditor()
