@@ -257,8 +257,13 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
             ),
           ),
           map(() => {
-            const timestamp = result.dataset[result.count - 1][0] as string
-            return { ...remoteConfig, lastUpdated: timestamp }
+            // `created` is cast to long microseconds, which /exec returns as a
+            // string for the console. Store it as the ISO date the next
+            // query parses, rounded up to the next millisecond so that the
+            // last row sent is not sent again.
+            const micros = Number(result.dataset[result.count - 1][0])
+            const lastUpdated = new Date(Math.ceil(micros / 1000)).toISOString()
+            return { ...remoteConfig, lastUpdated }
           }),
           catchError(() => of(remoteConfig)),
           delay(TELEMETRY_INTERVAL_MS),
