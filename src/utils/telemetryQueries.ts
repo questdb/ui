@@ -1,5 +1,6 @@
 import { TelemetryTable } from "../consts"
 import type { TelemetryConfigShape } from "../store/Telemetry/types"
+import { Type } from "./questdb"
 import type { Client } from "./questdb/client"
 import type { Options } from "./questdb/types"
 
@@ -27,3 +28,21 @@ export const queryTelemetryConfig = (
     `${TelemetryTable.CONFIG} limit -1`,
     options,
   )
+
+// The server records telemetry.enabled at startup, so a running console reads
+// it again before each upload: an operator may restart with telemetry off.
+export const readTelemetryConsent = async (
+  quest: Pick<Client, "query">,
+): Promise<TelemetryConsent> => {
+  const result = await queryTelemetryConfig(quest)
+  const config = result.type === Type.DQL ? result.data[0] : undefined
+  if (!config) return { status: "unknown" }
+  return config.enabled
+    ? { status: "granted", config }
+    : { status: "withdrawn" }
+}
+
+export type TelemetryConsent =
+  | { status: "granted"; config: TelemetryConfigShape }
+  | { status: "withdrawn" }
+  | { status: "unknown" }

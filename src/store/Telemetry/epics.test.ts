@@ -123,6 +123,11 @@ describe("startTelemetry epic", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockQuery.mockResolvedValue({
+      type: QuestDB.Type.DQL,
+      count: 1,
+      data: [{ id: "test-id", enabled: true }],
+    })
   })
 
   it.each([

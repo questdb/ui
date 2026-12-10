@@ -44,8 +44,15 @@ vi.hoisted(() => {
   }
 })
 
-vi.mock("../../consts", () => ({
+vi.mock("../../consts", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   API: "https://test.questdb.io",
+}))
+
+const { mockQuery } = vi.hoisted(() => ({ mockQuery: vi.fn() }))
+
+vi.mock("../../utils/questdb/queryClient", () => ({
+  questClient: { query: mockQuery },
 }))
 
 let _internals: typeof InternalsType
@@ -67,6 +74,13 @@ const mockConfig = {
   instance_type: "",
   instance_desc: "",
 }
+
+const telemetryConfigResult = (enabled: boolean) => ({
+  type: "dql",
+  count: 1,
+  columns: [],
+  data: [{ ...mockConfig, enabled }],
+})
 
 const mockCheckLatestResponse = (lastUpdated: number | null) =>
   new Response(
@@ -99,6 +113,7 @@ beforeEach(async () => {
   fetchSpy = vi
     .spyOn(global, "fetch")
     .mockRejectedValue(new Error("unmocked fetch"))
+  mockQuery.mockResolvedValue(telemetryConfigResult(true))
 
   // Replace backoff with a no-op so tests run instantly
   originalBackoff = _internals.backoff
@@ -202,6 +217,41 @@ describe("run — happy path", () => {
         Object.defineProperty(globalThis, "navigator", originalNavigator)
       }
     }
+  })
+})
+
+describe("run — telemetry consent", () => {
+  it("sends nothing and stops once the server reports telemetry disabled", async () => {
+    // Given an event to send and a server restarted with telemetry off
+    await db.events.add({ created: 100, name: "query.exec" })
+    mockQuery.mockResolvedValue(telemetryConfigResult(false))
+    _internals.setConfig(mockConfig)
+
+    // When the pipeline runs
+    await _internals.run()
+
+    // Then nothing reaches the telemetry endpoint, and the pipeline stops
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(_internals.stopped).toBe(true)
+  })
+
+  it("keeps events until the consent can be read again", async () => {
+    // Given an event to send while the server cannot be reached
+    await db.events.add({ created: 100, name: "query.exec" })
+    mockQuery.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    _internals.setConfig(mockConfig)
+
+    // When the pipeline runs during and after the outage
+    await _internals.run()
+    const sentDuringOutage = fetchSpy.mock.calls.length
+    mockFullCycle()
+    await _internals.run()
+
+    // Then it sends only after reading that telemetry is still enabled
+    expect(sentDuringOutage).toBe(0)
+    expect(_internals.stopped).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(await db.events.count()).toBe(0)
   })
 })
 
@@ -409,6 +459,7 @@ describe("run — ongoing guard", () => {
     await _internals.run()
 
     // Resolve first run's checkLatest, then let it complete
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
     fetchSpy.mockResolvedValueOnce(mockSendResponse(200))
     resolveFirst(mockCheckLatestResponse(0))
     await firstRun

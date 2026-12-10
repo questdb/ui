@@ -4,6 +4,11 @@ import { API as DEFAULT_API } from "../../consts"
 const API: string =
   (import.meta.env.VITE_TELEMETRY_DEV as string) || DEFAULT_API
 import { StoreKey } from "../../utils/localStorage/types"
+import { questClient } from "../../utils/questdb/queryClient"
+import {
+  readTelemetryConsent,
+  type TelemetryConsent,
+} from "../../utils/telemetryQueries"
 import * as telemetryDb from "./db"
 import type { TelemetryConfigShape } from "../../store/Telemetry/types"
 
@@ -100,10 +105,19 @@ let backoff = async (attempt: number): Promise<void> => {
   await new Promise((r) => setTimeout(r, delay))
 }
 
+const readConsentStatus = async (): Promise<TelemetryConsent["status"]> => {
+  try {
+    return (await readTelemetryConsent(questClient)).status
+  } catch {
+    return "unknown"
+  }
+}
+
 let stopped = false
 let ongoing = false
 let checkAttempt = 0
 let sendAttempt = 0
+let onConsentWithdrawn = () => stopPipeline()
 
 const run = async (): Promise<void> => {
   if (!config?.id || ongoing) return
@@ -114,6 +128,13 @@ const run = async (): Promise<void> => {
   while (!sent && !stopped) {
     const attempt = Math.max(checkAttempt, sendAttempt)
     await backoff(attempt)
+
+    const consentStatus = await readConsentStatus()
+    if (consentStatus === "withdrawn") {
+      onConsentWithdrawn()
+      break
+    }
+    if (consentStatus === "unknown" || stopped) break
 
     let cursor: number | null = null
     try {
@@ -158,8 +179,12 @@ const run = async (): Promise<void> => {
   ongoing = false
 }
 
-export const startPipeline = (telemetryConfig: TelemetryConfigShape): void => {
+export const startPipeline = (
+  telemetryConfig: TelemetryConfigShape,
+  handlers: { onConsentWithdrawn: () => void },
+): void => {
   config = telemetryConfig
+  onConsentWithdrawn = handlers.onConsentWithdrawn
   stopped = false
   ongoing = false
   checkAttempt = 0

@@ -41,7 +41,7 @@ export const start = async (config: TelemetryConfigShape): Promise<void> => {
     await telemetryDb.putEvent(event.name, event.props)
   }
 
-  startPipeline(config)
+  startPipeline(config, { onConsentWithdrawn: stop })
 }
 
 export const stop = (): void => {
