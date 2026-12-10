@@ -129,6 +129,20 @@ const hasPieValues = (
   return positive
 }
 
+const hasNumericText = (
+  rows: (boolean | string | number | null)[][],
+  column: number,
+): boolean => {
+  let hasReading = false
+  for (const row of rows) {
+    const value = row[column]
+    if (value == null) continue
+    if (toFiniteNumber(value) === null) return false
+    hasReading = true
+  }
+  return hasReading
+}
+
 export const inferChartConfig = (
   columns: ColumnDefinition[],
   dataset: (boolean | string | number | null)[][],
@@ -240,12 +254,19 @@ export const inferChartConfig = (
   }
 
   const x = time ?? category ?? numericX ?? uniqueColumn(columns)
+  // Keep Boolean and numeric-text series when there is no typed measure.
+  // Identifiers and other non-scalar types are never fallback measures.
+  const measures = x
+    ? groups.categorical.filter(
+        (column) =>
+          column !== x &&
+          (column.type.toUpperCase() === "BOOLEAN" ||
+            hasNumericText(dataset, columns.indexOf(column))),
+      )
+    : []
   return {
     xColumn: x?.name ?? null,
-    chart: {
-      type: "bar",
-      yColumns: [],
-    },
+    chart: { type: "bar", yColumns: capSeries(measures) },
   }
 }
 

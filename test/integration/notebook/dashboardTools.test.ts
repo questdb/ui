@@ -1557,7 +1557,7 @@ describe("dispatchTool — dashboard tools", () => {
       value: string | null
     }>
     expect(variables[0]).toEqual({ name: "country", value: null })
-    const validate = vi.fn(dqlValidator)
+    const validate = vi.fn((_query: string) => dqlValidator())
     const replay = await dispatchTool(
       "apply_notebook_state",
       {
@@ -1574,7 +1574,8 @@ describe("dispatchTool — dashboard tools", () => {
       validate,
     )
     expect(replay.is_error, replay.content).not.toBe(true)
-    expect(validate).not.toHaveBeenCalled()
+    expect(validate.mock.calls).toEqual([["DECLARE\n  @limit := 8\nSELECT 1"]])
+    expect(parsed(replay)).not.toHaveProperty("variables_not_validated")
     expect(state.parts.settings.variables).toEqual([
       clicked,
       { name: "limit", value: "8", valueAuthored: true },

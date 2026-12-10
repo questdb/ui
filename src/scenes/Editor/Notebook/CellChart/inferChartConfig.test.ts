@@ -75,7 +75,10 @@ const shapeOf = (shape: typeof SERVER_COLUMN_TYPES) => {
     shape.filter((column) => column.role === role).length
   const measures = roles("numeric")
   const categories = roles("categorical")
-  if (!measures) return undefined
+  if (!measures)
+    return roles("temporal") && shape.some(({ type }) => type === "BOOLEAN")
+      ? "bar"
+      : undefined
   if (roles("temporal")) return "line"
   if (categories === 1 && measures === 1) return "pie"
   if (categories || shape.some(({ type }) => identifierExamples[type]))
@@ -96,7 +99,9 @@ const resolveShape = (
       : state === "no readings"
         ? [row(0), row(1)].map((values) =>
             values.map((value, index) =>
-              shape[index].role === "numeric" ? null : value,
+              shape[index].role === "numeric" || shape[index].type === "BOOLEAN"
+                ? null
+                : value,
             ),
           )
         : state === "gap"
@@ -144,9 +149,12 @@ const checkShape = (shape: typeof SERVER_COLUMN_TYPES) => {
     } else if (state === "no readings") {
       expect(outcome.status, context).toBe("empty")
     } else {
+      const hasNumeric = shape.some(({ role }) => role === "numeric")
       const measures = shape
-        .flatMap(({ role }, index) =>
-          role === "numeric" ? [`c${index + 1}`] : [],
+        .flatMap(({ role, type }, index) =>
+          role === "numeric" || (!hasNumeric && type === "BOOLEAN")
+            ? [`c${index + 1}`]
+            : [],
         )
         .filter((name) => name !== query.xColumn)
       expect(query.type, context).toBe(expected)
@@ -241,6 +249,29 @@ describe("automatic notebook chart through the draw path", () => {
       if (outcome.status !== "drawn") expect(outcome.message).not.toBe("")
     },
   )
+})
+
+it("keeps numeric-text fallback series and skips mixed text and identifiers", () => {
+  // Given a category and readings encoded as text alongside other labels.
+  const columns = [
+    col("category", "SYMBOL"),
+    col("numeric_text", "VARCHAR"),
+    col("mixed_text", "VARCHAR"),
+    col("hex_id", "LONG256"),
+  ]
+  const rows = [
+    ["a", "12.5", "12", "0x1"],
+    ["b", "20", "north", "0x2"],
+  ]
+
+  // When inferring a chart with no numeric-typed measure.
+  const inferred = inferChartConfig(columns, rows, "SELECT * FROM samples")
+
+  // Then only text consistently representing numbers is a measure.
+  expect(inferred).toEqual({
+    xColumn: "category",
+    chart: { type: "bar", yColumns: ["numeric_text"] },
+  })
 })
 
 it("counts only complete candles in an inferred OHLC chart", () => {

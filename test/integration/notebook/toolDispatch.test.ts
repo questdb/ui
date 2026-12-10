@@ -2494,7 +2494,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         validateSql,
       )
 
-      // Then only complete replacements reach validation, and a failure never writes or exposes the server diagnostic
+      // Then independent replacements reach validation. A failure never writes
+      // or exposes the server diagnostic.
       const declarations = validateSql.mock.calls.flatMap(([sql]) =>
         sql.startsWith("DECLARE") ? [sql] : [],
       )
@@ -2517,6 +2518,15 @@ describe("dispatchTool — notebook tools (happy path)", () => {
               ],
         )
         expect(result.is_error).not.toBe(true)
+        if (keep) {
+          expect(JSON.parse(result.content)).toMatchObject({
+            variables_not_validated: ["derived"],
+          })
+        } else {
+          expect(JSON.parse(result.content)).not.toHaveProperty(
+            "variables_not_validated",
+          )
+        }
         expect(state.parts.settings.variables).toEqual([
           { name: "base", value: keep ? "42" : "10" },
           { name: "derived", value: "@base + 1" },
@@ -2524,6 +2534,92 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       }
     },
   )
+
+  it("rejects an invalid independent variable next to a preserved binding without Read", async () => {
+    // Given an existing binding, one dependent expression and one invalid independent expression.
+    const saved = { name: "base", value: "42" }
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((query: string) =>
+      Promise.resolve({
+        query,
+        position: 14,
+        error: "Example variable diagnostic",
+      }),
+    )
+
+    // When a Schema-only agent submits the changes.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [
+          { name: "base", value: null },
+          { name: "derived", value: "@base + 1" },
+          { name: "standalone", value: "unknown_measure(1)" },
+        ],
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then QuestDB checks only the independent expression, and nothing is saved.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @standalone := unknown_measure(1)\nSELECT 1"],
+    ])
+    expect(result.is_error).toBe(true)
+    expect(result.content).toContain(READ_DETAILS_WITHHELD)
+    expect(result.content).not.toContain("Example variable diagnostic")
+    expect(state.parts.settings.variables).toEqual([saved])
+  })
+
+  it("reports every written variable with a direct or indirect dependency on a kept value", async () => {
+    // Given dependent expressions and an independent chain with a quoted @name.
+    const saved = { name: "base", value: "42" }
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((_query: string) => dqlValidator())
+    const variables = [
+      { name: "base", value: null },
+      { name: "derived", value: "@BASE + 1" },
+      { name: "indirect", value: "@derived + 1" },
+      { name: "literal", value: "'@base'" },
+      { name: "copy", value: "@literal" },
+    ]
+
+    // When a Schema-only agent saves the complete variable list.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables,
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then only the independent prefix reaches QuestDB and the reply identifies the skipped checks.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @literal := '@base'\nSELECT 1"],
+      ["DECLARE\n  @literal := '@base',\n  @copy := @literal\nSELECT 1"],
+    ])
+    expect(result.is_error).not.toBe(true)
+    expect(JSON.parse(result.content)).toMatchObject({
+      variables_not_validated: ["derived", "indirect"],
+    })
+    expect(state.parts.settings.variables).toEqual([
+      saved,
+      ...variables.slice(1),
+    ])
+  })
 
   it("apply_notebook_state rejects multi-assignment value injection before validateSql", async () => {
     // Given a value that smuggles a second assignment

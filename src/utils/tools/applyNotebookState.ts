@@ -49,6 +49,7 @@ import { isAutoRefresh } from "../../scenes/Editor/Notebook/notebookUtils"
 import { hasExplicitModeForEditor } from "../../scenes/Editor/Notebook/cellSizing"
 import type { ValidateQueryResult } from "../questdb/types"
 import {
+  affectedVariables,
   isValidVariableName,
   normalizeVariables,
   renderDeclareValidationQuery,
@@ -150,7 +151,7 @@ const validateApplyVariables = async (
   variables: VariableWrite[] | null | undefined,
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   readSaved?: () => Promise<NotebookVariable[] | undefined>,
-): Promise<ToolResult | null> => {
+): Promise<ToolResult | { notValidated: string[] } | null> => {
   if (
     variables !== undefined &&
     variables !== null &&
@@ -199,13 +200,23 @@ const validateApplyVariables = async (
       )
     }
   }
-  // A keep may refer to a clicked value. Without Read, only compile a
-  // complete replacement so the outcome depends on the submitted values alone.
-  const keepsSavedValue = written.length < variables.length
-  if (written.length === 0 || (keepsSavedValue && !readSaved)) return null
-  const merged = keepsSavedValue
-    ? agentVariableAssignments(variables, await readSaved?.())
-    : written
+  if (written.length === 0) return null
+  const kept = variables.flatMap(({ name, value }) =>
+    value == null ? [name] : [],
+  )
+  // Without Read, compile only assignments whose dependencies come entirely
+  // from the submitted values. The saved values never reach the validator.
+  const hidden =
+    !readSaved && kept.length > 0
+      ? affectedVariables(kept, written)
+      : new Set<string>()
+  const usesHidden = ({ name }: NotebookVariable) =>
+    hidden.has(name.toLowerCase())
+  const notValidated = written.filter(usesHidden).map(({ name }) => name)
+  const merged =
+    readSaved && kept.length > 0
+      ? agentVariableAssignments(variables, await readSaved())
+      : written.filter((variable) => !usesHidden(variable))
   for (const [idx, variable] of merged.entries()) {
     if (!written.some(({ name }) => sameVariableName(name, variable.name)))
       continue
@@ -220,7 +231,7 @@ const validateApplyVariables = async (
       )
     }
   }
-  return null
+  return notValidated.length > 0 ? { notValidated } : null
 }
 
 type ResolvedRun = {
@@ -451,7 +462,7 @@ export const dispatchApplyNotebookState = async (
     if (typeof c.id !== "string") return null
     return basics.get(c.id)?.value ?? null
   }
-  const variablesError = await validateApplyVariables(
+  const variableValidation = await validateApplyVariables(
     variables,
     validateSql,
     perms.read
@@ -463,7 +474,11 @@ export const dispatchApplyNotebookState = async (
           )
       : undefined,
   )
-  if (variablesError) return variablesError
+  if (variableValidation && "content" in variableValidation)
+    return variableValidation
+  const variableNotice = variableValidation
+    ? { variables_not_validated: variableValidation.notValidated }
+    : {}
   // Shared by the draw-invariant gate (below) and the post-apply
   // auto-run loop's mode resolution.
   const existingModes = new Map<string, CellMode | undefined>()
@@ -769,9 +784,14 @@ export const dispatchApplyNotebookState = async (
         ? [`cells[${index}].chart_config ${OVERLAY_VISIBILITY_NOTE}`]
         : []),
     ])
+    if (variableValidation)
+      notes.push(
+        "The saved variables listed under variables_not_validated depend on preserved values. Checking those expressions requires Read.",
+      )
     return {
       content: JSON.stringify({
         ...appliedPayload(out, perms.read && resolvePermissions().read),
+        ...variableNotice,
         runs,
         ...(notes.length > 0 ? { notes } : {}),
       }),
@@ -788,6 +808,7 @@ export const dispatchApplyNotebookState = async (
       return {
         content: JSON.stringify({
           ...appliedPayload(committed, perms.read && resolvePermissions().read),
+          ...variableNotice,
           runs: [],
           state_applied: true,
           post_apply_aborted: true,
