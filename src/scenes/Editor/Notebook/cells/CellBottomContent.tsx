@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useMemo } from "react"
 import type { NotebookCell } from "../../../../store/notebook"
-import type { ChartConfig } from "../CellChart/chartTypes"
+import type { DrawSettings } from "../CellChart/drawSettings"
 import type { CellContentMode } from "../cellVirtualization/cellVirtualizationEngine"
 import {
   useNotebookActions,
@@ -55,7 +55,7 @@ type Props = {
   isFocused: boolean
   isRunning: boolean
   refreshIntervalMs: number | undefined
-  onConfigChange: (config: ChartConfig) => void
+  onSettingsChange: (patch: Partial<DrawSettings>) => void
   onRetryUnmountWhileFocused: () => void
   onYieldFocus: () => void
   resultFreshnessTarget?: HTMLElement | null
@@ -68,7 +68,7 @@ export const CellBottomContent: React.FC<Props> = ({
   isFocused,
   isRunning,
   refreshIntervalMs,
-  onConfigChange,
+  onSettingsChange,
   onRetryUnmountWhileFocused,
   onYieldFocus,
   resultFreshnessTarget,
@@ -150,9 +150,10 @@ export const CellBottomContent: React.FC<Props> = ({
       <DrawCanvas
         cell={cell}
         refreshIntervalMs={refreshIntervalMs}
-        onConfigChange={onConfigChange}
+        onSettingsChange={onSettingsChange}
         onRetryUnmountWhileFocused={onRetryUnmountWhileFocused}
         resultFreshnessTarget={resultFreshnessTarget}
+        isFocused={isFocused}
       />
     ) : (
       <ChartPlaceholder />
@@ -186,6 +187,8 @@ export const CellBottomContent: React.FC<Props> = ({
         highlightConfig={cell.highlightConfig}
         cellColumns={cellColumns}
         refreshIntervalMs={refreshIntervalMs}
+        formats={cell.formats}
+        interactions={cell.interactions}
         previewFreshnessTarget={resultFreshnessTarget}
       />
     ) : (
@@ -194,6 +197,7 @@ export const CellBottomContent: React.FC<Props> = ({
         activeResult={slots[frame.activeSlotIndex]?.result ?? undefined}
         bufferId={bufferId}
         cellId={cell.id}
+        formats={cell.formats}
       />
     )
   }
@@ -230,5 +234,12 @@ export const CellBottomContent: React.FC<Props> = ({
       </PaneEmptyState>
     )
   }
-  return <GridShimmer statementCount={0} bufferId={bufferId} cellId={cell.id} />
+  return (
+    <GridShimmer
+      statementCount={0}
+      bufferId={bufferId}
+      cellId={cell.id}
+      formats={cell.formats}
+    />
+  )
 }

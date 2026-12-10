@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest"
-import * as echarts from "echarts"
+import { SVGRenderer } from "echarts/renderers"
+import { echarts } from "./echartsSetup"
 import type { EChartsOption } from "echarts"
 import { withZoomDensity } from "./buildEchartsOption"
 import { zoomAction, zoomWindowOf, type ZoomWindow } from "./chartZoomWindow"
+
+echarts.use(SVGRenderer)
 
 type Chart = ReturnType<typeof echarts.init>
 

@@ -3,8 +3,49 @@ import type { Permissions, ToolCategory } from "./permissions"
 import { RUN_QUERY_MAX_LIMIT } from "./runQuery"
 import sharedDefinitions from "../../consts/shared-definitions.json"
 
-export const ALL_DEFINITIONS: ToolDefinition[] =
+// The shared catalog uses local references for repeated chart fields.
+// Expand from each tool's own root before validating or exposing that schema.
+const expandSchema = (node: unknown, root: unknown): unknown => {
+  if (Array.isArray(node))
+    return (node as unknown[]).map((item) => expandSchema(item, root))
+  if (node === null || typeof node !== "object") return node
+  const schema = node as Record<string, unknown>
+  if (typeof schema.$ref === "string") {
+    const pointer = schema.$ref
+    if (!pointer.startsWith("#/"))
+      throw new Error(`Unexpected tool schema reference: ${pointer}`)
+    const target = pointer
+      .slice(2)
+      .split("/")
+      .reduce<unknown>((value, part) => {
+        const key = part.replaceAll("~1", "/").replaceAll("~0", "~")
+        if (
+          value === null ||
+          typeof value !== "object" ||
+          !Object.hasOwn(value, key)
+        )
+          throw new Error(`Invalid tool schema reference: ${pointer}`)
+        return (value as Record<string, unknown>)[key]
+      }, root)
+    return expandSchema(target, root)
+  }
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      expandSchema(value, root),
+    ]),
+  )
+}
+
+export const ALL_DEFINITIONS: ToolDefinition[] = (
   sharedDefinitions as unknown as ToolDefinition[]
+).map((definition) => ({
+  ...definition,
+  inputSchema: expandSchema(
+    definition.inputSchema,
+    definition.inputSchema,
+  ) as ToolDefinition["inputSchema"],
+}))
 
 // Fail fast if the JSON's numeric limit drifts from RUN_QUERY_MAX_LIMIT.
 const runQueryLimit = ALL_DEFINITIONS.find((d) => d.name === "run_query")
@@ -37,9 +78,39 @@ export const inputSchemaOf = (
   name: string,
 ): ToolDefinition["inputSchema"] | undefined => definitionOf(name)?.inputSchema
 
+type ObjectSchema = {
+  properties?: Record<string, ObjectSchema>
+  items?: ObjectSchema
+  required?: string[]
+}
+
+// MCP accepts omitted extension fields from old clients. Strict model tool
+// schemas enumerate the same fields explicitly with null for the keep action.
+const strictWriteSettings = (tool: ToolDefinition): ToolDefinition => {
+  if (
+    tool.name !== "set_cell_chart_config" &&
+    tool.name !== "set_cell_visual" &&
+    tool.name !== "apply_notebook_state"
+  )
+    return tool
+  const inputSchema = structuredClone(tool.inputSchema)
+  const root = inputSchema as ObjectSchema
+  const apply = tool.name === "apply_notebook_state"
+  const chart = apply
+    ? root.properties?.cells?.items?.properties?.chart_config
+    : root
+  if (tool.name !== "set_cell_visual")
+    chart?.required?.push("left_axis", "fit_x_axis_to_data")
+  const book = chart?.properties?.visual?.properties?.order_book
+  book?.required?.push("clear_ask_value", "clear_bid_value")
+  if (apply)
+    root.properties?.variables?.items?.required?.push("value", "authored")
+  return { ...tool, inputSchema }
+}
+
 export const aiTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("ai"),
-)
+).map(strictWriteSettings)
 export const mcpTools: ToolDefinition[] = ALL_DEFINITIONS.filter((d) =>
   d.surfaces.includes("mcp"),
 )
@@ -62,9 +133,12 @@ export const declaresBufferId = (name: string): boolean =>
 export const requiresFreshNotebookRead = (name: string): boolean =>
   mutatesNotebook(name) && declaresBufferId(name)
 
-export const MCP_META_TOOL_NAMES: readonly string[] = ALL_DEFINITIONS.filter(
-  (d) => d.surfaces.length === 1 && d.surfaces[0] === "mcp",
-).map((d) => d.name)
+// Answered by the MCP dispatcher itself, from the workspace, not by
+// dispatchTool. Other MCP-only tools (get_cell_image) dispatch as usual.
+export const MCP_META_TOOL_NAMES: readonly string[] = [
+  "get_workspace_state",
+  "get_recent_user_actions",
+]
 
 export const isMcpMetaToolName = (name: string): boolean =>
   MCP_META_TOOL_NAMES.includes(name)

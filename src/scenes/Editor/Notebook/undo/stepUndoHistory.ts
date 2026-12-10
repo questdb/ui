@@ -35,6 +35,8 @@ const CELL_FIELD_KINDS: Record<keyof NotebookCell, "content" | "state"> = {
   chartConfig: "content",
   highlightConfig: "content",
   autoRefresh: "content",
+  formats: "content",
+  interactions: "content",
   paneView: "state",
   lastRunStatus: "state",
   lastRunError: "state",

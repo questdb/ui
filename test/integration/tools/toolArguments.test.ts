@@ -1,3 +1,4 @@
+import { textOf } from "../../../src/utils/mcp/types"
 import "../../../src/test/stubBrowserGlobals"
 import {
   afterEach,
@@ -65,6 +66,7 @@ type JsonSchema = {
   required?: string[]
   items?: JsonSchema
   minimum?: number
+  exclusiveMinimum?: number
   maximum?: number
   minLength?: number
   maxLength?: number
@@ -82,6 +84,7 @@ const VARIED_KEYWORDS = [
   "required",
   "items",
   "minimum",
+  "exclusiveMinimum",
   "maximum",
   "minLength",
   "maxLength",
@@ -167,7 +170,12 @@ function validValue(schema: JsonSchema, name?: string): unknown {
       return "x".repeat(branch.minLength ?? 1)
     case "number":
     case "integer":
-      return branch.minimum ?? 1
+      return (
+        branch.minimum ??
+        (branch.exclusiveMinimum === undefined
+          ? 1
+          : branch.exclusiveMinimum + 1)
+      )
     case "boolean":
       return false
     case "array":
@@ -203,6 +211,11 @@ const badValues = (schema: JsonSchema): BadValue[] => {
         value: branch.minimum - 1,
       })
     }
+    if (branch.exclusiveMinimum !== undefined)
+      candidates.push({
+        problem: "at its exclusive minimum",
+        value: branch.exclusiveMinimum,
+      })
     if (branch.maximum !== undefined) {
       candidates.push({
         problem: "above its maximum",
@@ -332,7 +345,11 @@ function acceptedValues(schema: JsonSchema, name?: string): unknown[] {
         }
         case "number":
         case "integer": {
-          const low = branch.minimum ?? 0
+          const low =
+            branch.minimum ??
+            (branch.exclusiveMinimum === undefined
+              ? 0
+              : branch.exclusiveMinimum + 1)
           return [
             low,
             ...(branch.maximum !== undefined ? [branch.maximum] : []),
@@ -532,7 +549,7 @@ const DISPATCHERS: Record<
       },
       ctx,
     )
-    return { isError: out.isError === true, text: out.content[0]?.text ?? "" }
+    return { isError: out.isError === true, text: textOf(out.content[0]) }
   },
 }
 

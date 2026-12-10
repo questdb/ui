@@ -7,6 +7,7 @@ import {
   dropMalformedHighlightConfigs,
   exceedsCellLineLimit,
   MAX_CELL_LINES,
+  migrateGridHighlights,
   migrateLegacyCellNames,
 } from "../../store/notebook"
 import type {
@@ -16,6 +17,10 @@ import type {
   NotebookViewState,
 } from "../../store/notebook"
 import { isCellPaneView } from "../../store/notebook"
+import {
+  migrateNotebookFormat,
+  sanitizeVisualConfig,
+} from "../../store/notebookFormat"
 import { NotebookToolError } from "./notebookToolError"
 import { buildPersistPayload } from "../../scenes/Editor/Notebook/notebookUtils"
 import { foldLegacyMaximizedHeights } from "../../scenes/Editor/Notebook/cellSizing"
@@ -42,6 +47,7 @@ const MARKDOWN_FOREIGN_FIELDS = [
   "chartConfig",
   "deferInitialDraw",
   "highlightConfig",
+  "gridMode",
   "autoRefresh",
   "bottomHeight",
   "bottomResized",
@@ -64,7 +70,16 @@ const migrateCellPaneView = (cell: NotebookCell): NotebookCell => {
     ...raw,
     paneView: storedView ?? (inferredMaximized ? "result" : "editor_result"),
   } as NotebookCell & Record<string, unknown>
+  if (next.chartConfig?.visual) {
+    next.chartConfig = {
+      ...next.chartConfig,
+      visual: sanitizeVisualConfig(next.chartConfig.visual),
+    }
+  }
   delete next.isViewMaximized
+  const highlights = migrateGridHighlights(next.gridMode, next.highlightConfig)
+  if (highlights !== undefined) next.highlightConfig = highlights
+  delete next.gridMode
   return inferredMaximized
     ? foldLegacyMaximizedHeights(next as NotebookCell)
     : (next as NotebookCell)
@@ -74,7 +89,8 @@ export const migratePersistedNotebookView = (view: NotebookViewState) => {
   const migrated = dropMalformedHighlightConfigs(
     dropLegacyChartConfigs(migrateLegacyCellNames(view)),
   )
-  return { ...migrated, cells: migrated.cells.map(migrateCellPaneView) }
+  const { state } = migrateNotebookFormat(migrated)
+  return { ...state, cells: state.cells.map(migrateCellPaneView) }
 }
 
 export const readNotebookBufferMeta = async (

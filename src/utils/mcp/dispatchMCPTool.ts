@@ -1,6 +1,7 @@
-import type { ModelToolsClient } from "../ai/aiAssistant"
-import { dispatchTool } from "../tools/dispatch"
 import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
+import type { ModelToolsClient } from "../ai/aiAssistant"
+import { dispatchTool, type DispatchOutput } from "../tools/dispatch"
 import {
   INVALID_BUFFER_ID_MESSAGE,
   notebookToolErrorResult,
@@ -66,11 +67,15 @@ const errorPayload = (text: string): ToolResultPayload => ({
   isError: true,
 })
 
-const wrapDispatchToolOutput = (out: {
-  content: string
-  is_error?: boolean
-}): ToolResultPayload => ({
-  content: [{ type: "text", text: out.content }],
+const wrapDispatchToolOutput = (out: DispatchOutput): ToolResultPayload => ({
+  content: [
+    { type: "text", text: out.content },
+    ...(out.images ?? []).map((image) => ({
+      type: "image" as const,
+      data: image.data,
+      mimeType: image.mimeType,
+    })),
+  ],
   isError: out.is_error === true ? true : false,
 })
 
@@ -79,6 +84,7 @@ const wrapDispatchToolOutput = (out: {
 const buildSinceLastCheckBlock = (
   meta: MetaToolContext,
   digest: UserActionDigest | null,
+  canRead: boolean,
 ): string => {
   const parts: string[] = []
   const ws = meta.getWorkspace()
@@ -90,7 +96,7 @@ const buildSinceLastCheckBlock = (
     )
   }
   if (digest) {
-    const text = formatDigest(digest)
+    const text = formatDigest(digest, canRead)
     if (text) {
       // Strip formatDigest's own <user_events> wrapper so the outer
       // <since_last_check> stays single-rooted.
@@ -133,8 +139,7 @@ const DIGEST_OWNING_TOOLS = new Set<string>([
 ])
 
 const buildPermissionsUpdatedBlock = (perms: Permissions): string =>
-  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}. ` +
-  `Operations not covered will be refused with PERMISSION_DENIED.]`
+  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}.]`
 
 const prependPermissionsNotice = (
   payload: ToolResultPayload,
@@ -154,10 +159,13 @@ export const dispatchMCPTool = async (
   call: ToolCallMessage,
   ctx: DispatchContext,
 ): Promise<ToolResultPayload> => {
+  const before = ctx.permissions.get()
   const result = await dispatchInner(call, ctx)
+  const after = ctx.permissions.get()
   ctx.onNotebookTelemetry?.(
     mcpNotebookTelemetry(call.name, call.arguments, result),
   )
+  if (before.read && !after.read) return errorPayload(READ_DETAILS_WITHHELD)
   // Suppress dirty-notice on a denial — the deny reason already names
   // the missing permission.
   const dirty = ctx.permissions.consumeDirty()
@@ -174,7 +182,11 @@ export const dispatchMCPTool = async (
   const digest = ctx.metaToolContext.consumeDigest
     ? ctx.metaToolContext.consumeDigest()
     : ctx.metaToolContext.getDigest()
-  const block = buildSinceLastCheckBlock(ctx.metaToolContext, digest)
+  const block = buildSinceLastCheckBlock(
+    ctx.metaToolContext,
+    digest,
+    before.read && after.read,
+  )
   return appendSinceLastCheck(withPermsNotice, block)
 }
 
@@ -199,6 +211,7 @@ const dispatchInner = async (
       const content = await resolveGetWorkspaceState(
         call.arguments as { include_user_events?: boolean } | undefined,
         ctx.metaToolContext,
+        ctx.permissions.get().read,
       )
       if (activeId !== null && seqBeforeRead !== null) {
         ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
@@ -209,7 +222,10 @@ const dispatchInner = async (
     // values), so it is NOT a full re-sync and must not clear "stale" — else a
     // later apply_notebook_state could overwrite the unseen edit it just named.
     return {
-      content: resolveGetRecentUserActions(ctx.metaToolContext),
+      content: resolveGetRecentUserActions(
+        ctx.metaToolContext,
+        ctx.permissions.get().read,
+      ),
       isError: false,
     }
   }
@@ -225,7 +241,6 @@ const dispatchInner = async (
     }
   }
 
-  const perms = ctx.permissions.get()
   const fullReadTarget =
     call.name === "get_notebook_state" ? bufferIdOf(call.arguments) : null
   const seqBeforeFullRead =
@@ -235,7 +250,7 @@ const dispatchInner = async (
     call.arguments,
     ctx.modelToolsClient,
     noopSetStatus,
-    perms,
+    () => ctx.permissions.get(),
     ctx.validateSql,
     ctx.signal,
   )

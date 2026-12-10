@@ -107,6 +107,7 @@ export interface AIProvider {
     messages: Message[]
     systemPrompt: string
     model: string
+    abortSignal?: AbortSignal
   }): Promise<number>
 
   listModels(): Promise<ProviderModel[]>

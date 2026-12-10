@@ -181,7 +181,7 @@ describe("resolveGetRecentUserActions", () => {
       getWorkspace: () => null,
       getDigest: () => digest,
     }
-    const out = resolveGetRecentUserActions(ctx)
+    const out = resolveGetRecentUserActions(ctx, true)
     expect(out[0].text).toContain("cell-A")
     expect(out[0].text).toContain("cell-B")
     expect(out[0].text).toContain("success")

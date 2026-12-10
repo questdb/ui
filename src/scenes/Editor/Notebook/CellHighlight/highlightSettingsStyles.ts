@@ -4,12 +4,13 @@ import {
   ButtonBase,
   Input,
   SearchableSelect,
-  SelectMenuControl,
 } from "../../../../components"
 import type { HighlightColorToken } from "../../../../components/ResultGrid/highlight"
-import { Field } from "../CellChart/chartSettingsStyles"
-
-const CONTROL_HEIGHT = BUTTON_HEIGHTS.sm
+import {
+  Field,
+  SETTINGS_CONTROL_HEIGHT,
+  SectionTitle as SettingsSectionTitle,
+} from "../CellChart/chartSettingsStyles"
 const CONTROL_FONT_SIZE = "1.2rem"
 const SWATCH_SIZE = "2rem"
 
@@ -19,13 +20,11 @@ export const SectionHeader = styled.div`
   align-items: baseline;
   justify-content: space-between;
   gap: 0.4rem 0.8rem;
-  margin-bottom: 0.8rem;
+  margin-bottom: 0.4rem;
 `
 
-export const SectionTitle = styled.span`
-  font-size: 1.3rem;
-  font-weight: 600;
-  color: ${({ theme }) => theme.color.contentPrimary};
+export const SectionTitle = styled(SettingsSectionTitle)`
+  margin: 0;
 `
 
 export const SectionHint = styled.span`
@@ -47,70 +46,6 @@ export const StatusLine = styled.div`
   }
 `
 
-export const RuleList = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-`
-
-export const RuleCard = styled.div<{ $expanded: boolean }>`
-  min-width: 0;
-  border: 0;
-  border-radius: 0.6rem;
-  background: ${({ theme, $expanded }) =>
-    $expanded ? theme.color.interactionHover : "transparent"};
-  transition: background-color 120ms ease;
-
-  &:hover {
-    background: ${({ theme }) => theme.color.interactionHover};
-  }
-`
-
-export const RuleHead = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  padding: 0.8rem;
-  border-radius: inherit;
-`
-
-export const RuleSummaryButton = styled(ButtonBase)`
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  flex: 1;
-  min-width: 0;
-  padding: 0.4rem;
-  border: 0;
-  border-radius: 0.4rem;
-  background: transparent;
-  text-align: left;
-
-  &[data-disabled="true"] > span {
-    opacity: 0.45;
-  }
-`
-
-export const SummaryCopy = styled.span`
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  overflow-wrap: anywhere;
-`
-
-export const SummaryTitle = styled.span`
-  font-size: 1.3rem;
-  color: ${({ theme }) => theme.color.contentPrimary};
-`
-
-export const SummaryDetails = styled.span`
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-`
-
 export const SummarySwatches = styled.span`
   display: flex;
   flex-shrink: 0;
@@ -125,11 +60,10 @@ export const SummarySwatch = styled.span<{ $color: HighlightColorToken }>`
   background: ${({ theme, $color }) => theme.color[$color]};
 `
 
-export const RuleEditor = styled.div`
+export const RuleEditorFields = styled.div`
   display: flex;
   flex-direction: column;
   gap: 1.2rem;
-  padding: 0.4rem 1.2rem 1.2rem;
 `
 
 export const RuleField = styled(Field)`
@@ -164,13 +98,14 @@ export const RuleParameters = styled.div`
   }
 `
 
-export const RuleAppearance = styled.div`
+export const RuleAppearance = styled.div<{ $standalone?: boolean }>`
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 1.6rem;
-  padding-top: 1.2rem;
-  border-top: 1px solid ${({ theme }) => theme.color.borderSubtle};
+  padding-top: ${({ $standalone }) => ($standalone ? 0 : "1.2rem")};
+  border-top: ${({ theme, $standalone }) =>
+    $standalone ? 0 : `1px solid ${theme.color.borderSubtle}`};
 
   > ${RuleField} {
     width: 10rem;
@@ -179,9 +114,9 @@ export const RuleAppearance = styled.div`
 `
 
 // "Permanent" needs the extra width; the other selects hold shorter words.
-export const DisplayField = styled(RuleField)`
+export const DisplayField = styled(RuleField)<{ $wide?: boolean }>`
   && {
-    width: 11.5rem;
+    width: ${({ $wide }) => ($wide ? "18rem" : "11.5rem")};
   }
 `
 
@@ -190,32 +125,20 @@ export const RuleColors = styled.div`
   align-items: center;
   flex-wrap: wrap;
   gap: 0.8rem;
-  min-height: ${CONTROL_HEIGHT};
+  min-height: ${SETTINGS_CONTROL_HEIGHT};
 `
 
-export const CompactSelect = styled(SelectMenuControl).attrs({
-  labelFontSize: CONTROL_FONT_SIZE,
-})`
+export const ColumnPicker = styled(SearchableSelect)`
   && {
-    height: ${CONTROL_HEIGHT};
-    min-height: ${CONTROL_HEIGHT};
-    padding: 0 0.8rem;
-  }
-`
-
-export const ColumnPicker = styled(SearchableSelect).attrs({
-  labelFontSize: CONTROL_FONT_SIZE,
-})`
-  && {
-    height: ${CONTROL_HEIGHT};
-    min-height: ${CONTROL_HEIGHT};
+    height: ${SETTINGS_CONTROL_HEIGHT};
+    min-height: ${SETTINGS_CONTROL_HEIGHT};
     border-radius: 0.4rem;
   }
 `
 
 export const CompactInput = styled(Input)`
   && {
-    height: ${CONTROL_HEIGHT};
+    height: ${SETTINGS_CONTROL_HEIGHT};
     min-width: 0;
     width: 100%;
     padding: 0 0.8rem;
@@ -283,19 +206,8 @@ export const AddRow = styled.div`
   margin-top: 0.8rem;
 `
 
-export const FieldError = styled.span`
-  font-size: 1.1rem;
-  color: ${({ theme }) => theme.color.statusDanger};
-`
-
 export const RuleAlert = styled.span`
   display: inline-flex;
   align-items: center;
-  color: ${({ theme }) => theme.color.statusDanger};
-`
-
-export const ValidationSummary = styled.span`
-  align-self: center;
-  font-size: 1.2rem;
   color: ${({ theme }) => theme.color.statusDanger};
 `

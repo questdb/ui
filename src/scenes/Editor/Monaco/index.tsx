@@ -4,6 +4,7 @@ import { NotebookIcon } from "@phosphor-icons/react"
 import { Stop } from "../../../components/icons"
 import { Error as ErrorIcon } from "../../../components/icons"
 import type { editor } from "monaco-editor"
+import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
 import React, { useContext, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { useDispatch, useSelector } from "react-redux"
@@ -108,7 +109,7 @@ import {
   GlyphWidgetOptions,
 } from "./glyphUtils"
 import type { ConversationId } from "../../../providers/AIConversationProvider/types"
-import { useNotebookTransfer } from "../../../hooks/useNotebookTransfer"
+import { minOf } from "../../../utils/values"
 
 type IndividualQueryResult = {
   success: boolean
@@ -1336,9 +1337,7 @@ const MonacoEditor = ({
 
       let shiftedQueryKeys = false
       if (e.changes.length > 0) {
-        const earliestChangeOffset = Math.min(
-          ...e.changes.map((c) => c.rangeOffset),
-        )
+        const earliestChangeOffset = minOf(e.changes.map((c) => c.rangeOffset))
         const totalDelta = e.changes.reduce(
           (acc, c) => acc + c.text.length - c.rangeLength,
           0,

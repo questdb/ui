@@ -1,3 +1,4 @@
+import { textOf } from "../../utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
@@ -96,7 +97,7 @@ const mcp = async (name: string, args: Record<string, unknown>) => {
       validateSql: dqlValidator,
     },
   )
-  return out.content.map((part) => part.text).join("\n")
+  return out.content.map(textOf).join("\n")
 }
 
 // Every way the stored row of the tab on screen is renamed. None activates

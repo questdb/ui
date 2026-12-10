@@ -31,16 +31,22 @@ const resultOf = (query: string): DqlQueryResult => ({
   count: 1,
 })
 
-const downloadAsCsv = async (query: string) => {
+const renderBar = (
+  props: Partial<React.ComponentProps<typeof ResultActionsBar>> = {},
+) =>
   renderComponent(
     <ResultActionsBar
-      cellId="c1"
-      data={resultOf(query)}
+      cellId="result"
+      data={resultOf("select 1")}
       gridRef={{ current: null }}
       isFrozen={false}
       hasSelection={false}
+      {...props}
     />,
   )
+
+const downloadAsCsv = async (query: string) => {
+  renderBar({ data: resultOf(query) })
   await userEvent.click(screen.getByRole("button", { name: "Download result" }))
   await userEvent.click(
     await screen.findByRole("menuitem", { name: "Download as CSV" }),

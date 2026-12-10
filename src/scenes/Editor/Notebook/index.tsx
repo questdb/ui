@@ -75,6 +75,7 @@ import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { consumeReveal, getPendingReveal } from "./cellReveal"
 import { useCellBandObservers } from "./useCellBandObservers"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
+import { setChartSync } from "./cellVirtualization/chartZoomStore"
 import { useCellVirtualizationEngine } from "./cellVirtualization/CellVirtualizationContext"
 import {
   useCellResultHydrationEngine,
@@ -818,6 +819,10 @@ const NotebookContent: React.FC = () => {
     )
       setFocusedCell(null)
   }
+  const bufferId = useNotebookBufferId()
+  useLayoutEffect(() => {
+    setChartSync(bufferId, settings.chartSync)
+  }, [bufferId, settings.chartSync])
   const chartEngine = useCellRefresh()
   const virtualizationEngine = useCellVirtualizationEngine()
   const layoutMode = settings.layoutMode ?? "list"

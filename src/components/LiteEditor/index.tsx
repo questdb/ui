@@ -140,6 +140,7 @@ type BaseLiteEditorProps = {
 
 type RegularEditorProps = BaseLiteEditorProps & {
   diffEditor?: false
+  onOpenInEditor?: () => void
   value: string
   original?: never
   modified?: never
@@ -148,15 +149,14 @@ type RegularEditorProps = BaseLiteEditorProps & {
 
 type DiffEditorProps = BaseLiteEditorProps & {
   diffEditor: true
+  onOpenInEditor: () => void
   original: string
   modified: string
   value?: never
   handleScrollNeeded: () => void
 }
 
-type LiteEditorProps = (RegularEditorProps | DiffEditorProps) & {
-  onOpenInEditor?: () => void
-}
+type LiteEditorProps = RegularEditorProps | DiffEditorProps
 
 const LiteEditorToolbar = ({
   onOpenInEditor,
@@ -321,6 +321,8 @@ export const LiteEditor: React.FC<LiteEditorProps> = ({
   const [overflows, setOverflows] = useState(false)
   const contentRef = useRef<HTMLDivElement | null>(null)
 
+  const canOpenInEditor = Boolean(props.onOpenInEditor)
+
   const handleCopy = (value: string) => {
     void copyToClipboard(value)
     setCopied(true)
@@ -329,7 +331,13 @@ export const LiteEditor: React.FC<LiteEditorProps> = ({
 
   useEffect(() => {
     const content = contentRef.current
-    if (props.diffEditor || maxHeight === undefined || content === null) return
+    if (
+      props.diffEditor ||
+      !canOpenInEditor ||
+      maxHeight === undefined ||
+      content === null
+    )
+      return
 
     const observer = new ResizeObserver(() => {
       setOverflows(content.scrollHeight > maxHeight)
@@ -337,7 +345,7 @@ export const LiteEditor: React.FC<LiteEditorProps> = ({
     observer.observe(content)
 
     return () => observer.disconnect()
-  }, [maxHeight, props.diffEditor, props.value])
+  }, [maxHeight, props.diffEditor, props.value, canOpenInEditor])
 
   if (props.diffEditor) {
     const effectiveHeight =
@@ -376,7 +384,7 @@ export const LiteEditor: React.FC<LiteEditorProps> = ({
 
   return (
     <EditorWrapper style={{ maxHeight }}>
-      {overflows || compactToolbar ? (
+      {props.onOpenInEditor && (overflows || compactToolbar) ? (
         <LiteEditorToolbar
           diffEditor={false}
           onOpenInEditor={props.onOpenInEditor}
@@ -396,7 +404,14 @@ export const LiteEditor: React.FC<LiteEditorProps> = ({
           <FileCopy size="16px" />
         </CopyButtonFloating>
       )}
-      <div ref={contentRef}>
+      <div
+        ref={contentRef}
+        style={
+          props.onOpenInEditor
+            ? undefined
+            : { maxHeight, overflow: "auto", paddingRight: "3rem" }
+        }
+      >
         <Highlighted
           code={props.value}
           language={language}

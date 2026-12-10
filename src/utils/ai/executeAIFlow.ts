@@ -1,3 +1,5 @@
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
+import { hasLiveAiRead } from "./settings"
 import type { Client } from "../questdb/client"
 import type { Table } from "../questdb/types"
 import type {
@@ -238,19 +240,29 @@ function cleanupOrphanedToolCallsForTurn(params: {
   }
 }
 
-export function buildUserMessage(config: AIFlowConfig): AIFlowUserMessage {
+export function buildUserMessage(
+  config: AIFlowConfig,
+  canRead = hasLiveAiRead(config.aiAssistantSettings, config.settings.model),
+): AIFlowUserMessage {
+  const snapshot = config.notebookContext?.snapshot
   const prefix = formatNotebookContextPrefix(
-    config.notebookContext?.snapshot ?? null,
+    snapshot?.status === "ok" && !canRead && !snapshot.read_withheld
+      ? null
+      : (snapshot ?? null),
     config.notebookContext?.digest,
     config.notebookContext?.workspace,
+    canRead,
   )
 
-  const msg = buildFlowSpecificUserMessage(config)
+  const msg = buildFlowSpecificUserMessage(config, canRead)
   if (!prefix) return msg
   return { ...msg, content: `${prefix}${msg.content}` }
 }
 
-function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
+function buildFlowSpecificUserMessage(
+  config: AIFlowConfig,
+  canRead: boolean,
+): AIFlowUserMessage {
   switch (config.type) {
     case "chat": {
       const { userMessage, currentSQL, isFirstMessage } = config
@@ -278,7 +290,7 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
     case "fix": {
       const { queryText, errorMessage, errorWord } = config
       const hasErrorInfo = errorMessage || errorWord
-      if (hasErrorInfo) {
+      if (canRead && hasErrorInfo) {
         return {
           displayType: "fix_request",
           sql: queryText,
@@ -288,7 +300,7 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
       return {
         displayType: "fix_request",
         sql: queryText,
-        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n. Use validate_query tool for getting the error message and position.`,
+        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n${canRead ? "Use validate_query to inspect validation diagnostics." : `Use validate_query to check whether the revision is valid. ${READ_DETAILS_WITHHELD}`}`,
       }
     }
 
@@ -305,15 +317,17 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
 
     case "health_issue":
       return {
-        content: getHealthIssuePrompt({
-          tableName: config.tableName,
-          issue: config.issue,
-          tableDetails: config.tableDetails,
-          diagnosticDetails: config.diagnosticDetails,
-          issueGuidance: config.issueGuidance,
-          monitoringDocs: config.monitoringDocs,
-          trendSamples: config.trendSamples,
-        }),
+        content: canRead
+          ? getHealthIssuePrompt({
+              tableName: config.tableName,
+              issue: config.issue,
+              tableDetails: config.tableDetails,
+              diagnosticDetails: config.diagnosticDetails,
+              issueGuidance: config.issueGuidance,
+              monitoringDocs: config.monitoringDocs,
+              trendSamples: config.trendSamples,
+            })
+          : `Explain how to investigate table health for ${config.tableName}. ${READ_DETAILS_WITHHELD}`,
         displayType: "health_issue_request",
         displayHealthIssueData: {
           tableName: config.tableName,
@@ -453,7 +467,14 @@ export async function executeAIFlow(
     useLastMessage,
   } = config
 
-  const userMsg = buildUserMessage(config)
+  const canRead = hasLiveAiRead(
+    config.aiAssistantSettings,
+    config.settings.model,
+  )
+  const readAccess: ConversationMessage["readAccess"] = canRead
+    ? "granted"
+    : "restricted"
+  const userMsg = buildUserMessage(config, canRead)
 
   callbacks.rotateUserActionDigest?.(conversationId)
 
@@ -466,7 +487,10 @@ export async function executeAIFlow(
       typeof lastUserMessage.content === "string" &&
       lastUserMessage.content === userMsg.content &&
       lastAssistantMessage &&
-      !lastAssistantMessage.error
+      !lastAssistantMessage.error &&
+      (canRead ||
+        (lastUserMessage.readAccess === "restricted" &&
+          lastAssistantMessage.readAccess === "restricted"))
     ) {
       return {
         success: true,
@@ -479,6 +503,7 @@ export async function executeAIFlow(
   const message: ConversationMessage = {
     id: crypto.randomUUID(),
     role: "user",
+    readAccess,
     content: userMsg.content,
     timestamp: Date.now(),
     ...(userMsg.displayType && { displayType: userMsg.displayType }),
@@ -511,6 +536,7 @@ export async function executeAIFlow(
   callbacks.addMessage({
     id: anchorMessageId,
     role: "assistant",
+    readAccess,
     content: null,
     timestamp: Date.now(),
     model: modelLabel,
@@ -642,7 +668,14 @@ export async function executeAIFlow(
     config.type === "fix"
 
   if (shouldGenerateTitle) {
-    void generateChatTitleIfNeeded(config, userMsg.content, callbacks)
+    const titleInput =
+      config.type === "chat"
+        ? config.userMessage
+        : config.type === "fix" || config.type === "explain"
+          ? config.queryText
+          : undefined
+    if (titleInput)
+      void generateChatTitleIfNeeded(config, titleInput, callbacks)
   }
 
   const streamingCallback: StreamingCallback = {
@@ -767,6 +800,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: toolResultMessageId,
         role: "tool",
+        readAccess,
         tool_call_id: result.tool_call_id,
         name: result.name,
         content: result.content,
@@ -788,6 +822,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: newId,
         role: "assistant",
+        readAccess,
         content: null,
         timestamp: Date.now(),
       })
@@ -810,7 +845,8 @@ export async function executeAIFlow(
 
     const result = await continueConversation({
       userMessage: userMsg.content,
-      conversationHistory: conversationHistory.filter((m) => !m.isCompacted),
+      conversationHistory,
+      canRead,
       settings: providerSettings,
       modelToolsClient,
       setStatus: setStatusWithHistoryAndResetFlags,

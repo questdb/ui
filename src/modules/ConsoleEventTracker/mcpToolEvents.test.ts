@@ -133,14 +133,14 @@ describe("classifyToolResult", () => {
     })
   })
 
-  it("classifies fail-closed execution classification as a generic denial", () => {
+  it("reports an unavailable execution validator as a tool error", () => {
     expect(
       classifyToolResult(
         textResult(
           denyReasonFailClosedClassify("execution", "request timed out"),
         ),
       ),
-    ).toEqual({ outcome: "denied" })
+    ).toEqual({ outcome: "tool_error" })
   })
 
   it("classifies other PERMISSION_DENIED messages without a reasonCode", () => {
