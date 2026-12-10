@@ -65,12 +65,6 @@ describe("toolArgumentsError", () => {
       "label must be a string of 1 to 100 characters; got 5.",
     ],
     [
-      "a missing buffer_id on the retired delete_notebook",
-      "delete_notebook",
-      {},
-      "buffer_id is required: a number.",
-    ],
-    [
       "a buffer_id sent as a string",
       "archive_tab",
       { buffer_id: "1" },

@@ -66,14 +66,10 @@ afterEach(() => {
 })
 
 describe("MCP bridge tool call events", () => {
-  it.each([
-    ["delete_notebook", NOTEBOOK_ID, "ok", [NOTEBOOK_ID]],
-    ["delete_notebook", SQL_TAB_ID, "tool_error", []],
-    ["archive_tab", NOTEBOOK_ID, "ok", [NOTEBOOK_ID]],
-  ] as const)(
+  it.each([["archive_tab", NOTEBOOK_ID, "ok", [NOTEBOOK_ID]]] as const)(
     "logs %s of buffer %i as mcp.archive_tab with outcome %s and its duration",
     async (name, bufferId, outcome, archived) => {
-      // Given a paired bridge, such as 0.5.0, which still offers delete_notebook
+      // Given a paired bridge
       await mountBridge()
       await connect()
 
