@@ -17,10 +17,15 @@ export const applyChartPick = (
   click: NonNullable<CellInteractions["click"]>,
   statements: PickSources,
   setVariables: SetVariables,
+  event?: Event,
 ): void => {
   const literal = pickLiteral(pick, click.column, statements)
   // A mark without the column, or whose rows disagree, writes nothing.
-  if (literal !== undefined) setVariables({ [click.variable]: literal })
+  if (literal === undefined) return
+  // ZRender can emit a click from touchend instead of the browser click.
+  if (event?.type === "touchend") event.preventDefault()
+  event?.stopPropagation()
+  setVariables({ [click.variable]: literal })
 }
 
 /**
@@ -38,11 +43,18 @@ export const interactionEvents = (
     events.click = (params) => {
       const p = params as Parameters<typeof pickOfParams>[0] & {
         componentType?: string
+        event?: { event?: Event }
       }
       // Mark lines and areas (events) are not data.
       if (p.componentType === "markLine" || p.componentType === "markArea")
         return
-      applyChartPick(pickOfParams(p), click, statements(), setVariables)
+      applyChartPick(
+        pickOfParams(p),
+        click,
+        statements(),
+        setVariables,
+        p.event?.event,
+      )
     }
   }
   return events

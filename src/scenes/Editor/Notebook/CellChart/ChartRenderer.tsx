@@ -38,6 +38,7 @@ import {
   settleChartEntryAnimation,
   shouldAnimateChartEntry,
 } from "./chartEntryAnimation"
+import { CHART_CLICK_TO_VARIABLE } from "../interactions/chartClickFocus"
 
 export type ChartEventHandler = (params: unknown, instance: EChartsType) => void
 
@@ -447,6 +448,7 @@ export const ChartRenderer = ({
   return (
     <div
       ref={wrapperRef}
+      {...(extraEvents?.click && { [CHART_CLICK_TO_VARIABLE]: "" })}
       style={{
         width: "100%",
         height: typeof height === "number" ? `${height}px` : height,

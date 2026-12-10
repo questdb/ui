@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { EChartsOption, EChartsType } from "echarts"
 import { ThemeProvider } from "styled-components"
 import { expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
+import { Button } from "../../../../components"
 import { darkTheme, lightTheme } from "../../../../theme"
 import { ChartRenderer } from "./ChartRenderer"
-import { instanceIn } from "../DrawCanvas/chartTestHarness"
+import {
+  clickChartMark,
+  instanceIn,
+  stubChartLayout,
+} from "../DrawCanvas/chartTestHarness"
+import { useCellWrapperInteractions } from "../cells/useCellWrapperInteractions"
+import { interactionEvents } from "../interactions/chartInteractions"
+import { pickOf, withPick } from "../interactions/selection"
+import { StatTiles, statTiles } from "../visuals/StatTiles"
+import type { VisualConfig } from "./chartTypes"
 import { echarts } from "./echartsSetup"
 import {
   chartZoomed,
@@ -15,7 +26,120 @@ import {
   setChartZoom,
 } from "../cellVirtualization/chartZoomStore"
 
-vi.mock("../NotebookProvider", () => ({ useNotebookBufferId: () => undefined }))
+const setFocusedCell = vi.hoisted(() => vi.fn())
+vi.mock("../NotebookProvider", () => ({
+  useNotebookBufferId: () => undefined,
+  useNotebookActions: () => ({ setFocusedCell }),
+}))
+
+const CellFocusHost = ({
+  children,
+  layoutMode,
+}: React.PropsWithChildren<{ layoutMode: "list" | "grid" }>) => {
+  const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
+    cellId: "chart",
+    layoutMode,
+    isMaximized: false,
+    isFocused: false,
+  })
+  return (
+    <div ref={wrapperRef} tabIndex={-1} {...wrapperHandlers}>
+      {children}
+    </div>
+  )
+}
+
+it.each(["list", "grid"] as const)(
+  "focuses a chart cell in %s mode only if the click does not set a variable",
+  async (layoutMode) => {
+    // Given a bar chart with one bound mark and one mark without a pick
+    setFocusedCell.mockClear()
+    stubChartLayout()
+    const setVariables = vi.fn()
+    const statements = [
+      { columns: [{ name: "desk", type: "SYMBOL" }], rows: [["East"]] },
+    ]
+    const { container } = renderComponent(
+      <CellFocusHost layoutMode={layoutMode}>
+        <ChartRenderer
+          animate={false}
+          option={{
+            xAxis: { type: "category", data: ["East", "West"] },
+            yAxis: { type: "value", max: 10 },
+            series: [
+              {
+                type: "bar",
+                data: [withPick({ value: 8 }, pickOf(0, [0], 0)), 5],
+              },
+            ],
+          }}
+          events={interactionEvents(
+            { click: { variable: "desk", column: "desk" } },
+            setVariables,
+            () => statements,
+          )}
+        />
+      </CellFocusHost>,
+    )
+
+    // When a mark sets the variable, the cell stays unfocused
+    await clickChartMark(container, "East", 4)
+    expect(setVariables.mock.calls).toEqual([[{ desk: "'East'" }]])
+    expect(setFocusedCell).not.toHaveBeenCalled()
+
+    // Then a mark without a pick and the empty chart background still focus it
+    await clickChartMark(container, "West", 3)
+    expect(setFocusedCell).toHaveBeenCalledWith("chart")
+    setFocusedCell.mockClear()
+    const canvas = container.querySelector("canvas")!
+    fireEvent.mouseDown(canvas, { clientX: 10, clientY: 10 })
+    fireEvent.mouseUp(canvas, { clientX: 10, clientY: 10 })
+    fireEvent.click(canvas, { clientX: 10, clientY: 10 })
+    expect(setFocusedCell).toHaveBeenCalledWith("chart")
+    expect(setVariables).toHaveBeenCalledTimes(1)
+  },
+)
+
+it("keeps pointer focus on the previous control while a stat tile sets a variable", async () => {
+  // Given a clickable HTML stat tile and a different focused control
+  setFocusedCell.mockClear()
+  const user = userEvent.setup()
+  const onSelect = vi.fn()
+  const visual: VisualConfig = { type: "stat", columns: { value: "total" } }
+  const read = statTiles(visual, [
+    { columns: [{ name: "total", type: "INT" }], rows: [[42]] },
+  ])
+  renderComponent(
+    <>
+      <Button>Previous control</Button>
+      <CellFocusHost layoutMode="list">
+        <StatTiles
+          read={read}
+          visual={visual}
+          formats={{}}
+          pickLiteral={() => "42"}
+          onSelect={onSelect}
+        />
+      </CellFocusHost>
+    </>,
+  )
+  const previous = screen.getByRole("button", { name: "Previous control" })
+  await user.tab()
+  expect(previous).toHaveFocus()
+  const tile = screen.getByRole("button", { name: /total.*42/ })
+
+  // When the tile is clicked
+  await user.click(tile)
+
+  // Then variable selection leaves focus alone, and the tile remains keyboard accessible
+  expect(onSelect).toHaveBeenCalledTimes(1)
+  expect(setFocusedCell).not.toHaveBeenCalled()
+  expect(previous).toHaveFocus()
+  await user.tab()
+  expect(tile).toHaveFocus()
+  await user.keyboard("{Enter}")
+  expect(onSelect).toHaveBeenCalledTimes(2)
+})
 
 const setChartSize = () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(

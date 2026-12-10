@@ -191,23 +191,20 @@ const ResultGridPanelInner: React.FC<Props> = ({
     () => [{ columns: data.columns, rows: data.dataset }],
     [data.columns, data.dataset],
   )
-  // A cell activation picks its row of the statement, drawn from the
-  // clicked column.
-  const onCellActivate = useMemo(() => {
+  const cellAction = useMemo(() => {
     const click = interactions?.click
     if (!click) return undefined
     return (row: ResultGridRow, column: number) => {
-      const index = statements[0].rows.indexOf(row)
-      if (index < 0) return
-      const literal = pickLiteral(
-        pickOf(0, [index], column),
-        click.column,
-        statements,
+      const literal = pickLiteral(pickOf(0, [0], column), click.column, [
+        { columns: data.columns, rows: [row] },
+      ])
+      if (
+        literal !== undefined &&
+        findVariable(getVariables(), click.variable)?.value !== literal
       )
-      if (literal !== undefined)
-        setVariableValues({ [click.variable]: literal })
+        return () => setVariableValues({ [click.variable]: literal })
     }
-  }, [interactions, statements, setVariableValues])
+  }, [interactions, data.columns, getVariables, setVariableValues])
   const saveViewport = useCallback(
     (nextViewport: ResultGridViewport) =>
       viewportStore.save(statementKey, runToken, nextViewport),
@@ -339,7 +336,7 @@ const ResultGridPanelInner: React.FC<Props> = ({
         maxColumnWidth={maxColumnWidth}
         columnFormats={formats}
         onFormatColumn={formatColumn}
-        onCellActivate={onCellActivate}
+        cellAction={cellAction}
         runToken={runToken}
         rowIdentityColumns={highlightConfig.identityColumns}
         selectedRows={selectedRows}

@@ -95,8 +95,7 @@ export const HeaderFormatButton = styled(Button)<{
     width: 1.8rem;
     min-width: 0;
     padding: 0;
-    color: ${({ theme, $formatted }) =>
-      $formatted ? theme.color.contentAccent : theme.color.contentSecondary};
+    color: ${color("contentSecondary")};
     background: ${({ theme }) => theme.color.gridHeader};
   }
 `
@@ -327,9 +326,7 @@ export const Cell = styled.div<CellProps>`
         : color("contentPrimary")};
   border-right: ${CELL_BORDER_PX}px solid
     ${({ theme }) => theme.color.borderSubtle};
-  border-bottom: 1px solid
-    ${({ $rowSelected, theme }) =>
-      $rowSelected ? theme.color.statusInfo : theme.color.borderSubtle};
+  border-bottom: 1px solid ${({ theme }) => theme.color.borderSubtle};
   font-family: ${({ theme }) => theme.fontMonospace};
   box-sizing: border-box;
   /* contain: layout, not paint — paint would clip the copy-pulse glow. */

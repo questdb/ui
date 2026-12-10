@@ -10,6 +10,7 @@ import styled, { useTheme } from "styled-components"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import type { VisualConfig } from "../CellChart/chartTypes"
 import { pickOf, type Pick } from "../interactions/selection"
+import { chartPickButtonProps } from "../interactions/chartClickFocus"
 import { milliseconds, stateClock, stateDuration } from "./stateTime"
 import {
   stateColor,
@@ -412,7 +413,7 @@ export const UptimeBars = ({ read, visual, pickLiteral, onSelect }: Props) => {
               $clickable={Boolean(activate)}
               role={activate ? "button" : undefined}
               tabIndex={activate ? 0 : undefined}
-              onClick={activate}
+              {...chartPickButtonProps(activate)}
               onKeyDown={
                 activate &&
                 ((event) => {

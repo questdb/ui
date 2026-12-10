@@ -130,7 +130,8 @@ type GridCellProps = {
   flashParity: 0 | 1
   flashStartedAt: number
   flashDurationMs: number
-  onCellClick: (row: number, col: number) => void
+  onCellMouseDown?: (row: number, col: number, event: React.MouseEvent) => void
+  onCellClick: (row: number, col: number, event: React.MouseEvent) => void
   // The column's format and the scale its in-cell visual draws against.
   format?: ColumnFormat
   scale?: ColumnScale
@@ -157,6 +158,7 @@ const GridCell = React.memo(function GridCell({
   flashParity,
   flashStartedAt,
   flashDurationMs,
+  onCellMouseDown,
   onCellClick,
   format: savedFormat,
   scale,
@@ -228,7 +230,11 @@ const GridCell = React.memo(function GridCell({
       $highlightUnderlay={flashes ? highlight?.underlay : undefined}
       $highlightMode={highlightMode}
       $flashParity={flashParity}
-      onClick={() => onCellClick(rowIndex, colIndex)}
+      onMouseDown={
+        onCellMouseDown &&
+        ((event) => onCellMouseDown(rowIndex, colIndex, event))
+      }
+      onClick={(event) => onCellClick(rowIndex, colIndex, event)}
       role="gridcell"
       aria-label={
         sparklinePoints === undefined
@@ -272,8 +278,9 @@ type Props = {
   maxColumnWidth: MaxColumnWidth
   // Formats by column name: text, colour thresholds and in-cell visuals.
   columnFormats?: ColumnFormats
-  // A click on a cell, with the row's values, after the grid's own handling.
-  onCellActivate?: (row: ResultGridRow, column: number) => void
+  // An action takes precedence over focusing the grid. Resolve it without
+  // side effects on mouse down, then resolve and run it on click or Enter.
+  cellAction?: (row: ResultGridRow, column: number) => (() => void) | undefined
   // Shows a "Format column" button in each header (notebooks).
   onFormatColumn?: (column: string) => void
   runToken?: number // changes per run to reset focus/selection on the grid
@@ -355,7 +362,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       dataSource,
       maxColumnWidth,
       columnFormats,
-      onCellActivate,
+      cellAction,
       onFormatColumn,
       runToken,
       rowIdentityColumns,
@@ -653,7 +660,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       scrollContextRef,
       onCellCopy,
     )
-    const canActivate = onCellActivate !== undefined
+    const canActivate = cellAction !== undefined
     const previousFocusSource = useRef({
       dataSource,
       runToken,
@@ -700,19 +707,38 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     }, [dataSource, runToken, rowIdentityColumns, canActivate, setFocusedCell])
     // A new page replaces getRow. Keep the click prop passed to every cell
     // stable while activation reads the current rows and column layout.
-    const activateCellRef = useRef<((row: number, col: number) => void) | null>(
-      null,
-    )
-    activateCellRef.current = onCellActivate
+    const cellActionRef = useRef<
+      ((row: number, col: number) => (() => void) | undefined) | null
+    >(null)
+    cellActionRef.current = cellAction
       ? (row, col) => {
           const data = getRow(toAbsoluteIndex(row, rowCount))
-          if (data) onCellActivate(data, dataIndexAt(col))
+          if (data) return cellAction(data, dataIndexAt(col))
         }
       : null
+    const onCellMouseDown = useCallback(
+      (row: number, col: number, event: React.MouseEvent) => {
+        if (event.button !== 0 || !cellActionRef.current?.(row, col)) return
+        event.preventDefault()
+        event.stopPropagation()
+      },
+      [],
+    )
     const onCellClick = useCallback(
-      (row: number, col: number) => {
+      (row: number, col: number, event: React.MouseEvent) => {
+        const action = cellActionRef.current?.(row, col)
+        if (action) {
+          event.stopPropagation()
+          action()
+          return
+        }
         onGridCellClick(row, col)
-        activateCellRef.current?.(row, col)
+        // The variable or the row can change between mouse down and click.
+        if (
+          cellActionRef.current &&
+          !gridRef.current?.contains(document.activeElement)
+        )
+          gridRef.current?.focus({ preventScroll: true })
       },
       [onGridCellClick],
     )
@@ -778,7 +804,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           e.key === "ArrowDown" &&
           e.target === e.currentTarget &&
           !focusedCell &&
-          activateCellRef.current &&
+          cellActionRef.current &&
           rowCount > 0 &&
           columns.length > 0
         ) {
@@ -811,7 +837,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           !e.shiftKey &&
           !e.nativeEvent.isComposing &&
           focusedCell &&
-          activateCellRef.current
+          cellActionRef.current
         ) {
           e.preventDefault()
           e.stopPropagation()
@@ -835,7 +861,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             colVisible &&
             active === `${gridId}-cell-${focusedCell.row}-${focusedCell.col}`
           )
-            onCellClick(focusedCell.row, focusedCell.col)
+            cellActionRef.current(focusedCell.row, focusedCell.col)?.()
           return
         }
         onKeyDown(e)
@@ -843,7 +869,6 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       [
         onKeyDown,
         focusedCell,
-        onCellClick,
         rowCount,
         columns.length,
         columnOffsets,
@@ -1199,6 +1224,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
                     rowSelected={rowSelected}
                     isPulsing={isCellPulsing(virtualIndex, colIdx)}
                     isDesignatedTimestamp={dataIndex === designatedTimestamp}
+                    onCellMouseDown={canActivate ? onCellMouseDown : undefined}
                     onCellClick={onCellClick}
                     format={
                       columnFormats?.[

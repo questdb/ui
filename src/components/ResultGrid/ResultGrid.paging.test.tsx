@@ -52,7 +52,7 @@ it("formats only newly loaded cells on page arrival and activates using current 
       dataSource={paged}
       maxColumnWidth="auto"
       initialPinnedColumns={[gridFormatting.columnId(1)]}
-      onCellActivate={activate}
+      cellAction={activate}
     />,
   )
   const codeCell = screen.getByRole("gridcell", { name: "Next code" })

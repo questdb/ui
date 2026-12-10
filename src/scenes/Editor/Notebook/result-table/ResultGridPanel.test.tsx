@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { ThemeProvider } from "styled-components"
+import { Button } from "../../../../components"
 import { darkTheme, lightTheme } from "../../../../theme"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../../test/component"
@@ -31,6 +32,7 @@ import * as motionPreference from "../../../../utils/prefersReducedMotion"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
 import { cellColumnsOf } from "./highlightConfig"
+import { useCellWrapperInteractions } from "../cells/useCellWrapperInteractions"
 
 const notebook = vi.hoisted(() => ({
   actions: {} as Record<string, unknown>,
@@ -38,7 +40,10 @@ const notebook = vi.hoisted(() => ({
 }))
 vi.mock("../NotebookProvider", () => ({
   useNotebookBufferId: () => 0,
-  useNotebookActions: () => notebook.actions,
+  useNotebookActions: () => ({
+    getVariables: () => notebook.state.settings.variables,
+    ...notebook.actions,
+  }),
   useNotebookMode: () => "edit",
   useNotebookSettings: () => notebook.state.settings,
 }))
@@ -524,8 +529,10 @@ describe("dashboard grid", () => {
             .find(
               (rule) =>
                 rule instanceof CSSStyleRule &&
-                cell.matches(rule.selectorText) &&
-                rule.style.background.includes("var(--grid-flash)"),
+                rule.style
+                  .getPropertyValue("background")
+                  .includes("var(--grid-flash)") &&
+                cell.matches(rule.selectorText),
             )?.cssText
         const price = screen.getByRole("gridcell", { name: "20.0" })
         if (reducedMotion) {
@@ -779,72 +786,106 @@ describe("dashboard grid", () => {
     }
   })
 
-  it("sets and shows a clicked LONG id as a number", () => {
+  it("only focuses the grid when clicking cannot change the variable", async () => {
     // Given a grid whose click sets the id of the row, a LONG sent as text
     const setVariableValues = vi.fn()
-    notebook.actions = { setVariableValues }
+    const setFocusedCell = vi.fn()
+    notebook.actions = { setVariableValues, setFocusedCell }
+    const user = userEvent.setup()
+    const Host = ({ children }: React.PropsWithChildren) => {
+      const { wrapperRef, wrapperHandlers } = useCellWrapperInteractions({
+        cellId: "desks",
+        layoutMode: "list",
+        isMaximized: false,
+        isFocused: false,
+      })
+      return (
+        <>
+          <Button>Previous control</Button>
+          <div ref={wrapperRef} tabIndex={-1} {...wrapperHandlers}>
+            {children}
+          </div>
+        </>
+      )
+    }
     const ids = [
       { name: "id", type: "LONG" },
       { name: "desk", type: "SYMBOL" },
     ]
-    const panel = () => (
-      <ResultTrendProvider value={createResultTrendStore()}>
-        <ResultGridPanel
-          data={{
-            type: "dql",
-            query: "select id, desk from desks",
-            columns: ids,
-            dataset: [
-              ["41", "east"],
-              ["42", "west"],
-            ],
-            count: 2,
-          }}
-          statementKey="desks"
-          runToken={1}
-          cellId="desks"
-          bufferId={1}
-          isFocused={false}
-          isRunning={false}
-          onReRun={vi.fn()}
-          onYieldFocus={vi.fn()}
-          cellColumns={ids}
-          viewportStore={createResultGridViewportStore()}
-          highlightConfig={{ identityColumns: [], rules: [] }}
-          interactions={{ click: { variable: "sel", column: "id" } }}
-          refreshIntervalMs={undefined}
-        />
-      </ResultTrendProvider>
+    const panel = (column = "id") => (
+      <Host>
+        <ResultTrendProvider value={createResultTrendStore()}>
+          <ResultGridPanel
+            data={{
+              type: "dql",
+              query: "select id, desk from desks",
+              columns: ids,
+              dataset: [
+                ["41", "east"],
+                ["42", "west"],
+              ],
+              count: 2,
+            }}
+            statementKey="desks"
+            runToken={1}
+            cellId="desks"
+            bufferId={1}
+            isFocused={false}
+            isRunning={false}
+            onReRun={vi.fn()}
+            onYieldFocus={vi.fn()}
+            cellColumns={ids}
+            viewportStore={createResultGridViewportStore()}
+            highlightConfig={{ identityColumns: [], rules: [] }}
+            interactions={{ click: { variable: "sel", column } }}
+            refreshIntervalMs={undefined}
+          />
+        </ResultTrendProvider>
+      </Host>
     )
     try {
       const { rerender } = renderComponent(panel())
 
-      // When the user clicks the second row
-      fireEvent.click(screen.getByText("west"))
+      // When the user clicks the second row with focus outside the notebook cell
+      await user.tab()
+      const previous = screen.getByRole("button", { name: "Previous control" })
+      expect(previous).toHaveFocus()
+      await user.click(screen.getByText("west"))
 
-      // Then the variable holds the number, and that row shows as selected
+      // Then the variable changes without focusing the cell or the grid
       expect(setVariableValues).toHaveBeenCalledWith({ sel: "42" })
-      notebook.state = {
-        settings: { variables: [{ name: "sel", value: "42" }] },
-      }
-      rerender(panel())
-      expect(screen.getByRole("gridcell", { name: "42" })).toHaveStyle({
-        borderBottomColor: darkTheme.color.statusInfo,
-      })
-      expect(screen.getByRole("gridcell", { name: "41" })).toHaveStyle({
-        borderBottomColor: darkTheme.color.borderSubtle,
-      })
-      // When only the spelling of the variable changes, the selected row remains highlighted.
+      expect(setFocusedCell).not.toHaveBeenCalled()
+      expect(previous).toHaveFocus()
+      const grid = screen.getByRole("grid")
+      expect(grid).not.toHaveAttribute("aria-activedescendant")
+
+      // When the row's value already matches (including a case-only rename)
       notebook.state = {
         settings: { variables: [{ name: "Sel", value: "42" }] },
       }
       rerender(panel())
       expect(screen.getByRole("gridcell", { name: "42" })).toHaveStyle({
-        borderBottomColor: darkTheme.color.statusInfo,
-      })
-      expect(screen.getByRole("gridcell", { name: "41" })).toHaveStyle({
         borderBottomColor: darkTheme.color.borderSubtle,
       })
+      await user.click(screen.getByText("west"))
+
+      // Then the repeat click focuses the row for keyboard navigation
+      expect(setVariableValues).toHaveBeenCalledTimes(1)
+      expect(setFocusedCell).toHaveBeenCalledWith("desks")
+      expect(grid).toHaveFocus()
+      expect(screen.getByRole("gridcell", { name: "west" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      )
+
+      // A binding that cannot resolve a value also falls back to grid focus
+      await user.click(previous)
+      setFocusedCell.mockClear()
+      rerender(panel("missing"))
+      await user.click(screen.getByText("east"))
+      expect(setVariableValues).toHaveBeenCalledTimes(1)
+      expect(setFocusedCell).toHaveBeenCalledWith("desks")
+      expect(screen.getByRole("grid")).toHaveFocus()
     } finally {
       notebook.actions = {}
       notebook.state = { settings: {} }
@@ -943,13 +984,15 @@ describe("dashboard grid", () => {
           settings: { variables: [{ name: "sel", value: "'BTC'" }] },
         }
         rerender(panel())
-        fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowDown" })
+        const grid = screen.getByRole("grid")
+        fireEvent.keyDown(grid, { key: "ArrowDown" })
+        fireEvent.keyDown(grid, { key: "ArrowDown" })
 
-        // Then the selected row has an accent and both rows keep their rule colors
+        // Then the selection adds no colored border and both rows keep their rule colors
         const [btc, btcPrice, eth, ethPrice] = screen.getAllByRole("gridcell")
-        expect(btc).toHaveStyle({ borderBottomColor: theme.color.statusInfo })
+        expect(btc).toHaveStyle({ borderBottomColor: theme.color.borderSubtle })
         expect(btcPrice).toHaveStyle({
-          borderBottomColor: theme.color.statusInfo,
+          borderBottomColor: theme.color.borderSubtle,
         })
         expect(ethPrice).toHaveStyle({
           borderBottomColor: theme.color.borderSubtle,
@@ -981,7 +1024,7 @@ describe("dashboard grid", () => {
             -1,
           )}
           maxColumnWidth="auto"
-          onCellActivate={activate}
+          cellAction={activate}
         />,
       )
       const grid = screen.getByRole("grid")
@@ -1186,12 +1229,12 @@ describe("dashboard grid", () => {
         <ResultGrid
           dataSource={inMemoryDataSource(columns, [["east", 1]], -1)}
           maxColumnWidth="auto"
-          onCellActivate={vi.fn()}
+          cellAction={vi.fn()}
         />
         <ResultGrid
           dataSource={inMemoryDataSource(columns, [["west", 2]], -1)}
           maxColumnWidth="auto"
-          onCellActivate={activate}
+          cellAction={activate}
         />
       </>,
     )

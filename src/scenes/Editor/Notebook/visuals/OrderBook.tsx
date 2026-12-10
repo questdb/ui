@@ -23,6 +23,7 @@ import {
 } from "../CellChart/chartTypes"
 import { RollingNumber } from "./RollingNumber"
 import { pickOf, type Pick } from "../interactions/selection"
+import { chartPickButtonProps } from "../interactions/chartClickFocus"
 import { maxOf } from "../../../../utils/values"
 
 // Keep each price level's original row for interactions when sorting the ladder.
@@ -468,7 +469,7 @@ export const OrderBook = ({
         $cols={cols}
         $side={side}
         $clickable={activate !== undefined}
-        onClick={activate}
+        {...chartPickButtonProps(activate)}
         data-hook={`order-book-${side}`}
       >
         <span>{price}</span>

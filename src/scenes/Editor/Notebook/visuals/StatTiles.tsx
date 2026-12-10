@@ -6,6 +6,7 @@ import { RollingNumber } from "./RollingNumber"
 import { Check } from "@phosphor-icons/react"
 import { ButtonBase } from "../../../../components/Button"
 import { pickOf, type Pick } from "../interactions/selection"
+import { chartPickButtonProps } from "../interactions/chartClickFocus"
 import {
   asDecimal,
   compareValues,
@@ -584,7 +585,7 @@ export const StatTiles = ({
               $centred={tile.spark.length < 2}
               $interactive={Boolean(activate)}
               aria-pressed={selected}
-              onClick={activate}
+              {...chartPickButtonProps(activate)}
               data-hook="stat-tile"
             >
               <Sparkline
