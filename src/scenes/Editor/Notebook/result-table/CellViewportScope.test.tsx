@@ -88,7 +88,7 @@ const EditCell = () => (
     isFocused={false}
     isRunning={false}
     refreshIntervalMs={undefined}
-    onConfigChange={() => undefined}
+    onSettingsChange={() => undefined}
     onRetryUnmountWhileFocused={() => undefined}
     onYieldFocus={() => undefined}
   />

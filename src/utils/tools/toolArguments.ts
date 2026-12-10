@@ -1,5 +1,6 @@
 import { NotebookToolError } from "../notebooks/notebookToolError"
 import { inputSchemaOf } from "./tools"
+import { maxOf } from "../values"
 
 // Checks a tool call's arguments against the tool's declared input schema,
 // before any handler reads them: the console agent's providers do not all
@@ -23,6 +24,7 @@ type ArgumentSchema = {
   required?: string[]
   items?: ArgumentSchema
   minimum?: number
+  exclusiveMinimum?: number
   maximum?: number
   minLength?: number
   maxLength?: number
@@ -83,7 +85,7 @@ const lengthBounds = (
 const describeType = (type: ArgumentType, schema: ArgumentSchema): string => {
   switch (type) {
     case "number":
-      return `a number${bounds(schema.minimum, schema.maximum)}`
+      return `a number${bounds(schema.minimum, schema.maximum)}${schema.exclusiveMinimum === undefined ? "" : ` greater than ${schema.exclusiveMinimum}`}`
     case "integer":
       return `an integer${bounds(schema.minimum, schema.maximum)}`
     case "string":
@@ -130,6 +132,8 @@ const outOfBounds = (schema: ArgumentSchema, value: unknown): boolean => {
   if (typeof value === "number") {
     return (
       (schema.minimum !== undefined && value < schema.minimum) ||
+      (schema.exclusiveMinimum !== undefined &&
+        value <= schema.exclusiveMinimum) ||
       (schema.maximum !== undefined && value > schema.maximum)
     )
   }
@@ -149,11 +153,26 @@ function problemWith(
   path: string,
 ): string | null {
   if (schema.anyOf) {
-    return schema.anyOf.some(
-      (branch) => problemWith(branch, value, path) === null,
+    // A field declared by just one branch (e.g. a legacy Events mapping)
+    // selects that shape without rejecting unknown bridge extensions.
+    const candidates = schema.anyOf.filter((branch) =>
+      admitsTypeOf(branch, value),
     )
-      ? null
-      : mismatch(schema, value, path)
+    const score = (branch: ArgumentSchema) =>
+      isPlainObject(value)
+        ? Object.keys(value).filter((key) =>
+            Object.hasOwn(branch.properties ?? {}, key),
+          ).length
+        : 0
+    const max = maxOf(candidates.map(score))
+    let nested: string | undefined
+    for (const branch of candidates) {
+      if (score(branch) !== max) continue
+      const problem = problemWith(branch, value, path)
+      if (problem === null) return null
+      if (!problem.startsWith(`${path} `)) nested ??= problem
+    }
+    return nested ?? mismatch(schema, value, path)
   }
   if (
     !admitsTypeOf(schema, value) ||

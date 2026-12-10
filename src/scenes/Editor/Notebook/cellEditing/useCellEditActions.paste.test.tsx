@@ -232,7 +232,9 @@ describe("a pasted cell, as the agent reads it", () => {
       for (const permissions of PERMISSION_LEVELS) {
         for (const tool of ["get_cell", "list_cells"] as const) {
           const read = await readByAgent(tool, pasted?.id ?? "", permissions)
-          expect(read).toMatchObject({ last_run_status: "none" })
+          if (permissions.read)
+            expect(read).toMatchObject({ last_run_status: "none" })
+          else expect(read).not.toHaveProperty("last_run_status")
           expect(read).not.toHaveProperty("last_run_error_summary")
         }
       }
@@ -276,6 +278,9 @@ describe("a pasted cell, as the agent reads it", () => {
     ])
     await expect(
       readByAgent("get_cell", pasted?.id ?? "", PERMISSION_LEVELS[0]),
+    ).resolves.not.toHaveProperty("last_run_status")
+    await expect(
+      readByAgent("get_cell", pasted?.id ?? "", PERMISSION_LEVELS[1]),
     ).resolves.toMatchObject({ last_run_status: "success" })
   })
 })
@@ -504,9 +509,11 @@ const pasteSendsOnlySqlItsSourceRan = async ({
   for (const permissions of PERMISSION_LEVELS) {
     for (const tool of ["get_cell", "list_cells"] as const) {
       const read = await readByAgent(tool, pasted?.id ?? "", permissions)
-      expect(read).toMatchObject({
-        last_run_status: pasteSends.length > 0 ? "success" : "none",
-      })
+      if (permissions.read)
+        expect(read).toMatchObject({
+          last_run_status: pasteSends.length > 0 ? "success" : "none",
+        })
+      else expect(read).not.toHaveProperty("last_run_status")
     }
   }
 }

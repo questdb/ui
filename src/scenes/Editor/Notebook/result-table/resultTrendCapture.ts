@@ -1,15 +1,13 @@
 import type { CellResult, NotebookCell } from "../../../../store/notebook"
 import { hasPendingResult, statementKeysFor } from "../statementIdentity"
-import { comparesWithPrevious } from "./highlightConfig"
+import {
+  comparesWithPrevious,
+  resolveHighlightIdentity,
+} from "./highlightConfig"
 import type { ResultLanding, ResultTrendStore } from "./resultTrendStore"
 
 // Only a comparison rule needs the previous rows, so any other cell keeps no
 // identity index and holds nothing beyond its live result.
-const trackedIdentityColumns = (cell: NotebookCell): string[] =>
-  cell.highlightConfig && comparesWithPrevious(cell.highlightConfig)
-    ? cell.highlightConfig.identityColumns
-    : []
-
 const landingOf = (
   restoredResults: WeakSet<CellResult>,
   result: CellResult,
@@ -44,14 +42,17 @@ export const captureResultTrends = (
       continue
     }
     const keys = statementKeysFor(cell.result.results.map((r) => r.query))
-    const identityColumns = trackedIdentityColumns(cell)
+    const needsComparison = comparesWithPrevious(cell.highlightConfig)
     const landing = landingOf(restoredResults, cell.result)
     // A run with rewritten statements may still be discarded, which puts the
     // prior result back under its own keys, so they are kept until it settles.
     if (!hasPendingResult(cell.result)) store.retainStatements(cell.id, keys)
     cell.result.results.forEach((result, index) => {
       if (result.type !== "dql") return
-      store.capture(cell.id, keys[index], result, identityColumns, landing)
+      const identity = needsComparison
+        ? resolveHighlightIdentity(cell.highlightConfig, result)
+        : []
+      store.capture(cell.id, keys[index], result, identity, landing)
     })
   }
 

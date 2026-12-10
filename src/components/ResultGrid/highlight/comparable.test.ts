@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
+  asDecimal,
   asNumeric,
   canonicalInstant,
+  comparableText,
   compareValues,
   differenceOf,
+  quotientToFixed,
   ratioOf,
+  sumOf,
+  toDecimal,
 } from "./comparable"
 
 const originalTz = process.env.TZ
@@ -192,4 +197,60 @@ describe("ratioOf", () => {
     // Then the ratio is exact
     expect(ratio).toBe(0.25)
   })
+})
+
+describe("sumOf", () => {
+  it("adds doubles, LONG text and DECIMAL text exactly", () => {
+    // Given / When / Then
+    expect(
+      comparableText(
+        sumOf([
+          0.1,
+          0.2,
+          BigInt("9007199254740993"),
+          { unscaled: BigInt(150), scale: 2 },
+        ]),
+      ),
+    ).toBe("9007199254740994.80")
+    expect(comparableText(sumOf([]))).toBe("0")
+  })
+})
+
+describe("asDecimal", () => {
+  it.each([
+    ["3.10", "3.10"],
+    ["1.000000000000000001", "1.000000000000000001"],
+    [BigInt("9007199254740993"), "9007199254740993"],
+    [1.25e-7, "0.000000125"],
+    ["", null],
+  ] as const)("reads %s for decimal arithmetic", (source, expected) => {
+    // Given / When a query result supplies a numeric operand
+    const decimal = asDecimal(source)
+
+    // Then it retains the source digits and the scale of fixed-point text
+    expect(decimal && comparableText(decimal)).toBe(expected)
+  })
+})
+
+describe("quotientToFixed", () => {
+  it.each([
+    [1, 8, 2, "0.13"],
+    [-1, 8, 2, "-0.13"],
+    [1, -8, 2, "-0.13"],
+    [-1, -8, 2, "0.13"],
+    [1, -8000, 2, "-0.00"],
+    [1, 0, 2, null],
+    [2, 0.01, 0, "200"],
+  ] as const)(
+    "divides %s by %s to %s decimal places",
+    (a, b, places, expected) => {
+      // Given the exact decimal representations of the numerator and denominator
+      const left = toDecimal(a)
+      const right = toDecimal(b)
+
+      // When the quotient is rounded for display
+      // Then halfway rounds away from zero, and a zero denominator has no quotient
+      expect(quotientToFixed(left, right, places)).toBe(expected)
+    },
+  )
 })

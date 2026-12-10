@@ -1,3 +1,4 @@
+import { textOf } from "../../../src/utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -660,7 +661,9 @@ it("lets MCP recover a stale apply by reading the target without leaving the new
       context,
     )
   const payload = (result: ToolResultPayload) =>
-    JSON.parse(result.content[0].text.split("\n\n<since_last_check>")[0])
+    JSON.parse(
+      textOf(result.content[0]).split("\n\n<since_last_check>")[0],
+    ) as unknown
   const read = () => dispatch("get_notebook_state", { buffer_id: a })
   const initial = await read()
   expect(initial.isError).toBe(false)

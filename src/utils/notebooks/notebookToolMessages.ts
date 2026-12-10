@@ -43,6 +43,8 @@ export const notebookErrorHint = (code: NotebookToolErrorCode): string => {
       return "The value exceeds the per-cell line limit. Split it across multiple cells."
     case "persist_failed":
       return "The change is applied in the open notebook but was not saved to local storage. Tell the user to free up space (clear old query history or notebooks). Call get_notebook_state to re-sync; do not repeat the change."
+    case "validation_unavailable":
+      return "Check the connection to QuestDB, then retry."
     case "validation":
       return "Fix the request as the message describes, then retry."
     default:
@@ -62,9 +64,18 @@ const STALE_RETRY_GUIDANCE =
 
 type NotebookErrorResult = { content: string; is_error: true }
 
+export const notebookErrorMessageForAgent = (
+  error: NotebookToolError,
+  canRead: boolean,
+) =>
+  !canRead && error.code === "persist_failed"
+    ? "The notebook change could not be saved to local storage."
+    : error.message
+
 // What the agent receives for a NotebookToolError, on both surfaces.
 export const notebookToolErrorResult = (
   error: NotebookToolError,
+  canRead = true,
 ): NotebookErrorResult => ({
   is_error: true,
   content: JSON.stringify({
@@ -72,7 +83,7 @@ export const notebookToolErrorResult = (
     message:
       error.code === "validation"
         ? `VALIDATION_ERROR: ${error.message}`
-        : error.message,
+        : notebookErrorMessageForAgent(error, canRead),
     hint: notebookErrorHint(error.code),
   }),
 })

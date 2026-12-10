@@ -1,3 +1,4 @@
+import { textOf } from "../../../src/utils/mcp/types"
 import "../../../src/test/stubBrowserGlobals"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -203,7 +204,7 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
       const result = await dispatchMCPTool(call, ctx(ALL_GRANTED))
 
       // Then a handler answers it: the console knows the tool
-      expect(result.content[0].text).not.toMatch(/^Unknown tool:/)
+      expect(textOf(result.content[0])).not.toMatch(/^Unknown tool:/)
     },
   )
 
@@ -268,7 +269,7 @@ describe("NotebookToolError hints for the console agent and bridge 0.5.0", () =>
 
     // Then the hint leads to reopening the tab, by restore_tab or by the user
     expect(result.isError).toBe(true)
-    expect(JSON.parse(result.content[0].text)).toEqual({
+    expect(JSON.parse(textOf(result.content[0]))).toEqual({
       error_code: "archived",
       message: 'Notebook "n1" is archived.',
       hint: "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry.",
@@ -291,7 +292,7 @@ describe("NotebookToolError hints for the console agent and bridge 0.5.0", () =>
     // Then the hint leads to deleting closed tabs the user picks, by
     // delete_tab or by the user
     expect(result.isError).toBe(true)
-    expect(JSON.parse(result.content[0].text)).toEqual({
+    expect(JSON.parse(textOf(result.content[0]))).toEqual({
       error_code: "tab_limit",
       message: "Could not create the notebook: the tab limit (100) is reached.",
       hint: "The tab limit is reached. Tell the user and offer to delete closed tabs (archived: true in <workspace>). Delete only the tabs the user explicitly agrees to remove: call delete_tab if you have it, otherwise ask them to delete those tabs from the Tabs panel. Then retry.",
@@ -329,7 +330,7 @@ describe("delete_notebook from MCP bridge 0.5.0", () => {
 
     // Then the tab stays open and the agent learns it is not a notebook
     expect(result.isError).toBe(true)
-    expect(JSON.parse(result.content[0].text)).toMatchObject({
+    expect(JSON.parse(textOf(result.content[0]))).toMatchObject({
       error_code: "not_a_notebook",
     })
     expect(workspace.archiveTab).not.toHaveBeenCalled()
@@ -347,7 +348,7 @@ describe("delete_notebook from MCP bridge 0.5.0", () => {
 
     // Then the agent receives the guard's error code and message
     expect(result.isError).toBe(true)
-    expect(JSON.parse(result.content[0].text)).toMatchObject({
+    expect(JSON.parse(textOf(result.content[0]))).toMatchObject({
       error_code: "last_tab",
       message: "Cannot close the only open tab.",
     })

@@ -129,7 +129,8 @@ const RefreshStatus = ({
 }
 
 const ResetZoomButton = ({ cellId }: { cellId: string }) => {
-  const zoomed = useChartZoomed(cellId)
+  const bufferId = useNotebookBufferId()
+  const zoomed = useChartZoomed(bufferId, cellId)
   if (!zoomed) return null
   return (
     <CellIconButton
@@ -138,7 +139,7 @@ const ResetZoomButton = ({ cellId }: { cellId: string }) => {
       variant="ghost"
       size="sm"
       dataHook="notebook-preview-reset-zoom"
-      onClick={() => resetChartZoom(cellId)}
+      onClick={() => resetChartZoom({ bufferId, cellId })}
     >
       <Reset size={16} />
     </CellIconButton>

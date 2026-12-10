@@ -65,7 +65,7 @@ export type HighlightRuleWire = {
 }
 
 export type HighlightConfigWire = {
-  identity_columns: string[]
+  identity_columns: string[] | null
   rules: HighlightRuleWire[]
 }
 
@@ -349,10 +349,14 @@ export const fromHighlightConfigWire = (
   columns: ColumnDefinition[],
 ): HighlightWireResult => {
   if (
-    !Array.isArray(wire.identity_columns) ||
-    wire.identity_columns.some((name) => typeof name !== "string")
+    wire.identity_columns !== null &&
+    (!Array.isArray(wire.identity_columns) ||
+      wire.identity_columns.some((name) => typeof name !== "string"))
   ) {
-    return { ok: false, error: "identity_columns must be a list of columns" }
+    return {
+      ok: false,
+      error: "identity_columns must be a list of columns or null",
+    }
   }
   if (!Array.isArray(wire.rules)) {
     return { ok: false, error: "rules must be an array" }

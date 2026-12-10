@@ -31,7 +31,7 @@ const unknownColumns = (view: NotebookViewState): string[] => {
     if (highlightConfig) {
       const columns = statements.flat()
       for (const column of [
-        ...highlightConfig.identityColumns,
+        ...(highlightConfig.identityColumns ?? []),
         ...highlightConfig.rules.flatMap((rule) =>
           rule.kind !== "newRow" && rule.target.kind === "column"
             ? [rule.target.name]

@@ -1,4 +1,5 @@
 import React from "react"
+import { queryPreview } from "../queryPreview"
 import { CheckmarkOutline, CloseOutline } from "../../../../components/icons"
 import { ArrowClockwiseIcon, MinusIcon, Queue } from "@phosphor-icons/react"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
@@ -17,16 +18,9 @@ import {
   TabStatusIcon,
 } from "./styles"
 
-const truncateQuery = (query: string, maxLen = 30): string => {
-  const oneLine = query.replace(/\s+/g, " ").trim()
-  return oneLine.length > maxLen
-    ? oneLine.substring(0, maxLen) + "..."
-    : oneLine
-}
-
-// Keep the last status visible during polling. Manual runs and refreshes,
-// and polls of a slot with no status yet, show progress; a failed refresh
-// shows its error icon.
+// A refresh keeps the old rows on screen, so the tab — not the grid — carries
+// the refresh state: a spinner while in flight, a red refresh icon when the
+// last round failed. A statement with no result yet is neutral, never an error.
 const SlotIcon: React.FC<{ slot: StatementSlotView }> = ({ slot }) => {
   if (showsRefreshProgress(slot) || slot.result?.type === "running") {
     return (
@@ -116,7 +110,7 @@ export const TabBar: React.FC<Props> = ({
           aria-selected={i === activeSlotIndex}
         >
           <SlotIcon slot={slot} />
-          <TabLabel>{truncateQuery(slot.sql)}</TabLabel>
+          <TabLabel>{queryPreview(slot.sql)}</TabLabel>
         </Tab>
       ))}
     </TabBarWrapper>

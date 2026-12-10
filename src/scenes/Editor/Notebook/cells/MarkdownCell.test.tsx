@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import "fake-indexeddb/auto"
 import "../../../../test/fakeBroadcastChannel"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../../store"
+import { db } from "../../../../store/db"
 import React from "react"
 import { act, fireEvent, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -124,7 +126,8 @@ const HEIGHT_CHANGES: HeightChange[] = [
   },
 ]
 
-beforeEach(() => {
+beforeEach(async () => {
+  await db.open()
   __resetNotebookUndoHistoryForTests()
   // jsdom has no layout: an element is as tall as its inline height.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(

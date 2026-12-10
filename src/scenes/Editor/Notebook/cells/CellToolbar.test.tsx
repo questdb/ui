@@ -194,18 +194,18 @@ describe("CellToolbar menu", () => {
       ],
     ],
     [
-      "places Highlight rules before the divider of the edit items",
+      "places Grid settings before the divider of the edit items",
       false,
       1,
       SQL_TABLE_ONLY_CELL_IN_GRID,
-      ["Highlight rules", DIVIDER, "Duplicate", "Paste cell below"],
+      ["Grid settings", DIVIDER, "Duplicate", "Paste cell below"],
     ],
     [
       "leaves the cell edit items out of an archived preview",
       true,
       1,
       SQL_TABLE_ONLY_CELL_IN_GRID,
-      ["Highlight rules"],
+      ["Grid settings"],
     ],
     [
       "shows no ⋮ in an archived preview where no item applies",

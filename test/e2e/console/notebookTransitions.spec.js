@@ -249,7 +249,10 @@ describe("SQL work → notebook", () => {
     const executions = load(SQL, [], 0)
     run()
     cy.getByDataHook("chart-panel-button").click()
-    cy.get(RESULT_PANE).contains("No data to plot.").should("be.visible")
+    cy.get(RESULT_PANE)
+      .find('[data-hook="draw-message"]')
+      .should("be.visible")
+      .and("have.text", "The query returned no rows.")
     cy.getByDataHook("draw-canvas").should("not.exist")
     cy.then(() => expect(executions).to.have.length(1))
   })
@@ -277,7 +280,13 @@ describe("SQL work → notebook", () => {
     cy.clickRunIconInLine(1)
     cy.wait("@uuidResult")
     cy.getByDataHook("chart-panel-button").click()
-    cy.get(RESULT_PANE).contains("No chartable series.").should("be.visible")
+    cy.get(RESULT_PANE)
+      .find('[data-hook="draw-message"]')
+      .should("be.visible")
+      .and(
+        "have.text",
+        "Nothing to draw: the chart settings select no column of the result.",
+      )
     cy.getByDataHook("draw-canvas").should("not.exist")
     cy.get("@uuidResult.all").should("have.length", 1)
   })

@@ -1,3 +1,5 @@
+import { hasLiveAiRead } from "../../../utils/ai/settings"
+import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
   useRef,
@@ -40,7 +42,6 @@ import { LiteEditor } from "../../../components/LiteEditor"
 import { ChatMessages } from "./ChatMessages"
 import { ChatInput, type ChatInputHandle } from "./ChatInput"
 import { ChatHistoryView } from "./ChatHistoryView"
-import { normalizeSql } from "../../../utils/formatSql"
 import {
   executeAIFlow,
   createChatFlowConfig,
@@ -62,6 +63,7 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import {} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
 import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
@@ -395,7 +397,10 @@ const AIChatWindow: React.FC = () => {
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
       const snapshot = bufferId
-        ? await buildSnapshot(bufferId).catch((err) => {
+        ? await buildSnapshot(
+            bufferId,
+            hasLiveAiRead(aiAssistantSettings, currentModel),
+          ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
               err,
@@ -408,7 +413,14 @@ const AIChatWindow: React.FC = () => {
       if (!snapshot && !digest && !workspace) return undefined
       return { snapshot, digest, workspace, readSeq }
     },
-    [getConversationMeta, readUserActionDigest, buffers, activeBuffer],
+    [
+      getConversationMeta,
+      readUserActionDigest,
+      buffers,
+      activeBuffer,
+      aiAssistantSettings,
+      currentModel,
+    ],
   )
 
   const handleSendMessage = async (
@@ -665,38 +677,21 @@ const AIChatWindow: React.FC = () => {
   )
 
   const handleApplyToEditor = useCallback(
-    async (messageId: string, sql: string) => {
+    async (messageId: string) => {
       if (!chatWindowState.activeConversationId) return
 
-      const normalizedSQL = normalizeSql(sql, false)
-
       try {
-        const applied = await acceptSuggestion({
+        await acceptSuggestion({
           conversationId: chatWindowState.activeConversationId,
           messageId,
-          skipDefaultMessage: true,
+          reapply: true,
         })
-        if (!applied) return
-
-        addMessage({
-          role: "user" as const,
-          content: `User replaced query with one of your previous suggestions. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
-        })
-
-        await persistMessages(chatWindowState.activeConversationId)
       } catch (error) {
         console.error("Error applying SQL to editor:", error)
         toast.error("Failed to apply changes to editor")
       }
     },
-    [
-      chatWindowState.activeConversationId,
-      acceptSuggestion,
-      addMessage,
-      persistMessages,
-    ],
+    [chatWindowState.activeConversationId, acceptSuggestion],
   )
 
   const handleRetry = useCallback(
@@ -818,8 +813,14 @@ const AIChatWindow: React.FC = () => {
 
         case "ask_request":
         default: {
+          const canReplay =
+            userMessage.readAccess === "restricted" ||
+            hasLiveAiRead(aiAssistantSettings, currentModel)
           const userText =
-            userMessage.displayUserMessage || userMessage.content || ""
+            userMessage.displayUserMessage ??
+            (canReplay && typeof userMessage.content === "string"
+              ? userMessage.content
+              : READ_CONTEXT_WITHHELD)
 
           const historyUpToFailed = messages.filter(
             (message) => !failedRoundMessageIdSet.has(message.id),

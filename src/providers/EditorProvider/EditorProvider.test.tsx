@@ -1,3 +1,4 @@
+import { textOf } from "../../utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -1095,7 +1096,7 @@ const surfaces: Record<
         validateSql: dqlValidator,
       },
     )
-    return { isError: out.isError === true, text: out.content[0].text }
+    return { isError: out.isError === true, text: textOf(out.content[0]) }
   },
 }
 

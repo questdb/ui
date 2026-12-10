@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import "fake-indexeddb/auto"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../store"
+import { db } from "../../../store/db"
 import React from "react"
 import { act } from "@testing-library/react"
 import type { LayoutItem } from "react-grid-layout"
@@ -107,7 +109,8 @@ const editorHeightForRows = (rows: number) =>
   (rows - 1) * NOTEBOOK_GRID_MARGIN_Y -
   CELL_BASE_CHROME_PX
 
-beforeEach(() => {
+beforeEach(async () => {
+  await db.open()
   __resetNotebookUndoHistoryForTests()
   vi.mocked(trackEvent).mockClear()
 })

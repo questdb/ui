@@ -1,3 +1,5 @@
+import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
+import type { CellInteractions } from "../../../../store/notebook"
 import React, { useEffect } from "react"
 import { ResultFreshness } from "../cells/ResultFreshness"
 import styled from "styled-components"
@@ -10,6 +12,8 @@ import type { StatementSlotView } from "./statementSlotView"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import type { HighlightConfig } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
+import { useResultTrendStore } from "./ResultTrendContext"
+
 import { useNotebookMode } from "../NotebookProvider"
 import { color } from "../../../../utils"
 
@@ -49,6 +53,8 @@ type Props = {
   highlightConfig: HighlightConfig | undefined
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
+  formats?: ColumnFormats
+  interactions?: CellInteractions
   previewFreshnessTarget?: HTMLElement | null
 }
 
@@ -69,11 +75,15 @@ export const InlineResultTable: React.FC<Props> = ({
   highlightConfig,
   cellColumns,
   refreshIntervalMs,
+  formats,
+  interactions,
   previewFreshnessTarget,
 }) => {
   const previewing = useNotebookMode() === "preview"
   const activeSlot = slots[activeSlotIndex] ?? slots[0]
   const activeResult = activeSlot?.result
+  const trendStore = useResultTrendStore()
+  const trend = activeSlot && trendStore.get(cellId, activeSlot.key)
   const hasGrid =
     activeResult?.type === "dql" && activeResult.columns.length > 0
   const previewFetchedAt =
@@ -173,8 +183,13 @@ export const InlineResultTable: React.FC<Props> = ({
           onYieldFocus={onYieldFocus}
           viewportStore={viewportStore}
           highlightConfig={highlightConfig}
+          newRowsExpired={
+            trend?.result === activeResult && trend?.newRowsExpired === true
+          }
           cellColumns={cellColumns}
           refreshIntervalMs={refreshIntervalMs}
+          formats={formats}
+          interactions={interactions}
         />
       )}
     </Wrapper>

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
 import {
+  drawProblems,
   oldestPlottedFetchTime,
   resolveDraw,
   resultMatchesQueries,
@@ -358,6 +359,36 @@ describe("resolveDraw — unresolved statements use a null slot, not an inert co
   })
 })
 
+it("shares a categorical axis between inferred identifier and text queries", () => {
+  // Given a UUID dimension and a string dimension in two enabled queries.
+  const result = (query: string, type: string, dimension: string) =>
+    dql(
+      [
+        { name: "dimension", type },
+        { name: "price", type: "DOUBLE" },
+      ],
+      [
+        [dimension, 1],
+        [dimension, 2],
+      ],
+      query,
+    )
+  const results = [
+    result("q1", "UUID", "00000000-0000-0000-0000-000000000001"),
+    result("q2", "STRING", "station"),
+  ]
+  const saved: ChartConfig = {
+    xColumn: null,
+    queries: [null, { type: "bar", yColumns: ["price"] }],
+  }
+
+  // When drawing both queries, the first uses its auto-inferred axis.
+  const { renderQueries } = resolveDraw(["q1", "q2"], results, saved)
+
+  // Then both contribute their measures on the shared categorical axis.
+  expect(renderQueries.map(({ index }) => index)).toEqual([0, 1])
+})
+
 describe("toExecResult", () => {
   it("maps a DQL snapshot entry to a chartable QueryExecResult", () => {
     const snap: SingleQueryResult = {
@@ -479,6 +510,53 @@ describe("toChartResult", () => {
 })
 
 describe("resolveDraw — partition on the x column", () => {
+  it("preserves saved series, partition and colors across a temporary schema change", () => {
+    const saved: ChartConfig = {
+      xColumn: "x",
+      queries: [
+        {
+          type: "line",
+          yColumns: ["reading", "missing_value"],
+          partitionByColumn: "desk",
+          seriesColors: [{ column: "missing_value", color: "purple" }],
+          categoryColors: [
+            { column: "desk", metric: "reading", value: "A", color: "teal" },
+          ],
+        },
+      ],
+    }
+    const renamed = dql(
+      [
+        { name: "renamed_desk", type: "SYMBOL" },
+        { name: "reading", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+      ],
+      [["A", 10, "start"]],
+    )
+    const draft = resolveDraw(["q"], [renamed], saved)
+    expect(draft.renderQueries[0].yColumns).toEqual(["reading"])
+    expect(draft.renderQueries[0].partitionByColumn).toBeUndefined()
+    expect(draft.effectiveConfig.queries).toEqual(saved.queries)
+    expect(
+      drawProblems(draft, saved).map((problem) => problem.message),
+    ).toEqual([
+      expect.stringContaining('partition column "desk"'),
+      expect.stringContaining('column "missing_value"'),
+    ])
+    const restored = dql(
+      [
+        { name: "reading", type: "DOUBLE" },
+        { name: "missing_value", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+        { name: "desk", type: "SYMBOL" },
+      ],
+      [[10, 20, "start", "A"]],
+    )
+    const next = resolveDraw(["q"], [restored], draft.effectiveConfig)
+    expect(next.renderQueries[0]).toMatchObject(saved.queries[0]!)
+    expect(drawProblems(next, saved)).toEqual([])
+  })
+
   it("drops a partition that repeats the x column", () => {
     // Given one row per symbol, charted with x = symbol and partitioned by symbol
     const statement =
@@ -510,4 +588,86 @@ describe("resolveDraw — partition on the x column", () => {
     expect(renderQueries[0].partitionByColumn).toBeUndefined()
     expect(effectiveConfig.queries[0]?.partitionByColumn).toBeUndefined()
   })
+})
+
+describe("resolveDraw events", () => {
+  it("leaves out an events statement the user excluded from the chart", () => {
+    // Given a series and an events statement switched off
+    const series = dql(
+      [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "v", type: "DOUBLE" },
+      ],
+      [["2026-01-01T00:00:00.000000Z", 1]],
+      "a",
+    )
+    const deploys = dql(
+      [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "note", type: "STRING" },
+      ],
+      [["2026-01-01T00:00:00.000000Z", "deploy"]],
+      "b",
+    )
+    const config: ChartConfig = {
+      xColumn: "ts",
+      queries: [
+        { type: "line", yColumns: ["v"] },
+        { type: "events", yColumns: [], enabled: false },
+      ],
+    }
+
+    // When
+    const on = resolveDraw(["a", "b"], [series, deploys], {
+      ...config,
+      queries: [config.queries[0], { type: "events", yColumns: [] }],
+    })
+    const off = resolveDraw(["a", "b"], [series, deploys], config)
+
+    // Then
+    expect(on.chart.events).toHaveLength(1)
+    expect(off.chart.events).toBeUndefined()
+  })
+})
+
+it("draws a standalone Q3 without compacting duplicate or empty query results", () => {
+  // Given two identical SQL statements with one empty result and an unrelated Q2
+  const queries = ["select x", "select y", "select x"]
+  const columns = [
+    { name: "label", type: "SYMBOL" },
+    { name: "v", type: "INT" },
+  ]
+  const frame = toChartResult(
+    {
+      results: queries.map((query, i) => ({
+        type: "dql" as const,
+        query,
+        columns,
+        dataset: i === 0 ? [] : [["item", i]],
+        count: i === 0 ? 0 : 1,
+      })),
+      activeResultIndex: 0,
+      timestamp: 0,
+    },
+    queries,
+  )
+  if (frame.kind !== "settled") throw new Error("expected settled frame")
+  // When Q3 alone supplies a pie
+  const config: ChartConfig = {
+    singleQuery: 2,
+    xColumn: "label",
+    queries: [null, null, { type: "pie", yColumns: ["v"] }],
+  }
+  const resolved = resolveDraw(queries, frame.results, config)
+  // Then Q2 is excluded and Q3's slices retain their original source
+  expect(
+    resolved.renderQueries.map((q) => [q.index, q.type, q.dataset]),
+  ).toEqual([[2, "pie", [["item", 2]]]])
+  expect(
+    resolveDraw(
+      queries,
+      frame.results.filter((r) => r.statementIndex !== 2),
+      config,
+    ).renderQueries,
+  ).toEqual([])
 })

@@ -14,6 +14,7 @@ export const NOTEBOOK_TOOL_ERROR_CODES = [
   "cell_limit",
   "cell_too_large",
   "persist_failed",
+  "validation_unavailable",
   "validation",
 ] as const
 

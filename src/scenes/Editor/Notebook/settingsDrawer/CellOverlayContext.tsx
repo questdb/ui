@@ -17,6 +17,8 @@ export const CellOverlaySlot = styled.div`
   /* Above the inner resize handle (10) that sits between editor and result. */
   z-index: 20;
   pointer-events: none;
+  /* The sliding panel must not widen the cell's scrollable area. */
+  overflow: clip;
 `
 
 const CellOverlayContext = createContext<HTMLElement | null>(null)

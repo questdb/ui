@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import "fake-indexeddb/auto"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { rootReducer } from "../../../../store"
+import { db } from "../../../../store/db"
 import React, { createRef } from "react"
 import { act } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
@@ -195,7 +197,8 @@ const PANE_CHANGES: PaneChange[] = [
   },
 ]
 
-beforeEach(() => {
+beforeEach(async () => {
+  await db.open()
   __resetNotebookUndoHistoryForTests()
 })
 

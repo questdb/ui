@@ -62,7 +62,7 @@ const Panes = () => {
             isFocused={index === 1}
             isRunning={runningCellIds.has(cell.id)}
             refreshIntervalMs={undefined}
-            onConfigChange={() => {}}
+            onSettingsChange={() => {}}
             onRetryUnmountWhileFocused={() => {}}
             onYieldFocus={() => {}}
           />

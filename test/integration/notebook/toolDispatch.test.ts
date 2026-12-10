@@ -1,10 +1,12 @@
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
-import type {
-  ModelToolsClient,
-  StatusCallback,
+import {
+  createModelToolsClient,
+  type ModelToolsClient,
+  type StatusCallback,
 } from "../../../src/utils/ai/aiAssistant"
 import {
   __resetNotebookAIBridgeForTests,
@@ -41,6 +43,7 @@ import {
   clearStatementClassCache,
   type RunCellGate,
 } from "../../../src/utils/tools/permissions"
+import { Client } from "../../../src/utils/questdb/client"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
@@ -542,6 +545,71 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.content).not.toMatch(/columns|dataset|count|rows/)
   })
 
+  it.each([
+    { outcome: "skipped" },
+    { outcome: "denied", message: "Read permission" },
+    { outcome: "denied", code: "permission", message: "'write' permission" },
+    {
+      outcome: "denied",
+      code: "classify_failed",
+      message: "QuestDB validation request failed",
+    },
+  ] as const)(
+    "reports the $outcome outcome ($code) without Read",
+    async ({ outcome, ...denial }) => {
+      // Given a runner that stops before executing the cell
+      const detail = "Internal classification detail"
+      mountLive(1, [cell("c")], {
+        runCell: () =>
+          Promise.resolve({
+            success: false,
+            queryCount: 0,
+            results: [],
+            [outcome]: detail,
+            ...("code" in denial && { deniedCode: denial.code }),
+          }),
+      })
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, ...input },
+          makeClient(),
+          noopStatus,
+          { grantSchemaAccess: true, read: false, write: false },
+          dqlValidator,
+        )
+
+      // When each execution entry point projects the result for the agent
+      const added = await call("add_cell", { sql: "SELECT 2", run: true })
+      const applied = await call("apply_notebook_state", {
+        cells: [{ id: "c", value: "SELECT 1", mode: "run" }],
+      })
+
+      // Then the state of execution is visible but the diagnostic is withheld
+      expect(added.content).not.toContain(detail)
+      expect(applied.content).not.toContain(detail)
+      const addRun = JSON.parse(added.content) as Record<string, unknown>
+      const {
+        runs: [applyRun],
+      } = JSON.parse(applied.content) as {
+        runs: Record<string, unknown>[]
+      }
+      expect(addRun.ran).toBe(false)
+      if (outcome === "skipped") {
+        expect(addRun.skipped).toBe(true)
+        expect(applyRun.skipped).toBe(true)
+      } else if ("message" in denial) {
+        const explicit = await call("run_cell", { cell_id: "c" })
+        expect(explicit.is_error).toBe(true)
+        expect(explicit.content).toContain(denial.message)
+        expect(explicit.content).not.toContain(detail)
+        expect(addRun.error).toContain(denial.message)
+        expect(applyRun.success).toBe(false)
+        expect(applyRun.error).toContain(denial.message)
+      }
+    },
+  )
+
   // A superseded/backgrounded run yields unverified+note; the agent must see it
   // on ALL run-bearing tools (not just run_cell) or it re-runs a committed write.
   it("propagates unverified/note from runCell to run_cell, add_cell{run}, and apply runs", async () => {
@@ -1002,6 +1070,69 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
     expect(state.parts.settings.layout?.[0].w).toBe(4)
   })
+
+  it.each([false, true])(
+    "without Read layout writes return the same configuration whether a result is present (%s)",
+    async (hasResult) => {
+      // Given a grid cell with an explicitly configured result view
+      const { state } = mountLive(
+        1,
+        [
+          cell("c", "SELECT 1", {
+            paneView: "result",
+            ...(hasResult && { lastRunStatus: "success" as const }),
+          }),
+        ],
+        {
+          settings: {
+            layoutMode: "grid",
+            layout: [{ i: "c", x: 0, y: 0, w: 6, h: 10 }],
+          },
+        },
+      )
+      const permissions = { ...ALL_GRANTED, read: false }
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, cell_id: "c", ...input },
+          makeClient(),
+          noopStatus,
+          permissions,
+          dqlValidator,
+        )
+
+      // When the agent moves and resizes the cell, then switches to the editor
+      const moved = await call("set_cell_layout", { x: 0, y: 0, w: 4 })
+      const resized = await call("set_cell_dimensions", {
+        editor_height: 160,
+        result_height: null,
+        view: null,
+      })
+      const cleared = await call("set_cell_dimensions", {
+        editor_height: null,
+        result_height: null,
+        view: "editor",
+      })
+
+      // Then the writes succeed and the responses reveal only configuration
+      expect(JSON.parse(moved.content)).toEqual({
+        grid: { x: 0, y: 0, w: 4 },
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(resized.content)).toEqual({
+        view: "result",
+        mode: "run",
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(cleared.content)).toEqual({
+        view: "editor",
+        mode: null,
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(state.parts.settings.layout?.[0].w).toBe(4)
+      expect(cellById(state, "c")?.topHeight).toBe(160)
+    },
+  )
 
   it("apply_notebook_state never synthesizes auto_refresh for draw cells", async () => {
     // Given a notebook with no auto-refresh default
@@ -2064,11 +2195,16 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dispatchTool(name, input, client, noopStatus, ALL_GRANTED, dqlValidator)
     const read = await call("get_notebook_state", { buffer_id: 1 })
     expect(read.is_error).toBeUndefined()
-    const { cells } = JSON.parse(read.content)
-    expect(cells[0].chart_config.fit_x_axis_to_data).toBe(true)
+    const chartConfigOf = (response: { content: string }) =>
+      (
+        JSON.parse(response.content) as {
+          cells: { chart_config: Record<string, unknown> }[]
+        }
+      ).cells[0].chart_config
+    const chartConfig = chartConfigOf(read)
+    expect(chartConfig.fit_x_axis_to_data).toBe(true)
 
     // When the agent applies the chart it read, or omits the newer field.
-    const { chart_config: chartConfig } = cells[0]
     const apply = (config: unknown) =>
       call("apply_notebook_state", {
         buffer_id: 1,
@@ -2092,7 +2228,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
     expect(patch.is_error).toBeUndefined()
     const readOff = await call("get_notebook_state", { buffer_id: 1 })
-    expect(JSON.parse(readOff.content).cells[0].chart_config).toEqual({
+    expect(chartConfigOf(readOff)).toEqual({
       ...legacyConfig,
       fit_x_axis_to_data: false,
     })
@@ -2202,7 +2338,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         buffer_id: 1,
         layout_mode: null,
         maximized_cell_id: null,
-        variables,
+        variables: variables.map((v) => ({ ...v, authored: true })),
         cells: [{ value: "SELECT @x FROM trades WHERE ts > @from_ts" }],
       },
       makeClient(),
@@ -2211,7 +2347,9 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
     // Then they are written to settings
-    expect(a.state.parts.settings.variables).toEqual(variables)
+    expect(a.state.parts.settings.variables).toEqual(
+      variables.map((variable) => ({ ...variable, valueAuthored: true })),
+    )
 
     // null preserves the notebook's existing variables.
     const b = mountLive(1, [], {
@@ -2315,6 +2453,172 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       const parsed = JSON.parse(res.content) as { error_code: string }
       expect(parsed.error_code).toBe("validation")
     }
+  })
+
+  it.each([
+    "rejected replacement",
+    "valid replacement",
+    "preserved value",
+  ] as const)(
+    "applies Read-off variable validation for a %s",
+    async (scenario) => {
+      // Given a saved variable and a validator that returns details only readers may see
+      const saved = { name: "base", value: "42" }
+      const { state } = mountLive(1, [cell("original")], {
+        settings: { variables: [saved] },
+      })
+      const serverMessage = "Unexpected variable expression"
+      const reject = scenario === "rejected replacement"
+      const keep = scenario === "preserved value"
+      const validateSql = vi.fn((query: string) =>
+        reject
+          ? Promise.resolve({ query, position: 14, error: serverMessage })
+          : dqlValidator(),
+      )
+      const variables = [
+        { name: "base", value: keep ? null : reject ? "bad_value(1)" : "10" },
+        { name: "derived", value: "@base + 1" },
+      ]
+
+      // When an agent without Read applies the settings
+      const result = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables,
+          cells: [{ value: "SELECT @derived", view: "editor" }],
+        },
+        makeClient(),
+        noopStatus,
+        { ...ALL_GRANTED, read: false },
+        validateSql,
+      )
+
+      // Then independent replacements reach validation. A failure never writes
+      // or exposes the server diagnostic.
+      const declarations = validateSql.mock.calls.flatMap(([sql]) =>
+        sql.startsWith("DECLARE") ? [sql] : [],
+      )
+      if (reject) {
+        expect(declarations).toEqual([
+          "DECLARE\n  @base := bad_value(1)\nSELECT 1",
+        ])
+        expect(result.is_error).toBe(true)
+        expect(result.content).not.toContain(serverMessage)
+        expect(result.content).toContain(READ_DETAILS_WITHHELD)
+        expect(state.parts.settings.variables).toEqual([saved])
+        expect(state.parts.cells.map(({ id }) => id)).toEqual(["original"])
+      } else {
+        expect(declarations).toEqual(
+          keep
+            ? []
+            : [
+                "DECLARE\n  @base := 10\nSELECT 1",
+                "DECLARE\n  @base := 10,\n  @derived := @base + 1\nSELECT 1",
+              ],
+        )
+        expect(result.is_error).not.toBe(true)
+        if (keep) {
+          expect(JSON.parse(result.content)).toMatchObject({
+            variables_not_validated: ["derived"],
+          })
+        } else {
+          expect(JSON.parse(result.content)).not.toHaveProperty(
+            "variables_not_validated",
+          )
+        }
+        expect(state.parts.settings.variables).toEqual([
+          { name: "base", value: keep ? "42" : "10" },
+          { name: "derived", value: "@base + 1" },
+        ])
+      }
+    },
+  )
+
+  it("rejects an invalid independent variable next to a preserved binding without Read", async () => {
+    // Given an existing binding, one dependent expression and one invalid independent expression.
+    const saved = { name: "base", value: "42" }
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((query: string) =>
+      Promise.resolve({
+        query,
+        position: 14,
+        error: "Example variable diagnostic",
+      }),
+    )
+
+    // When a Schema-only agent submits the changes.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [
+          { name: "base", value: null },
+          { name: "derived", value: "@base + 1" },
+          { name: "standalone", value: "unknown_measure(1)" },
+        ],
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then QuestDB checks only the independent expression, and nothing is saved.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @standalone := unknown_measure(1)\nSELECT 1"],
+    ])
+    expect(result.is_error).toBe(true)
+    expect(result.content).toContain(READ_DETAILS_WITHHELD)
+    expect(result.content).not.toContain("Example variable diagnostic")
+    expect(state.parts.settings.variables).toEqual([saved])
+  })
+
+  it("reports every written variable with a direct or indirect dependency on a kept value", async () => {
+    // Given dependent expressions and an independent chain with a quoted @name.
+    const saved = { name: "base", value: "42" }
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((_query: string) => dqlValidator())
+    const variables = [
+      { name: "base", value: null },
+      { name: "derived", value: "@BASE + 1" },
+      { name: "indirect", value: "@derived + 1" },
+      { name: "literal", value: "'@base'" },
+      { name: "copy", value: "@literal" },
+    ]
+
+    // When a Schema-only agent saves the complete variable list.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables,
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then only the independent prefix reaches QuestDB and the reply identifies the skipped checks.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @literal := '@base'\nSELECT 1"],
+      ["DECLARE\n  @literal := '@base',\n  @copy := @literal\nSELECT 1"],
+    ])
+    expect(result.is_error).not.toBe(true)
+    expect(JSON.parse(result.content)).toMatchObject({
+      variables_not_validated: ["derived", "indirect"],
+    })
+    expect(state.parts.settings.variables).toEqual([
+      saved,
+      ...variables.slice(1),
+    ])
   })
 
   it("apply_notebook_state rejects multi-assignment value injection before validateSql", async () => {
@@ -3140,6 +3444,47 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellById(state, "c")?.mode).toBeUndefined()
   })
 
+  it("describes an unavailable validator without asking for Read", async () => {
+    // Given a draw cell and an unavailable QuestDB validation endpoint
+    const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
+    const quest = new Client()
+    vi.spyOn(quest, "validateQuery").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    )
+    const client = createModelToolsClient(quest)
+    const permissions = { grantSchemaAccess: true, read: false, write: false }
+
+    // When a write checks the edited SQL and the standalone validator is called
+    const update = await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT 2" },
+      client,
+      noopStatus,
+      permissions,
+      client.validateSqlRaw,
+    )
+    const validate = await dispatchTool(
+      "validate_query",
+      { query: "SELECT 2" },
+      client,
+      noopStatus,
+      permissions,
+      client.validateSqlRaw,
+    )
+
+    // Then each reply identifies the request failure and leaves the cell alone
+    expect(update.is_error).toBe(true)
+    expect(update.content).toContain("QuestDB validation request failed")
+    expect(validate.is_error).toBe(true)
+    const { error_code, message } = JSON.parse(validate.content) as {
+      error_code: string
+      message: string
+    }
+    expect(error_code).toBe("validation_unavailable")
+    expect(message).toContain("QuestDB validation request failed")
+    expect(cellById(state, "c")?.value).toBe("SELECT 1")
+  })
+
   it("denies update_cell on a draw cell when new SQL contains DDL/DML, even with write granted", async () => {
     mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
     const res = await dispatchTool(
@@ -3272,7 +3617,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("allows add_cell with run=true and SELECT when read and write are both denied", async () => {
-    mountLive(1)
+    const { runCell } = mountLive(1)
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1", run: true },
@@ -3286,8 +3631,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       }),
     )
     expect(res.is_error).toBeFalsy()
-    const parsed = JSON.parse(res.content) as { ran?: boolean }
-    expect(parsed.ran).toBe(true)
+    expect(runCell).toHaveBeenCalledOnce()
+    expect(JSON.parse(res.content)).toMatchObject({
+      read_withheld: READ_DETAILS_WITHHELD,
+    })
+    expect(JSON.parse(res.content)).not.toHaveProperty("ran")
   })
 
   it("skips add_cell run when the cell contains DDL/DML — the cell is still added", async () => {
