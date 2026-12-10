@@ -101,10 +101,16 @@ describe("Hourly usage telemetry", () => {
             dataset: [["instance-id", true, "9.0.0", "linux", "docker"]],
             count: 1,
           })
+        // The newest row was created a second ago. As for every console
+        // query (src=con), QuestDB returns the LONG as a string.
+        const createdMicros = `${Date.now() - 1000}000`
+        if (sql?.includes("max(created)"))
+          return Response.json({
+            columns: [{ name: "max(created)::long", type: "LONG" }],
+            dataset: [[createdMicros]],
+            count: 1,
+          })
         if (sql?.includes("with tel as")) {
-          // The newest row was created just now. As for every console
-          // query (src=con), QuestDB returns the LONG as a string.
-          const createdMicros = `${Date.now()}123`
           servedCreated.push(createdMicros)
           return Response.json({
             columns: [
@@ -142,10 +148,14 @@ describe("Hourly usage telemetry", () => {
     const epic = createEpicMiddleware<StoreAction, StoreAction, StoreShape>()
     const store = createStore(rootReducer, undefined, applyMiddleware(epic))
     epic.run((...args) => rootEpic(...args).pipe(takeUntil(stopEpics)))
-    const usageCursors = () =>
+    const usageWindows = () =>
       requests
         .filter((request) => request.sql?.includes("with tel as"))
-        .map(({ sql }) => /created > '([^']+)'/.exec(sql ?? "")?.[1])
+        .map(({ sql }) =>
+          /created > '([^']+)' and created <= '([^']+)'/
+            .exec(sql ?? "")
+            ?.slice(1),
+        )
     const adds = () => requests.filter((request) => request.path === "/add")
 
     // When the console loads and stays open for three hours
@@ -166,20 +176,20 @@ describe("Hourly usage telemetry", () => {
         await vi.advanceTimersByTimeAsync(HOUR)
       })
 
-    // Then every hour sends what was created after the previous batch:
-    // the next query starts after the last row sent, rounded up to the
-    // millisecond.
+    // Then every hour sends the rows up to the newest one, and the next
+    // batch starts after it
     expect(adds()).toHaveLength(4)
     expect(adds().map(({ body }) => body.dataset)).toEqual(
       servedCreated.map((created) => [[created, 1, 2]]),
     )
-    expect(usageCursors()).toEqual([
-      "2026-12-10T09:00:00.000Z",
-      ...servedCreated
-        .slice(0, 3)
-        .map((created) =>
-          new Date(Math.ceil(Number(created) / 1000)).toISOString(),
-        ),
-    ])
+    const batchEnds = servedCreated.map((created) =>
+      new Date(Number(created) / 1000).toISOString(),
+    )
+    expect(usageWindows()).toEqual(
+      batchEnds.map((end, hour) => [
+        hour === 0 ? "2026-12-10T09:00:00.000Z" : batchEnds[hour - 1],
+        end,
+      ]),
+    )
   })
 })
