@@ -209,8 +209,12 @@ describe("agent Read projection", () => {
         { grantSchemaAccess: true, read, write: false },
         dqlValidator,
       )
-    expect((await call(false)).content).not.toContain(diagnostic)
-    expect((await call(false)).content).toContain("Read permission")
+    const restricted = await call(false)
+    expect(restricted.is_error).toBeFalsy()
+    expect(JSON.parse(restricted.content)).toEqual({
+      valid: false,
+      read_withheld: READ_DETAILS_WITHHELD,
+    })
     expect(JSON.parse((await call(true)).content)).toEqual({
       valid: false,
       error: diagnostic,

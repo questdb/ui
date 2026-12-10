@@ -6,6 +6,7 @@ import {
   readResult,
   runDenialForAgent,
   tableDetailsForAgent,
+  toolExecutionErrorForAgent,
   VALIDATION_REQUEST_FAILED,
 } from "./agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
@@ -287,7 +288,21 @@ const routeNotebookResponse = async <T>(
     const message = e instanceof Error ? e.message : String(e)
     return {
       is_error: true,
-      content: diagnosticForAgent(canRead, `Tool execution error: ${message}`),
+      content: toolExecutionErrorForAgent(canRead, message),
+    }
+  }
+}
+
+const documentationReply = async (
+  load: () => Promise<string>,
+): Promise<DispatchOutput> => {
+  try {
+    return { content: await load() }
+  } catch {
+    return {
+      content:
+        "QuestDB documentation request failed. Check the connection and retry.",
+      is_error: true,
     }
   }
 }
@@ -587,21 +602,21 @@ const dispatchToolInner = async (
         const result = await validateRequest(() =>
           modelToolsClient.validateQuery(query),
         )
-        if (!perms.read && !result.valid) {
-          if (result.requestFailed) throw validationUnavailable()
-          return readDenied()
+        if (result.valid)
+          return { content: JSON.stringify({ valid: true }, null, 2) }
+        if (result.requestFailed) throw validationUnavailable()
+
+        // Read gates the diagnostic, while validation itself is available.
+        const details = perms.read
+          ? { error: result.error, position: result.position }
+          : readNotice(false)
+        return {
+          content: JSON.stringify({ valid: false, ...details }, null, 2),
         }
-        const content = {
-          valid: result.valid,
-          error: result.valid ? undefined : result.error,
-          position: result.valid ? undefined : result.position,
-        }
-        return { content: JSON.stringify(content, null, 2) }
       }
       case "get_questdb_toc": {
         setStatus(AIOperationStatus.RetrievingDocumentation)
-        const tocContent = await getQuestDBTableOfContents()
-        return { content: tocContent }
+        return documentationReply(getQuestDBTableOfContents)
       }
       case "get_questdb_documentation": {
         const { category, items } =
@@ -618,11 +633,9 @@ const dispatchToolInner = async (
         } else {
           setStatus(AIOperationStatus.InvestigatingDocs)
         }
-        const documentation = await getSpecificDocumentation(
-          category as DocCategory,
-          items,
+        return documentationReply(() =>
+          getSpecificDocumentation(category as DocCategory, items),
         )
-        return { content: documentation }
       }
 
       case "create_notebook": {
@@ -1743,9 +1756,9 @@ const dispatchToolInner = async (
       return notebookToolErrorResult(error, perms.read)
     }
     return {
-      content: diagnosticForAgent(
+      content: toolExecutionErrorForAgent(
         perms.read,
-        `Tool execution error: ${error instanceof Error ? error.message : "Unknown error"}`,
+        error instanceof Error ? error.message : "Unknown error",
       ),
       is_error: true,
     }

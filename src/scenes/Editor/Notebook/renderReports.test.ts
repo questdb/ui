@@ -5,6 +5,7 @@ import { CHART_TYPES, VISUAL_TYPES } from "./CellChart/chartTypes"
 import type { NotebookCell } from "../../../store/notebook"
 import { serializeCell } from "../../../utils/ai/notebookSnapshot"
 import { clearRenderReport, setRenderReport } from "./renderReports"
+import type { DrawStatus } from "./drawOutcome"
 
 const BUFFER_ID = 7
 
@@ -103,21 +104,34 @@ describe("render report on the agent wire", () => {
         },
       }
       const before = getCell(target, false)
-      setRenderReport(BUFFER_ID, cell.id, {
-        kind,
-        status: "drawn",
-        drawn,
-        problems: [
-          { severity: "warning", message: "Example runtime notice" },
-          {
-            severity: "error",
-            message: "Example runtime diagnostic",
-            structural: true,
-          },
-        ],
-      })
-      // When the reader receives a new frame, only Read can observe what changed
-      expect(getCell(target, false)).toEqual(before)
+      const states = [
+        "waiting",
+        "blocked",
+        "cancelled",
+        "failed",
+        "empty",
+        "refused",
+        "drawn",
+      ] as const satisfies readonly DrawStatus[]
+
+      // When the configured chart reaches each state with a renderer report.
+      for (const status of states) {
+        setRenderReport(BUFFER_ID, cell.id, {
+          kind,
+          status,
+          drawn: status === "drawn" ? drawn : {},
+          problems: [
+            { severity: "warning", message: "Example runtime notice" },
+            {
+              severity: "error",
+              message: "Example runtime diagnostic",
+              structural: true,
+            },
+          ],
+        })
+        // Then only an agent with Read can observe which state was reached.
+        expect(getCell(target, false), status).toEqual(before)
+      }
       expect(before).toEqual({
         kind,
         read_withheld: READ_DETAILS_WITHHELD,

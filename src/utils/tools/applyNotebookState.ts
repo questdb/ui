@@ -1,6 +1,7 @@
 import {
   autoRunSkipNoteForAgent,
   diagnosticForAgent,
+  toolExecutionErrorForAgent,
   readNotice,
   readResult,
   runDenialForAgent,
@@ -586,7 +587,6 @@ export const dispatchApplyNotebookState = async (
         return cell
       }),
       ...(notebook_mode != null && { notebookMode: notebook_mode }),
-      ...(chart_sync ? { chartSync: parseChartSync(chart_sync) } : {}),
     }
   } catch (e) {
     if (e instanceof WireError) return validationError(e.message)
@@ -605,6 +605,10 @@ export const dispatchApplyNotebookState = async (
         variables == null
           ? undefined
           : agentVariableAssignments(variables, settings.variables),
+      ...(chart_sync &&
+      (chart_sync.crosshair != null || chart_sync.zoom != null)
+        ? { chartSync: parseChartSync(chart_sync, settings.chartSync) }
+        : {}),
       cells: request.cells.map((cell, index) => {
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
@@ -813,10 +817,7 @@ export const dispatchApplyNotebookState = async (
     const message = e instanceof Error ? e.message : String(e)
     return {
       is_error: true,
-      content: diagnosticForAgent(
-        perms.read,
-        `Tool execution error: ${message}`,
-      ),
+      content: toolExecutionErrorForAgent(perms.read, message),
     }
   }
 }

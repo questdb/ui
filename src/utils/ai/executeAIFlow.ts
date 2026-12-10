@@ -300,7 +300,7 @@ function buildFlowSpecificUserMessage(
       return {
         displayType: "fix_request",
         sql: queryText,
-        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n. ${canRead ? "Use validate_query to inspect validation diagnostics." : READ_DETAILS_WITHHELD}`,
+        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n${canRead ? "Use validate_query to inspect validation diagnostics." : `Use validate_query to check whether the revision is valid. ${READ_DETAILS_WITHHELD}`}`,
       }
     }
 

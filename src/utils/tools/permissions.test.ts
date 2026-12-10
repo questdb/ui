@@ -502,6 +502,8 @@ describe("resolveRunBarrier — the runner's pre-launch gate", () => {
     expect(out.action).toBe("denied")
     if (out.action === "denied") {
       expect(out.reason).toMatch(/could not classify/)
+      expect(out.reason).not.toContain("PERMISSION_DENIED")
+      expect(out.reason).toContain("Check the connection to QuestDB")
       expect(out.code).toBe("classify_failed")
     }
   })

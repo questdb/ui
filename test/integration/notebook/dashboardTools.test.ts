@@ -41,7 +41,12 @@ import {
   clearStatementClassCache,
   type RunCellGate,
 } from "../../../src/utils/tools/permissions"
-import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
+import type {
+  Table,
+  ValidateQueryResult,
+} from "../../../src/utils/questdb/types"
+import { ALL_DEFINITIONS } from "../../../src/utils/tools/tools"
+import { getBufferActionSeq } from "../../../src/utils/notebooks/notebookAIBridge"
 
 const cell = (
   id: string,
@@ -264,6 +269,354 @@ const mcpClient = (permissions: Permissions) => {
 
 const parsed = (result: { content: string }) =>
   JSON.parse(result.content) as Record<string, unknown>
+
+const NOTEBOOK = { buffer_id: 1 }
+const CELL = { ...NOTEBOOK, cell_id: "c" }
+const READING_SQL = "SELECT reading FROM measurements"
+const validationArgs = { query: READING_SQL }
+
+// Each public tool gets a valid call so a schema rejection cannot stand in
+// for testing the handler. The registered catalog drives the cases below.
+const readOffInputs: Record<string, Record<string, unknown>> = {
+  get_tables: {},
+  get_table_schema: { table_name: "measurements" },
+  get_table_details: { table_name: "measurements" },
+  suggest_query: validationArgs,
+  validate_query: validationArgs,
+  get_questdb_toc: {},
+  get_questdb_documentation: { category: "functions", items: ["abs"] },
+  create_notebook: { label: "New notebook" },
+  activate_notebook: NOTEBOOK,
+  duplicate_notebook: NOTEBOOK,
+  archive_tab: NOTEBOOK,
+  delete_notebook: NOTEBOOK,
+  delete_tab: NOTEBOOK,
+  restore_tab: NOTEBOOK,
+  activate_tab: NOTEBOOK,
+  rename_tab: { ...NOTEBOOK, label: "Renamed notebook" },
+  list_cells: NOTEBOOK,
+  get_cell: { ...CELL, get_full_content: true },
+  get_notebook_state: NOTEBOOK,
+  add_cell: { ...NOTEBOOK, sql: READING_SQL, run: true },
+  update_cell: { ...CELL, value: "SELECT reading * 2 FROM measurements" },
+  delete_cell: CELL,
+  move_cell_up: { ...CELL, cell_id: "next" },
+  move_cell_down: CELL,
+  duplicate_cell: CELL,
+  run_cell: CELL,
+  set_layout_mode: { ...NOTEBOOK, mode: "grid" },
+  set_cell_layout: { ...CELL, x: 0, y: 0, w: 6 },
+  set_cell_dimensions: { ...CELL, editor_height: 150, result_height: 300 },
+  set_cell_mode: { ...CELL, mode: "draw" },
+  set_cell_chart_config: { ...CELL, horizontal: true },
+  set_cell_highlight_config: {
+    ...CELL,
+    highlight_config: { identity_columns: ["reading"], rules: [] },
+  },
+  get_cell_image: CELL,
+  set_cell_visual: {
+    ...CELL,
+    visual: { type: "stat", columns: { value: "reading" } },
+  },
+  set_cell_custom_chart: {
+    ...CELL,
+    option_json: JSON.stringify({
+      dataset: { id: "q0" },
+      xAxis: {},
+      yAxis: {},
+      series: [
+        {
+          type: "line",
+          datasetId: "q0",
+          encode: { x: "reading", y: "reading" },
+        },
+      ],
+    }),
+  },
+  set_cell_formats: { ...CELL, formats: [] },
+  set_cell_interactions: {
+    ...CELL,
+    click: { variable: "reading", column: "reading" },
+  },
+  set_notebook_chart_sync: { ...NOTEBOOK, crosshair: "tooltip", zoom: true },
+  set_cell_autorefresh: { ...CELL, value: "5s" },
+  set_notebook_autorefresh: {
+    ...NOTEBOOK,
+    value: "5s",
+    reset_cell_overrides: false,
+  },
+  set_cell_name: { ...CELL, name: "Measurements" },
+  apply_notebook_state: {
+    ...NOTEBOOK,
+    cells: [{ id: "c", value: READING_SQL, mode: "run" }],
+  },
+  set_cell_maximized: CELL,
+  set_notebook_mode: { ...NOTEBOOK, mode: "preview" },
+  run_query: { sql: READING_SQL, limit: 10 },
+  get_workspace_state: { include_user_events: true },
+  get_recent_user_actions: {},
+}
+
+const resultFixtures = [
+  { state: "full", values: [9123451], marker: "example diagnostic A" },
+  { state: "full", values: [9234562, 9234563], marker: "example diagnostic B" },
+  { state: "empty", values: [], marker: "example empty" },
+  { state: "error", values: [], marker: "example run error" },
+] as const
+
+const mountReadOffFixture = async (
+  fixture: (typeof resultFixtures)[number],
+) => {
+  const { state, marker, values } = fixture
+  const dataset = values.map((value) => [value])
+  const results = [
+    state === "error"
+      ? { type: "error" as const, query: READING_SQL, error: marker }
+      : {
+          type: "dql" as const,
+          query: READING_SQL,
+          columns: [{ name: "reading", type: "INT" }],
+          dataset,
+          count: dataset.length,
+        },
+  ]
+  const status: "error" | "success" = state === "error" ? "error" : "success"
+  const runCell = mountLive(
+    1,
+    [
+      cell("c", READING_SQL, {
+        result: { results, timestamp: 1, activeResultIndex: 0 },
+        lastRunStatus: status,
+        ...(state === "error" && { lastRunError: marker }),
+      }),
+      cell("next", "SELECT 2", { position: 1 }),
+    ],
+    {
+      runCell: () =>
+        Promise.resolve({
+          success: state !== "error",
+          queryCount: 1,
+          results: [marker, ...values.map(String)],
+        }),
+    },
+  ).runCell
+  await db.notebook_results.clear()
+  await saveCellSnapshot({
+    bufferId: 1,
+    cellId: "c",
+    results,
+    runToken: 1,
+    savedAt: 1,
+  })
+  const client = makeClient({
+    getTables: () => Promise.resolve([{ name: "measurements", type: "table" }]),
+    getTableSchema: () =>
+      Promise.resolve("CREATE TABLE measurements (reading INT)"),
+    getTableDetails: () =>
+      Promise.resolve({
+        table_name: "measurements",
+        table_row_count: BigInt(dataset.length),
+        table_max_timestamp: marker,
+      } as Table),
+    validateQuery: () =>
+      Promise.resolve({ valid: false, error: marker, position: values.length }),
+  })
+  return { client, runCell, status }
+}
+
+describe("Read-off responses across the tool catalog", () => {
+  const tools = [
+    ...ALL_DEFINITIONS,
+    { name: "delete_notebook", surfaces: ["mcp"], category: "free" },
+  ]
+
+  it("has a Read-off case for every public or compatibility tool", () => {
+    expect(Object.keys(readOffInputs).sort()).toEqual(
+      tools.map(({ name }) => name).sort(),
+    )
+  })
+
+  it.each(tools)(
+    "$name responds consistently across different query results",
+    async ({ name, surfaces, category }) => {
+      const args = readOffInputs[name]
+      const runWithoutRead = async (
+        surface: string,
+        permissions: Permissions,
+        fixture: (typeof resultFixtures)[number],
+      ) => {
+        const { client, runCell, status } = await mountReadOffFixture(fixture)
+        if (surface === "ai") {
+          const { content, is_error } = await dispatchTool(
+            name,
+            args,
+            client,
+            noopStatus,
+            permissions,
+            dqlValidator,
+          )
+          return {
+            content,
+            error: is_error === true,
+            ran: vi.mocked(runCell).mock.calls.length > 0,
+          }
+        }
+
+        const freshness = createNotebookFreshness()
+        freshness.recordRead(1, getBufferActionSeq(1))
+        const { content, isError } = await dispatchMCPTool(
+          {
+            v: EXPECTED_MCP_VERSION,
+            type: "tool_call",
+            requestId: name,
+            name,
+            arguments: args,
+            deadlineMs: 15000,
+          },
+          {
+            modelToolsClient: client,
+            freshness,
+            metaToolContext: {
+              getActiveBufferId: () => 1,
+              getWorkspace: () => null,
+              getDigest: () => ({
+                added: new Set(),
+                deleted: new Set(),
+                edited: new Set(),
+                ran: new Map([["c", status]]),
+                tabChanges: [],
+              }),
+            },
+            permissions: { get: () => permissions, consumeDirty: () => false },
+            validateSql: dqlValidator,
+          },
+        )
+        expect(content.every(({ type }) => type === "text")).toBe(true)
+        return {
+          content: content.map(textOf).join("\n"),
+          error: isError === true,
+          ran: vi.mocked(runCell).mock.calls.length > 0,
+        }
+      }
+
+      // Given public inputs and differing result values, counts and SQL outcomes.
+      const id = vi
+        .spyOn(crypto, "randomUUID")
+        .mockReturnValue("00000000-0000-4000-8000-000000000001")
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url
+          if (url.endsWith("/toc-list.json")) {
+            return Promise.resolve(
+              Response.json({ functions: ["abs"], operators: [], sql: [] }),
+            )
+          }
+          if (url.endsWith("/functions-docs.json")) {
+            return Promise.resolve(
+              Response.json([
+                {
+                  path: "abs",
+                  title: "abs",
+                  headers: [],
+                  url: "https://docs.invalid/abs.md",
+                },
+              ]),
+            )
+          }
+          return Promise.resolve(new Response("# abs"))
+        })
+      try {
+        for (const surface of surfaces) {
+          // When the tool is called with either grant that lacks Read.
+          for (const permissions of [
+            SCHEMA_ONLY,
+            { ...SCHEMA_ONLY, grantSchemaAccess: false },
+          ]) {
+            const deny =
+              name === "run_query" ||
+              name === "get_cell_image" ||
+              (category === "schema" && !permissions.grantSchemaAccess)
+            let expected: Awaited<ReturnType<typeof runWithoutRead>> | undefined
+            for (const fixture of resultFixtures) {
+              const reply = await runWithoutRead(surface, permissions, fixture)
+              const context = `${name} (${surface}, schema=${permissions.grantSchemaAccess}, ${fixture.state}): ${reply.content}`
+
+              // Then a genuine restriction denies the call. Otherwise it runs
+              // the ordinary handler without exposing result-derived differences.
+              expect(reply.error, context).toBe(deny)
+              expect(reply.content.includes("PERMISSION_DENIED"), context).toBe(
+                deny,
+              )
+              expect(reply.content, context).not.toContain(fixture.marker)
+              for (const value of fixture.values)
+                expect(reply.content, context).not.toContain(String(value))
+              if (name === "run_cell" || name === "add_cell")
+                expect(reply.ran, context).toBe(true)
+              if (expected) expect(reply, context).toEqual(expected)
+              else expected = reply
+            }
+          }
+        }
+      } finally {
+        id.mockRestore()
+        fetch.mockRestore()
+      }
+    },
+  )
+})
+
+it.each(["get_questdb_toc", "get_questdb_documentation"])(
+  "reports a public documentation request failure without asking for Read (%s)",
+  async (name) => {
+    // Given an unavailable documentation server.
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 503 }))
+    try {
+      // When a Schema-only agent requests public documentation.
+      const reply = await call(name, readOffInputs[name], SCHEMA_ONLY)
+
+      // Then the failure names the unavailable dependency and how to retry.
+      expect(reply).toEqual({
+        content:
+          "QuestDB documentation request failed. Check the connection and retry.",
+        is_error: true,
+      })
+    } finally {
+      fetch.mockRestore()
+    }
+  },
+)
+
+it.each(["get_table_schema", "create_notebook"])(
+  "keeps a tool failure intelligible when Read hides its details (%s)",
+  async (name) => {
+    // Given an operation that fails with a private diagnostic.
+    const fail = () => Promise.reject(new Error("Example backend diagnostic"))
+    const client = makeClient({ getTableSchema: fail, createNotebook: fail })
+
+    // When it fails through either the dispatcher or the notebook handler.
+    const reply = await dispatchTool(
+      name,
+      readOffInputs[name],
+      client,
+      noopStatus,
+      SCHEMA_ONLY,
+      dqlValidator,
+    )
+    // Then the outcome still says the tool failed.
+    expect(reply).toEqual({
+      content: `Tool execution failed. ${READ_DETAILS_WITHHELD}`,
+      is_error: true,
+    })
+  },
+)
 
 describe("dispatchTool — dashboard tools", () => {
   it.each([1, 55])(
@@ -1827,6 +2180,44 @@ describe("dispatchTool — dashboard tools", () => {
       }
       expect(cellById(state, "c")?.interactions?.click).toEqual(click)
       expect(cellById(state, "c")?.highlightConfig?.rules).toHaveLength(1)
+    },
+  )
+
+  it.each([
+    [
+      { crosshair: null, zoom: true },
+      { crosshair: "tooltip", zoom: true },
+    ],
+    [
+      { crosshair: "line", zoom: null },
+      { crosshair: "line", zoom: true },
+    ],
+    [
+      { crosshair: null, zoom: null },
+      { crosshair: "tooltip", zoom: true },
+    ],
+    [
+      { crosshair: "off", zoom: false },
+      { crosshair: "off", zoom: false },
+    ],
+  ])(
+    "applies only the non-null chart_sync settings from %j",
+    async (input, expected) => {
+      // Given a notebook with both kinds of time-chart links enabled
+      const { state } = mountLive(1, [cell("c")], {
+        settings: { chartSync: { crosshair: "tooltip", zoom: true } },
+      })
+
+      // When an agent applies the notebook and supplies a partial or explicit setting
+      const result = await call("apply_notebook_state", {
+        buffer_id: 1,
+        cells: [{ id: "c", preserve_value: true }],
+        chart_sync: input,
+      })
+
+      // Then each null field retains the live notebook's value
+      expect(result.is_error, result.content).toBeFalsy()
+      expect(state.parts.settings.chartSync).toEqual(expected)
     },
   )
 

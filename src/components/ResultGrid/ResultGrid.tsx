@@ -273,14 +273,16 @@ const GridCell = React.memo(function GridCell({
   )
 })
 
+type CellAction = { run: () => void; keepFocus: boolean }
+
 type Props = {
   dataSource: ResultGridDataSource
   maxColumnWidth: MaxColumnWidth
   // Formats by column name: text, colour thresholds and in-cell visuals.
   columnFormats?: ColumnFormats
-  // An action takes precedence over focusing the grid. Resolve it without
-  // side effects on mouse down, then resolve and run it on click or Enter.
-  cellAction?: (row: ResultGridRow, column: number) => (() => void) | undefined
+  // Resolve without side effects on mouse down, then run on click or Enter.
+  // A repeat selection may run an action while allowing normal grid focus.
+  cellAction?: (row: ResultGridRow, column: number) => CellAction | undefined
   // Shows a "Format column" button in each header (notebooks).
   onFormatColumn?: (column: string) => void
   runToken?: number // changes per run to reset focus/selection on the grid
@@ -708,7 +710,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     // A new page replaces getRow. Keep the click prop passed to every cell
     // stable while activation reads the current rows and column layout.
     const cellActionRef = useRef<
-      ((row: number, col: number) => (() => void) | undefined) | null
+      ((row: number, col: number) => CellAction | undefined) | null
     >(null)
     cellActionRef.current = cellAction
       ? (row, col) => {
@@ -718,7 +720,8 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
       : null
     const onCellMouseDown = useCallback(
       (row: number, col: number, event: React.MouseEvent) => {
-        if (event.button !== 0 || !cellActionRef.current?.(row, col)) return
+        if (event.button !== 0 || !cellActionRef.current?.(row, col)?.keepFocus)
+          return
         event.preventDefault()
         event.stopPropagation()
       },
@@ -727,9 +730,9 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
     const onCellClick = useCallback(
       (row: number, col: number, event: React.MouseEvent) => {
         const action = cellActionRef.current?.(row, col)
-        if (action) {
+        if (action?.keepFocus) {
           event.stopPropagation()
-          action()
+          action.run()
           return
         }
         onGridCellClick(row, col)
@@ -739,6 +742,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
           !gridRef.current?.contains(document.activeElement)
         )
           gridRef.current?.focus({ preventScroll: true })
+        action?.run()
       },
       [onGridCellClick],
     )
@@ -861,7 +865,7 @@ export const ResultGrid = forwardRef<ResultGridHandle, Props>(
             colVisible &&
             active === `${gridId}-cell-${focusedCell.row}-${focusedCell.col}`
           )
-            cellActionRef.current(focusedCell.row, focusedCell.col)?.()
+            cellActionRef.current(focusedCell.row, focusedCell.col)?.run()
           return
         }
         onKeyDown(e)

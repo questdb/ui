@@ -139,8 +139,7 @@ const DIGEST_OWNING_TOOLS = new Set<string>([
 ])
 
 const buildPermissionsUpdatedBlock = (perms: Permissions): string =>
-  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}. ` +
-  `Operations not covered will be refused with PERMISSION_DENIED.]`
+  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}.]`
 
 const prependPermissionsNotice = (
   payload: ToolResultPayload,

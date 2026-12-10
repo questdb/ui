@@ -1,7 +1,11 @@
 import type { Table } from "../questdb/types"
 import type { RunDenialCode } from "./permissions"
 
-/** Agent output follows the source of the fact, including what controls its presence. */
+/**
+ * Agent output follows the source of the fact, including what controls its presence.
+ * Keep the outcome of an allowed operation and withhold its Read-gated details.
+ * A permission denial means the operation itself was refused.
+ */
 export const READ_DETAILS_WITHHELD =
   "Read permission is required to see query results and result-dependent details."
 
@@ -23,6 +27,11 @@ export const readDenied = () => ({
 
 export const diagnosticForAgent = (canRead: boolean, message: string) =>
   canRead ? message : READ_DETAILS_WITHHELD
+
+export const toolExecutionErrorForAgent = (canRead: boolean, detail: string) =>
+  canRead
+    ? `Tool execution error: ${detail}`
+    : `Tool execution failed. ${READ_DETAILS_WITHHELD}`
 
 export const VALIDATION_REQUEST_FAILED =
   "QuestDB validation request failed. Check the connection and retry."

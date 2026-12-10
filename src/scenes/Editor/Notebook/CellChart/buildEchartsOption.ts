@@ -33,7 +33,11 @@ import type {
   SeriesAxis,
   QueryChart,
 } from "./chartTypes"
-import { MAX_PARTITION_SERIES, classifyColumn } from "./inferChartConfig"
+import {
+  MAX_PARTITION_SERIES,
+  chartAxisRole,
+  classifyColumn,
+} from "./inferChartConfig"
 import type { ColorShape } from "../../../../types/styled"
 import { withAlpha } from "../../../../theme"
 import { escapeHtml } from "../../../../utils/escapeHtml"
@@ -234,6 +238,70 @@ const pointValue = (point: unknown): unknown =>
   typeof point === "object" && point !== null && "value" in point
     ? point.value
     : point
+
+const drawsTime = (value: unknown): boolean =>
+  typeof value === "string"
+    ? Number.isFinite(Date.parse(value))
+    : Number.isFinite(value)
+
+const drawsX = (value: unknown, mode: XMode | undefined): boolean =>
+  mode === "time"
+    ? drawsTime(value)
+    : Number.isFinite(value) ||
+      (mode === "category" && typeof value === "string")
+
+const drawsCartesianPoint = (value: unknown, mode: XMode): boolean =>
+  Array.isArray(value)
+    ? drawsX(value[0], mode) && Number.isFinite(value[1])
+    : mode === "category" && Number.isFinite(value)
+
+// The builders emit placeholder items for alignment, gaps and missing readings.
+// Count marks from their required coordinates before attaching guides.
+const drawsPresetMark = (
+  item: unknown,
+  seriesType: unknown,
+  queryType: ChartType,
+  mode?: XMode,
+): boolean => {
+  const value = pointValue(item)
+  switch (seriesType) {
+    case "pie":
+      return typeof value === "number" && Number.isFinite(value) && value >= 0
+    case "boxplot":
+      return (
+        Array.isArray(value) &&
+        value.length === 5 &&
+        value.every(Number.isFinite)
+      )
+    case "candlestick":
+      if (!Array.isArray(value)) return false
+      return mode === "category"
+        ? value.length === 4 && value.every(Number.isFinite)
+        : value.length === 5 &&
+            drawsX(value[0], mode) &&
+            value.slice(1).every(Number.isFinite)
+    case "heatmap":
+    case "custom":
+      if (queryType === "heatmap") return drawsHeatmapCell(item)
+      if (!Array.isArray(value)) return false
+      return mode === undefined
+        ? typeof value[0] === "string" &&
+            drawsTime(value[1]) &&
+            drawsTime(value[2])
+        : drawsX(value[0], mode) &&
+            Number.isFinite(value[1]) &&
+            Number.isFinite(value[2])
+    default:
+      return mode !== undefined && drawsCartesianPoint(value, mode)
+  }
+}
+
+type PresetMarks = { series: number; points: number; hasSeries: boolean }
+type RecordMarks = (
+  series: readonly ({ type?: unknown; data?: unknown } | null | undefined)[],
+  query: ResolvedQuery,
+  mode?: XMode,
+) => void
 
 const pickedPoint = (
   value: unknown,
@@ -683,13 +751,14 @@ const lineSymbolExtras = (
   seriesType: "line" | "bar" | "scatter",
   restingSymbol: string,
   data: unknown[],
+  mode: XMode,
 ): Record<string, unknown> => {
   if (seriesType !== "line") return {}
-  let values = 0
+  let previous = false
   for (const point of data) {
-    const y = Array.isArray(point) ? (point as unknown[])[1] : point
-    if (y !== null && y !== undefined && ++values >= 2)
-      return { showSymbol: false, symbol: restingSymbol }
+    const visible = drawsCartesianPoint(pointValue(point), mode)
+    if (visible && previous) return { showSymbol: false, symbol: restingSymbol }
+    previous = visible
   }
   return { showSymbol: true, symbol: LINE_SYMBOL }
 }
@@ -868,7 +937,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
           yAxisIndex,
           data,
           ...lineExtras,
-          ...lineSymbolExtras(seriesType, restingSymbol, data),
+          ...lineSymbolExtras(seriesType, restingSymbol, data, ctx.xMode),
           ...perfExtras,
           ...(scatter
             ? scatter.extras(
@@ -898,7 +967,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       yAxisIndex,
       data,
       ...lineExtras,
-      ...lineSymbolExtras(seriesType, restingSymbol, data),
+      ...lineSymbolExtras(seriesType, restingSymbol, data, ctx.xMode),
       ...perfExtras,
       ...(scatter
         ? scatter.extras(
@@ -1251,7 +1320,7 @@ const buildPieChartOption = (
     return withPick(
       {
         name,
-        value: value ?? 0,
+        value: value ?? (context.notebook ? NaN : 0),
         ...(context.notebook &&
           value !== null && {
             ...markReadings(exactReading(row[yIdx], q.columns[yIdx]?.type)),
@@ -1358,7 +1427,7 @@ export const spanLabel = (from: unknown, to: unknown): string => {
 }
 
 /** Whether a heatmap item draws its cell: a missing reading leaves a gap. */
-export const drawsHeatmapCell = (item: unknown): boolean =>
+const drawsHeatmapCell = (item: unknown): boolean =>
   Number.isFinite((item as { value?: unknown[] } | null)?.value?.[2])
 
 // Adjacent time slots meet along the row. Leave a fifth of each row
@@ -1843,6 +1912,7 @@ const buildPresetOption = (
   queries: ResolvedQuery[],
   { anchor, standalone, contributors }: PresetDrawing,
   context: ChartContext,
+  recordMarks?: RecordMarks,
 ): EChartsOption => {
   const chartText = { fontSize: CHART_FONT_SIZE }
   const axisLabel = { fontSize: CHART_FONT_SIZE, hideOverlap: true }
@@ -1857,27 +1927,13 @@ const buildPresetOption = (
 
   const single = queries.length === 1
   const anchorCol = anchor.columns.find((c) => c.name === anchor.xColumn)
-  const anchorRole = anchorCol ? classifyColumn(anchorCol) : "other"
+  const anchorRole = anchorCol ? chartAxisRole(anchorCol) : "other"
 
   const standaloneOption = (option: EChartsOption) => {
     const plotted = Array.isArray(option.series)
       ? option.series
       : [option.series]
-    if (
-      standalone &&
-      plotted.some((series) => {
-        const data = series && "data" in series ? series.data : undefined
-        return (
-          Array.isArray(data) &&
-          data.some((item) =>
-            standalone.type === "heatmap"
-              ? drawsHeatmapCell(item)
-              : item != null,
-          )
-        )
-      })
-    )
-      context.onPlottedQuery?.(standalone.index)
+    if (standalone) recordMarks?.(plotted, standalone)
     return option
   }
   if (standalone?.type === "pie")
@@ -1968,14 +2024,7 @@ const buildPresetOption = (
       applyNotebookSeriesColors(drawn, q, defaultColor, colors)
     if (drawn.length > 0) {
       plottedQueries.push(q)
-      if (
-        drawn.some(
-          (series) =>
-            Array.isArray(series.data) &&
-            series.data.some((item) => item != null),
-        )
-      )
-        context.onPlottedQuery?.(q.index)
+      recordMarks?.(drawn, q, xMode)
     }
     series.push(...drawn)
     if (context.notebook) for (const _series of drawn) slots.push(q.index)
@@ -2492,12 +2541,32 @@ export const buildPresetChart = (
     drawing.contributors,
     context.notebook === true,
   )
+  const marks: PresetMarks = { series: 0, points: 0, hasSeries: false }
+  const recordMarks: RecordMarks = (series, query, mode) => {
+    let points = 0
+    for (const item of series) {
+      if (!item) continue
+      marks.hasSeries = true
+      if (!Array.isArray(item.data)) continue
+      let count = 0
+      for (const value of item.data) {
+        if (drawsPresetMark(value, item.type, query.type, mode)) count++
+      }
+      if (count > 0) {
+        marks.series++
+        points += count
+      }
+    }
+    marks.points += points
+    if (points > 0) context.onPlottedQuery?.(query.index)
+  }
   const option = refusal
     ? { tooltip: { textStyle: { fontSize: CHART_FONT_SIZE } } }
-    : buildPresetOption(chart, queries, drawing, context)
+    : buildPresetOption(chart, queries, drawing, context, recordMarks)
   return {
     option: withPresetGuides(chart, option, context),
     refusal,
+    marks,
   }
 }
 

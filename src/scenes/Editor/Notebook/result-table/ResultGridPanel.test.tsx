@@ -869,8 +869,11 @@ describe("dashboard grid", () => {
       })
       await user.click(screen.getByText("west"))
 
-      // Then the repeat click focuses the row for keyboard navigation
-      expect(setVariableValues).toHaveBeenCalledTimes(1)
+      // Then the repeat click reaches the stale refresh path and focuses the row
+      expect(setVariableValues.mock.calls).toEqual([
+        [{ sel: "42" }],
+        [{ sel: "42" }],
+      ])
       expect(setFocusedCell).toHaveBeenCalledWith("desks")
       expect(grid).toHaveFocus()
       expect(screen.getByRole("gridcell", { name: "west" })).toHaveAttribute(
@@ -883,7 +886,7 @@ describe("dashboard grid", () => {
       setFocusedCell.mockClear()
       rerender(panel("missing"))
       await user.click(screen.getByText("east"))
-      expect(setVariableValues).toHaveBeenCalledTimes(1)
+      expect(setVariableValues).toHaveBeenCalledTimes(2)
       expect(setFocusedCell).toHaveBeenCalledWith("desks")
       expect(screen.getByRole("grid")).toHaveFocus()
     } finally {

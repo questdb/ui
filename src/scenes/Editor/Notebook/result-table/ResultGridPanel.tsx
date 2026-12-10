@@ -198,11 +198,13 @@ const ResultGridPanelInner: React.FC<Props> = ({
       const literal = pickLiteral(pickOf(0, [0], column), click.column, [
         { columns: data.columns, rows: [row] },
       ])
-      if (
-        literal !== undefined &&
-        findVariable(getVariables(), click.variable)?.value !== literal
-      )
-        return () => setVariableValues({ [click.variable]: literal })
+      if (literal === undefined) return
+      return {
+        keepFocus:
+          findVariable(getVariables(), click.variable)?.value !== literal,
+        // The provider treats a repeated value as a request to refresh stale dependents.
+        run: () => setVariableValues({ [click.variable]: literal }),
+      }
     }
   }, [interactions, data.columns, getVariables, setVariableValues])
   const saveViewport = useCallback(

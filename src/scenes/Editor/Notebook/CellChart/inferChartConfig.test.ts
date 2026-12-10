@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ColumnRole } from "./chartTypes"
+import { lightColors } from "../../../../theme"
+import { resolveDraw, successResults } from "../DrawCanvas/drawCanvasUtils"
+import { presetDraw } from "../DrawCanvas/presetOutcome"
 import {
   inferChartConfig,
   classifyColumn,
@@ -10,6 +13,269 @@ import {
 } from "./inferChartConfig"
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
+
+// Server result types and their roles in notebook chart inference.
+const SERVER_COLUMN_TYPES: { type: string; role: ColumnRole }[] = [
+  { type: "BOOLEAN", role: "categorical" },
+  { type: "BYTE", role: "numeric" },
+  { type: "SHORT", role: "numeric" },
+  { type: "CHAR", role: "categorical" },
+  { type: "INT", role: "numeric" },
+  { type: "LONG", role: "numeric" },
+  { type: "FLOAT", role: "numeric" },
+  { type: "DOUBLE", role: "numeric" },
+  { type: "DECIMAL", role: "numeric" },
+  { type: "DECIMAL(10,2)", role: "numeric" },
+  { type: "DECIMAL(18,0)", role: "numeric" },
+  { type: "DECIMAL(76,38)", role: "numeric" },
+  { type: "DATE", role: "temporal" },
+  { type: "TIMESTAMP", role: "temporal" },
+  { type: "TIMESTAMP_NS", role: "temporal" },
+  { type: "STRING", role: "categorical" },
+  { type: "VARCHAR", role: "categorical" },
+  { type: "SYMBOL", role: "categorical" },
+  { type: "UUID", role: "other" },
+  { type: "BINARY", role: "other" },
+  { type: "LONG256", role: "other" },
+  { type: "LONG128", role: "other" },
+  { type: "IPv4", role: "other" },
+  { type: "INTERVAL", role: "other" },
+  { type: "GEOHASH(8c)", role: "other" },
+  { type: "GEOHASH(5b)", role: "other" },
+  { type: "ARRAY", role: "other" },
+  { type: "DOUBLE[]", role: "other" },
+  { type: "DOUBLE[][]", role: "other" },
+  { type: "NULL", role: "other" },
+]
+
+const identifierExamples: Record<string, [string, string]> = {
+  UUID: [
+    "00000000-0000-0000-0000-000000000001",
+    "00000000-0000-0000-0000-000000000002",
+  ],
+  IPv4: ["192.0.2.1", "192.0.2.2"],
+  LONG128: ["0x1", "0x2"],
+  LONG256: ["0x1", "0x2"],
+  "GEOHASH(8c)": ["u09tvw0r", "u09tyw0r"],
+  "GEOHASH(5b)": ["u", "v"],
+}
+
+const exampleValues = ({ type, role }: (typeof SERVER_COLUMN_TYPES)[number]) =>
+  identifierExamples[type] ??
+  (role === "temporal"
+    ? ["2026-01-01T12:00:00Z", "2026-01-01T13:00:00Z"]
+    : role === "numeric"
+      ? [1, 2]
+      : type === "BOOLEAN"
+        ? [true, false]
+        : ["a", "b"])
+
+const shapeOf = (shape: typeof SERVER_COLUMN_TYPES) => {
+  const roles = (role: ColumnRole) =>
+    shape.filter((column) => column.role === role).length
+  const measures = roles("numeric")
+  const categories = roles("categorical")
+  if (!measures) return undefined
+  if (roles("temporal")) return "line"
+  if (categories === 1 && measures === 1) return "pie"
+  if (categories || shape.some(({ type }) => identifierExamples[type]))
+    return "bar"
+  if (measures >= 2) return "scatter"
+}
+
+const resolveShape = (
+  shape: typeof SERVER_COLUMN_TYPES,
+  state: "complete" | "gap" | "no readings" | "zero rows",
+) => {
+  const columns = shape.map(({ type }, index) => col(`c${index + 1}`, type))
+  const row = (index: number) =>
+    shape.map((column) => exampleValues(column)[index])
+  const dataset =
+    state === "zero rows"
+      ? []
+      : state === "no readings"
+        ? [row(0), row(1)].map((values) =>
+            values.map((value, index) =>
+              shape[index].role === "numeric" ? null : value,
+            ),
+          )
+        : state === "gap"
+          ? [row(0), shape.map(() => null), row(1)]
+          : [row(0), row(1)]
+  const result = {
+    type: "dql" as const,
+    query: `SELECT ${columns.map(({ name }) => name).join(", ")}`,
+    columns,
+    dataset,
+    count: dataset.length,
+  }
+  const results = successResults([result])
+  const resolution = resolveDraw([result.query], results, undefined)
+  const { outcome } = presetDraw({
+    results,
+    statementErrors: undefined,
+    resolution,
+    config: undefined,
+    formats: {},
+    context: { colors: lightColors },
+  })
+  return { outcome, query: resolution.renderQueries[0] }
+}
+
+const checkShape = (shape: typeof SERVER_COLUMN_TYPES) => {
+  const label = shape.map(({ type }) => type).join(" + ")
+  const expected = shapeOf(shape)
+  // Given each ordered shape with readings, a gap, missing measures, and zero rows.
+  for (const state of [
+    "complete",
+    "gap",
+    "no readings",
+    "zero rows",
+  ] as const) {
+    // When the chart goes through automatic mapping and the notebook draw path.
+    const { outcome, query } = resolveShape(shape, state)
+    const context = `${label}, ${state}`
+
+    // Then the status follows drawability, and every plotted measure is numeric.
+    if (state === "zero rows") {
+      expect(outcome.status, context).toBe("empty")
+    } else if (expected === undefined) {
+      expect(outcome.status, context).toBe("refused")
+    } else if (state === "no readings") {
+      expect(outcome.status, context).toBe("empty")
+    } else {
+      const measures = shape
+        .flatMap(({ role }, index) =>
+          role === "numeric" ? [`c${index + 1}`] : [],
+        )
+        .filter((name) => name !== query.xColumn)
+      expect(query.type, context).toBe(expected)
+      expect(query.yColumns, context).toEqual(measures)
+      const split =
+        expected === "line" &&
+        shape.filter(({ role }) => role === "categorical").length === 1
+      expect(outcome, context).toMatchObject({
+        status: "drawn",
+        drawn: {
+          series: (split ? 2 : 1) * measures.length,
+          points: 2 * measures.length,
+        },
+      })
+    }
+  }
+}
+
+describe("automatic notebook chart through the draw path", () => {
+  it.each(SERVER_COLUMN_TYPES)(
+    "draws or refuses $type paired with every SQL type",
+    (first) => {
+      for (const second of SERVER_COLUMN_TYPES) checkShape([first, second])
+    },
+  )
+
+  const tripleTypes = SERVER_COLUMN_TYPES.filter(({ type }) =>
+    ["DOUBLE", "TIMESTAMP_NS", "SYMBOL", "UUID", "BINARY"].includes(type),
+  )
+  it.each(tripleTypes)(
+    "draws or refuses $type in every ordered three-column role combination",
+    (first) => {
+      for (const second of tripleTypes) {
+        for (const third of tripleTypes) checkShape([first, second, third])
+      }
+    },
+  )
+
+  it.each([
+    {
+      key: "SYMBOL",
+      labels: ["east", "west"],
+      values: [-2, 3],
+      type: "bar",
+      status: "drawn",
+    },
+    {
+      key: "IPv4",
+      labels: ["192.0.2.1", "192.0.2.2"],
+      values: [null, null],
+      type: "bar",
+      status: "empty",
+    },
+    {
+      key: "DOUBLE",
+      labels: [1, 2],
+      values: [null, null],
+      type: "scatter",
+      status: "empty",
+    },
+    {
+      key: "TIMESTAMP",
+      labels: [null, null],
+      values: [1, 2],
+      type: "line",
+      status: "empty",
+    },
+  ])(
+    "reports $status for $key and $values",
+    ({ key, labels, values, type, status }) => {
+      // Given values unsuitable for pie, insufficient coordinates, or an unsupported axis
+      const result = {
+        type: "dql" as const,
+        query: "SELECT x, measurement",
+        columns: [col("x", key), col("measurement", "DOUBLE")],
+        dataset: labels.map((value, i) => [value, values[i]]),
+        count: labels.length,
+      }
+      // When the automatic chart is built
+      const resolution = resolveDraw([result.query], [result], undefined)
+      const { outcome } = presetDraw({
+        results: [result],
+        statementErrors: undefined,
+        resolution,
+        config: undefined,
+        formats: {},
+        context: { colors: lightColors },
+      })
+      // Then the builder chooses a suitable shape or describes the absence of marks
+      expect(resolution.renderQueries[0].type).toBe(type)
+      expect(outcome.status).toBe(status)
+      if (outcome.status !== "drawn") expect(outcome.message).not.toBe("")
+    },
+  )
+})
+
+it("counts only complete candles in an inferred OHLC chart", () => {
+  // Given OHLC results with one complete row and one missing a high.
+  const result = {
+    type: "dql" as const,
+    query: "SELECT ts, open, high, low, close",
+    columns: [
+      col("ts", "TIMESTAMP"),
+      ...["open", "high", "low", "close"].map((name) => col(name, "DOUBLE")),
+    ],
+    dataset: [
+      ["2026-01-01T12:00:00Z", 1, 4, 1, 3],
+      ["2026-01-01T13:00:00Z", 2, null, 2, 4],
+    ],
+    count: 2,
+  }
+  // When the notebook builds the chart and its draw report.
+  const resolution = resolveDraw([result.query], [result], undefined)
+  const { outcome } = presetDraw({
+    results: [result],
+    statementErrors: undefined,
+    resolution,
+    config: undefined,
+    formats: {},
+    context: { colors: lightColors },
+  })
+
+  // Then a missing coordinate does not count as a candle.
+  expect(resolution.renderQueries[0].type).toBe("candlestick")
+  expect(outcome).toMatchObject({
+    status: "drawn",
+    drawn: { series: 1, points: 1 },
+  })
+})
 
 describe("availableChartTypes", () => {
   it("offers step types alongside line/area for temporal + numeric", () => {
@@ -72,40 +338,6 @@ describe("availableChartTypes", () => {
     )
   })
 })
-
-// Server result types and their roles in notebook chart inference.
-const SERVER_COLUMN_TYPES: { type: string; role: ColumnRole }[] = [
-  { type: "BOOLEAN", role: "categorical" },
-  { type: "BYTE", role: "numeric" },
-  { type: "SHORT", role: "numeric" },
-  { type: "CHAR", role: "categorical" },
-  { type: "INT", role: "numeric" },
-  { type: "LONG", role: "numeric" },
-  { type: "FLOAT", role: "numeric" },
-  { type: "DOUBLE", role: "numeric" },
-  { type: "DECIMAL", role: "numeric" },
-  { type: "DECIMAL(10,2)", role: "numeric" },
-  { type: "DECIMAL(18,0)", role: "numeric" },
-  { type: "DECIMAL(76,38)", role: "numeric" },
-  { type: "DATE", role: "temporal" },
-  { type: "TIMESTAMP", role: "temporal" },
-  { type: "TIMESTAMP_NS", role: "temporal" },
-  { type: "STRING", role: "categorical" },
-  { type: "VARCHAR", role: "categorical" },
-  { type: "SYMBOL", role: "categorical" },
-  { type: "UUID", role: "other" },
-  { type: "BINARY", role: "other" },
-  { type: "LONG256", role: "other" },
-  { type: "LONG128", role: "other" },
-  { type: "IPv4", role: "other" },
-  { type: "INTERVAL", role: "other" },
-  { type: "GEOHASH(8c)", role: "other" },
-  { type: "GEOHASH(5b)", role: "other" },
-  { type: "ARRAY", role: "other" },
-  { type: "DOUBLE[]", role: "other" },
-  { type: "DOUBLE[][]", role: "other" },
-  { type: "NULL", role: "other" },
-]
 
 describe("classifyColumn", () => {
   it.each(SERVER_COLUMN_TYPES)(

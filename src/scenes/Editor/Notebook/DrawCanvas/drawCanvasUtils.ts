@@ -26,7 +26,7 @@ import {
   type ResolvedQuery,
 } from "../CellChart/buildEchartsOption"
 import {
-  classifyColumn,
+  chartAxisRole,
   findOhlc,
   groupColumns,
   guessRoleColumns,
@@ -220,7 +220,7 @@ export type DrawResolution = {
 
 export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
   const col = columns[columnIndexOf(columns, name)]
-  return col ? classifyColumn(col) : "other"
+  return col ? chartAxisRole(col) : "other"
 }
 
 export const sharesXAxis = (anchor: ColumnRole, role: ColumnRole): boolean =>

@@ -51,10 +51,10 @@ export const denyReasonForReadSql = (): string =>
   "Ask the user to grant it in the QuestDB console (footer → MCP popover or AI Assistant settings)."
 
 const denyReasonNoSql = (tool: string): string =>
-  `PERMISSION_DENIED: tool '${tool}' requires a non-empty 'sql' argument.`
+  `VALIDATION_ERROR: tool '${tool}' requires a non-empty 'sql' argument.`
 
 export const denyReasonUnresolvedSql = (tool: string): string =>
-  `PERMISSION_DENIED: could not resolve SQL for tool '${tool}'. ` +
+  `SQL_UNAVAILABLE: could not resolve SQL for tool '${tool}'. ` +
   "Retry after refreshing notebook state; refusing to execute because the SQL cannot be classified safely."
 
 export const denyReasonForDrawWrite = (queryType: string): string =>
@@ -68,8 +68,8 @@ export const denyReasonFailClosedClassify = (
   context === "draw"
     ? `Cannot classify cell SQL (validate request failed: ${message}). ` +
       "Refusing to draw until the query can be classified safely."
-    : `PERMISSION_DENIED: could not classify SQL (validate request failed: ${message}). ` +
-      "Treating as a write to be safe; ask the user to grant 'write' or fix connectivity to QuestDB."
+    : `VALIDATION_UNAVAILABLE: could not classify SQL (validate request failed: ${message}). ` +
+      "The SQL was not executed. Check the connection to QuestDB and retry."
 
 export const checkToolPermission = (
   tool: string,
@@ -84,7 +84,7 @@ export const checkToolPermission = (
   }
   return {
     granted: false,
-    reason: `PERMISSION_DENIED: tool '${tool}' requires SQL classification but was checked as a plain tool.`,
+    reason: `VALIDATION_UNAVAILABLE: tool '${tool}' requires SQL classification but was checked as a plain tool.`,
   }
 }
 

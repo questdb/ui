@@ -600,15 +600,16 @@ export const parseEvents = (wire: EventsWire): EventColumns => {
 
 // ── Chart sync ─────────────────────────────────────────────────────────────
 
-export const parseChartSync = (wire: {
-  crosshair?: string | null
-  zoom?: boolean | null
-}): ChartSync => {
-  const crosshair =
-    wire.crosshair === "line" || wire.crosshair === "tooltip"
-      ? wire.crosshair
-      : "off"
-  return { crosshair, zoom: wire.zoom === true }
+export const parseChartSync = (
+  wire: { crosshair?: string | null; zoom?: boolean | null },
+  saved?: ChartSync,
+): ChartSync => {
+  const crosshair = wire.crosshair ?? saved?.crosshair
+  return {
+    crosshair:
+      crosshair === "line" || crosshair === "tooltip" ? crosshair : "off",
+    zoom: wire.zoom ?? saved?.zoom ?? false,
+  }
 }
 
 /** The dashboard fields of a cell, for get_cell and the notebook snapshot. */

@@ -359,6 +359,36 @@ describe("resolveDraw — unresolved statements use a null slot, not an inert co
   })
 })
 
+it("shares a categorical axis between inferred identifier and text queries", () => {
+  // Given a UUID dimension and a string dimension in two enabled queries.
+  const result = (query: string, type: string, dimension: string) =>
+    dql(
+      [
+        { name: "dimension", type },
+        { name: "price", type: "DOUBLE" },
+      ],
+      [
+        [dimension, 1],
+        [dimension, 2],
+      ],
+      query,
+    )
+  const results = [
+    result("q1", "UUID", "00000000-0000-0000-0000-000000000001"),
+    result("q2", "STRING", "station"),
+  ]
+  const saved: ChartConfig = {
+    xColumn: null,
+    queries: [null, { type: "bar", yColumns: ["price"] }],
+  }
+
+  // When drawing both queries, the first uses its auto-inferred axis.
+  const { renderQueries } = resolveDraw(["q1", "q2"], results, saved)
+
+  // Then both contribute their measures on the shared categorical axis.
+  expect(renderQueries.map(({ index }) => index)).toEqual([0, 1])
+})
+
 describe("toExecResult", () => {
   it("maps a DQL snapshot entry to a chartable QueryExecResult", () => {
     const snap: SingleQueryResult = {

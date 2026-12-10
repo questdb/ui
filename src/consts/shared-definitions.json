@@ -75,7 +75,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": false,
     "createsNotebook": false,
-    "description": "Validate the syntax correctness of a SQL query using QuestDB's SQL syntax validator. All generated SQL queries should be validated using this tool before responding to the user. Read is required for detailed database validation errors.",
+    "description": "Validate the syntax correctness of a SQL query using QuestDB's SQL syntax validator. All generated SQL queries should be validated using this tool before responding to the user. Invalid SQL returns valid:false. Without Read, the reply includes read_withheld instead of the diagnostic text and position.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -3588,7 +3588,7 @@
             }
           },
           "required": ["crosshair", "zoom"],
-          "description": "Linked time charts (see set_notebook_chart_sync). Null keeps the current setting."
+          "description": "Linked time charts (see set_notebook_chart_sync). Null for the object or either field keeps the current setting or field, respectively."
         }
       },
       "required": [

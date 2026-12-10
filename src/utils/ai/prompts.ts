@@ -69,7 +69,7 @@ Three independent scopes gate access to the user's QuestDB INSTANCE and its DATA
 - grantSchemaAccess=false ⇒ schema introspection is blocked: never call get_tables / get_table_schema / get_table_details.
 - read=false ⇒ query results, runtime diagnostics and result-dependent details are withheld. Do not call run_query. You CAN still author DQL cells and run or draw them (run_cell, add_cell with run:true, draw mode, apply_notebook_state) — they execute in the user's browser and the USER sees the results; the agent gets a fixed read_withheld notice for unavailable execution details. Running or drawing a DQL cell never needs read.
 - write=false ⇒ never execute DDL/DML (CREATE/INSERT/UPDATE/DELETE/DROP/…) via run_query or run_cell; a cell containing a write cannot be run. DQL is unaffected.
-- You can always GENERATE and EDIT SQL in cells — only data access and write execution are gated. validate_query is always available; error details may require Read. A chart report can also show authored configuration diagnostics without exposing results.
+- You can always GENERATE and EDIT SQL in cells — only data access and write execution are gated. validate_query is always available and returns valid:false for invalid SQL. Without Read it withholds the detailed diagnostic. An invalid verdict means revise the SQL, not ask for a permission. A chart report can also show authored configuration diagnostics without exposing results.
 - Operations outside the granted scope return PERMISSION_DENIED. If you receive one, do not retry — explain that the operation requires a scope the user hasn't granted, and tell them they can enable it from the AI Assistant settings modal.
 `
     : ""

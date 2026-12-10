@@ -4,6 +4,7 @@ import { darkTheme } from "../../../../theme"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   buildEchartsOption,
+  buildPresetChart,
   type ChartGlobals,
   type ResolvedQuery,
 } from "./buildEchartsOption"
@@ -62,6 +63,39 @@ const firstAxis = (axis: unknown): Record<string, unknown> =>
   (Array.isArray(axis) ? axis[0] : axis) as Record<string, unknown>
 const seriesList = (s: unknown): Record<string, unknown>[] =>
   (Array.isArray(s) ? s : [s]) as Record<string, unknown>[]
+
+it("counts the same identifier-keyed bars as ECharts paints", () => {
+  // Given a notebook bar chart with one missing measurement.
+  const queries = [
+    resolved({
+      columns: [col("address", "IPv4"), col("measure", "DOUBLE")],
+      dataset: [
+        ["192.0.2.1", 2],
+        ["192.0.2.2", null],
+        ["192.0.2.3", 3],
+      ],
+      xColumn: "address",
+      type: "bar",
+      yColumns: ["measure"],
+    }),
+  ]
+  const chart = renderChart()
+  try {
+    // When the builder runs and ECharts applies the resulting option.
+    const { option, marks } = buildPresetChart(
+      { xColumn: "address" },
+      queries,
+      { notebook: true, colors: darkTheme.color },
+    )
+    chart.setOption(option)
+
+    // Then the missing reading is a gap and the report counts the two bars.
+    expect(pointSymbolCount(chart)).toBe(2)
+    expect(marks).toMatchObject({ series: 1, points: 2 })
+  } finally {
+    chart.dispose()
+  }
+})
 
 it.each(["area", "stepArea"] as const)(
   "enables hover hit targets for a bound %s",
@@ -684,6 +718,29 @@ describe("buildEchartsOption — sparse line series", () => {
     },
   )
 
+  it("paints valid points separated by a gap when there is no line segment", () => {
+    // Given two readings with a missing reading between them.
+    const dataset = [
+      ["2026-01-01T00:00:00Z", 184],
+      ["2026-01-01T01:00:00Z", null],
+      ["2026-01-01T02:00:00Z", 248],
+    ]
+    const rendered = renderChart()
+    try {
+      // When ECharts applies the chart option.
+      const { option, marks } = buildPresetChart(chart, [
+        resolved({ columns, dataset, xColumn: "ts", yColumns: ["ms"] }),
+      ])
+      rendered.setOption(option)
+
+      // Then both readings and the gap are represented in the actual plot.
+      expect(pointSymbolCount(rendered)).toBe(2)
+      expect(marks.points).toBe(2)
+    } finally {
+      rendered.dispose()
+    }
+  })
+
   // ChartRenderer merges each option into the previous one (notMerge false),
   // so a series that grows past one value must turn its symbols off again
   // instead of leaving the keys out.
@@ -695,12 +752,12 @@ describe("buildEchartsOption — sparse line series", () => {
   ])(
     "switches the symbols of a $type series as it grows and shrinks",
     ({ type, restingSymbol }) => {
-      // Given a series with one value, then three (one NULL), then one again
+      // Given a series with one point, then a line segment with a gap after it.
       const one = [["2026-01-01T00:00:00Z", 184]]
       const several = [
         ["2026-01-01T00:00:00Z", 184],
-        ["2026-01-01T01:00:00Z", null],
-        ["2026-01-01T02:00:00Z", 248],
+        ["2026-01-01T01:00:00Z", 248],
+        ["2026-01-01T02:00:00Z", null],
       ]
 
       // When each is drawn

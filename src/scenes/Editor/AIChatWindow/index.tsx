@@ -42,7 +42,6 @@ import { LiteEditor } from "../../../components/LiteEditor"
 import { ChatMessages } from "./ChatMessages"
 import { ChatInput, type ChatInputHandle } from "./ChatInput"
 import { ChatHistoryView } from "./ChatHistoryView"
-import { normalizeSql } from "../../../utils/formatSql"
 import {
   executeAIFlow,
   createChatFlowConfig,
@@ -678,38 +677,21 @@ const AIChatWindow: React.FC = () => {
   )
 
   const handleApplyToEditor = useCallback(
-    async (messageId: string, sql: string) => {
+    async (messageId: string) => {
       if (!chatWindowState.activeConversationId) return
 
-      const normalizedSQL = normalizeSql(sql, false)
-
       try {
-        const applied = await acceptSuggestion({
+        await acceptSuggestion({
           conversationId: chatWindowState.activeConversationId,
           messageId,
-          skipDefaultMessage: true,
+          reapply: true,
         })
-        if (!applied) return
-
-        addMessage({
-          role: "user" as const,
-          content: `User replaced query with one of your previous suggestions. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
-        })
-
-        await persistMessages(chatWindowState.activeConversationId)
       } catch (error) {
         console.error("Error applying SQL to editor:", error)
         toast.error("Failed to apply changes to editor")
       }
     },
-    [
-      chatWindowState.activeConversationId,
-      acceptSuggestion,
-      addMessage,
-      persistMessages,
-    ],
+    [chatWindowState.activeConversationId, acceptSuggestion],
   )
 
   const handleRetry = useCallback(

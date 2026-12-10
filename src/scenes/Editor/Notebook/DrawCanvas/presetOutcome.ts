@@ -4,7 +4,6 @@ import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import type { ChartConfig } from "../CellChart/chartTypes"
 import {
   buildPresetChart,
-  drawsHeatmapCell,
   type ChartContext,
 } from "../CellChart/buildEchartsOption"
 import { structuralProblem } from "../renderReports"
@@ -84,7 +83,7 @@ const draw = ({
       formats,
     },
   )
-  const { option } = built
+  const { option, marks } = built
   if (source !== undefined && !resolution.tabs.some((t) => t.index === source))
     return {
       option,
@@ -153,37 +152,25 @@ const draw = ({
       }),
     }
   }
-  const series = (Array.isArray(option.series) ? option.series : []) as {
-    id?: string
-    markLine?: unknown
-    markArea?: unknown
-    data?: unknown[]
-  }[]
-  // Marker-only series decorate the plot without drawing result rows.
-  const dataSeries = series.filter(
-    (s) =>
-      !s.id?.startsWith("guide-slots-") &&
-      (s.data?.length || !(s.markLine || s.markArea)),
-  )
-  // A heatmap draws a cell only for a numeric reading.
-  const heatmap = resolution.renderQueries[0]?.type === "heatmap"
-  const marks = (s: (typeof series)[number]) =>
-    heatmap
-      ? (s.data ?? []).filter(drawsHeatmapCell).length
-      : (s.data?.length ?? 0)
   // Rows, but no mark drawn from them: a column the settings name is not in
   // the result, or no statement draws a series. A failed statement is the
   // likelier reason when there is one.
-  if (dataSeries.every((s) => marks(s) === 0)) {
+  if (marks.points === 0) {
     if (error)
       return {
         option,
         outcome: notDrawn("failed", queryFailed(error), { rest: problems }),
       }
-    if (heatmap && dataSeries.length > 0)
+    if (marks.hasSeries)
       return {
         option,
-        outcome: notDrawn("empty", NO_HEATMAP_CELLS, { rest: problems }),
+        outcome: notDrawn(
+          "empty",
+          resolution.renderQueries[0]?.type === "heatmap"
+            ? NO_HEATMAP_CELLS
+            : "No plottable values in the selected columns.",
+          { rest: problems },
+        ),
       }
     const lead =
       problems.find((p) => p.severity === "error") ??
@@ -202,8 +189,8 @@ const draw = ({
     guideWarnings,
     outcome: drawnOutcome(
       {
-        series: dataSeries.length,
-        points: dataSeries.reduce((n, s) => n + marks(s), 0),
+        series: marks.series,
+        points: marks.points,
         events: (resolution.chart.events ?? []).reduce(
           (n, e) => n + (e.partial ? 0 : e.dataset.length),
           0,

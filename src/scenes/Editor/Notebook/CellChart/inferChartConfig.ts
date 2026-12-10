@@ -4,6 +4,7 @@ import {
   type ColumnKind,
 } from "../../../../components/ResultGrid/highlight/columnKind"
 import { maskParserBlockComments } from "../../../../utils/parserSql"
+import { toFiniteNumber } from "../../../../utils/values"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type {
   BandColumns,
@@ -106,6 +107,28 @@ const distinctCount = (
   return seen.size
 }
 
+// Identifier columns are labels on an axis, never measurements. Other
+// non-scalar results (arrays, binary, etc.) stay out of automatic axes.
+const isIdentifierAxis = ({ type }: ColumnDefinition): boolean =>
+  /^(UUID|IPV4|LONG128|LONG256|GEOHASH(?:\(.*\))?)$/i.test(type)
+
+export const chartAxisRole = (column: ColumnDefinition): ColumnRole =>
+  isIdentifierAxis(column) ? "categorical" : classifyColumn(column)
+
+const hasPieValues = (
+  rows: (boolean | string | number | null)[][],
+  column: number,
+): boolean => {
+  let positive = false
+  for (const row of rows) {
+    const value = toFiniteNumber(row[column])
+    if (value === null) continue
+    if (value < 0) return false
+    if (value > 0) positive = true
+  }
+  return positive
+}
+
 export const inferChartConfig = (
   columns: ColumnDefinition[],
   dataset: (boolean | string | number | null)[][],
@@ -180,7 +203,12 @@ export const inferChartConfig = (
 
   if (category && groups.numeric.length === 1) {
     const xIdx = columns.findIndex((c) => c.name === category.name)
-    if (xIdx >= 0 && distinctCount(dataset, xIdx) < PIE_THRESHOLD) {
+    const yIdx = columns.indexOf(groups.numeric[0])
+    if (
+      xIdx >= 0 &&
+      distinctCount(dataset, xIdx) < PIE_THRESHOLD &&
+      hasPieValues(dataset, yIdx)
+    ) {
       return {
         xColumn: category.name,
         chart: { type: "pie", yColumns: [groups.numeric[0].name] },
@@ -193,7 +221,7 @@ export const inferChartConfig = (
   const barCategory =
     category ??
     (groups.numeric.length === 1 || !numericX
-      ? groups.categorical[0]
+      ? (groups.categorical[0] ?? groups.other.find(isIdentifierAxis))
       : undefined)
   if (barCategory && groups.numeric.length > 0) {
     return {
@@ -216,7 +244,7 @@ export const inferChartConfig = (
     xColumn: x?.name ?? null,
     chart: {
       type: "bar",
-      yColumns: x ? capSeries(columns.filter((column) => column !== x)) : [],
+      yColumns: [],
     },
   }
 }
