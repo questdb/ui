@@ -130,9 +130,9 @@ auth/SSO, Monaco.
 | Level | Step 2.5 | Discovery roles (cap) | Falsifiers | Gates |
 |---|---|---|---|---|
 | 0 | 2.5f only | parent, inline | parent, inline | typecheck, build |
-| 1 | 2.5a; 2.5e with test code | 1 + ≤2 of 2, 3, 9, 14, 15, 16, 18 | one per candidate | typecheck, build, tests |
-| 2 (default) | all; 2.5b exported only | 1 + ≤2 of 2-12, 14-16, 18 (3 total max) | one for all candidates | typecheck, build, tests |
-| 3 | all | ≤3 of 1-18, as below | one per candidate, rolling pool of 4 | typecheck, build, tests |
+| 1 | 2.5a; 2.5e with test code | Agent 1 + up to 2 of 2, 3, 6, 8, 9, 12, 14, 15, 16, 18 | one per candidate | typecheck, build, tests |
+| 2 (default) | all; 2.5b exported only | Agent 1 + up to 4 of 2–12, 14–16, 18 | one for all candidates | typecheck, build, tests |
+| 3 | all | Up to 6 total from 1–18, including Agent 1 | one per candidate, rolling pool of 4 | typecheck, build, tests |
 
 - Every level runs Steps 1, 1b, 2, 2.4, 2.5f, 2.6, 3b, 3c and 4; a failing
   typecheck or build in Step 1b ends the review there.
@@ -140,8 +140,22 @@ auth/SSO, Monaco.
   empty/error/NULL, UX, algorithms, tests, standards) and re-tests the 2.5f findings inline, and admits each candidate inline from
   a blank evidence form before drafting severity, fix or prose. Step 3c still
   launches its risk assessors.
-- **Feature changes:** for a `feat` PR (its title type), or without a PR a
-  `feat/…` branch, Agent 18 always runs at levels 1-3, inside the cap (it's one of the 3).
+- **Required discovery roles:** Agent 1 always runs at levels 1–3. Agent 18
+  also runs for a `feat` PR (by title type), or a `feat/…` branch when there
+  is no PR, and at level 3 when the change alters what a user sees, reads or
+  does. Reserve those slots first; both roles count toward the level's cap.
+- **Other discovery roles:** choose only applicable roles from the level's
+  pool. Agents 2–8, 10, 11, 14 and 15 apply only when their domain is
+  materially affected; Agent 9 when production behavior changes. Agent 13
+  runs only when a distinct adversarial pass is warranted; Agents 16–17
+  follow their test/fix selection rules below. At levels 1–2, Agent 18 can
+  also be selected for relevant user-facing changes that aren't features.
+- **Agent 12 vs. 15:** choose 12 for a changed contract with meaningful
+  unchanged callers at risk, and 15 for a change to notebook engine
+  behavior. If both apply, give them separate slots only when they cover
+  distinct risks and both fit. If they compete for the last slot, prefer
+  12 when the unchanged-caller risk is concrete; otherwise use 15 for the
+  engine risk. A notebook file path alone does not qualify Agent 15.
 - **Level 3** uses Cypress (rung 5) only when a lower rung cannot decide,
   and headed Chrome (rung 6) only when needed and `--headed` is set.
   Depth comes from producer and reachability evidence and independent
