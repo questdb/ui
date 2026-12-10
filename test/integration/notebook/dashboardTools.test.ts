@@ -289,7 +289,6 @@ const readOffInputs: Record<string, Record<string, unknown>> = {
   activate_notebook: NOTEBOOK,
   duplicate_notebook: NOTEBOOK,
   archive_tab: NOTEBOOK,
-  delete_notebook: NOTEBOOK,
   delete_tab: NOTEBOOK,
   restore_tab: NOTEBOOK,
   activate_tab: NOTEBOOK,
@@ -425,10 +424,7 @@ const mountReadOffFixture = async (
 }
 
 describe("Read-off responses across the tool catalog", () => {
-  const tools = [
-    ...ALL_DEFINITIONS,
-    { name: "delete_notebook", surfaces: ["mcp"], category: "free" },
-  ]
+  const tools = ALL_DEFINITIONS
 
   it("has a Read-off case for every public or compatibility tool", () => {
     expect(Object.keys(readOffInputs).sort()).toEqual(

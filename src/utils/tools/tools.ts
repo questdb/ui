@@ -66,7 +66,7 @@ const _DEF_BY_NAME = new Map(ALL_DEFINITIONS.map((d) => [d.name, d]))
 // resolveRetiredMcpToolName. Drop an entry once EXPECTED_MCP_VERSION names a
 // bridge that no longer lists the tool.
 export const RETIRED_MCP_TOOL_REPLACEMENTS: ReadonlyMap<string, string> =
-  new Map([["delete_notebook", "archive_tab"]])
+  new Map()
 
 export const resolveRetiredMcpToolName = (name: string): string =>
   RETIRED_MCP_TOOL_REPLACEMENTS.get(name) ?? name
