@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import styled, { keyframes, useTheme } from "styled-components"
 import { CaretLeftIcon, CaretRightIcon, XIcon } from "@phosphor-icons/react"
 import { Button, ButtonBase } from "../Button"
@@ -49,7 +50,7 @@ const ctaShine = keyframes`
 const OverlayRoot = styled.div`
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: 10000;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -58,6 +59,7 @@ const OverlayRoot = styled.div`
   font-family: ${({ theme }) => theme.font};
   user-select: none;
   overflow: hidden;
+  outline: none;
 `
 
 const FxCanvas = styled.canvas`
@@ -123,6 +125,10 @@ const OriginalQMarkCrown = styled.div<{ $visible: boolean }>`
     width: 100%;
     height: 100%;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 `
 
 const ReleaseTitle = styled.h1<{ $visible: boolean }>`
@@ -145,6 +151,8 @@ const ReleaseTitle = styled.h1<{ $visible: boolean }>`
     filter 340ms cubic-bezier(0.16, 1, 0.3, 1);
 
   @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    transform: none;
     filter: none;
   }
 `
@@ -172,6 +180,8 @@ const CarouselRow = styled.div<{ $visible: boolean }>`
   }
 
   @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    transform: none;
     filter: none;
   }
 `
@@ -270,6 +280,8 @@ const CopyPane = styled.div<{ $phase: "idle" | "out" | "in" }>`
         : "opacity 240ms cubic-bezier(0.16, 1, 0.3, 1), transform 280ms cubic-bezier(0.16, 1, 0.3, 1), filter 240ms cubic-bezier(0.16, 1, 0.3, 1)"};
 
   @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    transform: none;
     filter: none;
   }
 `
@@ -356,6 +368,11 @@ const FeatureStoryBar = styled.div<{ $visible: boolean }>`
   @media (max-width: 720px) {
     gap: 0.8rem;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    transform: none;
+  }
 `
 
 const StorySegmentButton = styled(ButtonBase)<{
@@ -433,6 +450,11 @@ const ActionRow = styled.div<{ $visible: boolean }>`
   transition:
     opacity 280ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    transform: none;
+  }
 `
 
 const ReleaseNotesLink = styled.a`
@@ -614,13 +636,18 @@ const OriginalQuestDBMark = () => {
 
 export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   const theme = useTheme()
+  const overlayRootRef = useRef<HTMLDivElement>(null)
   const fxCanvasRef = useRef<HTMLCanvasElement>(null)
   const crownMarkRef = useRef<HTMLDivElement>(null)
   const crownTargetRef = useRef<CrownTarget | undefined>(undefined)
   const progressFillRefs = useRef<(HTMLSpanElement | null)[]>([])
 
-  const [uiRevealed, setUiRevealed] = useState(false)
-  const [logoSettled, setLogoSettled] = useState(false)
+  const prefersReducedMotion =
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
+
+  const [uiRevealed, setUiRevealed] = useState(prefersReducedMotion)
+  const [logoSettled, setLogoSettled] = useState(prefersReducedMotion)
   const [featureIndex, setFeatureIndex] = useState(0)
   const [copyPhase, setCopyPhase] = useState<"idle" | "out" | "in">("idle")
 
@@ -628,14 +655,11 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   const featureElapsedRef = useRef(0)
   const timerPausedRef = useRef(false)
   const swapTimerRef = useRef<number | null>(null)
+  const swapRafRef = useRef<number | null>(null)
   const exitRef = useRef<{ startPerf: number; fromTime: number } | null>(null)
   const startPerfRef = useRef(performance.now())
-  const uiRevealedRef = useRef(false)
-  const logoSettledRef = useRef(false)
-
-  const prefersReducedMotion =
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  const uiRevealedRef = useRef(prefersReducedMotion)
+  const logoSettledRef = useRef(prefersReducedMotion)
 
   const measureCrownTarget = useCallback(() => {
     const el = crownMarkRef.current
@@ -663,6 +687,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         method: "button" | "keyboard" | "tab"
       },
     ) => {
+      if (exitRef.current) return
       const count = release.features.length
       const prevIdx = featureIndexRef.current
       const wrapped = ((nextIdx % count) + count) % count
@@ -680,24 +705,49 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       featureElapsedRef.current = 0
       if (swapTimerRef.current !== null) {
         window.clearTimeout(swapTimerRef.current)
+        swapTimerRef.current = null
+      }
+      if (swapRafRef.current !== null) {
+        window.cancelAnimationFrame(swapRafRef.current)
+        swapRafRef.current = null
+      }
+
+      if (prefersReducedMotion) {
+        setFeatureIndex(wrapped)
+        setCopyPhase("idle")
+        return
       }
 
       setCopyPhase("out")
       swapTimerRef.current = window.setTimeout(() => {
+        swapTimerRef.current = null
         setFeatureIndex(wrapped)
         setCopyPhase("in")
-        window.requestAnimationFrame(() => {
-          setCopyPhase("idle")
+        swapRafRef.current = window.requestAnimationFrame(() => {
+          swapRafRef.current = window.requestAnimationFrame(() => {
+            swapRafRef.current = null
+            setCopyPhase("idle")
+          })
         })
       }, 135)
     },
-    [release.features, release.storageKey],
+    [prefersReducedMotion, release.features, release.storageKey],
   )
 
   const triggerRewind = useCallback(() => {
     if (exitRef.current) return
     if (swapTimerRef.current !== null) {
       window.clearTimeout(swapTimerRef.current)
+      swapTimerRef.current = null
+    }
+    if (swapRafRef.current !== null) {
+      window.cancelAnimationFrame(swapRafRef.current)
+      swapRafRef.current = null
+    }
+    if (prefersReducedMotion) {
+      exitRef.current = { startPerf: performance.now(), fromTime: 0 }
+      onClose()
+      return
     }
     measureCrownTarget()
     setUiRevealed(false)
@@ -707,7 +757,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
     const now = performance.now()
     const elapsed = (now - startPerfRef.current) / 1000
     exitRef.current = { startPerf: now, fromTime: Math.min(elapsed, 1.9) }
-  }, [measureCrownTarget])
+  }, [measureCrownTarget, onClose, prefersReducedMotion])
 
   const handleClose = useCallback(
     (method: "escape" | "close_button") => {
@@ -740,24 +790,77 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   )
 
   useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null
+    overlayRootRef.current?.focus({ preventScroll: true })
+    return () => {
+      previouslyFocused?.focus({ preventScroll: true })
+    }
+  }, [])
+
+  useEffect(() => {
+    const getFocusableElements = (): HTMLElement[] => {
+      const root = overlayRootRef.current
+      if (!root) return []
+      const candidates = root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      )
+      return Array.from(candidates).filter(
+        (el) => !el.closest('[data-hook="release-intro-visual-pane"]'),
+      )
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault()
+        e.stopPropagation()
         handleClose("escape")
-      } else if (e.key === "Enter") {
-        // Enter always triggers "Continue to Console" unless the user explicitly focused an external link
+      } else if (e.key === "Tab") {
+        const focusables = getFocusableElements()
+        if (focusables.length === 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
         const active = document.activeElement
-        if (active instanceof HTMLAnchorElement) return
+        if (e.shiftKey) {
+          if (active === first || active === overlayRootRef.current) {
+            e.preventDefault()
+            e.stopPropagation()
+            last.focus()
+          }
+        } else if (active === last) {
+          e.preventDefault()
+          e.stopPropagation()
+          first.focus()
+        }
+      } else if (e.key === "Enter") {
+        // Trigger "Continue to Console" when focus is neutral or on Continue itself;
+        // let focused links, tabs, Close, or Prev/Next buttons handle Enter natively.
+        const active = document.activeElement
+        const isNeutralFocus =
+          active === null ||
+          active === document.body ||
+          active === overlayRootRef.current ||
+          active.getAttribute("data-hook") === "release-intro-continue"
+        if (!isNeutralFocus) return
         e.preventDefault()
+        e.stopPropagation()
         handleContinue("enter")
       } else if (e.key === "ArrowRight") {
         e.preventDefault()
+        e.stopPropagation()
         switchFeature(featureIndexRef.current + 1, {
           direction: "next",
           method: "keyboard",
         })
       } else if (e.key === "ArrowLeft") {
         e.preventDefault()
+        e.stopPropagation()
         switchFeature(featureIndexRef.current - 1, {
           direction: "prev",
           method: "keyboard",
@@ -772,6 +875,9 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
     return () => {
       if (swapTimerRef.current !== null) {
         window.clearTimeout(swapTimerRef.current)
+      }
+      if (swapRafRef.current !== null) {
+        window.cancelAnimationFrame(swapRafRef.current)
       }
     }
   }, [])
@@ -834,34 +940,71 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       }
     }
 
+    const drawStaticBackdrop = () => {
+      const w = window.innerWidth
+      const h = window.innerHeight
+      ctx.clearRect(0, 0, w, h)
+      ctx.fillStyle = withAlpha(theme.color.surfaceStage, 0.985)
+      ctx.fillRect(0, 0, w, h)
+
+      const wash = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.24,
+        10,
+        w * 0.5,
+        h * 0.24,
+        Math.max(w, h) * 0.65,
+      )
+      wash.addColorStop(
+        0,
+        withAlpha(theme.color.contentAccent, isLight ? 0.11 : 0.2),
+      )
+      wash.addColorStop(
+        0.48,
+        withAlpha(theme.color.actionPrimary, isLight ? 0.05 : 0.12),
+      )
+      wash.addColorStop(1, withAlpha(theme.color.surfaceStage, 0))
+      ctx.fillStyle = wash
+      ctx.fillRect(0, 0, w, h)
+
+      drawHorizonGrid(ctx, w, h, isLight ? 0.5 : 0.85, 0, theme.color, isLight)
+    }
+
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       canvas.width = Math.floor(window.innerWidth * dpr)
       canvas.height = Math.floor(window.innerHeight * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       measureCrownTarget()
+      if (prefersReducedMotion) {
+        drawStaticBackdrop()
+      }
     }
     resize()
     window.addEventListener("resize", resize)
 
-    if (!prefersReducedMotion) {
-      const slashColors = [
-        theme.color.actionPrimary,
-        theme.color.actionPrimaryHover,
-        theme.color.contentAccentStrong,
-        theme.color.contentAccent,
-        theme.color.actionPrimaryHover,
-      ]
-      for (let i = 0; i < 5; i++) {
-        speedSlashes.push({
-          delay: 0.14 + i * 0.055,
-          life: 0,
-          duration: 0.52,
-          lane: (i - 2) * (window.innerWidth * 0.12),
-          width: 46 + i * 8,
-          color: slashColors[i],
-        })
+    if (prefersReducedMotion) {
+      return () => {
+        window.removeEventListener("resize", resize)
       }
+    }
+
+    const slashColors = [
+      theme.color.actionPrimary,
+      theme.color.actionPrimaryHover,
+      theme.color.contentAccentStrong,
+      theme.color.contentAccent,
+      theme.color.actionPrimaryHover,
+    ]
+    for (let i = 0; i < 5; i++) {
+      speedSlashes.push({
+        delay: 0.14 + i * 0.055,
+        life: 0,
+        duration: 0.52,
+        lane: (i - 2) * (window.innerWidth * 0.12),
+        width: 46 + i * 8,
+        color: slashColors[i],
+      })
     }
 
     const tick = (now: number) => {
@@ -1172,20 +1315,25 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   useEffect(() => {
     progressFillRefs.current.forEach((el, idx) => {
       if (!el) return
-      el.style.transform = idx < featureIndex ? "scaleX(1)" : "scaleX(0)"
+      el.style.transform =
+        idx < featureIndex || (prefersReducedMotion && idx === featureIndex)
+          ? "scaleX(1)"
+          : "scaleX(0)"
     })
-  }, [featureIndex])
+  }, [featureIndex, prefersReducedMotion])
 
   const activeFeature = release.features[featureIndex] ?? release.features[0]
 
-  return (
+  const content = (
     <OverlayRoot
+      ref={overlayRootRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={`What's new in ${release.title}`}
       data-hook="release-intro-overlay"
     >
-      <FxCanvas ref={fxCanvasRef} />
+      <FxCanvas ref={fxCanvasRef} aria-hidden="true" />
 
       <CloseButton
         title="Close"
@@ -1214,7 +1362,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             aria-label="Previous feature"
             data-hook="release-intro-prev"
             onClick={() =>
-              switchFeature(featureIndex - 1, {
+              switchFeature(featureIndexRef.current - 1, {
                 direction: "prev",
                 method: "button",
               })
@@ -1232,7 +1380,10 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
               timerPausedRef.current = false
             }}
           >
-            <VisualPane>
+            <VisualPane
+              aria-hidden="true"
+              data-hook="release-intro-visual-pane"
+            >
               {activeFeature.visual === "dashboards" ? (
                 <MarketsDeskPreview />
               ) : (
@@ -1260,7 +1411,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             aria-label="Next feature"
             data-hook="release-intro-next"
             onClick={() =>
-              switchFeature(featureIndex + 1, {
+              switchFeature(featureIndexRef.current + 1, {
                 direction: "next",
                 method: "button",
               })
@@ -1332,6 +1483,10 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       </StoryDock>
     </OverlayRoot>
   )
+
+  return typeof document !== "undefined"
+    ? createPortal(content, document.body)
+    : content
 }
 
 export default ReleaseIntroOverlay

@@ -16,6 +16,7 @@ import {
 } from "../../scenes/Editor/Notebook/visuals/visualOptions"
 import { ChartRenderer } from "../../scenes/Editor/Notebook/CellChart/ChartRenderer"
 import type { StatementRows } from "../../scenes/Editor/Notebook/visuals/statementRows"
+import type { Pick } from "../../scenes/Editor/Notebook/interactions/selection"
 import type { VisualConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type { ColumnFormats } from "../../utils/formats/columnFormat"
 
@@ -190,6 +191,15 @@ const BOOK_FORMATS: ColumnFormats = {
 const EMPTY_FORMATS: ColumnFormats = {}
 
 const BASE_EPOCH = 1765440000000
+const STAT_POINTS_PER_SYMBOL = 12
+
+const pickStatLiteral = (pick: Pick): string | undefined => {
+  const rowIdx = pick.rows[0]
+  if (rowIdx === undefined) return undefined
+  return SYMBOLS[Math.floor(rowIdx / STAT_POINTS_PER_SYMBOL)]?.symbol
+}
+
+const noopSelect = () => {}
 
 export const MarketsDeskPreview = () => {
   const theme = useTheme()
@@ -226,9 +236,9 @@ export const MarketsDeskPreview = () => {
 
   // Live 500ms tick cadence for crisp real-time market feel
   useEffect(() => {
-    const prefersReduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches
+    const prefersReduced = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+    )
     if (prefersReduced) return
     const id = window.setInterval(() => {
       setTick((prev) => prev + 1)
@@ -245,7 +255,7 @@ export const MarketsDeskPreview = () => {
     const rows: StatementRows["rows"] = []
     for (let sIdx = 0; sIdx < SYMBOLS.length; sIdx++) {
       const s = SYMBOLS[sIdx]
-      const points = 12
+      const points = STAT_POINTS_PER_SYMBOL
       for (let i = 0; i < points; i++) {
         const ts = new Date(BASE_EPOCH + (i + tick) * 60_000).toISOString()
         const wave =
@@ -491,6 +501,8 @@ export const MarketsDeskPreview = () => {
               visual={STAT_VISUAL}
               formats={STAT_FORMATS}
               selectedValue={activeSymbol.symbol}
+              pickLiteral={pickStatLiteral}
+              onSelect={noopSelect}
             />
           </CellBody>
         </CellFrame>

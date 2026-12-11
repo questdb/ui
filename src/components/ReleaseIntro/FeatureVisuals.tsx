@@ -7,6 +7,10 @@ type Props = {
   kind: Exclude<FeatureVisualKind, "dashboards">
 }
 
+const isReducedMotion = () =>
+  typeof window !== "undefined" &&
+  Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
+
 const Stage = styled.div`
   width: 100%;
   height: 100%;
@@ -520,14 +524,18 @@ const COLD_PHASE_SEQUENCE: readonly { phase: ColdPhase; ms: number }[] = [
 ]
 
 const ColdStorageVisual = () => {
-  const [step, setStep] = useState(0)
+  const reducedMotion = isReducedMotion()
+  const [step, setStep] = useState(
+    reducedMotion ? COLD_PHASE_SEQUENCE.length - 1 : 0,
+  )
 
   useEffect(() => {
+    if (reducedMotion) return
     const id = window.setTimeout(() => {
       setStep((s) => (s + 1) % COLD_PHASE_SEQUENCE.length)
     }, COLD_PHASE_SEQUENCE[step].ms)
     return () => window.clearTimeout(id)
-  }, [step])
+  }, [reducedMotion, step])
 
   const phase = COLD_PHASE_SEQUENCE[step].phase
   const restorePct =
@@ -961,14 +969,16 @@ const MERGE_SEQUENCE: readonly { phase: MergePhase; ms: number }[] = [
 const CHUNK_INDICES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
 
 const MergeAppendVisual = () => {
-  const [step, setStep] = useState(0)
+  const reducedMotion = isReducedMotion()
+  const [step, setStep] = useState(reducedMotion ? 2 : 0)
 
   useEffect(() => {
+    if (reducedMotion) return
     const id = window.setTimeout(() => {
       setStep((s) => (s + 1) % MERGE_SEQUENCE.length)
     }, MERGE_SEQUENCE[step].ms)
     return () => window.clearTimeout(id)
-  }, [step])
+  }, [reducedMotion, step])
 
   const phase = MERGE_SEQUENCE[step].phase
   const isRewriting = phase === "apply"
@@ -1349,9 +1359,11 @@ const BenchFooter = styled.div`
 `
 
 const FasterQueriesVisual = () => {
-  const [nowVisible, setNowVisible] = useState(false)
+  const reducedMotion = isReducedMotion()
+  const [nowVisible, setNowVisible] = useState(reducedMotion)
 
   useEffect(() => {
+    if (reducedMotion) return
     let revealId: number | null = window.setTimeout(
       () => setNowVisible(true),
       500,
@@ -1364,7 +1376,7 @@ const FasterQueriesVisual = () => {
       if (revealId !== null) window.clearTimeout(revealId)
       window.clearInterval(loopId)
     }
-  }, [])
+  }, [reducedMotion])
 
   return (
     <Stage data-hook="feature-visual-sample-by">
