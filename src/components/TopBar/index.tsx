@@ -1,7 +1,9 @@
-import React from "react"
+import React, { useRef } from "react"
 import styled from "styled-components"
 import Menu from "../../scenes/Editor/Menu"
 import { Box } from ".."
+import { ButtonBase } from "../Button"
+import { useReleaseIntro } from "../ReleaseIntro"
 import { Toolbar } from "./toolbar"
 import QuestDBLogo from "../../providers/SettingsProvider/QuestDBLogo"
 import { TOP_BAR_HEIGHT } from "../../consts"
@@ -45,13 +47,59 @@ const Logo = styled.div`
   }
 `
 
+const LogoButton = styled(ButtonBase)`
+  width: 9.5rem;
+  flex: 0 0 9.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  line-height: 0;
+  color: ${({ theme }) => theme.color.contentPrimary};
+  cursor: pointer;
+  border-radius: 0.4rem;
+  transition: opacity 150ms ease;
+
+  &:hover {
+    opacity: 0.85;
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+`
+
 export const TopBar = () => {
+  const { openIntro, isAvailable } = useReleaseIntro()
+  const logoRef = useRef<HTMLButtonElement>(null)
+
+  const handleLogoClick = () => {
+    const rect = logoRef.current?.getBoundingClientRect()
+    openIntro(
+      rect ? { x: rect.left + 13, y: rect.top + rect.height / 2 } : undefined,
+    )
+  }
+
   return (
     <Root>
       <Brand>
-        <Logo>
-          <QuestDBLogo />
-        </Logo>
+        {isAvailable ? (
+          <LogoButton
+            ref={logoRef}
+            type="button"
+            title="What's new in QuestDB"
+            aria-label="What's new in QuestDB"
+            data-hook="topbar-logo-button"
+            onClick={handleLogoClick}
+          >
+            <QuestDBLogo />
+          </LogoButton>
+        ) : (
+          <Logo>
+            <QuestDBLogo />
+          </Logo>
+        )}
         <Toolbar />
       </Brand>
       <Menu />
