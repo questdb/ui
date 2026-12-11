@@ -46,7 +46,7 @@ import { AIChatWindowLazy } from "../Editor/AIChatWindow/AIChatWindowLazy"
 
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
-import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
+import { ReleaseIntroProvider } from "../../components/ReleaseIntro"
 import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
@@ -97,38 +97,39 @@ const Layout = () => {
         <AIStatusProvider>
           <MCPBridgeProvider>
             <FullscreenProvider>
-              <SearchProvider>
-                <ConsoleChrome>
-                  <TopBar />
-                  <Warnings />
-                </ConsoleChrome>
-                <Root>
-                  <Main>
-                    <Page>
-                      <Console />
-                    </Page>
-                  </Main>
+              <ReleaseIntroProvider>
+                <SearchProvider>
+                  <ConsoleChrome>
+                    <TopBar />
+                    <Warnings />
+                  </ConsoleChrome>
+                  <Root>
+                    <Main>
+                      <Page>
+                        <Console />
+                      </Page>
+                    </Main>
+
+                    <ConsoleChrome>
+                      <Sidebar align="top">
+                        <AIChatButton />
+                        <TableDetailsButton />
+                        <QueryActivityButton />
+                        <News />
+                        <Help />
+                      </Sidebar>
+                    </ConsoleChrome>
+                    <TableDetailsDrawer />
+                    <QueryActivityDrawer />
+                    <AIChatWindowLazy />
+                  </Root>
 
                   <ConsoleChrome>
-                    <Sidebar align="top">
-                      <AIChatButton />
-                      <TableDetailsButton />
-                      <QueryActivityButton />
-                      <News />
-                      <Help />
-                    </Sidebar>
+                    <SideMenu />
+                    <Footer />
                   </ConsoleChrome>
-                  <TableDetailsDrawer />
-                  <QueryActivityDrawer />
-                  <AIChatWindowLazy />
-                </Root>
-
-                <ConsoleChrome>
-                  <SideMenu />
-                  <Footer />
-                </ConsoleChrome>
-                <NotebookOnboardingModal />
-              </SearchProvider>
+                </SearchProvider>
+              </ReleaseIntroProvider>
             </FullscreenProvider>
           </MCPBridgeProvider>
         </AIStatusProvider>
