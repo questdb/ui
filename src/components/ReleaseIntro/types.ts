@@ -4,7 +4,6 @@ export type FeatureVisualKind =
   | "coldStorage"
   | "mergeAppend"
   | "dashboards"
-  | "pqTls"
   | "sampleBy"
 
 export type ReleaseFeature = {

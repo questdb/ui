@@ -22,7 +22,7 @@ import {
   type Spark,
   type SpeedSlash,
 } from "./prism3d"
-import { renderCanvasFeatureVisual } from "./featureVisuals"
+import { FeatureVisual } from "./FeatureVisuals"
 import { MarketsDeskPreview } from "./MarketsDeskPreview"
 import type { LogoOrigin, ReleaseDefinition } from "./types"
 
@@ -242,12 +242,6 @@ const VisualPane = styled.div`
     border-right: 0;
     border-bottom: 1px solid ${({ theme }) => theme.color.borderSubtle};
   }
-`
-
-const FeatureCanvas = styled.canvas`
-  display: block;
-  width: 100%;
-  height: 100%;
 `
 
 const CopyPane = styled.div<{ $phase: "idle" | "out" | "in" }>`
@@ -619,7 +613,6 @@ const OriginalQuestDBMark = () => {
 export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   const theme = useTheme()
   const fxCanvasRef = useRef<HTMLCanvasElement>(null)
-  const featCanvasRef = useRef<HTMLCanvasElement>(null)
   const crownMarkRef = useRef<HTMLDivElement>(null)
   const crownTargetRef = useRef<CrownTarget | undefined>(undefined)
   const progressFillRefs = useRef<(HTMLSpanElement | null)[]>([])
@@ -632,7 +625,6 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   const featureIndexRef = useRef(0)
   const featureElapsedRef = useRef(0)
   const timerPausedRef = useRef(false)
-  const vizTimeRef = useRef(0)
   const swapTimerRef = useRef<number | null>(null)
   const exitRef = useRef<{ startPerf: number; fromTime: number } | null>(null)
   const startPerfRef = useRef(performance.now())
@@ -667,7 +659,6 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       const wrapped = ((nextIdx % count) + count) % count
       featureIndexRef.current = wrapped
       featureElapsedRef.current = 0
-      vizTimeRef.current = 0
       if (swapTimerRef.current !== null) {
         window.clearTimeout(swapTimerRef.current)
       }
@@ -904,7 +895,6 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         }
 
         if (uiRevealedRef.current) {
-          vizTimeRef.current += dt
           const activeIdx = featureIndexRef.current
           if (!timerPausedRef.current) {
             featureElapsedRef.current += dt
@@ -920,21 +910,6 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             featureElapsedRef.current >= FEATURE_HOLD_SECS
           ) {
             switchFeature(activeIdx + 1)
-          }
-
-          const activeFeature = release.features[activeIdx]
-          if (
-            activeFeature &&
-            activeFeature.visual !== "dashboards" &&
-            featCanvasRef.current
-          ) {
-            renderCanvasFeatureVisual(
-              featCanvasRef.current,
-              activeFeature.visual,
-              vizTimeRef.current,
-              theme.color,
-              theme.font,
-            )
           }
         }
       }
@@ -1201,7 +1176,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
               {activeFeature.visual === "dashboards" ? (
                 <MarketsDeskPreview />
               ) : (
-                <FeatureCanvas ref={featCanvasRef} />
+                <FeatureVisual kind={activeFeature.visual} />
               )}
             </VisualPane>
 
