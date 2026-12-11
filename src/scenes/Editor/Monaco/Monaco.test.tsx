@@ -25,6 +25,7 @@ import {
   type EditorContext,
 } from "../../../providers/EditorProvider"
 import { toast } from "../../../components/Toast"
+import { setDefaultQueryTimeoutMs } from "../../../utils/queryTimeout"
 import MonacoEditor from "."
 
 // jsdom cannot run Monaco: the editor is a stand-in that mounts with an empty
@@ -613,6 +614,85 @@ describe("MonacoEditor: Run all of a script", () => {
     const text = await screen.findByText(/^You are about to run all/)
     expect(text.textContent).toBe(
       "You are about to run all queries of this tab in a notebook. This action may modify or delete your data permanently.",
+    )
+  })
+})
+
+describe("MonacoEditor: query timeout", () => {
+  const execTimeoutHeaders: (string | undefined)[] = []
+
+  beforeEach(() => {
+    execTimeoutHeaders.length = 0
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (requestUrl(input).pathname.endsWith("/exec")) {
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        execTimeoutHeaders.push(headers["Statement-Timeout"])
+      }
+      return Promise.resolve(Response.json({ ddl: "OK" }))
+    })
+    return () => setDefaultQueryTimeoutMs(undefined)
+  })
+
+  const renderTabWith = async (value: string) => {
+    const scriptId = (await db.buffers.toArray())[0].id!
+    await db.buffers.update(scriptId, { value })
+    renderEditor()
+    await findHook("editor-ready")
+    await vi.waitFor(() => expect(editorActions).not.toHaveLength(0))
+  }
+
+  it("sends the editor default timeout with a query run from the editor", async () => {
+    // Given an editor default timeout of 5 minutes
+    setDefaultQueryTimeoutMs(300_000)
+    await renderTabWith("select 1")
+
+    // When the user runs the query
+    await act(async () => {
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the request carries the timeout
+    await vi.waitFor(() => expect(execTimeoutHeaders).toEqual(["300000"]))
+  })
+
+  it("sends no timeout without an editor default", async () => {
+    // Given no editor default timeout
+    await renderTabWith("select 1")
+
+    // When the user runs the query
+    await act(async () => {
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then the server applies its own default
+    await vi.waitFor(() => expect(execTimeoutHeaders).toEqual([undefined]))
+  })
+
+  it("hands the editor default timeout to the notebook that runs selected queries", async () => {
+    // Given an editor default timeout of 5 minutes and two queries
+    setDefaultQueryTimeoutMs(300_000)
+    await renderTabWith("select 1;\nselect 2;")
+
+    // When the user runs both queries
+    await act(async () => {
+      mountedEditor.selectAll()
+      runEditorAction("Execute command")
+      await Promise.resolve()
+    })
+
+    // Then their notebook runs each query with that timeout
+    await vi.waitFor(async () =>
+      expect(await openTabLabels()).toContain("Script – notebook"),
+    )
+    const notebook = (await db.buffers.toArray()).find(
+      (buffer) => buffer.label === "Script – notebook",
+    )!
+    await vi.waitFor(() =>
+      expect(
+        editorContext.takeNotebookBatch(notebook.id!)?.statementTimeoutMs,
+      ).toBe(300_000),
     )
   })
 })

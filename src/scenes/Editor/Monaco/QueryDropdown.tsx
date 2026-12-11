@@ -5,6 +5,12 @@ import { LinkSimpleIcon } from "@phosphor-icons/react"
 import { DropdownMenu } from "../../../components/DropdownMenu"
 import { PlayFilled } from "../../../components/icons/play-filled"
 import { AISparkle } from "../../../components/AISparkle"
+import { RunWithTimeoutMenu } from "../../../components/RunWithTimeoutMenu"
+import {
+  SERVER_DEFAULT_TIMEOUT,
+  useDefaultQueryTimeoutMs,
+  type QueryTimeoutOverride,
+} from "../../../utils/queryTimeout"
 import type { Request } from "./utils"
 import {
   extractFullQueryText,
@@ -30,6 +36,7 @@ type QueryDropdownProps = {
   isContextMenuRef: React.MutableRefObject<boolean>
   isAIDropdownRef: React.MutableRefObject<boolean>
   onRunQuery: (query: Request) => void
+  onRunQueryWithTimeout: (query: Request, timeout: QueryTimeoutOverride) => void
   onExplainQuery: (query: Request) => void
   onCopyQueryLink: (query: Request) => void
   onAskAIRef: React.MutableRefObject<(query?: Request) => void>
@@ -43,11 +50,20 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
   isContextMenuRef,
   isAIDropdownRef,
   onRunQuery,
+  onRunQueryWithTimeout,
   onExplainQuery,
   onCopyQueryLink,
   onAskAIRef,
 }) => {
   const theme = useTheme()
+  const hasDefaultQueryTimeout = useDefaultQueryTimeoutMs() !== undefined
+
+  const runWithTimeoutHandlers = (query: Request) => ({
+    onRun: (timeoutMs: number) => onRunQueryWithTimeout(query, timeoutMs),
+    onRunWithServerDefault: hasDefaultQueryTimeout
+      ? () => onRunQueryWithTimeout(query, SERVER_DEFAULT_TIMEOUT)
+      : undefined,
+  })
   const handleOpenChange = (isOpen: boolean) => {
     onOpenChange(isOpen)
   }
@@ -103,6 +119,13 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
 
                     if (isContextMenuRef.current) {
                       items.push(
+                        <RunWithTimeoutMenu
+                          // eslint-disable-next-line react/no-array-index-key
+                          key={`run-with-timeout-${query.query}-${index}`}
+                          label={`Run ${extractQueryTextToRun(query)} with timeout`}
+                          {...runWithTimeoutHandlers(query)}
+                          dataHook={`dropdown-item-run-with-timeout-${index}`}
+                        />,
                         <DropdownMenu.Item
                           // eslint-disable-next-line react/no-array-index-key
                           key={`explain-${query.query}-${index}`}
@@ -139,6 +162,12 @@ export const QueryDropdown: React.FC<QueryDropdownProps> = ({
                   >
                     Run {extractQueryTextToRun(queriesRef.current[0])}
                   </DropdownMenu.Item>,
+                  <RunWithTimeoutMenu
+                    key="run-with-timeout"
+                    label="Run with timeout"
+                    {...runWithTimeoutHandlers(queriesRef.current[0])}
+                    dataHook="dropdown-item-run-with-timeout"
+                  />,
                   <DropdownMenu.Item
                     key="explain"
                     disabled={isExplainDisabled(queriesRef.current[0])}

@@ -232,3 +232,30 @@ describe("NotebookProvider script run summary", () => {
     expect(log[0].success).toBe("error")
   })
 })
+
+describe("NotebookProvider batch timeout", () => {
+  it("runs each query of the batch with the timeout of the editor", async () => {
+    // Given a batch from the editor with a 5 minute timeout
+    mocks.runCell.mockImplementation((cellId: string) =>
+      Promise.resolve(outcome(true, SQL[Number(cellId.slice(1)) - 1])),
+    )
+    mocks.batch = {
+      cells: SQL.map((sql, i) => ({ id: `c${i + 1}`, sql })),
+      stopAfterFailure: true,
+      statementTimeoutMs: 300_000,
+    }
+
+    // When the notebook runs the batch
+    const { state } = mount()
+    await waitFor(() => expect(state().batchSummary).not.toBeNull())
+
+    // Then every query is sent with that timeout
+    const runOptions = mocks.runCell.mock.calls.map(
+      (call: unknown[]) => call[call.length - 1],
+    )
+    expect(runOptions).toEqual([
+      { statementTimeoutMs: 300_000 },
+      { statementTimeoutMs: 300_000 },
+    ])
+  })
+})

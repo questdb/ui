@@ -451,3 +451,61 @@ describe("per-result refresh telemetry", () => {
     },
   )
 })
+
+describe("useCellExecution with a statement timeout", () => {
+  it("sends the run's timeout and shows it on the running query", async () => {
+    // Given a cell whose query is still running
+    const sql = "select 1 x"
+    const cellsRef = {
+      current: [{ id: "c1", position: 0, value: sql }] as NotebookCell[],
+    }
+    const executeSingle = vi.fn(() => new Promise<QueryExecResult>(() => {}))
+    const executorForRun = vi.fn(() => executeSingle)
+    const updateCell = (cellId: string, updates: Partial<NotebookCell>) => {
+      cellsRef.current = cellsRef.current.map((cell) =>
+        cell.id === cellId ? { ...cell, ...updates } : cell,
+      )
+    }
+    let runCell!: ReturnType<typeof useCellExecution>["runCell"]
+    const Harness = () => {
+      runCell = useCellExecution({
+        bufferId: 1,
+        cellsRef,
+        executorForRun,
+        validateWithGlobals: vi.fn(),
+        updateCellResult: vi.fn(),
+        updateCell,
+        updateCells: vi.fn(),
+        setScriptSummary: vi.fn(),
+        onSnapshotPersisted: vi.fn(),
+      }).runCell
+      return null
+    }
+    const { unmount } = render(createElement(Harness))
+
+    // When the user runs it with a 30 minute timeout
+    await act(async () => {
+      void runCell("c1", undefined, undefined, false, undefined, true, {
+        statementTimeoutMs: 1_800_000,
+      })
+      await Promise.resolve()
+    })
+
+    // Then its statements are sent with that timeout, and the running query
+    // shows it with its start time
+    await vi.waitFor(() => expect(executeSingle).toHaveBeenCalled())
+    expect(executorForRun).toHaveBeenCalledWith({
+      statementTimeoutMs: 1_800_000,
+    })
+    const running = cellsRef.current[0].result?.results[0]
+    expect(running).toMatchObject({
+      type: "running",
+      query: sql,
+      statementTimeoutMs: 1_800_000,
+    })
+    expect(running?.type === "running" && typeof running.startedAt).toBe(
+      "number",
+    )
+    unmount()
+  })
+})

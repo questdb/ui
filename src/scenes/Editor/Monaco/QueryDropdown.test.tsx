@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { act, fireEvent, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent, getHook } from "../../../test/component"
 import { QueryDropdown } from "./QueryDropdown"
 import type { Request } from "./utils"
+import {
+  SERVER_DEFAULT_TIMEOUT,
+  setDefaultQueryTimeoutMs,
+} from "../../../utils/queryTimeout"
 
 const showMenu = (queries: Partial<Request>[]) => {
   const onRunQuery = vi.fn()
+  const onRunQueryWithTimeout = vi.fn()
   const onExplainQuery = vi.fn()
   const menu = (items: Partial<Request>[]) => (
     <QueryDropdown
@@ -18,6 +24,7 @@ const showMenu = (queries: Partial<Request>[]) => {
       isContextMenuRef={{ current: true }}
       isAIDropdownRef={{ current: false }}
       onRunQuery={onRunQuery}
+      onRunQueryWithTimeout={onRunQueryWithTimeout}
       onExplainQuery={onExplainQuery}
       onCopyQueryLink={vi.fn()}
       onAskAIRef={{ current: vi.fn() }}
@@ -26,6 +33,7 @@ const showMenu = (queries: Partial<Request>[]) => {
   const view = renderComponent(menu(queries))
   return {
     onRunQuery,
+    onRunQueryWithTimeout,
     onExplainQuery,
     changeQueries: (items: Partial<Request>[]) => view.rerender(menu(items)),
   }
@@ -91,5 +99,95 @@ describe("query menu", () => {
     expect(onRunQuery).toHaveBeenCalledWith(query)
     expect(onExplainQuery).toHaveBeenCalledTimes(1)
     expect(onExplainQuery).toHaveBeenCalledWith(query)
+  })
+})
+
+describe("run with timeout", () => {
+  afterEach(() => {
+    act(() => setDefaultQueryTimeoutMs(undefined))
+  })
+
+  const openTimeoutOptions = async (dataHook: string) => {
+    await userEvent.setup().click(getHook(dataHook))
+    await screen.findByText("30m")
+  }
+
+  const enterCustomTimeout = (text: string) =>
+    fireEvent.change(getHook("run-with-timeout-custom-input"), {
+      target: { value: text },
+    })
+
+  it("runs the chosen query with a preset timeout", async () => {
+    // Given a glyph menu for two queries on one line
+    const queries = [{ query: "select 1" }, { query: "select 2" }]
+    const { onRunQueryWithTimeout, onRunQuery } = showMenu(queries)
+
+    // When the user runs the second query with a 30 minute timeout
+    await openTimeoutOptions("dropdown-item-run-with-timeout-1")
+    fireEvent.click(screen.getByText("30m"))
+
+    // Then only that query runs, with that timeout
+    expect(onRunQueryWithTimeout).toHaveBeenCalledWith(queries[1], 1_800_000)
+    expect(onRunQuery).not.toHaveBeenCalled()
+  })
+
+  it("runs with a custom timeout in milliseconds", async () => {
+    // Given a glyph menu for one query
+    const queries = [{ query: "select 1" }]
+    const { onRunQueryWithTimeout } = showMenu(queries)
+
+    // When the user enters 7200000 ms and presses Enter
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+    enterCustomTimeout("7200000")
+    fireEvent.keyDown(getHook("run-with-timeout-custom-input"), {
+      key: "Enter",
+    })
+
+    // Then the query runs with a two hour timeout
+    expect(onRunQueryWithTimeout).toHaveBeenCalledWith(queries[0], 7_200_000)
+  })
+
+  it("does not run with a custom timeout outside the allowed range", async () => {
+    // Given a glyph menu for one query
+    const { onRunQueryWithTimeout } = showMenu([{ query: "select 1" }])
+
+    // When the user enters 0 ms and selects Run
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+    enterCustomTimeout("0")
+    fireEvent.click(getHook("run-with-timeout-custom-run"))
+
+    // Then the query does not run and the user sees the allowed range
+    expect(onRunQueryWithTimeout).not.toHaveBeenCalled()
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Enter whole milliseconds from 1 to 2147483647",
+    )
+  })
+
+  it("offers the server default only while an editor default is set", async () => {
+    // Given an editor default timeout of 5 minutes
+    act(() => setDefaultQueryTimeoutMs(300_000))
+    const queries = [{ query: "select 1" }]
+    const { onRunQueryWithTimeout } = showMenu(queries)
+
+    // When the user runs the query with the server default
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+    fireEvent.click(getHook("run-with-timeout-server-default"))
+
+    // Then the run skips the editor default
+    expect(onRunQueryWithTimeout).toHaveBeenCalledWith(
+      queries[0],
+      SERVER_DEFAULT_TIMEOUT,
+    )
+  })
+
+  it("hides the server default without an editor default", async () => {
+    // Given no editor default timeout
+    showMenu([{ query: "select 1" }])
+
+    // When the user opens the timeout options
+    await openTimeoutOptions("dropdown-item-run-with-timeout")
+
+    // Then the menu has no server default option
+    expect(screen.queryByText("Server default")).not.toBeInTheDocument()
   })
 })

@@ -102,6 +102,12 @@ import { SharedSqlConfirmationDialog } from "../SharedSqlConfirmationDialog"
 import { type SharedSqlConfirmation, validateSharedSql } from "../sharedSql"
 import { NotebookActionIcon } from "../../Result/ResultToolbarAction"
 import { QueryDropdown } from "./QueryDropdown"
+import { QueryElapsedTime } from "../../../components/QueryElapsedTime"
+import {
+  getDefaultQueryTimeoutMs,
+  resolveStatementTimeoutMs,
+  type QueryTimeoutOverride,
+} from "../../../utils/queryTimeout"
 import {
   createGlyphWidget,
   createGlyphWidgetId,
@@ -345,6 +351,7 @@ const MonacoEditor = ({
   const pendingQueryRequestRef = useRef<{
     request: Request
     resultSource?: { bufferId?: number }
+    timeoutOverride?: QueryTimeoutOverride
   }>(undefined)
   const queriesToRunRef = useRef<Request[]>([])
   const scriptStopRef = useRef(false)
@@ -574,6 +581,14 @@ const MonacoEditor = ({
     runQueryAction(query, RunningType.QUERY, preserveSelection)
   }
 
+  const handleRunQueryWithTimeout = (
+    query: Request,
+    timeoutOverride: QueryTimeoutOverride,
+  ) => {
+    setDropdownOpen(false)
+    runQueryAction(query, RunningType.QUERY, false, timeoutOverride)
+  }
+
   const handleExplainQuery = (query: Request) => {
     void trackEvent(ConsoleEvent.EDITOR_GLYPH_CONTEXT_QUERY_PLAN)
     setDropdownOpen(false)
@@ -699,6 +714,7 @@ const MonacoEditor = ({
     query: Request,
     type: RunningType.QUERY | RunningType.EXPLAIN,
     preserveSelection = false,
+    timeoutOverride?: QueryTimeoutOverride,
   ) => {
     const editor = editorRef.current
     const model = editor?.getModel()
@@ -741,7 +757,7 @@ const MonacoEditor = ({
           )
           return
         }
-        pendingQueryRequestRef.current = { request: query }
+        pendingQueryRequestRef.current = { request: query, timeoutOverride }
         if (!preserveSelection) {
           setCursorBeforeRunning(query)
         }
@@ -780,6 +796,7 @@ const MonacoEditor = ({
           isCurrentScriptRunPlan(plan) && !scriptConfirmationOpenRef.current,
         runBatch: {
           stopAfterFailure: plan.runAll && plan.stopAfterFailure === true,
+          statementTimeoutMs: getDefaultQueryTimeoutMs(),
         },
         // The model is still the plan's version (isCurrentScriptRunPlan).
         ...(plan.runAll ? { runAllScript: plan.model.getValue() } : {}),
@@ -1619,6 +1636,7 @@ const MonacoEditor = ({
           limit: "0,1000",
           explain: true,
           cancellable: true,
+          statementTimeoutMs: getDefaultQueryTimeoutMs(),
         })
       editorQueryIdRef.current = scriptQueryId
 
@@ -2158,6 +2176,13 @@ const MonacoEditor = ({
         if (isRunningExplain) {
           queryToRun = `EXPLAIN ${originalQueryText}`
         }
+        const statementTimeoutMs = isRunningExplain
+          ? undefined
+          : resolveStatementTimeoutMs(
+              captured?.timeoutOverride,
+              getDefaultQueryTimeoutMs(),
+            )
+        const runStartedAt = Date.now()
 
         // give the notification a slight delay to prevent flashing for fast queries
         notificationTimeoutRef.current = window.setTimeout(() => {
@@ -2176,6 +2201,10 @@ const MonacoEditor = ({
                   content: (
                     <Box gap="1rem" align="center">
                       <Text color="contentPrimary">Running...</Text>
+                      <QueryElapsedTime
+                        startedAt={runStartedAt}
+                        timeoutMs={statementTimeoutMs}
+                      />
                       <CancelButton
                         variant="dangerGhost"
                         onClick={() => toggleRunning()}
@@ -2229,6 +2258,7 @@ const MonacoEditor = ({
             limit: "0,1000",
             explain: true,
             cancellable: true,
+            statementTimeoutMs,
           },
         )
         editorQueryIdRef.current = queryId
@@ -2711,6 +2741,7 @@ const MonacoEditor = ({
         isContextMenuRef={isContextMenuDropdownRef}
         isAIDropdownRef={isAIDropdownRef}
         onRunQuery={handleRunQuery}
+        onRunQueryWithTimeout={handleRunQueryWithTimeout}
         onExplainQuery={handleExplainQuery}
         onCopyQueryLink={handleCopyQueryLink}
         onAskAIRef={handleAskAIRef}

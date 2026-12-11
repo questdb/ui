@@ -16,6 +16,15 @@ import {
 } from "../../providers/LocalStorageProvider/utils"
 import { MAX_COLUMN_WIDTH_BOUNDS } from "../ResultGrid/dimensions"
 import { StoreKey } from "../../utils/localStorage/types"
+import {
+  getDefaultQueryTimeoutMs,
+  setDefaultQueryTimeoutMs,
+} from "../../utils/queryTimeout"
+import { DefaultQueryTimeoutField } from "./DefaultQueryTimeoutField"
+import {
+  draftFromDefaultQueryTimeout,
+  resolveDefaultQueryTimeoutDraft,
+} from "./defaultQueryTimeoutDraft"
 
 type Props = {
   open: boolean
@@ -145,6 +154,7 @@ const SettingRow = ({
 )
 
 const RUN_WITH_SELECTION_ID = "editor-settings-run-with-selection"
+const DEFAULT_QUERY_TIMEOUT_ID = "editor-settings-default-query-timeout"
 const CAPITALIZE_KEYWORDS_ID = "editor-settings-capitalize-keywords"
 const MAX_COLUMN_WIDTH_ID = "editor-settings-max-column-width"
 const MAX_COLUMN_WIDTH_ERROR_ID = `${MAX_COLUMN_WIDTH_ID}-error`
@@ -165,14 +175,26 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
     maxColumnWidth === "auto" ? "" : String(maxColumnWidth),
   )
   const [maxColumnWidthError, setMaxColumnWidthError] = useState(false)
+  const [queryTimeoutDraft, setQueryTimeoutDraft] = useState(() =>
+    draftFromDefaultQueryTimeout(getDefaultQueryTimeoutMs()),
+  )
+  const [queryTimeoutError, setQueryTimeoutError] = useState(false)
   const widthInputRef = useRef<HTMLInputElement>(null)
+  const queryTimeoutInputRef = useRef<HTMLInputElement>(null)
 
   const handleSave = () => {
+    const queryTimeout = resolveDefaultQueryTimeoutDraft(queryTimeoutDraft)
+    if (!queryTimeout.valid) {
+      setQueryTimeoutError(true)
+      queryTimeoutInputRef.current?.focus()
+      return
+    }
     if (!isMaxColumnWidthDraftValid(maxColumnWidthDraft)) {
       setMaxColumnWidthError(true)
       widthInputRef.current?.focus()
       return
     }
+    setDefaultQueryTimeoutMs(queryTimeout.timeoutMs)
     updateSettings(StoreKey.RUN_WITH_SELECTION, runWithSelectionModeDraft)
     updateSettings(
       StoreKey.CAPITALIZE_KEYWORDS_ON_FORMAT,
@@ -212,6 +234,23 @@ const EditorSettingsForm = ({ onClose }: { onClose: () => void }) => {
               options={RUN_WITH_SELECTION_OPTIONS}
             />
           </ModeSelectField>
+        </SettingRow>
+        <SettingRow
+          label="Default query timeout"
+          description="Applies to queries you run from the editor. Resets when you reload the page."
+          controlId={DEFAULT_QUERY_TIMEOUT_ID}
+        >
+          <DefaultQueryTimeoutField
+            id={DEFAULT_QUERY_TIMEOUT_ID}
+            descriptionId={settingDescriptionId(DEFAULT_QUERY_TIMEOUT_ID)}
+            draft={queryTimeoutDraft}
+            invalid={queryTimeoutError}
+            customInputRef={queryTimeoutInputRef}
+            onChange={(draft) => {
+              setQueryTimeoutDraft(draft)
+              setQueryTimeoutError(false)
+            }}
+          />
         </SettingRow>
         <SettingRow
           label="Capitalize keywords on format"

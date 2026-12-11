@@ -2812,6 +2812,7 @@ describe("cellToolbarMenuFlags", () => {
     showViewChart: { cellsAdded: null, cellEdit: false },
     showEditorToggleItem: { cellsAdded: null, cellEdit: false },
     showResetZoom: { cellsAdded: null, cellEdit: false },
+    showRunWithTimeout: { cellsAdded: null, cellEdit: false },
     showAutoRefreshItem: { cellsAdded: null, cellEdit: false },
     showRefreshItem: { cellsAdded: null, cellEdit: false },
     showChartSettings: { cellsAdded: null, cellEdit: false },
@@ -2836,6 +2837,7 @@ describe("cellToolbarMenuFlags", () => {
     groupA: f.showViewTable || f.showViewChart || f.showEditorToggleItem,
     groupB:
       f.showResetZoom ||
+      f.showRunWithTimeout ||
       f.showAutoRefreshItem ||
       f.showRefreshItem ||
       f.showChartSettings ||
@@ -2867,8 +2869,9 @@ describe("cellToolbarMenuFlags", () => {
     expect(f.showViewChart).toBe(true)
     expect(f.showEditorToggleItem).toBe(false)
     expect(f.showRefreshItem).toBe(false)
+    expect(f.showRunWithTimeout).toBe(true)
     expect(f.dividerAfterGroupA).toBe(true)
-    expect(f.dividerAfterGroupB).toBe(false)
+    expect(f.dividerAfterGroupB).toBe(true)
   })
 
   it("compact grid view carries all three checkable view controls plus refresh", () => {
@@ -3197,10 +3200,6 @@ describe("cellToolbarMenuFlags", () => {
         { isMarkdown: true, view: "none", isGridMode: true, tier: "compact" },
       ],
       [
-        "a never-run SQL cell in grid layout, expanded tier",
-        { view: "none", isGridMode: true, tier: "expanded" },
-      ],
-      [
         "the only cell, a markdown one",
         { isMarkdown: true, view: "none", cellIndex: 0, totalCells: 1 },
       ],
@@ -3213,6 +3212,25 @@ describe("cellToolbarMenuFlags", () => {
       expect(itemsShown(f)).toEqual([])
       expect(f.menuHasItems).toBe(false)
     })
+  })
+
+  it("offers Run with timeout for a SQL cell that shows no chart", () => {
+    // Given a never-run SQL cell in an archived preview, a table cell, a
+    // chart cell and a markdown cell
+    const neverRun = flags({
+      view: "none",
+      isGridMode: true,
+      tier: "expanded",
+      preview: true,
+    })
+    // When the menu flags are computed
+    // Then only the SQL cells without a chart offer it
+    expect(itemsShown(neverRun)).toEqual(["showRunWithTimeout"])
+    expect(flags({ view: "grid" }).showRunWithTimeout).toBe(true)
+    expect(flags({ view: "chart" }).showRunWithTimeout).toBe(false)
+    expect(flags({ isMarkdown: true, view: "none" }).showRunWithTimeout).toBe(
+      false,
+    )
   })
 
   it("offers Copy in the menu only in the compact tier, which has no Copy button", () => {

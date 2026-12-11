@@ -121,6 +121,8 @@ export type ErrorQueryResult = SessionFailure & {
 export type TransientQueryResult = {
   type: "running" | "queued"
   query: string
+  startedAt?: number
+  statementTimeoutMs?: number
 }
 
 export type CancelReason = "user" | "priorFailure"

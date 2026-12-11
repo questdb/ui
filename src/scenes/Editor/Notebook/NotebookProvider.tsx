@@ -36,7 +36,10 @@ import type {
   CellType,
 } from "../../../store/notebook"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight"
-import { useQueryExecution } from "../../../hooks/useQueryExecution"
+import {
+  useQueryExecution,
+  type RunExecutionOptions,
+} from "../../../hooks/useQueryExecution"
 import { useCellsStore, type CellSettingsPatch } from "./useCellsStore"
 import { useCellExecution } from "./useCellExecution"
 import type { DrawGateOutcome } from "./useCellExecution"
@@ -223,8 +226,14 @@ export type NotebookActions = {
     signal?: AbortSignal,
     expectFullValue?: boolean,
     gate?: RunCellGate,
+    fromEdit?: boolean,
+    runOptions?: RunExecutionOptions,
   ) => Promise<CellRunOutcome>
-  runCellFromEdit: (cellId: string, sql?: string) => Promise<CellRunOutcome>
+  runCellFromEdit: (
+    cellId: string,
+    sql?: string,
+    runOptions?: RunExecutionOptions,
+  ) => Promise<CellRunOutcome>
   validateForDraw: (cellId: string) => Promise<DrawGateOutcome>
   reRunResultAt: (cellId: string, index: number) => Promise<boolean>
   cancelCell: (cellId: string) => void
@@ -1146,6 +1155,7 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
+      runOptions?: RunExecutionOptions,
     ) => {
       activeCellQueryKeysRef.current.set(cellId, queryKey)
       // A manual run always wins: cancel the cell's refresh round up front so
@@ -1160,6 +1170,7 @@ export const NotebookProvider: React.FC<{
           expectFullValue,
           gate,
           fromEdit,
+          runOptions,
         )
         if (outcome.sessionEndedError) return outcome
         if (outcome.result) {
@@ -1220,6 +1231,7 @@ export const NotebookProvider: React.FC<{
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
+      runOptions?: RunExecutionOptions,
     ): Promise<CellRunOutcome> => {
       if (isBatchOwned(cellId, signal))
         return {
@@ -1270,6 +1282,7 @@ export const NotebookProvider: React.FC<{
                 expectFullValue,
                 gate,
                 fromEdit,
+                runOptions,
               ).then(finish, (error: unknown) => {
                 track("error")
                 reject(error)
@@ -1460,8 +1473,8 @@ export const NotebookProvider: React.FC<{
     redo: () => stepHistory("redo"),
     canEditStructure,
     runCell,
-    runCellFromEdit: (cellId, sql) =>
-      runCell(cellId, sql, undefined, false, undefined, true),
+    runCellFromEdit: (cellId, sql, runOptions) =>
+      runCell(cellId, sql, undefined, false, undefined, true, runOptions),
     validateForDraw: execution.validateForDraw,
     reRunResultAt: (cellId, index) => {
       if (isBatchOwned(cellId)) return Promise.resolve(false)
@@ -1613,6 +1626,8 @@ export const NotebookProvider: React.FC<{
           signal,
           true,
           gate,
+          false,
+          { statementTimeoutMs: plan.statementTimeoutMs },
         )
         if (outcome.sessionEndedError) {
           void persistInterruptedRun(

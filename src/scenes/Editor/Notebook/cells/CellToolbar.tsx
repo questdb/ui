@@ -15,6 +15,7 @@ import {
   FileSqlIcon,
 } from "@phosphor-icons/react"
 import { DropdownMenu, IconButton, Tooltip } from "../../../../components"
+import { RunWithTimeoutMenu } from "../../../../components/RunWithTimeoutMenu"
 import { AutoRefreshOptions } from "./AutoRefreshOptions"
 import { useTriggerTooltip } from "./useTriggerTooltip"
 import { useTransferMonitorMenu } from "./useTransferMonitorMenu"
@@ -188,6 +189,7 @@ export const CellToolbar: React.FC<Props> = ({
     showViewChart,
     showEditorToggleItem,
     showResetZoom,
+    showRunWithTimeout,
     showAutoRefreshItem,
     showRefreshItem,
     showChartSettings,
@@ -263,6 +265,14 @@ export const CellToolbar: React.FC<Props> = ({
     setMenuOpen(open)
     if (!open) setRefreshMenuOpen(false)
     moreActionsTooltip.onMenuOpenChange(open)
+  }
+  const handleRunWithTimeout = (statementTimeoutMs: number) => {
+    handleMenuOpenChange(false)
+    signalUserEdit(bufferId)
+    eventBus.publish(EventType.NOTEBOOK_CELL_RUN, {
+      cellId,
+      statementTimeoutMs,
+    })
   }
   const handleRefreshSelect = (value: AutoRefresh | undefined) => {
     if (value === cell.autoRefresh) return
@@ -394,6 +404,14 @@ export const CellToolbar: React.FC<Props> = ({
                 >
                   Reset zoom
                 </DropdownMenu.Item>
+              )}
+              {showRunWithTimeout && (
+                <RunWithTimeoutMenu
+                  label="Run with timeout"
+                  disabled={isCellBusy}
+                  onRun={handleRunWithTimeout}
+                  dataHook="cell-run-with-timeout"
+                />
               )}
               {showChartSettings && (
                 <DropdownMenu.Item

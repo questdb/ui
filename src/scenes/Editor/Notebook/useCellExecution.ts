@@ -8,6 +8,7 @@ import type {
 import type {
   ExecuteSingle,
   QueryExecResult,
+  RunExecutionOptions,
 } from "../../../hooks/useQueryExecution"
 import { eventBus } from "../../../modules/EventBus"
 import { EventType } from "../../../modules/EventBus/types"
@@ -160,10 +161,20 @@ export const launchStatement = async (
   }
 }
 
+const runningQueryResult = (
+  query: string,
+  statementTimeoutMs?: number,
+): SingleQueryResult => ({
+  type: "running",
+  query,
+  startedAt: Date.now(),
+  ...(statementTimeoutMs !== undefined && { statementTimeoutMs }),
+})
+
 type Options = {
   bufferId: number
   cellsRef: MutableRefObject<NotebookCell[]>
-  executorForRun: () => ExecuteSingle
+  executorForRun: (runOptions?: RunExecutionOptions) => ExecuteSingle
   validateWithGlobals: (
     sql: string,
     signal?: AbortSignal,
@@ -306,6 +317,7 @@ export const useCellExecution = ({
       valueAtRunStart: string,
       executeSingle: ExecuteSingle,
       presentation: RunPresentation,
+      statementTimeoutMs: number | undefined,
     ): Promise<CellRunOutcome> => {
       if (queries.length === 0) return { ok: false, superseded: false }
 
@@ -369,7 +381,7 @@ export const useCellExecution = ({
           updateCellResult(
             cellId,
             i,
-            { type: "running", query: sql },
+            runningQueryResult(sql, statementTimeoutMs),
             isAuto ? i : undefined,
           )
 
@@ -536,6 +548,7 @@ export const useCellExecution = ({
       valueAtRunStart: string,
       executeSingle: ExecuteSingle,
       presentation: RunPresentation,
+      statementTimeoutMs: number | undefined,
     ): Promise<CellRunOutcome> => {
       const prior = abortControllersRef.current.get(cellId)
       prior?.forEach((c) => c.abort("superseded" satisfies RunCancelReason))
@@ -599,7 +612,11 @@ export const useCellExecution = ({
               cancelStatement(index, sql)
               return
             }
-            updateCellResult(cellId, index, { type: "running", query: sql })
+            updateCellResult(
+              cellId,
+              index,
+              runningQueryResult(sql, statementTimeoutMs),
+            )
             const launch = await launchStatement(
               () => executeSingle(sql, perQuery.signal, NOTEBOOK_ROW_CAP),
               perQuery.signal,
@@ -718,6 +735,7 @@ export const useCellExecution = ({
       expectFullValue: boolean = false,
       gate?: RunCellGate,
       fromEdit = false,
+      runOptions: RunExecutionOptions = {},
     ): Promise<CellRunOutcome> => {
       const notRun: CellRunOutcome = { ok: false, superseded: false }
       const cell = cellsRef.current.find((c) => c.id === cellId)
@@ -760,7 +778,7 @@ export const useCellExecution = ({
           : "first-other"
         : "refresh"
       // Every statement of the run is sent with the variables read here.
-      const executeSingle = executorForRun()
+      const executeSingle = executorForRun(runOptions)
       const claim = claimBarrier(cellId, externalSignal, presentation)
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
         publishRunningCell(cellId)
@@ -820,6 +838,7 @@ export const useCellExecution = ({
           valueAtRunStart,
           executeSingle,
           presentation,
+          runOptions.statementTimeoutMs,
         )
       }
       if (queries.length > 1) {
@@ -831,6 +850,7 @@ export const useCellExecution = ({
           valueAtRunStart,
           executeSingle,
           presentation,
+          runOptions.statementTimeoutMs,
         )
       }
 
@@ -853,7 +873,9 @@ export const useCellExecution = ({
       // statement would orphan the frame. Execution still sends queryText.
       const recordedQuery = queries[0]
       const runningResult: CellResult = {
-        results: [{ type: "running", query: recordedQuery }],
+        results: [
+          runningQueryResult(recordedQuery, runOptions.statementTimeoutMs),
+        ],
         activeResultIndex: 0,
         timestamp: Date.now(),
       }
@@ -962,7 +984,7 @@ export const useCellExecution = ({
       controllers[index] = ac
       registerRequest(cellId, controllers, "refresh")
 
-      updateCellResult(cellId, index, { type: "running", query: sql })
+      updateCellResult(cellId, index, runningQueryResult(sql))
 
       try {
         let execResult: QueryExecResult

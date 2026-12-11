@@ -7,6 +7,7 @@ import Notification from "../../../Notifications/Notification"
 import { NotificationType } from "../../../../store/Query/types"
 import type { SingleQueryResult } from "../../../../store/notebook"
 import QueryResult from "../../QueryResult"
+import { QueryElapsedTime } from "../../../../components/QueryElapsedTime"
 import { QueryInNotification } from "../../Monaco/query-in-notification"
 import {
   showsRefreshProgress,
@@ -150,13 +151,19 @@ export const StatusNotification: React.FC<Props> = ({
         type={NotificationType.LOADING}
       />
     )
-  } else if (type === "running") {
+  } else if (activeResult.type === "running") {
     body = (
       <Notification
         {...baseProps}
         content={
           <Box gap="1rem" align="center">
             <Text color="contentPrimary">Running...</Text>
+            {activeResult.startedAt !== undefined && (
+              <QueryElapsedTime
+                startedAt={activeResult.startedAt}
+                timeoutMs={activeResult.statementTimeoutMs}
+              />
+            )}
             {cancelButton}
           </Box>
         }
