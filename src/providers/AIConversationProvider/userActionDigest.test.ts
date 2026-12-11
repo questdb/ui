@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest"
 import {
   applyUserActionToDigest,
   createEmptyDigest,
+  createUserActionDigestState,
   isEmptyDigest,
   routesUserAction,
 } from "./userActionDigest"
@@ -256,3 +257,19 @@ describe("routesUserAction", () => {
     expect(routesUserAction(unboundChat, event)).toBe(false)
   })
 })
+
+it.each([true, false])(
+  "coalesces across a checkpoint only if the capture was not sent (sent: %s)",
+  (sent) => {
+    const state = createUserActionDigestState()
+    state.apply({ kind: "user_added_cell", bufferId: 1, cellId: "sample" })
+    const capture = state.capture()!
+    state.apply({ kind: "user_deleted_cell", bufferId: 1, cellId: "sample" })
+    expect([...capture.digest.added]).toEqual(["sample"])
+    expect([...capture.digest.deleted]).toEqual([])
+    capture.finish(sent)
+    const next = state.capture()
+    if (sent) expect([...next!.digest.deleted]).toEqual(["sample"])
+    else expect(next).toBeUndefined()
+  },
+)

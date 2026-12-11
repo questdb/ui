@@ -19,6 +19,11 @@ import { CircleNotchSpinner } from "../../scenes/Editor/Monaco/icons"
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
+import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
+import {
+  useFullscreen,
+  useRevealSelectedPanel,
+} from "../../scenes/Layout/fullscreen"
 
 const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
   const theme = useTheme()
@@ -244,6 +249,15 @@ export const AIStatusIndicator: React.FC = () => {
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
   const statusRef = useRef<AIOperationStatus | null>(null)
+  // An agent question waits in the chat; say so while the chat is closed.
+  const pendingQuestion = useLocalAgent()?.questions[0]
+  const viewChatId =
+    pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
+  // Fullscreen hides the indicator with the console chrome, and the chat with
+  // it. Only a question that waits for the user still shows.
+  const fullscreen = useFullscreen()
+  const revealSelectedPanel = useRevealSelectedPanel()
+  const chatSelected = activeSidebar?.type === "aiChat"
 
   const operationSections = useMemo(
     () => buildOperationSections(currentOperation, status, true),
@@ -298,7 +312,7 @@ export const AIStatusIndicator: React.FC = () => {
     !currentOperation ||
     currentOperation.length === 0 ||
     isClosed ||
-    activeSidebar?.type === "aiChat"
+    (fullscreen ? !pendingQuestion : chatSelected)
   ) {
     return null
   }
@@ -339,7 +353,13 @@ export const AIStatusIndicator: React.FC = () => {
             aria-live="polite"
             data-hook="ai-status-text"
           >
-            {isAborted ? "Cancelled" : isCompleted ? "Completed" : "Working..."}
+            {isAborted
+              ? "Cancelled"
+              : isCompleted
+                ? "Completed"
+                : pendingQuestion
+                  ? "Waiting for your answer"
+                  : "Working..."}
           </WorkingText>
           {isBlockingAIStatus(status) && (
             <AIStopButton
@@ -349,11 +369,13 @@ export const AIStatusIndicator: React.FC = () => {
               dataHook="ai-status-stop"
             />
           )}
-          {chatWindowState.activeConversationId && (
+          {viewChatId && (
             <ViewChatButton
-              onClick={() =>
-                openChatWindow(chatWindowState.activeConversationId!)
-              }
+              onClick={() => {
+                // A chat opened before Fullscreen is still the selected panel.
+                if (chatSelected) revealSelectedPanel?.()
+                void openChatWindow(viewChatId)
+              }}
               data-hook="ai-status-view-chat"
             >
               View chat

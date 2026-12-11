@@ -474,9 +474,7 @@ const Console = () => {
               </Allotment>
             </ContentArea>
           </MainContent>
-          <ConsoleChrome>
-            <AIStatusIndicator />
-          </ConsoleChrome>
+          <AIStatusIndicator />
         </Allotment.Pane>
         <Allotment.Pane
           minSize={470}

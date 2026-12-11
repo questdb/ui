@@ -17,6 +17,7 @@ import { Panel } from "../Panel"
 import { XIcon, ArrowLeftIcon, ArrowRightIcon } from "@phosphor-icons/react"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { DRAWER_ESCAPE_CLAIM, DRAWER_ESCAPE_EVENT } from "./escapeClaim"
 
 type DrawerProps = {
   mode?: "modal" | "side"
@@ -176,23 +177,54 @@ export const Drawer = ({
 
   const showNavigation = mode === "side" && (canGoBack || canGoForward)
 
+  const contentRef = useRef<HTMLDivElement>(null)
   const sideContentRef = useRef<HTMLDivElement>(null)
   // Radix's trigger points `aria-controls` at its own content element, which
   // a side panel does not render; it must name the panel instead.
   const [sideContentId] = useState(() => `side-drawer-${++sideDrawerSeq}`)
-  useEscapeLayer(mode === "side" && !!open && closeOnEscape && !!onDismiss, {
+
+  // A card waiting on the user (an agent's question) takes Escape pressed in
+  // the drawer or with focus nowhere: Escape closes the card, not the drawer.
+  const sendEscapeToClaim = (
+    content: HTMLElement | null,
+    target: EventTarget | null,
+  ) => {
+    const fromHere =
+      target instanceof Node &&
+      (target === document.body || !!content?.contains(target))
+    const claim = fromHere
+      ? content?.querySelector(`[${DRAWER_ESCAPE_CLAIM}]`)
+      : null
+    if (!claim) return false
+    claim.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
+    return true
+  }
+
+  useEscapeLayer(mode === "side" && !!open, {
     priority: EscapePriority.sidePanel,
     scope: () => sideContentRef.current,
-    onEscape: () => {
-      onDismiss?.()
+    onEscape: (event) => {
+      if (sendEscapeToClaim(sideContentRef.current, event.target)) return true
+      if (!closeOnEscape || !onDismiss) return false
+      onDismiss()
       return true
     },
   })
 
-  // A text field with content owns Escape: it clears itself first, and the
-  // drawer only closes on the next press.
+  // A text field with content or a control that explicitly handles Escape
+  // gets to handle it before the drawer closes. Then a card waiting on the
+  // user takes it.
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
-    if (isTextFieldWithValue(event.target) || !closeOnEscape || !onDismiss) {
+    const ownsEscape =
+      event.target instanceof HTMLElement &&
+      event.target.hasAttribute("data-drawer-owns-escape")
+    if (
+      ownsEscape ||
+      isTextFieldWithValue(event.target) ||
+      sendEscapeToClaim(contentRef.current, event.target) ||
+      !closeOnEscape ||
+      !onDismiss
+    ) {
       event.preventDefault()
       return
     }
@@ -313,6 +345,7 @@ export const Drawer = ({
           </SideDrawerContent>
         ) : (
           <DrawerContent
+            ref={contentRef}
             aria-describedby={undefined}
             data-hook={dataHook}
             mode={mode}

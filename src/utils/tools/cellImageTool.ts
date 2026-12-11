@@ -2,6 +2,7 @@ import type { EChartsType } from "echarts"
 import type { NotebookViewState } from "../../store/notebook"
 import type { StatementKey } from "../../scenes/Editor/Notebook/statementIdentity"
 import { NotebookToolError } from "../notebooks/notebookToolError"
+import { GRANT_PERMISSION_HINT } from "./permissions"
 import type {
   RenderReport,
   ReportFrameVersion,
@@ -24,8 +25,7 @@ import {
 
 export const denyReasonForCellImage = (): string =>
   "PERMISSION_DENIED: a picture of a chart shows query results, so " +
-  "get_cell_image needs the 'read' permission. Ask the user to grant it in " +
-  "the QuestDB console (footer → MCP popover or AI Assistant settings)."
+  `get_cell_image needs the 'read' permission. ${GRANT_PERMISSION_HINT}`
 
 /** What the tool reads and does in the page; tests pass their own. */
 export type CellImageDeps = {

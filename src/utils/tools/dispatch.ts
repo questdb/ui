@@ -11,7 +11,11 @@ import {
 } from "./agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import { loadRe2 } from "../../components/ResultGrid/highlight"
-import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import {
+  AIOperationStatus,
+  type StatusArgs,
+} from "../../providers/AIStatusProvider"
+import { toolErrorDetail, toolStatusOf } from "./toolStatus"
 import {
   backgroundOf,
   bringCellIntoView,
@@ -65,6 +69,7 @@ import {
   denyReasonForReadSql,
   requireAllDQL,
   runPermissionGate,
+  withoutGrantPermissionHint,
   type Permissions,
   type RunCellGate,
 } from "./permissions"
@@ -309,6 +314,15 @@ const notebookBufferIdOf = (input: unknown): number | null => {
   return typeof id === "number" ? id : null
 }
 
+// The query a status shows; the raw SQL if the formatter cannot parse it.
+const formatSqlForStatus = (sql: string): string => {
+  try {
+    return formatSql(sql)
+  } catch {
+    return sql
+  }
+}
+
 const dispatchRunQuery = async (
   input: unknown,
   modelToolsClient: ModelToolsClient,
@@ -328,13 +342,9 @@ const dispatchRunQuery = async (
   if (!decision.granted) {
     return { content: decision.reason, is_error: true }
   }
-  let formattedSql = sql
-  try {
-    formattedSql = formatSql(sql)
-  } catch {
-    // Fall back to raw SQL if the formatter can't parse it.
-  }
-  setStatus(AIOperationStatus.RunningQuery, { content: formattedSql })
+  setStatus(AIOperationStatus.RunningQuery, {
+    content: formatSqlForStatus(sql),
+  })
   try {
     const requestedLimit =
       typeof limit === "number" && Number.isFinite(limit)
@@ -591,11 +601,13 @@ const dispatchToolInner = async (
         }
       }
       case "validate_query": {
-        setStatus(AIOperationStatus.ValidatingQuery)
         const query = (input as { query: string })?.query
         if (!query) {
+          setStatus(AIOperationStatus.ValidatingQuery)
           return validationErrorResult("query must be a non-empty string.")
         }
+        const step = { content: formatSqlForStatus(query) }
+        setStatus(AIOperationStatus.ValidatingQuery, step)
         const result = await validateRequest(() =>
           modelToolsClient.validateQuery(query),
         )
@@ -603,6 +615,12 @@ const dispatchToolInner = async (
           return { content: JSON.stringify({ valid: true }, null, 2) }
         if (result.requestFailed) throw validationUnavailable()
 
+        // An invalid query is a result for the model, but a failed step for
+        // the user, who sees why.
+        setStatus(AIOperationStatus.ValidatingQuery, {
+          ...step,
+          failed: result.error,
+        })
         // Read gates the diagnostic, while validation itself is available.
         const details = perms.read
           ? { error: result.error, position: result.position }
@@ -1743,7 +1761,11 @@ const dispatchToolInner = async (
   }
 }
 
-/** Check again at egress, including replies from asynchronous controllers. */
+/**
+ * Runs a tool for the model. Checks Read again at egress, including replies
+ * from asynchronous controllers. A tool that fails marks the step it shows as
+ * failed, with the reason; a call refused before it showed one gets its step.
+ */
 export const dispatchTool = async (
   toolName: string,
   input: unknown,
@@ -1767,15 +1789,37 @@ export const dispatchTool = async (
       write: initial.write && live.write,
     }
   }
-  const out = await dispatchToolInner(
+  const shown: {
+    current: { status: AIOperationStatus; args?: StatusArgs } | null
+  } = { current: null }
+  const result = await dispatchToolInner(
     toolName,
     input,
     client,
-    setStatus,
+    (status, args) => {
+      shown.current = status === null ? null : { status, args }
+      setStatus(status, args)
+    },
     effective,
     validateSql,
     signal,
     toolContext,
   )
-  return initial.read && !effective().read ? readDenied() : out
+  const out: DispatchOutput =
+    initial.read && !effective().read ? readDenied() : result
+  if (signal?.aborted) return out
+  if (out.is_error) {
+    const status = shown.current?.status ?? toolStatusOf(toolName)
+    if (status) {
+      if (!shown.current) setStatus(status)
+      setStatus(status, {
+        ...shown.current?.args,
+        failed: toolErrorDetail(withoutGrantPermissionHint(out.content)),
+      })
+    }
+  } else if (shown.current) {
+    // The step shows how long the tool itself took.
+    setStatus(shown.current.status, { ...shown.current.args, ended: true })
+  }
+  return out
 }

@@ -179,8 +179,13 @@ describe("chart settings Series and Pie conversion", () => {
     await user.keyboard("{Enter}{Escape}")
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAccessibleName("Series: All (2)")
-    await save()
 
+    // The X column is still displayed.
+    expect(screen.getByRole("button", { name: /^X-axis/ })).toHaveAttribute(
+      "title",
+      "bucket",
+    )
+    await save()
     // Then: the real drawer commits both columns, in query order.
     expect(onSave).toHaveBeenCalledOnce()
     expect(onSave).toHaveBeenCalledWith({

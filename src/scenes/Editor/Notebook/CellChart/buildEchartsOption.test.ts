@@ -279,6 +279,62 @@ describe("buildEchartsOption — volume bars overlaid on candlesticks", () => {
     expect(candle?.z).toBe(3) // candles render above the translucent bars
   })
 
+  it("draws grid lines on the right axis when every series is on it", () => {
+    // Given an RSI line put on the right axis for its 0..100 bounds
+    const rsiOnRight = resolved({
+      columns,
+      dataset,
+      xColumn: "ts",
+      type: "line",
+      yColumns: ["close"],
+      axis: "right",
+    })
+
+    // When
+    const opt = buildEchartsOption(
+      { xColumn: "ts", rightAxis: { name: "RSI", min: 0, max: 100 } },
+      [rsiOnRight],
+    )
+
+    // Then
+    const [left, right] = opt.yAxis as Array<{
+      show?: boolean
+      splitLine?: { show?: boolean }
+    }>
+    expect(left.show).toBe(false)
+    expect(right.splitLine?.show).toBe(true)
+  })
+
+  it("keeps grid lines on the left axis when it has series", () => {
+    // When
+    const opt = buildEchartsOption({ xColumn: "ts" }, [
+      resolved({
+        columns,
+        dataset,
+        xColumn: "ts",
+        type: "line",
+        yColumns: ["close"],
+      }),
+      resolved({
+        index: 1,
+        columns,
+        dataset,
+        xColumn: "ts",
+        type: "bar",
+        yColumns: ["volume"],
+        axis: "right",
+      }),
+    ])
+
+    // Then
+    const [left, right] = opt.yAxis as Array<{
+      show?: boolean
+      splitLine?: { show?: boolean }
+    }>
+    expect(left.show).toBe(true)
+    expect(right.splitLine?.show).toBe(false)
+  })
+
   it("leaves a pure bar chart fully opaque (no overlay)", () => {
     const opt = buildEchartsOption({ xColumn: "ts" }, [
       resolved({

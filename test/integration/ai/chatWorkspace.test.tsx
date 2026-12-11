@@ -12,10 +12,11 @@ import {
 } from "./support/chatHarness"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { act, fireEvent, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import Dexie from "dexie"
 import { db } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
+import * as notebookSnapshot from "../../../src/utils/ai/notebookSnapshot"
 import { useAIConversation } from "../../../src/providers/AIConversationProvider"
 import { monitoringTemplateId } from "../../../src/utils/monitoring/identity"
 import { bufferStore, makeBuffer } from "../../../src/store/buffers"
@@ -98,6 +99,10 @@ describe("the first prompt in a monitoring dashboard chat", () => {
         put(...args),
       ),
     )
+    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstNotebookMessage")
+    // The snapshot reads IndexedDB, which the held write locks. Without it
+    // the queue is free to pick the waiting prompt up again.
+    vi.spyOn(notebookSnapshot, "buildSnapshot").mockResolvedValue(null)
     const first = "What does this dashboard show?"
     const second = "Which readings should I watch?"
 
@@ -106,22 +111,27 @@ describe("the first prompt in a monitoring dashboard chat", () => {
       const input = getByHook("chat-input-textarea")
       fireEvent.change(input, { target: { value: first } })
       fireEvent.keyDown(input, { key: "Enter" })
-      expect(getByHook("chat-send-button")).toBeDisabled()
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-      expect(input).toHaveValue(first)
+      expect(input).toHaveValue("")
+      expect(getByHook("chat-send-button")).toHaveAttribute("aria-busy", "true")
+      expect(getByHook("chat-send-button")).toBeDisabled()
       fireEvent.change(input, { target: { value: second } })
       fireEvent.keyDown(input, { key: "Enter" })
 
-      // Then the second draft stays put and Stop is not shown before dispatch
+      // Then the second draft stays put, the first prompt is not shown before
+      // it is stored, and Stop is not shown before dispatch
       expect(input).toHaveValue(second)
       expect(getByHook("chat-send-button")).toBeDisabled()
       expect(queryByHook("chat-stop-button")).not.toBeInTheDocument()
+      expect(queryByHook("chat-message-user")).not.toBeInTheDocument()
       expect(server.requests).toHaveLength(0)
 
       await write.release()
       await waitFor(() => expect(server.requests).toHaveLength(1))
       expect(getByHook("chat-stop-button")).toBeVisible()
       expect(getByHook("chat-message-user")).toHaveTextContent(first)
+      // The stored prompt has left the queue: it is in the chat only
+      expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     } finally {
       await write.release()
       await answer.release()
@@ -132,6 +142,7 @@ describe("the first prompt in a monitoring dashboard chat", () => {
       expect(getByHook("chat-send-button")).toBeEnabled()
     })
     expect(server.requests).toHaveLength(1)
+    expect(firstSaves).toHaveBeenCalledTimes(1)
     expect(getAllByHook("chat-message-user")).toHaveLength(1)
     expect(
       (await aiConversationStore.getMessages(conversationId))
@@ -197,22 +208,39 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     vi.spyOn(db.ai_conversation_messages, "put").mockRejectedValueOnce(
       new Error("Could not save message"),
     )
+    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstNotebookMessage")
 
     // When the user tries to send
     const prompt = "What does this dashboard show?"
     await sendMessage(prompt)
 
-    // Then the failed write keeps the draft and does not start a provider request
+    // Then the failed write keeps the prompt queued and does not start a
+    // provider request
     await waitFor(() =>
       expect(document.body).toHaveTextContent("Failed to save conversation"),
     )
-    expect(getByHook("chat-input-textarea")).toHaveValue(prompt)
-    expect(getByHook("chat-send-button")).toBeEnabled()
+    await waitFor(() =>
+      expect(getByHook("chat-queued-message-text")).toHaveTextContent(prompt),
+    )
+    expect(getByHook("chat-send-button")).toHaveAttribute("aria-busy", "false")
+    expect(getByHook("chat-queued-remove")).toBeEnabled()
+    expect(firstSaves).toHaveBeenCalledTimes(1)
     expect(server.requests).toHaveLength(0)
     expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
     expect(
       (await aiConversationStore.getMeta(conversationId))?.hasMessages,
     ).toBe(false)
+
+    // When the user takes the prompt back
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+
+    // Then it is a draft again, and still was not sent or stored
+    expect(getByHook("chat-input-textarea")).toHaveValue(prompt)
+    expect(getByHook("chat-send-button")).toBeEnabled()
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
+    expect(firstSaves).toHaveBeenCalledTimes(1)
+    expect(server.requests).toHaveLength(0)
+    expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
     await act(async () => editor!.closeBuffer(dashboard))
     expect(await bufferStore.getById(dashboard)).toBeUndefined()
   })

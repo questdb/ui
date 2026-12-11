@@ -23,6 +23,7 @@ import {
   useEditor,
   type EditorContext,
 } from "../EditorProvider"
+import { AIConversationProvider } from "../AIConversationProvider"
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 
 vi.mock("@monaco-editor/react", () => ({
@@ -43,7 +44,7 @@ let meta: MetaToolContext
 const noDigest = () => null
 const Probe = () => {
   editor = useEditor()
-  meta = useBridgeToolRunner(noDigest, noDigest).metaToolContext
+  meta = useBridgeToolRunner(noDigest).metaToolContext
   return <div data-hook="editor-ready" />
 }
 
@@ -51,8 +52,10 @@ const renderBridge = () =>
   renderComponent(
     <Provider store={createStore(rootReducer)}>
       <EditorProvider>
-        <NotebookWorkspaceBridge />
-        <Probe />
+        <AIConversationProvider>
+          <NotebookWorkspaceBridge />
+          <Probe />
+        </AIConversationProvider>
       </EditorProvider>
     </Provider>,
   )

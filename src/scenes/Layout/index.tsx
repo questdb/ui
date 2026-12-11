@@ -38,6 +38,7 @@ import {
 import { Help } from "./help"
 import { Warnings } from "./warning"
 import { AIChatButton } from "./AIChatButton"
+import { LocalAgentChatLauncher } from "./LocalAgentChatLauncher"
 import { TableDetailsButton } from "./TableDetailsButton"
 import { QueryActivityButton } from "./QueryActivityButton"
 import { TableDetailsDrawer } from "../Schema/TableDetailsDrawer"
@@ -46,7 +47,8 @@ import { AIChatWindowLazy } from "../Editor/AIChatWindow/AIChatWindowLazy"
 
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
-import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
+import { ConnectCodingAgentProvider } from "../../components/ConnectCodingAgent"
+import { AgentPromoModal } from "../../components/AgentPromo"
 import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
@@ -94,44 +96,47 @@ const Layout = () => {
   return (
     <EditorProvider>
       <AIConversationProvider>
-        <AIStatusProvider>
-          <MCPBridgeProvider>
+        <MCPBridgeProvider>
+          <AIStatusProvider>
             <FullscreenProvider>
               <SearchProvider>
-                <ConsoleChrome>
-                  <TopBar />
-                  <Warnings />
-                </ConsoleChrome>
-                <Root>
-                  <Main>
-                    <Page>
-                      <Console />
-                    </Page>
-                  </Main>
+                <ConnectCodingAgentProvider>
+                  <ConsoleChrome>
+                    <TopBar />
+                    <Warnings />
+                  </ConsoleChrome>
+                  <Root>
+                    <Main>
+                      <Page>
+                        <Console />
+                      </Page>
+                    </Main>
+
+                    <ConsoleChrome>
+                      <Sidebar align="top">
+                        <AIChatButton />
+                        <TableDetailsButton />
+                        <QueryActivityButton />
+                        <News />
+                        <Help />
+                      </Sidebar>
+                    </ConsoleChrome>
+                    <TableDetailsDrawer />
+                    <QueryActivityDrawer />
+                    <AIChatWindowLazy />
+                    <LocalAgentChatLauncher />
+                  </Root>
 
                   <ConsoleChrome>
-                    <Sidebar align="top">
-                      <AIChatButton />
-                      <TableDetailsButton />
-                      <QueryActivityButton />
-                      <News />
-                      <Help />
-                    </Sidebar>
+                    <SideMenu />
+                    <Footer />
                   </ConsoleChrome>
-                  <TableDetailsDrawer />
-                  <QueryActivityDrawer />
-                  <AIChatWindowLazy />
-                </Root>
-
-                <ConsoleChrome>
-                  <SideMenu />
-                  <Footer />
-                </ConsoleChrome>
-                <NotebookOnboardingModal />
+                  <AgentPromoModal />
+                </ConnectCodingAgentProvider>
               </SearchProvider>
             </FullscreenProvider>
-          </MCPBridgeProvider>
-        </AIStatusProvider>
+          </AIStatusProvider>
+        </MCPBridgeProvider>
       </AIConversationProvider>
     </EditorProvider>
   )

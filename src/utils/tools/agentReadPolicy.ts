@@ -1,5 +1,5 @@
 import type { Table } from "../questdb/types"
-import type { RunDenialCode } from "./permissions"
+import { GRANT_PERMISSION_HINT, type RunDenialCode } from "./permissions"
 
 /**
  * Agent output follows the source of the fact, including what controls its presence.
@@ -44,7 +44,7 @@ export const runDenialForAgent = (
 ): string => {
   if (canRead) return detail
   if (code === "permission")
-    return "PERMISSION_DENIED: This cell contains a write statement and requires the 'write' permission. Ask the user to grant it in the QuestDB console."
+    return `PERMISSION_DENIED: This cell contains a write statement and requires the 'write' permission. ${GRANT_PERMISSION_HINT}`
   if (code === "classify_failed") return VALIDATION_REQUEST_FAILED
   return READ_DETAILS_WITHHELD
 }

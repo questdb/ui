@@ -143,7 +143,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             `Could not create the notebook: the tab limit (${MAX_TABS}) is reached.`,
           )
         }
-        emitAgentEdit({ bufferId: buffer.id })
+        emitAgentEdit({ bufferId: buffer.id }, signal)
         return { bufferId: buffer.id, label: buffer.label }
       },
       async duplicateNotebook({ bufferId, signal }) {
@@ -178,7 +178,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         }
         // A background duplicate is fully cloned already, so it mounts no
         // controller — nothing to wait for.
-        emitAgentEdit({ bufferId: created.id })
+        emitAgentEdit({ bufferId: created.id }, signal)
         return { bufferId: created.id, label: created.label }
       },
       async archiveTab(bufferId) {

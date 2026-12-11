@@ -65,7 +65,7 @@ describe("tab activation during scripts", () => {
       expect(win.__mcpFakeWS.framesOfType("hello")).not.to.be.empty
     })
     cy.window().then((win) => win.__mcpFakeWS.helloAck())
-    cy.getByDataHook("mcp-status-pill").should("contain", "MCP connected")
+    cy.getByDataHook("mcp-status-pill").should("contain", "Agent connected")
     cy.intercept("GET", "**/exec*", (request) => {
       const query = new URL(request.url).searchParams.get("query")
       if (query?.toLowerCase() !== "select 1 as first") return

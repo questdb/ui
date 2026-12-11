@@ -17,6 +17,7 @@ export type AgentChanges = {
   hasUnseen: boolean
   showPopper: boolean
   unread: boolean
+  messagePrefix: string
   label: string
   view: () => Promise<void>
   dismiss: () => void
@@ -72,6 +73,7 @@ export const useAgentChanges = (): AgentChanges => {
   const hasUnseen = latest !== null && latest.bufferId !== activeId
   const showPopper = hasUnseen && popperVisible
   const unread = hasUnseen && unacknowledged
+  const messagePrefix = `New changes from ${latest?.author ?? "the agent"} in`
   const label =
     latest !== null
       ? (buffers.find((b) => b.id === latest.bufferId)?.label ??
@@ -133,6 +135,7 @@ export const useAgentChanges = (): AgentChanges => {
       hasUnseen,
       showPopper,
       unread,
+      messagePrefix,
       label,
       view,
       dismiss,
@@ -143,6 +146,7 @@ export const useAgentChanges = (): AgentChanges => {
       hasUnseen,
       showPopper,
       unread,
+      messagePrefix,
       label,
       view,
       dismiss,

@@ -19,7 +19,7 @@ import {
 } from "../../utils/tools/permissions"
 import {
   RETIRED_MCP_TOOL_REPLACEMENTS,
-  mcpTools,
+  bridgeTools,
 } from "../../utils/tools/tools"
 
 const textResult = (text: string, isError = true) => ({
@@ -41,9 +41,9 @@ describe("mcpToolCallEvent", () => {
     )
   })
 
-  it("maps every advertised MCP tool", () => {
+  it("maps every tool the console offers the bridge", () => {
     expect(
-      mcpTools
+      bridgeTools
         .map((tool) => tool.name)
         .filter((name) => mcpToolCallEvent(name) === null),
     ).toEqual([])

@@ -123,7 +123,7 @@ const waitForMcpPaired = () => {
   cy.window().then((win) => win.__mcpFakeWS.helloAck())
   cy.getByDataHook("mcp-status-pill", { timeout: 10000 }).should(
     "contain",
-    "MCP connected",
+    "Agent connected",
   )
 }
 
@@ -904,7 +904,7 @@ describe("tabs panel example dashboards", () => {
     cy.get("@getSlowTradesExample.all").should("have.length", 1)
   })
 
-  it("does not show the notebook onboarding modal when examples are configured", () => {
+  it("does not show the agent promo when examples are configured", () => {
     // Given a first visit with no onboarding state at all (the shared helper
     // normally seeds it as already seen; here the config alone must hide it)
     cy.handleStorageAndVisit(
@@ -913,15 +913,16 @@ describe("tabs panel example dashboards", () => {
       { "tabs.panel.exampleAutoOpened": "true" },
       (win) => {
         win.localStorage.removeItem("notebook.onboarding")
+        win.localStorage.removeItem("ai.agentPromo.seen")
       },
     )
     cy.loginWithUserAndPassword()
     cy.getEditorContent().should("be.visible")
 
-    // Then no onboarding dialog appears (it opens, or not, as the console
+    // Then the promo does not appear (it opens, or not, as the console
     // mounts), and the console is usable
     cy.getByDataHook("tabs-panel").should("be.visible")
-    cy.contains("Introducing Notebooks").should("not.exist")
+    cy.getByDataHook("agent-promo").should("not.exist")
   })
 
   it("opens the Tabs panel by default until a panel choice is stored, and a narrow window's hide is one", () => {
