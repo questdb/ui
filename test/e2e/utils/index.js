@@ -10,10 +10,7 @@ const NOTEBOOK_ONBOARDING_SUPPRESSED = JSON.stringify({
   mcpEverConnected: true,
 })
 
-const RELEASE_INTRO_KEYS = [
-  "releaseIntro.oss-10.3.0",
-  "releaseIntro.ent-5.0.0",
-]
+const RELEASE_INTRO_KEYS = ["releaseIntro.oss-10.3", "releaseIntro.ent-5.0"]
 
 const seedNotebookOnboarding = (win) => {
   if (!win.localStorage.getItem(NOTEBOOK_ONBOARDING_KEY)) {

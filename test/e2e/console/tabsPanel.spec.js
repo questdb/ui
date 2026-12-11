@@ -913,8 +913,8 @@ describe("tabs panel example dashboards", () => {
       { "tabs.panel.exampleAutoOpened": "true" },
       (win) => {
         win.localStorage.removeItem("notebook.onboarding")
-        win.localStorage.removeItem("releaseIntro.oss-10.3.0")
-        win.localStorage.removeItem("releaseIntro.ent-5.0.0")
+        win.localStorage.removeItem("releaseIntro.oss-10.3")
+        win.localStorage.removeItem("releaseIntro.ent-5.0")
       },
     )
     cy.loginWithUserAndPassword()

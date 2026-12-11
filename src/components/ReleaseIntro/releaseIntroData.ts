@@ -85,8 +85,8 @@ const ENTERPRISE_FEATURES: readonly ReleaseFeature[] = [
 export const ENTERPRISE_RELEASE: ReleaseDefinition = {
   edition: "EE",
   targetVersion: "5.0.0",
-  storageKey: "releaseIntro.ent-5.0.0",
-  title: "QuestDB Enterprise 5.0.0",
+  storageKey: "releaseIntro.ent-5.0",
+  title: "QuestDB Enterprise 5.0",
   releaseNotesUrl: "https://questdb.com/release-notes#enterprise-5.0.0",
   features: ENTERPRISE_FEATURES,
 }
@@ -94,8 +94,8 @@ export const ENTERPRISE_RELEASE: ReleaseDefinition = {
 export const OSS_RELEASE: ReleaseDefinition = {
   edition: "OSS",
   targetVersion: "10.3.0",
-  storageKey: "releaseIntro.oss-10.3.0",
-  title: "QuestDB 10.3.0",
+  storageKey: "releaseIntro.oss-10.3",
+  title: "QuestDB 10.3",
   releaseNotesUrl: "https://questdb.com/release-notes#oss-10.3.0",
   features: OSS_FEATURES,
 }

@@ -16,8 +16,8 @@ describe("releaseIntroData", () => {
       "release.version": "5.0.0",
     })
     expect(ee).toBe(ENTERPRISE_RELEASE)
-    expect(ee?.storageKey).toBe("releaseIntro.ent-5.0.0")
-    expect(ee?.title).toBe("QuestDB Enterprise 5.0.0")
+    expect(ee?.storageKey).toBe("releaseIntro.ent-5.0")
+    expect(ee?.title).toBe("QuestDB Enterprise 5.0")
     expect(ee?.releaseNotesUrl).toBe(
       "https://questdb.com/release-notes#enterprise-5.0.0",
     )
@@ -33,8 +33,8 @@ describe("releaseIntroData", () => {
       "release.version": "10.3.0",
     })
     expect(oss).toBe(OSS_RELEASE)
-    expect(oss?.storageKey).toBe("releaseIntro.oss-10.3.0")
-    expect(oss?.title).toBe("QuestDB 10.3.0")
+    expect(oss?.storageKey).toBe("releaseIntro.oss-10.3")
+    expect(oss?.title).toBe("QuestDB 10.3")
     expect(oss?.releaseNotesUrl).toBe(
       "https://questdb.com/release-notes#oss-10.3.0",
     )
