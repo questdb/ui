@@ -4,6 +4,7 @@ import type { NotebookVariable } from "../store/notebook"
 import {
   executeSingleRaw,
   RESULT_DISPLAY_LIMIT,
+  type ExecuteSingleOptions,
   type QueryExecResult,
 } from "../utils/executeSingleRaw"
 
@@ -17,8 +18,10 @@ export type ExecuteSingle = (
   sql: string,
   signal?: AbortSignal,
   limit?: number,
-  options?: { background?: boolean },
+  options?: ExecuteSingleOptions,
 ) => Promise<QueryExecResult>
+
+export type RunExecutionOptions = { statementTimeoutMs?: number }
 
 // `executorForRun` reads the variables once, when a run starts, and every
 // statement sent through the executor it returns carries those values, so a
@@ -30,11 +33,17 @@ export const useQueryExecution = (
 ) => {
   const { quest } = useContext(QuestContext)
 
-  const executorForRun = useCallback((): ExecuteSingle => {
-    const globals = getGlobals()
-    return (sql, signal, limit = RESULT_DISPLAY_LIMIT, options) =>
-      executeSingleRaw(quest, sql, globals, signal, limit, options)
-  }, [quest, getGlobals])
+  const executorForRun = useCallback(
+    (runOptions: RunExecutionOptions = {}): ExecuteSingle => {
+      const globals = getGlobals()
+      return (sql, signal, limit = RESULT_DISPLAY_LIMIT, options) =>
+        executeSingleRaw(quest, sql, globals, signal, limit, {
+          ...options,
+          ...runOptions,
+        })
+    },
+    [quest, getGlobals],
+  )
 
   return { executorForRun }
 }

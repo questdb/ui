@@ -393,6 +393,8 @@ export type Options = {
    * Never sent on the wire.
    */
   background?: boolean
+  /** Sent as the Statement-Timeout header, not as a query parameter. */
+  statementTimeoutMs?: number
 }
 
 // In-process lifecycle hooks are not SQL wire parameters.

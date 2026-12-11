@@ -1138,3 +1138,34 @@ describe("Client interruption tracking", () => {
     expect(client.hasActiveRequests()).toBe(false)
   })
 })
+
+describe("Client queryRaw statement timeout", () => {
+  const ddlResponse = () => response({ ddl: "OK" })
+
+  it("sends the statement timeout as a header, not as a query parameter", async () => {
+    // Given a query with a statement timeout of 30 minutes.
+    const fetchMock = vi.fn().mockResolvedValue(ddlResponse())
+    vi.stubGlobal("fetch", fetchMock)
+
+    // When the client sends it.
+    await new Client().queryRaw("SELECT 1", { statementTimeoutMs: 1_800_000 })
+
+    // Then the request carries the header and the URL does not.
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init.headers).toEqual({ "Statement-Timeout": "1800000" })
+    expect(url).not.toContain("statementTimeout")
+  })
+
+  it("sends no timeout header when the query has no statement timeout", async () => {
+    // Given a query without a statement timeout.
+    const fetchMock = vi.fn().mockResolvedValue(ddlResponse())
+    vi.stubGlobal("fetch", fetchMock)
+
+    // When the client sends it.
+    await new Client().queryRaw("SELECT 1")
+
+    // Then the server applies its own default.
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init.headers).not.toHaveProperty("Statement-Timeout")
+  })
+})

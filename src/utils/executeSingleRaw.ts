@@ -14,6 +14,11 @@ import {
 
 export const RESULT_DISPLAY_LIMIT = 50_000
 
+export type ExecuteSingleOptions = {
+  background?: boolean
+  statementTimeoutMs?: number
+}
+
 export type QueryExecResult = SessionFailure & {
   type: "dql" | "ddl" | "dml" | "error"
   query: string
@@ -38,7 +43,7 @@ export const executeSingleRaw = async (
   globals: NotebookVariable[] | undefined,
   signal?: AbortSignal,
   limit: number = RESULT_DISPLAY_LIMIT,
-  options: { background?: boolean } = {},
+  options: ExecuteSingleOptions = {},
 ): Promise<QueryExecResult> => {
   let cleanup: (() => void) | undefined
   const variables = renderVariablesParameter(globals)
@@ -59,6 +64,9 @@ export const executeSingleRaw = async (
       cancellable: true,
       ...(variables ? { variables: variables.text } : {}),
       ...(options.background ? { background: true } : {}),
+      ...(options.statementTimeoutMs !== undefined
+        ? { statementTimeoutMs: options.statementTimeoutMs }
+        : {}),
     })
     if (signal) {
       const onAbort = () => quest.abort(queryId)

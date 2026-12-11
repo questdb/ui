@@ -508,7 +508,8 @@ export class Client {
     {
       refreshAuth = true,
       background = false,
-    }: Pick<Options, "refreshAuth" | "background">,
+      statementTimeoutMs,
+    }: Pick<Options, "refreshAuth" | "background" | "statementTimeoutMs">,
   ) {
     const originalPayload = authSessionState.getAuthPayload()
     if (!refreshAuth && !tokenRefresh.canSendWithoutRefresh())
@@ -536,12 +537,16 @@ export class Client {
       lifecycle?.onRequestStart?.()
       // Read the installed bearer immediately before every authenticated fetch.
       const headers = this.requestHeaders()
+      const statementHeaders =
+        statementTimeoutMs === undefined
+          ? headers
+          : { ...headers, "Statement-Timeout": String(statementTimeoutMs) }
       authorizationAtFetch = headers.Authorization
       fetchStartedAt = Date.now()
       execution.requestNotSent = false
       const response = await this.fetchExec(
         payload,
-        { signal, headers },
+        { signal, headers: statementHeaders },
         session,
       )
       // Authentication/authorization rejection executed no SQL. Record that
@@ -613,6 +618,7 @@ export class Client {
       cancellable: _,
       background = false,
       refreshAuth = true,
+      statementTimeoutMs,
       ...queryOptions
     } = options ?? {}
     const payload = {
@@ -647,7 +653,7 @@ export class Client {
         session,
         execution,
         lifecycle,
-        { refreshAuth, background },
+        { refreshAuth, background, statementTimeoutMs },
       )
       response = sent.response
       authorizationAtFetch = sent.authorizationAtFetch
