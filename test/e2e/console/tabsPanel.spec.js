@@ -904,8 +904,8 @@ describe("tabs panel example dashboards", () => {
     cy.get("@getSlowTradesExample.all").should("have.length", 1)
   })
 
-  it("does not show the notebook onboarding modal when examples are configured", () => {
-    // Given a first visit with no onboarding state at all (the shared helper
+  it("does not show the release intro overlay when examples are configured", () => {
+    // Given a first visit with no release intro state at all (the shared helper
     // normally seeds it as already seen; here the config alone must hide it)
     cy.handleStorageAndVisit(
       baseUrl,
@@ -913,15 +913,16 @@ describe("tabs panel example dashboards", () => {
       { "tabs.panel.exampleAutoOpened": "true" },
       (win) => {
         win.localStorage.removeItem("notebook.onboarding")
+        win.localStorage.removeItem("releaseIntro.oss-10.3.0")
+        win.localStorage.removeItem("releaseIntro.ent-5.0.0")
       },
     )
     cy.loginWithUserAndPassword()
     cy.getEditorContent().should("be.visible")
 
-    // Then no onboarding dialog appears (it opens, or not, as the console
-    // mounts), and the console is usable
+    // Then no release intro overlay appears, and the console is usable
     cy.getByDataHook("tabs-panel").should("be.visible")
-    cy.contains("Introducing Notebooks").should("not.exist")
+    cy.getByDataHook("release-intro-overlay").should("not.exist")
   })
 
   it("opens the Tabs panel by default until a panel choice is stored, and a narrow window's hide is one", () => {

@@ -10,12 +10,13 @@ import {
 import { Q_SEGMENTS, segmentDispersionAt } from "./prism3d"
 
 describe("releaseIntroData", () => {
-  it("resolves EE 5.0.0+ and OSS 10.3.0+ releases and returns null for all other servers", () => {
+  it("resolves EE 5.0.0+ and OSS 10.3.0+ releases with dedicated storage keys and returns null for other servers", () => {
     const ee = getReleaseDefinition({
       "release.type": "EE",
       "release.version": "5.0.0",
     })
     expect(ee).toBe(ENTERPRISE_RELEASE)
+    expect(ee?.storageKey).toBe("releaseIntro.ent-5.0.0")
     expect(ee?.title).toBe("QuestDB Enterprise 5.0.0")
     expect(ee?.releaseNotesUrl).toBe(
       "https://questdb.com/release-notes#enterprise-5.0.0",
@@ -32,6 +33,7 @@ describe("releaseIntroData", () => {
       "release.version": "10.3.0",
     })
     expect(oss).toBe(OSS_RELEASE)
+    expect(oss?.storageKey).toBe("releaseIntro.oss-10.3.0")
     expect(oss?.title).toBe("QuestDB 10.3.0")
     expect(oss?.releaseNotesUrl).toBe(
       "https://questdb.com/release-notes#oss-10.3.0",
@@ -88,50 +90,39 @@ describe("releaseIntroData", () => {
     ).toBe(OSS_RELEASE)
   })
 
-  it("auto-shows only when eligible, once per release, without colliding with onboarding", () => {
-    const onboardingDone = {
-      mcpEverConnected: true,
-      showNotebookPromo: false,
-      showMcpPromo: false,
-      collapseMcpPromo: false,
-    }
-
+  it("auto-shows only when eligible and not yet seen via its per-release flag", () => {
     // Non-matching server (release === null) never auto-shows
     expect(
       shouldAutoShowReleaseIntro({
-        seenVersion: null,
+        seen: false,
         release: null,
         consoleConfig: {},
-        notebookOnboarding: onboardingDone,
       }),
     ).toBe(false)
 
     // Matching server auto-shows once
     expect(
       shouldAutoShowReleaseIntro({
-        seenVersion: null,
+        seen: false,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
-        notebookOnboarding: onboardingDone,
       }),
     ).toBe(true)
 
     expect(
       shouldAutoShowReleaseIntro({
-        seenVersion: "EE:5.0.0",
+        seen: true,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
-        notebookOnboarding: onboardingDone,
       }),
     ).toBe(false)
 
     // Preview flag auto-shows immediately for testing / deploy previews
     expect(
       shouldAutoShowReleaseIntro({
-        seenVersion: "EE:5.0.0",
+        seen: true,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
-        notebookOnboarding: onboardingDone,
         previewOverride: "EE",
       }),
     ).toBe(true)
@@ -139,26 +130,10 @@ describe("releaseIntroData", () => {
     // Skips when showcase dashboards are configured
     expect(
       shouldAutoShowReleaseIntro({
-        seenVersion: null,
+        seen: false,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {
           exampleDashboards: [{ id: "m", title: "Markets", path: "a.json" }],
-        },
-        notebookOnboarding: onboardingDone,
-      }),
-    ).toBe(false)
-
-    // Skips when NotebookOnboardingModal is going to show on the same load
-    expect(
-      shouldAutoShowReleaseIntro({
-        seenVersion: null,
-        release: ENTERPRISE_RELEASE,
-        consoleConfig: {},
-        notebookOnboarding: {
-          mcpEverConnected: false,
-          showNotebookPromo: true,
-          showMcpPromo: true,
-          collapseMcpPromo: false,
         },
       }),
     ).toBe(false)

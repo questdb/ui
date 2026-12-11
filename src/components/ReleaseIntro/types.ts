@@ -19,7 +19,7 @@ export type ReleaseFeature = {
 export type ReleaseDefinition = {
   edition: ReleaseEdition
   targetVersion: string
-  versionKey: string
+  storageKey: string
   title: string
   releaseNotesUrl: string
   features: readonly ReleaseFeature[]

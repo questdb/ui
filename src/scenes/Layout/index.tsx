@@ -46,7 +46,6 @@ import { AIChatWindowLazy } from "../Editor/AIChatWindow/AIChatWindowLazy"
 
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
-import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
 import { ReleaseIntroProvider } from "../../components/ReleaseIntro"
 import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
@@ -129,7 +128,6 @@ const Layout = () => {
                     <SideMenu />
                     <Footer />
                   </ConsoleChrome>
-                  <NotebookOnboardingModal />
                 </SearchProvider>
               </ReleaseIntroProvider>
             </FullscreenProvider>

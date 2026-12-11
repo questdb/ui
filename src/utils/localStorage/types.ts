@@ -52,7 +52,6 @@ export enum StoreKey {
   AI_CHAT_PANEL_WIDTH = "ai.chat.panel.width",
   CLIENT_ID = "client.id",
   NOTEBOOK_ONBOARDING = "notebook.onboarding",
-  RELEASE_INTRO_VERSION = "release.intro.version",
   RUN_WITH_SELECTION = "editor.runWithSelection",
   CAPITALIZE_KEYWORDS_ON_FORMAT = "editor.capitalizeKeywordsOnFormat",
   MAX_COLUMN_WIDTH = "grid.maxColumnWidth",

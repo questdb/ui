@@ -3,9 +3,7 @@ import type {
   ConsoleConfig,
   Settings,
 } from "../../providers/SettingsProvider/types"
-import type { NotebookOnboarding } from "../../providers/LocalStorageProvider/types"
 import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
-import { shouldShowNotebookModal } from "../../utils/notebookOnboarding"
 import type { ReleaseDefinition, ReleaseEdition, ReleaseFeature } from "./types"
 
 // Authored release highlights sourced directly from the QuestDB 10.3.0 and
@@ -87,7 +85,7 @@ const ENTERPRISE_FEATURES: readonly ReleaseFeature[] = [
 export const ENTERPRISE_RELEASE: ReleaseDefinition = {
   edition: "EE",
   targetVersion: "5.0.0",
-  versionKey: "EE:5.0.0",
+  storageKey: "releaseIntro.ent-5.0.0",
   title: "QuestDB Enterprise 5.0.0",
   releaseNotesUrl: "https://questdb.com/release-notes#enterprise-5.0.0",
   features: ENTERPRISE_FEATURES,
@@ -96,10 +94,26 @@ export const ENTERPRISE_RELEASE: ReleaseDefinition = {
 export const OSS_RELEASE: ReleaseDefinition = {
   edition: "OSS",
   targetVersion: "10.3.0",
-  versionKey: "OSS:10.3.0",
+  storageKey: "releaseIntro.oss-10.3.0",
   title: "QuestDB 10.3.0",
   releaseNotesUrl: "https://questdb.com/release-notes#oss-10.3.0",
   features: OSS_FEATURES,
+}
+
+export const hasSeenReleaseIntro = (storageKey: string): boolean => {
+  try {
+    return localStorage.getItem(storageKey) === "true"
+  } catch {
+    return false
+  }
+}
+
+export const markReleaseIntroSeen = (storageKey: string): void => {
+  try {
+    localStorage.setItem(storageKey, "true")
+  } catch {
+    // Ignore storage quota / privacy mode failures
+  }
 }
 
 const stripSnapshot = (version: string) =>
@@ -158,21 +172,18 @@ export const getReleaseDefinition = (
 }
 
 export const shouldAutoShowReleaseIntro = ({
-  seenVersion,
+  seen,
   release,
   consoleConfig,
-  notebookOnboarding,
   previewOverride = null,
 }: {
-  seenVersion: string | null
+  seen: boolean
   release: ReleaseDefinition | null
   consoleConfig: Pick<ConsoleConfig, "exampleDashboards">
-  notebookOnboarding: NotebookOnboarding
   previewOverride?: ReleaseEdition | null
 }): boolean => {
   if (!release) return false
   if (previewOverride) return true
   if (hasExampleDashboards(consoleConfig)) return false
-  if (shouldShowNotebookModal(notebookOnboarding, consoleConfig)) return false
-  return seenVersion !== release.versionKey
+  return !seen
 }

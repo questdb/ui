@@ -177,9 +177,6 @@ export enum ConsoleEvent {
   NOTEBOOK_VARIABLES_APPLY = "notebook.variables_apply",
   NOTEBOOK_VARIABLES_IMPORT = "notebook.variables_import",
   NOTEBOOK_RESULT_TAB_SWITCH = "notebook.result_tab_switch",
-  NOTEBOOK_ONBOARDING_OPEN = "notebook.onboarding_open",
-  NOTEBOOK_ONBOARDING_STEP = "notebook.onboarding_step",
-  NOTEBOOK_ONBOARDING_CLOSE = "notebook.onboarding_close",
 
   MCP_ADD_CELL = "mcp.add_cell",
   MCP_UPDATE_CELL = "mcp.update_cell",

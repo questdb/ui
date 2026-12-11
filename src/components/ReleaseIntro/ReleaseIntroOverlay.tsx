@@ -67,7 +67,7 @@ const FxCanvas = styled.canvas`
   pointer-events: none;
 `
 
-// Exact NotebookOnboardingModal ghost X button style — scaled up, sharp corners
+// Ghost X close button — scaled up, sharp corners
 const CloseButton = styled(IconButton).attrs({
   label: "Close",
   variant: "ghost",

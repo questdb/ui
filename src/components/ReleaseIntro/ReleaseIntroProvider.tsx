@@ -10,11 +10,10 @@ import React, {
   useState,
 } from "react"
 import { useSettings } from "../../providers/SettingsProvider"
-import { useLocalStorage } from "../../providers/LocalStorageProvider"
-import { getValue, setValue } from "../../utils/localStorage"
-import { StoreKey } from "../../utils/localStorage/types"
 import {
   getReleaseDefinition,
+  hasSeenReleaseIntro,
+  markReleaseIntroSeen,
   readReleasePreviewParam,
   shouldAutoShowReleaseIntro,
 } from "./releaseIntroData"
@@ -44,7 +43,6 @@ export const ReleaseIntroProvider = ({
   children: React.ReactNode
 }) => {
   const { settings, consoleConfig } = useSettings()
-  const { notebookOnboarding } = useLocalStorage()
   const previewOverride = useMemo(() => readReleasePreviewParam(), [])
   const release = useMemo(
     () => getReleaseDefinition(settings, previewOverride),
@@ -60,28 +58,27 @@ export const ReleaseIntroProvider = ({
     if (autoCheckedRef.current) return
     autoCheckedRef.current = true
     if (!release) return
-    const seenVersion = getValue(StoreKey.RELEASE_INTRO_VERSION) || null
+    const seen = hasSeenReleaseIntro(release.storageKey)
     if (
       shouldAutoShowReleaseIntro({
-        seenVersion,
+        seen,
         release,
         consoleConfig,
-        notebookOnboarding,
         previewOverride,
       })
     ) {
       if (!previewOverride) {
-        setValue(StoreKey.RELEASE_INTRO_VERSION, release.versionKey)
+        markReleaseIntroSeen(release.storageKey)
       }
       setIsOpen(true)
     }
-  }, [consoleConfig, notebookOnboarding, previewOverride, release])
+  }, [consoleConfig, previewOverride, release])
 
   const openIntro = useCallback(
     (nextOrigin?: LogoOrigin) => {
       if (!release) return
       if (!previewOverride) {
-        setValue(StoreKey.RELEASE_INTRO_VERSION, release.versionKey)
+        markReleaseIntroSeen(release.storageKey)
       }
       setOrigin(nextOrigin)
       setIsOpen(true)
