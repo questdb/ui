@@ -239,4 +239,10 @@ export enum ConsoleEvent {
   MCP_AGENT_CHANGES_VIEW = "mcp.agent_changes_view",
   MCP_AGENT_CHANGES_DISMISS = "mcp.agent_changes_dismiss",
   MCP_STATUS_POPOVER_OPEN = "mcp.status_popover_open",
+
+  RELEASE_INTRO_OPEN = "release_intro.open",
+  RELEASE_INTRO_CLOSE = "release_intro.close",
+  RELEASE_INTRO_CONTINUE = "release_intro.continue",
+  RELEASE_INTRO_NEXT = "release_intro.next",
+  RELEASE_INTRO_RELEASE_NOTES_CLICK = "release_intro.release_notes_click",
 }

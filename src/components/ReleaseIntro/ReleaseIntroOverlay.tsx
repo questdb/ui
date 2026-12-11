@@ -5,6 +5,8 @@ import { Button, ButtonBase } from "../Button"
 import { IconButton } from "../IconButton"
 import { ExternalLink } from "../icons"
 import { withAlpha } from "../../theme"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
   DISSOLVE_SHARDS,
   clamp01,
@@ -654,9 +656,26 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
   }, [])
 
   const switchFeature = useCallback(
-    (nextIdx: number) => {
+    (
+      nextIdx: number,
+      nav?: {
+        direction: "next" | "prev" | "tab"
+        method: "button" | "keyboard" | "tab"
+      },
+    ) => {
       const count = release.features.length
+      const prevIdx = featureIndexRef.current
       const wrapped = ((nextIdx % count) + count) % count
+      if (nav && (nav.direction !== "tab" || wrapped !== prevIdx)) {
+        void trackEvent(ConsoleEvent.RELEASE_INTRO_NEXT, {
+          release: release.storageKey,
+          direction: nav.direction,
+          method: nav.method,
+          fromSlide: prevIdx,
+          toSlide: wrapped,
+          feature: release.features[wrapped]?.id,
+        })
+      }
       featureIndexRef.current = wrapped
       featureElapsedRef.current = 0
       if (swapTimerRef.current !== null) {
@@ -672,7 +691,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         })
       }, 135)
     },
-    [release.features.length],
+    [release.features, release.storageKey],
   )
 
   const triggerRewind = useCallback(() => {
@@ -690,28 +709,64 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
     exitRef.current = { startPerf: now, fromTime: Math.min(elapsed, 1.9) }
   }, [measureCrownTarget])
 
+  const handleClose = useCallback(
+    (method: "escape" | "close_button") => {
+      if (exitRef.current) return
+      const slide = featureIndexRef.current
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_CLOSE, {
+        release: release.storageKey,
+        method,
+        slide,
+        feature: release.features[slide]?.id,
+      })
+      triggerRewind()
+    },
+    [release.features, release.storageKey, triggerRewind],
+  )
+
+  const handleContinue = useCallback(
+    (method: "enter" | "button") => {
+      if (exitRef.current) return
+      const slide = featureIndexRef.current
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_CONTINUE, {
+        release: release.storageKey,
+        method,
+        slide,
+        feature: release.features[slide]?.id,
+      })
+      triggerRewind()
+    },
+    [release.features, release.storageKey, triggerRewind],
+  )
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault()
-        triggerRewind()
+        handleClose("escape")
       } else if (e.key === "Enter") {
         // Enter always triggers "Continue to Console" unless the user explicitly focused an external link
         const active = document.activeElement
         if (active instanceof HTMLAnchorElement) return
         e.preventDefault()
-        triggerRewind()
+        handleContinue("enter")
       } else if (e.key === "ArrowRight") {
         e.preventDefault()
-        switchFeature(featureIndexRef.current + 1)
+        switchFeature(featureIndexRef.current + 1, {
+          direction: "next",
+          method: "keyboard",
+        })
       } else if (e.key === "ArrowLeft") {
         e.preventDefault()
-        switchFeature(featureIndexRef.current - 1)
+        switchFeature(featureIndexRef.current - 1, {
+          direction: "prev",
+          method: "keyboard",
+        })
       }
     }
     window.addEventListener("keydown", onKeyDown, true)
     return () => window.removeEventListener("keydown", onKeyDown, true)
-  }, [switchFeature, triggerRewind])
+  }, [handleClose, handleContinue, switchFeature])
 
   useEffect(() => {
     return () => {
@@ -1135,7 +1190,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       <CloseButton
         title="Close"
         data-hook="release-intro-close"
-        onClick={triggerRewind}
+        onClick={() => handleClose("close_button")}
       >
         <XIcon size={28} weight="bold" />
       </CloseButton>
@@ -1158,7 +1213,12 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             type="button"
             aria-label="Previous feature"
             data-hook="release-intro-prev"
-            onClick={() => switchFeature(featureIndex - 1)}
+            onClick={() =>
+              switchFeature(featureIndex - 1, {
+                direction: "prev",
+                method: "button",
+              })
+            }
           >
             <CaretLeftIcon size={22} weight="bold" />
           </NavArrowButton>
@@ -1199,7 +1259,12 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             type="button"
             aria-label="Next feature"
             data-hook="release-intro-next"
-            onClick={() => switchFeature(featureIndex + 1)}
+            onClick={() =>
+              switchFeature(featureIndex + 1, {
+                direction: "next",
+                method: "button",
+              })
+            }
           >
             <CaretRightIcon size={22} weight="bold" />
           </NavArrowButton>
@@ -1220,7 +1285,9 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
               $active={idx === featureIndex}
               $past={idx < featureIndex}
               data-hook={`release-intro-tab-${feature.id}`}
-              onClick={() => switchFeature(idx)}
+              onClick={() =>
+                switchFeature(idx, { direction: "tab", method: "tab" })
+              }
             >
               <SegmentLabel $active={idx === featureIndex}>
                 {feature.tab}
@@ -1241,7 +1308,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
           <ContinueButton
             variant="primary"
             dataHook="release-intro-continue"
-            onClick={triggerRewind}
+            onClick={() => handleContinue("button")}
           >
             Continue to Console
           </ContinueButton>
@@ -1250,6 +1317,13 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             target="_blank"
             rel="noreferrer"
             data-hook="release-intro-release-notes"
+            onClick={() => {
+              void trackEvent(ConsoleEvent.RELEASE_INTRO_RELEASE_NOTES_CLICK, {
+                release: release.storageKey,
+                slide: featureIndex,
+                feature: activeFeature.id,
+              })
+            }}
           >
             <span>View release notes</span>
             <ExternalLink size={15} />

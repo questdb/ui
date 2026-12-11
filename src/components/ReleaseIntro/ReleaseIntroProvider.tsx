@@ -10,6 +10,8 @@ import React, {
   useState,
 } from "react"
 import { useSettings } from "../../providers/SettingsProvider"
+import { trackEvent } from "../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
   getReleaseDefinition,
   hasSeenReleaseIntro,
@@ -70,6 +72,10 @@ export const ReleaseIntroProvider = ({
       if (!previewOverride) {
         markReleaseIntroSeen(release.storageKey)
       }
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+        release: release.storageKey,
+        trigger: previewOverride ? "preview" : "auto",
+      })
       setIsOpen(true)
     }
   }, [consoleConfig, previewOverride, release])
@@ -80,6 +86,10 @@ export const ReleaseIntroProvider = ({
       if (!previewOverride) {
         markReleaseIntroSeen(release.storageKey)
       }
+      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+        release: release.storageKey,
+        trigger: "help",
+      })
       setOrigin(nextOrigin)
       setIsOpen(true)
     },
