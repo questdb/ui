@@ -1354,12 +1354,12 @@ const FasterQueriesVisual = () => {
   useEffect(() => {
     let revealId: number | null = window.setTimeout(
       () => setNowVisible(true),
-      1000,
+      500,
     )
     const loopId = window.setInterval(() => {
       setNowVisible(false)
-      revealId = window.setTimeout(() => setNowVisible(true), 1000)
-    }, 7600)
+      revealId = window.setTimeout(() => setNowVisible(true), 500)
+    }, 7100)
     return () => {
       if (revealId !== null) window.clearTimeout(revealId)
       window.clearInterval(loopId)
