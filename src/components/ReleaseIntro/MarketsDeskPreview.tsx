@@ -19,7 +19,7 @@ import type { StatementRows } from "../../scenes/Editor/Notebook/visuals/stateme
 import type { VisualConfig } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type { ColumnFormats } from "../../utils/formats/columnFormat"
 
-const VIRTUAL_W = 1040
+const MIN_VIRTUAL_W = 860
 const VIRTUAL_H = 660
 
 type SymbolMeta = {
@@ -74,17 +74,21 @@ const Viewport = styled.div`
   background: ${({ theme }) => theme.color.surfaceInset};
 `
 
-const ScaledStage = styled.div<{ $scale: number }>`
+const ScaledStage = styled.div<{
+  $scale: number
+  $width: number
+  $height: number
+}>`
   position: absolute;
-  top: 50%;
-  left: 50%;
-  width: ${VIRTUAL_W}px;
-  height: ${VIRTUAL_H}px;
-  transform: translate(-50%, -50%) scale(${({ $scale }) => $scale});
-  transform-origin: center center;
+  top: 0;
+  left: 0;
+  width: ${({ $width }) => `${$width}px`};
+  height: ${({ $height }) => `${$height}px`};
+  transform: scale(${({ $scale }) => $scale});
+  transform-origin: top left;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  grid-template-rows: 156px 268px 200px;
+  grid-template-rows: 24fr 42fr 31fr;
   gap: 8px;
   padding: 10px;
   pointer-events: none;
@@ -190,21 +194,32 @@ const BASE_EPOCH = 1765440000000
 export const MarketsDeskPreview = () => {
   const theme = useTheme()
   const viewportRef = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(0.5)
+  const [stageLayout, setStageLayout] = useState({
+    scale: 0.6,
+    width: 1040,
+    height: VIRTUAL_H,
+  })
   const [tick, setTick] = useState(0)
 
   useEffect(() => {
     const el = viewportRef.current
     if (!el) return
-    const updateScale = () => {
+    const updateLayout = () => {
       const rect = el.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0) {
-        const s = Math.min(rect.width / VIRTUAL_W, rect.height / VIRTUAL_H)
-        setScale(s)
+        const scale = Math.min(
+          rect.height / VIRTUAL_H,
+          rect.width / MIN_VIRTUAL_W,
+        )
+        setStageLayout({
+          scale,
+          width: Math.round(rect.width / scale),
+          height: Math.round(rect.height / scale),
+        })
       }
     }
-    updateScale()
-    const ro = new ResizeObserver(updateScale)
+    updateLayout()
+    const ro = new ResizeObserver(updateLayout)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -459,7 +474,11 @@ export const MarketsDeskPreview = () => {
 
   return (
     <Viewport ref={viewportRef} data-hook="release-intro-markets-desk">
-      <ScaledStage $scale={scale}>
+      <ScaledStage
+        $scale={stageLayout.scale}
+        $width={stageLayout.width}
+        $height={stageLayout.height}
+      >
         {/* Row 1: Real StatTiles (Prices) — tall enough for all 4 tiles & sparklines */}
         <CellFrame $col="1 / 13" $row="1 / 2" $active>
           <CellHeader>

@@ -115,13 +115,11 @@ export const serverMatchesRelease = (
   return compareVersions(normalized, targetVersion) >= 0
 }
 
-// Dev-only preview flag (?releaseIntro=ee | ?releaseIntro=oss).
-// Always returns null outside Vite development mode.
-export const readDevReleasePreview = (
+// URL preview flag (?releaseIntro=ee | ?releaseIntro=oss) for testing and
+// deploy previews regardless of the connected server version.
+export const readReleasePreviewParam = (
   search: string = typeof window !== "undefined" ? window.location.search : "",
-  mode: string = import.meta.env.MODE,
 ): ReleaseEdition | null => {
-  if (mode !== "development") return null
   const value = new URLSearchParams(search).get("releaseIntro")?.toLowerCase()
   if (value === "ee" || value === "enterprise") return "EE"
   if (value === "oss") return "OSS"
@@ -129,15 +127,15 @@ export const readDevReleasePreview = (
 }
 
 // Single source of truth for release intro eligibility.
-// Returns the authored release only when the connected server matches
-// EE >= 5.0.0 or OSS >= 10.3.0 (or when explicitly overridden by the
-// dev-only preview flag). Returns null for all other servers.
+// Returns the authored release when the connected server matches
+// EE >= 5.0.0 or OSS >= 10.3.0, or when overridden via ?releaseIntro=.
+// Returns null for all other servers.
 export const getReleaseDefinition = (
   settings: Pick<Settings, "release.type" | "release.version">,
-  devPreview: ReleaseEdition | null = null,
+  previewOverride: ReleaseEdition | null = null,
 ): ReleaseDefinition | null => {
-  if (devPreview === "EE") return ENTERPRISE_RELEASE
-  if (devPreview === "OSS") return OSS_RELEASE
+  if (previewOverride === "EE") return ENTERPRISE_RELEASE
+  if (previewOverride === "OSS") return OSS_RELEASE
 
   const edition = settings["release.type"]
   const serverVersion = settings["release.version"]
@@ -164,16 +162,16 @@ export const shouldAutoShowReleaseIntro = ({
   release,
   consoleConfig,
   notebookOnboarding,
-  devPreview = null,
+  previewOverride = null,
 }: {
   seenVersion: string | null
   release: ReleaseDefinition | null
   consoleConfig: Pick<ConsoleConfig, "exampleDashboards">
   notebookOnboarding: NotebookOnboarding
-  devPreview?: ReleaseEdition | null
+  previewOverride?: ReleaseEdition | null
 }): boolean => {
   if (!release) return false
-  if (devPreview) return true
+  if (previewOverride) return true
   if (hasExampleDashboards(consoleConfig)) return false
   if (shouldShowNotebookModal(notebookOnboarding, consoleConfig)) return false
   return seenVersion !== release.versionKey

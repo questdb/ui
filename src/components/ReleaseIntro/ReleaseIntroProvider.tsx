@@ -15,7 +15,7 @@ import { getValue, setValue } from "../../utils/localStorage"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
   getReleaseDefinition,
-  readDevReleasePreview,
+  readReleasePreviewParam,
   shouldAutoShowReleaseIntro,
 } from "./releaseIntroData"
 import type { LogoOrigin } from "./types"
@@ -45,10 +45,10 @@ export const ReleaseIntroProvider = ({
 }) => {
   const { settings, consoleConfig } = useSettings()
   const { notebookOnboarding } = useLocalStorage()
-  const devPreview = useMemo(() => readDevReleasePreview(), [])
+  const previewOverride = useMemo(() => readReleasePreviewParam(), [])
   const release = useMemo(
-    () => getReleaseDefinition(settings, devPreview),
-    [devPreview, settings],
+    () => getReleaseDefinition(settings, previewOverride),
+    [previewOverride, settings],
   )
   const isAvailable = release !== null
 
@@ -67,26 +67,26 @@ export const ReleaseIntroProvider = ({
         release,
         consoleConfig,
         notebookOnboarding,
-        devPreview,
+        previewOverride,
       })
     ) {
-      if (!devPreview) {
+      if (!previewOverride) {
         setValue(StoreKey.RELEASE_INTRO_VERSION, release.versionKey)
       }
       setIsOpen(true)
     }
-  }, [consoleConfig, devPreview, notebookOnboarding, release])
+  }, [consoleConfig, notebookOnboarding, previewOverride, release])
 
   const openIntro = useCallback(
     (nextOrigin?: LogoOrigin) => {
       if (!release) return
-      if (!devPreview) {
+      if (!previewOverride) {
         setValue(StoreKey.RELEASE_INTRO_VERSION, release.versionKey)
       }
       setOrigin(nextOrigin)
       setIsOpen(true)
     },
-    [devPreview, release],
+    [previewOverride, release],
   )
 
   const closeIntro = useCallback(() => {

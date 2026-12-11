@@ -3,7 +3,7 @@ import {
   ENTERPRISE_RELEASE,
   OSS_RELEASE,
   getReleaseDefinition,
-  readDevReleasePreview,
+  readReleasePreviewParam,
   serverMatchesRelease,
   shouldAutoShowReleaseIntro,
 } from "./releaseIntroData"
@@ -67,14 +67,12 @@ describe("releaseIntroData", () => {
     expect(serverMatchesRelease(undefined, "10.3.0")).toBe(false)
   })
 
-  it("allows dev preview query flag only in development mode", () => {
-    expect(readDevReleasePreview("?releaseIntro=ee", "development")).toBe("EE")
-    expect(readDevReleasePreview("?releaseIntro=oss", "development")).toBe(
-      "OSS",
-    )
-    expect(readDevReleasePreview("", "development")).toBeNull()
-    expect(readDevReleasePreview("?releaseIntro=ee", "production")).toBeNull()
-    expect(readDevReleasePreview("?releaseIntro=oss", "production")).toBeNull()
+  it("parses ?releaseIntro preview query flag across all environments", () => {
+    expect(readReleasePreviewParam("?releaseIntro=ee")).toBe("EE")
+    expect(readReleasePreviewParam("?releaseIntro=enterprise")).toBe("EE")
+    expect(readReleasePreviewParam("?releaseIntro=oss")).toBe("OSS")
+    expect(readReleasePreviewParam("")).toBeNull()
+    expect(readReleasePreviewParam("?releaseIntro=invalid")).toBeNull()
 
     expect(
       getReleaseDefinition(
@@ -127,14 +125,14 @@ describe("releaseIntroData", () => {
       }),
     ).toBe(false)
 
-    // Dev preview flag auto-shows immediately for local testing
+    // Preview flag auto-shows immediately for testing / deploy previews
     expect(
       shouldAutoShowReleaseIntro({
         seenVersion: "EE:5.0.0",
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
         notebookOnboarding: onboardingDone,
-        devPreview: "EE",
+        previewOverride: "EE",
       }),
     ).toBe(true)
 
