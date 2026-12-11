@@ -974,7 +974,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       // 1. Atmospheric backdrop scrim + monochromatic brand-pink wash
       ctx.fillStyle = withAlpha(
         theme.color.surfaceStage,
-        dissolveProgress * 0.94,
+        dissolveProgress * 0.985,
       )
       ctx.fillRect(0, 0, w, h)
 
