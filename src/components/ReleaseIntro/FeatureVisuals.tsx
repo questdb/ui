@@ -20,6 +20,10 @@ const Stage = styled.div`
   overflow: hidden;
   user-select: none;
   pointer-events: none;
+
+  @media (max-width: 900px) {
+    padding: 0.8rem 1rem;
+  }
 `
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1137,6 +1141,11 @@ const BenchCard = styled.div`
   border-radius: 0.8rem;
   background: ${({ theme }) => theme.color.surfaceRaised};
   border: 1px solid ${({ theme }) => theme.color.borderDefault};
+
+  @media (max-width: 900px) {
+    gap: 0.45rem;
+    padding: 0.7rem 0.9rem;
+  }
 `
 
 const BenchHeader = styled.div`
@@ -1195,12 +1204,20 @@ const BenchRows = styled.div`
   flex-direction: column;
   justify-content: space-evenly;
   gap: 0.55rem;
+
+  @media (max-width: 900px) {
+    gap: 0.3rem;
+  }
 `
 
 const BenchRow = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+
+  @media (max-width: 900px) {
+    gap: 0.2rem;
+  }
 `
 
 const BenchRowMeta = styled.div`
@@ -1236,6 +1253,10 @@ const BarCompareGroup = styled.div`
   display: flex;
   flex-direction: column;
   gap: 0.28rem;
+
+  @media (max-width: 900px) {
+    gap: 0.2rem;
+  }
 `
 
 const BarLine = styled.div`
@@ -1260,62 +1281,62 @@ const BarRail = styled.div`
   background: ${({ theme }) => theme.color.surfaceBase};
   border: 1px solid ${({ theme }) => theme.color.borderSubtle};
   overflow: hidden;
+
+  @media (max-width: 900px) {
+    height: 0.8rem;
+  }
 `
 
-const BeforeBarFill = styled.div<{
-  $running: boolean
-  $delayMs: number
-}>`
+const BeforeBarFill = styled.div`
   height: 100%;
-  width: ${({ $running }) => ($running ? "100%" : "0%")};
+  width: 100%;
   border-radius: 0.25rem;
   background: ${({ theme }) => withAlpha(theme.color.contentSecondary, 0.55)};
   border-right: 1px solid
     ${({ theme }) => withAlpha(theme.color.contentSecondary, 0.85)};
-  transition: ${({ $running, $delayMs }) =>
-    $running
-      ? `width 1350ms cubic-bezier(0.25, 0.46, 0.45, 0.94) ${$delayMs}ms`
-      : "none"};
-
-  @media (prefers-reduced-motion: reduce) {
-    width: 100%;
-    transition: none;
-  }
 `
 
 const AfterBarFill = styled.div<{
-  $running: boolean
+  $visible: boolean
   $pct: number
-  $durationMs: number
   $delayMs: number
 }>`
   height: 100%;
-  width: ${({ $running, $pct }) => ($running ? `${$pct}%` : "0%")};
-  min-width: ${({ $running }) => ($running ? "1.4rem" : "0")};
+  width: ${({ $visible, $pct }) => ($visible ? `${$pct}%` : "0%")};
+  min-width: ${({ $visible }) => ($visible ? "1.4rem" : "0")};
+  opacity: ${({ $visible }) => ($visible ? 1 : 0)};
   border-radius: 0.25rem;
   background: ${({ theme }) =>
     `linear-gradient(90deg, ${theme.color.actionPrimary}, ${theme.color.contentAccent})`};
   box-shadow: 0 0 10px
     ${({ theme }) => withAlpha(theme.color.contentAccent, 0.4)};
-  transition: ${({ $running, $durationMs, $delayMs }) =>
-    $running
-      ? `width ${$durationMs}ms cubic-bezier(0.16, 1, 0.3, 1) ${$delayMs}ms`
+  transition: ${({ $visible, $delayMs }) =>
+    $visible
+      ? `width 720ms cubic-bezier(0.16, 1, 0.3, 1) ${$delayMs}ms, opacity 240ms ease ${$delayMs}ms`
       : "none"};
 
   @media (prefers-reduced-motion: reduce) {
     width: ${({ $pct }) => `${$pct}%`};
     min-width: 1.4rem;
+    opacity: 1;
     transition: none;
   }
 `
 
-const BarValue = styled.span<{ $accent?: boolean }>`
+const BarValue = styled.span<{ $accent?: boolean; $revealed?: boolean }>`
   text-align: right;
   font-size: clamp(0.84rem, 0.86vw, 0.96rem);
   font-weight: ${({ $accent }) => ($accent ? 700 : 500)};
   color: ${({ theme, $accent }) =>
     $accent ? theme.color.contentPrimary : theme.color.contentMuted};
+  opacity: ${({ $accent, $revealed }) => ($accent ? ($revealed ? 1 : 0) : 1)};
+  transition: opacity 280ms ease;
   white-space: nowrap;
+
+  @media (prefers-reduced-motion: reduce) {
+    opacity: 1;
+    transition: none;
+  }
 `
 
 const BenchFooter = styled.div`
@@ -1328,19 +1349,20 @@ const BenchFooter = styled.div`
 `
 
 const FasterQueriesVisual = () => {
-  const [running, setRunning] = useState(false)
+  const [nowVisible, setNowVisible] = useState(false)
 
   useEffect(() => {
-    let restartId: number | null = null
-    const startId = window.setTimeout(() => setRunning(true), 80)
+    let revealId: number | null = window.setTimeout(
+      () => setNowVisible(true),
+      1000,
+    )
     const loopId = window.setInterval(() => {
-      setRunning(false)
-      restartId = window.setTimeout(() => setRunning(true), 90)
-    }, 6400)
+      setNowVisible(false)
+      revealId = window.setTimeout(() => setNowVisible(true), 1000)
+    }, 7600)
     return () => {
-      window.clearTimeout(startId)
+      if (revealId !== null) window.clearTimeout(revealId)
       window.clearInterval(loopId)
-      if (restartId !== null) window.clearTimeout(restartId)
     }
   }, [])
 
@@ -1363,8 +1385,7 @@ const FasterQueriesVisual = () => {
 
         <BenchRows>
           {BENCHMARKS.map((row, idx) => {
-            const delayMs = idx * 65
-            const afterDurationMs = Math.round(240 + row.afterPct * 8)
+            const delayMs = idx * 70
             return (
               <BenchRow key={row.label}>
                 <BenchRowMeta>
@@ -1375,7 +1396,7 @@ const FasterQueriesVisual = () => {
                   <BarLine>
                     <BarTag>Before</BarTag>
                     <BarRail>
-                      <BeforeBarFill $running={running} $delayMs={delayMs} />
+                      <BeforeBarFill />
                     </BarRail>
                     <BarValue>{row.before}</BarValue>
                   </BarLine>
@@ -1383,13 +1404,14 @@ const FasterQueriesVisual = () => {
                     <BarTag $accent>Now</BarTag>
                     <BarRail>
                       <AfterBarFill
-                        $running={running}
+                        $visible={nowVisible}
                         $pct={row.afterPct}
-                        $durationMs={afterDurationMs}
                         $delayMs={delayMs}
                       />
                     </BarRail>
-                    <BarValue $accent>{row.after}</BarValue>
+                    <BarValue $accent $revealed={nowVisible}>
+                      {row.after}
+                    </BarValue>
                   </BarLine>
                 </BarCompareGroup>
               </BenchRow>

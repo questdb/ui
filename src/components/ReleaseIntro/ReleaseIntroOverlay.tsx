@@ -224,9 +224,9 @@ const FeatureShowcase = styled.div`
   text-align: left;
 
   @media (max-width: 900px) {
-    height: clamp(42rem, 60vh, 54rem);
+    height: clamp(46rem, 62vh, 58rem);
     grid-template-columns: 1fr;
-    grid-template-rows: 1fr 1fr;
+    grid-template-rows: 1.45fr 1fr;
   }
 `
 
