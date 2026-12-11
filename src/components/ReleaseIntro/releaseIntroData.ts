@@ -116,15 +116,15 @@ export const markReleaseIntroSeen = (storageKey: string): void => {
   }
 }
 
-const stripSnapshot = (version: string) =>
-  version.trim().replace(/-SNAPSHOT$/i, "")
+const stripPrereleaseSuffix = (version: string) =>
+  version.trim().replace(/[-+].*$/, "")
 
 export const serverMatchesRelease = (
   serverVersion: string | undefined,
   targetVersion: string,
 ): boolean => {
   if (!serverVersion) return false
-  const normalized = stripSnapshot(serverVersion)
+  const normalized = stripPrereleaseSuffix(serverVersion)
   if (!validate(normalized) || !validate(targetVersion)) return false
   return compareVersions(normalized, targetVersion) >= 0
 }
