@@ -795,8 +795,19 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         ? document.activeElement
         : null
     overlayRootRef.current?.focus({ preventScroll: true })
+    const onFocusIn = (e: FocusEvent) => {
+      const root = overlayRootRef.current
+      if (!root) return
+      if (e.target instanceof Node && !root.contains(e.target)) {
+        root.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener("focusin", onFocusIn, true)
     return () => {
-      previouslyFocused?.focus({ preventScroll: true })
+      document.removeEventListener("focusin", onFocusIn, true)
+      if (previouslyFocused?.isConnected) {
+        previouslyFocused.focus({ preventScroll: true })
+      }
     }
   }, [])
 
@@ -827,7 +838,13 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         const first = focusables[0]
         const last = focusables[focusables.length - 1]
         const active = document.activeElement
-        if (e.shiftKey) {
+        const outsideOverlay =
+          !active || !overlayRootRef.current?.contains(active)
+        if (outsideOverlay) {
+          e.preventDefault()
+          e.stopPropagation()
+          ;(e.shiftKey ? last : first).focus()
+        } else if (e.shiftKey) {
           if (active === first || active === overlayRootRef.current) {
             e.preventDefault()
             e.stopPropagation()
@@ -839,12 +856,13 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
           first.focus()
         }
       } else if (e.key === "Enter") {
-        // Trigger "Continue to Console" when focus is neutral or on Continue itself;
+        // Trigger "Continue to Console" when focus is neutral, outside overlay, or on Continue itself;
         // let focused links, tabs, Close, or Prev/Next buttons handle Enter natively.
         const active = document.activeElement
+        const outsideOverlay =
+          !active || !overlayRootRef.current?.contains(active)
         const isNeutralFocus =
-          active === null ||
-          active === document.body ||
+          outsideOverlay ||
           active === overlayRootRef.current ||
           active.getAttribute("data-hook") === "release-intro-continue"
         if (!isNeutralFocus) return
@@ -852,6 +870,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         e.stopPropagation()
         handleContinue("enter")
       } else if (e.key === "ArrowRight") {
+        if (e.metaKey || e.ctrlKey || e.altKey) return
         e.preventDefault()
         e.stopPropagation()
         switchFeature(featureIndexRef.current + 1, {
@@ -859,6 +878,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
           method: "keyboard",
         })
       } else if (e.key === "ArrowLeft") {
+        if (e.metaKey || e.ctrlKey || e.altKey) return
         e.preventDefault()
         e.stopPropagation()
         switchFeature(featureIndexRef.current - 1, {
@@ -1027,7 +1047,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       let crownCanvasFade = 1
 
       if (exitRef.current) {
-        const rewindDur = prefersReducedMotion ? 0.18 : 0.9
+        const rewindDur = 0.9
         const p = clamp01((now - exitRef.current.startPerf) / 1000 / rewindDur)
         if (p >= 1) {
           window.cancelAnimationFrame(rafId)
@@ -1038,45 +1058,41 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
         dissolveProgress = 1 - easeOutCubic(p)
         crownCanvasFade = 1
       } else {
-        morphTime = prefersReducedMotion
-          ? 2.2
-          : (now - startPerfRef.current) / 1000
+        morphTime = (now - startPerfRef.current) / 1000
         dissolveProgress = easeOutCubic(span(morphTime, 0, 0.3))
 
         const centerX = w * 0.5
         const centerY = h * 0.44
 
-        if (!prefersReducedMotion) {
-          if (!ringFired && morphTime >= 0.96) {
-            ringFired = true
-            shake = 4
-            spawnSparks(centerX - 60, centerY, 18, 0.65)
-          }
-          if (!topRightFired && morphTime >= 1.15) {
-            topRightFired = true
-            shake = 5
-            spawnSparks(centerX + 75, centerY - 55, 18, 0.75)
-          }
-          if (!impactFired && morphTime >= 1.32) {
-            impactFired = true
-            measureCrownTarget()
-            // Single opening impact shockwave (NEVER repeats!)
-            shake = 13
-            dollyPunch = 0.22
-            flashBoost = 1.0
-            wavePulse = 1.0
-            gridWarp = 5.0
-            shockwaves.push({
-              cx: centerX + 26,
-              cy: centerY + 34,
-              maxR: Math.max(w, h) * 0.48,
-              color: theme.color.contentAccent,
-              width: 4.5,
-              life: 0,
-              duration: 0.76,
-            })
-            spawnSparks(centerX + 26, centerY + 34, 52, 1.3)
-          }
+        if (!ringFired && morphTime >= 0.96) {
+          ringFired = true
+          shake = 4
+          spawnSparks(centerX - 60, centerY, 18, 0.65)
+        }
+        if (!topRightFired && morphTime >= 1.15) {
+          topRightFired = true
+          shake = 5
+          spawnSparks(centerX + 75, centerY - 55, 18, 0.75)
+        }
+        if (!impactFired && morphTime >= 1.32) {
+          impactFired = true
+          measureCrownTarget()
+          // Single opening impact shockwave (NEVER repeats!)
+          shake = 13
+          dollyPunch = 0.22
+          flashBoost = 1.0
+          wavePulse = 1.0
+          gridWarp = 5.0
+          shockwaves.push({
+            cx: centerX + 26,
+            cy: centerY + 34,
+            maxR: Math.max(w, h) * 0.48,
+            color: theme.color.contentAccent,
+            width: 4.5,
+            life: 0,
+            duration: 0.76,
+          })
+          spawnSparks(centerX + 26, centerY + 34, 52, 1.3)
         }
 
         // Pixel-locked cross-dissolve once the 3D Q reaches the exact original SVG Q crown
@@ -1148,7 +1164,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
       ctx.fillRect(0, 0, w, h)
 
       // 2. Opening shatter shards (0 -> 0.70s)
-      if (!prefersReducedMotion && morphTime < 0.72) {
+      if (morphTime < 0.72) {
         const shardA =
           (1 - smooth(span(morphTime, 0.24, 0.7))) *
           smooth(span(morphTime, 0, 0.08))
@@ -1381,6 +1397,7 @@ export const ReleaseIntroOverlay = ({ release, origin, onClose }: Props) => {
             }}
           >
             <VisualPane
+              inert
               aria-hidden="true"
               data-hook="release-intro-visual-pane"
             >
