@@ -3,6 +3,7 @@ import type { PartitionBy, TableKind } from "../../utils/questdb"
 import type { QueryKey } from "../../scenes/Editor/Monaco/utils"
 import type { Message } from "../../utils/ai/types"
 import type { RanStatus } from "../../utils/ai/runStatus"
+import type { TabKind } from "../../utils/ai/workspaceInfo"
 import type { AutoRefresh } from "../../store/notebook"
 import type { ContextUsage, TokenUsage } from "../../utils/ai/aiAssistant"
 import type { OperationHistory } from "../AIStatusProvider"
@@ -52,6 +53,8 @@ export type ConversationMessage = Message & {
   isAccepted?: boolean
   hideFromUI?: boolean
   isCompacted?: boolean
+  // Legacy messages without this marker are unsafe to replay without Read.
+  readAccess?: "granted" | "restricted"
   operationHistory?: OperationHistory
   model?: string
   // Wall-clock time for the whole assistant turn, stored on its anchor.
@@ -92,7 +95,14 @@ export type UserActionDigest = {
   ran: Map<string, RanStatus>
   layoutModeTo?: "list" | "grid"
   autoRefreshDefaultTo?: AutoRefresh
-  notebookStatusChange?: "archived" | "deleted"
+  tabChanges: TabChange[]
+}
+
+export type TabChange = {
+  bufferId: number
+  kind: TabKind
+  label: string
+  status: "closed" | "deleted"
 }
 
 export type ChatWindowState = {

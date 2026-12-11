@@ -28,6 +28,7 @@ import {
   TitleRow,
 } from "../../../../components/ConnectCodingAgent/parts"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
+import { useSettings } from "../../../../providers/SettingsProvider"
 import {
   isMcpPromoCollapsed,
   shouldShowMcpPromo,
@@ -134,8 +135,9 @@ const CommandBox = styled.div`
 
 export const NotebookMcpPromo = () => {
   const { notebookOnboarding, updateNotebookOnboarding } = useLocalStorage()
+  const { consoleConfig } = useSettings()
 
-  const isVisible = shouldShowMcpPromo(notebookOnboarding)
+  const isVisible = shouldShowMcpPromo(notebookOnboarding, consoleConfig)
   const isCollapsed = isMcpPromoCollapsed(notebookOnboarding)
 
   if (!isVisible) {

@@ -265,6 +265,8 @@ bar is the structure cue.
 | `gridHeader`    | `#202126` / `#e7eaee` | Column header background. Header names are `contentPrimary` at weight 600. |
 | `gridSelection` | `#252830` / `#d8dce3` | Monaco selection substrate. The React grid does not read it.               |
 
+The SQL editor's result grid uses `gridHeaderEditor` (`#25262c` / `#e7eaee`) for its column headers.
+
 Grid interaction is composed from shared roles: row hover is one
 `interactionHover` over `gridRow`, the selected row is `interactionSelected`
 over `gridRow`, the focused cell stacks `statusInfoSurface` over that with a
@@ -309,18 +311,25 @@ identity—components must not pick a series by color name.
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `dataGrid`                     | gray `.11` / ink `.16`                                                                                                                | Chart axes and grid lines.                                                                                                            |
 | `dataArea`                     | white `.012` / ink `.018`                                                                                                             | Quiet plot-area separation.                                                                                                           |
-| `dataSeries1`                  | `#ff6b6b` / `#d51515`                                                                                                                 | Metric widget series slot 1, red. `dataSeries*` are user-pickable metric colors; auto-assigned chart series use `chartSeries*`.       |
+| `dataSeries1`                  | `#ff6b6b` / `#d51515`                                                                                                                 | Legacy metric red, read when importing or upgrading existing tabs.       |
 | `dataSeries2`                  | `#4ecdc4` / `#0c7966`                                                                                                                 | Series slot 2, teal.                                                                                                                  |
 | `dataSeries3`                  | `#ffd93d` / `#80690d`                                                                                                                 | Series slot 3, yellow/olive.                                                                                                          |
 | `dataSeries4`                  | `#95d86e` / `#357b0c`                                                                                                                 | Series slot 4, green.                                                                                                                 |
 | `dataSeries5`                  | `#ff8f40` / `#ac5111`                                                                                                                 | Series slot 5, orange.                                                                                                                |
 | `dataSeries6`                  | `#bd93f9` / `#6415d5`                                                                                                                 | Series slot 6, violet.                                                                                                                |
-| `dataSeries7`                  | `#50fa7b` / `#0c7b37`                                                                                                                 | Series slot 7, bright green.                                                                                                          |
+| `dataSeries7`                  | `#50fa7b` / `#0c7b37`                                                                                                                 | Legacy metric green, read when importing or upgrading existing tabs.                                                                                                          |
 | `dataSeries8`                  | `#ff79c6` / `#cc147e`                                                                                                                 | Series slot 8, magenta.                                                                                                               |
 | `dataSeries9`                  | `#8be9fd` / `#1072a5`                                                                                                                 | Series slot 9, cyan/blue.                                                                                                             |
 | `dataSeries10`                 | `#f1fa8c` / `#61740b`                                                                                                                 | Series slot 10, yellow/olive.                                                                                                         |
-| `chartSeries1..8`              | `#8be9fd #d14671 #ffb86c #bd93f9 #f1fa8c #ff79c6 #50fa7b #ff5555` / `#1590aa #e42560 #c16f18 #7425e4 #728d11 #e425ac #139842 #e42525` | Auto-assigned series order for notebook/result charts. Calm brand hues lead; assignment is positional, not user-picked.               |
 | `dataPositive`, `dataNegative` | `#2ca875`, `#d94d58` / `#05603e`, `#a81f2e`                                                                                           | Directional financial/operational data, not generic form success/error.                                                               |
+
+Chart series, Metrics, and notebook settings share the ten hues defined in
+`chartPalette.ts`. Both themes use the same names and order.
+
+World maps use `chartMapWater` for the background, `chartMapLand` for countries
+without a value, and `chartMapBorder` for coastlines and country borders.
+Country values use a ramp from the selected palette color, with Pink selected
+initially. The `chartMapHover` fill marks the country under the pointer.
 
 ### Authentication
 
@@ -408,9 +417,12 @@ building or reviewing a component.
 
 ### Hover, selection, and focus
 
-- Menu items, tree rows, search rows, chat history rows, choice cards, and
-  light-mode ghost buttons hover with `interactionHover`. Dark ghost buttons on
-  base chrome may lift to `surfaceRaised`; on a raised cell they must recede.
+- Menu items, tree rows, search rows, chat history rows, choice cards, and ghost
+  buttons hover with `interactionHover` in both modes; the ghost variant's
+  `aria-pressed` and `:active` states reuse that wash. A ghost button that needs
+  a raised latched look (the editor tab-rail history and options buttons) sets
+  `surfaceRaised` explicitly, at a specificity above the variant's pressed rule.
+  On a raised cell, ghost hovers must recede.
 - Selected rows, cards, and vertical tabs are `interactionNeutral` with
   `borderDefault`. Their hover sits one step below the selected well:
   `interactionNeutralHover` in dark, `surfaceBase` for light vertical tabs.

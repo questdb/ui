@@ -1,10 +1,49 @@
 import { describe, it, expect } from "vitest"
+import { SVGRenderer } from "echarts/renderers"
+import { darkTheme } from "../../../../theme"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import {
   buildEchartsOption,
+  buildPresetChart,
   type ChartGlobals,
   type ResolvedQuery,
 } from "./buildEchartsOption"
+import { echarts } from "./echartsSetup"
+import { createQuestdbTheme } from "./questdbTheme"
+
+echarts.use([SVGRenderer])
+
+// A server-side ECharts instance with the console's dark chart theme.
+const renderChart = () =>
+  echarts.init(null, createQuestdbTheme(darkTheme.color), {
+    renderer: "svg",
+    ssr: true,
+    width: 800,
+    height: 300,
+  })
+
+// The part of ECharts' model (not public API) that holds drawn elements.
+type ChartModelAccess = {
+  getModel: () => {
+    getSeriesByIndex: (index: number) => {
+      getData: () => {
+        count: () => number
+        getItemGraphicEl: (index: number) => unknown
+      }
+    }
+  }
+}
+
+// The point symbols the first series draws.
+const pointSymbolCount = (chart: ReturnType<typeof renderChart>): number => {
+  const data = (chart as unknown as ChartModelAccess)
+    .getModel()
+    .getSeriesByIndex(0)
+    .getData()
+  let count = 0
+  for (let i = 0; i < data.count(); i++) if (data.getItemGraphicEl(i)) count++
+  return count
+}
 
 const col = (name: string, type: string): ColumnDefinition => ({ name, type })
 
@@ -24,6 +63,78 @@ const firstAxis = (axis: unknown): Record<string, unknown> =>
   (Array.isArray(axis) ? axis[0] : axis) as Record<string, unknown>
 const seriesList = (s: unknown): Record<string, unknown>[] =>
   (Array.isArray(s) ? s : [s]) as Record<string, unknown>[]
+
+it("counts the same identifier-keyed bars as ECharts paints", () => {
+  // Given a notebook bar chart with one missing measurement.
+  const queries = [
+    resolved({
+      columns: [col("address", "IPv4"), col("measure", "DOUBLE")],
+      dataset: [
+        ["192.0.2.1", 2],
+        ["192.0.2.2", null],
+        ["192.0.2.3", 3],
+      ],
+      xColumn: "address",
+      type: "bar",
+      yColumns: ["measure"],
+    }),
+  ]
+  const chart = renderChart()
+  try {
+    // When the builder runs and ECharts applies the resulting option.
+    const { option, marks } = buildPresetChart(
+      { xColumn: "address" },
+      queries,
+      { notebook: true, colors: darkTheme.color },
+    )
+    chart.setOption(option)
+
+    // Then the missing reading is a gap and the report counts the two bars.
+    expect(pointSymbolCount(chart)).toBe(2)
+    expect(marks).toMatchObject({ series: 1, points: 2 })
+  } finally {
+    chart.dispose()
+  }
+})
+
+it.each(["area", "stepArea"] as const)(
+  "enables hover hit targets for a bound %s",
+  (type) => {
+    const chart = { xColumn: "label" }
+    const queries = [
+      resolved({
+        columns: [
+          col("label", "STRING"),
+          col("price", "DOUBLE"),
+          col("symbol", "SYMBOL"),
+        ],
+        dataset: [
+          ["B", 16, "ETH"],
+          ["C", 20, "BTC"],
+        ],
+        xColumn: "label",
+        type,
+        yColumns: ["price"],
+      }),
+    ]
+    const clickable = buildEchartsOption(chart, queries, {
+      clickEnabled: true,
+    })
+    expect(seriesList(clickable.series)[0]).toMatchObject({
+      symbol: "circle",
+      showSymbol: false,
+      data: [
+        { value: 16, pick: { statement: 0, rows: [0], column: 0 } },
+        { value: 20, pick: { statement: 0, rows: [1], column: 0 } },
+      ],
+    })
+    const plain = buildEchartsOption(chart, queries)
+    expect(seriesList(plain.series)[0]).toMatchObject({
+      symbol: "none",
+      showSymbol: false,
+    })
+  },
+)
 
 describe("buildEchartsOption — order-book depth (numeric value x-axis + step)", () => {
   const depthColumns = [
@@ -56,30 +167,44 @@ describe("buildEchartsOption — order-book depth (numeric value x-axis + step)"
     expect(x.data).toBeUndefined()
   })
 
-  it("stepArea emits stepped, area-filled line series with [x,y] numeric pairs", () => {
+  it("stepArea ends at each series' last value and preserves interior gaps", () => {
+    // Given bid and ask at different prices, with a gap within the bid series.
+    const dataset = [
+      depthDataset[0],
+      [100.5, null, null],
+      ...depthDataset.slice(1),
+    ]
+
+    // When both sides share the same numeric axis.
     const opt = buildEchartsOption(chart, [
       resolved({
         columns: depthColumns,
-        dataset: depthDataset,
+        dataset,
         xColumn: "price",
         type: "stepArea",
         yColumns: ["cum_bid", "cum_ask"],
       }),
     ])
+
+    // Then both are step areas and neither reaches into the spread.
     const series = seriesList(opt.series)
     expect(series).toHaveLength(2)
     for (const s of series) {
       expect(s.type).toBe("line")
       expect(s.step).toBe("end")
       expect(s.areaStyle).toBeDefined()
-      expect(s.smooth).toBeUndefined() // stepped curves must not smooth
+      expect(s.smooth).toBeUndefined()
     }
-    // x is carried positionally as [price, value] pairs along the value axis.
-    expect(series[0].data).toEqual([
-      [100, 5],
-      [101, 3],
-      [102, null],
-      [103, null],
+    expect(series.map((s) => s.data)).toEqual([
+      [
+        [100, 5],
+        [100.5, null],
+        [101, 3],
+      ],
+      [
+        [102, 4],
+        [103, 7],
+      ],
     ])
   })
 
@@ -428,6 +553,35 @@ describe("buildEchartsOption — timestamps render in UTC, like the result grid"
 })
 
 describe("buildEchartsOption — axis labels", () => {
+  it("formats numeric notebook X ticks using the resolved column", () => {
+    // Given a notebook line resolved to a numeric X column
+    const chart = { xColumn: null }
+    const queries = [
+      resolved({
+        columns: [col("ratio", "DOUBLE"), col("requests", "INT")],
+        dataset: [[0.5, 12]],
+        xColumn: "ratio",
+        yColumns: ["requests"],
+      }),
+    ]
+
+    // When the X column has a saved percent format
+    const plain = buildEchartsOption(chart, queries, { notebook: true })
+    const formatted = buildEchartsOption(chart, queries, {
+      notebook: true,
+      formats: { ratio: { kind: "percent", decimals: 2 } },
+    })
+
+    // Then only the display of numeric X ticks changes
+    const labels = firstAxis(formatted.xAxis).axisLabel as {
+      formatter?: (tick: number) => string
+    }
+    expect(labels.formatter?.(0.5)).toBe("50.00%")
+    expect(firstAxis(plain.xAxis).axisLabel).not.toHaveProperty("formatter")
+    expect(formatted.series).toEqual(plain.series)
+    expect(formatted.yAxis).toEqual(plain.yAxis)
+  })
+
   it("hides overlapping x-axis labels so a narrow chart thins them instead of colliding", () => {
     // Given a temporal x column with more ticks than a narrow chart can fit
     const columns = [col("ts", "TIMESTAMP"), col("v", "DOUBLE")]
@@ -447,8 +601,74 @@ describe("buildEchartsOption — axis labels", () => {
   })
 })
 
-describe("buildEchartsOption — right-axis bounds", () => {
-  it("keeps unset bounds as explicit keys so a cleared bound resets the merged chart", () => {
+describe("buildEchartsOption — independent value axes", () => {
+  it.each([false, true])(
+    "hides the unused axis and restores its own guide with horizontal=%s",
+    (horizontal) => {
+      // Given a chart with bounds and a guide on each side
+      const chart = {
+        xColumn: "label",
+        horizontal,
+        leftAxis: { min: -10, max: 10 },
+        rightAxis: { min: 0, max: 100 },
+        references: [
+          { type: "line", axis: "left", value: 4 },
+          { type: "line", axis: "right", value: 80 },
+        ] as const,
+      }
+      const query = resolved({
+        type: "bar",
+        axis: "right",
+        columns: [col("label", "STRING"), col("value", "DOUBLE")],
+        dataset: [["A", 3]],
+        xColumn: "label",
+        yColumns: ["value"],
+      })
+      const optionFor = (...queries: ResolvedQuery[]) =>
+        buildEchartsOption(
+          { ...chart, references: [...chart.references] },
+          queries,
+        )
+      const dim = horizontal ? "xAxis" : "yAxis"
+      const indexKey = horizontal ? "xAxisIndex" : "yAxisIndex"
+
+      // When the right axis alone has data, its gridlines and guide are the only ones drawn
+      const rightOnly = optionFor(query, {
+        ...query,
+        index: 1,
+        axis: "left",
+        yColumns: [],
+      })
+      expect(rightOnly[dim]).toMatchObject([
+        { show: false },
+        {
+          position: horizontal ? "top" : "right",
+          min: 0,
+          max: 100,
+          splitLine: { show: true },
+        },
+      ])
+      expect(seriesList(rightOnly.series)).toMatchObject([
+        { [indexKey]: 1 },
+        { [indexKey]: 1, markLine: { data: [{ [dim]: 80 }] } },
+      ])
+
+      // Then moving a query left restores the saved left limits and guide
+      const both = optionFor(query, { ...query, index: 1, axis: "left" })
+      expect(both[dim]).toMatchObject([
+        { show: true, min: -10, max: 10 },
+        { min: 0, max: 100, splitLine: { show: false } },
+      ])
+      expect(seriesList(both.series)).toMatchObject([
+        { [indexKey]: 1 },
+        { [indexKey]: 0 },
+        { [indexKey]: 0, markLine: { data: [{ [dim]: 4 }] } },
+        { [indexKey]: 1, markLine: { data: [{ [dim]: 80 }] } },
+      ])
+    },
+  )
+
+  it("leaves cleared bounds unset", () => {
     // Given a chart with a right axis whose min/max were cleared
     const columns = [
       col("ts", "TIMESTAMP"),
@@ -468,202 +688,232 @@ describe("buildEchartsOption — right-axis bounds", () => {
         axis: "right",
       }),
     ])
-    // Then both bound keys are present, so ECharts' merge overwrites stale bounds
+    // Then the axis fits its data (every draw replaces the whole option)
     const rightAxis = (opt.yAxis as Record<string, unknown>[])[1]
-    expect(rightAxis).toHaveProperty("min", undefined)
-    expect(rightAxis).toHaveProperty("max", undefined)
+    expect(rightAxis).not.toHaveProperty("min")
+    expect(rightAxis).not.toHaveProperty("max")
+  })
+
+  it("keeps a one-sided manual range ascending when all values are outside it", () => {
+    // Given a minimum greater than the displayed data's maximum
+    const option = buildEchartsOption(
+      { xColumn: "label", leftAxis: { min: 100 } },
+      [
+        resolved({
+          columns: [col("label", "STRING"), col("v", "DOUBLE")],
+          dataset: [["A", 50]],
+          xColumn: "label",
+          yColumns: ["v"],
+        }),
+      ],
+    )
+
+    // When ECharts calculates the automatic maximum for each data extent
+    const axis = firstAxis(option.yAxis)
+    const autoMax = axis.max as (data: {
+      min: number
+      max: number
+    }) => number | undefined
+    // Then the fixed bound remains and in-range data still uses automatic scaling
+    expect(axis.min).toBe(100)
+    expect(autoMax({ min: 50, max: 50 })).toBeGreaterThan(100)
+    expect(autoMax({ min: 50, max: 120 })).toBeUndefined()
+  })
+
+  it("ends the right axis name at the axis line", () => {
+    // Given a chart with a series on the right axis
+    const columns = [
+      col("ts", "TIMESTAMP"),
+      col("a", "DOUBLE"),
+      col("traded_amount_usd", "DOUBLE"),
+    ]
+    const dataset = [[1000, 1, 100]]
+    // When the option builds
+    const opt = buildEchartsOption({ xColumn: "ts" }, [
+      resolved({ columns, dataset, xColumn: "ts", yColumns: ["a"] }),
+      resolved({
+        index: 1,
+        columns,
+        dataset,
+        xColumn: "ts",
+        yColumns: ["traded_amount_usd"],
+        axis: "right",
+      }),
+    ])
+    // Then the name grows to the left of the axis, away from the chart's
+    // top-right corner where the Close results button floats
+    const rightAxis = (opt.yAxis as Record<string, unknown>[])[1]
+    expect(rightAxis).toHaveProperty("name", "traded_amount_usd")
+    expect(rightAxis).toHaveProperty("nameTextStyle.align", "right")
   })
 })
 
-describe("buildEchartsOption — reference lines", () => {
-  const columns = [
-    col("ts", "TIMESTAMP"),
-    col("price", "DOUBLE"),
-    col("rsi", "DOUBLE"),
-  ]
-  const dataset = [
-    ["2026-11-01T00:00:00.000000Z", 100, 40],
-    ["2026-11-02T00:00:00.000000Z", 104, 55],
-  ]
-  const price = resolved({
-    columns,
-    dataset,
-    xColumn: "ts",
-    yColumns: ["price"],
-  })
-  const rsi = resolved({
-    index: 1,
-    columns,
-    dataset,
-    xColumn: "ts",
-    yColumns: ["rsi"],
-    axis: "right",
-  })
-  type MarkLine = { data: { yAxis: number; label: { formatter: string } }[] }
-  const markLineOf = (opt: ReturnType<typeof buildEchartsOption>, i: number) =>
-    seriesList(opt.series)[i].markLine as MarkLine | undefined
+describe("buildEchartsOption — sparse line series", () => {
+  const columns = [col("ts", "TIMESTAMP"), col("ms", "DOUBLE")]
+  const chart: ChartGlobals = { xColumn: "ts" }
+  const series = (dataset: (string | number | null)[][], type = "line") =>
+    seriesList(
+      buildEchartsOption(chart, [
+        resolved({
+          columns,
+          dataset,
+          xColumn: "ts",
+          type: type as ResolvedQuery["type"],
+          yColumns: ["ms"],
+        }),
+      ]).series,
+    )[0]
 
-  it("draws each line on a series of its own axis, labelled", () => {
-    // When
-    const opt = buildEchartsOption(
-      {
-        xColumn: "ts",
-        referenceLines: [
-          { value: 30, axis: "right", label: "Oversold" },
-          { value: 70, axis: "right" },
-        ],
-      },
-      [price, rsi],
-    )
-
-    // Then
-    expect(markLineOf(opt, 0)).toBeUndefined()
-    expect(markLineOf(opt, 1)).toBeUndefined()
-    expect(seriesList(opt.series)[2]).toMatchObject({ yAxisIndex: 1 })
-    expect(markLineOf(opt, 2)?.data).toEqual([
-      { yAxis: 30, label: { formatter: "Oversold" } },
-      { yAxis: 70, label: { formatter: "70" } },
-    ])
-  })
-
-  it("hides a right threshold without changing the left scale, then restores it", () => {
-    const chart = {
-      xColumn: "ts",
-      referenceLines: [
-        { axis: "right" as const, value: 70, label: "RSI threshold" },
-      ],
-    }
-    for (const queries of [[price, rsi], [price], [price, rsi]]) {
-      const option = buildEchartsOption(chart, queries)
-      if (queries.length === 1) {
-        expect(seriesList(option.series)).toHaveLength(1)
-        expect(firstAxis(option.yAxis)).toMatchObject({
-          min: undefined,
-          max: undefined,
-        })
-      } else {
-        expect(seriesList(option.series)[2]).toMatchObject({ yAxisIndex: 1 })
-        expect(markLineOf(option, 2)?.data[0].label.formatter).toBe(
-          "RSI threshold",
-        )
-      }
-    }
-  })
-
-  it("puts an implicit left line on the right in a right-only chart", () => {
-    // When
-    const opt = buildEchartsOption(
-      { xColumn: "ts", referenceLines: [{ value: 70 }] },
-      [{ ...rsi, index: 0 }],
-    )
-
-    // Then
-    expect(seriesList(opt.series)[1]).toMatchObject({ yAxisIndex: 1 })
-    expect(markLineOf(opt, 1)?.data[0].yAxis).toBe(70)
-  })
-
-  it("hides a left line while the configured left query plots nothing", () => {
-    // When
-    const opt = buildEchartsOption(
-      {
-        xColumn: "ts",
-        referenceLines: [{ value: 150 }],
-        leftAxisConfigured: true,
-      },
-      [rsi],
-    )
-
-    // Then
-    expect(seriesList(opt.series)).toHaveLength(1)
-    expect(
-      (opt.yAxis as { max?: unknown }[]).every((axis) => axis.max == null),
-    ).toBe(true)
-  })
-
-  it("grows a self-scaling axis to keep its lines in view, and leaves it be otherwise", () => {
-    // When
-    const opt = buildEchartsOption(
-      { xColumn: "ts", referenceLines: [{ value: 120 }, { value: 90 }] },
-      [price],
-    )
-
-    // Then
-    const axis = firstAxis(opt.yAxis) as {
-      min: (v: { min: number; max: number }) => number | null
-      max: (v: { min: number; max: number }) => number | null
-    }
-    expect(axis.max({ min: 100, max: 104 })).toBe(120)
-    expect(axis.min({ min: 100, max: 104 })).toBe(90)
-    expect(axis.max({ min: 100, max: 130 })).toBeNull()
-  })
-
-  it.each([
-    ["right", [1000, 5]],
-    ["left", [5]],
-  ] as const)(
-    "draws a numeric scatter's lines in the units of its %s-axis query",
-    (axis, drawn) => {
-      // Given
-      const scatter = resolved({
-        columns: [col("size", "DOUBLE"), col("price", "DOUBLE")],
-        dataset: [
-          [1, 101],
-          [2, 102],
-        ],
-        xColumn: "size",
-        type: "scatter",
-        yColumns: ["price"],
-        axis,
-      })
-
-      // When
-      const opt = buildEchartsOption(
-        {
-          xColumn: "size",
-          referenceLines: [{ value: 1000, axis: "right" }, { value: 5 }],
-        },
-        [scatter],
-      )
-
-      // Then
-      const markers = seriesList(opt.series).filter(
-        (s) => typeof s.id === "string" && s.id.startsWith("reference-lines"),
-      )
-      expect(markers.every((s) => (s.yAxisIndex ?? 0) === 0)).toBe(true)
-      expect(
-        markers.flatMap((s) =>
-          (s.markLine as { data: { yAxis: number }[] }).data.map(
-            (d) => d.yAxis,
-          ),
-        ),
-      ).toEqual(drawn)
+  // The theme hides symbols, and a line needs two points to draw anything.
+  it.each(["line", "area", "stepLine", "stepArea"])(
+    "shows the point of a single-value %s series",
+    (type) => {
+      const single = series([["2026-01-01T00:00:00Z", 184]], type)
+      expect(single.showSymbol).toBe(true)
+      expect(single.symbol).toBe("circle")
     },
   )
 
-  it("keeps a numeric scatter's scale free of a right line it cannot draw", () => {
-    // Given a scatter, which has no right axis
-    const scatter = resolved({
-      columns: [col("size", "DOUBLE"), col("price", "DOUBLE")],
-      dataset: [
-        [1, 101],
-        [2, 102],
-      ],
-      xColumn: "size",
-      type: "scatter",
-      yColumns: ["price"],
-    })
+  it("paints valid points separated by a gap when there is no line segment", () => {
+    // Given two readings with a missing reading between them.
+    const dataset = [
+      ["2026-01-01T00:00:00Z", 184],
+      ["2026-01-01T01:00:00Z", null],
+      ["2026-01-01T02:00:00Z", 248],
+    ]
+    const rendered = renderChart()
+    try {
+      // When ECharts applies the chart option.
+      const { option, marks } = buildPresetChart(chart, [
+        resolved({ columns, dataset, xColumn: "ts", yColumns: ["ms"] }),
+      ])
+      rendered.setOption(option)
 
-    // When
-    const opt = buildEchartsOption(
-      { xColumn: "size", referenceLines: [{ value: 1000, axis: "right" }] },
-      [scatter],
+      // Then both readings and the gap are represented in the actual plot.
+      expect(pointSymbolCount(rendered)).toBe(2)
+      expect(marks.points).toBe(2)
+    } finally {
+      rendered.dispose()
+    }
+  })
+
+  // ChartRenderer merges each option into the previous one (notMerge false),
+  // so a series that grows past one value must turn its symbols off again
+  // instead of leaving the keys out.
+  it.each([
+    { type: "line", restingSymbol: "circle" },
+    { type: "stepLine", restingSymbol: "circle" },
+    { type: "area", restingSymbol: "none" },
+    { type: "stepArea", restingSymbol: "none" },
+  ])(
+    "switches the symbols of a $type series as it grows and shrinks",
+    ({ type, restingSymbol }) => {
+      // Given a series with one point, then a line segment with a gap after it.
+      const one = [["2026-01-01T00:00:00Z", 184]]
+      const several = [
+        ["2026-01-01T00:00:00Z", 184],
+        ["2026-01-01T01:00:00Z", 248],
+        ["2026-01-01T02:00:00Z", null],
+      ]
+
+      // When each is drawn
+      const symbols = [one, several, one].map((dataset) => {
+        const s = series(dataset, type)
+        return { showSymbol: s.showSymbol, symbol: s.symbol }
+      })
+
+      // Then only the single value shows its point; otherwise the symbols are
+      // hidden as in the theme
+      expect(symbols).toEqual([
+        { showSymbol: true, symbol: "circle" },
+        { showSymbol: false, symbol: restingSymbol },
+        { showSymbol: true, symbol: "circle" },
+      ])
+    },
+  )
+
+  it("switches the symbols of each partition series as it grows", () => {
+    // Given a partitioned line where host b has one value, then two
+    const partitioned = (dataset: (string | number | null)[][]) =>
+      seriesList(
+        buildEchartsOption(chart, [
+          resolved({
+            columns: [...columns, col("host", "SYMBOL")],
+            dataset,
+            xColumn: "ts",
+            yColumns: ["ms"],
+            partitionByColumn: "host",
+          }),
+        ]).series,
+      ).map((s) => ({
+        name: s.name,
+        showSymbol: s.showSymbol,
+        symbol: s.symbol,
+      }))
+    const before = partitioned([
+      ["2026-01-01T00:00:00Z", 1, "a"],
+      ["2026-01-01T01:00:00Z", 2, "a"],
+      ["2026-01-01T00:00:00Z", 3, "b"],
+    ])
+
+    // When host b grows to two values
+    const after = partitioned([
+      ["2026-01-01T00:00:00Z", 1, "a"],
+      ["2026-01-01T01:00:00Z", 2, "a"],
+      ["2026-01-01T00:00:00Z", 3, "b"],
+      ["2026-01-01T01:00:00Z", 4, "b"],
+    ])
+
+    // Then each series states its symbols, and b's point goes away
+    expect(before).toEqual([
+      { name: "a", showSymbol: false, symbol: "circle" },
+      { name: "b", showSymbol: true, symbol: "circle" },
+    ])
+    expect(after).toEqual([
+      { name: "a", showSymbol: false, symbol: "circle" },
+      { name: "b", showSymbol: false, symbol: "circle" },
+    ])
+  })
+
+  it("draws the same points after a merge as a fresh chart", () => {
+    // Given a real ECharts chart with the console theme, updated the way
+    // ChartRenderer updates it (setOption with notMerge false)
+    const option = (dataset: (string | number | null)[][]) =>
+      buildEchartsOption(chart, [
+        resolved({ columns, dataset, xColumn: "ts", yColumns: ["ms"] }),
+      ])
+    const one = [["2026-01-01T00:00:00Z", 184]]
+    const three = [
+      ["2026-01-01T00:00:00Z", 184],
+      ["2026-01-01T01:00:00Z", 200],
+      ["2026-01-01T02:00:00Z", 248],
+    ]
+    const merged = renderChart()
+
+    // When the series grows from one value to three, then back to one
+    const drawnPoints: number[] = []
+    for (const dataset of [one, three, one]) {
+      merged.setOption(option(dataset), { notMerge: false })
+      drawnPoints.push(pointSymbolCount(merged))
+    }
+
+    // Then it draws the points a fresh chart of each result draws: the single
+    // value's point, none for the line, the single point again
+    const freshPoints = [one, three, one].map((dataset) => {
+      const fresh = renderChart()
+      fresh.setOption(option(dataset))
+      const count = pointSymbolCount(fresh)
+      fresh.dispose()
+      return count
+    })
+    expect(freshPoints).toEqual([1, 0, 1])
+    expect(drawnPoints).toEqual(freshPoints)
+    merged.dispose()
+  })
+
+  it("does not add symbols to bars", () => {
+    expect(series([["2026-01-01T00:00:00Z", 1]], "bar").showSymbol).toBe(
+      undefined,
     )
-
-    // Then
-    expect(seriesList(opt.series)).toHaveLength(1)
-    expect(firstAxis(opt.yAxis)).toMatchObject({
-      min: undefined,
-      max: undefined,
-    })
   })
 })

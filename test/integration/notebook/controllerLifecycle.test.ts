@@ -9,12 +9,14 @@ import {
   cancelNotebookMount,
   createNotebookController,
   getBufferMode,
+  noteNotebookOpening,
   registerController,
   unregisterController,
   withBoundNotebook,
   type NotebookController,
   type NotebookControllerActions,
 } from "../../../src/utils/notebooks/notebookController"
+import { notebookToolErrorResult } from "../../../src/utils/notebooks/notebookToolMessages"
 import {
   cancelledBeforeRunNote,
   CELL_DELETED_MID_RUN_NOTE,
@@ -42,6 +44,17 @@ import {
   type NotebookViewState,
 } from "../../../src/store/notebook"
 import type { CellResultStatusReader } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import type { CellRunOutcome } from "../../../src/scenes/Editor/Notebook/notebookUtils"
+import type { RunCellSummary } from "../../../src/utils/notebooks/notebookController"
+import { mcpNotebookTelemetry } from "../../../src/modules/ConsoleEventTracker/mcpNotebookTelemetry"
+import {
+  notebookRunOutcome,
+  type NotebookExecutionOutcome,
+} from "../../../src/modules/ConsoleEventTracker/notebookExecutionEvents"
+import {
+  consoleRunVerdict,
+  type ConsoleRunVerdict,
+} from "../../../src/utils/notebooks/runConsoleCells"
 
 const unrequested: CellResultStatusReader = () => "unrequested"
 
@@ -60,6 +73,8 @@ const makeController = (
         settings: {},
         maximizedCellId: null,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       }).result,
     ),
   mutateWithResultStatus: (transition) =>
@@ -70,6 +85,8 @@ const makeController = (
           settings: {},
           maximizedCellId: null,
           focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
         },
         () => "unrequested",
       ).result,
@@ -200,13 +217,20 @@ const makeLiveActions = (
         settings: {},
         maximizedCellId: currentMaximizedId,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       })
       applied.parts = out.parts
       return Promise.resolve(out.result)
     },
     getCellsSnapshot: () => prevCells,
-    getSettings: () => ({}),
-    getMaximizedCellId: () => currentMaximizedId,
+    readDocument: () => ({
+      settings: {},
+      maximizedCellId: currentMaximizedId,
+      focusedCellId: null,
+      notebookMode: "edit" as const,
+      fullscreen: false,
+    }),
     flushChartSnapshots: () => Promise.resolve(),
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
@@ -342,11 +366,18 @@ describe("createNotebookController — live runCell supersession", () => {
           settings: {},
           maximizedCellId: null,
           focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
         }).result,
       ),
     getCellsSnapshot: snapshot,
-    getSettings: () => ({}),
-    getMaximizedCellId: () => null,
+    readDocument: () => ({
+      settings: {},
+      maximizedCellId: null,
+      focusedCellId: null,
+      notebookMode: "edit" as const,
+      fullscreen: false,
+    }),
     flushChartSnapshots: () => Promise.resolve(),
     readRefreshState: () => new Map(),
     readResultStatus: () => "unrequested" as const,
@@ -522,6 +553,206 @@ describe("createNotebookController — live runCell supersession", () => {
     expect(summary.success).toBe(false)
     expect(summary.queryCount).toBe(0)
   })
+
+  // Every way the open notebook's runner ends a run, with the typed reason
+  // the agent and the console read from the summary, and the console's
+  // verdict on it (settled.md). A run the runner did not record always
+  // carries its reason; one without a reason holds its own result or had
+  // nothing to run. `executionOutcome`: what both NOTEBOOK_CELL_EXECUTION
+  // and the MCP tool event report for it; unset when the MCP tool event never
+  // reports it (a denied run is a tool error; the rest never reach the agent).
+  const LIVE_ENDINGS: Array<{
+    ending: string
+    outcome: CellRunOutcome
+    sql?: string
+    reason: Partial<RunCellSummary>
+    verdict: ConsoleRunVerdict
+    executionOutcome?: NotebookExecutionOutcome
+  }> = [
+    {
+      ending: "the gate denies it",
+      outcome: {
+        ok: false,
+        superseded: false,
+        denied: "PERMISSION_DENIED",
+        deniedCode: "permission",
+      },
+      reason: { denied: "PERMISSION_DENIED", deniedCode: "permission" },
+      verdict: "notRun",
+    },
+    {
+      ending: "the gate skips its write",
+      outcome: { ok: false, superseded: false, skipped: "AUTO_RUN_SKIPPED" },
+      reason: { skipped: "AUTO_RUN_SKIPPED" },
+      verdict: "notRun",
+      executionOutcome: "skipped",
+    },
+    {
+      ending: "the user stops it before its SQL is sent",
+      outcome: {
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled: "cancelled",
+      },
+      reason: { cancelled: "cancelled" },
+      verdict: "notRun",
+      executionOutcome: "cancelled",
+    },
+    {
+      ending: "a script the user started owns the cell",
+      outcome: {
+        ok: false,
+        superseded: false,
+        notStarted: true,
+        cancelled: "script_running",
+      },
+      reason: { cancelled: "script_running" },
+      verdict: "settled",
+      executionOutcome: "cancelled",
+    },
+    {
+      ending: "the user leaves the notebook while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_left" },
+      reason: { cancelled: "notebook_left" },
+      verdict: "retry",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the agent switches to another tab while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "agent_switched" },
+      reason: { cancelled: "agent_switched" },
+      verdict: "retry",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the notebook is closed while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_archived" },
+      reason: { cancelled: "notebook_archived" },
+      verdict: "settled",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "the notebook is deleted while it runs",
+      outcome: { ok: true, superseded: true, cancelled: "notebook_deleted" },
+      reason: { cancelled: "notebook_deleted" },
+      verdict: "settled",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "a newer run replaces it without naming a cause",
+      outcome: { ok: true, superseded: true },
+      reason: { cancelled: "superseded" },
+      verdict: "settled",
+      executionOutcome: "superseded",
+    },
+    {
+      ending: "its result is cleared while it runs",
+      outcome: { ok: true, superseded: false, resultCleared: true },
+      reason: { cancelled: "result_cleared" },
+      verdict: "notRun",
+      executionOutcome: "unverified",
+    },
+    {
+      ending: "its SQL changes while it runs",
+      outcome: { ok: true, superseded: false, cellChanged: true },
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+      executionOutcome: "unverified",
+    },
+    {
+      ending: "its SQL changes before it starts",
+      outcome: {
+        ok: false,
+        superseded: false,
+        cellChanged: true,
+        notStarted: true,
+      },
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+      executionOutcome: "unverified",
+    },
+    {
+      ending: "the SQL the agent read is no longer the cell's",
+      outcome: { ok: true, superseded: false },
+      sql: "SELECT stale",
+      reason: { interruption: "cell_changed" },
+      verdict: "notRun",
+    },
+    {
+      ending: "it records its result",
+      outcome: { ok: true, superseded: false, result: dmlResult(2) },
+      reason: {},
+      verdict: "settled",
+      executionOutcome: "success",
+    },
+    {
+      ending: "it is left to the cell's run in flight",
+      outcome: { ok: false, superseded: false },
+      reason: {},
+      verdict: "settled",
+    },
+  ]
+  const REASON_FIELDS = [
+    "cancelled",
+    "interruption",
+    "storageFull",
+    "denied",
+    "deniedCode",
+    "skipped",
+  ] as const
+
+  it.each(LIVE_ENDINGS)(
+    "names why a run was not recorded when $ending",
+    async ({ outcome, sql, reason, verdict }) => {
+      // Given the open notebook's runner ending the run this way
+      const snapshot = () => [cellWith(dmlResult(1))]
+      const controller = createNotebookController(1, {
+        current: liveActions(snapshot, () => Promise.resolve(outcome)),
+      })
+
+      // When the agent or the console runs the cell
+      const summary = await controller.runCell(cellId, undefined, sql)
+
+      // Then the summary carries exactly that reason, and the console's
+      // verdict follows from it
+      const reasons = Object.fromEntries(
+        REASON_FIELDS.flatMap((field) =>
+          summary[field] === undefined ? [] : [[field, summary[field]]],
+        ),
+      )
+      expect(reasons).toEqual(reason)
+      expect(consoleRunVerdict({ cellId, summary })).toBe(verdict)
+    },
+  )
+
+  it.each(
+    LIVE_ENDINGS.filter(
+      ({ executionOutcome }) => executionOutcome !== undefined,
+    ),
+  )(
+    "reports the same run outcome to both telemetry events when $ending",
+    async ({ outcome, executionOutcome }) => {
+      // Given the open notebook's runner ending the run this way
+      const snapshot = () => [cellWith(dmlResult(1))]
+      const controller = createNotebookController(1, {
+        current: liveActions(snapshot, () => Promise.resolve(outcome)),
+      })
+
+      // When the agent's run_cell reports it to an MCP client
+      const summary = await controller.runCell(cellId)
+      const mcp = mcpNotebookTelemetry(
+        "run_cell",
+        { buffer_id: 1, cell_id: cellId },
+        { content: [{ type: "text", text: JSON.stringify(summary) }] },
+      )
+
+      // Then the MCP tool event and NOTEBOOK_CELL_EXECUTION name the same
+      // outcome
+      expect(mcp.executionOutcome).toBe(executionOutcome)
+      expect(notebookRunOutcome(outcome)).toBe(executionOutcome)
+    },
+  )
 })
 
 describe("mount handoff", () => {
@@ -541,27 +772,51 @@ describe("mount handoff", () => {
     expect(seed.cells.map((c) => c.value)).toEqual(["SELECT 1"])
   })
 
-  it("a mutation racing the mount claim is rejected instead of committing behind the seed", async () => {
-    // Given a background notebook and an agent op that has completed its read
-    await seedNotebookBuffer(1, { cells: [] })
-    let seed: Promise<NotebookViewState | NotebookToolError | undefined> =
-      Promise.resolve(undefined)
-    const op = withBoundNotebook(1, async (ctrl) => {
-      await ctrl.readView()
-      // When the user opens the tab between the op's read and its write
-      seed = beginNotebookMount(1)
-      return ctrl.mutate((p) =>
-        addCellTransition(p, 1, { id: generateId(), value: "SELECT 1" }),
+  // Who opened the notebook, in the words the agent is told: the user, or
+  // the agent's own tab tool (settled.md).
+  const OPENER_WORDS: Record<"user" | "agent", RegExp> = {
+    user: /the user opened/i,
+    agent: /the agent opened/i,
+  }
+
+  it.each(["user", "agent"] as const)(
+    "a mutation racing the %s's mount claim is rejected instead of committing behind the seed",
+    async (opener) => {
+      // Given a background notebook and an agent op that has completed its read
+      await seedNotebookBuffer(1, { cells: [] })
+      let seed: Promise<NotebookViewState | NotebookToolError | undefined> =
+        Promise.resolve(undefined)
+      const op = withBoundNotebook(1, async (ctrl) => {
+        await ctrl.readView()
+        // When the user's or the agent's switch opens the tab between the
+        // op's read and its write
+        noteNotebookOpening(1, opener)
+        seed = beginNotebookMount(1)
+        return ctrl.mutate((p) =>
+          addCellTransition(p, 1, { id: generateId(), value: "SELECT 1" }),
+        )
+      })
+      // Then the write is refused with a retryable error that names who
+      // opened the notebook, and only them
+      const error = await op.then(
+        () => undefined,
+        (rejection: unknown) => rejection,
       )
-    })
-    // Then the write is refused with a retryable error, and neither the seed
-    // nor Dexie ever held a cell the mounted provider would have erased
-    await expect(op).rejects.toMatchObject({ code: "mounted_mid_edit" })
-    const seededView = await seed
-    if (seededView instanceof NotebookToolError) throw seededView
-    expect(seededView?.cells).toEqual([])
-    expect((await db.buffers.get(1))?.notebookViewState?.cells).toEqual([])
-  })
+      expect(error).toMatchObject({ code: "mounted_mid_edit" })
+      const told = notebookToolErrorResult(error as NotebookToolError).content
+      expect(
+        Object.entries(OPENER_WORDS)
+          .filter(([, words]) => words.test(told))
+          .map(([who]) => who),
+      ).toEqual([opener])
+      // And neither the seed nor Dexie ever held a cell the mounted provider
+      // would have erased
+      const seededView = await seed
+      if (seededView instanceof NotebookToolError) throw seededView
+      expect(seededView?.cells).toEqual([])
+      expect((await db.buffers.get(1))?.notebookViewState?.cells).toEqual([])
+    },
+  )
 
   it("an op arriving after the mount claim waits for the live controller", async () => {
     // Given a mount in progress

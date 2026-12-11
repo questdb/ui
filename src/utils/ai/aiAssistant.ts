@@ -1,3 +1,6 @@
+import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
+import { onAiAssistantSettingsChanged } from "../localStorage"
+import { readLiveAiAssistantSettings } from "./settings"
 import { Client } from "../questdb/client"
 import {
   Type,
@@ -27,7 +30,7 @@ import {
 import type { AIProvider } from "./index"
 import type { ToolExecutionContext } from "./shared"
 import type { NotebookFreshness } from "../notebooks/notebookFreshness"
-import { getWorkspace } from "../notebooks/notebookAIBridge"
+import { getWorkspace, requireWorkspace } from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 
 export type ActiveProviderSettings = {
@@ -45,7 +48,7 @@ export interface AiAssistantAPIError {
 
 export type AiAssistantValidateQueryResult =
   | { valid: true }
-  | { valid: false; error: string; position: number }
+  | { valid: false; error: string; position: number; requestFailed?: true }
 
 export interface TokenUsage {
   inputTokens: number
@@ -88,7 +91,11 @@ export interface ModelToolsClient {
     bufferId: number,
     signal?: AbortSignal,
   ) => Promise<{ bufferId: number; label: string }>
-  deleteNotebook: (bufferId: number) => Promise<void>
+  archiveTab: (bufferId: number) => Promise<void>
+  restoreTab: (bufferId: number) => Promise<void>
+  activateTab: (bufferId: number) => Promise<void>
+  renameTab: (bufferId: number, label: string) => Promise<void>
+  deleteTab: (bufferId: number) => Promise<void>
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
@@ -188,6 +195,7 @@ export function createModelToolsClient(
           valid: false,
           error: errorMessage,
           position: -1,
+          requestFailed: true,
         }
       }
     },
@@ -301,18 +309,27 @@ export function createModelToolsClient(
           "Notebook workspace is not mounted.",
         )
       }
-      return ws.activateNotebook(bufferId, cellToFocus)
+      return ws.activateNotebook(bufferId, cellToFocus, "agent")
     },
 
-    async deleteNotebook(bufferId) {
-      const ws = getWorkspace()
-      if (!ws) {
-        throw new NotebookToolError(
-          "workspace_unavailable",
-          "Notebook workspace is not mounted.",
-        )
-      }
-      await ws.deleteNotebook(bufferId)
+    async archiveTab(bufferId) {
+      await requireWorkspace().archiveTab(bufferId)
+    },
+
+    async restoreTab(bufferId) {
+      await requireWorkspace().restoreTab(bufferId)
+    },
+
+    async activateTab(bufferId) {
+      await requireWorkspace().activateTab(bufferId)
+    },
+
+    async renameTab(bufferId, label) {
+      await requireWorkspace().renameTab(bufferId, label)
+    },
+
+    async deleteTab(bufferId) {
+      await requireWorkspace().deleteTab(bufferId)
     },
   }
 }
@@ -433,7 +450,8 @@ export const continueConversation = async ({
   settings,
   modelToolsClient,
   setStatus,
-  abortSignal,
+  abortSignal: callerSignal,
+  canRead,
   streaming,
   notebookFreshness,
 }: {
@@ -443,6 +461,7 @@ export const continueConversation = async ({
   modelToolsClient: ModelToolsClient
   setStatus: StatusCallback
   abortSignal?: AbortSignal
+  canRead?: boolean
   conversationId?: ConversationId
   streaming?: StreamingCallback
   notebookFreshness?: NotebookFreshness
@@ -459,138 +478,193 @@ export const continueConversation = async ({
     }
   }
 
-  await handleRateLimit()
-  if (abortSignal?.aborted) {
+  const configured = settings.aiAssistantSettings
+    ? getAiPermissions(settings.aiAssistantSettings, settings.provider)
+    : { grantSchemaAccess: false, read: false, write: false }
+  const initial = readLiveAiPermissions(configured, settings.provider)
+  const turnRead = (canRead ?? configured.read) && initial.read
+  // If the caller built a privileged prompt and Read changed while it was
+  // preparing the turn, discard the prompt before any provider request.
+  if (canRead === true && !turnRead) {
+    return { type: "aborted", message: READ_CONTEXT_WITHHELD }
+  }
+  const aborter = new AbortController()
+  const abortSignal = aborter.signal
+  const abortFromCaller = () => aborter.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) abortFromCaller()
+  callerSignal?.addEventListener("abort", abortFromCaller, { once: true })
+  const resolvePermissions = () => {
+    const live = readLiveAiPermissions(configured, settings.provider)
+    if (turnRead && !live.read) aborter.abort(READ_CONTEXT_WITHHELD)
     return {
-      type: "aborted",
-      message: "Operation was cancelled",
+      grantSchemaAccess:
+        configured.grantSchemaAccess &&
+        initial.grantSchemaAccess &&
+        live.grantSchemaAccess,
+      read: turnRead && live.read,
+      write: turnRead && configured.write && initial.write && live.write,
     }
   }
-
-  let provider: ReturnType<typeof createProvider>
+  const stopListening = onAiAssistantSettingsChanged(() => {
+    if (turnRead && !readLiveAiAssistantSettings())
+      aborter.abort(READ_CONTEXT_WITHHELD)
+    resolvePermissions()
+  })
   try {
-    provider = createProvider(
-      settings.provider,
-      settings.apiKey,
-      settings.aiAssistantSettings,
-    )
-  } catch (error) {
-    return {
-      type: "unknown",
-      message:
-        error instanceof Error
-          ? error.message
-          : "Failed to initialize provider",
+    await handleRateLimit()
+    resolvePermissions()
+    if (abortSignal?.aborted) {
+      return {
+        type: "aborted",
+        message: "Operation was cancelled",
+      }
     }
-  }
 
-  const flowToolContext: ToolExecutionContext = {
-    notebookFreshness,
-  }
+    let provider: ReturnType<typeof createProvider>
+    try {
+      provider = createProvider(
+        settings.provider,
+        settings.apiKey,
+        settings.aiAssistantSettings,
+      )
+    } catch (error) {
+      return {
+        type: "unknown",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to initialize provider",
+      }
+    }
 
-  return tryWithRetries(
-    async () => {
-      const grantSchemaAccess = !!modelToolsClient.getTables
-      const aiPerms = settings.aiAssistantSettings
-        ? getAiPermissions(settings.aiAssistantSettings)
-        : { grantSchemaAccess: false, read: false, write: false }
-      const systemPrompt = getUnifiedPrompt(grantSchemaAccess, {
-        read: aiPerms.read,
-        write: aiPerms.write,
-      })
+    const flowToolContext: ToolExecutionContext = {
+      notebookFreshness,
+    }
 
-      let workingConversationHistory = conversationHistory
-      let isCompacted = false
+    return await tryWithRetries(
+      async () => {
+        const aiPerms = resolvePermissions()
+        const grantSchemaAccess =
+          aiPerms.grantSchemaAccess && !!modelToolsClient.getTables
+        const systemPrompt = getUnifiedPrompt(grantSchemaAccess, {
+          read: aiPerms.read,
+          write: aiPerms.write,
+        })
 
-      if (conversationHistory.length > 0) {
-        const compactionResult = await compactConversationIfNeeded(
-          conversationHistory,
-          provider,
-          systemPrompt,
-          userMessage,
-          () => setStatus(AIOperationStatus.Compacting),
-          {
-            model: settings.model,
-            aiAssistantSettings: settings.aiAssistantSettings,
-          },
-          abortSignal,
-        )
+        const visibleHistory = conversationHistory.filter((m) => !m.isCompacted)
+        const replayable = turnRead
+          ? visibleHistory
+          : visibleHistory.filter((m) => m.readAccess === "restricted")
+        const initialUserContent =
+          replayable.length !== visibleHistory.length
+            ? `${READ_CONTEXT_WITHHELD}
 
-        if (abortSignal?.aborted) {
+${userMessage}`
+            : userMessage
+        let workingConversationHistory = replayable
+        let compactedConversationHistory: ConversationMessage[] | undefined
+
+        if (replayable.length > 0) {
+          const compactionResult = await compactConversationIfNeeded(
+            replayable,
+            provider,
+            systemPrompt,
+            initialUserContent,
+            () => setStatus(AIOperationStatus.Compacting),
+            {
+              model: settings.model,
+              aiAssistantSettings: settings.aiAssistantSettings,
+            },
+            abortSignal,
+          )
+
+          resolvePermissions()
+          if (abortSignal.aborted) {
+            return {
+              type: "aborted" as const,
+              message: "Operation was cancelled",
+            }
+          }
+
+          if ("error" in compactionResult) {
+            setStatus(null)
+            console.error(
+              "Failed to compact conversation:",
+              compactionResult.error,
+            )
+            return { type: "unknown" as const, message: compactionResult.error }
+          }
+
+          if (compactionResult.wasCompacted) {
+            const summary: ConversationMessage = {
+              id: crypto.randomUUID(),
+              role: "user",
+              content: compactionResult.compactedMessage,
+              readAccess: turnRead ? "granted" : "restricted",
+              hideFromUI: true,
+              timestamp: Date.now(),
+            }
+            compactedConversationHistory = [
+              ...replayable.map((m) => ({ ...m, isCompacted: true })),
+              summary,
+            ]
+            workingConversationHistory = [summary]
+            setStatus(AIOperationStatus.Processing)
+          }
+        }
+
+        resolvePermissions()
+        if (abortSignal.aborted)
           return {
             type: "aborted" as const,
             message: "Operation was cancelled",
           }
-        }
+        const tools = toolsForPermission(aiPerms, "ai")
 
-        if ("error" in compactionResult) {
-          setStatus(null)
-          console.error(
-            "Failed to compact conversation:",
-            compactionResult.error,
-          )
+        streaming?.onBeforeStream?.()
+
+        const result = await provider.executeFlow({
+          model: settings.model,
+          config: {
+            systemInstructions: systemPrompt,
+            initialUserContent,
+            conversationHistory: toApiMessages(workingConversationHistory),
+          },
+          modelToolsClient,
+          tools,
+          setStatus,
+          abortSignal,
+          streaming,
+          perms: resolvePermissions,
+          validateSql: modelToolsClient.validateSqlRaw,
+          toolContext: flowToolContext,
+        })
+
+        resolvePermissions()
+        if (abortSignal.aborted)
           return {
-            type: "unknown" as const,
-            message: compactionResult.error,
+            type: "aborted" as const,
+            message: "Operation was cancelled",
           }
+        if (isAiAssistantError(result)) {
+          return result
         }
-
-        if (compactionResult.wasCompacted) {
-          const compactionTimestamp = Date.now()
-          workingConversationHistory = [
-            ...conversationHistory.map((m) => ({ ...m, isCompacted: true })),
-            {
-              id: crypto.randomUUID(),
-              role: "user" as const,
-              content: compactionResult.compactedMessage,
-              hideFromUI: true,
-              timestamp: compactionTimestamp,
-            },
-          ]
-          isCompacted = true
-          setStatus(AIOperationStatus.Processing)
+        const sql = normalizeSql(result.sql ?? "") || null
+        return {
+          sql,
+          explanation: result.explanation,
+          tokenUsage: result.tokenUsage,
+          compactedConversationHistory,
         }
-      }
-
-      const tools = toolsForPermission(aiPerms, "ai")
-
-      streaming?.onBeforeStream?.()
-
-      const result = await provider.executeFlow({
-        model: settings.model,
-        config: {
-          systemInstructions: systemPrompt,
-          initialUserContent: userMessage,
-          conversationHistory: toApiMessages(
-            workingConversationHistory.filter((m) => !m.isCompacted),
-          ),
-        },
-        modelToolsClient,
-        tools,
-        setStatus,
-        abortSignal,
-        streaming,
-        perms: () => readLiveAiPermissions(aiPerms),
-        validateSql: modelToolsClient.validateSqlRaw,
-        toolContext: flowToolContext,
-      })
-
-      if (isAiAssistantError(result)) {
-        return result
-      }
-      const sql = normalizeSql(result.sql ?? "") || null
-      return {
-        sql,
-        explanation: result.explanation,
-        tokenUsage: result.tokenUsage,
-        compactedConversationHistory: isCompacted
-          ? workingConversationHistory
-          : undefined,
-      }
-    },
-    provider,
-    setStatus,
-    abortSignal,
-    () => !flowToolContext.notebookMutated && !flowToolContext.sqlWriteExecuted,
-  )
+      },
+      provider,
+      setStatus,
+      abortSignal,
+      () =>
+        !flowToolContext.notebookMutated && !flowToolContext.sqlWriteExecuted,
+    )
+  } finally {
+    stopListening()
+    callerSignal?.removeEventListener("abort", abortFromCaller)
+  }
 }

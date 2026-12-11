@@ -49,6 +49,7 @@ import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
 import { ConnectCodingAgentProvider } from "../../components/ConnectCodingAgent"
 import { AgentPromoModal } from "../../components/AgentPromo"
+import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
   display: flex;
@@ -93,44 +94,51 @@ const Main = styled.div`
 
 const Layout = () => {
   return (
-    <SearchProvider>
-      <EditorProvider>
-        <AIConversationProvider>
-          <MCPBridgeProvider>
-            <AIStatusProvider>
-              <ConnectCodingAgentProvider>
-                <TopBar />
-                <Warnings />
-                <Root>
-                  <Main>
-                    <Page>
-                      <Console />
-                    </Page>
-                  </Main>
+    <EditorProvider>
+      <AIConversationProvider>
+        <MCPBridgeProvider>
+          <AIStatusProvider>
+            <FullscreenProvider>
+              <SearchProvider>
+                <ConnectCodingAgentProvider>
+                  <ConsoleChrome>
+                    <TopBar />
+                    <Warnings />
+                  </ConsoleChrome>
+                  <Root>
+                    <Main>
+                      <Page>
+                        <Console />
+                      </Page>
+                    </Main>
 
-                  <Sidebar align="top">
-                    <AIChatButton />
-                    <TableDetailsButton />
-                    <QueryActivityButton />
-                    <News />
-                    <Help />
-                  </Sidebar>
-                  <TableDetailsDrawer />
-                  <QueryActivityDrawer />
-                  <AIChatWindowLazy />
-                  <LocalAgentChatLauncher />
-                </Root>
+                    <ConsoleChrome>
+                      <Sidebar align="top">
+                        <AIChatButton />
+                        <TableDetailsButton />
+                        <QueryActivityButton />
+                        <News />
+                        <Help />
+                      </Sidebar>
+                    </ConsoleChrome>
+                    <TableDetailsDrawer />
+                    <QueryActivityDrawer />
+                    <AIChatWindowLazy />
+                    <LocalAgentChatLauncher />
+                  </Root>
 
-                <SideMenu />
-
-                <Footer />
-                <AgentPromoModal />
-              </ConnectCodingAgentProvider>
-            </AIStatusProvider>
-          </MCPBridgeProvider>
-        </AIConversationProvider>
-      </EditorProvider>
-    </SearchProvider>
+                  <ConsoleChrome>
+                    <SideMenu />
+                    <Footer />
+                  </ConsoleChrome>
+                  <AgentPromoModal />
+                </ConnectCodingAgentProvider>
+              </SearchProvider>
+            </FullscreenProvider>
+          </AIStatusProvider>
+        </MCPBridgeProvider>
+      </AIConversationProvider>
+    </EditorProvider>
   )
 }
 

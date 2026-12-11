@@ -630,7 +630,7 @@ export function createAnthropicProvider(
       return text
     },
 
-    async countTokens({ messages, systemPrompt, model }) {
+    async countTokens({ messages, systemPrompt, model, abortSignal }) {
       // Custom providers (non-default baseURL) use chars/3.5 estimation
       // because the actual tokenizer is unknown and most custom endpoints
       // don't implement the countTokens API.
@@ -642,11 +642,14 @@ export function createAnthropicProvider(
       }
 
       const nativeMessages = toNativeMessages(messages)
-      const response = await anthropic.messages.countTokens({
-        model: stripModelNamespace(model, providerId),
-        system: systemPrompt,
-        messages: nativeMessages,
-      })
+      const response = await anthropic.messages.countTokens(
+        {
+          model: stripModelNamespace(model, providerId),
+          system: systemPrompt,
+          messages: nativeMessages,
+        },
+        { signal: abortSignal },
+      )
       return response.input_tokens
     },
 

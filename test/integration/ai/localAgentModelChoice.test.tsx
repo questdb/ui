@@ -22,6 +22,8 @@ import type {
   AgentPromptMessage,
 } from "../../../src/utils/localAgent/protocol"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
+import { readPermissions } from "../../../src/utils/mcp/mcpBridgeStorage"
+import { READ_CONTEXT_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
 import {
   installFakeWebSocket,
@@ -468,4 +470,60 @@ it("hands the agent the table an API model explained, not its DDL", async () => 
   )
   expect(rest.at(-1)).toBe("Which column is the timestamp?")
   expect(text[0]).not.toContain("secret_margin")
+})
+
+it("does not replay to an API model without Read what an agent answered with Read", async () => {
+  // Given the chat on an agent the user lets read results, which answered a
+  // question, and an API provider that has no Read
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "I cannot see earlier results."),
+  ])
+  await openChatWithAgent(
+    { model: null, effort: null },
+    { ...gpt5Selected(), selectedModel: LOCAL_AGENT_MODEL },
+  )
+  expect(readPermissions().read).toBe(true)
+  expect(storedSettings().providers.openai?.read).toBeUndefined()
+  await sendMessage("How many trades are there?")
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+  )
+  const [{ conversationId, turnId }] = win.__mcpFakeWS.framesOfType(
+    "agent_prompt",
+  ) as unknown as AgentPromptMessage[]
+  act(() => {
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId,
+      turnId,
+      type: "agent_update",
+      update: {
+        kind: "message_chunk",
+        messageId: "count",
+        text: "There are 127 trades.",
+      },
+    })
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId,
+      turnId,
+      type: "agent_turn_end",
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+  })
+  await screen.findByText("There are 127 trades.")
+  await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
+
+  // When the user continues the chat on the API model
+  await pickFromModelPicker("GPT 5")
+  await sendMessage("And yesterday?")
+
+  // Then the model is told that earlier context was withheld, and gets
+  // neither the agent's answer nor the question it answered
+  await waitFor(() => expect(server.requests).toHaveLength(1))
+  const request = JSON.stringify(server.requests[0].body)
+  expect(request).toContain(READ_CONTEXT_WITHHELD)
+  expect(request).toContain("And yesterday?")
+  expect(request).not.toContain("There are 127 trades.")
+  expect(request).not.toContain("How many trades are there?")
 })

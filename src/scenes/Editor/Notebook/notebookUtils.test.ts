@@ -1,8 +1,10 @@
+import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import type {
   CellResult,
   NotebookCell,
+  NotebookSettings,
   NotebookViewState,
   SingleQueryResult,
 } from "../../../store/notebook"
@@ -11,6 +13,7 @@ import {
   MAX_NOTEBOOK_CELLS,
 } from "../../../store/notebook"
 import type { CellResultStatusReader } from "./cellSizing"
+import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import {
   cellModeChangePatch,
   computeResultBottomHeight,
@@ -28,7 +31,9 @@ import {
   buildAppliedNotebookState,
   buildInitialScriptResults,
   buildPersistPayload,
+  shownMaximizedCell,
   capResultBytes,
+  cellIdsInViewOrder,
   cellToolbarMenuFlags,
   cellToolbarTier,
   clearCellAutoRefresh,
@@ -43,6 +48,7 @@ import {
   isAutoRefresh,
   isUnverifiableExecError,
   mergeCellLayout,
+  neighbourOfRemovedCells,
   nextCopyLabel,
   nextGridSeedPosition,
   parseAutoRefreshInterval,
@@ -59,6 +65,7 @@ import {
   swapCellDown,
   swapCellUp,
   upsertCellLayout,
+  type CellToolbarMenuFlags,
 } from "./notebookUtils"
 
 const cell = (
@@ -420,6 +427,16 @@ describe("stripCellResults", () => {
 })
 
 describe("buildPersistPayload", () => {
+  const parts = (overrides: Partial<ViewParts> = {}): ViewParts => ({
+    cells: [],
+    settings: {},
+    focusedCellId: null,
+    maximizedCellId: null,
+    notebookMode: "edit",
+    fullscreen: false,
+    ...overrides,
+  })
+
   it("packs cells, focusedCellId, maximizedCellId and settings; results are stripped", () => {
     // Given a cell with an in-flight result
     const cells: NotebookCell[] = [
@@ -430,11 +447,12 @@ describe("buildPersistPayload", () => {
       }),
     ]
     // When the persist payload is built
-    const payload = buildPersistPayload(cells, "a", null, {
-      layoutMode: "list",
-    })
+    const payload = buildPersistPayload(
+      parts({ cells, focusedCellId: "a", settings: { layoutMode: "list" } }),
+    )
     // Then it packs the ids and the settings and collapses the result to a run status
     expect(payload).toEqual({
+      formatVersion: NOTEBOOK_FORMAT_VERSION,
       cells: [
         {
           ...cells[0],
@@ -451,9 +469,33 @@ describe("buildPersistPayload", () => {
   })
 
   it("coerces null focusedCellId/maximizedCellId to undefined", () => {
-    const payload = buildPersistPayload([], null, null, {})
+    const payload = buildPersistPayload(parts())
     expect(payload.focusedCellId).toBeUndefined()
     expect(payload.maximizedCellId).toBeUndefined()
+  })
+
+  it("stores Preview and Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const view = parts({ notebookMode: "preview", fullscreen: true })
+
+    // When the persist payload is built
+    const payload = buildPersistPayload(view)
+
+    // Then the document remembers both
+    expect(payload.notebookMode).toBe("preview")
+    expect(payload.fullscreen).toBe(true)
+  })
+
+  it("leaves the default display state out of the document", () => {
+    // Given a notebook in Edit and not in Fullscreen
+    const view = parts()
+
+    // When the persist payload is built
+    const payload = buildPersistPayload(view)
+
+    // Then the document has no display state fields
+    expect(payload.notebookMode).toBeUndefined()
+    expect(payload.fullscreen).toBeUndefined()
   })
 })
 
@@ -599,6 +641,85 @@ describe("removeCell", () => {
   })
 })
 
+// A full-width grid item at row y.
+const gridRow = (i: string, y: number) => ({ i, x: 0, y, w: 12, h: 10 })
+
+describe("cellIdsInViewOrder", () => {
+  const cells = [cell("a"), cell("b"), cell("c"), cell("d")]
+
+  it.each<[string, Pick<NotebookSettings, "layoutMode" | "layout">, string[]]>([
+    [
+      "a list in the notebook's order, whatever its saved grid layout",
+      { layoutMode: "list", layout: [gridRow("d", 0), gridRow("a", 10)] },
+      ["a", "b", "c", "d"],
+    ],
+    [
+      "a grid with no saved layout in the notebook's order",
+      { layoutMode: "grid" },
+      ["a", "b", "c", "d"],
+    ],
+    [
+      "a grid row by row, then left to right",
+      {
+        layoutMode: "grid",
+        layout: [
+          { i: "a", x: 6, y: 0, w: 6, h: 10 },
+          { i: "b", x: 0, y: 0, w: 6, h: 10 },
+          { i: "c", x: 6, y: 10, w: 6, h: 10 },
+          { i: "d", x: 0, y: 10, w: 6, h: 10 },
+        ],
+      },
+      ["b", "a", "d", "c"],
+    ],
+    [
+      "a grid with the cells its layout misses below, in the notebook's order",
+      { layoutMode: "grid", layout: [gridRow("c", 0), gridRow("a", 10)] },
+      ["c", "a", "b", "d"],
+    ],
+  ])("shows %s", (_, settings, order) => {
+    // Given cells a, b, c and d, shown as the settings say
+    // When their order on screen is read
+    // Then it is the order the user sees
+    expect(cellIdsInViewOrder(cells, settings)).toEqual(order)
+  })
+})
+
+describe("neighbourOfRemovedCells", () => {
+  const cells = [cell("a"), cell("b"), cell("c"), cell("d")]
+  // A drag that put d on top, then c, b and a.
+  const reversedGrid: Pick<NotebookSettings, "layoutMode" | "layout"> = {
+    layoutMode: "grid",
+    layout: [
+      gridRow("d", 0),
+      gridRow("c", 10),
+      gridRow("b", 20),
+      gridRow("a", 30),
+    ],
+  }
+
+  it.each<
+    [
+      string,
+      Pick<NotebookSettings, "layoutMode" | "layout">,
+      string[],
+      string | undefined,
+    ]
+  >([
+    ["the next cell in a list", { layoutMode: "list" }, ["b"], "c"],
+    ["the cell before the last one of a list", {}, ["d"], "c"],
+    ["the next cell on screen in a grid", reversedGrid, ["b"], "a"],
+    ["the cell before the last one on screen", reversedGrid, ["a"], "b"],
+    ["the cell after cells removed together", reversedGrid, ["c", "b"], "a"],
+    ["the cell before the last cells on screen", reversedGrid, ["b", "a"], "c"],
+    ["no cell for cells not in the notebook", reversedGrid, ["x"], undefined],
+  ])("is %s", (_, settings, removedIds, neighbour) => {
+    // Given cells a, b, c and d, shown as the settings say
+    // When the removed cells' neighbour is read before they go
+    // Then it is the cell the user sees take their place
+    expect(neighbourOfRemovedCells(cells, settings, removedIds)).toBe(neighbour)
+  })
+})
+
 describe("swapCellUp / swapCellDown", () => {
   const start = [cell("a"), cell("b"), cell("c")] as NotebookCell[]
 
@@ -628,6 +749,25 @@ describe("swapCellUp / swapCellDown", () => {
 })
 
 describe("duplicateCellAt", () => {
+  it("does not make a new chart wait for the original transfer", () => {
+    const transferred: NotebookCell = {
+      ...cell("a", "SELECT 1"),
+      mode: "draw",
+      autoRefresh: false,
+      deferInitialDraw: true,
+    }
+    const copy = duplicateCellAt([transferred], "a", "copy")[1]
+    expect(copy).toMatchObject({ mode: "draw", autoRefresh: false })
+    expect(copy.deferInitialDraw).toBeUndefined()
+    const cloned = cloneNotebookViewState(
+      { cells: [transferred] },
+      () => "clone",
+    ).cells[0]
+    expect(cloned).toMatchObject({ mode: "draw", autoRefresh: false })
+    expect(cloned.deferInitialDraw).toBeUndefined()
+    expect(transferred.deferInitialDraw).toBe(true)
+  })
+
   it("inserts a copy immediately after the original with the provided id", () => {
     const start: NotebookCell[] = [cell("a", "SELECT 1"), cell("b")]
     const out = duplicateCellAt(start, "a", "new-id")
@@ -1217,6 +1357,45 @@ describe("buildAppliedCells", () => {
       expect(apply).toThrowError(/minimum is 296px/)
     })
 
+    it.each([
+      ["component", { visual: { type: "stat" } }],
+      ["custom option", { custom: { option: {} } }],
+    ] as const)(
+      "uses the incoming chart kind for a compact %s",
+      (_name, options) => {
+        // Given a compact draw request and an existing preset with the same SQL
+        const request = {
+          id: "a",
+          value: "SELECT 1",
+          mode: "draw" as const,
+          chartConfig: { xColumn: null, queries: [], ...options },
+          resultHeight: 150,
+        }
+        const preset = drawCell()
+
+        // When a compact draw cell is created or replaces a preset
+        const created = buildAppliedCells([], {
+          cells: [{ ...request, id: undefined }],
+        })
+        const updated = buildAppliedCells([preset], { cells: [request] })
+
+        // Then both pin the height, and a preset cannot take the same height
+        expect(created.nextCells[0]).toMatchObject({
+          bottomHeight: 150,
+          bottomResized: true,
+        })
+        expect(updated.nextCells[0]).toMatchObject({
+          bottomHeight: 150,
+          bottomResized: true,
+        })
+        expect(() =>
+          buildAppliedCells(updated.nextCells, {
+            cells: [{ ...request, chartConfig: preset.chartConfig }],
+          }),
+        ).toThrowError(/minimum is 296px/)
+      },
+    )
+
     it("re-derives an unpinned height when draw becomes run", () => {
       // Given a draw cell whose height is the draw seed, not a user pin
       const prev = [drawCell()]
@@ -1460,12 +1639,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(ApplyNotebookStateError)
   })
 
-  it("throws when a draw-mode cell has no chart_config", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [{ value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+  it("infers a chart when a draw-mode cell has no chart config", () => {
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("throws when candlestick has no ohlc", () => {
@@ -1504,18 +1683,12 @@ describe("buildAppliedCells", () => {
     ).toThrow(/ohlc/)
   })
 
-  it("throws when a sent chart_config has no queries (null or empty)", () => {
-    expect(() =>
-      buildAppliedCells([], {
-        cells: [
-          {
-            value: "SELECT 1",
-            mode: "draw",
-            chartConfig: { xColumn: "ts", queries: [] },
-          },
-        ],
-      }),
-    ).toThrow(/no queries/)
+  it("keeps chart-wide settings while inferring series from an empty queries list", () => {
+    const chartConfig = { xColumn: "ts", queries: [] }
+    const { nextCells } = buildAppliedCells([], {
+      cells: [{ value: "SELECT 1", mode: "draw", chartConfig }],
+    })
+    expect(nextCells[0].chartConfig).toEqual(chartConfig)
   })
 
   it("throws when chart queries count != the cell's ;-split statement count", () => {
@@ -1763,7 +1936,7 @@ describe("buildAppliedCells", () => {
     ).toThrow(/markdown cell and cannot have a mode/)
   })
 
-  it("apply is a PUT: mode='draw' with no chart_config throws even when the existing cell had one (no merge)", () => {
+  it("resets a saved chart to automatic settings when apply omits its config", () => {
     const prev: NotebookCell[] = [
       {
         id: "a",
@@ -1776,13 +1949,11 @@ describe("buildAppliedCells", () => {
         },
       },
     ]
-    // Re-send as draw but omit chart_config. The old `?? existing` merge would
-    // have silently inherited the saved chart; under PUT this must fail.
-    expect(() =>
-      buildAppliedCells(prev, {
-        cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
-      }),
-    ).toThrow(/no chart_config/)
+    const { nextCells } = buildAppliedCells(prev, {
+      cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
+    })
+    expect(nextCells[0].mode).toBe("draw")
+    expect(nextCells[0].chartConfig).toBeUndefined()
   })
 
   it("preserves existing mode and editor visibility while clearing omitted PUT fields", () => {
@@ -2201,6 +2372,22 @@ describe("cloneNotebookViewState", () => {
     expect(out.focusedCellId).toBe("new-0")
   })
 
+  it("opens the copy in Edit and outside Fullscreen", () => {
+    // Given a notebook shown in Preview and Fullscreen
+    const src = {
+      ...source(),
+      notebookMode: "preview" as const,
+      fullscreen: true,
+    }
+
+    // When the notebook is cloned
+    const out = cloneNotebookViewState(src, seqIds())
+
+    // Then the copy has the default display state
+    expect(out.notebookMode).toBeUndefined()
+    expect(out.fullscreen).toBeUndefined()
+  })
+
   it("copies variables by value, not by reference", () => {
     const src = source()
     const out = cloneNotebookViewState(src, seqIds())
@@ -2599,8 +2786,77 @@ describe("cellToolbarMenuFlags", () => {
       isGridMode: false,
       cellIndex: 1,
       totalCells: 3,
+      copiedCellCount: 0,
+      preview: false,
       ...over,
     })
+
+  // What each menu item's action does: the cells it adds (+) or removes (-),
+  // or null when it leaves the cell count alone; and whether it is a cell edit
+  // action, which an archived preview leaves out as nothing there is saved. A
+  // new menu item must say both, so it cannot skip the bounds or the preview.
+  type MenuItemFlag = Extract<keyof CellToolbarMenuFlags, `show${string}`>
+  type NotebookState = {
+    totalCells: number
+    copiedCellCount: number
+    preview: boolean
+  }
+  const MENU_ITEMS: Record<
+    MenuItemFlag,
+    {
+      cellsAdded: ((state: NotebookState) => number) | null
+      cellEdit: boolean
+    }
+  > = {
+    showViewTable: { cellsAdded: null, cellEdit: false },
+    showViewChart: { cellsAdded: null, cellEdit: false },
+    showEditorToggleItem: { cellsAdded: null, cellEdit: false },
+    showResetZoom: { cellsAdded: null, cellEdit: false },
+    showAutoRefreshItem: { cellsAdded: null, cellEdit: false },
+    showRefreshItem: { cellsAdded: null, cellEdit: false },
+    showChartSettings: { cellsAdded: null, cellEdit: false },
+    showHighlightSettings: { cellsAdded: null, cellEdit: false },
+    showMoveUp: { cellsAdded: null, cellEdit: false },
+    showMoveDown: { cellsAdded: null, cellEdit: false },
+    showDuplicate: { cellsAdded: () => 1, cellEdit: true },
+    showCopy: { cellsAdded: null, cellEdit: true },
+    showCut: { cellsAdded: () => -1, cellEdit: true },
+    showPaste: {
+      cellsAdded: ({ copiedCellCount }) => copiedCellCount,
+      cellEdit: true,
+    },
+    showDelete: { cellsAdded: () => -1, cellEdit: true },
+  }
+  const MENU_ITEM_FLAGS = Object.keys(MENU_ITEMS) as MenuItemFlag[]
+  const itemsShown = (f: CellToolbarMenuFlags) =>
+    MENU_ITEM_FLAGS.filter((item) => f[item])
+  // Whether each of the menu's groups, in its order, has an item: the view
+  // controls, the result actions, then the move and edit items.
+  const groupsWithItems = (f: CellToolbarMenuFlags) => ({
+    groupA: f.showViewTable || f.showViewChart || f.showEditorToggleItem,
+    groupB:
+      f.showResetZoom ||
+      f.showAutoRefreshItem ||
+      f.showRefreshItem ||
+      f.showChartSettings ||
+      f.showHighlightSettings,
+    groupC:
+      f.showMoveUp ||
+      f.showMoveDown ||
+      f.showDuplicate ||
+      f.showCopy ||
+      f.showCut ||
+      f.showPaste ||
+      f.showDelete,
+  })
+
+  it("knows what every menu item does to the cell count and in a preview", () => {
+    // Given the flags of the cell menu
+    // When listing its items
+    const items = Object.keys(flags()).filter((key) => key.startsWith("show"))
+    // Then each one is in the table above
+    expect(items.sort()).toEqual([...MENU_ITEM_FLAGS].sort())
+  })
 
   it("compact none-view cell offers Run and Draw entry, nothing else in group A", () => {
     // Given a narrow SQL cell with no result yet
@@ -2611,8 +2867,8 @@ describe("cellToolbarMenuFlags", () => {
     expect(f.showViewChart).toBe(true)
     expect(f.showEditorToggleItem).toBe(false)
     expect(f.showRefreshItem).toBe(false)
-    expect(f.groupAHasItems).toBe(true)
-    expect(f.groupBHasItems).toBe(false)
+    expect(f.dividerAfterGroupA).toBe(true)
+    expect(f.dividerAfterGroupB).toBe(false)
   })
 
   it("compact grid view carries all three checkable view controls plus refresh", () => {
@@ -2741,8 +2997,8 @@ describe("cellToolbarMenuFlags", () => {
     expect(f.showViewTable).toBe(false)
     expect(f.showViewChart).toBe(false)
     expect(f.showChartSettings).toBe(false)
-    expect(f.groupAHasItems).toBe(false)
-    expect(f.groupBHasItems).toBe(false)
+    expect(f.dividerAfterGroupA).toBe(false)
+    expect(f.dividerAfterGroupB).toBe(false)
   })
 
   it("hides move up/down in grid mode and at the list ends", () => {
@@ -2765,6 +3021,209 @@ describe("cellToolbarMenuFlags", () => {
     )
   })
 
+  describe("against the notebook's cell bounds", () => {
+    // A notebook keeps at least one cell and holds at most
+    // MAX_NOTEBOOK_CELLS. An action outside those bounds, or one with no
+    // cells to add or remove, could only warn.
+    const actionApplies = (added: number, { totalCells }: NotebookState) =>
+      added !== 0 &&
+      totalCells + added >= 1 &&
+      totalCells + added <= MAX_NOTEBOOK_CELLS
+
+    const NOTEBOOK_STATES: NotebookState[] = [
+      1,
+      2,
+      MAX_NOTEBOOK_CELLS - 2,
+      MAX_NOTEBOOK_CELLS - 1,
+      MAX_NOTEBOOK_CELLS,
+    ].flatMap((totalCells) =>
+      [0, 1, 2].flatMap((copiedCellCount) =>
+        [false, true].map((preview) => ({
+          totalCells,
+          copiedCellCount,
+          preview,
+        })),
+      ),
+    )
+
+    const CELL_COUNT_CASES = MENU_ITEM_FLAGS.flatMap((item) => {
+      const { cellsAdded, cellEdit } = MENU_ITEMS[item]
+      return cellsAdded === null
+        ? []
+        : NOTEBOOK_STATES.map((state) => ({
+            item,
+            ...state,
+            offered:
+              !(state.preview && cellEdit) &&
+              actionApplies(cellsAdded(state), state),
+          }))
+    })
+
+    it.each(CELL_COUNT_CASES)(
+      "$item with $totalCells cells and $copiedCellCount copied, preview $preview: offered $offered",
+      ({ item, totalCells, copiedCellCount, preview, offered }) => {
+        // Given a notebook of totalCells cells, with copiedCellCount cells
+        // copied, editable or an archived preview
+        // When the menu flags are computed
+        const f = flags({ cellIndex: 0, totalCells, copiedCellCount, preview })
+        // Then the item is offered only when its action fits the bounds and
+        // the notebook is not a preview of an archived one
+        expect(f[item]).toBe(offered)
+      },
+    )
+  })
+
+  describe("across the states of a cell and its notebook", () => {
+    const CELL_KINDS = [
+      {
+        cellKind: "markdown",
+        isMarkdown: true,
+        view: "none",
+        hasResultGrid: false,
+      },
+      {
+        cellKind: "SQL never run",
+        isMarkdown: false,
+        view: "none",
+        hasResultGrid: false,
+      },
+      {
+        cellKind: "SQL table",
+        isMarkdown: false,
+        view: "grid",
+        hasResultGrid: true,
+      },
+      {
+        cellKind: "SQL chart",
+        isMarkdown: false,
+        view: "chart",
+        hasResultGrid: false,
+      },
+    ] as const
+    const NOTEBOOK_SIZES = [
+      { size: "only cell", cellIndex: 0, totalCells: 1 },
+      { size: "first of 3", cellIndex: 0, totalCells: 3 },
+      {
+        size: "last at the cell limit",
+        cellIndex: MAX_NOTEBOOK_CELLS - 1,
+        totalCells: MAX_NOTEBOOK_CELLS,
+      },
+    ]
+    const MENU_STATES = [false, true].flatMap((isGridMode) =>
+      CELL_KINDS.flatMap(({ cellKind, ...cellParams }) =>
+        (["compact", "standard", "expanded"] as const).flatMap((tier) =>
+          NOTEBOOK_SIZES.map(
+            ({ size, ...sizeParams }) =>
+              [
+                `${cellKind}, ${isGridMode ? "grid" : "list"} layout, ${tier} tier, ${size}`,
+                {
+                  ...cellParams,
+                  ...sizeParams,
+                  isGridMode,
+                  tier,
+                  chartZoomed: true,
+                  copiedCellCount: 1,
+                },
+              ] as const,
+          ),
+        ),
+      ),
+    )
+    const EDITABLE_AND_PREVIEW_STATES = MENU_STATES.flatMap(([state, params]) =>
+      [false, true].map(
+        (preview) =>
+          [
+            `${state}, ${preview ? "preview" : "editable"}`,
+            { ...params, preview },
+          ] as const,
+      ),
+    )
+
+    it.each(MENU_STATES)(
+      "a preview leaves out only the cell edit items: %s",
+      (_, params) => {
+        // Given a cell in an editable notebook and in an archived preview
+        const editable = flags({ ...params, preview: false })
+        // When the menu flags are computed for the preview
+        const preview = flags({ ...params, preview: true })
+        // Then it offers what the editable notebook offers, minus the cell
+        // edit items
+        expect(itemsShown(preview)).toEqual(
+          itemsShown(editable).filter((item) => !MENU_ITEMS[item].cellEdit),
+        )
+      },
+    )
+
+    it.each(EDITABLE_AND_PREVIEW_STATES)(
+      "a rendered ⋮ trigger always has at least one item: %s",
+      (_, params) => {
+        // Given a cell in one of the menu's states
+        // When the menu flags are computed
+        const f = flags(params)
+        // Then the ⋮ trigger is shown exactly when an item is offered
+        expect(f.menuHasItems).toBe(itemsShown(f).length > 0)
+      },
+    )
+
+    it.each(EDITABLE_AND_PREVIEW_STATES)(
+      "places a divider only between two groups' items: %s",
+      (_, params) => {
+        // Given a cell in one of the menu's states
+        // When the menu flags are computed
+        const f = flags(params)
+        // Then a divider follows a group only when the group has an item and
+        // an item comes after it
+        const { groupA, groupB, groupC } = groupsWithItems(f)
+        expect(f.dividerAfterGroupA).toBe(groupA && (groupB || groupC))
+        expect(f.dividerAfterGroupB).toBe(groupB && groupC)
+      },
+    )
+
+    it.each(MENU_STATES)(
+      "an editable notebook always offers an item: %s",
+      (_, params) => {
+        // Given a cell in an editable notebook, which offers Duplicate below
+        // the cell limit and Delete above one cell
+        // When the menu flags are computed
+        const f = flags({ ...params, preview: false })
+        // Then the ⋮ trigger is shown
+        expect(f.menuHasItems).toBe(true)
+      },
+    )
+
+    it.each<[string, Partial<Parameters<typeof cellToolbarMenuFlags>[0]>]>([
+      [
+        "a markdown cell in grid layout",
+        { isMarkdown: true, view: "none", isGridMode: true, tier: "compact" },
+      ],
+      [
+        "a never-run SQL cell in grid layout, expanded tier",
+        { view: "none", isGridMode: true, tier: "expanded" },
+      ],
+      [
+        "the only cell, a markdown one",
+        { isMarkdown: true, view: "none", cellIndex: 0, totalCells: 1 },
+      ],
+    ])("an archived preview of %s offers no item", (_, params) => {
+      // Given that cell in an archived preview, where only the move and cell
+      // edit items would apply
+      // When the menu flags are computed
+      const f = flags({ ...params, copiedCellCount: 1, preview: true })
+      // Then nothing is offered and the ⋮ trigger is hidden
+      expect(itemsShown(f)).toEqual([])
+      expect(f.menuHasItems).toBe(false)
+    })
+  })
+
+  it("offers Copy in the menu only in the compact tier, which has no Copy button", () => {
+    // Given each toolbar tier
+    // When the menu flags are computed
+    // Then only the compact tier, without the inline Copy button, lists it
+    expect(flags({ tier: "compact" }).showCopy).toBe(true)
+    expect(flags({ tier: "standard" }).showCopy).toBe(false)
+    expect(flags({ tier: "expanded" }).showCopy).toBe(false)
+  })
+
   it("never shows a menu item that is also a visible inline toolbar button", () => {
     // Given every tier × view combination
     const tiers = ["compact", "standard", "expanded"] as const
@@ -2781,17 +3240,11 @@ describe("cellToolbarMenuFlags", () => {
           expect(f.showEditorToggleItem).toBe(false)
           expect(f.showResetZoom).toBe(false)
         }
-        // And a divider flag is set iff at least one of its items shows
-        expect(f.groupAHasItems).toBe(
-          f.showViewTable || f.showViewChart || f.showEditorToggleItem,
-        )
-        expect(f.groupBHasItems).toBe(
-          f.showResetZoom ||
-            f.showAutoRefreshItem ||
-            f.showRefreshItem ||
-            f.showChartSettings ||
-            f.showHighlightSettings,
-        )
+        // And a divider follows a group iff one of the group's items shows
+        // and an item comes after it
+        const { groupA, groupB, groupC } = groupsWithItems(f)
+        expect(f.dividerAfterGroupA).toBe(groupA && (groupB || groupC))
+        expect(f.dividerAfterGroupB).toBe(groupB && groupC)
       }
     }
   })
@@ -3291,5 +3744,29 @@ describe("summarizeCellResults", () => {
       queryCount: 0,
       results: [],
     })
+  })
+})
+
+describe("shownMaximizedCell", () => {
+  const sql: NotebookCell = { id: "sql", position: 0, value: "select 1" }
+  const notes: NotebookCell = {
+    id: "notes",
+    position: 1,
+    value: "## Notes",
+    type: "markdown",
+  }
+
+  it("shows the maximized cell in both modes", () => {
+    for (const mode of ["edit", "preview"] as const)
+      expect(shownMaximizedCell([sql, notes], "sql", mode)).toBe(sql)
+  })
+
+  it("shows a maximized Markdown cell at its normal size in Preview", () => {
+    expect(shownMaximizedCell([sql, notes], "notes", "edit")).toBe(notes)
+    expect(shownMaximizedCell([sql, notes], "notes", "preview")).toBeUndefined()
+  })
+
+  it("shows no cell when none is maximized", () => {
+    expect(shownMaximizedCell([sql, notes], null, "preview")).toBeUndefined()
   })
 })

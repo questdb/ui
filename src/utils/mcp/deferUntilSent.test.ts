@@ -14,6 +14,7 @@ import { mcpTools } from "../tools/tools"
 import { createPermissionsNoticeState, deferUntilSent } from "./deferUntilSent"
 import { dispatchMCPTool } from "./dispatchMCPTool"
 import { EXPECTED_MCP_VERSION } from "./protocolVersion"
+import { textOf } from "./types"
 
 // Every tool succeeds, and one that creates a notebook creates buffer 7.
 vi.mock("../tools/dispatch", async (importOriginal) => ({
@@ -59,8 +60,13 @@ const prepareCall = (name: string) => {
       metaToolContext: {
         getActiveBufferId: () => 1,
         getWorkspace: () => ({
-          notebooks: [
-            { buffer_id: 1, label: "Sample notebook", archived: false },
+          tabs: [
+            {
+              buffer_id: 1,
+              label: "Sample notebook",
+              kind: "notebook",
+              archived: false,
+            },
           ],
           active: { buffer_id: 1, label: "Sample notebook", kind: "notebook" },
         }),
@@ -84,7 +90,7 @@ const prepareCall = (name: string) => {
       },
       deferred.ctx,
     )
-    return result.content.map((part) => part.text).join("\n")
+    return result.content.map(textOf).join("\n")
   }
   const pendingActions = () => userActions.capture()?.digest.added
   return {

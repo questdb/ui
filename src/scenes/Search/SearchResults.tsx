@@ -1,7 +1,9 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from "react"
 import styled from "styled-components"
 import type { SearchMatch } from "../../utils/textSearch"
+import { getTreeBranchAction } from "../../utils/treeKeyboard"
 import { useEditor } from "../../providers"
+import { toastScriptRunning } from "../../providers/EditorProvider/scriptRunningToast"
 import {
   CaretDownIcon,
   CaretRightIcon,
@@ -17,6 +19,7 @@ import {
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { requestCellReveal } from "../Editor/Notebook/cellReveal"
+import { focusPreviewKeepOpen } from "../Editor/PreviewBar"
 import { waitForController } from "../../utils/notebooks/notebookController"
 
 const ResultsContainer = styled.div`
@@ -207,10 +210,10 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
   const {
     setActiveBuffer,
     buffers,
-    setTemporaryBuffer,
-    temporaryBufferId,
+    previewBuffer,
     editorRef,
-    updateBuffer,
+    getActiveBufferId,
+    getTabsDisabled,
   } = useEditor()
   const [expandedBuffers, setExpandedBuffers] = useState<Map<number, boolean>>(
     new Map(Array.from(groupedMatches.keys()).map((id) => [id, true])),
@@ -219,12 +222,6 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
   const lastFocusedIndexRef = useRef<number | null>(null)
   const selectionDecorations = useRef<string[]>([])
   const virtualizedTreeRef = useRef<VirtualizedTreeHandle>(null)
-  const searchResultsRef = useRef<HTMLDivElement>(null)
-
-  const activeBufferCount = useMemo(
-    () => buffers.filter((b) => !b.archived || b.isTemporary).length,
-    [buffers],
-  )
 
   const flattenedItems = useMemo(() => {
     const items: FlattenedItem[] = []
@@ -281,28 +278,6 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     return items
   }, [groupedMatches, expandedBuffers, staleBuffers])
 
-  const convertTemporaryToPermanent = useCallback(async () => {
-    if (temporaryBufferId !== null) {
-      const tempBuffer = buffers.find((b) => b.id === temporaryBufferId)
-      const updatedFields = {
-        archived: false,
-        archivedAt: undefined,
-        isTemporary: false,
-      }
-
-      if (tempBuffer) {
-        await updateBuffer(temporaryBufferId, updatedFields)
-        await setActiveBuffer(
-          { ...tempBuffer, ...updatedFields },
-          { focus: true, fromSearch: true },
-        )
-
-        return tempBuffer
-      }
-    }
-    return null
-  }, [temporaryBufferId, buffers, updateBuffer, setActiveBuffer])
-
   const toggleBufferExpansion = useCallback((bufferId: number) => {
     setExpandedBuffers((prev) => {
       const newMap = new Map(prev)
@@ -322,57 +297,47 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     [],
   )
 
+  // Whether the result's tab is on screen afterwards. While a script locks
+  // the tabs, a result in another tab neither switches nor previews, as in the
+  // tab bar: leaving a notebook stops the script it runs. A result in the tab
+  // on screen still opens; it switches nothing.
   const openBufferFromItem = useCallback(
-    async (item: FlattenedItem, shouldFocus: boolean) => {
+    async (item: FlattenedItem, shouldFocus: boolean): Promise<boolean> => {
       const bufferId = getBufferIdFromItem(item)
-      if (!bufferId) return null
+      if (!bufferId) return false
 
       const buffer = buffers?.find((b) => b.id === bufferId)
-      if (!buffer) return null
+      if (!buffer) return false
 
-      if (!buffer.archived) {
-        if (temporaryBufferId !== null) {
-          await updateBuffer(temporaryBufferId, { isTemporary: false })
-        }
-        await setActiveBuffer(buffer, { focus: shouldFocus, fromSearch: true })
-      } else {
-        if (shouldFocus) {
-          // Double-click on archived buffer
-          if (temporaryBufferId !== null && temporaryBufferId === bufferId) {
-            await convertTemporaryToPermanent()
-          } else {
-            const restoredFields = {
-              archived: false,
-              archivedAt: undefined,
-              position: activeBufferCount,
-            }
-            await updateBuffer(bufferId, restoredFields)
-            await setActiveBuffer(
-              { ...buffer, ...restoredFields },
-              { focus: true, fromSearch: true },
-            )
+      const canOpen = () =>
+        !getTabsDisabled() || bufferId === getActiveBufferId()
+      if (!canOpen()) {
+        toastScriptRunning("Open the tab once it finishes.")
+        return false
+      }
 
-            if (temporaryBufferId !== null) {
-              await updateBuffer(temporaryBufferId, { isTemporary: false })
-            }
-          }
-        } else {
-          // Single-click on archived buffer
-          if (temporaryBufferId !== bufferId) {
-            await setTemporaryBuffer(buffer)
-          }
-        }
+      if (buffer.archived) {
+        await previewBuffer(bufferId)
+        return true
+      }
+      try {
+        return await setActiveBuffer(buffer, {
+          focus: shouldFocus,
+          fromSearch: true,
+          canActivate: canOpen,
+        })
+      } catch (e) {
+        console.warn("Error setting active buffer:", e)
+        return false
       }
     },
     [
       getBufferIdFromItem,
       buffers,
-      temporaryBufferId,
-      updateBuffer,
       setActiveBuffer,
-      convertTemporaryToPermanent,
-      activeBufferCount,
-      setTemporaryBuffer,
+      previewBuffer,
+      getActiveBufferId,
+      getTabsDisabled,
     ],
   )
 
@@ -387,6 +352,7 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
       notebookField: match.notebookField,
       cellType: match.cellType,
       mode: "highlight",
+      fromSearch: true,
     })
     try {
       await waitForController(match.bufferId)
@@ -458,7 +424,7 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
       return
     }
 
-    await openBufferFromItem(item, false)
+    if (!(await openBufferFromItem(item, false))) return
     positionEditorForItem(item)
   }
 
@@ -466,8 +432,19 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     if (!item) {
       return
     }
-    await openBufferFromItem(item, true)
+    const bufferId = getBufferIdFromItem(item)
+    const previewing =
+      buffers.find((buffer) => buffer.id === bufferId)?.archived === true
+    if (!(await openBufferFromItem(item, true))) return
     positionEditorForItem(item)
+
+    // A closed tab opens as a read-only preview, which takes no focus; hand it
+    // to "Keep open", the preview's one action, so the keyboard user is not
+    // left on the page body.
+    if (previewing) {
+      focusPreviewKeepOpen()
+      return
+    }
 
     if (item.isMetricsMatch || item.isNotebookMatch) {
       setFocusedIndex(null)
@@ -489,26 +466,16 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     if (item.type === "header") {
       const isExpanded = expandedBuffers.get(item.bufferId) === true
 
-      if (e.key === "ArrowRight") {
-        e.preventDefault()
-        if (!isExpanded) {
-          toggleBufferExpansion(item.bufferId)
-        } else {
-          virtualizedTreeRef.current?.navigateInTree({
-            to: "next",
-            id: item.id,
-          })
-        }
-        return
-      }
-
-      if (e.key === "ArrowLeft" && isExpanded) {
+      const action = getTreeBranchAction(e.key, isExpanded)
+      if (action === "expand" || action === "collapse") {
         e.preventDefault()
         toggleBufferExpansion(item.bufferId)
-        return
+      } else if (action === "first-child") {
+        e.preventDefault()
+        virtualizedTreeRef.current?.navigateInTree({ to: "next", id: item.id })
       }
     } else if (item.type === "match") {
-      if (e.key === "ArrowLeft") {
+      if (getTreeBranchAction(e.key, undefined, true) === "parent") {
         e.preventDefault()
         const parentIndex = flattenedItems.findIndex(
           (i) => i.id === item.parentId,
@@ -697,33 +664,6 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
     })
   }, [groupedMatches])
 
-  useEffect(() => {
-    const handleGlobalClick = async (event: MouseEvent) => {
-      if (
-        searchResultsRef.current &&
-        !searchResultsRef.current.contains(event.target as Node)
-      ) {
-        if (temporaryBufferId !== null) {
-          const target = event.target as HTMLElement | null
-          if (
-            target?.closest(".monaco-editor") ||
-            target?.closest(".metrics-root") ||
-            target?.closest("[data-notebook-root]")
-          ) {
-            await convertTemporaryToPermanent()
-          } else {
-            await updateBuffer(temporaryBufferId, { isTemporary: false }, true)
-          }
-        }
-      }
-    }
-    document.addEventListener("mousedown", handleGlobalClick)
-
-    return () => {
-      document.removeEventListener("mousedown", handleGlobalClick)
-    }
-  }, [temporaryBufferId, updateBuffer, convertTemporaryToPermanent])
-
   if (groupedMatches.size === 0 && searchQuery.trim()) {
     return (
       <NoResults data-hook="search-no-results" role="status" aria-live="polite">
@@ -734,7 +674,6 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
 
   return (
     <ResultsContainer
-      ref={searchResultsRef}
       tabIndex={-1}
       role="tree"
       aria-label={`Search results: ${groupedMatches.size} buffers found`}
@@ -743,6 +682,9 @@ const SearchResultsComponent: React.FC<SearchResultsProps> = ({
         ref={virtualizedTreeRef}
         items={flattenedItems}
         renderItem={renderItem}
+        onItemClick={(_item, index) => {
+          if (index === focusedIndex) void handleClick(index)
+        }}
         onItemDoubleClick={handleDoubleClick}
         onItemKeyDown={handleItemKeyDown}
         focusedIndex={focusedIndex}

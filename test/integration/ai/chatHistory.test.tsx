@@ -9,6 +9,7 @@ import {
   chatServer,
   fixtures,
   sendMessage,
+  settingsWithRead,
 } from "./support/chatHarness"
 import { describe, expect, it } from "vitest"
 import { fireEvent, waitFor, screen } from "@testing-library/react"
@@ -176,7 +177,7 @@ describe("chat history", () => {
     const server = chatServer("openai", [
       fixtures.createFinalResponse("openai", "That is an inline image."),
     ])
-    renderChat()
+    renderChat("openai", undefined, settingsWithRead())
     await openChat()
     await sendMessage("What was the exact Markdown syntax?")
     await screen.findByText("That is an inline image.")

@@ -4,7 +4,7 @@ import {
   STATE_NOT_FETCHED_MESSAGE,
   STATE_STALE_MESSAGE,
 } from "../../utils/notebooks/notebookToolMessages"
-import { bridgeTools } from "../../utils/tools/tools"
+import { bridgeTools, resolveRetiredMcpToolName } from "../../utils/tools/tools"
 import type { Permissions } from "../../utils/tools/permissions"
 
 export type McpDeniedReasonCode =
@@ -25,8 +25,9 @@ const CONSOLE_EVENT_VALUES = new Set<string>(Object.values(ConsoleEvent))
 const MCP_TOOL_NAMES = new Set(bridgeTools.map((tool) => tool.name))
 
 export const mcpToolCallEvent = (toolName: string): ConsoleEvent | null => {
-  if (!MCP_TOOL_NAMES.has(toolName)) return null
-  const candidate = `mcp.${toolName}`
+  const name = resolveRetiredMcpToolName(toolName)
+  if (!MCP_TOOL_NAMES.has(name)) return null
+  const candidate = `mcp.${name}`
   return CONSOLE_EVENT_VALUES.has(candidate)
     ? (candidate as ConsoleEvent)
     : null

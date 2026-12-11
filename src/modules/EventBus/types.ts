@@ -9,6 +9,7 @@ export enum EventType {
   MSG_CONNECTION_UNAUTHORIZED = "query.connection.unauthorized",
   MSG_CONNECTION_FORBIDDEN = "query.connection.forbidden",
   MSG_AUTH_REFRESH_FAILED = "auth.refresh.failed",
+  TAB_REVEAL = "tab.reveal",
   METRICS_REFRESH_DATA = "metrics.refresh.data",
   BUFFERS_UPDATED = "buffers.updated",
   EXPLAIN_QUERY_EXEC = "ai.explain.query.exec",
@@ -19,7 +20,6 @@ export enum EventType {
   NOTEBOOK_CELL_REFRESH_CHART = "notebook.cell.refresh.chart",
   NOTEBOOK_CELL_OPEN_CHART_SETTINGS = "notebook.cell.open.chart.settings",
   NOTEBOOK_CELL_OPEN_HIGHLIGHT_SETTINGS = "notebook.cell.open.highlight.settings",
-  NOTEBOOK_CELL_RESET_ZOOM = "notebook.cell.reset.zoom",
   NOTEBOOK_CELL_RUN = "notebook.cell.run",
   NOTEBOOK_CELL_DRAW = "notebook.cell.draw",
 }

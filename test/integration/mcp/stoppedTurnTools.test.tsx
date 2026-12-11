@@ -101,6 +101,8 @@ const mountLive = () => {
       settings: {},
       maximizedCellId: null,
       focusedCellId: null,
+      notebookMode: "edit",
+      fullscreen: false,
     },
   }
   const controller: NotebookController = {
@@ -603,7 +605,7 @@ describe.each(bridgeTools.map(({ name }) => name))(
 )
 
 it.each([
-  ["delete_notebook", "deleteNotebook"],
+  ["delete_tab", "deleteTab"],
   ["activate_notebook", "activateNotebook"],
 ] as const)(
   "keeps a stopped turn's %s from changing the workspace",
@@ -612,9 +614,12 @@ it.each([
     const workspace = {
       createNotebook: vi.fn(),
       duplicateNotebook: vi.fn(),
-      deleteNotebook: vi.fn(() => Promise.resolve()),
+      archiveTab: vi.fn(),
+      restoreTab: vi.fn(),
+      activateTab: vi.fn(),
+      renameTab: vi.fn(),
+      deleteTab: vi.fn(() => Promise.resolve()),
       activateNotebook: vi.fn(() => Promise.resolve(true)),
-      listNotebookBuffers: () => [],
     }
     registerWorkspace(workspace)
     try {

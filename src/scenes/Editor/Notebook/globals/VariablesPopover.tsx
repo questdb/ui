@@ -20,7 +20,7 @@ import { CopyButton } from "../../../../components/CopyButton"
 import { Input } from "../../../../components/Input"
 import { toast } from "../../../../components/Toast"
 import { QuestContext } from "../../../../providers/QuestProvider"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { color } from "../../../../utils"
 import {
@@ -28,7 +28,9 @@ import {
   readFromClipboard,
 } from "../../../../utils/copyToClipboard"
 import type { NotebookVariable } from "../../../../store/notebook"
+import { sameVariableName } from "../variableName"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
+import { useDraftSession } from "../settingsDrawer/useDraftSession"
 import {
   useNotebookActions,
   useNotebookBufferId,
@@ -218,6 +220,7 @@ const InlineHint = styled.div`
 
 type Draft = {
   key: string
+  original?: NotebookVariable
   name: string
   value: string
   // One-shot "@-was-stripped" hint per row.
@@ -230,7 +233,12 @@ const newKey = () => `v${++DRAFT_KEY}`
 const draftsFromVariables = (vars: unknown): Draft[] => {
   const normalized = normalizeVariables(vars)
   if (normalized.length === 0) return [{ key: newKey(), name: "", value: "" }]
-  return normalized.map(({ name, value }) => ({ key: newKey(), name, value }))
+  return normalized.map((original) => ({
+    key: newKey(),
+    name: original.name,
+    value: original.value,
+    original,
+  }))
 }
 
 const isDuplicate = (drafts: Draft[], idx: number): boolean => {
@@ -238,9 +246,13 @@ const isDuplicate = (drafts: Draft[], idx: number): boolean => {
   if (!name) return false
   // Flag only the LAST occurrence of a duplicated name. Earlier rows stay
   // clean; user fixes/removes the most recent conflict.
-  const hasPrior = drafts.slice(0, idx).some((d) => d.name === name)
+  const hasPrior = drafts
+    .slice(0, idx)
+    .some((d) => sameVariableName(d.name, name))
   if (!hasPrior) return false
-  const hasLater = drafts.slice(idx + 1).some((d) => d.name === name)
+  const hasLater = drafts
+    .slice(idx + 1)
+    .some((d) => sameVariableName(d.name, name))
   return !hasLater
 }
 
@@ -267,7 +279,12 @@ const buildPersistList = (drafts: Draft[]): NotebookVariable[] => {
     if (!isValidVariableName(d.name)) continue
     if (seen.has(d.name)) continue
     seen.add(d.name)
-    out.push({ name: d.name, value: d.value })
+    const authored = d.value !== d.original?.value || d.original.valueAuthored
+    out.push({
+      name: d.name,
+      value: d.value,
+      ...(authored && { valueAuthored: true }),
+    })
   }
   return out
 }
@@ -289,15 +306,23 @@ export const VariablesPopover: React.FC = () => {
   const { settings } = useNotebookState()
   const { updateSettings } = useNotebookActions()
   const bufferId = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry()
   const [open, setOpen] = useState(false)
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [serverErrors, setServerErrors] = useState<Record<string, string>>({})
-  const [validating, setValidating] = useState(false)
   const [draggingKey, setDraggingKey] = useState<string | null>(null)
   const [importedFlash, setImportedFlash] = useState(false)
   const importedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draggingKeyRef = useRef<string | null>(null)
-  const cancelledRef = useRef(false)
+  // An Apply that waits on the database, and an import that waits on the
+  // clipboard, belong to the popover session that started them; an Apply
+  // whose rows changed meanwhile checks them again.
+  const session = useDraftSession({
+    open,
+    inputs: [drafts],
+    live: { drafts, variables: settings.variables },
+  })
+  const validating = session.busy
 
   useEffect(
     () => () => {
@@ -396,70 +421,66 @@ export const VariablesPopover: React.FC = () => {
     }
   }
 
-  const validateOnServer = async (
+  // The database's verdict on the rows: an error by row, or none.
+  const serverErrorsOf = async (
+    drafts: Draft[],
     list: NotebookVariable[],
-  ): Promise<boolean> => {
-    const nextErrors: Record<string, string> = {}
+  ): Promise<Record<string, string> | null> => {
+    const errorOf = (name: string, error: string) => {
+      const draft = drafts.find((d) => d.name === name)
+      return draft ? { [draft.key]: error } : {}
+    }
     for (let i = 0; i < list.length; i += 1) {
-      const shapeError = validateVariableShape(list[i])
-      if (shapeError) {
-        const draft = drafts.find((d) => d.name === list[i].name)
-        if (draft) {
-          nextErrors[draft.key] =
-            "Value must be a single expression — wrap in parentheses if you need commas."
-        }
-        setServerErrors(nextErrors)
-        return false
-      }
+      if (validateVariableShape(list[i]))
+        return errorOf(
+          list[i].name,
+          "Value must be a single expression — wrap in parentheses if you need commas.",
+        )
       const prefix = list.slice(0, i + 1)
       const result = await quest.validateQuery(
         renderDeclareValidationQuery(prefix),
       )
-      if ("error" in result) {
-        const draft = drafts.find((d) => d.name === list[i].name)
-        if (draft) nextErrors[draft.key] = result.error
-        setServerErrors(nextErrors)
-        return false
-      }
+      if ("error" in result) return errorOf(list[i].name, result.error)
     }
-    setServerErrors({})
-    return true
+    return null
   }
 
-  const handleApply = async () => {
+  const handleApply = async (): Promise<void> => {
+    const ticket = session.begin()
+    const { drafts } = session.read()
+    // Rows edited while the database checked may no longer apply.
+    if (drafts.some((_, i) => isRowInvalid(drafts, i))) return
     const list = buildPersistList(drafts)
-    cancelledRef.current = false
-    setValidating(true)
-    try {
-      if (!(await validateOnServer(list))) return
-      if (cancelledRef.current) return
-      if (!variablesEqual(normalizeVariables(settings.variables), list)) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_APPLY, {
-          variableCount: list.length,
-        })
-        signalUserEdit(bufferId)
-        updateSettings({ variables: list })
-      }
-      setOpen(false)
-    } finally {
-      setValidating(false)
+    const errors = await session.wait(ticket, serverErrorsOf(drafts, list))
+    if (!session.isLive(ticket)) return
+    if (!session.isCurrent(ticket)) return handleApply()
+    setServerErrors(errors ?? {})
+    if (errors) return
+    const { variables } = session.read()
+    if (!variablesEqual(normalizeVariables(variables), list)) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_APPLY, {
+        variableCount: list.length,
+      })
+      signalUserEdit(bufferId)
+      updateSettings({ variables: list })
     }
+    setOpen(false)
   }
 
   const handleCancel = () => {
-    cancelledRef.current = true
     setOpen(false)
   }
 
   const handleOpenChange = (next: boolean) => {
     if (next) void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_OPEN)
-    if (!next) cancelledRef.current = true
     setOpen(next)
   }
 
   const handleImport = async () => {
+    const ticket = session.begin()
     try {
       const text = await readFromClipboard()
+      if (!session.isLive(ticket)) return
       const parsed = parseDeclareBlock(text)
       if (parsed.length === 0) {
         toast.error("No DECLARE block found in clipboard")
@@ -487,6 +508,7 @@ export const VariablesPopover: React.FC = () => {
         2000,
       )
     } catch (e) {
+      if (!session.isLive(ticket)) return
       toast.error(e instanceof Error ? e.message : "Could not read clipboard")
     }
   }
@@ -656,7 +678,9 @@ export const VariablesPopover: React.FC = () => {
             </Button>
             <Button
               variant="primary"
-              onClick={handleApply}
+              onClick={() => {
+                if (!session.isBusy()) void handleApply()
+              }}
               disabled={!canApply || validating}
               disabledTooltip={
                 hasInvalid

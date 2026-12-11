@@ -8,6 +8,12 @@ import {
 import { cancelHeadlessBufferRuns } from "../notebookHeadlessRun"
 import { forgetBufferSeq } from "../notebookAIBridge"
 import { pinNotebookSnapshots } from "../../../store/notebookResults"
+import { clearNotebookUndoHistory } from "../../../scenes/Editor/Notebook/undo/notebookUndoHistory"
+import type {
+  NotebookEndReason,
+  NotebookRemovalReason,
+  RunCancelReason,
+} from "../../../scenes/Editor/Notebook/runCancellation"
 import type { NotebookController } from "./notebookController"
 import {
   claimLive,
@@ -18,6 +24,7 @@ import {
   releaseLive,
   releaseMounting,
   __resetBufferOwnershipForTests,
+  type NotebookOpener,
 } from "./bufferOwnership"
 
 export { getBufferMode, isBufferClaimed } from "./bufferOwnership"
@@ -33,6 +40,53 @@ type Waiter = {
 
 const controllers = new Map<number, NotebookController>()
 const waiters = new Map<number, Waiter[]>()
+
+// What ended a buffer's open notebook: its tab's removal, or an agent's switch
+// to another tab. Noted before the console switches away from the tab; the
+// switch unmounts the open notebook, whose teardown stops the runs still in
+// flight with this reason instead of "the user left". Kept until the buffer
+// is mounted again (a restored or reopened tab): the teardown runs in React's
+// passive cleanup, which can come after the removal's own bookkeeping
+// (forgetBuffer, releaseArchivedBuffer).
+const notebookEnds = new Map<number, NotebookEndReason>()
+
+export const noteNotebookRemoval = (
+  bufferId: number,
+  reason: NotebookRemovalReason,
+): void => {
+  notebookEnds.set(bufferId, reason)
+}
+
+// An agent's activate_tab or activate_notebook switching away from the open
+// notebook. A removal noted already says more and is kept.
+export const noteAgentSwitchedAway = (bufferId: number): void => {
+  if (!notebookEnds.has(bufferId)) notebookEnds.set(bufferId, "agent_switched")
+}
+
+// Why the open notebook's runs stop when it unmounts.
+export const openNotebookEndReason = (bufferId: number): RunCancelReason =>
+  notebookEnds.get(bufferId) ?? "notebook_left"
+
+// The latest tab switch: the tab it brings on screen and who made it (the
+// agent's activate_tab or activate_notebook, or its archive_tab or delete_tab
+// of the active tab; or the user). Noted by every switch before it renders;
+// the mount it causes reads it once, so that a background run of the notebook
+// names the agent for its own opening.
+let latestOpening: { bufferId: number; opener: NotebookOpener } | null = null
+
+export const noteNotebookOpening = (
+  bufferId: number,
+  opener: NotebookOpener,
+): void => {
+  latestOpening = { bufferId, opener }
+}
+
+const takeOpener = (bufferId: number): NotebookOpener => {
+  if (latestOpening?.bufferId !== bufferId) return "user"
+  const { opener } = latestOpening
+  latestOpening = null
+  return opener
+}
 
 // The snapshot pin a mount holds from claim until it either hands off to the
 // mounted provider or is abandoned. Keyed by buffer so every exit path releases
@@ -79,7 +133,8 @@ const rejectWaiters = (bufferId: number, error: Error): void => {
 export const beginNotebookMount = async (
   bufferId: number,
 ): Promise<NotebookViewState | NotebookToolError> => {
-  const epoch = claimMounting(bufferId)
+  notebookEnds.delete(bufferId)
+  const epoch = claimMounting(bufferId, takeOpener(bufferId))
   releaseMountPin(bufferId)
   mountPinReleases.set(bufferId, pinNotebookSnapshots(bufferId))
   try {
@@ -104,6 +159,7 @@ export const cancelNotebookMount = (bufferId: number): void => {
 }
 
 export const forgetBuffer = (bufferId: number): void => {
+  clearNotebookUndoHistory(bufferId)
   releaseMountPin(bufferId)
   forgetBufferSeq(bufferId)
   forgetBufferOwnership(bufferId)
@@ -113,6 +169,7 @@ export const forgetBuffer = (bufferId: number): void => {
 }
 
 export const releaseArchivedBuffer = (bufferId: number): void => {
+  clearNotebookUndoHistory(bufferId)
   releaseMountPin(bufferId)
   releaseBufferEpoch(bufferId)
   rejectWaiters(bufferId, new MountClaimReleasedError(bufferId))
@@ -204,5 +261,7 @@ export const __resetNotebookControllerForTests = (): void => {
   mountPinReleases.clear()
   controllers.clear()
   waiters.clear()
+  notebookEnds.clear()
+  latestOpening = null
   __resetBufferOwnershipForTests()
 }

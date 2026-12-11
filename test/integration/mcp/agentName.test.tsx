@@ -110,9 +110,12 @@ describe("naming the coding agent that works from the terminal", () => {
         return Promise.resolve({ bufferId: 842, label: "Research" })
       },
       duplicateNotebook: vi.fn(),
-      deleteNotebook: vi.fn(),
+      archiveTab: vi.fn(),
+      restoreTab: vi.fn(),
+      activateTab: vi.fn(),
+      renameTab: vi.fn(),
+      deleteTab: vi.fn(),
       activateNotebook: vi.fn(),
-      listNotebookBuffers: () => [],
     })
     try {
       // When Antigravity creates the notebook

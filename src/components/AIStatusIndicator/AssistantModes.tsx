@@ -9,6 +9,7 @@ import {
   type OperationHistory,
 } from "../../providers/AIStatusProvider"
 import { color } from "../../utils"
+import { maxOf } from "../../utils/values"
 import { Box } from "../Box"
 
 const Container = styled.div`
@@ -137,7 +138,7 @@ export const buildOperationSections = (
       undefined
     const ends = section.operations.map((op) => op.endedAt)
     if (ends.every((end): end is number => end !== undefined)) {
-      section.endedAt = Math.max(...ends)
+      section.endedAt = maxOf(ends)
     }
   }
 

@@ -5,6 +5,7 @@ import {
   useLocalAgentChannel,
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
+import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
   useState,
@@ -62,13 +63,13 @@ import {
   totalTokenUsage,
 } from "../../../utils/ai/tokenCount"
 import { ChatHistoryView } from "./ChatHistoryView"
-import { normalizeSql } from "../../../utils/formatSql"
 import {
   executeAIFlow,
   createChatFlowConfig,
   createExplainFlowConfig,
   createFixFlowConfig,
   createSchemaExplainFlowConfig,
+  hasLiveReadForModel,
 } from "../../../utils/ai/executeAIFlow"
 import { getTableKind, getTableKindLabel } from "../../../utils/questdb/types"
 import * as QuestDB from "../../../utils/questdb"
@@ -84,12 +85,13 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import {} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type {
   AIFlowConfig,
   NotebookFlowContext,
-  WorkspaceInfo,
 } from "../../../utils/ai/executeAIFlow"
+import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
 import {
@@ -226,7 +228,7 @@ const AIChatWindow: React.FC = () => {
     highlightQuery,
     buffers,
     activeBuffer,
-    setActiveBuffer,
+    showBufferForAI,
   } = useEditor()
   const activeConversationMessages = useActiveConversationMessages()
   const {
@@ -254,6 +256,7 @@ const AIChatWindow: React.FC = () => {
     acceptSuggestion,
     rejectSuggestion,
     persistMessages,
+    persistFirstNotebookMessage,
     bindConversationToNotebook,
     captureUserActionDigest,
   } = useAIConversation()
@@ -478,7 +481,10 @@ const AIChatWindow: React.FC = () => {
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
       const snapshot = bufferId
-        ? await buildSnapshot(bufferId).catch((err) => {
+        ? await buildSnapshot(
+            bufferId,
+            hasLiveReadForModel(aiAssistantSettings, currentModel),
+          ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
               err,
@@ -486,38 +492,17 @@ const AIChatWindow: React.FC = () => {
             return null
           })
         : null
-      const notebookBuffers = buffers.filter(
-        (b) => !!b.notebookViewState && typeof b.id === "number",
-      )
-      const workspace: WorkspaceInfo | undefined =
-        notebookBuffers.length > 0 || typeof activeBuffer.id === "number"
-          ? {
-              notebooks: notebookBuffers.map((b) => ({
-                buffer_id: b.id as number,
-                label: b.label,
-                archived: !!b.archived,
-                ...(b.id === bufferId ? { bound_to_this_chat: true } : {}),
-              })),
-              active:
-                typeof activeBuffer.id === "number"
-                  ? {
-                      buffer_id: activeBuffer.id,
-                      label: activeBuffer.label,
-                      kind: activeBuffer.notebookViewState
-                        ? "notebook"
-                        : activeBuffer.metricsViewState
-                          ? "metrics"
-                          : activeBuffer.editorViewState
-                            ? "sql"
-                            : "other",
-                    }
-                  : undefined,
-            }
-          : undefined
+      const workspace = buildWorkspaceInfo(buffers, activeBuffer, bufferId)
       if (!snapshot && !workspace) return undefined
       return { snapshot, workspace, readSeq }
     },
-    [getConversationMeta, buffers, activeBuffer],
+    [
+      getConversationMeta,
+      buffers,
+      activeBuffer,
+      aiAssistantSettings,
+      currentModel,
+    ],
   )
 
   const conversationId = chatWindowState.activeConversationId
@@ -612,6 +597,11 @@ const AIChatWindow: React.FC = () => {
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
       if (hasUnactionedDiff) void closePreviewBuffer()
 
+      // The first message of a notebook chat is stored before the flow adds
+      // it. The entry stays queued, and is not prepared again, until the flow
+      // takes it or refuses it.
+      let accepted = false
+      preparingQueued.current.add(id)
       void executeAIFlow(
         createChatFlowConfig({
           conversationId: id,
@@ -634,25 +624,50 @@ const AIChatWindow: React.FC = () => {
         }),
         {
           addMessage,
+          onUserMessageAccepted: () => {
+            accepted = true
+            preparingQueued.current.delete(id)
+            // The flow has added the first message before releasing
+            // protection from empty-chat cleanup.
+            setChatQueue((current) => {
+              if (current[id] !== entry) return current
+              const { [id]: _sent, ...rest } = current
+              return rest
+            })
+          },
           removeMessages,
           updateMessage,
           markHistorySeen,
           setStatus,
           setIsStreaming,
           persistMessages,
+          persistFirstNotebookMessage:
+            conversation.notebookBufferId !== undefined &&
+            conversation.messages.length === 0
+              ? persistFirstNotebookMessage
+              : undefined,
           updateConversationName,
           bindConversationToNotebook,
           captureUserActionDigest,
           updateMessagesWithCompaction,
         },
       )
-      // The flow has synchronously added the first message before releasing
-      // protection from empty-chat cleanup.
-      setChatQueue((current) => {
-        if (current[id] !== entry) return current
-        const { [id]: _sent, ...rest } = current
-        return rest
-      })
+        .catch((error) => {
+          console.error("Failed to complete chat request", error)
+          toast.error("Could not complete the AI request.")
+        })
+        .finally(() => {
+          if (accepted) return
+          preparingQueued.current.delete(id)
+          // A refused message keeps Edit and Remove, and is not sent again.
+          setChatQueue((current) =>
+            current[id] === entry
+              ? { ...current, [id]: { ...entry, heldByStop: true } }
+              : current,
+          )
+          // If the entry changed while waiting, reconsider the queue.
+          setQueuePreparation((count) => count + 1)
+        })
     }
     return () => {
       dispatchQueuedRef.current = null
@@ -733,6 +748,7 @@ const AIChatWindow: React.FC = () => {
 
       const normalizedSQL = normalizeQueryText(sql)
       const queryKey = createDetachedQueryKey(normalizedSQL)
+      const sourceBufferId = activeBuffer.id
       let queryId: QuestDB.QueryId | null = null
 
       questExecution.requestExecution({
@@ -780,6 +796,7 @@ const AIChatWindow: React.FC = () => {
             dispatch,
             executionRefs,
             releaseExecution: questExecution.releaseExecution,
+            sourceBufferId,
             onQueryStarted: (nextQueryId) => {
               queryId = nextQueryId
             },
@@ -794,6 +811,7 @@ const AIChatWindow: React.FC = () => {
       })
     },
     [
+      activeBuffer.id,
       conversation,
       executionRefs,
       notificationNamespaceKey,
@@ -884,37 +902,21 @@ const AIChatWindow: React.FC = () => {
   )
 
   const handleApplyToEditor = useCallback(
-    async (messageId: string, sql: string) => {
+    async (messageId: string) => {
       if (!chatWindowState.activeConversationId) return
-
-      const normalizedSQL = normalizeSql(sql, false)
 
       try {
         await acceptSuggestion({
           conversationId: chatWindowState.activeConversationId,
           messageId,
-          skipDefaultMessage: true,
+          reapply: true,
         })
-
-        addMessage({
-          role: "user" as const,
-          content: `User replaced query with one of your previous suggestions. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
-        })
-
-        await persistMessages(chatWindowState.activeConversationId)
       } catch (error) {
         console.error("Error applying SQL to editor:", error)
         toast.error("Failed to apply changes to editor")
       }
     },
-    [
-      chatWindowState.activeConversationId,
-      acceptSuggestion,
-      addMessage,
-      persistMessages,
-    ],
+    [chatWindowState.activeConversationId, acceptSuggestion],
   )
 
   const latestRetry = useRef<symbol | null>(null)
@@ -1050,11 +1052,17 @@ const AIChatWindow: React.FC = () => {
           })
           break
         }
-        default:
+        default: {
+          const canReplay =
+            userMessage.readAccess === "restricted" ||
+            hasLiveReadForModel(aiAssistantSettings, currentModel)
           config = createChatFlowConfig({
             ...commonConfig,
             userMessage:
-              userMessage.displayUserMessage ?? userMessage.content ?? "",
+              userMessage.displayUserMessage ??
+              (canReplay && typeof userMessage.content === "string"
+                ? userMessage.content
+                : READ_CONTEXT_WITHHELD),
             ...(userMessage.images?.length && { images: userMessage.images }),
             ...(userMessage.agentCommand && { agentCommand: true }),
             currentSQL: userMessage.sql || currentSQL,
@@ -1063,6 +1071,7 @@ const AIChatWindow: React.FC = () => {
               (msg) => msg.role === "assistant",
             ),
           })
+        }
       }
       // Only consume the failed turn once the retry is ready to start.
       if (!stillOwnsRetry()) return
@@ -1168,7 +1177,8 @@ const AIChatWindow: React.FC = () => {
         : null
     const onClick = async () => {
       if (warn) return
-      if (buf) await setActiveBuffer(buf)
+      // No switch while a running script locks the tabs.
+      if (buf) await showBufferForAI(buf.id as number)
     }
     return { label, warn, onClick }
   })()

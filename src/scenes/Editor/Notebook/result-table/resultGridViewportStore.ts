@@ -1,3 +1,4 @@
+import { createContext } from "react"
 import type { ResultGridViewport } from "../../../../components/ResultGrid/types"
 
 const MAX_VIEWPORTS_PER_CELL = 20
@@ -23,7 +24,6 @@ const normalizeOffset = (value: number): number =>
 
 export const createResultGridViewportStore = (): ResultGridViewportStore => {
   const entries = new Map<string, ViewportEntry>()
-
   return {
     load(statementKey, runToken) {
       const entry = entries.get(statementKey)
@@ -45,8 +45,10 @@ export const createResultGridViewportStore = (): ResultGridViewportStore => {
       }
     },
 
-    clear() {
-      entries.clear()
-    },
+    clear: () => entries.clear(),
   }
 }
+
+// The store of the cell around a result, if it has one (CellViewportScope).
+export const ResultGridViewportContext =
+  createContext<ResultGridViewportStore | null>(null)

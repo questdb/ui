@@ -348,6 +348,33 @@ describe("aiConversationStore", () => {
     expect(await aiConversationStore.getMessages("chat")).toEqual(saved)
   })
 
+  it("saves the first message of a notebook chat with its attached image", async () => {
+    // Given
+    const notebookBufferId = await db.buffers.add({
+      label: "Notebook",
+      value: "",
+      position: 0,
+    })
+    await aiConversationStore.saveMeta({
+      id: "chat",
+      conversationName: "chat",
+      updatedAt: 1,
+      notebookBufferId,
+      hasMessages: false,
+    })
+    const first = userMessage("first", [image("a")])
+
+    // When
+    const saved = await aiConversationStore.saveFirstNotebookMessage(
+      "chat",
+      first,
+    )
+
+    // Then
+    expect(saved).toBe(true)
+    expect(await aiConversationStore.getMessages("chat")).toEqual([first])
+  })
+
   it("drops the images of a removed message, and all of a deleted chat's images", async () => {
     // Given
     const kept = userMessage("kept", [image("a")])

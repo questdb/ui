@@ -26,6 +26,7 @@ import {
 } from "../ConnectCodingAgent/copy"
 import { Separator } from "../ConnectCodingAgent/parts"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
+import { useSettings } from "../../providers/SettingsProvider/context"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
@@ -34,6 +35,7 @@ import {
   shouldShowAgentPromo,
 } from "../../utils/agentPromo"
 import { color } from "../../utils"
+import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { AgentGallery, type PromoAgentId } from "./AgentGallery"
 import { AgentPromoDemo } from "./AgentPromoDemo"
 import { chatAgentFlagOf } from "../../utils/localAgent/chatAgents"
@@ -299,8 +301,14 @@ const ConnectCommand = ({ agent }: { agent: PromoAgentId | null }) => {
 }
 
 export const AgentPromoModal = () => {
+  const { consoleConfig } = useSettings()
+  // A deployment that ships example dashboards is a showcase: the dashboards
+  // introduce the console there, so the promo stays away.
   const [open, setOpen] = useState(
-    () => shouldShowAgentPromo() && !hasPendingPair(),
+    () =>
+      shouldShowAgentPromo() &&
+      !hasPendingPair() &&
+      !hasExampleDashboards(consoleConfig),
   )
   const [flow, setFlow] = useState<Flow>("dashboards")
   const [agent, setAgent] = useState<PromoAgentId | null>(null)

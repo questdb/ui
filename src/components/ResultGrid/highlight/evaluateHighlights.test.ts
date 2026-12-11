@@ -349,7 +349,7 @@ describe("evaluateHighlights: previous result rules", () => {
   })
 
   it("paints a row whose identity was not in the previous result", () => {
-    // Given a new-row rule
+    // Given a new-row rule originally stored after a column rule
     const fresh: HighlightRule = {
       id: "fresh",
       kind: "newRow",
@@ -357,19 +357,27 @@ describe("evaluateHighlights: previous result rules", () => {
       display: "always",
       color: "dataSeries9",
     }
+    const price = rule({
+      kind: "value",
+      target: { kind: "column", name: "price" },
+      condition: { op: "gt", value: 0 },
+      color: "dataNegative",
+    })
 
     // When B is new, A was there, and C shares a key with another row
     const { lookup, stats } = evaluateHighlights({
       columns,
       dataset: [row("A", 1, 1), row("B", 1, 1), row("C", 1, 1), row("C", 2, 2)],
-      config: config([fresh]),
+      config: config([price, fresh]),
       previous: previousOf([row("A", 1, 1)]),
     })
 
-    // Then only B's row is painted, and the first run paints nothing
+    // Then the pinned rule wins on new rows and ordinary rules still apply to old rows
     expect(lookup.row(0)).toBeUndefined()
     expect(lookup.row(1)?.color).toBe("dataSeries9")
     expect(lookup.background(1, SYMBOL)?.color).toBe("dataSeries9")
+    expect(lookup.background(0, PRICE)?.color).toBe("dataNegative")
+    expect(lookup.background(1, PRICE)?.color).toBe("dataSeries9")
     expect(lookup.row(2)?.color).toBe("dataSeries9")
     expect(lookup.row(3)).toBeUndefined()
     expect(stats).toEqual({ total: 4, matched: 1, added: 2, ambiguous: 1 })
@@ -497,6 +505,29 @@ describe("evaluateHighlights: value rules", () => {
       config: config(rules, []),
       previous: null,
     }).lookup
+
+  it("follows a reordered column and leaves its replacement uncolored after a rename", () => {
+    const configForAmount = config([
+      rule({
+        kind: "value",
+        target: { kind: "column", name: "amount" },
+        condition: { op: "gt", value: 10 },
+        color: "dataSeries4",
+      }),
+    ])
+    for (const name of ["amount", "renamed"]) {
+      const reordered = [{ ...columns[AMOUNT], name }, columns[PRICE]]
+      const { lookup } = evaluateHighlights({
+        columns: reordered,
+        dataset: [[20, 20]],
+        config: configForAmount,
+        previous: null,
+      })
+      if (name === "amount") expect(lookup.background(0, 0)).toBeDefined()
+      else expect(lookup.background(0, 0)).toBeUndefined()
+      expect(lookup.background(0, 1)).toBeUndefined()
+    }
+  })
 
   it("matches numeric comparisons and between", () => {
     // Given a between rule on amount

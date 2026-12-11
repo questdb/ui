@@ -1,18 +1,24 @@
-export type NotebookToolErrorCode =
-  | "unknown_buffer"
-  | "deleted"
-  | "archived"
-  | "not_a_notebook"
-  | "activation_failed"
-  | "unknown_cell"
-  | "workspace_unavailable"
-  | "mounted_mid_edit"
-  | "last_tab"
-  | "last_cell"
-  | "cell_limit"
-  | "cell_too_large"
-  | "persist_failed"
-  | "validation"
+export const NOTEBOOK_TOOL_ERROR_CODES = [
+  "unknown_buffer",
+  "deleted",
+  "archived",
+  "not_a_notebook",
+  "activation_failed",
+  "tabs_locked",
+  "unknown_cell",
+  "workspace_unavailable",
+  "mounted_mid_edit",
+  "last_tab",
+  "tab_limit",
+  "last_cell",
+  "cell_limit",
+  "cell_too_large",
+  "persist_failed",
+  "validation_unavailable",
+  "validation",
+] as const
+
+export type NotebookToolErrorCode = (typeof NOTEBOOK_TOOL_ERROR_CODES)[number]
 
 export class NotebookToolError extends Error {
   readonly code: NotebookToolErrorCode

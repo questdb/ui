@@ -1,5 +1,6 @@
 import type { DefaultTheme } from "styled-components"
 import { withAlpha } from "../../../theme"
+import { paletteOrder } from "../../../theme/chartPalette"
 
 // The demo scene's colours, from the console's theme, so it shows the
 // console as the user sees it, dark or light. The CSS reads them as custom
@@ -96,11 +97,12 @@ export const scenePaletteOf = (theme: DefaultTheme): ScenePalette => {
     pointerEdge: c.neutralInk,
     // Candles: the fills of the notebook charts' candlesticks
     // (CellChart/questdbTheme.ts).
-    up: c.statusSuccess,
-    down: c.statusDanger,
-    eur: c.chartSeries1,
-    gbp: c.chartSeries2,
-    vwap: c.chartSeries3,
+    up: c.chartUp,
+    down: c.chartDown,
+    // Lines: the notebook charts' first series colours.
+    eur: c[paletteOrder[0]],
+    gbp: c[paletteOrder[1]],
+    vwap: c[paletteOrder[2]],
     grid: c.dataGrid,
     crossBox: dark ? c.borderStrong : c.contentSecondary,
     crossText: dark ? c.contentPrimary : c.surfaceValue,

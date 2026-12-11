@@ -8,6 +8,7 @@ import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import { StoreKey } from "../../utils/localStorage/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { SettingContext } from "../../providers/SettingsProvider/context"
 import type { Flow } from "./demo/scene"
 import { AgentPromoModal, AGENT_PROMO_TITLE } from "./index"
 
@@ -104,6 +105,31 @@ describe("the coding agent promo", () => {
     renderComponent(<AgentPromoModal />)
 
     // Then it stays closed and stays unseen
+    expect(queryHook("agent-promo")).toBeNull()
+    expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBeNull()
+  })
+
+  it("does not open on a deployment that ships example dashboards", () => {
+    // Given a showcase deployment, on a first visit
+    const example = { id: "x", title: "X", path: "assets/examples/x.json" }
+
+    // When
+    renderComponent(
+      <SettingContext.Provider
+        value={{
+          settings: {},
+          preferences: {},
+          consoleConfig: { exampleDashboards: [example] },
+          warnings: [],
+          refreshSettingsAndPreferences: () =>
+            Promise.resolve({ settings: {}, preferences: {} }),
+        }}
+      >
+        <AgentPromoModal />
+      </SettingContext.Provider>,
+    )
+
+    // Then the examples take its place, and it stays unseen
     expect(queryHook("agent-promo")).toBeNull()
     expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBeNull()
   })

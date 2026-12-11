@@ -1,3 +1,7 @@
+import {
+  diagnosticForAgent,
+  READ_DETAILS_WITHHELD,
+} from "../../utils/tools/agentReadPolicy"
 import React, {
   createContext,
   useCallback,
@@ -39,6 +43,7 @@ import {
 import { consumePendingPairFromUrl } from "../../utils/mcp/consumePendingPair"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
 import {
   applyNotebookStateLayoutMode,
   classifyToolResult,
@@ -283,6 +288,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     })
 
     const offToolCall = client.on("toolCall", (call: ToolCallMessage) => {
+      let notebookTelemetry = mcpNotebookTelemetry(call.name, call.arguments)
       const toolEvent = mcpToolCallEvent(call.name)
       if (toolEvent === null) {
         void trackEvent(ConsoleEvent.MCP_UNKNOWN_TOOL, {
@@ -307,6 +313,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         })
         if (toolEvent) {
           void trackEvent(toolEvent, {
+            ...notebookTelemetry,
             outcome: "aborted",
             durationMs: Date.now() - startedAt,
           })
@@ -347,9 +354,13 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const abortWithTurn = () => aborter.abort(turnSignal?.reason)
       turnSignal?.addEventListener("abort", abortWithTurn, { once: true })
       const { modelToolsClientFor, ...dispatchCtx } = dispatchCtxRef.current
+      const readAtStart = dispatchCtx.getPermissions().read
       const toldOnSend = deferUntilSent(
         {
           ...dispatchCtx,
+          onNotebookTelemetry: (payload) => {
+            notebookTelemetry = payload
+          },
           modelToolsClient: modelToolsClientFor(conversationId),
           ...(conversationId !== undefined && {
             freshness: agentFreshnessFor(conversationId),
@@ -369,6 +380,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
               void trackEvent(toolEvent, {
+                ...notebookTelemetry,
                 outcome: "aborted",
                 durationMs: Date.now() - startedAt,
               })
@@ -377,6 +389,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (toolEvent) {
             void trackEvent(toolEvent, {
+              ...notebookTelemetry,
               ...classifyToolResult(result),
               durationMs: Date.now() - startedAt,
               ...(call.name === "apply_notebook_state"
@@ -384,18 +397,23 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
                 : {}),
             })
           }
+          const readRevoked =
+            readAtStart && !dispatchCtxRef.current.getPermissions().read
           client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: result.content,
-            isError: result.isError ?? false,
+            content: readRevoked
+              ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
+              : result.content,
+            isError: readRevoked || (result.isError ?? false),
           })
-          toldOnSend.settle(true)
+          toldOnSend.settle(!readRevoked)
         } catch (err) {
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
               void trackEvent(toolEvent, {
+                ...notebookTelemetry,
                 outcome: "aborted",
                 durationMs: Date.now() - startedAt,
               })
@@ -404,6 +422,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (toolEvent) {
             void trackEvent(toolEvent, {
+              ...notebookTelemetry,
               outcome: "dispatch_error",
               durationMs: Date.now() - startedAt,
             })
@@ -414,7 +433,15 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: [{ type: "text", text: `dispatch_error: ${message}` }],
+            content: [
+              {
+                type: "text",
+                text: diagnosticForAgent(
+                  readAtStart && dispatchCtxRef.current.getPermissions().read,
+                  `dispatch_error: ${message}`,
+                ),
+              },
+            ],
             isError: true,
           })
         } finally {

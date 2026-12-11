@@ -11,6 +11,7 @@ import {
   httpResponse,
   failQuery,
   seedChat,
+  settingsWithRead,
 } from "./support/chatHarness"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -212,7 +213,8 @@ describe("chat recovery", () => {
   ])(
     "retries a failed $action answer with one new request",
     async ({ action, asked, retried, ddlReads }) => {
-      // Given a chat about a failed query and a provider that rejects the first request
+      // Given a chat about a failed query, a provider with Read, which gets
+      // the error details, and a first request that the provider rejects
       const queryKey = failQuery(1, failedSQL, {
         message: "table does not exist [table=tradess]",
         position: 14,
@@ -237,7 +239,7 @@ describe("chat recovery", () => {
           count: 1,
         })
       }
-      renderChat("anthropic", <ExplainSchema />)
+      renderChat("anthropic", <ExplainSchema />, settingsWithRead("anthropic"))
       await openChat()
       await userEvent.click(
         screen.getByRole("button", { name: new RegExp(`^${action}`) }),

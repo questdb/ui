@@ -1,12 +1,16 @@
+import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import type { ToolExecutionContext } from "../ai/shared"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import { dispatchTool } from "../tools/dispatch"
+import { dispatchTool, type DispatchOutput } from "../tools/dispatch"
 import {
   INVALID_BUFFER_ID_MESSAGE,
+  notebookToolErrorResult,
   STATE_NOT_FETCHED_MESSAGE,
   STATE_STALE_MESSAGE,
 } from "../notebooks/notebookToolMessages"
+import { toolArgumentsError } from "../tools/toolArguments"
 import { formatDigest } from "../ai/notebookSnapshot"
 import { sanitizeForPromptContext } from "../ai/sanitizeForPromptContext"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
@@ -38,6 +42,7 @@ export type PermissionsRefs = {
 }
 
 export type DispatchContext = {
+  onNotebookTelemetry?: (payload: Record<string, unknown>) => void
   modelToolsClient: ModelToolsClient
   freshness: NotebookFreshness
   metaToolContext: MetaToolContext
@@ -73,11 +78,15 @@ const errorPayload = (text: string): ToolResultPayload => ({
   isError: true,
 })
 
-const wrapDispatchToolOutput = (out: {
-  content: string
-  is_error?: boolean
-}): ToolResultPayload => ({
-  content: [{ type: "text", text: out.content }],
+const wrapDispatchToolOutput = (out: DispatchOutput): ToolResultPayload => ({
+  content: [
+    { type: "text", text: out.content },
+    ...(out.images ?? []).map((image) => ({
+      type: "image" as const,
+      data: image.data,
+      mimeType: image.mimeType,
+    })),
+  ],
   isError: out.is_error === true ? true : false,
 })
 
@@ -86,6 +95,7 @@ const wrapDispatchToolOutput = (out: {
 const buildSinceLastCheckBlock = (
   meta: MetaToolContext,
   digest: UserActionDigest | null,
+  canRead: boolean,
 ): string => {
   const parts: string[] = []
   const ws = meta.getWorkspace()
@@ -97,7 +107,7 @@ const buildSinceLastCheckBlock = (
     )
   }
   if (digest) {
-    const text = formatDigest(digest)
+    const text = formatDigest(digest, canRead)
     if (text) {
       // Strip formatDigest's own <user_events> wrapper so the outer
       // <since_last_check> stays single-rooted.
@@ -140,8 +150,7 @@ const DIGEST_OWNING_TOOLS = new Set<string>([
 ])
 
 const buildPermissionsUpdatedBlock = (perms: Permissions): string =>
-  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}. ` +
-  `Operations not covered will be refused with PERMISSION_DENIED.]`
+  `[Permissions updated since last call: read=${perms.read}, write=${perms.write}.]`
 
 const prependPermissionsNotice = (
   payload: ToolResultPayload,
@@ -161,7 +170,13 @@ export const dispatchMCPTool = async (
   call: ToolCallMessage,
   ctx: DispatchContext,
 ): Promise<ToolResultPayload> => {
+  const before = ctx.permissions.get()
   const result = await dispatchInner(call, ctx)
+  const after = ctx.permissions.get()
+  ctx.onNotebookTelemetry?.(
+    mcpNotebookTelemetry(call.name, call.arguments, result),
+  )
+  if (before.read && !after.read) return errorPayload(READ_DETAILS_WITHHELD)
   // Suppress dirty-notice on a denial — the deny reason already names
   // the missing permission.
   const dirty = ctx.permissions.consumeDirty()
@@ -178,7 +193,11 @@ export const dispatchMCPTool = async (
   const digest = ctx.metaToolContext.consumeDigest
     ? ctx.metaToolContext.consumeDigest()
     : ctx.metaToolContext.getDigest()
-  const block = buildSinceLastCheckBlock(ctx.metaToolContext, digest)
+  const block = buildSinceLastCheckBlock(
+    ctx.metaToolContext,
+    digest,
+    before.read && after.read,
+  )
   return appendSinceLastCheck(withPermsNotice, block)
 }
 
@@ -193,6 +212,11 @@ const dispatchInner = async (
   const readGeneration = ctx.freshness.generation()
   const setStatus = ctx.setStatus ?? noopSetStatus
   if (isMcpMetaToolName(call.name)) {
+    // dispatchTool checks every other tool's arguments; these never reach it.
+    const argumentsError = toolArgumentsError(call.name, call.arguments)
+    if (argumentsError) {
+      return errorPayload(notebookToolErrorResult(argumentsError).content)
+    }
     setStatus(AIOperationStatus.InspectingNotebook)
     if (call.name === "get_workspace_state") {
       const activeId = ctx.metaToolContext.getActiveBufferId()
@@ -200,6 +224,7 @@ const dispatchInner = async (
       const content = await resolveGetWorkspaceState(
         call.arguments as { include_user_events?: boolean } | undefined,
         ctx.metaToolContext,
+        ctx.permissions.get().read,
       )
       if (activeId !== null && seqBeforeRead !== null) {
         ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
@@ -210,7 +235,10 @@ const dispatchInner = async (
     // values), so it is NOT a full re-sync and must not clear "stale" — else a
     // later apply_notebook_state could overwrite the unseen edit it just named.
     return {
-      content: resolveGetRecentUserActions(ctx.metaToolContext),
+      content: resolveGetRecentUserActions(
+        ctx.metaToolContext,
+        ctx.permissions.get().read,
+      ),
       isError: false,
     }
   }
@@ -228,7 +256,6 @@ const dispatchInner = async (
 
   if (call.name === "suggest_query") return suggestQuery(call, ctx, setStatus)
 
-  const perms = ctx.permissions.get()
   const fullReadTarget =
     call.name === "get_notebook_state" ? bufferIdOf(call.arguments) : null
   const seqBeforeFullRead =
@@ -238,7 +265,7 @@ const dispatchInner = async (
     call.arguments,
     ctx.modelToolsClient,
     setStatus,
-    perms,
+    () => ctx.permissions.get(),
     ctx.validateSql,
     ctx.signal,
   )
@@ -281,7 +308,7 @@ const suggestQuery = async (
     call.arguments,
     ctx.modelToolsClient,
     setStatus,
-    ctx.permissions.get(),
+    () => ctx.permissions.get(),
     ctx.validateSql,
     ctx.signal,
     toolContext,

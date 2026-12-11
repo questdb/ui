@@ -73,7 +73,9 @@ describe("the agent promo's demo scene", () => {
     expect(dark.canvas).toBe(darkTheme.color.surfaceStage)
     expect(light.canvas).toBe(lightTheme.color.surfaceStage)
     expect(light.primary).toBe(lightTheme.color.contentPrimary)
-    expect(light.eur).toBe(lightTheme.color.chartSeries1)
+    expect([light.eur, light.gbp, light.vwap]).toEqual(
+      createQuestdbTheme(lightTheme.color).color.slice(0, 3),
+    )
     expect(dark.userBubble).toBe(darkTheme.color.authBackdrop)
     expect(light.userBubble).toBe(lightTheme.color.surfaceValue)
     expect(dark.shadow).toBe(darkTheme.color.shadowStrong)

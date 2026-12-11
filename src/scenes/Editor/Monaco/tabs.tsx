@@ -1,7 +1,14 @@
-import React, { useLayoutEffect, useState, useMemo } from "react"
+import { useSelectTab } from "../../../hooks/useSelectTab"
+import React, {
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import styled, { css } from "styled-components"
-import { Tabs as ReactChromeTabs } from "../../../components/ReactChromeTabs"
-import { useEditor, MAX_TABS } from "../../../providers"
+import { TabBar, type TabProperties } from "../../../components/TabBar"
+import { QuestContext, useEditor, MAX_TABS } from "../../../providers"
 import { History, LineChart, Trash } from "../../../components/icons"
 import {
   DotsThreeVerticalIcon,
@@ -22,8 +29,13 @@ import {
 import { migrateBuffer, getCurrentDbVersion } from "../../../store/migrations"
 import { importInto, peakImportFile } from "dexie-export-import"
 import { exportBuffers } from "./exportTabs"
+import { cellsShowingResults } from "../../../utils/notebooks/importRunPlan"
+import { requestImportedNotebookRuns } from "../../../utils/notebooks/importRunRequests"
+import { createValidateWithGlobals } from "../Notebook/declareUtils"
 import { ImportSummaryDialog, SkippedTab } from "./ImportSummaryDialog"
+import { ClearHistoryDialog } from "../ClearHistoryDialog"
 import { EditorSettingsModal } from "../../../components/EditorSettingsModal"
+import { NotebookFromEditorMenu } from "./NotebookFromEditorMenu"
 import {
   Box,
   DropdownMenu,
@@ -31,6 +43,7 @@ import {
   IconButton,
   Text,
 } from "../../../components"
+import { MenuItemBody, MenuItemSubtitle } from "../../../components/menuStyles"
 import { fetchUserLocale, getLocaleFromLanguage } from "../../../utils"
 import { format, formatDistance } from "date-fns"
 import {
@@ -38,16 +51,15 @@ import {
   bufferTypeOf,
   MAX_BUFFER_NAME_LENGTH,
 } from "../../../store/buffers"
+import {
+  sortClosedBuffers,
+  sortOpenBuffers,
+} from "../../../utils/buffers/tabOrder"
+import { acceptRowActionClick } from "../../../utils/buffers/rowActionClickGuard"
+import { importTabLimitMessage } from "../../../utils/buffers/tabLimit"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-
-type Tab = {
-  id: string
-  title: string
-  faviconClass: string
-  active: boolean
-  className?: string
-}
+import { maxOf } from "../../../utils/values"
 
 const Root = styled(Box).attrs({
   align: "center",
@@ -94,11 +106,16 @@ const HistoryButton = styled(IconButton)`
   border-radius: 0.7rem;
 
   &[aria-pressed="true"] {
-    background: ${({ theme }) => theme.color.surfaceRaised};
     border-color: ${({ theme }) => theme.color.borderDefault};
     box-shadow:
       inset 0 1px 0 ${({ theme }) => theme.color.borderSubtle},
       0 4px 12px ${({ theme }) => theme.color.shadowSoft};
+  }
+
+  /* The ghost variant's pressed state reuses interactionHover; this rail
+     latch stays raised, so it must outrank that (0,5,0) rule. */
+  &&&[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]) {
+    background: ${({ theme }) => theme.color.surfaceRaised};
   }
 `
 
@@ -106,9 +123,17 @@ const DropdownMenuContent = styled(DropdownMenu.Content)`
   margin-top: 0.5rem;
 `
 
+const HistoryMenuContent = styled(DropdownMenuContent)`
+  width: 25rem;
+`
+
 const ArchivedBuffersList = styled.div`
   max-height: 70vh;
   overflow-y: auto;
+`
+
+const ArchivedBufferBody = styled(MenuItemBody)`
+  flex: 1;
 `
 
 // Invisible trigger we reposition to anchor Radix's menu at the chrome-tabs "+".
@@ -121,6 +146,10 @@ const NewTabAnchor = styled(DropdownMenu.Trigger)`
   opacity: 0;
   pointer-events: none;
 `
+
+// How the import tells the user what it wrote: the summary dialog when tabs
+// were skipped (it is the only list of them), otherwise a toast.
+export type ImportConfirmation = "summary" | "imported" | "nothing"
 
 const mapTabIconToType = (buffer: Buffer) => {
   if (buffer.notebookViewState) {
@@ -139,14 +168,18 @@ export const Tabs = () => {
   const {
     activeBuffer,
     buffers,
-    setActiveBuffer,
     addBuffer,
     updateBuffer,
-    updateBuffersPositions,
     deleteBuffer,
-    archiveBuffer,
+    closeBuffer,
+    restoreBuffer,
+    reorderBuffer,
+    clearArchivedBuffers,
     tabsDisabled,
+    runImportedNotebookCells,
   } = useEditor()
+  const { quest } = useContext(QuestContext)
+  const selectTab = useSelectTab()
   const [tabsVisible, setTabsVisible] = useState(false)
   const userLocale = useMemo(fetchUserLocale, [])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -157,9 +190,12 @@ export const Tabs = () => {
     y: number
   } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [clearHistoryOpen, setClearHistoryOpen] = useState(false)
+  const [clearHistoryCount, setClearHistoryCount] = useState(0)
   const [importSummaryOpen, setImportSummaryOpen] = useState(false)
   const [importedCount, setImportedCount] = useState(0)
   const [skippedTabs, setSkippedTabs] = useState<SkippedTab[]>([])
+  const historyButtonRef = useRef<HTMLButtonElement>(null)
 
   const handleExportTabs = async () => {
     void trackEvent(ConsoleEvent.TAB_EXPORT)
@@ -215,7 +251,11 @@ export const Tabs = () => {
 
           if (existingTabCount + importTabCount > MAX_TABS) {
             toast.error(
-              `Cannot import: importing ${importTabCount} tab${importTabCount === 1 ? "" : "s"} would exceed the ${MAX_TABS} tab limit (${existingTabCount} existing). Please clear history before importing.`,
+              importTabLimitMessage({
+                importTabCount,
+                existingTabCount,
+                maxTabs: MAX_TABS,
+              }),
             )
             return
           }
@@ -237,13 +277,17 @@ export const Tabs = () => {
           ]),
         )
         const maxPosition = Math.max(
-          ...existingBuffers.map((b) => b.position),
+          maxOf(existingBuffers.map((b) => b.position)),
           0,
         )
 
         let importedCount = 0
         const skipped: SkippedTab[] = []
         const idsToDelete: number[] = []
+        // Cells that were showing a result in the source, per notebook; the
+        // sanitiser drops that marker, so it is read here, before it does.
+        const resultCellsByKey = new Map<string, string[]>()
+        const existingIds = new Set(existingBuffers.map((b) => b.id))
 
         await importInto(db, blob, {
           acceptVersionDiff: true,
@@ -318,6 +362,14 @@ export const Tabs = () => {
             }
             existingContentKeys.set(contentKey, sanitized.archived === true)
 
+            const rawNotebook = migratedValue.notebookViewState as
+              | { cells?: unknown }
+              | undefined
+            const resultCells = cellsShowingResults(rawNotebook?.cells)
+            if (resultCells.length > 0) {
+              resultCellsByKey.set(contentKey, resultCells)
+            }
+
             const isArchived = sanitized.archived === true
             sanitized.position = isArchived
               ? -1
@@ -342,18 +394,51 @@ export const Tabs = () => {
           await db.buffers.bulkDelete(idsToDelete)
         }
 
-        // Show dialog only if there are skipped tabs, otherwise show toast
-        if (skipped.length > 0) {
-          setImportedCount(importedCount)
-          setSkippedTabs(skipped)
-          setImportSummaryOpen(true)
-        } else if (importedCount > 0) {
-          toast.success(
-            `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.`,
-          )
-        } else {
-          toast.info("All tabs already exist. Nothing imported.")
+        // The import is confirmed as soon as its tabs are written, with no
+        // request to the server before it.
+        const confirmation: ImportConfirmation =
+          skipped.length > 0
+            ? "summary"
+            : importedCount > 0
+              ? "imported"
+              : "nothing"
+        const confirm: Record<ImportConfirmation, () => void> = {
+          summary: () => {
+            setImportedCount(importedCount)
+            setSkippedTabs(skipped)
+            setImportSummaryOpen(true)
+          },
+          imported: () => {
+            toast.success(
+              `Imported ${importedCount} tab${importedCount === 1 ? "" : "s"} successfully.`,
+            )
+          },
+          nothing: () => {
+            toast.info("All tabs already exist. Nothing imported.")
+          },
         }
+        confirm[confirmation]()
+
+        // Give imported notebooks back the results they were showing: each
+        // read-only cell runs again once the user opens its notebook; cells
+        // with DDL/DML, or that could not be checked, are held. Telling them
+        // apart takes the server's check of each cell, after the
+        // confirmation.
+        const addedTabs = allBuffersAfterImport.filter(
+          (b) =>
+            b.id !== undefined &&
+            !existingIds.has(b.id) &&
+            !idsToDelete.includes(b.id),
+        )
+        void requestImportedNotebookRuns(addedTabs, {
+          candidatesOf: (tab) =>
+            resultCellsByKey.get(createBufferContentKey(tab)),
+          validateFor: (variables) =>
+            createValidateWithGlobals(quest, () => variables),
+          run: runImportedNotebookCells,
+        }).catch((error) => {
+          console.error("Could not plan the imported notebooks' runs:", error)
+        })
       } catch (err) {
         console.error("Import error:", err)
         if (err instanceof Error) {
@@ -373,126 +458,60 @@ export const Tabs = () => {
     input.click()
   }
 
-  const archivedBuffers = buffers
-    .filter(
-      (buffer) =>
-        buffer.archived && buffer.archivedAt && buffer.position === -1,
-    )
-    .sort((a, b) =>
-      a.archivedAt && b.archivedAt ? b.archivedAt - a.archivedAt : 0,
-    )
+  const closedBuffers = sortClosedBuffers(buffers)
 
-  const active = async (id: string) => {
-    const activeBuffer = buffers.find((buffer) => buffer.id === parseInt(id))
-    if (activeBuffer) {
-      await setActiveBuffer(activeBuffer)
-    }
+  const active = (id: string) => selectTab(parseInt(id))
+
+  const close = (id: string) => closeBuffer(parseInt(id))
+
+  // The dialog keeps the count it opened with: the tabs are deleted one by one
+  // while it fades out.
+  const openClearHistory = () => {
+    setClearHistoryCount(closedBuffers.length)
+    setClearHistoryOpen(true)
   }
 
-  const repositionActiveBuffers = async (excludedId: string) => {
-    const sortedActiveBuffers = buffers
-      .filter(
-        (buffer) =>
-          (!buffer.archived || buffer.isTemporary) &&
-          buffer.id !== parseInt(excludedId),
+  const deleteFromHistory = (buffer: Buffer, item: HTMLElement | null) => {
+    // Move focus before the row unmounts so the history menu stays open.
+    const menu = item?.closest('[role="menu"]')
+    if (item && menu) {
+      const items = Array.from(
+        menu.querySelectorAll<HTMLElement>(
+          '[data-hook="editor-tabs-history-item"]',
+        ),
       )
-      .sort((a, b) => a.position - b.position)
-
-    const positions = sortedActiveBuffers
-      .map((buffer, index) => ({
-        id: buffer.id as number,
-        position: index,
-      }))
-      .filter((p) => p.id !== undefined)
-
-    if (positions.length > 0) {
-      await updateBuffersPositions(positions)
+      const index = items.indexOf(item)
+      const neighbour =
+        items[index + 1] ??
+        items[index - 1] ??
+        menu.querySelector<HTMLElement>(
+          '[data-hook="editor-tabs-history-clear"]',
+        )
+      neighbour?.focus()
     }
+    void trackEvent(ConsoleEvent.TAB_HISTORY_DELETE)
+    void deleteBuffer(buffer.id as number, {
+      activateNext: buffer.isTemporary === true,
+      focus: false,
+    })
   }
 
-  const close = async (id: string) => {
-    const buffer = buffers.find((buffer) => buffer.id === parseInt(id))
-    if (
-      !buffer ||
-      buffers.filter((buffer) => !buffer.archived || buffer.isTemporary)
-        .length === 1
-    ) {
-      return
-    }
-
-    if (buffer.isPreviewBuffer) {
-      await deleteBuffer(parseInt(id), true)
-      await repositionActiveBuffers(id)
-      return
-    }
-
-    if (buffer.isTemporary) {
-      await updateBuffer(parseInt(id), { isTemporary: false }, true)
-      return
-    }
-
-    if (
-      buffer?.value !== "" ||
-      (buffer.metricsViewState?.metrics &&
-        buffer.metricsViewState.metrics.length > 0) ||
-      buffer.notebookViewState != null
-    ) {
-      void trackEvent(ConsoleEvent.TAB_ARCHIVE, {
-        type: bufferTypeOf(buffer),
-      })
-      await archiveBuffer(parseInt(id))
-    } else {
-      await deleteBuffer(parseInt(id))
-    }
-    await repositionActiveBuffers(id)
-  }
-
-  const reorder = async (
-    tabId: string,
-    _fromIndex: number,
-    toIndex: number,
-  ) => {
-    const beforeTab = buffers.find((tab) => tab.id === parseInt(tabId))
-    if (!beforeTab) {
-      return
-    }
-    const newTabs = buffers
-      .filter(
-        (tab) =>
-          tab.id !== parseInt(tabId) && (!tab.archived || tab.isTemporary),
-      )
-      .sort((a, b) => {
-        if (a.isTemporary) {
-          return 1
-        }
-        if (b.isTemporary) {
-          return -1
-        }
-        return a.position - b.position
-      })
-    newTabs.splice(toIndex, 0, beforeTab)
-
-    const positions = newTabs.map((tab, index) => ({
-      id: tab.id as number,
-      position: index,
-    }))
-    await updateBuffersPositions(positions)
-  }
+  const reorder = (tabId: string, _fromIndex: number, toIndex: number) =>
+    reorderBuffer(parseInt(tabId), toIndex)
 
   const rename = async (id: string, title: string) => {
     const buffer = buffers.find((buffer) => buffer.id === parseInt(id))
     void trackEvent(ConsoleEvent.TAB_RENAME, {
-      ...(buffer ? { type: bufferTypeOf(buffer) } : {}),
+      ...(buffer
+        ? {
+            type: bufferTypeOf(buffer),
+            ...(buffer.notebookViewState ? { notebookId: buffer.id } : {}),
+          }
+        : {}),
     })
     await updateBuffer(parseInt(id), {
       label: title.slice(0, MAX_BUFFER_NAME_LENGTH),
     })
-  }
-
-  const removeAllArchived = async () => {
-    for (const buffer of archivedBuffers) {
-      await deleteBuffer(buffer.id as number)
-    }
   }
 
   const handleNewTab = () => {
@@ -530,7 +549,7 @@ export const Tabs = () => {
       $tabsDisabled={tabsDisabled}
       data-hook={`editor-tabs${tabsDisabled ? "-disabled" : ""}`}
     >
-      <ReactChromeTabs
+      <TabBar
         darkMode
         limit={
           MAX_TABS - buffers.filter((b) => b.archived && !b.isTemporary).length
@@ -540,47 +559,33 @@ export const Tabs = () => {
         onTabActive={active}
         onTabRename={rename}
         onNewTab={handleNewTab}
-        tabs={buffers
-          .filter(
-            (buffer) =>
-              !(buffer as Record<string, unknown>)._markedForDeletion &&
-              (!buffer.archived || buffer.isTemporary),
-          )
-          .sort((a, b) => {
-            if (a.isTemporary) {
-              return 1
-            }
-            if (b.isTemporary) {
-              return -1
-            }
-            return a.position - b.position
-          })
-          .map((buffer) => {
-            const classNames = []
-            if (buffer.notebookViewState) {
-              classNames.push("notebook-tab")
-            }
-            if (buffer.metricsViewState) {
-              classNames.push("metrics-tab")
-            }
-            if (buffer.isTemporary) {
-              classNames.push("temporary-tab")
-            }
-            if (buffer.isPreviewBuffer) {
-              classNames.push("preview-tab")
-            }
+        tabs={sortOpenBuffers(buffers).map((buffer) => {
+          const classNames = []
+          if (buffer.notebookViewState) {
+            classNames.push("notebook-tab")
+          }
+          if (buffer.metricsViewState) {
+            classNames.push("metrics-tab")
+          }
+          if (buffer.isTemporary) {
+            classNames.push("temporary-tab")
+          }
+          if (buffer.isPreviewBuffer) {
+            classNames.push("preview-tab")
+          }
 
-            const className =
-              classNames.length > 0 ? classNames.join(" ") : undefined
+          const className =
+            classNames.length > 0 ? classNames.join(" ") : undefined
 
-            return {
-              id: buffer.id?.toString(),
-              faviconClass: mapTabIconToType(buffer),
-              title: buffer.label,
-              active: activeBuffer.id === buffer.id,
-              className,
-            } as Tab
-          })}
+          const tab: TabProperties = {
+            id: String(buffer.id),
+            faviconClass: mapTabIconToType(buffer),
+            title: buffer.label,
+            active: activeBuffer.id === buffer.id,
+            className,
+          }
+          return tab
+        })}
       />
       <DropdownMenu.Root
         modal={false}
@@ -594,6 +599,7 @@ export const Tabs = () => {
         <DropdownMenu.Trigger asChild>
           <ForwardRef>
             <HistoryButton
+              ref={historyButtonRef}
               label="Tab history"
               variant="ghost"
               aria-pressed={historyOpen}
@@ -605,28 +611,31 @@ export const Tabs = () => {
           </ForwardRef>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenuContent data-hook="editor-tabs-history">
-            {archivedBuffers.length === 0 ? (
+          <HistoryMenuContent data-hook="editor-tabs-history">
+            {closedBuffers.length === 0 ? (
               <div style={{ padding: "0.5rem 1.4rem" }}>
                 <Text color="contentSecondary">History is empty</Text>
               </div>
             ) : (
               <ArchivedBuffersList>
-                {archivedBuffers.map((buffer) => (
+                {closedBuffers.map((buffer) => (
                   <DropdownMenu.Item
-                    data-hook="editor-tabs-history-item"
                     key={buffer.id}
+                    data-hook="editor-tabs-history-item"
                     title={buffer.label}
-                    onClick={async () => {
+                    aria-keyshortcuts="Delete"
+                    onClick={() => {
                       void trackEvent(ConsoleEvent.TAB_HISTORY_RESTORE)
-                      await updateBuffer(buffer.id as number, {
-                        archived: false,
-                        archivedAt: undefined,
-                        position: buffers.filter(
-                          (b) => !b.archived || b.isTemporary,
-                        ).length,
-                      })
-                      await setActiveBuffer(buffer)
+                      void restoreBuffer(buffer.id as number)
+                    }}
+                    onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => {
+                      if (event.key !== "Delete" && event.key !== "Backspace")
+                        return
+                      event.preventDefault()
+                      // A held key repeats on the entry that takes focus
+                      // next: one key press deletes one entry.
+                      if (event.repeat) return
+                      deleteFromHistory(buffer, event.currentTarget)
                     }}
                     icon={
                       buffer.metricsViewState ? (
@@ -637,9 +646,13 @@ export const Tabs = () => {
                         <FileTextIcon size="16px" />
                       )
                     }
-                    subtitle={
-                      buffer.archivedAt ? (
-                        <span
+                  >
+                    <ArchivedBufferBody>
+                      <Text color="contentPrimary" ellipsis>
+                        {buffer.label}
+                      </Text>
+                      {buffer.archivedAt && (
+                        <MenuItemSubtitle
                           title={format(new Date(buffer.archivedAt), "P pppp", {
                             locale: getLocaleFromLanguage(userLocale),
                           })}
@@ -652,26 +665,43 @@ export const Tabs = () => {
                             },
                           )}
                           {" ago"}
-                        </span>
-                      ) : undefined
-                    }
-                  >
-                    <Text color="contentPrimary" ellipsis>
-                      {buffer.label.substring(0, 30)}
-                      {buffer.label.length > 30 ? "..." : ""}
-                    </Text>
+                        </MenuItemSubtitle>
+                      )}
+                    </ArchivedBufferBody>
+                    {/* Keep keyboard focus on the menu item and prevent Radix
+                        from selecting the item on pointer release. */}
+                    <span onPointerUp={(event) => event.stopPropagation()}>
+                      <IconButton
+                        label="Delete from history"
+                        size="sm"
+                        variant="dangerQuiet"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        data-hook="editor-tabs-history-item-delete"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event: React.MouseEvent) => {
+                          event.stopPropagation()
+                          if (!acceptRowActionClick()) return
+                          deleteFromHistory(
+                            buffer,
+                            event.currentTarget.closest<HTMLElement>(
+                              '[role="menuitem"]',
+                            ),
+                          )
+                        }}
+                      >
+                        <Trash size="14px" />
+                      </IconButton>
+                    </span>
                   </DropdownMenu.Item>
                 ))}
               </ArchivedBuffersList>
             )}
-            {archivedBuffers.length > 0 && (
+            {closedBuffers.length > 0 && (
               <>
                 <DropdownMenu.Divider />
                 <DropdownMenu.Item
-                  onClick={() => {
-                    void trackEvent(ConsoleEvent.TAB_HISTORY_CLEAR)
-                    void removeAllArchived()
-                  }}
+                  onClick={openClearHistory}
                   data-hook="editor-tabs-history-clear"
                   icon={<Trash size="16px" />}
                 >
@@ -679,7 +709,7 @@ export const Tabs = () => {
                 </DropdownMenu.Item>
               </>
             )}
-          </DropdownMenuContent>
+          </HistoryMenuContent>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
       <DropdownMenu.Root modal={false} onOpenChange={setMenuOpen}>
@@ -712,6 +742,7 @@ export const Tabs = () => {
             >
               <Text color="contentPrimary">Export tabs</Text>
             </DropdownMenu.Item>
+            <NotebookFromEditorMenu />
             <DropdownMenu.Divider />
             <DropdownMenu.Item
               onClick={() => setSettingsOpen(true)}
@@ -724,6 +755,17 @@ export const Tabs = () => {
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
       <EditorSettingsModal open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <ClearHistoryDialog
+        open={clearHistoryOpen}
+        count={clearHistoryCount}
+        returnFocusRef={historyButtonRef}
+        onDismiss={() => setClearHistoryOpen(false)}
+        onConfirm={() => {
+          void trackEvent(ConsoleEvent.TAB_HISTORY_CLEAR)
+          void clearArchivedBuffers()
+          setClearHistoryOpen(false)
+        }}
+      />
       <ImportSummaryDialog
         open={importSummaryOpen}
         onOpenChange={setImportSummaryOpen}
@@ -747,24 +789,13 @@ export const Tabs = () => {
           >
             <DropdownMenu.Item
               onSelect={() => {
-                void addBuffer()
-              }}
-              data-hook="new-tab-editor"
-              icon={<FileTextIcon size={16} />}
-            >
-              New editor
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              onSelect={() => {
                 void addBuffer({
                   notebookViewState: createDefaultNotebookViewState(),
                 }).then((buffer) => {
                   if (buffer) {
                     void trackEvent(ConsoleEvent.NOTEBOOK_CREATE, {
                       source: "tab_menu",
-                    })
-                    void trackEvent(ConsoleEvent.NOTEBOOK_TAB_OPEN, {
-                      source: "tab_menu",
+                      notebookId: buffer.id,
                     })
                   }
                 })
@@ -773,6 +804,15 @@ export const Tabs = () => {
               icon={<NotebookIcon size={16} />}
             >
               New notebook
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              onSelect={() => {
+                void addBuffer()
+              }}
+              data-hook="new-tab-editor"
+              icon={<FileTextIcon size={16} />}
+            >
+              New editor
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>

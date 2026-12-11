@@ -1,4 +1,5 @@
 import "../../test/stubBrowserGlobals"
+import { textOf } from "./types"
 import type { Permissions } from "../tools/permissions"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -23,12 +24,13 @@ const emptyDigest = (): UserActionDigest => ({
   deleted: new Set(),
   edited: new Set(),
   ran: new Map(),
+  tabChanges: [],
 })
 
 const minimalMetaCtx = (): MetaToolContext => ({
   getActiveBufferId: () => 1,
   getWorkspace: () => ({
-    notebooks: [{ buffer_id: 1, label: "n1", archived: false }],
+    tabs: [{ buffer_id: 1, label: "n1", kind: "notebook", archived: false }],
     active: { buffer_id: 1, label: "n1", kind: "notebook" },
   }),
   getDigest: () => emptyDigest(),
@@ -39,7 +41,11 @@ const minimalWorkspace = () => ({
     Promise.resolve({ bufferId: 1, label: "n1", activated: true }),
   duplicateNotebook: () =>
     Promise.resolve({ bufferId: 2, label: "n1 (copy)", activated: true }),
-  deleteNotebook: () => Promise.resolve(),
+  archiveTab: () => Promise.resolve(),
+  restoreTab: () => Promise.resolve(),
+  activateTab: () => Promise.resolve(),
+  renameTab: () => Promise.resolve(),
+  deleteTab: () => Promise.resolve(),
   activateNotebook: () => Promise.resolve(true),
   getBufferMeta: () => ({
     kind: "active" as const,
@@ -49,7 +55,6 @@ const minimalWorkspace = () => ({
       settings: { layoutMode: "list" as const },
     },
   }),
-  listNotebookBuffers: () => [],
 })
 
 const makeCall = (
@@ -140,6 +145,38 @@ afterEach(() => {
 })
 
 describe("dispatchMCPTool — envelope shape", () => {
+  it.each([
+    { read: true, variable: { name: "lookback", value: "7" } },
+    {
+      read: false,
+      variable: { name: "lookback", value: "7", valueAuthored: true as const },
+    },
+  ])(
+    "includes an available variable expression in workspace context (read=$read)",
+    async ({ read, variable }) => {
+      // Given a saved notebook with a starting expression and no results
+      await db.buffers.update(1, {
+        notebookViewState: { cells: [], settings: { variables: [variable] } },
+      })
+      const context = ctx()
+      context.permissions.get = () => ({
+        grantSchemaAccess: true,
+        read,
+        write: false,
+      })
+      // When the MCP workspace tool reads the active notebook
+      const out = await dispatchMCPTool(
+        makeCall("get_workspace_state"),
+        context,
+      )
+      // Then the permitted expression appears in the context
+      const summary = textOf(out.content[0])
+      if (read)
+        expect(summary).toContain('current_variable_values: {"lookback":"7"}')
+      else expect(summary).toContain('lookback: "7"')
+    },
+  )
+
   it("wraps dispatchTool output in the wire ToolResultPayload shape", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
       content: '{"x":1}',
@@ -149,8 +186,31 @@ describe("dispatchMCPTool — envelope shape", () => {
     expect(out.content).toHaveLength(1)
     expect(out.content[0].type).toBe("text")
     // Tool body always comes first; the since_last_check suffix is appended.
-    expect(out.content[0].text).toMatch(/^\{"x":1\}/)
+    expect(textOf(out.content[0])).toMatch(/^\{"x":1\}/)
     expect(out.isError).toBe(false)
+  })
+
+  it("carries a picture after the text, and the since_last_check block after both", async () => {
+    // Given a tool that returns a picture (get_cell_image)
+    vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
+      content: '{"picture":true}',
+      images: [{ data: "iVBORw0KGgo=", mimeType: "image/png" }],
+    })
+
+    // When
+    const out = await dispatchMCPTool(
+      makeCall("get_cell_image", { buffer_id: 1, cell_id: "c" }),
+      ctx("fresh"),
+    )
+
+    // Then the text comes first, then the picture
+    expect(textOf(out.content[0])).toMatch(/^\{"picture":true\}/)
+    expect(out.content[1]).toEqual({
+      type: "image",
+      data: "iVBORw0KGgo=",
+      mimeType: "image/png",
+    })
+    expect(out.content.slice(2).every((c) => c.type === "text")).toBe(true)
   })
 
   it("propagates is_error=true from dispatchTool", async () => {
@@ -161,7 +221,33 @@ describe("dispatchMCPTool — envelope shape", () => {
     const out = await dispatchMCPTool(makeCall("list_cells"), ctx("fresh"))
     expect(out.isError).toBe(true)
     // Tool body still leads the payload; the suffix follows.
-    expect(out.content[0].text).toMatch(/^boom/)
+    expect(textOf(out.content[0])).toMatch(/^boom/)
+  })
+})
+
+describe("notebook telemetry before response decoration", () => {
+  it("extracts the created ID before adding permission notices and the workspace digest", async () => {
+    vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
+      content: JSON.stringify({ bufferId: 23, label: "private name" }),
+    })
+    const context = ctx()
+    context.permissions.consumeDirty = () => true
+    const onNotebookTelemetry = vi.fn()
+    const response = await dispatchMCPTool(
+      makeCall("create_notebook", { label: "private name" }),
+      { ...context, onNotebookTelemetry },
+    )
+    expect(onNotebookTelemetry).toHaveBeenCalledWith({ notebookId: 23 })
+    expect(textOf(response.content[0])).toContain("Permissions updated")
+    expect(textOf(response.content[0])).toContain("since_last_check")
+  })
+  it("keeps the notebook target but not the unresolved cell when denied", async () => {
+    const onNotebookTelemetry = vi.fn()
+    await dispatchMCPTool(
+      makeCall("update_cell", { buffer_id: 99, cell_id: "c" }),
+      { ...ctx("unfetched"), onNotebookTelemetry },
+    )
+    expect(onNotebookTelemetry).toHaveBeenCalledWith({ notebookId: 99 })
   })
 })
 
@@ -189,7 +275,7 @@ describe("dispatchMCPTool — suggest_query", () => {
     // Then the answer takes it, and the agent learns that it shows
     expect(onSuggestedQuery.mock.calls).toEqual([["SELECT 1"]])
     expect(out.isError).toBe(false)
-    expect(out.content[0].text).toMatch(
+    expect(textOf(out.content[0])).toMatch(
       /^Query suggestion registered\. It will be shown to the user as a suggestion they can accept or reject\./,
     )
   })
@@ -206,7 +292,7 @@ describe("dispatchMCPTool — suggest_query", () => {
 
     // Then the agent learns that the user saw nothing
     expect(out.isError).toBe(true)
-    expect(out.content[0].text).toMatch(
+    expect(textOf(out.content[0])).toMatch(
       /^suggest_query works only during an AI Assistant chat answer; nothing was shown to the user\./,
     )
     expect(mockedDispatchTool).not.toHaveBeenCalled()
@@ -226,6 +312,8 @@ describe("dispatchMCPTool — suggest_query", () => {
     // Then the answer takes nothing, and the agent learns why
     expect(onSuggestedQuery).not.toHaveBeenCalled()
     expect(out.isError).toBe(true)
-    expect(out.content[0].text).toMatch(/^Error: query parameter is required/)
+    expect(textOf(out.content[0])).toContain(
+      "VALIDATION_ERROR: query is required: a string.",
+    )
   })
 })

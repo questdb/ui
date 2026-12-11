@@ -12,41 +12,36 @@ import {
 } from "../Metrics/utils"
 import type {
   CellLayoutItem,
-  NotebookCell,
   NotebookSettings,
   NotebookVariable,
   NotebookViewState,
 } from "../../../store/notebook"
-import type { ChartConfig, QueryChart } from "../Notebook/CellChart/chartTypes"
 import { isAutoRefresh } from "../Notebook/notebookUtils"
 import {
-  clampPaneHeight,
-  foldLegacyMaximizedHeights,
-  minBottomHeightFor,
-  minTopHeightFor,
-} from "../Notebook/cellSizing"
+  sanitizeNotebookCell,
+  validateNotebookCell,
+  type ValidationResult,
+} from "../Notebook/notebookCellSanitizer"
 import { LINE_NUMBER_HARD_LIMIT } from "./index"
 import {
-  isCellPaneView,
+  isNotebookMode,
   MAX_NOTEBOOK_CELLS,
-  MAX_CELL_LINES,
-  MAX_CELL_NAME_LENGTH,
-  exceedsCellLineLimit,
-  sanitizeHighlightConfig,
+  type NotebookCell,
 } from "../../../store/notebook"
+import {
+  migrateNotebookFormat,
+  sanitizeChartSync,
+} from "../../../store/notebookFormat"
 import {
   DEFAULT_METRIC_COLOR_TOKEN,
   toMetricColorToken,
 } from "../Metrics/metricColors"
-
-type ValidationResult = true | string
+import { DANGEROUS_KEYS } from "../../../utils/dangerousKeys"
 
 const METRIC_TYPES = Object.values(MetricType)
 const METRIC_VIEW_MODES = Object.values(MetricViewMode)
 const SAMPLE_BY_VALUES = Object.values(SampleBy)
 const REFRESH_RATE_VALUES = Object.values(RefreshRate)
-
-const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
 export const DEFAULT_METRIC_COLOR: string = DEFAULT_METRIC_COLOR_TOKEN
 
@@ -101,28 +96,6 @@ const validateMetricsViewState = (item: unknown): ValidationResult => {
       if (result !== true) return `metricsViewState.${result}`
     }
   }
-
-  return true
-}
-
-const validateNotebookCell = (
-  item: unknown,
-  index: number,
-): ValidationResult => {
-  if (typeof item !== "object" || item === null)
-    return `cells[${index}]: must be an object`
-  const obj = item as Record<string, unknown>
-
-  if (typeof obj.id !== "string" || obj.id.length === 0)
-    return `cells[${index}].id: must be a non-empty string`
-  if (typeof obj.value !== "string")
-    return `cells[${index}].value: must be a string`
-  if (obj.type !== "markdown" && exceedsCellLineLimit(obj.value))
-    return `cells[${index}].value: exceeds line limit (line count > ${MAX_CELL_LINES})`
-  if (obj.type !== undefined && obj.type !== "sql" && obj.type !== "markdown")
-    return `cells[${index}].type: invalid value ${JSON.stringify(obj.type)}`
-  if (obj.mode !== undefined && obj.mode !== "run" && obj.mode !== "draw")
-    return `cells[${index}].mode: invalid value ${JSON.stringify(obj.mode)}`
 
   return true
 }
@@ -232,125 +205,14 @@ const sanitizeMetricsViewState = (
   return state
 }
 
-const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
-  if (typeof item !== "object" || item === null) return undefined
-  const obj = item as Record<string, unknown>
-  // Legacy (pre-`queries`) configs are dropped on load anyway.
-  if (!Array.isArray(obj.queries)) return undefined
-
-  const config: ChartConfig = {
-    xColumn: typeof obj.xColumn === "string" ? obj.xColumn : null,
-    queries: obj.queries.map((q) =>
-      typeof q === "object" && q !== null ? (q as QueryChart) : null,
-    ),
-  }
-  if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
-    config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
-  if (Array.isArray(obj.referenceLines)) {
-    const lines = obj.referenceLines.flatMap((line: unknown) => {
-      if (typeof line !== "object" || line === null) return []
-      const { value, axis, label } = line as Record<string, unknown>
-      if (typeof value !== "number" || !Number.isFinite(value)) return []
-      return [
-        {
-          value,
-          ...(axis === "right" && { axis: "right" as const }),
-          ...(typeof label === "string" && label && { label }),
-        },
-      ]
-    })
-    if (lines.length > 0) config.referenceLines = lines
-  }
-  return config
-}
-
-// The same pane floors and ceiling every UI writer enforces, so a hand-authored
-// file can't pin an invisible editor or an overlapping pane.
-const clampPaneHeights = (cell: NotebookCell): NotebookCell => ({
-  ...cell,
-  ...(cell.topHeight !== undefined
-    ? { topHeight: clampPaneHeight(minTopHeightFor(cell), cell.topHeight) }
-    : {}),
-  ...(cell.bottomHeight !== undefined
-    ? {
-        bottomHeight: clampPaneHeight(
-          minBottomHeightFor(cell),
-          cell.bottomHeight,
-        ),
-      }
-    : {}),
-})
-
-// Whitelists notebook content fields; session/display state (results,
-// editorViewState) is intentionally dropped so an imported notebook starts
-// fresh and malformed payloads can't crash the renderers.
-const sanitizeNotebookCell = (
-  item: Record<string, unknown>,
-  index: number,
-): NotebookCell => {
-  const cell: NotebookCell = {
-    id: item.id as string,
-    position: index,
-    value: item.value as string,
-  }
-  // Cell name, with a fallback to the legacy chart title (chartConfig.name),
-  // capped to the same length the UI and MCP tools enforce.
-  const legacyChartName = (item.chartConfig as { name?: unknown } | undefined)
-    ?.name
-  const rawName =
-    typeof item.name === "string"
-      ? item.name
-      : typeof legacyChartName === "string"
-        ? legacyChartName
-        : undefined
-  if (rawName !== undefined) cell.name = rawName.slice(0, MAX_CELL_NAME_LENGTH)
-  // Whitelist the kind so a hand-crafted import can't smuggle a bogus type
-  // (anything other than "markdown" collapses to the SQL default).
-  if (item.type === "markdown") cell.type = "markdown"
-  // Markdown cells carry no run/draw sub-state — gating it here keeps a
-  // hand-crafted import from producing a cell apply_notebook_state rejects.
-  const inferredMaximized =
-    item.type !== "markdown" &&
-    !isCellPaneView(item.paneView) &&
-    item.isViewMaximized === true
-  if (item.type !== "markdown") {
-    if (item.mode === "draw") cell.mode = "draw"
-    const chartConfig = sanitizeChartConfig(item.chartConfig)
-    if (chartConfig) cell.chartConfig = chartConfig
-    const highlightConfig = sanitizeHighlightConfig(item.highlightConfig)
-    if (highlightConfig) cell.highlightConfig = highlightConfig
-    if (isAutoRefresh(item.autoRefresh)) cell.autoRefresh = item.autoRefresh
-    cell.paneView = isCellPaneView(item.paneView)
-      ? item.paneView
-      : inferredMaximized
-        ? "result"
-        : "editor_result"
-  }
-  if (typeof item.topHeight === "number" && Number.isFinite(item.topHeight))
-    cell.topHeight = item.topHeight
-  if (
-    typeof item.bottomHeight === "number" &&
-    Number.isFinite(item.bottomHeight)
-  )
-    cell.bottomHeight = item.bottomHeight
-  if (typeof item.topResized === "boolean") cell.topResized = item.topResized
-  if (typeof item.bottomResized === "boolean")
-    cell.bottomResized = item.bottomResized
-  if (typeof item.spotlightEditorRatio === "number")
-    cell.spotlightEditorRatio = item.spotlightEditorRatio
-  // Fold the raw legacy heights before the clamp, as the in-place read does,
-  // so an import lands at the same size as opening the notebook.
-  return clampPaneHeights(
-    inferredMaximized ? foldLegacyMaximizedHeights(cell) : cell,
-  )
-}
-
 const sanitizeNotebookSettings = (
   item: Record<string, unknown>,
 ): NotebookSettings => {
   const settings: NotebookSettings = {}
   if (item.layoutMode === "list" || item.layoutMode === "grid")
     settings.layoutMode = item.layoutMode
+  if (item.previewMarkdownFillGrid === true)
+    settings.previewMarkdownFillGrid = true
   if (Array.isArray(item.layout)) {
     settings.layout = item.layout.filter((l): l is CellLayoutItem => {
       if (typeof l !== "object" || l === null) return false
@@ -373,6 +235,8 @@ const sanitizeNotebookSettings = (
   }
   if (isAutoRefresh(item.autoRefreshDefault))
     settings.autoRefreshDefault = item.autoRefreshDefault
+  const chartSync = sanitizeChartSync(item.chartSync)
+  if (chartSync) settings.chartSync = chartSync
   return settings
 }
 
@@ -388,11 +252,15 @@ const sanitizeNotebookViewState = (
     cells.some((c) => c.id === item.maximizedCellId)
   )
     state.maximizedCellId = item.maximizedCellId
+  // Fullscreen is how one browser showed the notebook; it is not imported.
+  if (isNotebookMode(item.notebookMode)) state.notebookMode = item.notebookMode
   if (typeof item.settings === "object" && item.settings !== null)
     state.settings = sanitizeNotebookSettings(
       item.settings as Record<string, unknown>,
     )
-  return state
+  if (typeof item.formatVersion === "number")
+    state.formatVersion = item.formatVersion
+  return migrateNotebookFormat(state).state
 }
 
 export const sanitizeBuffer = (
@@ -441,6 +309,98 @@ export const validateBufferSchema = (data: unknown): ValidationResult => {
   return true
 }
 
+// Canonicalize JSON so reordered settings in a hand-edited export do not
+// turn an otherwise identical visual into a new copy.
+const canonicalSettings = (_key: string, value: unknown): unknown => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value
+  const record = value as Record<string, unknown>
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, record[key]]),
+  )
+}
+
+// What makes two notebooks the same for import's duplicate check: their
+// content, not where panes sit, which cell has focus or what last ran. Every
+// field is listed, so a field added to the notebook model has to be placed on
+// one side or the other before this compiles.
+const CELL_IDENTITY: Record<keyof NotebookCell, boolean> = {
+  id: false,
+  position: false,
+  value: true,
+  name: true,
+  type: true,
+  editorViewState: false,
+  result: false,
+  topHeight: false,
+  bottomHeight: false,
+  topResized: false,
+  bottomResized: false,
+  spotlightEditorRatio: false,
+  mode: true,
+  chartConfig: true,
+  highlightConfig: true,
+  autoRefresh: true,
+  formats: true,
+  interactions: true,
+  paneView: false,
+  deferInitialDraw: false,
+  reserveResultPane: false,
+  lastRunStatus: false,
+  lastRunError: false,
+}
+
+const SETTINGS_IDENTITY: Record<keyof NotebookSettings, boolean> = {
+  layoutMode: false,
+  layout: false,
+  variables: true,
+  autoRefreshDefault: true,
+  chartSync: true,
+  previewMarkdownFillGrid: false,
+}
+
+const VIEW_IDENTITY: Record<keyof NotebookViewState, boolean> = {
+  formatVersion: false,
+  notebookMode: false,
+  fullscreen: false,
+  cells: true,
+  focusedCellId: false,
+  maximizedCellId: false,
+  settings: true,
+}
+
+const pick = <T extends object>(
+  value: T,
+  policy: Record<keyof T, boolean>,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, field]) => policy[key as keyof T] === true && field !== undefined,
+    ),
+  )
+
+// Both sides of the comparison go through the import sanitizer: an imported
+// row is sanitized before keying, a stored one here.
+const notebookIdentity = (state: NotebookViewState): unknown => {
+  let sanitized = state
+  try {
+    sanitized = sanitizeNotebookViewState(
+      state as unknown as Record<string, unknown>,
+    )
+  } catch {
+    // A stored row the importer would reject keys as it is.
+  }
+  const settings = sanitized.settings
+    ? pick(sanitized.settings, SETTINGS_IDENTITY)
+    : {}
+  return {
+    ...pick(sanitized, VIEW_IDENTITY),
+    cells: (sanitized.cells ?? []).map((cell) => pick(cell, CELL_IDENTITY)),
+    settings: Object.keys(settings).length > 0 ? settings : undefined,
+  }
+}
+
 export const createBufferContentKey = (
   buffer: Pick<
     Buffer,
@@ -448,11 +408,25 @@ export const createBufferContentKey = (
   >,
 ): string => {
   if (buffer.notebookViewState) {
-    const cellValues = buffer.notebookViewState.cells?.map((c) => c.value) ?? []
-    return `${buffer.label}|${JSON.stringify(cellValues)}`
+    return `${buffer.label}|${JSON.stringify(
+      notebookIdentity(buffer.notebookViewState),
+      canonicalSettings,
+    )}`
   }
-  if (buffer.metricsViewState) {
-    return `${buffer.label}|${JSON.stringify(buffer.metricsViewState)}`
+  const metricsViewState = buffer.metricsViewState
+  if (metricsViewState) {
+    const { metrics } = metricsViewState
+    const normalized = Array.isArray(metrics)
+      ? {
+          ...metricsViewState,
+          metrics: metrics.map((metric) =>
+            typeof metric?.color === "string"
+              ? { ...metric, color: toMetricColorToken(metric.color) }
+              : metric,
+          ),
+        }
+      : metricsViewState
+    return `${buffer.label}|${JSON.stringify(normalized)}`
   }
   return `${buffer.label}|${buffer.value}`
 }

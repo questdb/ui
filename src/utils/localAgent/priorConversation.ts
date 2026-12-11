@@ -1,4 +1,5 @@
 import { withoutInlineImages } from "../ai/inlineImages"
+import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { getTableKindLabel } from "../questdb/types"
 import type {
   ConversationMessage,
@@ -89,18 +90,29 @@ const visibleText = (message: ConversationMessage): string | null => {
 // and one the bridge refused is not sent again. A session is this channel's,
 // not another bridge's advertising the same agent ID. Legacy markers lack
 // that distinction and cannot suppress history.
+// Without Read the agent gets only the turns that ran without Read, as a
+// model does when its history is replayed, and is told the rest was withheld.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
+  canRead: boolean,
   currentSQL?: string,
 ): string | null => {
   const lastSeenTurn = history.findLastIndex(
     (message) =>
       message.role === "assistant" && message.localAgentSessionId === sessionId,
   )
-  const unseen = history
+  const notSeen = history
     .slice(lastSeenTurn + 1)
-    .filter((message) => message.addressedToLocalAgentSessionId !== sessionId)
+    .filter(
+      (message) =>
+        message.addressedToLocalAgentSessionId !== sessionId &&
+        !message.isCompacted,
+    )
+  const unseen = canRead
+    ? notSeen
+    : notSeen.filter((message) => message.readAccess === "restricted")
+  const withheld = unseen.length !== notSeen.length
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -134,14 +146,18 @@ export const priorConversationFor = (
     total += line.length
   }
   if (carriedSummary) lines.unshift(carriedSummary)
-  if (lines.length === 0) return current
-  return [
-    "<earlier_conversation>",
-    "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
-    ...lines,
-    ...(current ? [current] : []),
-    "</earlier_conversation>",
-  ].join("\n")
+  const prior =
+    lines.length === 0
+      ? current
+      : [
+          "<earlier_conversation>",
+          "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+          ...lines,
+          ...(current ? [current] : []),
+          "</earlier_conversation>",
+        ].join("\n")
+  if (!withheld) return prior
+  return prior ? `${READ_CONTEXT_WITHHELD}\n\n${prior}` : READ_CONTEXT_WITHHELD
 }
 
 const MAX_TITLE_LENGTH = 48

@@ -295,7 +295,7 @@ export type NotebookContext = {
   onClick: () => void | Promise<void>
 }
 
-type ChatInputProps = {
+export type ChatInputProps = {
   conversationId: string | null
   queue: ChatQueue
   sendingImmediately?: boolean
@@ -493,7 +493,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         textareaRef.current.style.height = "auto"
         textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
       }
-    }, [input])
+    }, [input, isAIInProgress])
 
     const clearInput = () => {
       setInput("")

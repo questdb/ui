@@ -342,3 +342,65 @@ it.each(["question", "link"])(
     }
   },
 )
+
+it("Escape in the chat skips the agent's question and keeps the chat open, and the next Escape closes the chat", async () => {
+  const { sent, deliver, dispose } = mockAgent()
+  try {
+    // Given an agent's question waiting in the open chat, which takes the
+    // place of the message input
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("Choose a display style")
+    const prompt = sent.find((message) => message.type === "agent_prompt")
+    if (!prompt) throw new Error("Expected a local agent prompt")
+    const { v, conversationId, turnId } = prompt
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        type: "agent_question",
+        requestId: "request-1",
+        message: "Display preferences",
+        fields: [choice],
+      }),
+    )
+    await waitFor(() => expect(getByHook("chat-question-card")).toBeVisible())
+    expect(getByHook("ai-chat-window")).toContainElement(
+      document.activeElement as HTMLElement,
+    )
+
+    // When the user presses Escape
+    await userEvent.keyboard("{Escape}")
+
+    // Then the question is skipped and the chat stays open
+    expect(sent.at(-1)).toEqual({
+      v,
+      type: "agent_question_answer",
+      requestId: "request-1",
+      answers: null,
+    })
+    expect(getByHook("ai-chat-window")).toBeVisible()
+
+    // When the agent ends its answer and the user presses Escape again
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(() =>
+      expect(queryByHook("chat-question-card")).not.toBeInTheDocument(),
+    )
+    await userEvent.keyboard("{Escape}")
+
+    // Then the chat closes
+    await waitFor(() =>
+      expect(queryByHook("ai-chat-window")).not.toBeInTheDocument(),
+    )
+  } finally {
+    dispose()
+  }
+})

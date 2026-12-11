@@ -210,6 +210,20 @@ describe("classifyStatements", () => {
     ])
   })
 
+  it("classifies EXPLAIN as DQL: it reads and writes nothing", async () => {
+    // Given the server's validation of an EXPLAIN, which has no columns
+    const validate = vi.fn().mockResolvedValue({ queryType: "EXPLAIN" })
+
+    // When / Then it runs wherever a SELECT may, but an INSERT still does not
+    expect(await classifyStatements("EXPLAIN SELECT 1", validate)).toEqual([
+      { sql: "EXPLAIN SELECT 1", klass: "DQL" },
+    ])
+    validate.mockResolvedValue(dmlValidate)
+    expect(
+      (await classifyStatements("INSERT INTO t VALUES (1)", validate))[0].klass,
+    ).toBe("DDL_DML")
+  })
+
   it("classifies syntax errors as ERROR and retains the server message", async () => {
     const validate = vi.fn().mockResolvedValue(errorValidate)
     const out = await classifyStatements("BAD", validate)
@@ -410,7 +424,10 @@ describe("resolveRunBarrier — the runner's pre-launch gate", () => {
 
     // Then the run is denied before anything executes
     expect(out.action).toBe("denied")
-    if (out.action === "denied") expect(out.reason).toMatch(/INSERT/)
+    if (out.action === "denied") {
+      expect(out.reason).toMatch(/INSERT/)
+      expect(out.code).toBe("permission")
+    }
   })
 
   it("explicit gate: grants a write with the write permission", async () => {
@@ -483,8 +500,12 @@ describe("resolveRunBarrier — the runner's pre-launch gate", () => {
 
     // Then the run is denied — an unclassifiable cell could hide a write
     expect(out.action).toBe("denied")
-    if (out.action === "denied")
+    if (out.action === "denied") {
       expect(out.reason).toMatch(/could not classify/)
+      expect(out.reason).not.toContain("PERMISSION_DENIED")
+      expect(out.reason).toContain("Check the connection to QuestDB")
+      expect(out.code).toBe("classify_failed")
+    }
   })
 
   it("fails closed when explicit-without-write cannot classify", async () => {

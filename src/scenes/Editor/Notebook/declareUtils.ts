@@ -1,12 +1,12 @@
-import { parse } from "@questdb/sql-parser"
+import { parse, tokenize } from "@questdb/sql-parser"
 import type { CstNode, IToken } from "@chevrotain/types"
 import type { NotebookVariable } from "../../../store/notebook"
 import type { Client } from "../../../utils/questdb/client"
 import { maskParserBlockComments } from "../../../utils/parserSql"
 
-const NAME_RE = /^[a-zA-Z\u0080-\uFFFF_][a-zA-Z0-9\u0080-\uFFFF_]*$/
+import { isValidVariableName, sameVariableName } from "./variableName"
 
-export const isValidVariableName = (name: string): boolean => NAME_RE.test(name)
+export { isValidVariableName }
 
 const isVariableLike = (value: unknown): value is NotebookVariable => {
   if (!value || typeof value !== "object") return false
@@ -19,7 +19,15 @@ const isVariableLike = (value: unknown): value is NotebookVariable => {
 export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
   if (Array.isArray(raw)) {
     return raw.flatMap((v) =>
-      isVariableLike(v) ? [{ name: v.name, value: v.value }] : [],
+      isVariableLike(v)
+        ? [
+            {
+              name: v.name,
+              value: v.value,
+              ...(v.valueAuthored === true && { valueAuthored: true as const }),
+            },
+          ]
+        : [],
     )
   }
   if (raw && typeof raw === "object") {
@@ -30,8 +38,52 @@ export const normalizeVariables = (raw: unknown): NotebookVariable[] => {
   return []
 }
 
+export const findVariable = (
+  variables: NotebookVariable[] | undefined,
+  name: string | undefined,
+): NotebookVariable | undefined => {
+  if (name === undefined) return undefined
+  const entries = Array.isArray(variables)
+    ? variables
+    : normalizeVariables(variables)
+  return entries.find((v) => sameVariableName(v.name, name))
+}
+
 export const stripLeadingAt = (raw: string): string =>
   raw.startsWith("@") ? raw.slice(1) : raw
+
+const sqlVariableNames = (sql: string): string[] =>
+  tokenize(maskParserBlockComments(sql)).tokens.flatMap((token) =>
+    token.tokenType.name === "VariableReference"
+      ? [stripLeadingAt(token.image).toLowerCase()]
+      : [],
+  )
+
+/** Matches complete SQL variable tokens, not prefixes, comments or literals. */
+export const usesVariables = (
+  sql: string,
+  names: ReadonlySet<string>,
+): boolean => sqlVariableNames(sql).some((name) => names.has(name))
+
+/** Includes values derived (transitively) from the changed variables. */
+export const affectedVariables = (
+  changed: readonly string[],
+  variables: readonly NotebookVariable[] | undefined,
+): ReadonlySet<string> => {
+  const dependents = new Map<string, string[]>()
+  for (const variable of variables ?? []) {
+    for (const dependency of sqlVariableNames(variable.value)) {
+      const names = dependents.get(dependency) ?? []
+      names.push(variable.name.toLowerCase())
+      dependents.set(dependency, names)
+    }
+  }
+  const affected = new Set(changed.map((name) => name.toLowerCase()))
+  // Set iteration visits names added along the way and terminates on cycles.
+  for (const name of affected)
+    for (const dependent of dependents.get(name) ?? []) affected.add(dependent)
+  return affected
+}
 
 export const renderDeclareBlock = (variables: NotebookVariable[]): string => {
   const valid = variables.filter(({ name }) => isValidVariableName(name))
@@ -86,6 +138,7 @@ const subtreeRange = (node: CstNode): { start: number; end: number } | null => {
 type UserDeclareAssignment = {
   name: string
   originalText: string
+  nameOffset: number
 }
 
 type LeadingDeclareInfo = {
@@ -126,6 +179,7 @@ const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
     }
     assignments.push({
       name,
+      nameOffset: nameTok.startOffset,
       originalText: text.slice(aRange.start, aRange.end + 1),
     })
   }
@@ -143,6 +197,148 @@ export const parseDeclareBlock = (text: string): NotebookVariable[] => {
     out.push({ name: a.name, value: a.originalText.slice(eqIdx + 2).trim() })
   }
   return out
+}
+
+// A top-level declaration replaces the global of that name from its assignment
+// onward. A global used in an earlier declaration still contributes to the key.
+const statementVariableNames = (sql: string): string[] => {
+  const { tokens } = tokenize(maskParserBlockComments(sql))
+  let start = 0
+  if (tokens[0]?.tokenType.name === "Explain") {
+    // EXPLAIN optionally puts (FORMAT TEXT|JSON) before the statement.
+    start =
+      tokens[1]?.tokenType.name === "LParen"
+        ? tokens.findIndex((token) => token.tokenType.name === "RParen") + 1
+        : 1
+  }
+  const localOffsets = new Map<string, number>()
+  if (tokens[start]?.tokenType.name === "Declare") {
+    for (const { name, nameOffset } of extractLeadingDeclare(sql)
+      ?.assignments ?? []) {
+      const key = name.toLowerCase()
+      if (!localOffsets.has(key)) localOffsets.set(key, nameOffset)
+    }
+  }
+  return tokens.flatMap((token) => {
+    if (token.tokenType.name !== "VariableReference") return []
+    const name = stripLeadingAt(token.image).toLowerCase()
+    return token.startOffset < (localOffsets.get(name) ?? Infinity)
+      ? [name]
+      : []
+  })
+}
+
+const bindingFromVariables = (
+  sql: string,
+  variables: readonly NotebookVariable[],
+): string => {
+  const needed = new Set(statementVariableNames(sql))
+  const reads: Array<[string, string | null]> = []
+  // Each assignment reads earlier globals, even when a later declaration
+  // replaces one of its dependencies.
+  for (let i = variables.length - 1; needed.size && i >= 0; i--) {
+    const { name, value } = variables[i]
+    const key = name.toLowerCase()
+    if (!needed.delete(key)) continue
+    reads.push([key, value.trim()])
+    for (const dependency of sqlVariableNames(value)) needed.add(dependency)
+  }
+  for (const missing of needed) reads.push([missing, null])
+  return JSON.stringify(reads.sort(([a], [b]) => a.localeCompare(b)))
+}
+
+// The saved parameter is emitted by renderVariablesParameter. Read its
+// assignment boundaries without parsing their expressions: the server accepts
+// expressions outside the editor grammar. Token offsets preserve quoted text
+// and comments, including text that looks like another assignment.
+const variablesFromParameter = (parameter: string): NotebookVariable[] => {
+  const { tokens } = tokenize(maskParserBlockComments(parameter))
+  const starts: Array<{ name: string; start: number; valueStart: number }> = []
+  let depth = 0
+  for (const [index, token] of tokens.entries()) {
+    if (token.image === "(" || token.image === "[") depth++
+    if (token.image === ")" || token.image === "]") depth--
+    const assign = tokens[index + 1]
+    if (
+      depth === 0 &&
+      token.tokenType.name === "VariableReference" &&
+      assign?.tokenType.name === "ColonEquals"
+    ) {
+      starts.push({
+        name: stripLeadingAt(token.image),
+        start: token.startOffset,
+        valueStart: assign.endOffset! + 1,
+      })
+    }
+  }
+  return starts.map(({ name, valueStart }, index) => {
+    const next = starts[index + 1]
+    return {
+      name,
+      value: parameter.slice(
+        valueStart,
+        next ? next.start - ASSIGNMENT_SEPARATOR.length : undefined,
+      ),
+    }
+  })
+}
+
+export const bindingKey = (sql: string, effectiveSql: string): string => {
+  if (effectiveSql === sql) return bindingFromVariables(sql, [])
+  const suffix = "\n" + sql
+  // The server-parameter representation preserves the entire original SQL.
+  // Older snapshots instead have one merged DECLARE inside the statement.
+  const variables =
+    effectiveSql.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
+      ? variablesFromParameter(
+          effectiveSql.slice("DECLARE ".length, -suffix.length),
+        )
+      : parseDeclareBlock(effectiveSql)
+  return bindingFromVariables(sql, variables)
+}
+
+const BINDING_CACHE_MAX = 2000
+
+/**
+ * Cached binding keys: the values a statement reads with the given
+ * variables, and the values a result was read with.
+ */
+export const createBindingKeys = () => {
+  const read = new Map<string, string>()
+  const current = new Map<string, string>()
+  let currentFor: readonly NotebookVariable[] | undefined
+  let validVariables: NotebookVariable[] = []
+  const of = (sql: string, effectiveSql: string): string => {
+    const cacheKey = `${sql}\u0000${effectiveSql}`
+    let key = read.get(cacheKey)
+    if (key === undefined) {
+      if (read.size >= BINDING_CACHE_MAX) read.clear()
+      key = bindingKey(sql, effectiveSql)
+      read.set(cacheKey, key)
+    }
+    return key
+  }
+  return {
+    of,
+    current: (
+      sql: string,
+      variables: readonly NotebookVariable[] | undefined,
+    ): string => {
+      if (variables !== currentFor) {
+        current.clear()
+        currentFor = variables
+        validVariables = normalizeVariables(variables).filter(({ name }) =>
+          isValidVariableName(name),
+        )
+      }
+      let key = current.get(sql)
+      if (key === undefined) {
+        key = bindingFromVariables(sql, validVariables)
+        current.set(sql, key)
+      }
+      return key
+    },
+  }
 }
 
 export type VariableShapeError =

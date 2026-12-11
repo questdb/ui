@@ -18,6 +18,7 @@ import {
   WorkingIndicator,
   useQuietFor,
 } from "./WorkingIndicator"
+import { maxOf } from "../../../utils/values"
 
 const OperationHistoryContainer = styled.div`
   width: 100%;
@@ -103,7 +104,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
       )
       const end =
         fullHistory.length > 0
-          ? Math.max(...fullHistory.map((entry) => entry.timestamp))
+          ? maxOf(fullHistory.map((entry) => entry.timestamp))
           : undefined
       const hasGeneratingResponseContent = filteredHistory.some(
         (op) =>

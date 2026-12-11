@@ -136,9 +136,12 @@ it.each([
     registerWorkspace({
       createNotebook: () => Promise.resolve(created),
       duplicateNotebook: () => Promise.reject(new Error("not used")),
-      deleteNotebook: () => Promise.resolve(),
+      archiveTab: () => Promise.resolve(),
+      restoreTab: () => Promise.resolve(),
+      activateTab: () => Promise.resolve(),
+      renameTab: () => Promise.resolve(),
+      deleteTab: () => Promise.resolve(),
       activateNotebook: () => Promise.resolve(true),
-      listNotebookBuffers: () => [],
     })
 
     // When the model the chat runs on creates a notebook

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "../../../components/Toast"
 import { useEditor } from "../../../providers/EditorProvider"
+import { toastScriptRunning } from "../../../providers/EditorProvider/scriptRunningToast"
 import { getWorkspace } from "../../../utils/notebooks/notebookAIBridge"
+import { NotebookToolError } from "../../../utils/notebooks/notebookToolError"
 import {
   onAgentEdit,
   type AgentEdit,
@@ -86,10 +88,24 @@ export const useAgentChanges = (): AgentChanges => {
       toast.error("The notebook workspace isn't ready yet. Try again shortly.")
       return
     }
-    const activated = await workspace.activateNotebook(
-      latest.bufferId,
-      latest.cellId,
-    )
+    let activated: boolean
+    try {
+      activated = await workspace.activateNotebook(
+        latest.bufferId,
+        latest.cellId,
+        "user",
+      )
+    } catch (error) {
+      if (
+        !(error instanceof NotebookToolError && error.code === "tabs_locked")
+      ) {
+        throw error
+      }
+      // Refused like the agent's switch while a script runs: the notice
+      // stays for the user to view the change once the script ends.
+      toastScriptRunning("View the agent's changes once it finishes.")
+      return
+    }
     if (!activated) {
       toast.error("Could not open the notebook. It may have been deleted.")
     }

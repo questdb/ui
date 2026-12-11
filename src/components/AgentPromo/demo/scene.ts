@@ -1,4 +1,5 @@
 import { withAlpha } from "../../../theme"
+import { maxOf, minOf } from "../../../utils/values"
 import type { ScenePalette } from "./palette"
 import { SCENE_MARKUP } from "./sceneMarkup"
 
@@ -330,8 +331,8 @@ export const createScene = (
     const [color, drift] = SPARK[kind]
     const n = 22
     const v = walk(n, () => 1, 0, drift * 6)
-    const lo = Math.min(...v)
-    const hi = Math.max(...v)
+    const lo = minOf(v)
+    const hi = maxOf(v)
     const pts = v
       .map(
         (x, i) =>
@@ -367,8 +368,8 @@ export const createScene = (
         v: session(hourAt(i, 4)) * (0.8 + rnd() * 0.4),
       }
     })
-    const lo = Math.min(...bars.map((b) => b.lo)) - 0.0002
-    const hi = Math.max(...bars.map((b) => b.hi)) + 0.0002
+    const lo = minOf(bars.map((b) => b.lo)) - 0.0002
+    const hi = maxOf(bars.map((b) => b.hi)) + 0.0002
     const y = (v: number) => c.y1 - ((v - lo) / (hi - lo)) * (c.y1 - c.y0)
     const w = (c.x1 - c.x0) / n
     const ticks: number[] = []

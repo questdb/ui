@@ -44,13 +44,26 @@ const makeController = (
   kind: "live",
   mutate: (transition) =>
     Promise.resolve(
-      transition({ cells, settings, maximizedCellId, focusedCellId: null })
-        .result,
+      transition({
+        cells,
+        settings,
+        maximizedCellId,
+        focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
+      }).result,
     ),
   mutateWithResultStatus: (transition) =>
     Promise.resolve(
       transition(
-        { cells, settings, maximizedCellId, focusedCellId: null },
+        {
+          cells,
+          settings,
+          maximizedCellId,
+          focusedCellId: null,
+          notebookMode: "edit",
+          fullscreen: false,
+        },
         readResultStatus ?? (() => "unrequested"),
       ).result,
     ),
@@ -109,7 +122,7 @@ describe("buildSnapshot", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
 
     // When the snapshot is built
-    const snap = await buildSnapshot(id)
+    const snap = await buildSnapshot(id, true)
 
     // Then the read succeeds and the cell keeps its stored arrangement
     expect(snap?.status).toBe("ok")
@@ -165,7 +178,7 @@ describe("buildSnapshot", () => {
     )
 
     // When the snapshot is built
-    const snap = await buildSnapshot(id)
+    const snap = await buildSnapshot(id, true)
 
     // Then the cell reports editor with no mode while keeping its run history
     expect(snap?.status === "ok" ? snap.cells[0] : undefined).toMatchObject({
@@ -185,7 +198,7 @@ describe("buildSnapshot", () => {
     const id = await seedNotebook({ cells: [released] })
 
     // When the snapshot is built without a stored result
-    const missing = await buildSnapshot(id)
+    const missing = await buildSnapshot(id, true)
 
     // Then the cell reports editor
     expect(missing?.status === "ok" ? missing.cells[0].view : undefined).toBe(
@@ -199,7 +212,7 @@ describe("buildSnapshot", () => {
       results: [],
       savedAt: 1,
     })
-    const restorable = await buildSnapshot(id)
+    const restorable = await buildSnapshot(id, true)
 
     // Then the cell reports its stored view and run mode
     expect(
@@ -281,7 +294,7 @@ describe("buildSnapshot", () => {
       },
     })
     const id = await seedNotebook({ cells: [cell] })
-    const snap = await buildSnapshot(id)
+    const snap = await buildSnapshot(id, true)
     const json = JSON.stringify(snap)
     expect(json).not.toContain("dataset")
     expect(json).not.toContain("columns")
@@ -313,8 +326,8 @@ describe("buildSnapshot", () => {
     })
 
     // When both snapshots are built
-    const listSnap = await buildSnapshot(listId)
-    const gridSnap = await buildSnapshot(gridId)
+    const listSnap = await buildSnapshot(listId, true)
+    const gridSnap = await buildSnapshot(gridId, true)
 
     // Then only the grid snapshot carries placement
     if (listSnap?.status === "ok" && gridSnap?.status === "ok") {
@@ -357,6 +370,7 @@ describe("buildSnapshot", () => {
       false,
       undefined,
       "unrequested",
+      true,
     )
     expect(details).toMatchObject({
       view: null,
@@ -381,6 +395,7 @@ describe("buildSnapshot", () => {
       false,
       undefined,
       "missing",
+      true,
     )
 
     // Then it reports editor with no mode while keeping its run history
@@ -445,13 +460,14 @@ describe("buildSnapshot", () => {
       },
     })
     const withoutVarsId = await seedNotebook({ cells })
-    const a = await buildSnapshot(withVarsId)
+    const a = await buildSnapshot(withVarsId, true)
     const b = await buildSnapshot(withoutVarsId)
     if (a?.status === "ok" && b?.status === "ok") {
       expect(a.variables).toEqual([
-        { name: "x", value: "10" },
-        { name: "sym", value: "'BTC'" },
+        { name: "x", value: null },
+        { name: "sym", value: null },
       ])
+      expect(a.current_variable_values).toEqual({ x: "10", sym: "'BTC'" })
       expect(b.variables).toBeUndefined()
     } else {
       throw new Error("expected ok snapshots")
@@ -514,6 +530,7 @@ describe("buildSnapshot", () => {
       // Snake-case wire shape the model can copy straight back into apply_notebook_state.
       expect(snap.cells[0].chart_config).toEqual({
         x_column: "ts",
+        fit_x_axis_to_data: false,
         queries: [{ type: "line", y_columns: ["price", "volume"] }],
       })
       expect(snap.cells[0].name).toBe("Trades")
@@ -551,7 +568,7 @@ describe("formatSnapshot", () => {
         layout: [{ i: "a", x: 0, y: 0, w: 12, h: 4 }],
       },
     })
-    const snap = (await buildSnapshot(id))!
+    const snap = (await buildSnapshot(id, true))!
 
     // When the snapshot is formatted for the prompt
     const out = formatSnapshot(snap)
@@ -653,7 +670,7 @@ describe("formatSnapshot", () => {
     const id = await seedNotebook({ cells: [cell] })
     const out = formatSnapshot((await buildSnapshot(id))!)
     expect(out).toContain(
-      'chart_config: {"x_column":"ts","queries":[{"type":"line","y_columns":["price"]}]}',
+      'chart_config: {"x_column":"ts","fit_x_axis_to_data":false,"queries":[{"type":"line","y_columns":["price"]}]}',
     )
   })
 
@@ -667,10 +684,9 @@ describe("formatSnapshot", () => {
         ],
       },
     })
-    const out = formatSnapshot((await buildSnapshot(withVarsId))!)
+    const out = formatSnapshot((await buildSnapshot(withVarsId, true))!)
     expect(out).toContain("variables:")
-    expect(out).toMatch(/x: "10"/)
-    expect(out).toMatch(/sym: "'BTC'"/)
+    expect(out).toContain(`current_variable_values: {"x":"10","sym":"'BTC'"}`)
 
     const noVarsId = await seedNotebook({ cells: [sql("a", "SELECT 1")] })
     const out2 = formatSnapshot((await buildSnapshot(noVarsId))!)

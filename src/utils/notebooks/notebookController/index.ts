@@ -1,6 +1,7 @@
 import type { NotebookViewState } from "../../../store/notebook"
 import { enqueueBufferTask } from "../notebookBufferQueue"
 import { readNotebookView } from "../notebookDexieView"
+import { setFullscreenTransition } from "./notebookTransitions"
 import { getAgentQuest, getBufferActionSeq } from "../notebookAIBridge"
 import {
   createDexieNotebookController,
@@ -58,6 +59,12 @@ export const withBoundNotebook = async <T>(
   )
 }
 
+// Console chrome and startup links may change presentation, not notebook content.
+export const setNotebookFullscreen = (bufferId: number, enabled: boolean) =>
+  withBoundNotebook(bufferId, (controller) =>
+    controller.mutate((parts) => setFullscreenTransition(parts, enabled)),
+  )
+
 // Skips activation entirely — a read-only lookup must never move the user's tab.
 // Mounted → the live controller is authoritative. Unmounted → a queued Dexie
 // read, so the view reflects every committed agent write.
@@ -84,6 +91,7 @@ export const withBoundNotebookReadOnly = async <T>(
 
 // === Consumer API — the AI-tool / read layers use only these ================
 export { getController } from "./notebookControllerUtils"
+export { getMountEpoch } from "./bufferOwnership"
 export type {
   CellRefreshView,
   NotebookController,
@@ -102,6 +110,10 @@ export {
   beginNotebookMount,
   cancelNotebookMount,
   forgetBuffer,
+  noteAgentSwitchedAway,
+  noteNotebookOpening,
+  noteNotebookRemoval,
+  openNotebookEndReason,
   releaseArchivedBuffer,
   getBufferMode,
   registerController,
@@ -116,21 +128,30 @@ export { migratePersistedNotebookView } from "../notebookDexieView"
 export {
   addCellTransition,
   applyNotebookStateTransition,
+  arrangeCellsTransition,
+  attachCellsTransition,
   clearCellAutoRefreshTransition,
   deleteCellTransition,
+  detachCellsTransition,
   duplicateCellTransition,
   moveCellDownTransition,
   moveCellUpTransition,
+  pasteCellsTransition,
   setCellChartConfigTransition,
+  setCellDashboardTransition,
   setCellHighlightConfigTransition,
+  setNotebookSettingsTransition,
   setCellDimensionsTransition,
   setCellLayoutTransition,
   setCellMaximizedTransition,
   setCellModeTransition,
   setCellPaneViewTransition,
+  setFullscreenTransition,
   setLayoutModeTransition,
   setNotebookAutoRefreshTransition,
+  setNotebookModeTransition,
   updateCellTransition,
   type AppliedNotebookState,
   type NotebookTransitionResult,
+  type PastedCell,
 } from "./notebookTransitions"

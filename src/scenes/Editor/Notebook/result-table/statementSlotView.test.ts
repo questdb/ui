@@ -26,15 +26,57 @@ const fetchState = (over: Partial<CellFetchState> = {}): CellFetchState => ({
   classifyBlock: null,
   classifiedKey: null,
   slotFetching: new Set(),
+  manualGridRefresh: false,
   slotErrors: new Map(),
   cancelledSlots: new Set(),
   slotVerifiedAt: new Map(),
+  slotVerifiedTimings: new Map(),
   fetchCancelled: false,
   ...over,
 })
 
 describe("buildStatementSlotViews", () => {
-  it("attaches refresh state to slots by statement content", () => {
+  it("uses timing from the same response as its freshness stamp, without replacing rows", () => {
+    const old = {
+      compiler: 0,
+      authentication: 0,
+      count: 0,
+      execute: 7e9,
+      fetch: 8e9,
+    }
+    const fresh = { ...old, execute: 4e8, fetch: 5e8 }
+    const queries = ["select 1", "select 2", "select 3"]
+    const keys = statementKeysFor(queries)
+    const frame = deriveStatementFrame(queries, {
+      ...result(queries),
+      results: queries.map((query) => ({
+        ...dql(query),
+        fetchedAt: 2000,
+        timings: old,
+      })),
+    })!
+    const slots = buildStatementSlotViews(
+      frame,
+      fetchState({
+        slotVerifiedAt: new Map([
+          [keys[0], 3000],
+          [keys[1], 1500],
+          [keys[2], 3000],
+        ]),
+        slotVerifiedTimings: new Map([
+          [keys[0], fresh],
+          [keys[1], fresh],
+          [keys[2], undefined],
+        ]),
+      }),
+    )
+    expect(slots.map((slot) => slot.timings)).toEqual([fresh, old, undefined])
+    slots.forEach((slot, index) =>
+      expect(slot.result).toBe(frame.slots[index].result),
+    )
+  })
+
+  it("tracks background refresh and errors independently by statement", () => {
     // Given a two-statement frame where the second is refreshing and the
     // first failed its last round
     const statements = ["select 1", "select 2"]
@@ -52,11 +94,11 @@ describe("buildStatementSlotViews", () => {
     // Then each slot carries its own refresh state and freshness
     expect(slots[0]).toMatchObject({
       key: key1,
-      refreshing: false,
+      refreshing: null,
       refreshError: "boom",
       fetchedAt: 1234,
     })
-    expect(slots[1]).toMatchObject({ key: key2, refreshing: true })
+    expect(slots[1]).toMatchObject({ key: key2, refreshing: "background" })
     expect(slots[1].refreshError).toBeUndefined()
   })
 
@@ -98,7 +140,7 @@ describe("buildStatementSlotViews", () => {
     // Then the added statement is a neutral, idle slot
     expect(slots).toHaveLength(2)
     expect(slots[1].result).toBeNull()
-    expect(slots[1].refreshing).toBe(false)
+    expect(slots[1].refreshing).toBeNull()
     expect(slots[1].refreshError).toBeUndefined()
   })
 
@@ -111,11 +153,11 @@ describe("buildStatementSlotViews", () => {
     // When the slot views are built
     const slots = buildStatementSlotViews(
       frame,
-      fetchState({ slotFetching: new Set([second]) }),
+      fetchState({ slotFetching: new Set([second]), manualGridRefresh: true }),
     )
 
     // Then only that occurrence shows the spinner
-    expect(slots[0]).toMatchObject({ key: first, refreshing: false })
-    expect(slots[1]).toMatchObject({ key: second, refreshing: true })
+    expect(slots[0]).toMatchObject({ key: first, refreshing: null })
+    expect(slots[1]).toMatchObject({ key: second, refreshing: "manual" })
   })
 })

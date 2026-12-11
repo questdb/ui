@@ -1,3 +1,6 @@
+import { setValue } from "../../../src/utils/localStorage"
+import { StoreKey } from "../../../src/utils/localStorage/types"
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
@@ -275,7 +278,7 @@ describe.each(levels)("AI permission flow: $name", (level) => {
       const refusal =
         probe.scope === "schema"
           ? `PERMISSION_DENIED: tool '${probe.name}' requires the 'grantSchemaAccess' permission.`
-          : probe.scope === "read"
+          : !level.read
             ? "PERMISSION_DENIED: this SQL needs the 'read' permission to execute."
             : `PERMISSION_DENIED: this SQL is '${probe.scope === "ddl" ? "DROP TABLE" : "INSERT"}' (write operation) and requires the 'write' permission.`
       expect(output).toBe(`${refusal} ${whereToGrant}`)
@@ -309,7 +312,14 @@ describe.each(levels)("AI permission flow: $name", (level) => {
       expect(output).toBe(ddl)
       expect(executedSQL).toEqual([schemaSQL])
     } else if (probe.name === "get_table_details") {
-      expect(JSON.parse(output!)).toEqual(details)
+      expect(JSON.parse(output!)).toEqual(
+        level.read
+          ? details
+          : {
+              ...details,
+              read_withheld: READ_DETAILS_WITHHELD,
+            },
+      )
       expect(executedSQL).toEqual([detailsSQL])
     } else {
       expect(JSON.parse(output!)).toEqual(
@@ -334,6 +344,217 @@ describe.each(levels)("AI permission flow: $name", (level) => {
     }
     if (probe.scope === "free") expect(executedSQL).toEqual([])
     if (probe.name === "run_query")
-      expect(validatedSQL).toEqual([probe.args.sql])
+      expect(validatedSQL).toEqual(level.read ? [probe.args.sql] : [])
   })
+})
+
+it("omits earlier Read and legacy turns from a provider request after revocation", async () => {
+  const settings: AiAssistantSettings = {
+    modelValueFormat: 2,
+    selectedModel: "openai:gpt-5-mini",
+    providers: {
+      openai: {
+        apiKey: "test-key",
+        enabledModels: ["openai:gpt-5-mini"],
+        grantSchemaAccess: true,
+        read: false,
+        write: false,
+      },
+    },
+  }
+  localStorage.setItem("ai.assistant.settings", JSON.stringify(settings))
+  const history: ConversationMessage[] = [
+    {
+      id: "1",
+      role: "user",
+      content: "Legacy conversation text",
+      timestamp: 1,
+    },
+    {
+      id: "2",
+      role: "user",
+      content: "Read-qualified notebook snapshot",
+      timestamp: 2,
+      readAccess: "granted",
+    },
+    {
+      id: "3",
+      role: "assistant",
+      content: "Read-qualified reply",
+      timestamp: 3,
+      readAccess: "granted",
+    },
+    {
+      id: "4",
+      role: "tool",
+      tool_call_id: "old-call",
+      content: "Read-qualified tool result",
+      timestamp: 4,
+      readAccess: "granted",
+    },
+    {
+      id: "5",
+      role: "user",
+      content: "Read-qualified summary",
+      timestamp: 5,
+      readAccess: "granted",
+      hideFromUI: true,
+    },
+    {
+      id: "6",
+      role: "user",
+      content: "Earlier restricted turn",
+      timestamp: 6,
+      readAccess: "restricted",
+    },
+  ]
+  const requests: string[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(typeof init?.body === "string" ? init.body : "")
+      return Promise.resolve(streamResponse([], "New reply"))
+    }),
+  )
+  const messages = [...history]
+  const result = await executeAIFlow(
+    {
+      type: "chat",
+      conversationId: "history",
+      userMessage: "Continue the discussion",
+      conversationHistory: history,
+      isFirstMessage: false,
+      settings: { model: settings.selectedModel!, apiKey: "test-key" },
+      aiAssistantSettings: settings,
+      hasSchemaAccess: true,
+      questClient: new Client(),
+    },
+    {
+      addMessage: (message) =>
+        messages.push({ id: crypto.randomUUID(), ...message }),
+      updateMessage: (_id, messageId, patch) =>
+        Object.assign(messages.find((m) => m.id === messageId)!, patch),
+      setStatus: vi.fn(),
+      setIsStreaming: vi.fn(),
+      persistMessages: vi.fn(async () => {}),
+    },
+  )
+  expect(result.success).toBe(true)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toContain(
+    "Earlier conversation context was withheld because Read permission is off.",
+  )
+  expect(requests[0]).toContain("Continue the discussion")
+  expect(requests[0]).toContain("Earlier restricted turn")
+  expect(requests[0]).not.toContain("Read-qualified")
+  expect(requests[0]).not.toContain("Legacy conversation text")
+  expect(messages.slice(0, history.length)).toEqual(history)
+  expect(messages.at(-1)?.readAccess).toBe("restricted")
+})
+
+it("stops the provider follow-up when Read is turned off during a tool call", async () => {
+  const settings: AiAssistantSettings = {
+    modelValueFormat: 2,
+    selectedModel: "openai:gpt-5-mini",
+    providers: {
+      anthropic: {
+        apiKey: "other-key",
+        enabledModels: ["anthropic:claude-haiku-4-5"],
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      },
+      openai: {
+        apiKey: "test-key",
+        enabledModels: ["openai:gpt-5-mini"],
+        grantSchemaAccess: true,
+        read: true,
+        write: false,
+      },
+    },
+  }
+  const events = new EventTarget()
+  vi.stubGlobal("window", {
+    ...window,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
+  })
+  setValue(StoreKey.AI_ASSISTANT_SETTINGS, JSON.stringify(settings))
+  let started!: () => void
+  let finish!: (result: Response) => void
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const validation = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
+  const requests: string[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      if (
+        new URL(url.trim(), "http://localhost/").pathname ===
+        "/api/v1/sql/validate"
+      ) {
+        started()
+        return validation
+      }
+      requests.push(typeof init?.body === "string" ? init.body : "")
+      if (requests.length > 1)
+        return Promise.resolve(streamResponse([], "Unexpected follow-up"))
+      return Promise.resolve(
+        streamResponse([
+          {
+            type: "function_call",
+            id: "fc_check",
+            call_id: "call_check",
+            name: "validate_query",
+            arguments: '{"query":"SELECT 1"}',
+          },
+        ]),
+      )
+    }),
+  )
+  const messages: ConversationMessage[] = []
+  const flow = executeAIFlow(
+    {
+      type: "chat",
+      conversationId: "revocation",
+      userMessage: "Check the current query",
+      conversationHistory: [],
+      isFirstMessage: false,
+      settings: { model: settings.selectedModel!, apiKey: "test-key" },
+      aiAssistantSettings: settings,
+      hasSchemaAccess: true,
+      questClient: new Client(),
+    },
+    {
+      addMessage: (message) =>
+        messages.push({ id: crypto.randomUUID(), ...message }),
+      updateMessage: (_id, id, patch) =>
+        Object.assign(messages.find((m) => m.id === id)!, patch),
+      setStatus: vi.fn(),
+      setIsStreaming: vi.fn(),
+      persistMessages: vi.fn(() => Promise.resolve()),
+    },
+  )
+  await waiting
+  const openai = settings.providers.openai
+  if (!openai) throw new Error("OpenAI test settings are missing")
+  openai.read = false
+  settings.selectedModel = "anthropic:claude-haiku-4-5"
+  setValue(StoreKey.AI_ASSISTANT_SETTINGS, JSON.stringify(settings))
+  finish(
+    Response.json({ error: "Example private runtime detail", position: 4 }),
+  )
+  expect((await flow).success).toBe(false)
+  expect(requests).toHaveLength(1)
+  expect(messages.some(({ role }) => role === "tool")).toBe(false)
 })

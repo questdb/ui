@@ -353,7 +353,7 @@ it("keeps a prepared prompt queued until the replacement socket acknowledges hel
   const text = "Summarize the sample notebook."
   try {
     await sendMessage(text)
-    await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId))
+    await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId, true))
     const second = reconnect()
     await release()
     expect(first.prompts()).toHaveLength(0)
@@ -397,7 +397,7 @@ it.each(["initial model only", "later model change"])(
     const text = "Summarize the sample notebook."
     try {
       await sendMessage(text)
-      await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId))
+      await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId, true))
       expect(first.prompts()).toHaveLength(0)
       act(() => {
         reportReady(first, { model: "mock-default" })
@@ -1016,7 +1016,7 @@ it("keeps the original failed turn if a reconnect starts while Retry prepares", 
   const { build, release, snapshot } = holdSnapshot()
   try {
     await userEvent.click(getByHook("retry-button"))
-    await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId))
+    await waitFor(() => expect(build).toHaveBeenCalledWith(bufferId, true))
     const second = reconnect()
     await release()
     const retry = getByHook("retry-button")

@@ -5,6 +5,7 @@ import {
   persistFailure,
 } from "./notebookSnapshotCleanup"
 import { NotebookToolError } from "./notebookToolError"
+import { notebookToolErrorResult } from "./notebookToolMessages"
 
 describe("dropSnapshotsAfterPersist", () => {
   it("drops the snapshots of deleted and discarded cells once the document write lands", async () => {
@@ -53,5 +54,11 @@ describe("persistFailure", () => {
     expect(error).toBeInstanceOf(NotebookToolError)
     expect(error.code).toBe("persist_failed")
     expect(error.message).toContain("QuotaExceededError")
+    expect(
+      JSON.parse(notebookToolErrorResult(error, false).content),
+    ).toMatchObject({
+      error_code: "persist_failed",
+      message: "The notebook change could not be saved to local storage.",
+    })
   })
 })

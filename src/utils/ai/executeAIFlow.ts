@@ -1,3 +1,5 @@
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
+import { hasLiveAiRead } from "./settings"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentPromptImage } from "../localAgent/protocol"
 import { hasInlineImages, withoutInlineImages } from "./inlineImages"
@@ -63,6 +65,7 @@ import {
   titleFromMessage,
 } from "../localAgent/priorConversation"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { readPermissions } from "../mcp/mcpBridgeStorage"
 
 // Prepended onto every user turn. buffer_id is internal — the AI must never surface it to the user.
 export type NotebookFlowContext = {
@@ -96,9 +99,10 @@ const withPriorConversation = (
   history: ConversationMessage[],
   sessionId: string | undefined,
   currentSQL: string | undefined,
+  canRead: boolean,
 ): string => {
   const prior = sessionId
-    ? priorConversationFor(history, sessionId, currentSQL)
+    ? priorConversationFor(history, sessionId, canRead, currentSQL)
     : null
   return prior ? `${prior}\n\n${message}` : message
 }
@@ -119,20 +123,9 @@ export const buildNotebookFreshness = (
   )
 }
 
-export type WorkspaceInfo = {
-  notebooks: Array<{
-    buffer_id: number
-    label: string
-    archived: boolean
-    bound_to_this_chat?: boolean
-  }>
-  active?: {
-    buffer_id: number
-    label: string
-    kind: "notebook" | "sql" | "metrics" | "other"
-    archived?: boolean
-  }
-}
+import type { WorkspaceInfo } from "./workspaceInfo"
+
+export type { WorkspaceInfo } from "./workspaceInfo"
 
 type BaseFlowConfig = {
   conversationId: ConversationId
@@ -226,6 +219,8 @@ export type AIFlowCallbacks = {
   addMessage: (
     message: Omit<ConversationMessage, "id"> & { id?: string },
   ) => void
+  // Acknowledge the user turn only after any required save and transcript add.
+  onUserMessageAccepted?: () => void
   removeMessages?: (messageIdsToRemove: string[]) => void
   updateMessage: (
     conversationId: string,
@@ -246,6 +241,10 @@ export type AIFlowCallbacks = {
   ) => void
   setIsStreaming: (streaming: boolean) => void
   persistMessages: (conversationId: string) => Promise<void>
+  persistFirstNotebookMessage?: (
+    conversationId: ConversationId,
+    message: ConversationMessage,
+  ) => Promise<boolean>
   updateConversationName?: (
     conversationId: string,
     name: string,
@@ -325,25 +324,49 @@ const isAgentCommandFlow = (
 ): config is ChatFlowConfig & { agentCommand: true } =>
   config.type === "chat" && config.agentCommand === true
 
-export function buildUserMessage(config: AIFlowConfig): AIFlowUserMessage {
+// Whether a turn of this model may read query results. An agent has its own
+// permission, the one the user sets where they connect it; an API model has
+// its provider's.
+export const hasLiveReadForModel = (
+  settings: AiAssistantSettings | undefined,
+  model: string | null,
+): boolean =>
+  model !== null && isLocalAgentModel(model)
+    ? readPermissions().read
+    : hasLiveAiRead(settings, model)
+
+export function buildUserMessage(
+  config: AIFlowConfig,
+  canRead = hasLiveReadForModel(
+    config.aiAssistantSettings,
+    config.settings.model,
+  ),
+): AIFlowUserMessage {
   if (isAgentCommandFlow(config)) {
     return {
       content: config.userMessage,
       displayUserMessage: config.userMessage,
     }
   }
+  const snapshot = config.notebookContext?.snapshot
   const prefix = formatNotebookContextPrefix(
-    config.notebookContext?.snapshot ?? null,
+    snapshot?.status === "ok" && !canRead && !snapshot.read_withheld
+      ? null
+      : (snapshot ?? null),
     config.notebookContext?.digest,
     config.notebookContext?.workspace,
+    canRead,
   )
 
-  const msg = buildFlowSpecificUserMessage(config)
+  const msg = buildFlowSpecificUserMessage(config, canRead)
   if (!prefix) return msg
   return { ...msg, content: `${prefix}${msg.content}` }
 }
 
-function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
+function buildFlowSpecificUserMessage(
+  config: AIFlowConfig,
+  canRead: boolean,
+): AIFlowUserMessage {
   switch (config.type) {
     case "chat": {
       const { userMessage, currentSQL, isFirstMessage } = config
@@ -375,7 +398,7 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
       const suggestion = isLocalAgentModel(config.settings.model)
         ? "\n\nPropose the fixed query with the suggest_query tool, so that the user can accept or reject it."
         : ""
-      if (hasErrorInfo) {
+      if (canRead && hasErrorInfo) {
         return {
           displayType: "fix_request",
           sql: queryText,
@@ -385,7 +408,7 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
       return {
         displayType: "fix_request",
         sql: queryText,
-        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n. Use validate_query tool for getting the error message and position.${suggestion}`,
+        content: `Fix this SQL query:\n\n\`\`\`sql\n${queryText}\n\`\`\`\n\n${canRead ? "Use validate_query to inspect validation diagnostics." : `Use validate_query to check whether the revision is valid. ${READ_DETAILS_WITHHELD}`}${suggestion}`,
       }
     }
 
@@ -402,15 +425,17 @@ function buildFlowSpecificUserMessage(config: AIFlowConfig): AIFlowUserMessage {
 
     case "health_issue":
       return {
-        content: getHealthIssuePrompt({
-          tableName: config.tableName,
-          issue: config.issue,
-          tableDetails: config.tableDetails,
-          diagnosticDetails: config.diagnosticDetails,
-          issueGuidance: config.issueGuidance,
-          monitoringDocs: config.monitoringDocs,
-          trendSamples: config.trendSamples,
-        }),
+        content: canRead
+          ? getHealthIssuePrompt({
+              tableName: config.tableName,
+              issue: config.issue,
+              tableDetails: config.tableDetails,
+              diagnosticDetails: config.diagnosticDetails,
+              issueGuidance: config.issueGuidance,
+              monitoringDocs: config.monitoringDocs,
+              trendSamples: config.trendSamples,
+            })
+          : `Explain how to investigate table health for ${config.tableName}. ${READ_DETAILS_WITHHELD}`,
         displayType: "health_issue_request",
         displayHealthIssueData: {
           tableName: config.tableName,
@@ -594,6 +619,14 @@ export async function executeAIFlow(
   const initialError = dispatchError()
   if (initialError) return { success: false, error: initialError }
 
+  const canRead = hasLiveReadForModel(
+    config.aiAssistantSettings,
+    config.settings.model,
+  )
+  const readAccess: ConversationMessage["readAccess"] = canRead
+    ? "granted"
+    : "restricted"
+
   const isAgentCommand = isAgentCommandFlow(config)
   const capturedDigest = isAgentCommand
     ? undefined
@@ -609,6 +642,7 @@ export async function executeAIFlow(
           },
         }
       : config,
+    canRead,
   )
 
   if (useLastMessage && callbacks.getLastRoundMessages) {
@@ -626,7 +660,10 @@ export async function executeAIFlow(
       typeof lastUserMessage.content === "string" &&
       lastUserMessage.content === userMsg.content &&
       lastAssistantMessage &&
-      !lastAssistantMessage.error
+      !lastAssistantMessage.error &&
+      (canRead ||
+        (lastUserMessage.readAccess === "restricted" &&
+          lastAssistantMessage.readAccess === "restricted"))
     ) {
       capturedDigest?.finish(false)
       return {
@@ -637,8 +674,6 @@ export async function executeAIFlow(
     }
   }
 
-  const flow = ++latestFlow
-  const ownsLiveFlow = () => flow === latestFlow && !abortSignal?.aborted
   const localAgentSessionId = localAgentChannel?.sessionId
   // The turn is part of the agent session's own conversation from the start,
   // whether or not the bridge accepts it: it is never handed to the session
@@ -647,8 +682,10 @@ export async function executeAIFlow(
     localAgentSessionId === undefined
       ? {}
       : { addressedToLocalAgentSessionId: localAgentSessionId }
-  callbacks.addMessage({
+  const message: ConversationMessage = {
+    id: crypto.randomUUID(),
     role: "user",
+    readAccess,
     content: userMsg.content,
     timestamp: Date.now(),
     ...addressedTo,
@@ -666,7 +703,18 @@ export async function executeAIFlow(
     ...(userMsg.displayHealthIssueData && {
       displayHealthIssueData: userMsg.displayHealthIssueData,
     }),
-  })
+  }
+  if (
+    callbacks.persistFirstNotebookMessage &&
+    !(await callbacks.persistFirstNotebookMessage(conversationId, message))
+  ) {
+    capturedDigest?.finish(false)
+    return { success: false }
+  }
+  const flow = ++latestFlow
+  const ownsLiveFlow = () => flow === latestFlow && !abortSignal?.aborted
+  callbacks.addMessage(message)
+  callbacks.onUserMessageAccepted?.()
 
   // Create turn anchor — first assistant message of this turn
   const anchorMessageId = crypto.randomUUID()
@@ -679,6 +727,7 @@ export async function executeAIFlow(
   callbacks.addMessage({
     id: anchorMessageId,
     role: "assistant",
+    readAccess,
     content: null,
     timestamp: Date.now(),
     model: modelLabel,
@@ -850,7 +899,14 @@ export async function executeAIFlow(
       void callbacks.updateConversationName?.(conversationId, title, true)
     }
   } else if (shouldGenerateTitle) {
-    void generateChatTitleIfNeeded(config, userMsg.content, callbacks)
+    const titleInput =
+      config.type === "chat"
+        ? config.userMessage
+        : config.type === "fix" || config.type === "explain"
+          ? config.queryText
+          : undefined
+    if (titleInput)
+      void generateChatTitleIfNeeded(config, titleInput, callbacks)
   }
 
   const appendTranscriptBlock = (
@@ -1041,6 +1097,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: toolResultMessageId,
         role: "tool",
+        readAccess,
         tool_call_id: result.tool_call_id,
         name: result.name,
         content: result.content,
@@ -1067,6 +1124,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: newId,
         role: "assistant",
+        readAccess,
         content: null,
         timestamp: Date.now(),
       })
@@ -1123,6 +1181,7 @@ export async function executeAIFlow(
         callbacks.addMessage({
           id: messageId,
           role: "tool",
+          readAccess,
           tool_call_id: call.id,
           name: call.name,
           content: INTERRUPTED_TOOL_RESULT,
@@ -1175,15 +1234,14 @@ export async function executeAIFlow(
         ? await continueConversation({
             userMessage: userMsg.content,
             // An agent's images stay in the chat, not in what the model reads.
-            conversationHistory: conversationHistory
-              .filter((m) => !m.isCompacted)
-              .map((m) =>
-                m.role === "assistant" &&
-                typeof m.content === "string" &&
-                hasInlineImages(m.content)
-                  ? { ...m, content: withoutInlineImages(m.content) }
-                  : m,
-              ),
+            conversationHistory: conversationHistory.map((m) =>
+              m.role === "assistant" &&
+              typeof m.content === "string" &&
+              hasInlineImages(m.content)
+                ? { ...m, content: withoutInlineImages(m.content) }
+                : m,
+            ),
+            canRead,
             settings: providerSettings,
             modelToolsClient,
             setStatus: setStatusWithHistoryAndResetFlags,
@@ -1203,6 +1261,7 @@ export async function executeAIFlow(
                   config.type === "chat" && !config.isFirstMessage
                     ? config.currentSQL
                     : undefined,
+                  canRead,
                 ),
             images: config.type === "chat" ? config.images : undefined,
             notebookRead: isAgentCommand

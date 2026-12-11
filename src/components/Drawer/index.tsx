@@ -1,6 +1,9 @@
-import React, { useRef } from "react"
+import React, { useRef, useState } from "react"
 import * as RadixDialog from "@radix-ui/react-dialog"
 import { Dialog } from "../Dialog"
+import { useEscapeLayer } from "../../hooks/useEscapeLayer"
+import { FocusOnOpen } from "./focus-on-open"
+import { EscapePriority, isTextFieldWithValue } from "../../utils/escapeKey"
 import styled, { css } from "styled-components"
 import { useSelector, useDispatch } from "react-redux"
 import { selectors, actions } from "../../store"
@@ -55,7 +58,7 @@ const animateHide = css`
   }
 `
 
-const DrawerContent = styled(RadixDialog.Content).attrs({ forceMount: true })<{
+const drawerContentStyles = css<{
   width?: string
   mode: DrawerProps["mode"]
 }>`
@@ -92,6 +95,23 @@ const DrawerContent = styled(RadixDialog.Content).attrs({ forceMount: true })<{
   `};
 `
 
+const DrawerContent = styled(RadixDialog.Content).attrs({ forceMount: true })`
+  ${drawerContentStyles}
+`
+
+// A docked panel is not a dismissable overlay: it is an ambient Escape layer
+// (utils/escapeKey.ts), closed only by an Escape that nothing inside or in
+// front of it claimed. Radix's capture-phase listener would run first.
+const SideDrawerContent = styled.div`
+  ${drawerContentStyles}
+
+  &:focus {
+    outline: none;
+  }
+`
+
+let sideDrawerSeq = 0
+
 export const StyledClose = styled(IconButton).attrs({
   label: "Close",
   variant: "ghost",
@@ -124,11 +144,6 @@ const TitleWrapper = styled.div`
   flex: 1;
   min-width: 0;
 `
-
-const isTextFieldWithValue = (target: EventTarget | null) =>
-  (target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement) &&
-  target.value.length > 0
 
 export const Drawer = ({
   mode = "modal",
@@ -163,32 +178,53 @@ export const Drawer = ({
   const showNavigation = mode === "side" && (canGoBack || canGoForward)
 
   const contentRef = useRef<HTMLDivElement>(null)
+  const sideContentRef = useRef<HTMLDivElement>(null)
+  // Radix's trigger points `aria-controls` at its own content element, which
+  // a side panel does not render; it must name the panel instead.
+  const [sideContentId] = useState(() => `side-drawer-${++sideDrawerSeq}`)
+
+  // A card waiting on the user (an agent's question) takes Escape pressed in
+  // the drawer or with focus nowhere: Escape closes the card, not the drawer.
+  const sendEscapeToClaim = (
+    content: HTMLElement | null,
+    target: EventTarget | null,
+  ) => {
+    const fromHere =
+      target instanceof Node &&
+      (target === document.body || !!content?.contains(target))
+    const claim = fromHere
+      ? content?.querySelector(`[${DRAWER_ESCAPE_CLAIM}]`)
+      : null
+    if (!claim) return false
+    claim.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
+    return true
+  }
+
+  useEscapeLayer(mode === "side" && !!open, {
+    priority: EscapePriority.sidePanel,
+    scope: () => sideContentRef.current,
+    onEscape: (event) => {
+      if (sendEscapeToClaim(sideContentRef.current, event.target)) return true
+      if (!closeOnEscape || !onDismiss) return false
+      onDismiss()
+      return true
+    },
+  })
 
   // A text field with content or a control that explicitly handles Escape
   // gets to handle it before the drawer closes. Then a card waiting on the
-  // user (an agent's question) takes it: Escape closes the card, not the
-  // drawer.
+  // user takes it.
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     const ownsEscape =
       event.target instanceof HTMLElement &&
       event.target.hasAttribute("data-drawer-owns-escape")
-    if (ownsEscape || isTextFieldWithValue(event.target)) {
-      event.preventDefault()
-      return
-    }
-    const content = contentRef.current
-    const fromHere =
-      event.target instanceof Node &&
-      (event.target === document.body || !!content?.contains(event.target))
-    const claim = fromHere
-      ? content?.querySelector(`[${DRAWER_ESCAPE_CLAIM}]`)
-      : null
-    if (claim) {
-      event.preventDefault()
-      claim.dispatchEvent(new CustomEvent(DRAWER_ESCAPE_EVENT))
-      return
-    }
-    if (!closeOnEscape || !onDismiss) {
+    if (
+      ownsEscape ||
+      isTextFieldWithValue(event.target) ||
+      sendEscapeToClaim(contentRef.current, event.target) ||
+      !closeOnEscape ||
+      !onDismiss
+    ) {
       event.preventDefault()
       return
     }
@@ -243,13 +279,42 @@ export const Drawer = ({
       title
     )
 
+  const contents = (
+    <>
+      <RadixDialog.Title asChild>
+        <span style={{ display: "none" }}>
+          {typeof title === "string" ? title : "Drawer"}
+        </span>
+      </RadixDialog.Title>
+      {(title || withCloseButton) && (
+        <Panel.Header
+          title={titleWithNavigation}
+          afterTitle={afterTitle}
+          titleColor={titleColor}
+          {...(withCloseButton && {
+            afterTitle: (
+              <AfterTitleContainer>
+                {afterTitle}
+                {closeControl}
+              </AfterTitleContainer>
+            ),
+          })}
+        />
+      )}
+      {children}
+    </>
+  )
+
   return (
     <Dialog.Root
       onOpenChange={onOpenChange}
       open={open}
       modal={mode === "modal"}
     >
-      <RadixDialog.Trigger asChild>
+      <RadixDialog.Trigger
+        asChild
+        {...(mode === "side" && { "aria-controls": sideContentId })}
+      >
         <ForwardRef>{trigger}</ForwardRef>
       </RadixDialog.Trigger>
       <RadixDialog.Portal
@@ -262,44 +327,37 @@ export const Drawer = ({
             <Overlay primitive={RadixDialog.Overlay} />
           </ForwardRef>
         )}
-        <DrawerContent
-          ref={contentRef}
-          aria-describedby={undefined}
-          data-hook={dataHook}
-          mode={mode}
-          width={width}
-          {...(onDismiss && {
-            onEscapeKeyDown: closeOnEscape ? handleEscapeKeyDown : undefined,
-            onInteractOutside: closeOnOverlayClick ? onDismiss : undefined,
-          })}
-          {...(mode === "side" && {
-            onInteractOutside: (e) => e.preventDefault(),
-            onEscapeKeyDown: handleEscapeKeyDown,
-            onPointerDownOutside: (e) => e.preventDefault(),
-          })}
-        >
-          <RadixDialog.Title asChild>
-            <span style={{ display: "none" }}>
-              {typeof title === "string" ? title : "Drawer"}
-            </span>
-          </RadixDialog.Title>
-          {(title || withCloseButton) && (
-            <Panel.Header
-              title={titleWithNavigation}
-              afterTitle={afterTitle}
-              titleColor={titleColor}
-              {...(withCloseButton && {
-                afterTitle: (
-                  <AfterTitleContainer>
-                    {afterTitle}
-                    {closeControl}
-                  </AfterTitleContainer>
-                ),
-              })}
-            />
-          )}
-          {children}
-        </DrawerContent>
+        {mode === "side" ? (
+          <SideDrawerContent
+            ref={sideContentRef}
+            id={sideContentId}
+            // Focusable, so a click on plain text inside the panel keeps
+            // focus (and Escape) in the panel instead of moving it to body.
+            tabIndex={-1}
+            role="dialog"
+            aria-label={typeof title === "string" ? title : "Drawer"}
+            data-hook={dataHook}
+            mode={mode}
+            width={width}
+          >
+            {contents}
+            <FocusOnOpen container={sideContentRef} />
+          </SideDrawerContent>
+        ) : (
+          <DrawerContent
+            ref={contentRef}
+            aria-describedby={undefined}
+            data-hook={dataHook}
+            mode={mode}
+            width={width}
+            {...(onDismiss && {
+              onEscapeKeyDown: closeOnEscape ? handleEscapeKeyDown : undefined,
+              onInteractOutside: closeOnOverlayClick ? onDismiss : undefined,
+            })}
+          >
+            {contents}
+          </DrawerContent>
+        )}
       </RadixDialog.Portal>
     </Dialog.Root>
   )

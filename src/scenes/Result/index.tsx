@@ -26,6 +26,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react"
@@ -41,6 +42,7 @@ import { ArrowDownS } from "../../components/icons"
 import {
   Box,
   Button,
+  IconButton,
   PaneContent,
   PaneWrapper,
   PopperToggle,
@@ -52,7 +54,6 @@ import {
 import { actions, selectors } from "../../store"
 import { color, ErrorResult } from "../../utils"
 import * as QuestDB from "../../utils/questdb"
-import { ResultViewMode } from "scenes/Console/types"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { isSessionEnded } from "../../modules/OAuth2/session"
@@ -71,7 +72,14 @@ import {
   type ResultGridAdapterHandle,
 } from "./ResultGridAdapter"
 import { type PaginationFn } from "./usePagedDataSource"
-import { ResultChart } from "./ResultChart"
+import { NotebookTransferActions } from "./NotebookTransferActions"
+import {
+  ResultToolbarAction,
+  resultActionDensity,
+  type ResultActionDensity,
+} from "./ResultToolbarAction"
+import { toTransferResult } from "../../utils/notebooks/notebookTransfer"
+import type { NotebookTransferRequest } from "../../hooks/useNotebookTransfer"
 
 const Root = styled.div`
   display: flex;
@@ -116,6 +124,7 @@ const ResultCountBadge = styled.span`
   font-weight: 400;
   line-height: 1.56rem;
   white-space: nowrap;
+  margin-right: auto;
 `
 
 const ResultCount = styled.span`
@@ -137,17 +146,13 @@ const StyledPrimaryToggleButton = styled(PrimaryToggleButton).attrs({
   && {
     height: ${TOOLBAR_CONTROL_HEIGHT};
     min-height: ${TOOLBAR_CONTROL_HEIGHT};
-    width: auto;
+    width: ${TOOLBAR_CONTROL_HEIGHT};
     min-width: ${TOOLBAR_CONTROL_HEIGHT};
-    padding: 0 1.2rem;
+    padding: 0;
   }
 `
 
-const DownloadButton = styled(Button)`
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0 1rem;
+const DownloadButton = styled(ResultToolbarAction)`
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 `
@@ -174,19 +179,58 @@ const DownloadMenuItem = styled(Button)`
   padding: 0 1rem;
 `
 
-const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
+const Result = ({ canRerun }: { canRerun: boolean }) => {
   const { quest } = useContext(QuestContext)
   const [count, setCount] = useState<number | undefined>()
   const result = useSelector(selectors.query.getResult)
+  const resultSource = useSelector(selectors.query.getResultSource)
+  const showMonitor = useSelector(selectors.query.getResultHasRepeatedExecution)
   const running = useSelector(selectors.query.getRunning)
   const { active: activeQueryExecution } = useQueryExecutionState()
   const gridRef = useRef<ResultGridAdapterHandle | null>(null)
   const resultActionsRef = useRef<HTMLDivElement | null>(null)
+  // Store only the density so a splitter drag updates the result view at breakpoints.
+  const [actionDensity, setActionDensity] =
+    useState<ResultActionDensity>("icon")
+  useLayoutEffect(() => {
+    const toolbar = resultActionsRef.current
+    if (!toolbar) return
+    const rootFontSize =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 10
+    const measure = (width: number) =>
+      setActionDensity(resultActionDensity(width / rootFontSize))
+    // Size the action before the first paint, so it doesn't swap its
+    // element when the observer reports.
+    const style = getComputedStyle(toolbar)
+    measure(
+      toolbar.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight),
+    )
+    const observer = new ResizeObserver(([entry]) =>
+      measure(entry.contentRect.width),
+    )
+    observer.observe(toolbar)
+    return () => observer.disconnect()
+  }, [])
   const runningRef = useRef(running)
   const [gridFrozenColumns, setGridFrozenColumns] = useState<number>(0)
   const [gridHasSelection, setGridHasSelection] = useState<boolean>(false)
   const [downloadMenuActive, setDownloadMenuActive] = useState<boolean>(false)
   const dispatch = useDispatch()
+  const transferRequest: NotebookTransferRequest | undefined =
+    result?.type === QuestDB.Type.DQL && resultSource
+      ? {
+          queries: [
+            {
+              sql: result.query,
+              result: toTransferResult(result, resultSource.fetchedAt),
+            },
+          ],
+          source: "result_grid",
+          sourceBufferId: resultSource.bufferId,
+        }
+      : undefined
 
   // On a failed fetch it surfaces a notification and never calls the renderer,
   // leaving the failing page unloaded.
@@ -242,7 +286,8 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     {
       tooltipText: "Copy current page to Markdown",
       trigger: (
-        <Button
+        <IconButton
+          label="Copy current page to Markdown"
           data-hook="grid-toolbar-markdown"
           variant="ghost"
           onClick={() => {
@@ -256,7 +301,7 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           }}
         >
           {isCopied ? <Check size="18px" /> : <Markdown size="18px" />}
-        </Button>
+        </IconButton>
       ),
     },
     {
@@ -280,7 +325,8 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     {
       tooltipText: "Move selected column to the front",
       trigger: (
-        <Button
+        <IconButton
+          label="Move selected column to the front"
           data-hook="grid-toolbar-move-front"
           variant="ghost"
           disabled={!gridHasSelection}
@@ -292,13 +338,14 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           }}
         >
           <MoveColumnToFront size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
     {
       tooltipText: "Reset grid layout",
       trigger: (
-        <Button
+        <IconButton
+          label="Reset grid layout"
           data-hook="grid-toolbar-reset"
           variant="ghost"
           // Keep the grid's keyboard focus and cell selection on the action.
@@ -309,26 +356,30 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           }}
         >
           <ResetGrid size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
     {
       tooltipText: "Re-run query",
       trigger: (
-        <Button
+        <IconButton
+          label="Re-run query"
           data-hook="grid-toolbar-refresh"
           variant="ghost"
-          disabled={activeQueryExecution !== null}
+          disabled={!canRerun || activeQueryExecution !== null}
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_REFRESH)
             const sql = gridRef.current?.getSQL()
             if (sql) {
-              eventBus.publish(EventType.MSG_QUERY_EXEC, { q: sql })
+              eventBus.publish(EventType.MSG_QUERY_EXEC, {
+                q: sql,
+                sourceBufferId: resultSource?.bufferId,
+              })
             }
           }}
         >
           <ArrowClockwiseIcon size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
   ]
@@ -355,16 +406,10 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     downloadQueryResult(sql, format)
   }
 
-  const focusResultActions = () => {
-    resultActionsRef.current
-      ?.querySelector<HTMLButtonElement>("button")
-      ?.focus()
-  }
-
   return (
     <Root>
       <Wrapper>
-        <Actions ref={resultActionsRef}>
+        <Actions ref={resultActionsRef} data-hook="result-toolbar">
           {count !== undefined && (
             <ResultCountBadge
               aria-label={`${count.toLocaleString()} ${count === 1 ? "row" : "rows"}`}
@@ -373,31 +418,33 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
               {count === 1 ? "row" : "rows"}
             </ResultCountBadge>
           )}
-          {viewMode === "grid" &&
-            gridActions.map((action) => (
-              <Tooltip
-                key={action.tooltipText}
-                delay={350}
-                placement="bottom"
-                content={action.tooltipText}
-              >
-                {React.cloneElement(action.trigger, {
-                  "aria-label": action.tooltipText,
-                })}
-              </Tooltip>
-            ))}
+          {gridActions.map((action) => (
+            <Tooltip
+              key={action.tooltipText}
+              delay={350}
+              placement="bottom"
+              content={action.tooltipText}
+            >
+              {React.cloneElement(action.trigger, {
+                "aria-label": action.tooltipText,
+              })}
+            </Tooltip>
+          ))}
 
+          <NotebookTransferActions
+            request={transferRequest}
+            showMonitor={showMonitor}
+            density={actionDensity}
+          />
           <Box gap="0">
             <DownloadButton
-              variant="secondary"
+              density={actionDensity}
+              label="Download as Parquet"
+              compactLabel="Parquet"
+              icon={<Download2 height="18px" width="18px" />}
               data-hook="download-parquet-button"
               onClick={() => handleDownload("parquet")}
-            >
-              <Box align="center" gap="0.5rem" style={{ lineHeight: "1.285" }}>
-                <Download2 height="18px" width="18px" />
-                Download as Parquet
-              </Box>
-            </DownloadButton>
+            />
             <PopperToggle
               active={downloadMenuActive}
               onToggle={setDownloadMenuActive}
@@ -440,17 +487,10 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           <ResultGridAdapter
             ref={gridRef}
             result={dqlResult}
-            visible={viewMode === "grid"}
             paginationFn={paginationFn}
             onSelectionChange={setGridHasSelection}
             onYieldFocus={handleYieldFocus}
             onFrozenColumnsChange={setGridFrozenColumns}
-          />
-
-          <ResultChart
-            result={dqlResult}
-            visible={viewMode === "chart"}
-            onResetZoomFocus={focusResultActions}
           />
         </Content>
       </Wrapper>

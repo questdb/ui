@@ -332,12 +332,12 @@ export const hasSchemaAccess = (settings: AiAssistantSettings): boolean => {
 
 export const getAiPermissions = (
   settings: AiAssistantSettings,
+  boundProvider?: ProviderId,
 ): Permissions => {
   const selectedModel = getSelectedModel(settings)
-  if (!selectedModel) {
-    return { grantSchemaAccess: false, read: false, write: false }
-  }
-  const provider = providerForModel(selectedModel, settings)
+  const provider =
+    boundProvider ??
+    (selectedModel && providerForModel(selectedModel, settings))
   if (!provider) {
     return { grantSchemaAccess: false, read: false, write: false }
   }
@@ -370,7 +370,22 @@ export const readLiveAiAssistantSettings = (): AiAssistantSettings | null => {
   }
 }
 
-export const readLiveAiPermissions = (fallback: Permissions): Permissions => {
+export const readLiveAiPermissions = (
+  fallback: Permissions,
+  boundProvider?: ProviderId,
+): Permissions => {
   const live = readLiveAiAssistantSettings()
-  return live ? getAiPermissions(live) : fallback
+  return live ? getAiPermissions(live, boundProvider) : fallback
+}
+
+/** Bind a prompt to the selected model for that request, even if the UI switches. */
+export const hasLiveAiRead = (
+  settings: AiAssistantSettings | undefined,
+  model: string | null,
+): boolean => {
+  if (!settings || !model) return false
+  const provider = providerForModel(model, settings)
+  if (!provider) return false
+  const configured = getAiPermissions(settings, provider)
+  return configured.read && readLiveAiPermissions(configured, provider).read
 }

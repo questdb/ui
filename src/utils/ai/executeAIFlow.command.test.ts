@@ -143,9 +143,9 @@ const runTurn = (
       notebookContext: {
         snapshot: null,
         digest: undefined,
-        workspace: { active: null, notebooks: [] },
+        workspace: { tabs: [] },
         readSeq: 0,
-      } as never,
+      },
     }),
     onAgentReply,
   )

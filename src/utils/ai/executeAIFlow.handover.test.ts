@@ -13,11 +13,15 @@ import {
 } from "../localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import { priorConversationFor } from "../localAgent/priorConversation"
+import { writePermissions } from "../mcp/mcpBridgeStorage"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import {
   type AIFlowCallbacks,
   type AIFlowConfig,
   createChatFlowConfig,
+  createFixFlowConfig,
+  createHealthIssueFlowConfig,
   createSchemaExplainFlowConfig,
   executeAIFlow,
 } from "./executeAIFlow"
@@ -60,7 +64,24 @@ afterEach(() => {
   }
   channel = null
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
+
+// The permission the user gave the connected agent, as the console stores it.
+const giveAgentRead = (read: boolean) => {
+  const stored = new Map<string, string>()
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  })
+  writePermissions({ grantSchemaAccess: true, read, write: false })
+}
+
+const promptText = (agent: ReturnType<typeof connectAgent>) =>
+  agent
+    .lastPrompt()
+    .prompt.map((block) => (block.type === "text" ? block.text : ""))
+    .join("")
 
 // The bridge: it records what the console writes, and fails to write a prompt
 // once `dropPrompts` is set.
@@ -282,8 +303,106 @@ it.each<{
 
     // Then the agent's next prompt carries the earlier history while the
     // agent has not read it, and never the agent's own turns
-    expect(priorConversationFor(chat.messages, agent.channel.sessionId)).toBe(
-      readHistory ? null : apiHandOver,
-    )
+    expect(
+      priorConversationFor(chat.messages, agent.channel.sessionId, true),
+    ).toBe(readHistory ? null : apiHandOver)
+  },
+)
+
+it("hands an agent without Read no answer a model gave with Read, and marks its own turn as run without Read", async () => {
+  // Given a chat a model answered with Read, and an agent whose Read is off
+  giveAgentRead(false)
+  const agent = connectAgent()
+  const chat = chatOf(
+    apiTurns.map((turn) => ({ ...turn, readAccess: "granted" as const })),
+  )
+
+  // When the user sends the agent a message
+  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+
+  // Then the prompt says the earlier turns were withheld instead of carrying them
+  expect(promptText(agent)).toBe(
+    "Earlier conversation context was withheld because Read permission is off.\n\nCount trades",
+  )
+  expect(
+    chat.messages.slice(apiTurns.length).map(({ role, readAccess }) => ({
+      role,
+      readAccess,
+    })),
+  ).toEqual([
+    { role: "user", readAccess: "restricted" },
+    { role: "assistant", readAccess: "restricted" },
+  ])
+})
+
+// The quick actions whose prompt carries what only Read shows: the error of a
+// failed query, and a table's health readings.
+const diagnosticActions = [
+  {
+    action: "Fix query",
+    diagnostic: "Invalid column: pric",
+    config: () =>
+      createFixFlowConfig({
+        conversationId: CONVERSATION_ID,
+        settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+        localAgentChannel: channel,
+        questClient: {} as never,
+        hasSchemaAccess: true,
+        queryText: "SELECT pric FROM trades",
+        errorMessage: "Invalid column: pric",
+      }),
+  },
+  {
+    action: "Ask AI about a table health issue",
+    diagnostic: "Small transactions",
+    config: () =>
+      createHealthIssueFlowConfig({
+        conversationId: CONVERSATION_ID,
+        settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+        localAgentChannel: channel,
+        questClient: {} as never,
+        hasSchemaAccess: true,
+        tableName: "trades",
+        issue: {
+          id: "small-transactions",
+          field: "wal_tx_size_p90",
+          message: "Small transactions",
+          currentValue: "50",
+          severity: "warning",
+        },
+        tableDetails: "wal_tx_size_p90: 50",
+        monitoringDocs: "Batch rows to increase transaction size.",
+      }),
+  },
+]
+
+it.each(
+  diagnosticActions.flatMap((quickAction) =>
+    (
+      [
+        { read: true, readAccess: "granted" },
+        { read: false, readAccess: "restricted" },
+      ] as const
+    ).map((permission) => ({ ...quickAction, ...permission })),
+  ),
+)(
+  "sends an agent the diagnostics of $action only with its own Read permission (Read: $read), whatever an API provider is allowed",
+  async ({ config, diagnostic, read, readAccess }) => {
+    // Given no API provider with Read, and the agent's own Read permission
+    giveAgentRead(read)
+    const agent = connectAgent()
+    const chat = chatOf([])
+
+    // When the user starts the quick action on the agent
+    await answered(agent, chat, config(), COMPLETED)
+
+    // Then the prompt carries the diagnostics only with Read, and the turn is
+    // marked with the permission it ran under
+    expect(promptText(agent).includes(diagnostic)).toBe(read)
+    expect(promptText(agent).includes(READ_DETAILS_WITHHELD)).toBe(!read)
+    expect(chat.messages.map((message) => message.readAccess)).toEqual([
+      readAccess,
+      readAccess,
+    ])
   },
 )

@@ -20,6 +20,10 @@ import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
 import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
+import {
+  useFullscreen,
+  useRevealSelectedPanel,
+} from "../../scenes/Layout/fullscreen"
 
 const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
   const theme = useTheme()
@@ -249,6 +253,11 @@ export const AIStatusIndicator: React.FC = () => {
   const pendingQuestion = useLocalAgent()?.questions[0]
   const viewChatId =
     pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
+  // Fullscreen hides the indicator with the console chrome, and the chat with
+  // it. Only a question that waits for the user still shows.
+  const fullscreen = useFullscreen()
+  const revealSelectedPanel = useRevealSelectedPanel()
+  const chatSelected = activeSidebar?.type === "aiChat"
 
   const operationSections = useMemo(
     () => buildOperationSections(currentOperation, status, true),
@@ -303,7 +312,7 @@ export const AIStatusIndicator: React.FC = () => {
     !currentOperation ||
     currentOperation.length === 0 ||
     isClosed ||
-    activeSidebar?.type === "aiChat"
+    (fullscreen ? !pendingQuestion : chatSelected)
   ) {
     return null
   }
@@ -362,7 +371,11 @@ export const AIStatusIndicator: React.FC = () => {
           )}
           {viewChatId && (
             <ViewChatButton
-              onClick={() => openChatWindow(viewChatId)}
+              onClick={() => {
+                // A chat opened before Fullscreen is still the selected panel.
+                if (chatSelected) revealSelectedPanel?.()
+                void openChatWindow(viewChatId)
+              }}
               data-hook="ai-status-view-chat"
             >
               View chat

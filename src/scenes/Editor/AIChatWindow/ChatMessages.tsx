@@ -503,7 +503,7 @@ export type OpenInEditorContent =
   | { type: "diff"; original: string; modified: string }
   | { type: "code"; value: string }
 
-type ChatMessagesProps = {
+export type ChatMessagesProps = {
   messages: ConversationMessage[]
   // What the console commands the user ran did, like /model.
   commandNotes?: CommandNoteEntry[]

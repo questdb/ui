@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest"
 import {
+  drawProblems,
+  oldestPlottedFetchTime,
   resolveDraw,
   resultMatchesQueries,
   resultsEquivalent,
@@ -11,7 +13,7 @@ import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
 import type { CellResult, SingleQueryResult } from "../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import type { ChartConfig } from "../CellChart/chartTypes"
-import { buildEchartsOption } from "../CellChart/buildEchartsOption"
+import { statementKeysFor } from "../statementIdentity"
 
 const dql = (
   columns: ColumnDefinition[],
@@ -44,6 +46,29 @@ const cellResult = (queries: string[]): CellResult => ({
   })),
   activeResultIndex: 0,
   timestamp: 0,
+})
+
+it("dates the chart from the oldest plotted result, counting only successful verifications", () => {
+  // Given three results, the oldest of which isn't plotted.
+  const queries = ["SELECT 1", "SELECT 2", "SELECT 3"]
+  const frame = cellResult(queries)
+  frame.results = frame.results.map((result, i) => ({
+    ...result,
+    fetchedAt: [1000, 2000, 3000][i],
+  }))
+  const [first, second] = statementKeysFor(queries)
+  // When an unchanged poll verifies the first plotted result only.
+  const verifiedAt = new Map([
+    [first, 6000],
+    [second, 4000],
+  ])
+  // Then its newer stamp doesn't make the other plotted result look fresh.
+  expect(oldestPlottedFetchTime(frame, queries, [1, 2], verifiedAt)).toBe(3000)
+  expect(oldestPlottedFetchTime(frame, queries, [0, 1], verifiedAt)).toBe(4000)
+  expect(oldestPlottedFetchTime(frame, queries, [], verifiedAt)).toBeUndefined()
+  expect(
+    oldestPlottedFetchTime(frame, queries, [3], verifiedAt),
+  ).toBeUndefined()
 })
 
 describe("successResults", () => {
@@ -315,37 +340,6 @@ describe("resolveDraw — unresolved statements use a null slot, not an inert co
     expect(effectiveConfig.queries[1]).not.toBeNull()
   })
 
-  it("keeps a left line off the right axis while the left query has no rows", () => {
-    const statements = ["SELECT ts, price FROM a", "SELECT ts, rsi FROM b"]
-    const config: ChartConfig = {
-      xColumn: "ts",
-      queries: [
-        { type: "line", yColumns: ["price"] },
-        { type: "line", yColumns: ["rsi"], axis: "right" },
-      ],
-      referenceLines: [{ value: 150, label: "Price target" }],
-    }
-    const rsi = dql(
-      [
-        { name: "ts", type: "TIMESTAMP" },
-        { name: "rsi", type: "DOUBLE" },
-      ],
-      [[1000, 40]],
-      statements[1],
-    )
-    const resolution = resolveDraw(
-      statements,
-      [{ ...rsi, statementIndex: 1 }],
-      config,
-    )
-    expect(resolution.chart.leftAxisConfigured).toBe(true)
-    const series = buildEchartsOption(
-      resolution.chart,
-      resolution.renderQueries,
-    ).series as { id?: string }[]
-    expect(series.map(({ id }) => id)).not.toContain("reference-lines-1")
-  })
-
   it("still plots the first legacy result when its saved line is disabled", () => {
     const statements = ["SELECT ts, price FROM a", "SELECT ts, price FROM b"]
     const saved: ChartConfig = {
@@ -387,6 +381,36 @@ describe("resolveDraw — unresolved statements use a null slot, not an inert co
     // Inference ran for slot 0 (yColumns populated) — not a blank render.
     expect(q0?.yColumns).toEqual(["price"])
   })
+})
+
+it("shares a categorical axis between inferred identifier and text queries", () => {
+  // Given a UUID dimension and a string dimension in two enabled queries.
+  const result = (query: string, type: string, dimension: string) =>
+    dql(
+      [
+        { name: "dimension", type },
+        { name: "price", type: "DOUBLE" },
+      ],
+      [
+        [dimension, 1],
+        [dimension, 2],
+      ],
+      query,
+    )
+  const results = [
+    result("q1", "UUID", "00000000-0000-0000-0000-000000000001"),
+    result("q2", "STRING", "station"),
+  ]
+  const saved: ChartConfig = {
+    xColumn: null,
+    queries: [null, { type: "bar", yColumns: ["price"] }],
+  }
+
+  // When drawing both queries, the first uses its auto-inferred axis.
+  const { renderQueries } = resolveDraw(["q1", "q2"], results, saved)
+
+  // Then both contribute their measures on the shared categorical axis.
+  expect(renderQueries.map(({ index }) => index)).toEqual([0, 1])
 })
 
 describe("toExecResult", () => {
@@ -518,7 +542,7 @@ describe("toChartResult", () => {
         { type: "bar", yColumns: ["price"] },
       ],
     })
-    expect(resolved.tabs.map((tab) => tab.label)).toEqual(["Q2"])
+    expect(resolved.tabs.map((tab) => tab.label)).toEqual(["Query 2"])
     expect(resolved.renderQueries).toEqual([
       expect.objectContaining({
         index: 1,
@@ -553,6 +577,53 @@ describe("toChartResult", () => {
 })
 
 describe("resolveDraw — partition on the x column", () => {
+  it("preserves saved series, partition and colors across a temporary schema change", () => {
+    const saved: ChartConfig = {
+      xColumn: "x",
+      queries: [
+        {
+          type: "line",
+          yColumns: ["reading", "missing_value"],
+          partitionByColumn: "desk",
+          seriesColors: [{ column: "missing_value", color: "purple" }],
+          categoryColors: [
+            { column: "desk", metric: "reading", value: "A", color: "teal" },
+          ],
+        },
+      ],
+    }
+    const renamed = dql(
+      [
+        { name: "renamed_desk", type: "SYMBOL" },
+        { name: "reading", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+      ],
+      [["A", 10, "start"]],
+    )
+    const draft = resolveDraw(["q"], [renamed], saved)
+    expect(draft.renderQueries[0].yColumns).toEqual(["reading"])
+    expect(draft.renderQueries[0].partitionByColumn).toBeUndefined()
+    expect(draft.effectiveConfig.queries).toEqual(saved.queries)
+    expect(
+      drawProblems(draft, saved).map((problem) => problem.message),
+    ).toEqual([
+      expect.stringContaining('partition column "desk"'),
+      expect.stringContaining('column "missing_value"'),
+    ])
+    const restored = dql(
+      [
+        { name: "reading", type: "DOUBLE" },
+        { name: "missing_value", type: "DOUBLE" },
+        { name: "x", type: "SYMBOL" },
+        { name: "desk", type: "SYMBOL" },
+      ],
+      [[10, 20, "start", "A"]],
+    )
+    const next = resolveDraw(["q"], [restored], draft.effectiveConfig)
+    expect(next.renderQueries[0]).toMatchObject(saved.queries[0]!)
+    expect(drawProblems(next, saved)).toEqual([])
+  })
+
   it("drops a partition that repeats the x column", () => {
     // Given one row per symbol, charted with x = symbol and partitioned by symbol
     const statement =
@@ -584,4 +655,86 @@ describe("resolveDraw — partition on the x column", () => {
     expect(renderQueries[0].partitionByColumn).toBeUndefined()
     expect(effectiveConfig.queries[0]?.partitionByColumn).toBeUndefined()
   })
+})
+
+describe("resolveDraw events", () => {
+  it("leaves out an events statement the user excluded from the chart", () => {
+    // Given a series and an events statement switched off
+    const series = dql(
+      [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "v", type: "DOUBLE" },
+      ],
+      [["2026-01-01T00:00:00.000000Z", 1]],
+      "a",
+    )
+    const deploys = dql(
+      [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "note", type: "STRING" },
+      ],
+      [["2026-01-01T00:00:00.000000Z", "deploy"]],
+      "b",
+    )
+    const config: ChartConfig = {
+      xColumn: "ts",
+      queries: [
+        { type: "line", yColumns: ["v"] },
+        { type: "events", yColumns: [], enabled: false },
+      ],
+    }
+
+    // When
+    const on = resolveDraw(["a", "b"], [series, deploys], {
+      ...config,
+      queries: [config.queries[0], { type: "events", yColumns: [] }],
+    })
+    const off = resolveDraw(["a", "b"], [series, deploys], config)
+
+    // Then
+    expect(on.chart.events).toHaveLength(1)
+    expect(off.chart.events).toBeUndefined()
+  })
+})
+
+it("draws a standalone Q3 without compacting duplicate or empty query results", () => {
+  // Given two identical SQL statements with one empty result and an unrelated Q2
+  const queries = ["select x", "select y", "select x"]
+  const columns = [
+    { name: "label", type: "SYMBOL" },
+    { name: "v", type: "INT" },
+  ]
+  const frame = toChartResult(
+    {
+      results: queries.map((query, i) => ({
+        type: "dql" as const,
+        query,
+        columns,
+        dataset: i === 0 ? [] : [["item", i]],
+        count: i === 0 ? 0 : 1,
+      })),
+      activeResultIndex: 0,
+      timestamp: 0,
+    },
+    queries,
+  )
+  if (frame.kind !== "settled") throw new Error("expected settled frame")
+  // When Q3 alone supplies a pie
+  const config: ChartConfig = {
+    singleQuery: 2,
+    xColumn: "label",
+    queries: [null, null, { type: "pie", yColumns: ["v"] }],
+  }
+  const resolved = resolveDraw(queries, frame.results, config)
+  // Then Q2 is excluded and Q3's slices retain their original source
+  expect(
+    resolved.renderQueries.map((q) => [q.index, q.type, q.dataset]),
+  ).toEqual([[2, "pie", [["item", 2]]]])
+  expect(
+    resolveDraw(
+      queries,
+      frame.results.filter((r) => r.statementIndex !== 2),
+      config,
+    ).renderQueries,
+  ).toEqual([])
 })

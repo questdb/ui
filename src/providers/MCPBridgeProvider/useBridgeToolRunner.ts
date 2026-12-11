@@ -6,7 +6,10 @@ import { createModelToolsClient } from "../../utils/ai/aiAssistant"
 import { useEditor } from "../EditorProvider"
 import { useAIConversationActions } from "../AIConversationProvider"
 import type { MetaToolContext } from "../../utils/mcp/metaResolvers"
-import type { WorkspaceInfo } from "../../utils/ai/executeAIFlow"
+import {
+  buildWorkspaceInfo,
+  type WorkspaceInfo,
+} from "../../utils/ai/workspaceInfo"
 import type {
   ConversationId,
   UserActionDigest,
@@ -17,7 +20,7 @@ export const useBridgeToolRunner = (
 ) => {
   const { quest } = useContext(QuestContext)
   const tables = useSelector(selectors.query.getTables)
-  const { activeBuffer, buffers } = useEditor()
+  const { buffers, getActiveBuffer } = useEditor()
   const { bindConversationToNotebook } = useAIConversationActions()
 
   // A chat agent's call names its chat, and a notebook it creates binds that
@@ -31,53 +34,26 @@ export const useBridgeToolRunner = (
     [quest, tables, bindConversationToNotebook],
   )
 
-  const workspace: WorkspaceInfo | null = useMemo(() => {
-    const notebooks = buffers
-      .filter((b) => !!b.notebookViewState && typeof b.id === "number")
-      .map((b) => ({
-        buffer_id: b.id as number,
-        label: b.label,
-        archived: !!b.archived,
-      }))
-    if (notebooks.length === 0 && typeof activeBuffer.id !== "number") {
-      return null
-    }
-    return {
-      notebooks,
-      ...(typeof activeBuffer.id === "number"
-        ? {
-            active: {
-              buffer_id: activeBuffer.id,
-              label: activeBuffer.label,
-              kind: activeBuffer.notebookViewState
-                ? ("notebook" as const)
-                : activeBuffer.metricsViewState
-                  ? ("metrics" as const)
-                  : activeBuffer.editorViewState
-                    ? ("sql" as const)
-                    : ("other" as const),
-              archived: !!activeBuffer.archived,
-            },
-          }
-        : {}),
-    }
-  }, [buffers, activeBuffer])
-
-  const activeNotebookBufferId = useMemo<number | null>(
-    () =>
-      activeBuffer.notebookViewState && typeof activeBuffer.id === "number"
-        ? activeBuffer.id
-        : null,
-    [activeBuffer],
+  // Built when a tool asks, with the tab the latest switch left on screen: an
+  // earlier tool call, or this call's own activate_tab, may have switched tabs
+  // before React renders the switch into activeBuffer.
+  const getWorkspace = useCallback(
+    (): WorkspaceInfo | null =>
+      buildWorkspaceInfo(buffers, getActiveBuffer()) ?? null,
+    [buffers, getActiveBuffer],
   )
 
   const metaToolContext: MetaToolContext = useMemo(
     () => ({
-      getActiveBufferId: () => activeNotebookBufferId,
-      getWorkspace: () => workspace,
+      // The notebook on screen, as <workspace> describes it.
+      getActiveBufferId: () => {
+        const active = getWorkspace()?.active
+        return active?.kind === "notebook" ? active.buffer_id : null
+      },
+      getWorkspace,
       getDigest,
     }),
-    [activeNotebookBufferId, workspace, getDigest],
+    [getWorkspace, getDigest],
   )
 
   return { modelToolsClientFor, metaToolContext }
