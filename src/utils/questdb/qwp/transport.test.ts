@@ -5,6 +5,7 @@ import {
   QWP_STATUS,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
+  QwpEgressServiceAccountUnsupportedError,
   QwpEgressSessionClosedError,
   QwpSendClosedError,
   QwpSendError,
@@ -160,6 +161,7 @@ describe("QwpTransport", () => {
       countRows: true,
       skipRows: 0,
       maxRows: 1000,
+      serviceAccount: null,
     })
   })
 
@@ -744,6 +746,168 @@ describe("QwpTransport", () => {
       reopenSession: false,
     })
     expect(connect).toHaveBeenCalledTimes(1)
+  })
+
+  describe("service accounts", () => {
+    const statement = (serviceAccount: string) =>
+      ({
+        kind: "exec-done",
+        operationType: 9,
+        rowsAffected: BigInt(0),
+        serviceAccount,
+      }) as QwpQueryCompletion
+
+    // A query that ends as `completion` makes it, when the session runs it.
+    const answering = (completion: () => Promise<QwpQueryCompletion>) => () =>
+      Promise.resolve(egressQuery({ completion: completion() }))
+
+    const accountOf = (session: Session, call: number) =>
+      (session.queryMock.mock.calls[call] as unknown[])[1]
+
+    it("runs every query as the account the last change reported, on every connection", async () => {
+      // Given a query running on one connection as the user
+      const running = deferred<QwpQueryCompletion>()
+      const first = fakeSession([
+        answering(() => running.promise),
+        answering(() => Promise.resolve(statement("sa"))),
+      ])
+      const second = fakeSession([
+        answering(() => Promise.resolve(statement("sa"))),
+      ])
+      const sessions = [first, second]
+      const transport = new QwpTransport(() =>
+        Promise.resolve(sessions.shift() as QwpEgressSession),
+      )
+      await transport.execute(request())
+      await flush()
+      const longQuery = transport.execute(request())
+      await flush()
+
+      // When another connection runs ASSUME SERVICE ACCOUNT, and the first
+      // query then ends, reporting the user it ran as
+      await transport.execute(request({ sql: "assume service account sa" }))
+      running.resolve({ ...resultEnd(0), serviceAccount: "" })
+      await longQuery
+
+      // Then the next query, on the first connection, runs as the account
+      await expect(transport.execute(request())).resolves.toMatchObject({
+        kind: "statement",
+      })
+      expect(accountOf(first, 0)).toMatchObject({ serviceAccount: null })
+      expect(accountOf(second, 0)).toMatchObject({ serviceAccount: null })
+      expect(accountOf(first, 1)).toMatchObject({ serviceAccount: "sa" })
+    })
+
+    it.each([
+      [
+        "EXIT SERVICE ACCOUNT",
+        answering(() => Promise.resolve(statement(""))),
+        undefined,
+      ],
+      [
+        "a grant the user lost",
+        answering(() =>
+          Promise.reject(
+            new QwpEgressQueryError(
+              BigInt(1),
+              QWP_STATUS.SECURITY_ERROR,
+              "User cannot assume service account [user=joe, service account=sa]",
+              undefined,
+              "",
+            ),
+          ),
+        ),
+        QwpQueryFailure,
+      ],
+    ])("runs as the user again after %s", async (_change, change, failure) => {
+      // Given a tab that runs as a service account
+      const session = fakeSession([
+        answering(() => Promise.resolve(statement("sa"))),
+        change,
+        answering(() => Promise.resolve(resultEnd(0))),
+      ])
+      const { transport } = await readyTransport(session)
+      await transport.execute(request({ sql: "assume service account sa" }))
+
+      // When a query, which names the account, reports the user
+      const changed = transport.execute(request())
+      if (failure) await expect(changed).rejects.toBeInstanceOf(failure)
+      else await changed
+
+      // Then the next query runs as the user
+      await transport.execute(request())
+      expect(accountOf(session, 1)).toMatchObject({ serviceAccount: "sa" })
+      expect(accountOf(session, 2)).toMatchObject({ serviceAccount: null })
+    })
+
+    it("runs the next login's queries as its user", async () => {
+      // Given a tab that runs as a service account, with a query still
+      // running
+      const running = deferred<QwpQueryCompletion>()
+      const first = fakeSession([
+        answering(() => Promise.resolve(statement("sa"))),
+        answering(() => running.promise),
+      ])
+      const second = fakeSession([
+        answering(() => Promise.resolve(resultEnd(0))),
+      ])
+      const sessions = [first, second]
+      const transport = new QwpTransport(() =>
+        Promise.resolve(sessions.shift() as QwpEgressSession),
+      )
+      await transport.execute(request())
+      await flush()
+      await transport.execute(request({ sql: "assume service account sa" }))
+      const longQuery = transport.execute(request())
+      await flush()
+
+      // When the login ends, and its query then ends, reporting the account
+      transport.reset()
+      running.resolve({ ...resultEnd(0), serviceAccount: "other" })
+      await longQuery.catch(() => undefined)
+      await transport.execute(request())
+      await flush()
+
+      // Then the next login's query runs as its user
+      await expect(transport.execute(request())).resolves.toMatchObject({
+        kind: "result",
+      })
+      expect(accountOf(second, 0)).toMatchObject({ serviceAccount: null })
+    })
+
+    it("fails a query that the server cannot run as the account, and runs as the user again", async () => {
+      // Given a tab that runs as a service account, on a connection to a
+      // server that speaks only QWP version 1, where the session refuses to
+      // send a query that names an account
+      const session = fakeSession([
+        answering(() => Promise.resolve(statement("sa"))),
+        () =>
+          Promise.reject(
+            new QwpEgressServiceAccountUnsupportedError(BigInt(1), "sa"),
+          ),
+        answering(() => Promise.resolve(resultEnd(0))),
+      ])
+      const { transport, connect } = await readyTransport(session)
+      await transport.execute(request({ sql: "assume service account sa" }))
+
+      // When a query runs
+      const failure = await transport
+        .execute(request())
+        .catch((e: unknown) => e)
+
+      // Then it fails, saying why, and the next query runs as the user, on
+      // the same connection
+      expect(failure).toBeInstanceOf(QwpQueryFailure)
+      expect(failure).toMatchObject({
+        message:
+          "This QuestDB server cannot run queries as service account sa. Your next queries run as the user you signed in as.",
+      })
+      await expect(transport.execute(request())).resolves.toMatchObject({
+        kind: "result",
+      })
+      expect(accountOf(session, 2)).toMatchObject({ serviceAccount: null })
+      expect(connect).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("opens new connections after a reset", async () => {

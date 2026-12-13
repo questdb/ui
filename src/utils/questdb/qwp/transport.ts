@@ -4,6 +4,7 @@ import {
   QwpEgressQueryAbandonedError,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
+  QwpEgressServiceAccountUnsupportedError,
   QwpEgressSessionClosedError,
   type QwpEgressQuery,
   type QwpEgressSession,
@@ -50,6 +51,12 @@ export type QwpQueryOutcome =
    * its success with `noteHttpSuccess()`.
    */
   | { kind: "unavailable"; reopenSession: boolean }
+
+/** The account a query named, and the login it was sent for. */
+type SentAs = {
+  readonly serviceAccount: string | null
+  readonly generation: number
+}
 
 /** The server does not offer what the console needs from QWP. */
 class QwpCapabilityError extends Error {
@@ -161,6 +168,15 @@ export class QwpTransport {
   private failures = 0
   private probe?: AbortController
   private readonly resendFailedRequests: boolean
+  // The service account the tab's SQL runs as, null for the user who signed
+  // in. Every query names it, whichever pooled connection runs the query, as
+  // every `/exec` request carries the `qdbServiceAccount` cookie, and the
+  // account a query reports replaces it: ASSUME SERVICE ACCOUNT, EXIT SERVICE
+  // ACCOUNT and a grant the user loses change it.
+  private serviceAccount: string | null = null
+  // Counts resets: a query sent before one reports no account to the next
+  // login.
+  private generation = 0
 
   constructor(
     connect: QwpSessionFactory,
@@ -204,6 +220,10 @@ export class QwpTransport {
         lease.release(true)
         throw error
       }
+      const sent: SentAs = {
+        serviceAccount: this.serviceAccount,
+        generation: this.generation,
+      }
       let query: QwpEgressQuery
       try {
         query = await lease.session.query(request.sql, {
@@ -216,8 +236,20 @@ export class QwpTransport {
           countRows: request.countRows,
           skipRows: request.window.skipRows,
           maxRows: request.window.maxRows,
+          serviceAccount: sent.serviceAccount,
         })
       } catch (error) {
+        if (error instanceof QwpEgressServiceAccountUnsupportedError) {
+          // A server that speaks only QWP version 1 would run the query as the
+          // user, so nothing was sent. As after a grant the user lost, the
+          // query fails, and the tab runs as the user again.
+          lease.release(true)
+          this.takeServiceAccount(sent, "")
+          throw new QwpQueryFailure(
+            QWP_STATUS.INTERNAL_ERROR,
+            `This QuestDB server cannot run queries as service account ${error.serviceAccount}. Your next queries run as the user you signed in as.`,
+          )
+        }
         lease.release(false)
         if (request.signal.aborted) throw abortError()
         if (error instanceof QwpEgressRowWindowUnsupportedError) {
@@ -235,7 +267,7 @@ export class QwpTransport {
         }
         continue
       }
-      return this.consume(query, lease, request)
+      return this.consume(query, lease, request, sent)
     }
     return this.unavailable()
   }
@@ -257,13 +289,30 @@ export class QwpTransport {
     )
   }
 
-  /** Closes every connection: they are authenticated as the ended session. */
+  /**
+   * Closes every connection: they are authenticated as the ended session. The
+   * next login's SQL runs as its user.
+   */
   reset() {
     this.probe?.abort()
     this.probe = undefined
     this.pool.reset()
     this.failures = 0
+    this.serviceAccount = null
+    this.generation++
     if (this.state !== "disabled") this.state = "unknown"
+  }
+
+  /**
+   * Takes the account a query reports, the one its connection runs as after
+   * the query: "" for the user. A report of the account the query named
+   * changes nothing, and taking it could undo the change of a query that
+   * ended before it, such as an ASSUME SERVICE ACCOUNT that ran beside it.
+   */
+  private takeServiceAccount(sent: SentAs, reported: string | undefined) {
+    if (reported === undefined || sent.generation !== this.generation) return
+    const account = reported === "" ? null : reported
+    if (account !== sent.serviceAccount) this.serviceAccount = account
   }
 
   private unavailable(): QwpQueryOutcome {
@@ -324,17 +373,27 @@ export class QwpTransport {
     query: QwpEgressQuery,
     lease: QwpLease,
     { signal, window }: QwpQueryRequest,
+    sent: SentAs,
   ): Promise<QwpQueryOutcome> {
     // The session serves the next request once this query has ended on the
     // server, even if its caller has moved on. An abandoned query is drained
-    // before the session runs the next one.
+    // before the session runs the next one. The account the query reports
+    // is taken before its caller hears how it ended, so the caller's next
+    // query names it.
     void query.completion.then(
-      () => lease.release(true),
-      (error: unknown) =>
+      (completion) => {
+        this.takeServiceAccount(sent, completion.serviceAccount)
+        lease.release(true)
+      },
+      (error: unknown) => {
+        if (error instanceof QwpEgressQueryError) {
+          this.takeServiceAccount(sent, error.serviceAccount)
+        }
         lease.release(
           error instanceof QwpEgressQueryError ||
             error instanceof QwpEgressQueryAbandonedError,
-        ),
+        )
+      },
     )
     const collector = new QwpResultCollector()
     const consuming = (async () => {
