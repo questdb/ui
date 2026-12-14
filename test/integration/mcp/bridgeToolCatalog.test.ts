@@ -32,10 +32,10 @@ import {
   unregisterWorkspace,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 
-// The tools @questdb/mcp-server-questdb@0.5.0 lists in tools/list: the entries
+// The tools @questdb/mcp-server-questdb@0.6.0 lists in tools/list: the entries
 // of its bundled dist/consts/shared-definitions.json whose surfaces include
 // "mcp". The bridge forwards a call to any of them to this console.
-const BRIDGE_0_5_0_TOOL_NAMES = [
+const BRIDGE_0_6_0_TOOL_NAMES = [
   "get_tables",
   "get_table_schema",
   "get_table_details",
@@ -45,7 +45,11 @@ const BRIDGE_0_5_0_TOOL_NAMES = [
   "create_notebook",
   "activate_notebook",
   "duplicate_notebook",
-  "delete_notebook",
+  "archive_tab",
+  "delete_tab",
+  "restore_tab",
+  "activate_tab",
+  "rename_tab",
   "list_cells",
   "get_cell",
   "get_notebook_state",
@@ -62,11 +66,18 @@ const BRIDGE_0_5_0_TOOL_NAMES = [
   "set_cell_mode",
   "set_cell_chart_config",
   "set_cell_highlight_config",
+  "get_cell_image",
+  "set_cell_visual",
+  "set_cell_custom_chart",
+  "set_cell_formats",
+  "set_cell_interactions",
+  "set_notebook_chart_sync",
   "set_cell_autorefresh",
   "set_notebook_autorefresh",
   "set_cell_name",
   "apply_notebook_state",
   "set_cell_maximized",
+  "set_notebook_mode",
   "run_query",
   "get_workspace_state",
   "get_recent_user_actions",
@@ -77,12 +88,12 @@ const BRIDGE_0_5_0_TOOL_NAMES = [
 // may tell the agent to call a tool only if both of them offer it.
 const TOOLS_OF_EVERY_HINT_SURFACE = aiTools
   .map((tool) => tool.name)
-  .filter((name) => BRIDGE_0_5_0_TOOL_NAMES.includes(name))
+  .filter((name) => BRIDGE_0_6_0_TOOL_NAMES.includes(name))
 
 const KNOWN_TOOL_NAMES = [
   ...new Set([
     ...ALL_DEFINITIONS.map((tool) => tool.name),
-    ...BRIDGE_0_5_0_TOOL_NAMES,
+    ...BRIDGE_0_6_0_TOOL_NAMES,
   ]),
 ]
 
@@ -128,7 +139,7 @@ const bridgeCall = (
   name: string,
   args: Record<string, unknown>,
 ): ToolCallMessage => ({
-  v: "0.5.0",
+  v: "0.6.0",
   type: "tool_call",
   requestId: "r-" + name,
   name,
@@ -185,19 +196,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe("MCP bridge 0.5.0 tool catalog", () => {
+describe("MCP bridge 0.6.0 tool catalog", () => {
   it("is the catalog of the bridge version this console expects", () => {
-    // Given the recorded catalog of bridge 0.5.0
+    // Given the recorded catalog of bridge 0.6.0
     // When the console's expected bridge version is read
-    // Then it is still 0.5.0: refresh BRIDGE_0_5_0_TOOL_NAMES from the new
+    // Then it is still 0.6.0: refresh BRIDGE_0_6_0_TOOL_NAMES from the new
     // bridge's tarball when EXPECTED_MCP_VERSION moves
-    expect(EXPECTED_MCP_VERSION).toBe("0.5.0")
+    expect(EXPECTED_MCP_VERSION).toBe("0.6.0")
   })
 
-  it.each(BRIDGE_0_5_0_TOOL_NAMES)(
+  it.each(BRIDGE_0_6_0_TOOL_NAMES)(
     "%s forwarded by the bridge reaches a console handler",
     async (name) => {
-      // Given a bridge 0.5.0 call to a tool it advertises
+      // Given a bridge 0.6.0 call to a tool it advertises
       const call = bridgeCall(name, { buffer_id: NOTEBOOK_ID })
 
       // When the console dispatches it with every permission granted
@@ -208,10 +219,10 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
     },
   )
 
-  it.each(BRIDGE_0_5_0_TOOL_NAMES)(
+  it.each(BRIDGE_0_6_0_TOOL_NAMES)(
     "%s forwarded by the bridge is logged as a known tool call",
     (name) => {
-      // Given a bridge 0.5.0 call to a tool it advertises
+      // Given a bridge 0.6.0 call to a tool it advertises
       // When the console maps the call to its analytics event
       const event = mcpToolCallEvent(name)
 
@@ -230,7 +241,7 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
     // When each is checked against the bridge catalog and the registry
     const stale = retired.filter(
       ([name, replacement]) =>
-        !BRIDGE_0_5_0_TOOL_NAMES.includes(name) ||
+        !BRIDGE_0_6_0_TOOL_NAMES.includes(name) ||
         !mcpTools.some((tool) => tool.name === replacement),
     )
 
@@ -240,11 +251,11 @@ describe("MCP bridge 0.5.0 tool catalog", () => {
   })
 })
 
-describe("NotebookToolError hints for the console agent and bridge 0.5.0", () => {
+describe("NotebookToolError hints for the console agent and bridge 0.6.0", () => {
   it.each(NOTEBOOK_TOOL_ERROR_CODES)(
     "the %s hint names a tool one surface lacks only as optional",
     (code) => {
-      // Given the hint the console agent and a bridge 0.5.0 client both receive
+      // Given the hint the console agent and a bridge 0.6.0 client both receive
       const hint = notebookErrorHint(code)
 
       // When the tools it names are checked against both tool lists
@@ -296,61 +307,6 @@ describe("NotebookToolError hints for the console agent and bridge 0.5.0", () =>
       error_code: "tab_limit",
       message: "Could not create the notebook: the tab limit (100) is reached.",
       hint: "The tab limit is reached. Tell the user and offer to delete closed tabs (archived: true in <workspace>). Delete only the tabs the user explicitly agrees to remove: call delete_tab if you have it, otherwise ask them to delete those tabs from the Tabs panel. Then retry.",
-    })
-  })
-})
-
-describe("delete_notebook from MCP bridge 0.5.0", () => {
-  it.each(PERMISSION_LEVELS)(
-    "closes the notebook tab into history with %s permissions",
-    async (_level, permissions) => {
-      // Given a bridge 0.5.0 client asking to close notebook n1
-      const call = bridgeCall("delete_notebook", { buffer_id: NOTEBOOK_ID })
-
-      // When the console dispatches the call
-      const result = await dispatchMCPTool(call, ctx(permissions))
-
-      // Then the notebook tab is archived, as bridge 0.5.0 documents
-      expect(result).toEqual({
-        content: [{ type: "text", text: "{}" }],
-        isError: false,
-      })
-      expect(workspace.archiveTab).toHaveBeenCalledTimes(1)
-      expect(workspace.archiveTab).toHaveBeenCalledWith(NOTEBOOK_ID)
-      expect(workspace.deleteTab).not.toHaveBeenCalled()
-    },
-  )
-
-  it("refuses a SQL tab, since bridge 0.5.0 closes only notebooks with it", async () => {
-    // Given a bridge 0.5.0 client pointing delete_notebook at a SQL tab
-    const call = bridgeCall("delete_notebook", { buffer_id: SQL_TAB_ID })
-
-    // When the console dispatches the call
-    const result = await dispatchMCPTool(call, ctx(ALL_GRANTED))
-
-    // Then the tab stays open and the agent learns it is not a notebook
-    expect(result.isError).toBe(true)
-    expect(JSON.parse(textOf(result.content[0]))).toMatchObject({
-      error_code: "not_a_notebook",
-    })
-    expect(workspace.archiveTab).not.toHaveBeenCalled()
-  })
-
-  it("reports the archive_tab guard when the notebook is the only open tab", async () => {
-    // Given a workspace that refuses to close its only open tab
-    workspace.archiveTab.mockRejectedValueOnce(
-      new NotebookToolError("last_tab", "Cannot close the only open tab."),
-    )
-    const call = bridgeCall("delete_notebook", { buffer_id: NOTEBOOK_ID })
-
-    // When the console dispatches the call
-    const result = await dispatchMCPTool(call, ctx(ALL_GRANTED))
-
-    // Then the agent receives the guard's error code and message
-    expect(result.isError).toBe(true)
-    expect(JSON.parse(textOf(result.content[0]))).toMatchObject({
-      error_code: "last_tab",
-      message: "Cannot close the only open tab.",
     })
   })
 })

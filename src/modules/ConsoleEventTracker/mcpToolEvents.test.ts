@@ -49,15 +49,6 @@ describe("mcpToolCallEvent", () => {
     ).toEqual([])
   })
 
-  it("counts a bridge 0.5.0 delete_notebook call as a tab close", () => {
-    // Given the retired tool bridge 0.5.0 still sends to close a notebook
-    // When its call is mapped to a console event
-    const event = mcpToolCallEvent("delete_notebook")
-
-    // Then it is logged with the tool that replaced it, not as unknown
-    expect(event).toBe(ConsoleEvent.MCP_ARCHIVE_TAB)
-  })
-
   it.each([...RETIRED_MCP_TOOL_REPLACEMENTS])(
     "logs the retired %s as its replacement %s",
     (retired, replacement) => {

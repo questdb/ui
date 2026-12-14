@@ -4976,7 +4976,6 @@ describe("dispatchTool — tab management", () => {
     ["activate_tab", { buffer_id: 7 }, "activateTab"],
     ["rename_tab", { buffer_id: 7, label: "Trades" }, "renameTab"],
     ["delete_tab", { buffer_id: 7 }, "deleteTab"],
-    ["delete_notebook", { buffer_id: 7 }, "archiveTab"],
     [
       "activate_notebook",
       { buffer_id: 7, cell_to_focus: null },

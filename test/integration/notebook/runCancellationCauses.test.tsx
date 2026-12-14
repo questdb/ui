@@ -312,12 +312,6 @@ const STOPS: Array<{
     fate: "closed",
   },
   {
-    stop: "the agent closes the notebook with the retired delete_notebook",
-    end: (tabs) => callTool("delete_notebook", { buffer_id: tabs.notebook }),
-    cancelled: "notebook_archived",
-    fate: "closed",
-  },
-  {
     stop: "the user activates another tab",
     end: async (tabs) =>
       editor.setActiveBuffer((await bufferStore.getById(tabs.sql)) as Buffer),
@@ -482,10 +476,7 @@ describe("the agent's workspace operations", () => {
     duplicateNotebook: [],
     restoreTab: [],
     renameTab: [],
-    archiveTab: [
-      "the agent closes the notebook with archive_tab",
-      "the agent closes the notebook with the retired delete_notebook",
-    ],
+    archiveTab: ["the agent closes the notebook with archive_tab"],
     deleteTab: ["the agent deletes the notebook with delete_tab"],
     activateTab: [
       "the agent activates another tab at the user's request",
