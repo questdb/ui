@@ -252,4 +252,10 @@ export enum ConsoleEvent {
   LOCAL_AGENT_SETUP_OPEN = "local_agent.setup_open",
   LOCAL_AGENT_COMMAND_COPY = "local_agent.command_copy",
   LOCAL_AGENT_INVITE_DISMISS = "local_agent.invite_dismiss",
+
+  RELEASE_INTRO_OPEN = "release_intro.open",
+  RELEASE_INTRO_CLOSE = "release_intro.close",
+  RELEASE_INTRO_CONTINUE = "release_intro.continue",
+  RELEASE_INTRO_NEXT = "release_intro.next",
+  RELEASE_INTRO_RELEASE_NOTES_CLICK = "release_intro.release_notes_click",
 }

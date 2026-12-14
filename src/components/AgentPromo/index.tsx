@@ -30,10 +30,11 @@ import { useSettings } from "../../providers/SettingsProvider/context"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
-  hasPendingPair,
   markAgentPromoSeen,
   shouldShowAgentPromo,
 } from "../../utils/agentPromo"
+import { hasPendingPair } from "../../utils/mcp/consumePendingPair"
+import { useReleaseIntro } from "../ReleaseIntro"
 import { color } from "../../utils"
 import { hasExampleDashboards } from "../../utils/examples/hasExampleDashboards"
 import { AgentGallery, type PromoAgentId } from "./AgentGallery"
@@ -302,10 +303,11 @@ const ConnectCommand = ({ agent }: { agent: PromoAgentId | null }) => {
 
 export const AgentPromoModal = () => {
   const { consoleConfig } = useSettings()
-  // A deployment that ships example dashboards is a showcase: the dashboards
-  // introduce the console there, so the promo stays away.
+  const { isOpen: showingReleaseIntro } = useReleaseIntro()
+  // Decide once: dismissing the intro must not immediately open another dialog.
   const [open, setOpen] = useState(
     () =>
+      !showingReleaseIntro &&
       shouldShowAgentPromo() &&
       !hasPendingPair() &&
       !hasExampleDashboards(consoleConfig),

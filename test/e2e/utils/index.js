@@ -10,8 +10,8 @@ const NOTEBOOK_ONBOARDING_SUPPRESSED = JSON.stringify({
   mcpEverConnected: true,
 })
 
-// The agent promo opens on load until it has been seen.
 const AGENT_PROMO_SEEN_KEY = "ai.agentPromo.seen"
+const RELEASE_INTRO_KEYS = ["releaseIntro.oss-10.3", "releaseIntro.ent-5.0"]
 
 const seedNotebookOnboarding = (win) => {
   if (!win.localStorage.getItem(NOTEBOOK_ONBOARDING_KEY)) {
@@ -20,8 +20,10 @@ const seedNotebookOnboarding = (win) => {
       NOTEBOOK_ONBOARDING_SUPPRESSED,
     )
   }
-  if (!win.localStorage.getItem(AGENT_PROMO_SEEN_KEY)) {
-    win.localStorage.setItem(AGENT_PROMO_SEEN_KEY, "true")
+  for (const key of [AGENT_PROMO_SEEN_KEY, ...RELEASE_INTRO_KEYS]) {
+    if (!win.localStorage.getItem(key)) {
+      win.localStorage.setItem(key, "true")
+    }
   }
 }
 

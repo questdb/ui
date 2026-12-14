@@ -904,9 +904,16 @@ describe("tabs panel example dashboards", () => {
     cy.get("@getSlowTradesExample.all").should("have.length", 1)
   })
 
-  it("does not show the agent promo when examples are configured", () => {
-    // Given a first visit with no onboarding state at all (the shared helper
-    // normally seeds it as already seen; here the config alone must hide it)
+  it("hides the release intro and agent promo when examples are configured", () => {
+    // Given a release that would normally show the intro
+    cy.intercept("GET", "**/settings", (req) => {
+      req.continue((res) => {
+        res.body.config["release.type"] = "OSS"
+        res.body.config["release.version"] = "10.3.0"
+      })
+    })
+
+    // When visiting for the first time with neither dialog seen
     cy.handleStorageAndVisit(
       baseUrl,
       true,
@@ -914,15 +921,17 @@ describe("tabs panel example dashboards", () => {
       (win) => {
         win.localStorage.removeItem("notebook.onboarding")
         win.localStorage.removeItem("ai.agentPromo.seen")
+        win.localStorage.removeItem("releaseIntro.oss-10.3")
+        win.localStorage.removeItem("releaseIntro.ent-5.0")
       },
     )
     cy.loginWithUserAndPassword()
     cy.getEditorContent().should("be.visible")
 
-    // Then the promo does not appear (it opens, or not, as the console
-    // mounts), and the console is usable
+    // Then the example dashboards take the place of both dialogs
     cy.getByDataHook("tabs-panel").should("be.visible")
     cy.getByDataHook("agent-promo").should("not.exist")
+    cy.getByDataHook("release-intro-overlay").should("not.exist")
   })
 
   it("opens the Tabs panel by default until a panel choice is stored, and a narrow window's hide is one", () => {

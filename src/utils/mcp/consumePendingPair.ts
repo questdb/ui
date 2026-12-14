@@ -1,4 +1,4 @@
-import { writePendingPair } from "./mcpBridgeStorage"
+import { readPendingPair, writePendingPair } from "./mcpBridgeStorage"
 import {
   agentCwdForDisplay,
   agentLabelForDisplay,
@@ -20,6 +20,13 @@ export type PendingPairOutcome =
       kind: "rejected"
       reason: "invalid_ws" | "invalid_token" | "missing_field"
     }
+
+// By the time the console mounts, the pairing link may already have been
+// consumed, including across a sign-in redirect.
+export const hasPendingPair = (): boolean =>
+  readPendingPair() !== null ||
+  (typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("mcp-pair") === "1")
 
 export const consumePendingPairFromUrl = (
   loc: { search: string; pathname: string; hash: string } = window.location,

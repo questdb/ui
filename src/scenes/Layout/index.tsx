@@ -49,6 +49,7 @@ import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
 import { ConnectCodingAgentProvider } from "../../components/ConnectCodingAgent"
 import { AgentPromoModal } from "../../components/AgentPromo"
+import { ReleaseIntroProvider } from "../../components/ReleaseIntro"
 import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
@@ -99,41 +100,43 @@ const Layout = () => {
         <MCPBridgeProvider>
           <AIStatusProvider>
             <FullscreenProvider>
-              <SearchProvider>
-                <ConnectCodingAgentProvider>
-                  <ConsoleChrome>
-                    <TopBar />
-                    <Warnings />
-                  </ConsoleChrome>
-                  <Root>
-                    <Main>
-                      <Page>
-                        <Console />
-                      </Page>
-                    </Main>
+              <ReleaseIntroProvider>
+                <SearchProvider>
+                  <ConnectCodingAgentProvider>
+                    <ConsoleChrome>
+                      <TopBar />
+                      <Warnings />
+                    </ConsoleChrome>
+                    <Root>
+                      <Main>
+                        <Page>
+                          <Console />
+                        </Page>
+                      </Main>
+
+                      <ConsoleChrome>
+                        <Sidebar align="top">
+                          <AIChatButton />
+                          <TableDetailsButton />
+                          <QueryActivityButton />
+                          <News />
+                          <Help />
+                        </Sidebar>
+                      </ConsoleChrome>
+                      <TableDetailsDrawer />
+                      <QueryActivityDrawer />
+                      <AIChatWindowLazy />
+                      <LocalAgentChatLauncher />
+                    </Root>
 
                     <ConsoleChrome>
-                      <Sidebar align="top">
-                        <AIChatButton />
-                        <TableDetailsButton />
-                        <QueryActivityButton />
-                        <News />
-                        <Help />
-                      </Sidebar>
+                      <SideMenu />
+                      <Footer />
                     </ConsoleChrome>
-                    <TableDetailsDrawer />
-                    <QueryActivityDrawer />
-                    <AIChatWindowLazy />
-                    <LocalAgentChatLauncher />
-                  </Root>
-
-                  <ConsoleChrome>
-                    <SideMenu />
-                    <Footer />
-                  </ConsoleChrome>
-                  <AgentPromoModal />
-                </ConnectCodingAgentProvider>
-              </SearchProvider>
+                    <AgentPromoModal />
+                  </ConnectCodingAgentProvider>
+                </SearchProvider>
+              </ReleaseIntroProvider>
             </FullscreenProvider>
           </AIStatusProvider>
         </MCPBridgeProvider>

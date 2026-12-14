@@ -9,6 +9,9 @@ import { StoreKey } from "../../utils/localStorage/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { SettingContext } from "../../providers/SettingsProvider/context"
+import type { ConsoleConfig } from "../../providers/SettingsProvider/types"
+import { ReleaseIntroProvider } from "../ReleaseIntro"
+import { consumePendingPairFromUrl } from "../../utils/mcp/consumePendingPair"
 import type { Flow } from "./demo/scene"
 import { AgentPromoModal, AGENT_PROMO_TITLE } from "./index"
 
@@ -21,6 +24,10 @@ const scene = vi.hoisted(() => ({
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 vi.mock("../../providers/MCPBridgeProvider", () => ({
   useMCPBridge: () => ({ status: bridge.status }),
+}))
+// The dashboard preview needs a browser chart renderer, not used on the first slide.
+vi.mock("../ReleaseIntro/MarketsDeskPreview", () => ({
+  MarketsDeskPreview: () => null,
 }))
 // The demo draws to a layout jsdom does not have; its own test covers it.
 vi.mock("./demo/scene", () => ({
@@ -38,6 +45,24 @@ vi.mock("./demo/scene", () => ({
 const command = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`
 const connectCommand = () => getHook("agent-promo-connect-command")
 const terminalOption = () => getHook("agent-promo-terminal-option")
+
+const renderFirstVisit = (consoleConfig: ConsoleConfig = {}) =>
+  renderComponent(
+    <SettingContext.Provider
+      value={{
+        settings: { "release.type": "OSS", "release.version": "10.3.0" },
+        preferences: {},
+        consoleConfig,
+        warnings: [],
+        refreshSettingsAndPreferences: () =>
+          Promise.resolve({ settings: {}, preferences: {} }),
+      }}
+    >
+      <ReleaseIntroProvider>
+        <AgentPromoModal />
+      </ReleaseIntroProvider>
+    </SettingContext.Provider>,
+  )
 
 beforeEach(() => {
   bridge.status = "disconnected"
@@ -109,25 +134,50 @@ describe("the coding agent promo", () => {
     expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBeNull()
   })
 
+  it.each(["normal", "pairing"])(
+    "gives the release intro priority only on a normal visit (first visit: %s)",
+    async (visit) => {
+      // Given an upgrade and, for pairing, a link consumed before React mounts
+      if (visit === "pairing") {
+        history.replaceState(
+          null,
+          "",
+          "/?mcp-pair=1&mcp-ws=ws://127.0.0.1:9001&mcp-token=abcdefghijklmnopqrst1234",
+        )
+        expect(consumePendingPairFromUrl().kind).toBe("consumed")
+      }
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
+
+      // When both dialogs are new
+      renderFirstVisit()
+      await act(() => vi.dynamicImportSettled())
+
+      // Then pairing skips this release, and neither visit consumes the promo
+      expect(localStorage.getItem("releaseIntro.oss-10.3")).toBe("true")
+      expect(localStorage.getItem(StoreKey.AGENT_PROMO_SEEN)).toBeNull()
+      expect(queryHook("agent-promo")).toBeNull()
+      if (visit === "pairing") {
+        expect(trackEvent).not.toHaveBeenCalledWith(
+          ConsoleEvent.RELEASE_INTRO_OPEN,
+          expect.anything(),
+        )
+        expect(screen.queryByRole("dialog")).toBeNull()
+      } else {
+        expect(
+          screen.getByRole("dialog", {
+            name: "What's new in QuestDB 10.3",
+          }),
+        ).toBeVisible()
+      }
+    },
+  )
+
   it("does not open on a deployment that ships example dashboards", () => {
     // Given a showcase deployment, on a first visit
     const example = { id: "x", title: "X", path: "assets/examples/x.json" }
 
     // When
-    renderComponent(
-      <SettingContext.Provider
-        value={{
-          settings: {},
-          preferences: {},
-          consoleConfig: { exampleDashboards: [example] },
-          warnings: [],
-          refreshSettingsAndPreferences: () =>
-            Promise.resolve({ settings: {}, preferences: {} }),
-        }}
-      >
-        <AgentPromoModal />
-      </SettingContext.Provider>,
-    )
+    renderFirstVisit({ exampleDashboards: [example] })
 
     // Then the examples take its place, and it stays unseen
     expect(queryHook("agent-promo")).toBeNull()

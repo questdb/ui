@@ -2,9 +2,7 @@ import type { NotebookOnboarding } from "../providers/LocalStorageProvider/types
 import type { ConsoleConfig } from "../providers/SettingsProvider/types"
 import { hasExampleDashboards } from "./examples/hasExampleDashboards"
 
-// A deployment that ships example dashboards is a showcase: the dashboards
-// introduce notebooks far better than a promo would, so the in-notebook MCP
-// promo stays away.
+// In-notebook MCP promo stays hidden on showcase deployments.
 export const shouldShowMcpPromo = (
   onboarding: NotebookOnboarding,
   consoleConfig: Pick<ConsoleConfig, "exampleDashboards"> = {},
