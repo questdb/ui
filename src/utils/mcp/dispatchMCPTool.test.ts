@@ -1,4 +1,5 @@
 import "../../test/stubBrowserGlobals"
+import { textOf } from "./types"
 import type { Permissions } from "../tools/permissions"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -144,6 +145,38 @@ afterEach(() => {
 })
 
 describe("dispatchMCPTool — envelope shape", () => {
+  it.each([
+    { read: true, variable: { name: "lookback", value: "7" } },
+    {
+      read: false,
+      variable: { name: "lookback", value: "7", valueAuthored: true as const },
+    },
+  ])(
+    "includes an available variable expression in workspace context (read=$read)",
+    async ({ read, variable }) => {
+      // Given a saved notebook with a starting expression and no results
+      await db.buffers.update(1, {
+        notebookViewState: { cells: [], settings: { variables: [variable] } },
+      })
+      const context = ctx()
+      context.permissions.get = () => ({
+        grantSchemaAccess: true,
+        read,
+        write: false,
+      })
+      // When the MCP workspace tool reads the active notebook
+      const out = await dispatchMCPTool(
+        makeCall("get_workspace_state"),
+        context,
+      )
+      // Then the permitted expression appears in the context
+      const summary = textOf(out.content[0])
+      if (read)
+        expect(summary).toContain('current_variable_values: {"lookback":"7"}')
+      else expect(summary).toContain('lookback: "7"')
+    },
+  )
+
   it("wraps dispatchTool output in the wire ToolResultPayload shape", async () => {
     vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
       content: '{"x":1}',
@@ -153,8 +186,31 @@ describe("dispatchMCPTool — envelope shape", () => {
     expect(out.content).toHaveLength(1)
     expect(out.content[0].type).toBe("text")
     // Tool body always comes first; the since_last_check suffix is appended.
-    expect(out.content[0].text).toMatch(/^\{"x":1\}/)
+    expect(textOf(out.content[0])).toMatch(/^\{"x":1\}/)
     expect(out.isError).toBe(false)
+  })
+
+  it("carries a picture after the text, and the since_last_check block after both", async () => {
+    // Given a tool that returns a picture (get_cell_image)
+    vi.mocked(mockedDispatchTool).mockResolvedValueOnce({
+      content: '{"picture":true}',
+      images: [{ data: "iVBORw0KGgo=", mimeType: "image/png" }],
+    })
+
+    // When
+    const out = await dispatchMCPTool(
+      makeCall("get_cell_image", { buffer_id: 1, cell_id: "c" }),
+      ctx("fresh"),
+    )
+
+    // Then the text comes first, then the picture
+    expect(textOf(out.content[0])).toMatch(/^\{"picture":true\}/)
+    expect(out.content[1]).toEqual({
+      type: "image",
+      data: "iVBORw0KGgo=",
+      mimeType: "image/png",
+    })
+    expect(out.content.slice(2).every((c) => c.type === "text")).toBe(true)
   })
 
   it("propagates is_error=true from dispatchTool", async () => {
@@ -165,7 +221,7 @@ describe("dispatchMCPTool — envelope shape", () => {
     const out = await dispatchMCPTool(makeCall("list_cells"), ctx("fresh"))
     expect(out.isError).toBe(true)
     // Tool body still leads the payload; the suffix follows.
-    expect(out.content[0].text).toMatch(/^boom/)
+    expect(textOf(out.content[0])).toMatch(/^boom/)
   })
 })
 
@@ -182,8 +238,8 @@ describe("notebook telemetry before response decoration", () => {
       { ...context, onNotebookTelemetry },
     )
     expect(onNotebookTelemetry).toHaveBeenCalledWith({ notebookId: 23 })
-    expect(response.content[0].text).toContain("Permissions updated")
-    expect(response.content[0].text).toContain("since_last_check")
+    expect(textOf(response.content[0])).toContain("Permissions updated")
+    expect(textOf(response.content[0])).toContain("since_last_check")
   })
   it("keeps the notebook target but not the unresolved cell when denied", async () => {
     const onNotebookTelemetry = vi.fn()

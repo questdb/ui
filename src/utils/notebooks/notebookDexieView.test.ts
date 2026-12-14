@@ -16,6 +16,22 @@ const legacyView = (isViewMaximized?: boolean): NotebookViewState =>
     ],
   }) as unknown as NotebookViewState
 
+it("keeps the total column of a saved single-source book when reopening the notebook", () => {
+  const view = legacyView()
+  const visual = {
+    type: "orderBook" as const,
+    source: 1,
+    columns: { price: "p", size: "s" },
+    book: { mode: "sides", side: "direction", askTotal: "depth" },
+  }
+  view.cells[0].chartConfig = { xColumn: null, queries: [], visual }
+  const reopened = migratePersistedNotebookView(view).cells[0]
+  expect(reopened.chartConfig?.visual).toEqual({
+    ...visual,
+    book: { side: "direction", total: "depth" },
+  })
+})
+
 describe("migratePersistedNotebookView preferred view", () => {
   it.each([
     [true, "result"],
@@ -285,6 +301,112 @@ const cell = (id: string, highlightConfig: unknown): NotebookCell =>
   ({ id, position: 0, value: "select 1", highlightConfig }) as NotebookCell
 
 describe("migratePersistedNotebookView", () => {
+  it("converts saved Stream mode once and keeps other highlight rules", () => {
+    // Given a notebook saved with Stream mode and a separate value rule
+    const rule = {
+      id: "price",
+      kind: "value",
+      target: { kind: "column", name: "price" },
+      appliesTo: "cell",
+      condition: { op: "gt", value: 100 },
+      display: "always",
+      enabled: true,
+      color: "dataNegative",
+    }
+    const stored = {
+      ...cell("grid", { identityColumns: ["symbol"], rules: [rule] }),
+      gridMode: "stream",
+    }
+
+    // When the notebook is reopened and then reloaded after saving
+    const reopened = migratePersistedNotebookView({ cells: [stored] })
+    const saved = migratePersistedNotebookView(reopened)
+
+    // Then the same flash and threshold are present without the retired mode
+    expect(saved).toEqual(reopened)
+    expect(saved.cells[0]).not.toHaveProperty("gridMode")
+    expect(saved.cells[0].highlightConfig).toEqual({
+      identityColumns: ["symbol"],
+      rules: [
+        {
+          id: expect.any(String) as string,
+          kind: "newRow",
+          enabled: true,
+          display: "temporary",
+          color: "dataSeries2",
+        },
+        rule,
+      ],
+    })
+  })
+
+  it.each([
+    {
+      gridMode: "stable",
+      enabled: false,
+      identityColumns: ["symbol"],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: true,
+      identityColumns: ["symbol"],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: false,
+      identityColumns: [],
+      addFlash: false,
+    },
+    {
+      gridMode: "stream",
+      enabled: false,
+      identityColumns: ["symbol"],
+      addFlash: true,
+    },
+  ])(
+    "reopens $gridMode with a saved mark (enabled: $enabled, key: $identityColumns)",
+    ({ gridMode, enabled, identityColumns, addFlash }) => {
+      // Given a persisted cell with an old live mode and a highlight rule
+      const config = {
+        identityColumns,
+        rules: [
+          {
+            id: "new",
+            kind: "newRow",
+            enabled,
+            color: "dataSeries9",
+            display: "always",
+          },
+        ],
+      }
+      const stored = { ...cell("grid", config), gridMode }
+
+      // When the notebook is reopened
+      const migrated = migratePersistedNotebookView({ cells: [stored] })
+        .cells[0]
+
+      // Then it loads the actual highlight settings and uses SQL row order
+      expect(migrated).not.toHaveProperty("gridMode")
+      expect(migrated.highlightConfig).toEqual({
+        identityColumns,
+        rules: addFlash
+          ? [
+              {
+                id: "legacy-stream",
+                kind: "newRow",
+                enabled: true,
+                display: "temporary",
+                color: "dataSeries2",
+              },
+              ...config.rules,
+            ]
+          : config.rules,
+      })
+    },
+  )
+
   it("drops a malformed highlight config on load and keeps a valid one", () => {
     // Given a persisted view with one valid config and one with an unknown rule
     const valid = {

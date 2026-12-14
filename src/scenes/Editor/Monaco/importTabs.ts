@@ -23,7 +23,15 @@ import {
   type ValidationResult,
 } from "../Notebook/notebookCellSanitizer"
 import { LINE_NUMBER_HARD_LIMIT } from "./index"
-import { isNotebookMode, MAX_NOTEBOOK_CELLS } from "../../../store/notebook"
+import {
+  isNotebookMode,
+  MAX_NOTEBOOK_CELLS,
+  type NotebookCell,
+} from "../../../store/notebook"
+import {
+  migrateNotebookFormat,
+  sanitizeChartSync,
+} from "../../../store/notebookFormat"
 import {
   DEFAULT_METRIC_COLOR_TOKEN,
   toMetricColorToken,
@@ -227,6 +235,8 @@ const sanitizeNotebookSettings = (
   }
   if (isAutoRefresh(item.autoRefreshDefault))
     settings.autoRefreshDefault = item.autoRefreshDefault
+  const chartSync = sanitizeChartSync(item.chartSync)
+  if (chartSync) settings.chartSync = chartSync
   return settings
 }
 
@@ -248,7 +258,9 @@ const sanitizeNotebookViewState = (
     state.settings = sanitizeNotebookSettings(
       item.settings as Record<string, unknown>,
     )
-  return state
+  if (typeof item.formatVersion === "number")
+    state.formatVersion = item.formatVersion
+  return migrateNotebookFormat(state).state
 }
 
 export const sanitizeBuffer = (
@@ -297,6 +309,98 @@ export const validateBufferSchema = (data: unknown): ValidationResult => {
   return true
 }
 
+// Canonicalize JSON so reordered settings in a hand-edited export do not
+// turn an otherwise identical visual into a new copy.
+const canonicalSettings = (_key: string, value: unknown): unknown => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value
+  const record = value as Record<string, unknown>
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, record[key]]),
+  )
+}
+
+// What makes two notebooks the same for import's duplicate check: their
+// content, not where panes sit, which cell has focus or what last ran. Every
+// field is listed, so a field added to the notebook model has to be placed on
+// one side or the other before this compiles.
+const CELL_IDENTITY: Record<keyof NotebookCell, boolean> = {
+  id: false,
+  position: false,
+  value: true,
+  name: true,
+  type: true,
+  editorViewState: false,
+  result: false,
+  topHeight: false,
+  bottomHeight: false,
+  topResized: false,
+  bottomResized: false,
+  spotlightEditorRatio: false,
+  mode: true,
+  chartConfig: true,
+  highlightConfig: true,
+  autoRefresh: true,
+  formats: true,
+  interactions: true,
+  paneView: false,
+  deferInitialDraw: false,
+  reserveResultPane: false,
+  lastRunStatus: false,
+  lastRunError: false,
+}
+
+const SETTINGS_IDENTITY: Record<keyof NotebookSettings, boolean> = {
+  layoutMode: false,
+  layout: false,
+  variables: true,
+  autoRefreshDefault: true,
+  chartSync: true,
+  previewMarkdownFillGrid: false,
+}
+
+const VIEW_IDENTITY: Record<keyof NotebookViewState, boolean> = {
+  formatVersion: false,
+  notebookMode: false,
+  fullscreen: false,
+  cells: true,
+  focusedCellId: false,
+  maximizedCellId: false,
+  settings: true,
+}
+
+const pick = <T extends object>(
+  value: T,
+  policy: Record<keyof T, boolean>,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(value).filter(
+      ([key, field]) => policy[key as keyof T] === true && field !== undefined,
+    ),
+  )
+
+// Both sides of the comparison go through the import sanitizer: an imported
+// row is sanitized before keying, a stored one here.
+const notebookIdentity = (state: NotebookViewState): unknown => {
+  let sanitized = state
+  try {
+    sanitized = sanitizeNotebookViewState(
+      state as unknown as Record<string, unknown>,
+    )
+  } catch {
+    // A stored row the importer would reject keys as it is.
+  }
+  const settings = sanitized.settings
+    ? pick(sanitized.settings, SETTINGS_IDENTITY)
+    : {}
+  return {
+    ...pick(sanitized, VIEW_IDENTITY),
+    cells: (sanitized.cells ?? []).map((cell) => pick(cell, CELL_IDENTITY)),
+    settings: Object.keys(settings).length > 0 ? settings : undefined,
+  }
+}
+
 export const createBufferContentKey = (
   buffer: Pick<
     Buffer,
@@ -304,11 +408,25 @@ export const createBufferContentKey = (
   >,
 ): string => {
   if (buffer.notebookViewState) {
-    const cellValues = buffer.notebookViewState.cells?.map((c) => c.value) ?? []
-    return `${buffer.label}|${JSON.stringify(cellValues)}`
+    return `${buffer.label}|${JSON.stringify(
+      notebookIdentity(buffer.notebookViewState),
+      canonicalSettings,
+    )}`
   }
-  if (buffer.metricsViewState) {
-    return `${buffer.label}|${JSON.stringify(buffer.metricsViewState)}`
+  const metricsViewState = buffer.metricsViewState
+  if (metricsViewState) {
+    const { metrics } = metricsViewState
+    const normalized = Array.isArray(metrics)
+      ? {
+          ...metricsViewState,
+          metrics: metrics.map((metric) =>
+            typeof metric?.color === "string"
+              ? { ...metric, color: toMetricColorToken(metric.color) }
+              : metric,
+          ),
+        }
+      : metricsViewState
+    return `${buffer.label}|${JSON.stringify(normalized)}`
   }
   return `${buffer.label}|${buffer.value}`
 }

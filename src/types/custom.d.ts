@@ -26,3 +26,12 @@
 declare module "lodash.isequal" {
   export default function isEqual(value: any, other: any): boolean
 }
+
+declare module "d3-geo-projection" {
+  import type { GeoProjection } from "d3-geo"
+  import type { MultiPolygon, Polygon } from "geojson"
+  export function geoProject(
+    geometry: Polygon | MultiPolygon,
+    projection: GeoProjection,
+  ): Polygon | MultiPolygon
+}

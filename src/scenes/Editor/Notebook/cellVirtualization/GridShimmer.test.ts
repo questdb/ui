@@ -110,6 +110,42 @@ describe("displayColumnsFor", () => {
     expect(cols[1].width).toBe(321)
   })
 
+  it("sizes a formatted column by its formatted text, as the live grid does", () => {
+    // Given a result already sampled raw, and a format wider than the raw value
+    const active = dql()
+    const raw = displayColumnsFor(active, BUFFER_ID, "cell-formatted", "auto")
+    const formats = {
+      price: { decimals: 2, prefix: "USD ", suffix: " per unit" },
+    }
+    // "USD 1.50 per unit": 17 chars at the 9.6px fallback advance + 12px
+    // padding + 1px border + 4px safety
+    const formattedWidth = Math.ceil(17 * 9.6) + 12 + 1 + 4
+    expect(raw[1].width).toBeLessThan(formattedWidth)
+
+    // When the same result is laid out with the format and price pinned first
+    saveLayout("cell-formatted", active, { pinnedColumns: [columnId(1)] })
+    const formatted = displayColumnsFor(
+      active,
+      BUFFER_ID,
+      "cell-formatted",
+      "auto",
+      formats,
+    )
+
+    // Then the pinned price column takes the formatted width, the rest keep theirs
+    expect(formatted.map((c) => [c.name, c.width])).toEqual([
+      ["price", formattedWidth],
+      ["ts", raw[0].width],
+      ["symbol", raw[2].width],
+    ])
+
+    // And clearing the format brings back the raw width
+    expect(
+      displayColumnsFor(active, BUFFER_ID, "cell-formatted", "auto", {})[0]
+        .width,
+    ).toBe(raw[1].width)
+  })
+
   it("drops layout ids that no longer exist in the result", () => {
     // Given a stale layout pointing at a column the result no longer has
     const active = dql()

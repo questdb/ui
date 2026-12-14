@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { findHook, getHook, requestUrl } from "../../../src/test/component"
+import { textOf, type ToolContent } from "../../../src/utils/mcp/types"
 import { act, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
@@ -66,6 +67,52 @@ describe("MCP permission integration", () => {
         ([input]) => requestUrl(input).pathname === "/exec",
       ),
     ).toHaveLength(0)
+  })
+
+  it("reports invalid SQL to Schema-only agents without validation details", async () => {
+    // Given a Schema-only bridge and a rejected SQL draft.
+    const fetch = await mountBridge({ ...none, grantSchemaAccess: true })
+    await connect()
+    fetch.mockImplementationOnce(() =>
+      Promise.resolve(
+        Response.json(
+          { query: "SELECT missing", position: 7, error: "Unknown column" },
+          { status: 400 },
+        ),
+      ),
+    )
+
+    // When the agent validates the draft.
+    act(() => {
+      win.__mcpFakeWS.toolCall(
+        "validate_query",
+        { query: "SELECT missing" },
+        "draft",
+      )
+    })
+
+    // Then the verdict survives the permission boundary without diagnostics.
+    await waitFor(() => {
+      const result = win.__mcpFakeWS
+        .framesOfType("tool_result")
+        .find((reply) => reply.requestId === "draft")
+      expect(result?.isError).toBe(false)
+      const verdict = JSON.stringify(
+        {
+          valid: false,
+          read_withheld:
+            "Read permission is required to see query results and result-dependent details.",
+        },
+        null,
+        2,
+      )
+      const content = result?.content as ToolContent[] | undefined
+      expect(content).toHaveLength(1)
+      const reply = textOf(content?.[0])
+      expect(reply).toContain(verdict)
+      expect(reply).not.toContain("Unknown column")
+      expect(reply).not.toContain("PERMISSION_DENIED")
+    })
   })
 
   it("discards an uncommitted Write choice on Cancel and restores Read on reopening", async () => {

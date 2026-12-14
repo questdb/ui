@@ -1,3 +1,4 @@
+import { useSelectTab } from "../../../hooks/useSelectTab"
 import React, {
   useContext,
   useLayoutEffect,
@@ -58,7 +59,7 @@ import { acceptRowActionClick } from "../../../utils/buffers/rowActionClickGuard
 import { importTabLimitMessage } from "../../../utils/buffers/tabLimit"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-import { useSelectTab } from "../../../hooks/useSelectTab"
+import { maxOf } from "../../../utils/values"
 
 const Root = styled(Box).attrs({
   align: "center",
@@ -276,7 +277,7 @@ export const Tabs = () => {
           ]),
         )
         const maxPosition = Math.max(
-          ...existingBuffers.map((b) => b.position),
+          maxOf(existingBuffers.map((b) => b.position)),
           0,
         )
 

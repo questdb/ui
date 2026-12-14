@@ -4,9 +4,29 @@ import {
   MAX_CELL_LINES,
   MAX_CELL_NAME_LENGTH,
   sanitizeHighlightConfig,
+  migrateGridHighlights,
   type NotebookCell,
 } from "../../../store/notebook"
-import type { ChartConfig, QueryChart } from "./CellChart/chartTypes"
+import {
+  CHART_TYPES,
+  PIE_SHAPES,
+  type ChartConfig,
+  type QueryChart,
+  type ValueAxisConfig,
+} from "./CellChart/chartTypes"
+import {
+  sanitizeCustomChart,
+  sanitizeEventColumns,
+  sanitizeInteractions,
+  sanitizeColumnColors,
+  sanitizeQueryCategoryColors,
+  sanitizeRoleColors,
+  sanitizeVisualConfig,
+  isSourceIndex,
+} from "../../../store/notebookFormat"
+import { sanitizeColumnFormats } from "../../../utils/formats/columnFormat"
+import { isHighlightHue } from "../../../components/ResultGrid/highlight/types"
+import { parseReference } from "./CellChart/chartReferences"
 import { isAutoRefresh } from "./notebookUtils"
 import {
   clampPaneHeight,
@@ -39,6 +59,28 @@ export const validateNotebookCell = (
   return true
 }
 
+const sanitizeScatterColumns = (
+  value: unknown,
+): QueryChart["scatter"] | undefined => {
+  if (typeof value !== "object" || value === null) return undefined
+  const { size, color } = value as Record<string, unknown>
+  const out: NonNullable<QueryChart["scatter"]> = {}
+  if (typeof size === "string" && size) out.size = size
+  if (typeof color === "string" && color) out.color = color
+  return out.size || out.color ? out : undefined
+}
+
+const sanitizeValueAxis = (value: unknown): ValueAxisConfig | undefined => {
+  if (typeof value !== "object" || value === null) return
+  const { name, min, max } = value as Record<string, unknown>
+  const axis: ValueAxisConfig = {
+    ...(typeof name === "string" && { name }),
+    ...(typeof min === "number" && Number.isFinite(min) && { min }),
+    ...(typeof max === "number" && Number.isFinite(max) && { max }),
+  }
+  return Object.keys(axis).length ? axis : undefined
+}
+
 const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
   if (typeof item !== "object" || item === null) return undefined
   const obj = item as Record<string, unknown>
@@ -47,13 +89,58 @@ const sanitizeChartConfig = (item: unknown): ChartConfig | undefined => {
 
   const config: ChartConfig = {
     xColumn: typeof obj.xColumn === "string" ? obj.xColumn : null,
-    queries: obj.queries.map((q) =>
-      typeof q === "object" && q !== null ? (q as QueryChart) : null,
-    ),
+    queries: obj.queries.map((q) => {
+      if (typeof q !== "object" || q === null) return null
+      const query = q as QueryChart
+      // An unknown type would reach code that looks it up by name.
+      if (!(CHART_TYPES as readonly unknown[]).includes(query.type)) return null
+      const events = sanitizeEventColumns(query.events)
+      const {
+        events: _raw,
+        percentStack,
+        pieShape,
+        scatter,
+        colorScale,
+        seriesColors,
+        categoryColors,
+        roleColors,
+        ...rest
+      } = query
+      const next: QueryChart = events ? { ...rest, events } : rest
+      if (percentStack === true) next.percentStack = true
+      if ((PIE_SHAPES as readonly unknown[]).includes(pieShape))
+        next.pieShape = pieShape
+      const points = sanitizeScatterColumns(scatter)
+      if (points) next.scatter = points
+      if (isHighlightHue(colorScale)) next.colorScale = colorScale
+      const seriesHues = sanitizeColumnColors(seriesColors)
+      if (seriesHues) next.seriesColors = seriesHues
+      const categoryHues = sanitizeQueryCategoryColors(categoryColors)
+      if (categoryHues) next.categoryColors = categoryHues
+      const roleHues = sanitizeRoleColors(roleColors)
+      if (roleHues) next.roleColors = roleHues
+      return next
+    }),
   }
-  if (typeof obj.rightAxis === "object" && obj.rightAxis !== null)
-    config.rightAxis = obj.rightAxis as ChartConfig["rightAxis"]
+  if (isSourceIndex(obj.singleQuery)) config.singleQuery = obj.singleQuery
   if (obj.fitXAxisToData === true) config.fitXAxisToData = true
+  const leftAxis = sanitizeValueAxis(obj.leftAxis)
+  const rightAxis = sanitizeValueAxis(obj.rightAxis)
+  if (leftAxis) config.leftAxis = leftAxis
+  if (rightAxis) config.rightAxis = rightAxis
+  if (obj.horizontal === true) config.horizontal = true
+  const scatterColorScales = sanitizeColumnColors(obj.scatterColorScales)
+  if (scatterColorScales) config.scatterColorScales = scatterColorScales
+  if (Array.isArray(obj.references)) {
+    const refs = obj.references
+      .map(parseReference)
+      .filter((r) => typeof r !== "string")
+    if (refs.length) config.references = refs
+  }
+  const visual = sanitizeVisualConfig(obj.visual)
+  if (visual) config.visual = visual
+  const custom = sanitizeCustomChart(obj.custom)
+  if (custom) config.custom = custom
   return config
 }
 
@@ -75,8 +162,8 @@ const clampPaneHeights = (cell: NotebookCell): NotebookCell => ({
 })
 
 // Whitelists notebook content fields; session/display state (results,
-// editorViewState and deferInitialDraw) is dropped. An imported or pasted
-// chart has no source snapshot to wait for, so it uses normal auto-run.
+// editorViewState) is intentionally dropped so an imported notebook starts
+// fresh and malformed payloads can't crash the renderers.
 export const sanitizeNotebookCell = (
   item: Record<string, unknown>,
   index: number,
@@ -111,9 +198,16 @@ export const sanitizeNotebookCell = (
     if (item.reserveResultPane === true) cell.reserveResultPane = true
     const chartConfig = sanitizeChartConfig(item.chartConfig)
     if (chartConfig) cell.chartConfig = chartConfig
-    const highlightConfig = sanitizeHighlightConfig(item.highlightConfig)
+    const highlightConfig = migrateGridHighlights(
+      item.gridMode,
+      sanitizeHighlightConfig(item.highlightConfig),
+    )
     if (highlightConfig) cell.highlightConfig = highlightConfig
     if (isAutoRefresh(item.autoRefresh)) cell.autoRefresh = item.autoRefresh
+    const formats = sanitizeColumnFormats(item.formats)
+    if (formats) cell.formats = formats
+    const interactions = sanitizeInteractions(item.interactions)
+    if (interactions) cell.interactions = interactions
     cell.paneView = isCellPaneView(item.paneView)
       ? item.paneView
       : inferredMaximized

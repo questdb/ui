@@ -36,14 +36,17 @@ describe("buildUserMessage — notebook prefix injection", () => {
   })
 
   it("prepends snapshot block when notebookContext.snapshot is ok", () => {
-    const out = buildUserMessage({
-      ...baseChatConfig,
-      type: "chat",
-      userMessage: "add a cell",
-      conversationHistory: [],
-      isFirstMessage: false,
-      notebookContext: { snapshot: okSnapshot },
-    })
+    const out = buildUserMessage(
+      {
+        ...baseChatConfig,
+        type: "chat",
+        userMessage: "add a cell",
+        conversationHistory: [],
+        isFirstMessage: false,
+        notebookContext: { snapshot: okSnapshot },
+      },
+      true,
+    )
     expect(out.content.startsWith("<notebook_context>")).toBe(true)
     expect(out.content).toContain("buffer_id: 42")
     expect(out.content).toContain("add a cell")
@@ -68,14 +71,17 @@ describe("buildUserMessage — notebook prefix injection", () => {
     const digest = createEmptyDigest()
     digest.added.add("a1")
     digest.ran.set("a1", "error")
-    const out = buildUserMessage({
-      ...baseChatConfig,
-      type: "chat",
-      userMessage: "fix it",
-      conversationHistory: [],
-      isFirstMessage: false,
-      notebookContext: { snapshot: okSnapshot, digest },
-    })
+    const out = buildUserMessage(
+      {
+        ...baseChatConfig,
+        type: "chat",
+        userMessage: "fix it",
+        conversationHistory: [],
+        isFirstMessage: false,
+        notebookContext: { snapshot: okSnapshot, digest },
+      },
+      true,
+    )
     expect(out.content).toContain("<notebook_context>")
     expect(out.content).toContain("<user_events")
     expect(out.content).toContain("added: [a1]")
@@ -84,22 +90,28 @@ describe("buildUserMessage — notebook prefix injection", () => {
   })
 
   it("applies the prefix to explain/fix/schema_explain/health_issue flows too", () => {
-    const explain = buildUserMessage({
-      ...baseChatConfig,
-      type: "explain",
-      queryText: "SELECT 1",
-      notebookContext: { snapshot: okSnapshot },
-    })
+    const explain = buildUserMessage(
+      {
+        ...baseChatConfig,
+        type: "explain",
+        queryText: "SELECT 1",
+        notebookContext: { snapshot: okSnapshot },
+      },
+      true,
+    )
     expect(explain.content).toContain("<notebook_context>")
     expect(explain.content).toContain("SELECT 1")
 
-    const fix = buildUserMessage({
-      ...baseChatConfig,
-      type: "fix",
-      queryText: "SELECT broken",
-      errorMessage: "syntax",
-      notebookContext: { snapshot: okSnapshot },
-    })
+    const fix = buildUserMessage(
+      {
+        ...baseChatConfig,
+        type: "fix",
+        queryText: "SELECT broken",
+        errorMessage: "syntax",
+        notebookContext: { snapshot: okSnapshot },
+      },
+      true,
+    )
     expect(fix.content).toContain("<notebook_context>")
     expect(fix.content).toContain("SELECT broken")
   })
@@ -150,4 +162,20 @@ describe("buildUserMessage — notebook prefix injection", () => {
     expect(out.content).toContain('label: "Notebook 1"')
     expect(out.content).toContain("go to Notebook 1")
   })
+})
+
+it("builds Fix Query prompts from SQL alone without Read permission", () => {
+  const config = {
+    ...baseChatConfig,
+    type: "fix" as const,
+    queryText: "SELECT measurement FROM readings",
+    errorMessage: "Example runtime diagnostic",
+    errorWord: "Example error location",
+  }
+  const restricted = buildUserMessage(config, false)
+  expect(restricted.content).toContain(config.queryText)
+  expect(restricted.content).toContain("Read permission is required")
+  expect(restricted.content).not.toContain(config.errorMessage)
+  expect(restricted.content).not.toContain(config.errorWord)
+  expect(buildUserMessage(config, true).content).toContain(config.errorMessage)
 })

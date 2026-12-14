@@ -38,21 +38,21 @@ vi.mock("../Editor/Monaco/query-in-notification", () => ({
   QueryInNotification: () => null,
 }))
 const renders = vi.hoisted(() => ({ result: 0 }))
-const chart = vi.hoisted(() => ({
-  onTransferChange: undefined as ((value: unknown) => void) | undefined,
-}))
-// ResultChart is always mounted, so its renders count Result's.
-vi.mock("./ResultChart", () => ({
-  ResultChart: ({
-    onTransferChange,
-  }: {
-    onTransferChange?: (value: unknown) => void
-  }) => {
-    renders.result++
-    chart.onTransferChange = onTransferChange
-    return null
-  },
-}))
+// Count the grid adapter's parent-driven renders while using the real grid.
+vi.mock("./ResultGridAdapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ResultGridAdapter")>()
+  const { forwardRef } = await import("react")
+  return {
+    ...actual,
+    ResultGridAdapter: forwardRef<
+      React.ComponentRef<typeof actual.ResultGridAdapter>,
+      React.ComponentPropsWithoutRef<typeof actual.ResultGridAdapter>
+    >((props, ref) => {
+      renders.result++
+      return <actual.ResultGridAdapter {...props} ref={ref} />
+    }),
+  }
+})
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 
 beforeEach(() => {
@@ -89,7 +89,7 @@ const resultFor = (query: string) => ({
   timings: { compiler: 0, authentication: 0, count: 0, execute: 0, fetch: 0 },
 })
 
-const mountResult = (viewMode: "grid" | "chart" = "grid", canRerun = true) => {
+const mountResult = (canRerun = true) => {
   const store = createStore(rootReducer)
   render(
     <ThemeProvider theme={darkTheme}>
@@ -104,7 +104,7 @@ const mountResult = (viewMode: "grid" | "chart" = "grid", canRerun = true) => {
                 commitHash: "test",
               }}
             >
-              <Result viewMode={viewMode} canRerun={canRerun} />
+              <Result canRerun={canRerun} />
               <ToastContainer />
             </QuestContext.Provider>
           </LocalStorageProvider>
@@ -396,23 +396,6 @@ describe("result notebook actions", () => {
     expect(action("result-auto-refresh-notebook")).not.toBeInTheDocument()
   })
 
-  it("enables Save chart only once the chart reports the frame of this result", () => {
-    const store = mountResult("chart")
-    const shown = resultFor("select x from long_sequence(10)")
-    act(() => {
-      store.dispatch(queryActions.setResult(shown, 1))
-    })
-    expect(action("result-add-notebook")).toBeDisabled()
-
-    const frame = { query: { sql: shown.query } }
-    act(() => chart.onTransferChange?.({ ...frame, seed: resultFor("old") }))
-    expect(action("result-add-notebook")).toBeDisabled()
-
-    const current = store.getState().query.result
-    act(() => chart.onTransferChange?.({ ...frame, seed: current }))
-    expect(action("result-add-notebook")).toBeEnabled()
-  })
-
   it("re-runs the query whose result is displayed", async () => {
     const publish = vi.spyOn(eventBus, "publish")
     const store = mountResult()
@@ -428,7 +411,7 @@ describe("result notebook actions", () => {
   })
 
   it("disables re-run when there is no editable SQL tab", () => {
-    const store = mountResult("grid", false)
+    const store = mountResult(false)
     act(() => {
       store.dispatch(queryActions.setResult(resultFor("select 1"), 1))
     })

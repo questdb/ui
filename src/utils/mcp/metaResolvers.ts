@@ -5,7 +5,7 @@ import {
   formatSnapshot,
   formatWorkspace,
 } from "../ai/notebookSnapshot"
-import type { ToolContent } from "./types"
+import type { TextToolContent } from "./types"
 import type { UserActionDigest } from "../../providers/AIConversationProvider/types"
 
 export type MetaToolContext = {
@@ -17,10 +17,7 @@ export type MetaToolContext = {
   consumeDigest?: () => UserActionDigest | null
 }
 
-// The workspace is listed whenever it has tabs: the tab tools (archive_tab,
-// restore_tab, activate_tab, rename_tab, delete_tab) act on SQL and metrics
-// tabs too and take their buffer_id from here.
-const noNotebookOpenPayload = (ws: WorkspaceInfo | null): ToolContent[] => {
+const noNotebookOpenPayload = (ws: WorkspaceInfo | null): TextToolContent[] => {
   const hasNotebooks = !!ws && ws.tabs.some((tab) => tab.kind === "notebook")
   const status = JSON.stringify({
     status: "no_notebook_open",
@@ -42,19 +39,20 @@ const emptyDigestText =
 export const resolveGetWorkspaceState = async (
   args: { include_user_events?: boolean } | undefined,
   ctx: MetaToolContext,
-): Promise<ToolContent[]> => {
+  canReadResults = false,
+): Promise<TextToolContent[]> => {
   const ws = ctx.getWorkspace()
   const bufferId = ctx.getActiveBufferId()
   if (bufferId === null) return noNotebookOpenPayload(ws)
 
-  const snapshot = await buildSnapshot(bufferId)
+  const snapshot = await buildSnapshot(bufferId, canReadResults)
 
   const parts: string[] = []
   if (ws) parts.push(formatWorkspace(ws))
   if (snapshot) parts.push(formatSnapshot(snapshot))
   if (args?.include_user_events) {
     const digest = ctx.getDigest()
-    const digestText = digest ? formatDigest(digest) : ""
+    const digestText = digest ? formatDigest(digest, canReadResults) : ""
     parts.push(digestText || emptyDigestText)
   }
 
@@ -64,8 +62,9 @@ export const resolveGetWorkspaceState = async (
 
 export const resolveGetRecentUserActions = (
   ctx: MetaToolContext,
-): ToolContent[] => {
+  canReadResults = false,
+): TextToolContent[] => {
   const digest = ctx.getDigest()
-  const text = digest ? formatDigest(digest) : ""
+  const text = digest ? formatDigest(digest, canReadResults) : ""
   return [{ type: "text", text: text || emptyDigestText }]
 }

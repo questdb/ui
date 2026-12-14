@@ -24,7 +24,6 @@ const normalizeOffset = (value: number): number =>
 
 export const createResultGridViewportStore = (): ResultGridViewportStore => {
   const entries = new Map<string, ViewportEntry>()
-
   return {
     load(statementKey, runToken) {
       const entry = entries.get(statementKey)
@@ -46,9 +45,7 @@ export const createResultGridViewportStore = (): ResultGridViewportStore => {
       }
     },
 
-    clear() {
-      entries.clear()
-    },
+    clear: () => entries.clear(),
   }
 }
 

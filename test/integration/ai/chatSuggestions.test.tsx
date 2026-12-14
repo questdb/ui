@@ -19,6 +19,7 @@ import { aiConversationStore } from "../../../src/store/aiConversations"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
 import { db } from "../../../src/store/db"
 import { bufferStore, makeBuffer } from "../../../src/store/buffers"
+import { READ_CONTEXT_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import {
   useEditor,
   type EditorContext,
@@ -239,6 +240,65 @@ it("sends decisions created by Accept and Reject in later requests and persists 
     /User accepted[\s\S]*SELECT 2[\s\S]*User rejected[\s\S]*User accepted[\s\S]*SELECT 5/,
   )
 })
+
+it.each(["restricted", "granted"] as const)(
+  "replays an applied earlier suggestion according to the original turn's %s Read scope",
+  async (readAccess) => {
+    // Given an earlier suggestion and an assistant with Read off
+    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      applyAISQLChange: vi.fn(({ newSQL }: { newSQL: string }) => {
+        buffer.value = newSQL
+        return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
+      }),
+    }
+    const chat = await seedChat("Earlier suggestions", {
+      bufferId: buffer.id,
+      queryKey: createQueryKey(buffer.value, 0),
+      currentSQL: buffer.value,
+      messages: [
+        {
+          id: "earlier",
+          role: "assistant",
+          content: "Try this instead.",
+          sql: "SELECT 42",
+          previousSQL: buffer.value,
+          isRejected: true,
+          timestamp: Date.now(),
+          readAccess,
+        },
+      ],
+    })
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Noted."),
+    ])
+    const note = "User replaced query with one of your previous suggestions."
+    renderChat()
+    await openChat()
+
+    // When the user re-applies the suggestion and sends the next turn
+    await userEvent.click(getByHook("message-action-apply"))
+    await waitFor(async () =>
+      expect(await aiConversationStore.getMessages(chat.id)).toContainEqual(
+        expect.objectContaining({ readAccess, hideFromUI: true }),
+      ),
+    )
+    await sendMessage("Next question")
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    const input = JSON.stringify(server.requests[0].body)
+
+    // Then the event inherits the suggestion's scope
+    if (readAccess === "restricted") {
+      expect(input).toContain(note)
+      expect(input).not.toContain(READ_CONTEXT_WITHHELD)
+    } else {
+      expect(input).not.toContain(note)
+      expect(input).toContain(READ_CONTEXT_WITHHELD)
+    }
+  },
+)
 
 describe("accepting a suggestion from a chat bound to no tab", () => {
   let editor: EditorContext | undefined

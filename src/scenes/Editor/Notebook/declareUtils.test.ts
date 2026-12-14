@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  affectedVariables,
+  bindingKey,
+  createBindingKeys,
   createValidateWithGlobals,
   effectiveQueryOf,
   isValidVariableName,
@@ -9,11 +12,111 @@ import {
   renderDeclareBlock,
   renderVariablesParameter,
   stripLeadingAt,
+  usesVariables,
   validateVariableShape,
 } from "./declareUtils"
 
 const vars = (values: Record<string, string>) =>
   Object.entries(values).map(([name, value]) => ({ name, value }))
+
+describe("affectedVariables", () => {
+  it("follows chains and cycles without treating quoted references as edges", () => {
+    const affected = affectedVariables(
+      ["BASE"],
+      [
+        { name: "base", value: "@third" },
+        { name: "second", value: "@BASE * 2" },
+        { name: "third", value: "@second + 1" },
+        { name: "quoted", value: "'@second'" },
+      ],
+    )
+    expect(affected).toEqual(new Set(["base", "second", "third"]))
+  })
+})
+
+it("recognizes stale snapshots for derived variables but not unrelated changes", () => {
+  const old = vars({ current: "'east'", selected: "@current", unrelated: "1" })
+  const sql = "select @selected"
+  const previous = bindingKey(
+    sql,
+    effectiveQueryOf(sql, renderVariablesParameter(old)),
+  )
+  const now = (values: Record<string, string>) =>
+    createBindingKeys().current(sql, vars(values))
+  expect(
+    now({ current: "'west'", selected: "@current", unrelated: "1" }),
+  ).not.toBe(previous)
+  expect(now({ current: "'east'", selected: "@current", unrelated: "2" })).toBe(
+    previous,
+  )
+})
+
+describe("saved statement bindings", () => {
+  const keys = createBindingKeys()
+  const savedKey = (sql: string, values: Record<string, string>) =>
+    keys.of(sql, effectiveQueryOf(sql, renderVariablesParameter(vars(values))))
+
+  it("resolves a global's dependencies before the statement shadows them", () => {
+    const sql = "DECLARE @a := 5 SELECT @a, @b"
+    const old = { a: "1", b: "@a + 1" }
+    expect(savedKey(sql, old)).toBe(keys.current(sql, vars(old)))
+    expect(savedKey(sql, old)).not.toBe(
+      keys.current(sql, vars({ ...old, a: "2" })),
+    )
+    for (const prefix of ["", "EXPLAIN ", "EXPLAIN (FORMAT JSON) "]) {
+      const localOnly = prefix + "DECLARE @A := 5 SELECT @a"
+      expect(savedKey(localOnly, old)).toBe(
+        keys.current(localOnly, vars({ ...old, a: "2" })),
+      )
+    }
+  })
+
+  it("retains global reads in an earlier local assignment", () => {
+    const sql = "DECLARE @earlier := @name, @name := 5 SELECT @earlier"
+    expect(savedKey(sql, { name: "1" })).not.toBe(savedKey(sql, { name: "2" }))
+  })
+
+  it("restores the old merged DECLARE and the new separate parameter to the same key", () => {
+    const sql = "DECLARE @local := @global + 1 SELECT @local"
+    const oldMergedSql =
+      "DECLARE\n  @global := 10,\n  @local := @global + 1 SELECT @local"
+    expect(keys.of(sql, oldMergedSql)).toBe(
+      savedKey(sql, { global: "10", local: "40" }),
+    )
+    expect(keys.of(sql, oldMergedSql)).not.toBe(
+      savedKey(sql, { global: "20", local: "40" }),
+    )
+  })
+
+  it("recovers complete parameter values independently of the editor's SQL grammar", () => {
+    const sql = "select @b, ??? from t"
+    const a = "(select 'quoted\n, @not_a_variable := 1' from t) -- @not_read"
+    const values = { a, b: "@a + ???suffix", c: "1" }
+    expect(savedKey(sql, values)).toBe(keys.current(sql, vars(values)))
+    expect(savedKey(sql, values)).not.toBe(
+      keys.current(sql, vars({ ...values, b: "@a + ???other" })),
+    )
+    expect(savedKey(sql, values)).toBe(
+      keys.current(sql, vars({ ...values, c: "2" })),
+    )
+  })
+})
+
+describe("usesVariables", () => {
+  const changed = new Set(["σx", "desk"])
+
+  it("recognizes complete variable names regardless of case or script", () => {
+    expect(usesVariables("select @Σx", changed)).toBe(true)
+    expect(usesVariables("select @DESK", changed)).toBe(true)
+    expect(usesVariables("select @desk2, @deské", changed)).toBe(false)
+  })
+
+  it("ignores quoted text and comments containing variable names", () => {
+    expect(
+      usesVariables(`select '@desk', "@Σx" -- @desk\n/* @Σx */`, changed),
+    ).toBe(false)
+  })
+})
 
 describe("isValidVariableName", () => {
   it.each(["x", "X", "_x", "symbol", "from_time", "v1", "_"])(
@@ -78,6 +181,18 @@ describe("normalizeVariables", () => {
         { name: "derived", value: "@base + 1" },
       ]),
     ).toEqual(vars({ base: "10", derived: "@base + 1" }))
+  })
+
+  it("retains explicitly authored expressions through normalization", () => {
+    // Given variables saved by the settings editor
+    const authored = { name: "base", value: "10", valueAuthored: true as const }
+    // When a settings drawer normalizes variables before appending another one
+    const variables = normalizeVariables([
+      authored,
+      { name: "old", value: "10" },
+    ])
+    // Then only the known authoring action is carried forward
+    expect(variables).toEqual([authored, { name: "old", value: "10" }])
   })
 
   it("upgrades old object-shaped variables without crashing", () => {

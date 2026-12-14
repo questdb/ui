@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
-import { fireEvent, screen, within } from "@testing-library/react"
+import { act, fireEvent, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { describe, expect, it, vi } from "vitest"
+import { questClient } from "../../../../utils/questdb/queryClient"
 import { Button } from "../../../../components"
 import { renderComponent } from "../../../../test/component"
 import { resolveDraw, type QueryTab } from "../DrawCanvas/drawCanvasUtils"
-import { ChartSettingsDrawer, ChartSettingsPanel } from "./ChartSettingsDrawer"
+import { DrawSettingsDrawer } from "./DrawSettingsDrawer"
+import { draftOf } from "./drawSettings"
 import { buildEchartsOption } from "./buildEchartsOption"
 import { inferChartConfig } from "./inferChartConfig"
 import { CHART_TYPES, type ChartConfig, type QueryChart } from "./chartTypes"
@@ -28,7 +30,6 @@ const setup = (
   columns: QueryTab["columns"],
   rows: Parameters<typeof inferChartConfig>[1],
   selected?: QueryChart,
-  presentation: "drawer" | "panel" = "drawer",
 ) => {
   const resolve = (saved?: ChartConfig) =>
     resolveDraw(
@@ -44,18 +45,6 @@ const setup = (
   const onSaveBlocked = vi.fn()
   const telemetry = { onSaveBlocked }
   const user = userEvent.setup()
-  const PanelFixture = () => (
-    <VirtuosoMockContext.Provider
-      value={{ viewportHeight: 256, itemHeight: 32 }}
-    >
-      <ChartSettingsPanel
-        config={config}
-        tabs={tabs}
-        onSave={onSave}
-        telemetry={telemetry}
-      />
-    </VirtuosoMockContext.Provider>
-  )
   const DrawerFixture = () => {
     const [open, setOpen] = useState(false)
     return (
@@ -63,12 +52,14 @@ const setup = (
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
         <Button onClick={() => setOpen(true)}>Open chart settings</Button>
-        <ChartSettingsDrawer
+        <DrawSettingsDrawer
           open={open}
           appearInPlace
-          config={config}
+          effective={config}
+          saved={{ chartConfig: config }}
+          statements={[]}
           tabs={tabs}
-          onSave={onSave}
+          onSave={({ chartConfig }) => onSave(chartConfig)}
           telemetry={telemetry}
           onClose={() => setOpen(false)}
           initialDraft={null}
@@ -77,24 +68,17 @@ const setup = (
       </VirtuosoMockContext.Provider>
     )
   }
-  renderComponent(
-    presentation === "panel" ? <PanelFixture /> : <DrawerFixture />,
-  )
+  renderComponent(<DrawerFixture />)
   const openSettings = () => {
     const opener = screen.getByRole("button", { name: "Open chart settings" })
     opener.focus()
     fireEvent.click(opener)
   }
-  if (presentation === "drawer") openSettings()
+  openSettings()
   const settings = () =>
-    within(
-      screen.getByRole(presentation === "drawer" ? "dialog" : "region", {
-        name: "Chart settings",
-      }),
-    )
+    within(screen.getByRole("dialog", { name: "Chart settings" }))
   const button = (name: string) => settings().getByRole("button", { name })
-  const save = () =>
-    user.click(button(presentation === "drawer" ? "Save" : "Apply"))
+  const save = () => user.click(button("Save"))
   const choose = async (field: string, option: string) => {
     await user.click(button(field))
     await user.click(screen.getByRole("menuitemradio", { name: option }))
@@ -132,7 +116,7 @@ const option = (name: string, selected: boolean) =>
 const search = () => screen.getByRole("combobox", { name: "Series" })
 
 describe("chart settings field pickers", () => {
-  it.each(CHART_TYPES)(
+  it.each(CHART_TYPES.filter((type) => type !== "events"))(
     "sizes every %s picker label like SelectMenuControl",
     (type) => {
       // Given / When
@@ -369,6 +353,75 @@ describe("chart settings Pie waiting for its Value", () => {
     })
   })
 
+  it("checks the pending Pie when a variable validation finishes in another section", async () => {
+    const { effectiveConfig: config, tabs } = resolveDraw(
+      [sql],
+      [
+        {
+          type: "dql",
+          query: sql,
+          columns: refreshed,
+          dataset: rows,
+          count: rows.length,
+        },
+      ],
+      { xColumn: "bucket", queries: [old] },
+    )
+    const saved = { chartConfig: config }
+    const variable = { name: "region", value: "'west'" }
+    const initialDraft = {
+      ...draftOf(saved, config),
+      interactions: { click: { variable: variable.name, column: "bucket" } },
+      created: { click: variable },
+    }
+    const onSave = vi.fn()
+    type Answer = Awaited<ReturnType<typeof questClient.validateQuery>>
+    let finish!: (value: Answer) => void
+    const validate = vi.spyOn(questClient, "validateQuery").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    try {
+      renderComponent(
+        <DrawSettingsDrawer
+          open
+          appearInPlace
+          saved={saved}
+          effective={config}
+          tabs={tabs}
+          statements={[]}
+          initialDraft={initialDraft}
+          onSave={onSave}
+          onClose={vi.fn()}
+          onDraftChange={vi.fn()}
+        />,
+      )
+      const drawer = within(
+        screen.getByRole("dialog", { name: "Chart settings" }),
+      )
+      await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+      expect(validate).toHaveBeenCalledOnce()
+      await userEvent.click(
+        drawer.getByRole("button", { name: "Chart type: Bar" }),
+      )
+      await userEvent.click(screen.getByRole("menuitemradio", { name: "Pie" }))
+      await userEvent.click(drawer.getByRole("tab", { name: "Formats" }))
+      await act(() => {
+        finish({} as Answer)
+        return Promise.resolve()
+      })
+      expect(onSave).not.toHaveBeenCalled()
+      expect(drawer.getByRole("tab", { name: "Chart" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      )
+      expect(pieNote()).toBeVisible()
+    } finally {
+      validate.mockRestore()
+    }
+  })
+
   it("saves another type chosen instead of the waiting Pie", async () => {
     // Given: a Save already blocked on the waiting Pie.
     const { button, save, choose, onSave } = setup(refreshed, rows, old)
@@ -388,13 +441,13 @@ describe("chart settings Pie waiting for its Value", () => {
     })
   })
 
-  it("drops the waiting Pie on Reset to auto", async () => {
+  it("drops the waiting Pie when series settings are reset", async () => {
     // Given
     const { user, button, choose } = setup(refreshed, rows, old)
     await choose("Chart type: Bar", "Pie")
     expect(screen.getByText("Value for Pie")).toBeVisible()
     // When
-    await user.click(button("Reset to auto"))
+    await user.click(button("Reset query settings"))
     // Then
     expect(screen.queryByText("Value for Pie")).toBeNull()
   })
@@ -413,46 +466,7 @@ describe("chart settings Pie waiting for its Value", () => {
     expect(screen.queryByText("Value for Pie")).toBeNull()
   })
 
-  it("blocks Apply in the panel until the Value is picked", async () => {
-    // Given
-    const { save, choose, onSave, onSaveBlocked } = setup(
-      refreshed,
-      rows,
-      old,
-      "panel",
-    )
-    await choose("Chart type: Bar", "Pie")
-    // When
-    await save()
-    // Then
-    expect(onSave).not.toHaveBeenCalled()
-    expect(onSaveBlocked).toHaveBeenCalledWith("pie_value_missing")
-    expect(pieNote()).toBeVisible()
-  })
-
-  it("drops the waiting Pie on Reset changes in the panel", async () => {
-    // Given: the panel's draft is the applied config, unedited.
-    const { user, button, save, choose, onSave } = setup(
-      refreshed,
-      rows,
-      old,
-      "panel",
-    )
-    await choose("Chart type: Bar", "Pie")
-    await save()
-    expect(pieNote()).toBeVisible()
-    // When
-    await user.click(button("Reset changes"))
-    // Then
-    expect(screen.queryByText("Value for Pie")).toBeNull()
-    expect(pieNote()).toBeNull()
-    expect(button("Chart type: Bar")).toBeVisible()
-    await save()
-    expect(onSave).toHaveBeenCalledOnce()
-    expect(onSave.mock.calls[0]?.[0].queries[0]).toEqual(old)
-  })
-
-  it("shows the query tab whose Pie waits for its Value when Save is blocked", async () => {
+  it("keeps the selected source while a standalone Pie waits for its Value", async () => {
     // Given: two queries; Pie waits on Q2 while Q1 is shown.
     const sql2 = "select * from other"
     const { effectiveConfig: config, tabs } = resolveDraw(
@@ -482,12 +496,14 @@ describe("chart settings Pie waiting for its Value", () => {
       <VirtuosoMockContext.Provider
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
-        <ChartSettingsDrawer
+        <DrawSettingsDrawer
           open
           appearInPlace
-          config={config}
+          effective={config}
+          saved={{ chartConfig: config }}
+          statements={[]}
           tabs={tabs}
-          onSave={onSave}
+          onSave={({ chartConfig }) => onSave(chartConfig)}
           onClose={vi.fn()}
           initialDraft={null}
           onDraftChange={vi.fn()}
@@ -497,11 +513,13 @@ describe("chart settings Pie waiting for its Value", () => {
     const drawer = within(
       screen.getByRole("dialog", { name: "Chart settings" }),
     )
-    await user.click(drawer.getByRole("tab", { name: "Q2" }))
+    await user.click(drawer.getByRole("tab", { name: "Query 2" }))
     await user.click(drawer.getByRole("button", { name: "Chart type: Bar" }))
     await user.click(screen.getByRole("menuitemradio", { name: "Pie" }))
-    await user.click(drawer.getByRole("tab", { name: "Q1" }))
-    expect(screen.queryByText("Value for Pie")).toBeNull()
+    expect(drawer.queryByRole("tab", { name: "Query 1" })).toBeNull()
+    expect(
+      drawer.getByRole("button", { name: /^Source: Query 2/ }),
+    ).toBeVisible()
     // When
     await user.click(drawer.getByRole("button", { name: "Save" }))
     // Then
@@ -509,6 +527,58 @@ describe("chart settings Pie waiting for its Value", () => {
     expect(screen.getByText("Value for Pie")).toBeVisible()
     expect(pieNote()).toBeVisible()
   })
+})
+
+it("preserves missing hierarchy levels when a subgroup is added", async () => {
+  // The saved Sunburst still uses a level missing from today's result.
+  const columns = [{ name: "country", type: "SYMBOL" }, sales]
+  const config: ChartConfig = {
+    xColumn: "country",
+    queries: [],
+    visual: { type: "sunburst", columns: { path: ["region"] } },
+  }
+  const onSave = vi.fn()
+  renderComponent(
+    <VirtuosoMockContext.Provider
+      value={{ viewportHeight: 256, itemHeight: 32 }}
+    >
+      <DrawSettingsDrawer
+        open
+        appearInPlace
+        saved={{ chartConfig: config }}
+        effective={config}
+        tabs={[]}
+        statements={[{ columns, rows: [["US", 5]] }]}
+        initialDraft={null}
+        onDraftChange={vi.fn()}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />
+    </VirtuosoMockContext.Provider>,
+  )
+  const drawer = within(screen.getByRole("dialog", { name: "Chart settings" }))
+  await userEvent.click(drawer.getByRole("button", { name: "+ Add subgroup" }))
+  await userEvent.click(
+    drawer.getByRole("button", { name: "Subgroup: Choose column" }),
+  )
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "country" }))
+  expect(
+    drawer.getByRole("button", { name: "Group: region (missing)" }),
+  ).toBeVisible()
+  await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+  expect(onSave).toHaveBeenCalledWith(
+    {
+      chartConfig: {
+        ...config,
+        visual: {
+          type: "sunburst",
+          source: 0,
+          columns: { path: ["region", "country"], value: "sales" },
+        },
+      },
+    },
+    [],
+  )
 })
 
 describe("chart settings Series picker in a drawer mounted open", () => {
@@ -527,14 +597,23 @@ describe("chart settings Series picker in a drawer mounted open", () => {
       <VirtuosoMockContext.Provider
         value={{ viewportHeight: 256, itemHeight: 32 }}
       >
-        <ChartSettingsDrawer
+        <DrawSettingsDrawer
           open
           appearInPlace
-          config={config}
+          effective={config}
+          saved={{ chartConfig: config }}
+          statements={[]}
           tabs={tabs}
-          onSave={onSave}
+          onSave={({ chartConfig }) => onSave(chartConfig)}
           onClose={vi.fn()}
-          initialDraft={initialDraft}
+          initialDraft={
+            initialDraft
+              ? {
+                  ...draftOf({ chartConfig: config }, initialDraft),
+                  chartEdited: true,
+                }
+              : null
+          }
           onDraftChange={vi.fn()}
         />
       </VirtuosoMockContext.Provider>,

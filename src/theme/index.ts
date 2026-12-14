@@ -60,6 +60,8 @@ const invariantColors = {
   pickerHue5: "#ff00ff",
 } satisfies Partial<ColorShape>
 
+const darkSurfaceInset = "#121317"
+
 export const darkColors: ColorShape = {
   ...invariantColors,
 
@@ -76,7 +78,7 @@ export const darkColors: ColorShape = {
   surfaceCanvas: "#141725",
   surfaceStage: "#0c0d11",
   surfaceBase: "#17181d",
-  surfaceInset: "#121317",
+  surfaceInset: darkSurfaceInset,
   surfaceRaised: "#1d1e24",
   surfaceInput: "#21222c",
   surfaceOverlay: "#1d1e24",
@@ -198,16 +200,16 @@ export const darkColors: ColorShape = {
   dataSeries8: "#ff79c6",
   dataSeries9: "#8be9fd",
   dataSeries10: "#f1fa8c",
-  chartSeries1: "#8be9fd",
-  chartSeries2: "#d14671",
-  chartSeries3: "#ffb86c",
-  chartSeries4: "#bd93f9",
-  chartSeries5: "#f1fa8c",
-  chartSeries6: "#ff79c6",
-  chartSeries7: "#50fa7b",
-  chartSeries8: "#ff5555",
+  chartMapWater: darkSurfaceInset,
+  chartMapLand: "#3b4a58",
+  chartMapBorder: "#8192a1",
+  chartMapHover: "#b5a8f0",
   dataPositive: "#2ca875",
   dataNegative: "#d94d58",
+  // Dashboard up/down: bright enough for prices, order books and heat
+  // scales, on the dark surfaces.
+  chartUp: "#2ebd85",
+  chartDown: "#f6465d",
 
   // Authentication
   authBackdrop: "#1D070E",
@@ -359,16 +361,14 @@ export const lightColors: ColorShape = {
   dataSeries8: "#cc147e",
   dataSeries9: "#1072a5",
   dataSeries10: "#61740b",
-  chartSeries1: "#1590aa",
-  chartSeries2: "#e42560",
-  chartSeries3: "#c16f18",
-  chartSeries4: "#7425e4",
-  chartSeries5: "#728d11",
-  chartSeries6: "#e425ac",
-  chartSeries7: "#139842",
-  chartSeries8: "#e42525",
+  chartMapWater: "#f3f7fa",
+  chartMapLand: "#bac7d1",
+  chartMapBorder: "#7e8d9a",
+  chartMapHover: "#4d4191",
   dataPositive: "#05603e",
   dataNegative: "#a81f2e",
+  chartUp: "#0f9f7a",
+  chartDown: "#e0364a",
 
   // Authentication
   authBackdrop: "#c7cbd2",

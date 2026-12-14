@@ -359,6 +359,11 @@ const CHANGES_AFTER_ADD: {
     undo: "keeps the cell",
   },
   autoRefresh: { to: "5s", undo: "keeps the cell" },
+  formats: { to: { price: { decimals: 2 } }, undo: "keeps the cell" },
+  interactions: {
+    to: { click: { variable: "sym", column: "symbol" } },
+    undo: "keeps the cell",
+  },
   position: { to: 7, undo: "removes the cell" },
   editorViewState: {
     to: {} as Required<NotebookCell>["editorViewState"],

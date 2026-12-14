@@ -102,7 +102,8 @@ export const isHighlightRule = (value: unknown): value is HighlightRule => {
 
 export const isHighlightConfig = (value: unknown): value is HighlightConfig =>
   isRecord(value) &&
-  Array.isArray(value.identityColumns) &&
-  value.identityColumns.every((name) => typeof name === "string") &&
+  (value.identityColumns === null ||
+    (Array.isArray(value.identityColumns) &&
+      value.identityColumns.every((name) => typeof name === "string"))) &&
   Array.isArray(value.rules) &&
   value.rules.every(isHighlightRule)

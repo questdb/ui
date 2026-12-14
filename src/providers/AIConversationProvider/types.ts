@@ -42,6 +42,8 @@ export type ConversationMessage = Message & {
   isAccepted?: boolean
   hideFromUI?: boolean
   isCompacted?: boolean
+  // Legacy messages without this marker are unsafe to replay without Read.
+  readAccess?: "granted" | "restricted"
   operationHistory?: OperationHistory
   model?: string
   displayType?: UserMessageDisplayType

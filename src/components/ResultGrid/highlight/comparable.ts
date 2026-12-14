@@ -46,8 +46,9 @@ export const asNumeric = (value: CellValue): Numeric | null => {
 const isDecimal = (value: Comparable): value is Decimal =>
   typeof value === "object"
 
-const textOf = (value: Comparable): string => {
+export const comparableText = (value: Comparable): string => {
   if (!isDecimal(value)) return String(value)
+  if (value.scale === 0) return String(value.unscaled)
   const negative = value.unscaled < BigInt(0)
   const digits = (negative ? -value.unscaled : value.unscaled)
     .toString()
@@ -77,6 +78,15 @@ export const toDecimal = (value: Numeric): Decimal => {
   return decimalOfNumber(value)
 }
 
+/** Decimal arithmetic retains the scale of fixed-point SQL values. */
+export const asDecimal = (value: number | bigint | string): Decimal | null => {
+  if (typeof value === "bigint") return toDecimal(value)
+  if (typeof value === "string" && DECIMAL_LITERAL.test(value.trim()))
+    return toDecimal(exactOf(value.trim()))
+  const numeric = asNumeric(value)
+  return numeric === null ? null : toDecimal(numeric)
+}
+
 const powerOfTen = (exponent: number): bigint =>
   BigInt(`1${"0".repeat(exponent)}`)
 
@@ -104,6 +114,49 @@ export const productOf = (a: Decimal, b: Decimal): Decimal => ({
 export const differenceOf = (a: Numeric, b: Numeric): Decimal => {
   const [left, right, scale] = alignedUnscaled(toDecimal(a), toDecimal(b))
   return { unscaled: left - right, scale }
+}
+
+/** The exact sum of the values, as a decimal. */
+export const sumOf = (values: Numeric[]): Decimal =>
+  values.reduce<Decimal>(
+    (sum, value) => {
+      const [left, right, scale] = alignedUnscaled(sum, toDecimal(value))
+      return { unscaled: left + right, scale }
+    },
+    { unscaled: BigInt(0), scale: 0 },
+  )
+
+/** Lower endpoint of the zero-aligned interval containing value. */
+export const floorToInterval = (value: Decimal, interval: Decimal): Decimal => {
+  const [price, width] = alignedUnscaled(value, interval)
+  let index = price / width
+  if (price % width < BigInt(0)) index -= BigInt(1)
+  return { unscaled: index * interval.unscaled, scale: interval.scale }
+}
+
+export const midpointOf = (a: Numeric, b: Numeric): Decimal => {
+  const [left, right, scale] = alignedUnscaled(toDecimal(a), toDecimal(b))
+  const sum = left + right
+  return sum % BigInt(2) === BigInt(0)
+    ? { unscaled: sum / BigInt(2), scale }
+    : { unscaled: sum * BigInt(5), scale: scale + 1 }
+}
+
+/** A quotient rounded half away from zero, once, at the requested scale. */
+export const quotientToFixed = (
+  numerator: Decimal,
+  denominator: Decimal,
+  scale: number,
+): string | null => {
+  if (isZero(denominator)) return null
+  const [left, right] = alignedUnscaled(
+    magnitudeOf(numerator),
+    magnitudeOf(denominator),
+  )
+  const rounded = (left * powerOfTen(scale) + right / BigInt(2)) / right
+  const negative =
+    numerator.unscaled < BigInt(0) !== denominator.unscaled < BigInt(0)
+  return (negative ? "-" : "") + comparableText({ unscaled: rounded, scale })
 }
 
 export const ratioOf = (numerator: Decimal, denominator: Decimal): number => {
@@ -166,8 +219,8 @@ export const asComparable = (
 
 export const compareValues = (a: Comparable, b: Comparable): number => {
   if (typeof a === "string" || typeof b === "string") {
-    const left = textOf(a)
-    const right = textOf(b)
+    const left = comparableText(a)
+    const right = comparableText(b)
     return left === right ? 0 : left < right ? -1 : 1
   }
   if (isDecimal(a) || isDecimal(b)) {

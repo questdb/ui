@@ -22,7 +22,6 @@ const Harness = ({ onDismiss }: { onDismiss: () => void }) => {
   return (
     <>
       <SettingsDrawerShell
-        presentation="drawer"
         open
         title="Chart settings"
         dataHookBase="chart-settings"
@@ -48,11 +47,19 @@ const Harness = ({ onDismiss }: { onDismiss: () => void }) => {
 }
 
 describe("SettingsDrawerShell Escape", () => {
-  it("closes the drawer when nothing is open on top of it", () => {
+  it("claims Escape when it closes the drawer", () => {
     const onDismiss = vi.fn()
     renderComponent(<Harness onDismiss={onDismiss} />)
-    pressEscape()
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => {
+      fireEvent(document.activeElement ?? document.body, event)
+    })
     expect(onDismiss).toHaveBeenCalledWith("escape")
+    expect(event.defaultPrevented).toBe(true)
   })
 
   it("lets a modal dialog opened over it close first, one per press", () => {

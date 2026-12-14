@@ -16,16 +16,30 @@ import {
   removeNotebookColumnLayout,
 } from "../notebookColumnLayoutStore"
 import { ResultActionsBar } from "./ResultActionsBar"
-import { HighlightSettingsDrawer } from "../CellHighlight/HighlightSettingsDrawer"
+import {
+  HighlightSettingsDrawer,
+  type GridSettingsSave,
+} from "../CellHighlight/HighlightSettingsDrawer"
+import { columnsAndSamplesOf } from "../CellFormats/formatSummary"
+import { eventBus } from "../../../../modules/EventBus"
 import { highlightSettingsSessions } from "../settingsDrawer/settingsDrawerSessions"
 import { useSettingsDrawerSession } from "../settingsDrawer/useSettingsDrawerSession"
 import type { SettingsDismissMethod } from "../settingsDrawer/SettingsDrawerShell"
-import { useNotebookActions, useNotebookMode } from "../NotebookProvider"
+import {
+  useNotebookActions,
+  useNotebookMode,
+  useNotebookSettings,
+} from "../NotebookProvider"
 import { signalUserEdit } from "../../../../utils/notebooks/notebookAIBridge"
 import { EventType } from "../../../../modules/EventBus/types"
 import type { ResultGridViewportStore } from "./resultGridViewportStore"
 import { useResultTrendStore } from "./ResultTrendContext"
-import { resolveHighlightConfig } from "./highlightConfig"
+import {
+  gridSettingsPatch,
+  resolveHighlightConfig,
+  sameGridSettings,
+  type GridSettings,
+} from "./highlightConfig"
 import { flashDurationFor } from "./flashDuration"
 import {
   columnRangeOf,
@@ -37,6 +51,12 @@ import {
 } from "../../../../components/ResultGrid/highlight"
 import type { ColumnDefinition } from "../../../../utils/questdb/types"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
+import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
+import type { CellInteractions } from "../../../../store/notebook"
+import type { ResultGridRow } from "../../../../components/ResultGrid"
+import { pickLiteral, pickOf } from "../interactions/selection"
+import { withNewVariables } from "../interactions/InteractionsEditor"
+import { findVariable, normalizeVariables } from "../declareUtils"
 
 type Props = {
   data: DqlQueryResult
@@ -53,9 +73,12 @@ type Props = {
   onYieldFocus: () => void
   viewportStore: ResultGridViewportStore
   highlightConfig: HighlightConfig | undefined
+  newRowsExpired?: boolean
   // Every column any result of the cell has, for the rule pickers.
   cellColumns: ColumnDefinition[]
   refreshIntervalMs: number | undefined
+  formats?: ColumnFormats
+  interactions?: CellInteractions
 }
 
 const useInitialGridState = ({
@@ -90,8 +113,11 @@ const ResultGridPanelInner: React.FC<Props> = ({
   onYieldFocus,
   viewportStore,
   highlightConfig: savedHighlightConfig,
+  newRowsExpired = false,
   cellColumns,
   refreshIntervalMs,
+  formats,
+  interactions,
 }) => {
   const trackEvent = useNotebookTelemetry(cellId)
   const trackHighlightOpen = useCallback(
@@ -118,18 +144,30 @@ const ResultGridPanelInner: React.FC<Props> = ({
     viewportStore,
   })
   const { maxColumnWidth } = useLocalStorage()
-  const { setCellHighlightConfig } = useNotebookActions()
+  const { setCellSettings, setVariableValues, updateSettings, getVariables } =
+    useNotebookActions()
   const previewing = useNotebookMode() === "preview"
   const trendStore = useResultTrendStore()
+  // What the grid drawer edits; compared field by field, so a remount
+  // keeps an open drawer and a change made elsewhere closes it.
+  const savedGridSettings: GridSettings = useMemo(
+    () => ({
+      highlightConfig: savedHighlightConfig,
+      formats,
+      interactions,
+    }),
+    [savedHighlightConfig, formats, interactions],
+  )
   const highlightDrawer = useSettingsDrawerSession({
     sessions: highlightSettingsSessions,
     cellId,
-    config: savedHighlightConfig,
+    config: savedGridSettings,
+    sameConfig: sameGridSettings,
     openEvent: EventType.NOTEBOOK_CELL_OPEN_HIGHLIGHT_SETTINGS,
     onOpen: trackHighlightOpen,
     onCancel: trackHighlightCancel,
     changedWhileOpenMessage:
-      "Highlight rules were updated since last check. Reopen highlight rules to edit.",
+      "Grid settings were updated since last check. Reopen grid settings to edit.",
   })
   const [hasSelection, setHasSelection] = useState(false)
   const [pinnedCount, setPinnedCount] = useState(
@@ -140,18 +178,39 @@ const ResultGridPanelInner: React.FC<Props> = ({
     (flush: () => void) => registerNotebookColumnSizingFlush(bufferId, flush),
     [bufferId],
   )
+  const highlightConfig = useMemo(
+    () => resolveHighlightConfig(savedHighlightConfig, data),
+    [savedHighlightConfig, data],
+  )
   const dataSource = useMemo(
     () => inMemoryDataSource(data.columns, data.dataset, data.timestamp ?? -1),
     [data.columns, data.dataset, data.timestamp],
   )
+  // The grid's statement, as a click reads it.
+  const statements = useMemo(
+    () => [{ columns: data.columns, rows: data.dataset }],
+    [data.columns, data.dataset],
+  )
+  const cellAction = useMemo(() => {
+    const click = interactions?.click
+    if (!click) return undefined
+    return (row: ResultGridRow, column: number) => {
+      const literal = pickLiteral(pickOf(0, [0], column), click.column, [
+        { columns: data.columns, rows: [row] },
+      ])
+      if (literal === undefined) return
+      return {
+        keepFocus:
+          findVariable(getVariables(), click.variable)?.value !== literal,
+        // The provider treats a repeated value as a request to refresh stale dependents.
+        run: () => setVariableValues({ [click.variable]: literal }),
+      }
+    }
+  }, [interactions, data.columns, getVariables, setVariableValues])
   const saveViewport = useCallback(
     (nextViewport: ResultGridViewport) =>
       viewportStore.save(statementKey, runToken, nextViewport),
     [viewportStore, statementKey, runToken],
-  )
-  const highlightConfig = useMemo(
-    () => resolveHighlightConfig(savedHighlightConfig, data),
-    [savedHighlightConfig, data],
   )
   // Captured when the cells state changed, before this render.
   const trend = trendStore.get(cellId, statementKey)
@@ -169,34 +228,96 @@ const ResultGridPanelInner: React.FC<Props> = ({
   )
   // Pattern rules match nothing until RE2 has loaded, then evaluate again.
   const re2Ready = useRe2Ready(usesPatterns(highlightConfig))
-  const highlights = useMemo(
+  const evaluated = useMemo(
     () =>
       evaluateHighlights({
         columns: data.columns,
         dataset: data.dataset,
         config: highlightConfig,
         previous,
+        newRowsExpired,
       }),
-    [data, highlightConfig, previous, re2Ready],
+    [data, highlightConfig, previous, newRowsExpired, re2Ready],
+  )
+  // The row a click selected: its column holds the variable's value.
+  const settings = useNotebookSettings()
+  const variables = useMemo(
+    () => normalizeVariables(settings.variables),
+    [settings.variables],
+  )
+  const selectedValue = findVariable(
+    variables,
+    interactions?.click?.variable,
+  )?.value
+  // Only a bound click names the column its value comes from.
+  const selectedColumn = interactions?.click?.column
+  const selectedRows = useMemo(() => {
+    if (selectedValue === undefined || selectedColumn === undefined) return
+    return new Set(
+      statements[0].rows.flatMap((_, i) =>
+        pickLiteral(pickOf(0, [i]), selectedColumn, statements) ===
+        selectedValue
+          ? [i]
+          : [],
+      ),
+    )
+  }, [statements, selectedColumn, selectedValue])
+
+  const defaultIdentity = useMemo(
+    () => resolveHighlightConfig(undefined, data).identityColumns,
+    [data],
   )
 
-  const saveHighlight = (next: typeof highlightConfig) => {
-    void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_SAVE, {
-      source: "notebook",
-      ruleCount: next.rules.length,
-      kinds: next.rules.map((rule) => rule.kind),
-    })
-    signalUserEdit(bufferId)
-    setCellHighlightConfig(cellId, next)
+  const formatColumns = useMemo(() => {
+    const activeTypes = new Map(
+      data.columns.map((column) => [column.name, column]),
+    )
+    return cellColumns.map((column) => activeTypes.get(column.name) ?? column)
+  }, [cellColumns, data.columns])
+
+  const saveGridSettings = (save: GridSettingsSave) => {
+    const { highlight, newVariables } = save
+    const highlightChanged =
+      JSON.stringify(highlight ?? null) !==
+      JSON.stringify(savedHighlightConfig ?? null)
+    if (highlightChanged && highlight && highlight.rules.length > 0)
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_SAVE, {
+        source: "notebook",
+        ruleCount: highlight.rules.length,
+        kinds: highlight.rules.map((rule) => rule.kind),
+      })
+    else if (highlightChanged && (savedHighlightConfig?.rules.length ?? 0) > 0)
+      void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CLEAR, { source: "notebook" })
+    // Only the fields the save changed; one that changed none writes nothing.
+    const patch = gridSettingsPatch(savedGridSettings, save)
+    if (newVariables.length > 0 || Object.keys(patch).length > 0)
+      signalUserEdit(bufferId)
+    if (newVariables.length > 0)
+      updateSettings({
+        variables: withNewVariables(
+          normalizeVariables(getVariables()),
+          newVariables,
+        ),
+      })
+    if (Object.keys(patch).length > 0) setCellSettings(cellId, patch)
     highlightDrawer.close()
   }
 
-  const clearHighlight = () => {
-    void trackEvent(ConsoleEvent.GRID_HIGHLIGHT_CLEAR, { source: "notebook" })
-    signalUserEdit(bufferId)
-    setCellHighlightConfig(cellId, null)
-    highlightDrawer.close()
-  }
+  const formatColumn = useCallback(
+    (column: string) =>
+      eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_HIGHLIGHT_SETTINGS, {
+        cellId,
+        mode: "open",
+        focus: { section: "formats", column },
+      }),
+    [cellId],
+  )
+  const samples = useMemo(
+    () =>
+      columnsAndSamplesOf([{ columns: data.columns, rows: data.dataset }])
+        .samples,
+    [data],
+  )
 
   return (
     <>
@@ -215,9 +336,16 @@ const ResultGridPanelInner: React.FC<Props> = ({
         ref={gridRef}
         dataSource={dataSource}
         maxColumnWidth={maxColumnWidth}
+        columnFormats={formats}
+        onFormatColumn={formatColumn}
+        cellAction={cellAction}
         runToken={runToken}
-        cellHighlights={highlights.lookup}
+        rowIdentityColumns={highlightConfig.identityColumns}
+        selectedRows={selectedRows}
+        cellHighlights={evaluated.lookup}
         flashParity={revision % 2 === 0 ? 0 : 1}
+        // A flash is timed from the result's landing: a result read back from
+        // storage, or a remounted live view, never replays it.
         flashStartedAt={capturedAt}
         flashDurationMs={flashDurationFor(refreshIntervalMs)}
         isFocused={isFocused}
@@ -266,11 +394,18 @@ const ResultGridPanelInner: React.FC<Props> = ({
           initialDraft={highlightDrawer.initialDraft}
           onDraftChange={highlightDrawer.keepDraft}
           columns={cellColumns}
+          formatColumns={formatColumns}
           columnRange={columnRange}
           config={highlightConfig}
+          formats={formats}
+          interactions={interactions}
+          variables={variables}
+          samples={samples}
+          focus={highlightDrawer.request?.focus}
+          defaultIdentity={defaultIdentity}
+          savedConfig={savedHighlightConfig}
           duplicateCountOf={duplicateCountOf}
-          onSave={saveHighlight}
-          onClear={clearHighlight}
+          onSave={saveGridSettings}
           onCancel={highlightDrawer.cancel}
         />
       )}

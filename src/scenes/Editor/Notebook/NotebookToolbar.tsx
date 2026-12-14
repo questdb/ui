@@ -56,6 +56,7 @@ import {
 import { emitUserAction } from "../../../utils/notebooks/notebookAIBridge"
 import { VariablesPopover } from "./globals/VariablesPopover"
 import { NotebookRefreshControl } from "./NotebookRefreshControl"
+import { NotebookChartSyncControl } from "./NotebookChartSyncControl"
 import { NotebookLayoutToggle } from "./NotebookViewToggle"
 import { NotebookRenameInput } from "./NotebookRenameInput"
 import { useCellEditActions } from "./cellEditing/useCellEditActions"
@@ -567,6 +568,7 @@ export const NotebookToolbar: React.FC = () => {
           </Button>
         </TooltipButton>
         {!previewing && <VariablesPopover />}
+        {!previewing && <NotebookChartSyncControl />}
         <NotebookRefreshControl />
         {!previewing && <HistoryButtons />}
         {!previewing && (

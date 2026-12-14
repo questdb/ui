@@ -1,3 +1,4 @@
+import { textOf } from "../../../src/utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
 import { act, waitFor } from "@testing-library/react"
@@ -311,12 +312,6 @@ const STOPS: Array<{
     fate: "closed",
   },
   {
-    stop: "the agent closes the notebook with the retired delete_notebook",
-    end: (tabs) => callTool("delete_notebook", { buffer_id: tabs.notebook }),
-    cancelled: "notebook_archived",
-    fate: "closed",
-  },
-  {
     stop: "the user activates another tab",
     end: async (tabs) =>
       editor.setActiveBuffer((await bufferStore.getById(tabs.sql)) as Buffer),
@@ -481,10 +476,7 @@ describe("the agent's workspace operations", () => {
     duplicateNotebook: [],
     restoreTab: [],
     renameTab: [],
-    archiveTab: [
-      "the agent closes the notebook with archive_tab",
-      "the agent closes the notebook with the retired delete_notebook",
-    ],
+    archiveTab: ["the agent closes the notebook with archive_tab"],
     deleteTab: ["the agent deletes the notebook with delete_tab"],
     activateTab: [
       "the agent activates another tab at the user's request",
@@ -750,7 +742,7 @@ const succeeded = async (
 }
 const mcpSucceeded = async (call: ReturnType<typeof callMcpTool>) => {
   const { content, isError } = await call
-  expect(isError, content[0]?.text).toBe(false)
+  expect(isError, textOf(content[0])).toBe(false)
 }
 
 // Every way the background notebook (Other) comes on screen while a run of
@@ -917,8 +909,8 @@ describe("an agent's run of a background notebook's cell, when the notebook is o
           { buffer_id: tabs.other, cell_id: "o1" },
           freshness,
         )
-        expect(isError, content[0]?.text).toBe(false)
-        return JSON.parse(content[0]?.text ?? "") as Record<string, unknown>
+        expect(isError, textOf(content[0])).toBe(false)
+        return JSON.parse(textOf(content[0])) as Record<string, unknown>
       },
       outcome: (result) => result,
       typed: true,
@@ -1107,8 +1099,8 @@ describe("every agent tool that runs a cell, when a script the user started owns
           { buffer_id: tabs.notebook, cell_id: "c1" },
           freshness,
         )
-        expect(isError, content[0]?.text).toBe(false)
-        return JSON.parse(content[0]?.text ?? "") as Record<string, unknown>
+        expect(isError, textOf(content[0])).toBe(false)
+        return JSON.parse(textOf(content[0])) as Record<string, unknown>
       },
       outcome: (result: Record<string, unknown>) => result,
     },

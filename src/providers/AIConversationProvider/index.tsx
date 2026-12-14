@@ -49,7 +49,7 @@ import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
   messageId: string
-  skipDefaultMessage?: boolean
+  reapply?: boolean
 }
 
 type AIConversationContextType = {
@@ -727,6 +727,7 @@ export const AIConversationProvider: React.FC<{
       const rejectionMessage: ConversationMessage = {
         id: crypto.randomUUID(),
         role: "user",
+        readAccess: latestMessage.readAccess,
         content: `User rejected your latest change. Please use the previous version as the base for future modifications.`,
         timestamp: Date.now(),
         hideFromUI: true,
@@ -1107,7 +1108,7 @@ export const AIConversationProvider: React.FC<{
 
   const acceptSuggestion = useCallback(
     async (params: AcceptSuggestionParams): Promise<boolean> => {
-      const { conversationId, messageId, skipDefaultMessage } = params
+      const { conversationId, messageId, reapply } = params
 
       if (activeConversationId !== conversationId) return false
 
@@ -1167,15 +1168,17 @@ export const AIConversationProvider: React.FC<{
           return editsOpenTab && getTabsDisabled() ? waitForScript() : false
         }
 
-        if (!skipDefaultMessage) {
-          addMessage({
-            id: crypto.randomUUID(),
-            role: "user" as const,
-            content: `User accepted your SQL change. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-            timestamp: Date.now(),
-            hideFromUI: true,
-          })
-        }
+        const decision = reapply
+          ? "User replaced query with one of your previous suggestions."
+          : "User accepted your SQL change."
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "user",
+          readAccess: message.readAccess,
+          content: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
+          timestamp: Date.now(),
+          hideFromUI: true,
+        })
 
         await persistMessages(conversationId)
         return true

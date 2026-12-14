@@ -1,313 +1,703 @@
 // @vitest-environment jsdom
-import React, { useState } from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { EChartsOption, EChartsType } from "echarts"
-import { ThemeProvider } from "styled-components"
-import { darkTheme, lightTheme } from "../../../../theme"
-import { queryHook, renderComponent } from "../../../../test/component"
+import { READ_DETAILS_WITHHELD } from "../../../../utils/tools/agentReadPolicy"
+import React, { useLayoutEffect } from "react"
+import type { EChartsType } from "echarts"
+import { act, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { renderComponent } from "../../../../test/component"
 import type { CellResult, NotebookCell } from "../../../../store/notebook"
-import type { QueryExecResult } from "../../../../hooks/useQueryExecution"
+import { clearRenderReport } from "../renderReports"
+import { serializeCell } from "../../../../utils/ai/notebookSnapshot"
+import { db } from "../../../../store/db"
+import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
+import { eventBus } from "../../../../modules/EventBus"
+import { EventType } from "../../../../modules/EventBus/types"
+import { applyCellSettings } from "../cellSettings"
+import type { DrawSettings } from "../CellChart/drawSettings"
 import {
-  CellRefreshEngine,
-  type CellRefreshDeps,
-} from "../cellRefresh/cellRefreshEngine"
-import { CellRefreshProvider } from "../cellRefresh/CellRefreshContext"
-import { createRequestLimiter } from "../../../../utils/questdb/requestLimiter"
-import { clearChartLegends } from "../cellVirtualization/chartLegendStore"
-import { DrawCanvas } from "."
+  CellOverlayProvider,
+  CellOverlaySlot,
+} from "../settingsDrawer/CellOverlayContext"
+import { resultOf, testChartInstance } from "./chartTestHarness"
 
-const actions = vi.hoisted(() => ({ updateCell: vi.fn() }))
-vi.mock("../NotebookProvider", async (importActual) => ({
-  ...(await importActual<typeof import("../NotebookProvider")>()),
-  useNotebookActions: () => actions,
-}))
+const BUFFER_ID = 46
+
 vi.mock("../../../../modules/ConsoleEventTracker", () => ({
-  trackEvent: () => Promise.resolve(),
+  trackEvent: vi.fn(),
 }))
-vi.mock("../persistCellSnapshot", () => ({
-  persistCellSnapshot: () => Promise.resolve(true),
-}))
-vi.mock("../../../../store/notebookResults", () => ({
-  deleteCellSnapshot: () => Promise.resolve(),
-}))
-const chartProbe = vi.hoisted(() => ({ current: null as EChartsType | null }))
 
-// jsdom has no canvas. Swap the browser adapter for real ECharts SSR so
-// legend actions, option merges, and remounts still exercise ECharts.
-vi.mock("echarts-for-react/lib/core", async () => {
-  const { Component } = await import("react")
-  const echarts = await import("echarts")
-  echarts.setPlatformAPI({
-    measureText: (text) => ({ width: String(text).length * 8 }) as TextMetrics,
-  })
-
-  type Props = {
-    option: EChartsOption
-    theme: object
-    onEvents?: Record<string, (event: unknown) => void>
-    onChartReady: (instance: EChartsType) => void
-  }
-
-  class SsrChart extends Component<Props> {
-    private chart?: EChartsType
-
-    getEchartsInstance() {
-      return this.chart
-    }
-
-    componentDidMount() {
-      const { option, theme, onEvents, onChartReady } = this.props
-      const chart = echarts.init(null, theme, {
-        renderer: "svg",
-        ssr: true,
-        width: 800,
-        height: 320,
+vi.mock("../cellRefresh/CellRefreshContext", async (orig) => {
+  const actual = await orig<Record<string, unknown>>()
+  const engine = await import("../cellRefresh/cellRefreshEngine")
+  return {
+    ...actual,
+    // A settled fetch for the cell's current SQL (settledKey === queriesKey).
+    // Tests may override the block, Stop and settle state the engine reports.
+    useCellFetchSelector: (_id: string, select: (s: unknown) => unknown) => {
+      const g = globalThis as unknown as {
+        __sql: string
+        __fetch?: {
+          classifyBlock?: unknown
+          fetchCancelled?: boolean
+          settled?: boolean
+        }
+      }
+      // One state per SQL, so its queries keep their identity across renders
+      // as the engine's do.
+      const g2 = globalThis as unknown as { __states?: Map<string, unknown> }
+      const cache = (g2.__states ??= new Map())
+      const fresh = engine.pendingCellFetchState(g.__sql)
+      const s = (cache.get(g.__sql) as typeof fresh | undefined) ?? fresh
+      cache.set(g.__sql, s)
+      const o = g.__fetch ?? {}
+      return select({
+        ...s,
+        settledKey: o.settled === false ? null : s.queriesKey,
+        ...(o.classifyBlock ? { classifyBlock: o.classifyBlock } : {}),
+        ...(o.fetchCancelled ? { fetchCancelled: true } : {}),
       })
-      this.chart = chartProbe.current = chart
-      chart.setOption({ ...option, animation: false })
-      for (const name of Object.keys(onEvents ?? {})) {
-        chart.on(name, (event: unknown) => this.props.onEvents?.[name]?.(event))
-      }
-      onChartReady(chart)
-    }
-
-    componentDidUpdate(previous: Props) {
-      if (previous.option !== this.props.option) {
-        this.chart?.setOption({ ...this.props.option, animation: false })
-      }
-    }
-
-    componentWillUnmount() {
-      this.chart?.dispose()
-      chartProbe.current = null
-    }
-
-    render() {
-      return null
-    }
+    },
   }
-
-  return { default: SsrChart }
 })
+vi.mock("../cells/useChartLoading", () => ({
+  useChartLoading: () => ({ loading: false, stopVisible: false }),
+}))
+const actions = {
+  setVariableValues: (_values: Record<string, string>) => undefined,
+  updateCell: vi.fn(),
+  updateSettings: () => undefined,
+  getVariables: () => [],
+}
+const state = { settings: {} }
+vi.mock("../NotebookProvider", () => ({
+  useNotebookActions: () => actions,
+  useNotebookBufferId: () => 46,
+  useNotebookMode: () => "edit",
+  useNotebookSettings: () => state.settings,
+}))
+vi.mock("../CellChart/lazyCharts", () => ({
+  ChartSuspense: ({ children }: { children: React.ReactNode }) => (
+    <>{children}</>
+  ),
+  LazyChartRenderer: ({
+    option,
+    onInstance,
+  }: {
+    option: unknown
+    onInstance: (instance: EChartsType) => void
+  }) => {
+    useLayoutEffect(() => onInstance(testChartInstance), [onInstance])
+    return (
+      <div aria-label="Renderer option" data-hook="stub-chart">
+        {JSON.stringify(option)}
+      </div>
+    )
+  },
+  LazyCustomChart: () => <div />,
+  LazyVisualCanvas: (props: {
+    events?: Record<string, unknown>
+    clickVariableValue?: string
+  }) => {
+    ;(globalThis as unknown as { __visualEvents?: unknown }).__visualEvents =
+      props.events
+    return (
+      <output aria-label="Selected expression">
+        {props.clickVariableValue}
+      </output>
+    )
+  },
+  preloadChartCode: () => undefined,
+}))
+vi.mock("@monaco-editor/react", () => ({
+  loader: { init: () => new Promise(() => undefined), config: () => undefined },
+  Editor: () => null,
+}))
 
-const SQL = "select ts, v from t where ts > dateadd('h', -1, now())"
+import { DrawCanvas } from "./index"
 
-const zeroRows = (query: string): QueryExecResult => ({
-  type: "dql",
-  query,
-  columns: [
-    { name: "ts", type: "TIMESTAMP" },
-    { name: "v", type: "DOUBLE" },
+const SQL = "SELECT ts, price FROM trades WHERE ts > dateadd('h', -1, now())"
+
+const dql = (rows: number): CellResult => ({
+  results: [
+    {
+      type: "dql",
+      query: SQL,
+      columns: [
+        { name: "ts", type: "TIMESTAMP" },
+        { name: "price", type: "DOUBLE" },
+      ],
+      dataset: Array.from({ length: rows }, (_, i) => [
+        `2026-01-01T00:0${i}:00.000000Z`,
+        100 + i,
+      ]),
+      count: rows,
+      fetchedAt: 1,
+    },
   ],
-  dataset: [],
-  count: 0,
+  activeResultIndex: 0,
+  timestamp: rows + 1,
 })
 
-// A "Save chart to notebook" cell whose captured frame is no longer available.
-const transferred: NotebookCell = {
+const failed: CellResult = {
+  results: [{ type: "error", query: SQL, error: "table does not exist" }],
+  activeResultIndex: 0,
+  timestamp: 99,
+} as unknown as CellResult
+
+const cellWith = (result: CellResult): NotebookCell => ({
   id: "c1",
   position: 0,
   value: SQL,
   mode: "draw",
-  autoRefresh: false,
-  chartConfig: { xColumn: null, queries: [null] },
-  deferInitialDraw: true,
-}
+  result,
+})
 
-const setup = () => {
-  const results = new Map<string, CellResult | undefined>()
-  let publishResult: (result: CellResult | undefined) => void = () => {}
-  const executeSingle = vi.fn((sql: string) => Promise.resolve(zeroRows(sql)))
-  const deps: CellRefreshDeps = {
-    executorForRun: () => executeSingle,
-    validateWithGlobals: () =>
-      Promise.resolve({ query: "q", columns: [], timestamp: 0 }),
-    setCellResult: (id, result) => {
-      results.set(id, result)
-      publishResult(result)
-    },
-    getCellResult: (id) => results.get(id),
-    isDrawCell: () => true,
-    isCellRunning: () => false,
-    resultLoadStatus: () => "missing",
-    subscribeResultLoad: () => () => {},
-    requestResultLoad: () => {},
-    noteResultMissing: () => {},
-    reviveResultLoad: () => {},
-    onSnapshotPersisted: () => {},
+const ui = (
+  cell: NotebookCell,
+  onSettingsChange: (patch: Partial<DrawSettings>) => void = () => undefined,
+) => (
+  <DrawCanvas
+    cell={cell}
+    isFocused={false}
+    refreshIntervalMs={undefined}
+    onSettingsChange={onSettingsChange}
+    onRetryUnmountWhileFocused={() => undefined}
+  />
+)
+
+const getCell = (cell: NotebookCell, canReadResults = true) =>
+  serializeCell(
+    [cell],
+    cell.id,
+    BUFFER_ID,
+    false,
+    undefined,
+    "loaded",
+    canReadResults,
+  )
+
+afterEach(() => {
+  state.settings = {}
+  actions.updateCell.mockClear()
+  clearRenderReport(BUFFER_ID, "c1")
+  ;(globalThis as unknown as { __fetch?: unknown }).__fetch = undefined
+  vi.unstubAllGlobals()
+})
+
+it("prompts to draw a transferred chart, then clears deferral even if its query returns zero rows", async () => {
+  // Given a transferred chart whose snapshot is missing
+  const cell = {
+    ...cellWith(dql(0)),
+    result: undefined,
+    deferInitialDraw: true,
   }
-  const engine = new CellRefreshEngine(1, () => deps, {
-    initialFetchJitterMs: 0,
-    requestLimiter: createRequestLimiter(8),
-  })
-  engine.attach()
+  vi.stubGlobal("__sql", cell.value)
+  const refresh = vi.fn()
+  eventBus.subscribe(EventType.NOTEBOOK_CELL_REFRESH_CHART, refresh)
+  try {
+    const { rerender } = renderComponent(ui(cell))
+    expect(screen.getByRole("status")).toHaveTextContent("Chart saved")
+    expect(actions.updateCell).not.toHaveBeenCalled()
 
-  // Owns the cell the way NotebookProvider does.
-  const Harness = () => {
-    const [cell, setCell] = useState<NotebookCell>(transferred)
-    publishResult = (result) => setCell((prev) => ({ ...prev, result }))
-    actions.updateCell.mockImplementation(
-      (_id: string, patch: Partial<NotebookCell>) =>
-        setCell((prev) => ({ ...prev, ...patch })),
-    )
-    return (
-      <CellRefreshProvider value={engine}>
-        <DrawCanvas
-          cell={cell}
-          refreshIntervalMs={undefined}
-          onConfigChange={() => {}}
-          onRetryUnmountWhileFocused={() => {}}
-        />
-      </CellRefreshProvider>
-    )
-  }
-  renderComponent(<Harness />)
-  return { engine, executeSingle }
-}
-
-const visibleNoData = () =>
-  screen
-    .queryAllByText("No data to plot.")
-    .some((el) => el.getAttribute("role") !== "status")
-
-describe("DrawCanvas transferred chart", () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it("waits for Draw, then behaves as an ordinary chart", async () => {
-    const { engine, executeSingle } = setup()
-    await act(async () => {
-      engine.setVisible("c1", true)
-      engine.sync([transferred])
-      await vi.advanceTimersByTimeAsync(0)
+    // When Draw runs and settles with no data rows
+    await userEvent.click(screen.getByRole("button", { name: "Draw" }))
+    expect(refresh).toHaveBeenCalledWith({ cellId: cell.id })
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+      notebookId: BUFFER_ID,
+      cellId: cell.id,
+      phase: "requested",
+      trigger: "manual",
     })
-    expect(executeSingle).not.toHaveBeenCalled()
-    expect(queryHook("draw-canvas-transferred")).not.toBeNull()
+    rerender(ui({ ...cell, result: dql(0) }))
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Draw" }))
-      await vi.advanceTimersByTimeAsync(0)
-      await vi.advanceTimersByTimeAsync(0)
-    })
-
-    expect(executeSingle).toHaveBeenCalledTimes(1)
-    expect(actions.updateCell).toHaveBeenCalledWith("c1", {
+    // Then it displays an ordinary empty chart and will fetch again as needed
+    expect(actions.updateCell).toHaveBeenCalledWith(cell.id, {
       deferInitialDraw: undefined,
     })
-    expect(queryHook("draw-canvas-transferred")).toBeNull()
-    expect(visibleNoData()).toBe(true)
-    engine.destroy()
+    expect(screen.queryByRole("button", { name: "Draw" })).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The query returned no rows.",
+    )
+  } finally {
+    eventBus.unsubscribe(EventType.NOTEBOOK_CELL_REFRESH_CHART, refresh)
+  }
+})
+
+it.each([
+  {
+    action: "changing a series color",
+    edit: async (drawer: Pick<typeof screen, "getByRole">) => {
+      await userEvent.click(
+        drawer.getByRole("button", { name: /^Color for a:/ }),
+      )
+      await userEvent.click(
+        screen.getByRole("menuitemradio", { name: "Color 4" }),
+      )
+    },
+    expectedQuery: {
+      type: "line",
+      yColumns: ["a", "b"],
+      partitionByColumn: "desk",
+      seriesColors: [{ column: "a", color: "purple" }],
+    },
+  },
+  {
+    action: "resetting query settings",
+    edit: async (drawer: Pick<typeof screen, "getByRole">) => {
+      await userEvent.click(
+        drawer.getByRole("button", { name: "Reset query settings" }),
+      )
+    },
+    expectedQuery: { type: "scatter", yColumns: ["a"] },
+  },
+])(
+  "persists only the intended bindings when $action with a missing series",
+  async ({ edit, expectedQuery }) => {
+    // Given a Line chart whose current SELECT temporarily omits a saved series
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const fullSql = "SELECT x, a, b FROM readings"
+    const reducedSql = "SELECT x, a FROM readings"
+    const columns = ["x", "a", "b"].map((name) => ({ name, type: "DOUBLE" }))
+    const cell: NotebookCell = {
+      ...cellWith(
+        resultOf([
+          { query: reducedSql, columns: columns.slice(0, 2), rows: [[1, 2]] },
+        ]),
+      ),
+      value: reducedSql,
+      chartConfig: {
+        xColumn: "x",
+        queries: [
+          { type: "line", yColumns: ["a", "b"], partitionByColumn: "desk" },
+        ],
+      },
+    }
+    const bufferId = await db.buffers.add({
+      label: "Line chart",
+      value: "",
+      position: 0,
+      notebookViewState: { cells: [cell] },
+    })
+    const save = vi.fn((patch: Partial<DrawSettings>) =>
+      db.buffers.update(bufferId, {
+        notebookViewState: { cells: [applyCellSettings(cell, patch)] },
+      }),
+    )
+    const Pane = ({ cell }: { cell: NotebookCell }) => {
+      const [overlay, setOverlay] = React.useState<HTMLDivElement | null>(null)
+      ;(globalThis as unknown as { __sql: string }).__sql = cell.value
+      return (
+        <>
+          <CellOverlaySlot ref={setOverlay} />
+          <CellOverlayProvider value={overlay}>
+            {ui(cell, save)}
+          </CellOverlayProvider>
+        </>
+      )
+    }
+    const drawnSeries = () => {
+      const option = JSON.parse(
+        screen.getByLabelText("Renderer option").textContent ?? "{}",
+      ) as {
+        series: { name: string }[]
+      }
+      return option.series.map(({ name }) => name)
+    }
+    const view = renderComponent(<Pane cell={cell} />)
+    expect(drawnSeries()).toEqual(["a"])
+
+    // When the author edits and saves through the actual drawer
+    act(() =>
+      eventBus.publish(EventType.NOTEBOOK_CELL_OPEN_CHART_SETTINGS, {
+        cellId: cell.id,
+      }),
+    )
+    const drawer = within(
+      await screen.findByRole("dialog", { name: "Chart settings" }),
+    )
+    await edit(drawer)
+    await userEvent.click(drawer.getByRole("button", { name: "Save" }))
+    expect(save).toHaveBeenCalledTimes(1)
+    await save.mock.results[0].value
+
+    // Then the storage and the draw after restoring SQL both reflect the edit
+    const persisted = (await db.buffers.get(bufferId))?.notebookViewState
+      ?.cells[0]
+    await db.buffers.delete(bufferId)
+    expect(persisted?.chartConfig?.queries[0]).toEqual(expectedQuery)
+    view.rerender(
+      <Pane
+        cell={{
+          ...cell,
+          chartConfig: persisted?.chartConfig,
+          value: fullSql,
+          result: resultOf([{ query: fullSql, columns, rows: [[1, 2, 3]] }]),
+        }}
+      />,
+    )
+    expect(drawnSeries()).toEqual(expectedQuery.yColumns)
+  },
+)
+
+describe("DrawCanvas render report", () => {
+  it.each([undefined, 0])(
+    "names the missing Gantt field as shown in settings (singleQuery %s)",
+    (singleQuery) => {
+      // Given a Gantt whose query stopped returning its configured End column
+      const sql = "SELECT lane, start_ts FROM jobs"
+      ;(globalThis as unknown as { __sql: string }).__sql = sql
+      const cell: NotebookCell = {
+        ...cellWith(
+          resultOf([
+            {
+              query: sql,
+              columns: [
+                { name: "lane", type: "SYMBOL" },
+                { name: "start_ts", type: "TIMESTAMP" },
+              ],
+              rows: [["build", "2026-01-01T00:00:00.000000Z"]],
+            },
+          ]),
+        ),
+        value: sql,
+        chartConfig: {
+          singleQuery,
+          xColumn: "lane",
+          queries: [
+            {
+              type: "rangeBar",
+              yColumns: [],
+              range: { start: "start_ts", end: "end_ts" },
+            },
+          ],
+        },
+      }
+
+      // When the current result reaches the draw pane
+      renderComponent(ui(cell))
+
+      // Then the pane and report point to the same settings field
+      const message = 'Query 1: Missing "end_ts" (End). Cannot draw Gantt.'
+      expect(screen.getByRole("status")).toHaveTextContent(message)
+      expect(getCell(cell).render_report).toMatchObject({
+        status: "refused",
+        problems: [{ message, severity: "error" }],
+      })
+    },
+  )
+
+  it.each(["pie", "area", "stepArea", "stackedBar"] as const)(
+    "explains a capped %s share chart in both the pane and the public report",
+    (type) => {
+      // Given a share chart with two returned readings out of three
+      ;(globalThis as unknown as { __sql: string }).__sql = SQL
+      const result = dql(2)
+      const cell: NotebookCell = {
+        ...cellWith({
+          ...result,
+          results: result.results.map((r) => ({ ...r, count: 3 })),
+        }),
+        chartConfig: {
+          xColumn: "ts",
+          queries: [
+            { type, yColumns: ["price"], percentStack: type !== "pie" },
+          ],
+        },
+      }
+
+      // When the notebook draws this result
+      renderComponent(ui(cell))
+
+      // Then the local refusal is visible and only Read includes it in a report.
+      const chart = type === "pie" ? "a pie" : "a 100% stack"
+      const message = `Query 1: ${chart} requires complete results. Narrow the query or aggregate the result in SQL.`
+      expect(screen.getByRole("status")).toHaveTextContent(message)
+      const report = getCell(cell, true).render_report
+      expect(report?.status).toBe("refused")
+      expect(report?.problems).toEqual([{ severity: "error", message }])
+      expect(getCell(cell, false).render_report).toEqual({
+        kind: "chart",
+        read_withheld: READ_DETAILS_WITHHELD,
+        problems: [],
+      })
+    },
+  )
+
+  it.each([
+    ["no rows", dql(0), "The query returned no rows.", "warning", "empty"],
+    // The statement's own error, not "no rows" or a pointer to the editor.
+    [
+      "a failed statement",
+      failed,
+      "Query failed: table does not exist",
+      "error",
+      "failed",
+    ],
+  ] as const)(
+    "replaces the previous draw's report when a re-run settles with %s",
+    (_label, next, message, severity, status) => {
+      ;(globalThis as unknown as { __sql: string }).__sql = SQL
+      const first = cellWith(dql(5))
+      const { rerender } = renderComponent(ui(first))
+      expect(getCell(first).render_report?.drawn).toEqual({
+        series: 1,
+        points: 5,
+        events: 0,
+      })
+
+      const second = cellWith(next)
+      act(() => {
+        rerender(ui(second))
+      })
+      expect(screen.getAllByText(message).length).toBeGreaterThan(0)
+      const report = getCell(second).render_report
+      expect(report?.kind).toBe("chart")
+      expect(report?.status).toBe(status)
+      expect(report?.drawn).toEqual({})
+      expect(report?.problems).toEqual([{ message, severity }])
+    },
+  )
+
+  it.each([
+    [
+      "its SQL becomes a write",
+      "INSERT INTO trades VALUES (now(), 1)",
+      { classifyBlock: { kind: "write", queryType: "INSERT" } },
+      "Cannot draw a write query ('INSERT'). Switch to Run mode to execute this SQL.",
+      "error",
+    ],
+    [
+      "its SQL cannot be classified",
+      SQL,
+      { classifyBlock: { kind: "failed", message: "validate failed" } },
+      "Cannot classify cell SQL (validate failed). Refusing to draw until the query can be classified safely.",
+      "error",
+    ],
+    [
+      "its next draw is stopped",
+      SQL,
+      { fetchCancelled: true, settled: false },
+      "Chart loading was cancelled.",
+      "warning",
+    ],
+  ] as const)(
+    "replaces the previous draw's report when %s",
+    (_label, sql, fetch, message, severity) => {
+      const g = globalThis as unknown as { __sql: string; __fetch?: unknown }
+      g.__sql = SQL
+      const first = cellWith(dql(5))
+      const { rerender } = renderComponent(ui(first))
+      expect(getCell(first).render_report?.drawn).toEqual({
+        series: 1,
+        points: 5,
+        events: 0,
+      })
+
+      // When the cell is blocked or its draw is stopped with nothing drawn
+      g.__sql = sql
+      g.__fetch = fetch
+      const second = { ...cellWith(dql(0)), value: sql, result: undefined }
+      act(() => {
+        rerender(ui(second))
+      })
+
+      // Then the agent reads the state the pane shows, not the old chart
+      const report = getCell(second).render_report
+      expect(report?.status).toBe(
+        "fetchCancelled" in fetch ? "cancelled" : "blocked",
+      )
+      expect(report?.drawn).toEqual({})
+      expect(report?.problems).toEqual([{ message, severity }])
+    },
+  )
+
+  it("writes the drawn report again once a blocked chart draws the same rows", () => {
+    // Given a chart that drew, then could not be classified on the next round
+    const g = globalThis as unknown as { __sql: string; __fetch?: unknown }
+    g.__sql = SQL
+    const cell = cellWith(dql(5))
+    const { rerender } = renderComponent(ui(cell))
+    g.__fetch = {
+      classifyBlock: { kind: "failed", message: "Service Unavailable" },
+    }
+    act(() => {
+      rerender(ui(cell))
+    })
+    expect(getCell(cell).render_report?.problems[0]?.severity).toBe("error")
+
+    // When a later round classifies it and returns the rows it already holds
+    g.__fetch = undefined
+    act(() => {
+      rerender(ui(cell))
+    })
+
+    // Then the agent reads the chart the pane shows again
+    const report = getCell(cell).render_report
+    expect(report?.status).toBe("drawn")
+    expect(report?.drawn).toEqual({ series: 1, points: 5, events: 0 })
+    expect(report?.problems).toEqual([])
+  })
+
+  it("does not report an edited cell as empty before the engine takes up its SQL", () => {
+    // Given a chart that drew
+    const g = globalThis as unknown as { __sql: string }
+    g.__sql = SQL
+    const first = cellWith(dql(5))
+    const { rerender } = renderComponent(ui(first))
+
+    // When the agent edits its SQL, which drops the result while the engine
+    // still holds the old SQL for its debounce
+    const edited = {
+      ...first,
+      value: "SELECT ts, price FROM trades LIMIT 3",
+      result: undefined,
+    }
+    act(() => {
+      rerender(ui(edited))
+    })
+
+    // Then the cell is drawing, and the agent is told the draw is pending,
+    // not that it has no data
+    expect(screen.getAllByText("Drawing…").length).toBeGreaterThan(0)
+    const report = getCell(edited).render_report
+    expect(report?.status).toBe("waiting")
+    expect(report?.problems[0]?.message).toContain(
+      "has not rendered for the current inputs",
+    )
   })
 })
 
-const SERIES_SQL = "select ts, price, volume from trades"
-const chartCell = (price: number): NotebookCell => ({
-  id: "legend-cell",
-  position: 0,
-  value: SERIES_SQL,
-  mode: "draw",
-  chartConfig: {
-    xColumn: "ts",
-    queries: [{ type: "line", yColumns: ["price", "volume"] }],
-  },
-  result: {
-    activeResultIndex: 0,
-    timestamp: price,
-    results: [
-      {
-        type: "dql",
-        query: SERIES_SQL,
-        columns: [
-          { name: "ts", type: "TIMESTAMP" },
-          { name: "price", type: "DOUBLE" },
-          { name: "volume", type: "DOUBLE" },
+describe("DrawCanvas click interactions", () => {
+  it("sets the typed value of a Pie slice by keyboard", async () => {
+    // Given visible slices where the click binding reads a different column.
+    ;(globalThis as unknown as { __sql: string }).__sql = SQL
+    const setVariableValues = vi.spyOn(actions, "setVariableValues")
+    const cell: NotebookCell = {
+      ...cellWith({
+        ...dql(2),
+        results: [
+          {
+            type: "dql",
+            query: SQL,
+            columns: [
+              { name: "desk", type: "SYMBOL" },
+              { name: "price", type: "DOUBLE" },
+              { name: "id", type: "LONG" },
+            ],
+            dataset: [
+              ["West", 50, "9007199254740993"],
+              ["East", 20, "2"],
+            ],
+            count: 2,
+            fetchedAt: 1,
+          },
         ],
-        dataset: [["2025-01-01T00:00:00.000Z", price, 20]],
-        count: 1,
+      }),
+      chartConfig: {
+        xColumn: "desk",
+        singleQuery: 0,
+        queries: [{ type: "pie", yColumns: ["price"] }],
       },
-    ],
-  },
-})
+      interactions: { click: { variable: "deskId", column: "id" } },
+    }
+    const view = renderComponent(ui(cell))
+    const user = userEvent.setup()
 
-const activeChart = () => {
-  if (!chartProbe.current) throw new Error("Expected a mounted chart")
-  return chartProbe.current
-}
+    // When a keyboard user opens the selector and chooses the first slice.
+    await user.tab()
+    const trigger = screen.getByRole("button", { name: "Set deskId from pie" })
+    expect(trigger).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    await user.keyboard("West{Enter}")
 
-const shownSeries = () => {
-  const { legend, series } = activeChart().getOption() as {
-    legend: Array<{ selected: Record<string, boolean> }>
-    series: Array<{ name: string }>
-  }
-  return series
-    .map(({ name }) => name)
-    .filter((name) => legend[0].selected[name] !== false)
-}
+    // Then the selected row writes the exact LONG, and the trigger regains focus.
+    expect(setVariableValues).toHaveBeenCalledTimes(1)
+    expect(setVariableValues).toHaveBeenCalledWith({
+      deskId: "9007199254740993",
+    })
+    expect(trigger).toHaveFocus()
+    view.rerender(
+      ui({
+        ...cell,
+        interactions: { click: { variable: "deskId", column: "missing" } },
+      }),
+    )
+    expect(
+      screen.queryByRole("button", { name: "Set deskId from pie" }),
+    ).not.toBeInTheDocument()
+  })
 
-const toggleSeries = (name: string) => {
-  act(() => activeChart().dispatchAction({ type: "legendToggleSelect", name }))
-}
-
-describe("DrawCanvas legend", () => {
-  beforeEach(() => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 800, 320),
+  it("supplies the selected value after a case-only rename", () => {
+    // Given a stat whose variable was renamed in the notebook
+    ;(globalThis as unknown as { __sql: string }).__sql = SQL
+    state.settings = { variables: [{ name: "Picked", value: "100" }] }
+    const cell: NotebookCell = {
+      ...cellWith(dql(1)),
+      interactions: { click: { variable: "picked", column: "price" } },
+      chartConfig: {
+        xColumn: null,
+        queries: [],
+        visual: { type: "stat", columns: { value: "price" } },
+      },
+    }
+    // When the visual receives its saved selection
+    renderComponent(ui(cell))
+    // Then it can highlight the matching tile
+    expect(screen.getByLabelText("Selected expression")).toHaveTextContent(
+      "100",
     )
   })
 
-  afterEach(() => clearChartLegends(["legend-cell"]))
+  it("writes a visual's click on a LONG column as a number", () => {
+    // Given a gauge whose click sets a LONG id, which QuestDB sends as text
+    ;(globalThis as unknown as { __sql: string }).__sql = SQL
+    const setVariableValues = vi.spyOn(actions, "setVariableValues")
+    const cell: NotebookCell = {
+      ...cellWith({
+        results: [
+          {
+            type: "dql",
+            query: SQL,
+            columns: [
+              { name: "id", type: "LONG" },
+              { name: "v", type: "DOUBLE" },
+            ],
+            dataset: [["42", 75]],
+            count: 1,
+            fetchedAt: 1,
+          },
+        ],
+        activeResultIndex: 0,
+        timestamp: 2,
+      }),
+      chartConfig: {
+        xColumn: null,
+        queries: [],
+        visual: { type: "gauge", columns: { value: "v" } },
+      },
+      interactions: { click: { variable: "sel", column: "id" } },
+    } as NotebookCell
+    renderComponent(ui(cell))
 
-  it.each([
-    { name: "all series shown", hideNext: false, shown: ["price", "volume"] },
-    { name: "a different series hidden", hideNext: true, shown: ["price"] },
-  ])(
-    "keeps the latest legend on theme change: $name",
-    ({ hideNext, shown }) => {
-      const view = (
-        mode: string,
-        theme: typeof darkTheme,
-        cell: NotebookCell,
-      ) => (
-        <ThemeProvider theme={theme}>
-          <DrawCanvas
-            key={mode}
-            cell={cell}
-            refreshIntervalMs={undefined}
-            onConfigChange={() => {}}
-            onRetryUnmountWhileFocused={() => {}}
-          />
-        </ThemeProvider>
-      )
-      const cell = chartCell(10)
+    // When the user clicks the drawn item, which was drawn from the first row
+    const events = (
+      globalThis as unknown as {
+        __visualEvents?: Record<string, (p: unknown, i: unknown) => void>
+      }
+    ).__visualEvents
+    events?.click(
+      {
+        componentType: "series",
+        data: { value: 75, pick: { statement: 0, rows: [0] } },
+      },
+      {},
+    )
 
-      // Given an Edit chart with a hidden series, remounted in Preview
-      const { rerender } = renderComponent(view("edit", darkTheme, cell))
-      expect(shownSeries()).toEqual(["price", "volume"])
-      toggleSeries("price")
-      rerender(view("preview", darkTheme, cell))
-      expect(shownSeries()).toEqual(["volume"])
-      const previewChart = activeChart()
-      const setOption = vi.spyOn(previewChart, "setOption")
-
-      // When the user changes the selection, then switches theme
-      toggleSeries("price")
-      if (hideNext) toggleSeries("volume")
-      expect(shownSeries()).toEqual(shown)
-      expect(setOption).not.toHaveBeenCalled()
-      rerender(view("preview", lightTheme, cell))
-
-      // Then the newly themed chart and subsequent data refresh retain it
-      const themedChart = activeChart()
-      expect(themedChart).not.toBe(previewChart)
-      expect(shownSeries()).toEqual(shown)
-      rerender(view("preview", lightTheme, chartCell(30)))
-      expect(activeChart()).toBe(themedChart)
-      expect(shownSeries()).toEqual(shown)
-    },
-  )
+    // Then the variable holds the number, typed by the result's column
+    expect(setVariableValues).toHaveBeenCalledWith({ sel: "42" })
+    setVariableValues.mockRestore()
+  })
 })

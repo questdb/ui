@@ -1,3 +1,4 @@
+import { textOf } from "../../utils/mcp/types"
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -942,12 +943,6 @@ describe("EditorProvider: agent tab tools and keyboard focus", () => {
         fields: { value: "select 2" },
         args: onTarget,
       },
-      {
-        tool: "delete_notebook",
-        tab: "notebook",
-        fields: notebookTab,
-        args: onTarget,
-      },
     ],
     restoreTab: [
       {
@@ -1095,12 +1090,12 @@ const surfaces: Record<
         validateSql: dqlValidator,
       },
     )
-    return { isError: out.isError === true, text: out.content[0].text }
+    return { isError: out.isError === true, text: textOf(out.content[0]) }
   },
 }
 
-// Each tool on the surfaces that offer it; the retired delete_notebook only
-// reaches the console from a bridge.
+// Each tool on the surfaces that offer it; a retired tool only reaches the
+// console from a bridge.
 const surfacesOf = (tool: string): ToolSurface[] =>
   RETIRED_MCP_TOOL_REPLACEMENTS.has(tool)
     ? ["mcp"]
@@ -1134,18 +1129,14 @@ describe("EditorProvider: malformed agent tab tool calls", () => {
       args: () => ({ label: "x" }),
       message: () => missingBufferId,
     },
-    ...[
-      "archive_tab",
-      "restore_tab",
-      "activate_tab",
-      "delete_tab",
-      "delete_notebook",
-    ].map((tool) => ({
-      call: `${tool} without a buffer_id`,
-      tool,
-      args: () => ({}),
-      message: () => missingBufferId,
-    })),
+    ...["archive_tab", "restore_tab", "activate_tab", "delete_tab"].map(
+      (tool) => ({
+        call: `${tool} without a buffer_id`,
+        tool,
+        args: () => ({}),
+        message: () => missingBufferId,
+      }),
+    ),
     {
       call: "archive_tab with a buffer_id string",
       tool: "archive_tab",
@@ -1309,13 +1300,6 @@ describe("EditorProvider: agent tab tools while a script runs", () => {
           call: "archive_tab on another tab",
           tool: "archive_tab",
           t: sqlTab,
-          target: "T",
-          args: onTarget,
-        },
-        {
-          call: "delete_notebook on a notebook",
-          tool: "delete_notebook",
-          t: notebookTab,
           target: "T",
           args: onTarget,
         },

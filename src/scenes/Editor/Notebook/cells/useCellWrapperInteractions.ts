@@ -4,6 +4,7 @@ import { EscapePriority } from "../../../../utils/escapeKey"
 import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
 import { emitUserAction } from "../../../../utils/notebooks/notebookAIBridge"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
+import { CHART_CLICK_TO_VARIABLE } from "../interactions/chartClickFocus"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 
 // Wrapper-level interactions shared by every cell kind (SQL and markdown) so
@@ -12,6 +13,7 @@ import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 // an interactive element" is the single source of truth for both cells.
 const INTERACTIVE_SELECTOR =
   "button, a, input, select, textarea, [contenteditable], .monaco-editor"
+const CHART_CLICK_SELECTOR = `[${CHART_CLICK_TO_VARIABLE}]`
 
 type Options = {
   cellId: string
@@ -88,6 +90,16 @@ export const useCellWrapperInteractions = ({
     ],
   )
 
+  const focusFromPointer = useCallback(
+    (target: HTMLElement) => {
+      setFocusedCell(cellId)
+      if (canArrowMove && !target.closest(INTERACTIVE_SELECTOR)) {
+        wrapperRef.current?.focus({ preventScroll: true })
+      }
+    },
+    [canArrowMove, cellId, setFocusedCell],
+  )
+
   const onMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement
@@ -98,12 +110,29 @@ export const useCellWrapperInteractions = ({
       if (!target.closest?.(".cell-drag-handle")) {
         e.stopPropagation()
       }
-      setFocusedCell(cellId)
-      if (canArrowMove && !target.closest(INTERACTIVE_SELECTOR)) {
-        wrapperRef.current?.focus({ preventScroll: true })
+      if (e.button === 0 && target.closest(CHART_CLICK_SELECTOR)) {
+        // A chart can only tell if the mark writes a variable at click time.
+        // Keep the browser from moving focus before the click has resolved.
+        e.preventDefault()
+        return
       }
+      focusFromPointer(target)
     },
-    [canArrowMove, cellId, setFocusedCell],
+    [focusFromPointer],
+  )
+
+  const onClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement
+      // Clicks that write a variable stop at the mark. An unhandled click
+      // in the same chart still focuses the cell.
+      if (
+        e.currentTarget.contains(target) &&
+        target.closest(CHART_CLICK_SELECTOR)
+      )
+        focusFromPointer(target)
+    },
+    [focusFromPointer],
   )
 
   const onFocusCapture = useCallback(
@@ -116,6 +145,6 @@ export const useCellWrapperInteractions = ({
   return {
     wrapperRef,
     canArrowMove,
-    wrapperHandlers: { onKeyDown, onMouseDown, onFocusCapture },
+    wrapperHandlers: { onKeyDown, onMouseDown, onClick, onFocusCapture },
   }
 }

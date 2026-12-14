@@ -1,4 +1,9 @@
 import type { RunDenialCode } from "../../../utils/tools/permissions"
+import { normalizeVariables } from "./declareUtils"
+import isEqual from "lodash.isequal"
+import { NOTEBOOK_FORMAT_VERSION } from "../../../store/notebookFormat"
+import type { ColumnFormats } from "../../../utils/formats/columnFormat"
+import type { CellInteractions, ChartSync } from "../../../store/notebook"
 import type { QueryExecResult } from "../../../hooks/useQueryExecution"
 import {
   isSessionEnded,
@@ -35,7 +40,12 @@ import { sanitizeForPromptContext } from "../../../utils/ai/sanitizeForPromptCon
 import type { ViewParts } from "../../../utils/notebooks/notebookDexieView"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { sqlHash } from "../../../utils/sqlHash"
-import type { ChartConfig, QueryChart } from "./CellChart/chartTypes"
+import {
+  candlestickMissingOhlc,
+  chartAxisBoundsProblem,
+  type ChartConfig,
+  type QueryChart,
+} from "./CellChart/chartTypes"
 export type { CellResultStatus } from "./resultHydration/cellResultHydration"
 import { getQueriesFromText } from "../Monaco/utils"
 import type { RunCancellation } from "./runCancellation"
@@ -62,6 +72,7 @@ import {
   topHeightForSql,
   validateAgentCellDimensions,
 } from "./cellSizing"
+import { maxOf } from "../../../utils/values"
 
 // Auto-refresh (draw cells): true = adaptive poll, false = off, a token like
 // "5s" = fixed cadence. The cell stores this value verbatim (= the MCP wire
@@ -586,6 +597,7 @@ export const shownMaximizedCell = (
       )
 
 export const buildPersistPayload = (parts: ViewParts): NotebookViewState => ({
+  formatVersion: NOTEBOOK_FORMAT_VERSION,
   cells: stripCellResults(parts.cells),
   focusedCellId: parts.focusedCellId ?? undefined,
   maximizedCellId: parts.maximizedCellId ?? undefined,
@@ -608,7 +620,7 @@ export const mergeCellLayout = (
 ): (CellLayoutItem & { minW: number; minH: number })[] => {
   const layoutMap = new Map(savedLayout.map((l) => [l.i, l]))
   const maxY =
-    savedLayout.length > 0 ? Math.max(...savedLayout.map((l) => l.y + l.h)) : 0
+    savedLayout.length > 0 ? maxOf(savedLayout.map((l) => l.y + l.h)) : 0
   let nextY = maxY
   return cells.map((cell) => {
     const existing = layoutMap.get(cell.id)
@@ -649,7 +661,7 @@ export const nextGridSeedPosition = (
   layout: CellLayoutItem[] | undefined,
 ): CellGridPosition => {
   const items = layout ?? []
-  const maxY = items.length > 0 ? Math.max(...items.map((l) => l.y + l.h)) : 0
+  const maxY = items.length > 0 ? maxOf(items.map((l) => l.y + l.h)) : 0
   return { x: 0, y: maxY, w: 12, h: 1 }
 }
 
@@ -928,6 +940,8 @@ type ApplyCellRequest = {
   view?: AgentCellView | null
   chartConfig?: ChartConfig | null
   highlightConfig?: HighlightConfig | null
+  formats?: ColumnFormats | null
+  interactions?: CellInteractions | null
   grid?: { x: number; y: number; w: number } | null
 }
 
@@ -936,6 +950,7 @@ type ApplyRequest = {
   autoRefreshDefault?: AutoRefresh | null
   maximizedCellId?: string | null
   variables?: NotebookVariable[] | null
+  chartSync?: ChartSync | null
   cells: ApplyCellRequest[]
 }
 
@@ -1011,7 +1026,7 @@ export const cloneNotebookViewStateWithCellIdMap = (
         .map((item) => ({ ...item, i: idMap.get(item.i) as string }))
     }
     if (source.settings.variables) {
-      settings.variables = source.settings.variables.map((v) => ({ ...v }))
+      settings.variables = normalizeVariables(source.settings.variables)
     }
     next.settings = settings
   }
@@ -1039,8 +1054,30 @@ const normalizeQueryChart = (q: QueryChart): QueryChart => {
   if (q.axis) next.axis = q.axis
   if (q.enabled === false) next.enabled = false
   if (q.name) next.name = q.name
+  if (q.events) next.events = q.events
+  if (q.heatmap) next.heatmap = q.heatmap
+  if (q.colorScale) next.colorScale = q.colorScale
+  if (q.seriesColors?.length) next.seriesColors = q.seriesColors
+  if (q.categoryColors?.length) next.categoryColors = q.categoryColors
+  if (q.roleColors) next.roleColors = q.roleColors
+  if (q.band) next.band = q.band
+  if (q.range) next.range = q.range
+  if (q.box) next.box = q.box
+  if (q.percentStack) next.percentStack = true
+  if (q.pieShape) next.pieShape = q.pieShape
+  if (q.scatter) next.scatter = q.scatter
   return next
 }
+
+export const sameChartQueries = (
+  next: ChartConfig["queries"],
+  saved: ChartConfig["queries"] | undefined,
+): boolean =>
+  saved !== undefined &&
+  isEqual(
+    next.map((query) => (query ? normalizeQueryChart(query) : null)),
+    saved.map((query) => (query ? normalizeQueryChart(query) : null)),
+  )
 
 const normalizeChartConfig = (
   cfg: ChartConfig | null | undefined,
@@ -1051,10 +1088,16 @@ const normalizeChartConfig = (
     xColumn: cfg.xColumn ?? null,
     queries: cfg.queries.map((q) => (q ? normalizeQueryChart(q) : null)),
   }
-  // Older clients don't send this field. Keep their existing fit unless
-  // they explicitly disable it on the replacement chart config.
   if (cfg.fitXAxisToData ?? previousFitXAxisToData) next.fitXAxisToData = true
+  if (cfg.singleQuery !== undefined) next.singleQuery = cfg.singleQuery
+  if (cfg.leftAxis) next.leftAxis = cfg.leftAxis
   if (cfg.rightAxis) next.rightAxis = cfg.rightAxis
+  if (cfg.horizontal) next.horizontal = true
+  if (cfg.scatterColorScales?.length)
+    next.scatterColorScales = cfg.scatterColorScales
+  if (cfg.references?.length) next.references = cfg.references
+  if (cfg.visual) next.visual = cfg.visual
+  if (cfg.custom) next.custom = cfg.custom
   return next
 }
 
@@ -1154,6 +1197,15 @@ export const buildAppliedCells = (
       req.chartConfig,
       existing?.chartConfig?.fitXAxisToData,
     )
+    const boundsProblem = chartAxisBoundsProblem(
+      chartConfig,
+      existing?.chartConfig,
+    )
+    if (boundsProblem)
+      throw new ApplyNotebookStateError(
+        `Cell at index ${index} has an invalid ${boundsProblem.side}_axis. ${boundsProblem.message}`,
+        "cells",
+      )
     // PUT semantics like chartConfig: an omitted config clears the rules.
     const highlightConfig = req.highlightConfig ?? undefined
 
@@ -1190,19 +1242,21 @@ export const buildAppliedCells = (
       }
     }
 
-    if (resolvedMode === "draw" && !chartConfig) {
-      throw new ApplyNotebookStateError(
-        `Cell at index ${index} has mode='draw' but no chart_config. apply replaces the cell wholesale — send the full chart_config (read the current one from <notebook_context> / get_notebook_state).`,
-        "cells",
-      )
-    }
-    if (req.chartConfig && req.chartConfig.queries.length === 0) {
-      throw new ApplyNotebookStateError(
-        `Cell at index ${index} has a chart_config with no queries. Provide one entry per ;-split query (apply replaces the chart wholesale).`,
-        "cells",
-      )
-    }
-    if (req.chartConfig && req.chartConfig.queries.length > 0) {
+    const drawsOwnChart = Boolean(
+      req.chartConfig?.visual || req.chartConfig?.custom,
+    )
+    // SQL editing leaves dormant chart slots intact. Let a readback be echoed
+    // on that same SQL without pruning those slots or accepting new mismatches.
+    const keepsChartQueries =
+      chartConfig &&
+      value === existing?.value &&
+      sameChartQueries(chartConfig.queries, existing.chartConfig?.queries)
+    if (
+      req.chartConfig &&
+      !drawsOwnChart &&
+      !keepsChartQueries &&
+      req.chartConfig.queries.length > 0
+    ) {
       const statementCount = getQueriesFromText(value).length
       if (
         statementCount > 0 &&
@@ -1215,12 +1269,12 @@ export const buildAppliedCells = (
       }
     }
     if (
-      chartConfig?.queries.some(
-        (q) => q != null && q.type === "candlestick" && !q.ohlc,
-      )
+      !drawsOwnChart &&
+      !keepsChartQueries &&
+      chartConfig?.queries.some(candlestickMissingOhlc)
     ) {
       throw new ApplyNotebookStateError(
-        `Cell at index ${index} has a candlestick query with no ohlc mapping.`,
+        `Cell at index ${index} has a candlestick query with no ohlc mapping or fewer than four distinct OHLC columns.`,
         "cells",
       )
     }
@@ -1236,6 +1290,7 @@ export const buildAppliedCells = (
     const dimensionCell: NotebookCell = {
       ...(existing ?? { id, position: index, value, type: resolvedType }),
       value,
+      chartConfig,
     }
     if (isDraw) dimensionCell.mode = "draw"
     else delete dimensionCell.mode
@@ -1330,6 +1385,11 @@ export const buildAppliedCells = (
       else delete next.chartConfig
       if (highlightConfig !== undefined) next.highlightConfig = highlightConfig
       else delete next.highlightConfig
+      // PUT like highlightConfig: omitted clears.
+      if (req.formats) next.formats = req.formats
+      else delete next.formats
+      if (req.interactions) next.interactions = req.interactions
+      else delete next.interactions
       if (autoRefresh !== undefined) next.autoRefresh = autoRefresh
       else delete next.autoRefresh
       if (req.view === "editor" && cellHasRunOutcome(existing)) {
@@ -1373,6 +1433,8 @@ export const buildAppliedCells = (
     if (resolvedMode === "draw") created.mode = "draw"
     if (chartConfig !== undefined) created.chartConfig = chartConfig
     if (highlightConfig !== undefined) created.highlightConfig = highlightConfig
+    if (req.formats) created.formats = req.formats
+    if (req.interactions) created.interactions = req.interactions
     if (autoRefresh !== undefined) created.autoRefresh = autoRefresh
     // Draw cells are double-view from creation (chart visible immediately),
     // so seed bottomHeight with the chart default. Run cells stay single-
@@ -1499,6 +1561,9 @@ export const buildAppliedNotebookState = (
   }
   if (request.variables !== undefined) {
     nextSettings = { ...nextSettings, variables: request.variables ?? [] }
+  }
+  if (request.chartSync !== undefined && request.chartSync !== null) {
+    nextSettings = { ...nextSettings, chartSync: request.chartSync }
   }
 
   let nextMaximizedCellId = current.maximizedCellId

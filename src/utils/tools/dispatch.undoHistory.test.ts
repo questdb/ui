@@ -7,12 +7,19 @@ import {
   recordUndoEntry,
   subscribeUndoHistory,
 } from "../../scenes/Editor/Notebook/undo/notebookUndoHistory"
-import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
+import {
+  __resetNotebookAIBridgeForTests,
+  signalUserEdit,
+} from "../notebooks/notebookAIBridge"
 import {
   __resetNotebookControllerForTests,
   __resetNotebookDexieControllerForTests,
 } from "../notebooks/notebookController"
-import { __resetNotebookBufferQueuesForTests } from "../notebooks/notebookBufferQueue"
+import {
+  __resetNotebookBufferQueuesForTests,
+  bufferQueueDepth,
+  enqueueBufferTask,
+} from "../notebooks/notebookBufferQueue"
 import { db } from "../../store/db"
 import type { Permissions } from "./permissions"
 import { dispatchTool } from "./dispatch"
@@ -32,14 +39,18 @@ const cell = (id: string): NotebookCell => ({
   value: `SELECT '${id}'`,
 })
 
-const runAgentTool = (name: string, input: Record<string, unknown>) =>
+const runAgentTool = (
+  name: string,
+  input: Record<string, unknown>,
+  validate = dqlValidator,
+) =>
   dispatchTool(
     name,
     input,
     {} as Parameters<typeof dispatchTool>[2],
     () => undefined,
     ALL_GRANTED,
-    dqlValidator,
+    validate,
   )
 
 beforeEach(async () => {
@@ -109,5 +120,45 @@ describe("dispatch: the user's undo history after an agent edit", () => {
     expect(response.is_error).toBe(true)
     expect(peekUndoEntry(BUFFER_ID)).toBe(before)
     expect(historyChanged).not.toHaveBeenCalled()
+  })
+
+  it("rejects a bulk apply if the user edits while its mutation is queued", async () => {
+    // Given a bulk apply paused at SQL validation, after its notebook read
+    const validation =
+      Promise.withResolvers<Awaited<ReturnType<typeof dqlValidator>>>()
+    const validate = vi.fn(() => validation.promise)
+    const pending = runAgentTool(
+      "apply_notebook_state",
+      {
+        buffer_id: BUFFER_ID,
+        cells: [{ id: "a", value: "SELECT 1", mode: "draw" }],
+      },
+      validate,
+    )
+    await vi.waitFor(() => expect(validate).toHaveBeenCalled())
+
+    // When the user saves an edit after validation but before the queued apply runs
+    const gate = Promise.withResolvers<void>()
+    const blocker = enqueueBufferTask(BUFFER_ID, () => gate.promise)
+    const edited = [cell("a"), cell("c")]
+    try {
+      validation.resolve(await dqlValidator())
+      await vi.waitFor(() => expect(bufferQueueDepth(BUFFER_ID)).toBe(2))
+      signalUserEdit(BUFFER_ID)
+      await db.buffers.update(BUFFER_ID, {
+        notebookViewState: { cells: edited },
+      })
+    } finally {
+      gate.resolve()
+      await blocker
+    }
+
+    // Then the apply is stale and the saved user edit remains
+    const result = await pending
+    expect(result.is_error).toBe(true)
+    expect(JSON.parse(result.content)).toMatchObject({ error_code: "stale" })
+    expect((await db.buffers.get(BUFFER_ID))?.notebookViewState?.cells).toEqual(
+      edited,
+    )
   })
 })

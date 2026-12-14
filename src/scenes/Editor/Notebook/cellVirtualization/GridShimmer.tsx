@@ -26,6 +26,7 @@ import {
 } from "../../../../components/ResultGrid/inlineGridUtils"
 import { useFontsReady } from "../../../../components/ResultGrid/useFontsReady"
 import type { MaxColumnWidth } from "../../../../components/ResultGrid/types"
+import type { ColumnFormats } from "../../../../utils/formats/columnFormat"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import { loadNotebookColumnLayout } from "../notebookColumnLayoutStore"
 import { MAX_RESERVED_ROWS } from "../cellSizing"
@@ -207,6 +208,7 @@ export const displayColumnsFor = (
   bufferId: number,
   cellId: string,
   maxColumnWidth: MaxColumnWidth,
+  formats?: ColumnFormats,
 ): DisplayColumn[] => {
   if (active?.type !== "dql" || active.columns.length === 0) return []
   const layout = loadNotebookColumnLayout(
@@ -230,7 +232,7 @@ export const displayColumnsFor = (
   const needsSampling = naturalIds.some((id) => sizing?.[id] === undefined)
   const sampled = needsSampling
     ? applyMaxColumnWidth(
-        sampleColumnWidths(active.columns, active.dataset),
+        sampleColumnWidths(active.columns, active.dataset, formats),
         maxColumnWidth,
       )
     : []
@@ -309,11 +311,14 @@ export const GridShimmer = ({
   activeResult,
   bufferId,
   cellId,
+  formats,
 }: {
   statementCount: number
   activeResult?: SingleQueryResult
   bufferId: number
   cellId: string
+  // Required so every caller passes the cell's formats, as the live grid gets.
+  formats: ColumnFormats | undefined
 }) => {
   const { maxColumnWidth } = useLocalStorage()
   const fontsReady = useFontsReady()
@@ -321,8 +326,15 @@ export const GridShimmer = ({
   // measured width, so a placeholder sampled against the fallback re-samples
   // rather than holding stale widths for the life of the dataset.
   const columns = useMemo(
-    () => displayColumnsFor(activeResult, bufferId, cellId, maxColumnWidth),
-    [activeResult, bufferId, cellId, maxColumnWidth, fontsReady],
+    () =>
+      displayColumnsFor(
+        activeResult,
+        bufferId,
+        cellId,
+        maxColumnWidth,
+        formats,
+      ),
+    [activeResult, bufferId, cellId, maxColumnWidth, formats, fontsReady],
   )
   const rowCount =
     activeResult?.type === "dql"

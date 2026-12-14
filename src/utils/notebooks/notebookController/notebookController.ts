@@ -1,3 +1,5 @@
+import type { ColumnFormats } from "../../formats/columnFormat"
+import type { CellInteractions, ChartSync } from "../../../store/notebook"
 import type {
   AgentCellView,
   AutoRefresh,
@@ -28,10 +30,12 @@ import {
   type RunCancellation,
   RESULT_CLEARED_MID_RUN_NOTE,
 } from "../../../scenes/Editor/Notebook/runCancellation"
-import { snapshotResultsHaveMatchingStatement } from "../../../scenes/Editor/Notebook/statementIdentity"
+import {
+  snapshotResultsHaveMatchingStatement,
+  type StatementKey,
+} from "../../../scenes/Editor/Notebook/statementIdentity"
 import { removeNotebookCellLayouts } from "../../../scenes/Editor/Notebook/notebookColumnLayoutStore"
 import { clearChartZoom } from "../../../scenes/Editor/Notebook/cellVirtualization/chartZoomStore"
-import { clearChartLegends } from "../../../scenes/Editor/Notebook/cellVirtualization/chartLegendStore"
 import {
   deleteCellSnapshot,
   loadCellSnapshot,
@@ -120,6 +124,8 @@ export type NotebookMutateWithResultStatus = <T>(
 // as "not refreshing" or "not blocked".
 export type CellRefreshView = {
   refreshing: boolean
+  // Only for render-report freshness checks, never projected as a wire field.
+  heldStatements?: ReadonlySet<StatementKey>
   lastRefreshError?: string
   autoRefreshBlocked?: "contains_write"
 }
@@ -132,6 +138,7 @@ export type NotebookController = {
   mutate: NotebookMutate
   mutateWithResultStatus: NotebookMutateWithResultStatus
   readView: () => Promise<NotebookViewState>
+  readLiveView?: () => NotebookViewState
   readRefreshState?: () => ReadonlyMap<string, CellRefreshView>
   // Live-only, like readRefreshState: the snapshot-load status of one cell,
   // read off the provider's hydration engine (mount-independent). Passive
@@ -187,6 +194,8 @@ export type ApplyNotebookStateCellRequest = {
   view?: AgentCellView | null
   chartConfig?: ChartConfig | null
   highlightConfig?: HighlightConfig | null
+  formats?: ColumnFormats | null
+  interactions?: CellInteractions | null
   grid?: { x: number; y: number; w: number } | null
 }
 
@@ -196,6 +205,8 @@ export type ApplyNotebookStateRequest = {
   maximizedCellId?: string | null
   notebookMode?: NotebookMode | null
   variables?: NotebookVariable[] | null
+  // Null or omitted keeps the notebook's current value.
+  chartSync?: ChartSync | null
   cells: ApplyNotebookStateCellRequest[]
 }
 
@@ -304,21 +315,23 @@ export const createNotebookController = (
       transition(parts, liveActionsRef.current.readResultStatus),
     )
 
+  const readLiveView = (): NotebookViewState => {
+    const document = liveActionsRef.current.readDocument()
+    return {
+      cells: liveActionsRef.current.getCellsSnapshot(),
+      settings: { ...document.settings },
+      maximizedCellId: document.maximizedCellId ?? undefined,
+      notebookMode: document.notebookMode,
+      fullscreen: document.fullscreen,
+    }
+  }
   return {
     bufferId,
     kind: "live",
     mutate,
     mutateWithResultStatus,
-    readView: () => {
-      const document = liveActionsRef.current.readDocument()
-      return Promise.resolve({
-        cells: liveActionsRef.current.getCellsSnapshot(),
-        settings: { ...document.settings },
-        maximizedCellId: document.maximizedCellId ?? undefined,
-        notebookMode: document.notebookMode,
-        fullscreen: document.fullscreen,
-      })
-    },
+    readLiveView,
+    readView: () => Promise.resolve(readLiveView()),
     readRefreshState: () => liveActionsRef.current.readRefreshState(),
     readResultStatus: (cellId) =>
       liveActionsRef.current.readResultStatus(cellId),
@@ -502,8 +515,7 @@ export const createDexieNotebookController = (
           for (const cellId of out.cleanup.cellIds) {
             void deleteCellSnapshot(bufferId, cellId).catch(() => undefined)
             removeNotebookCellLayouts(bufferId, cellId)
-            clearChartZoom(cellId)
-            clearChartLegends([cellId])
+            clearChartZoom({ bufferId, cellId })
           }
         }
         const outdatedSnapshots = await snapshotsOutdatedBy(

@@ -1,7 +1,8 @@
+import { READ_DETAILS_WITHHELD } from "./agentReadPolicy"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import type { Permissions } from "./permissions"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
-import { dispatchTool } from "./dispatch"
+import { dispatchTool, withPicture } from "./dispatch"
 
 const noop = () => undefined
 
@@ -152,4 +153,124 @@ describe("dispatch — create/duplicate/activate", () => {
     expect(res.is_error).toBe(true)
     expect(res.content).toMatch(/activation_failed/)
   })
+})
+
+describe("dispatch — get_cell_image", () => {
+  it("needs the read permission: a picture shows query results", async () => {
+    // Given an agent without read
+    const res = await dispatchTool(
+      "get_cell_image",
+      { buffer_id: 1, cell_id: "c" },
+      {} as Parameters<typeof dispatchTool>[2],
+      noop,
+      { grantSchemaAccess: true, read: false, write: false },
+      dqlValidator,
+    )
+
+    // Then
+    expect(res.is_error).toBe(true)
+    expect(res.content).toMatch(/PERMISSION_DENIED.*'read'/)
+    expect(res.images).toBeUndefined()
+  })
+
+  it("sends the picture beside the text, and none with an error", () => {
+    // Given
+    const picture = { data: "QUJD", width: 2, height: 1 }
+
+    // When / Then
+    expect(withPicture({ content: "{}" }, picture)).toEqual({
+      content: "{}",
+      images: [{ data: "QUJD", mimeType: "image/png" }],
+    })
+    expect(withPicture({ content: "no", is_error: true }, picture)).toEqual({
+      content: "no",
+      is_error: true,
+    })
+    expect(withPicture({ content: "{}" }, null)).toEqual({ content: "{}" })
+  })
+})
+
+describe("agent Read projection", () => {
+  it("withholds ordinary validation diagnostics without Read", async () => {
+    const diagnostic = "Example query validation diagnostic"
+    const validateQuery = vi.fn(() =>
+      Promise.resolve({
+        valid: false as const,
+        error: diagnostic,
+        position: 4,
+      }),
+    )
+    const call = (read: boolean) =>
+      dispatchTool(
+        "validate_query",
+        { query: "SELECT unit FROM measurements" },
+        { validateQuery } as unknown as Parameters<typeof dispatchTool>[2],
+        noop,
+        { grantSchemaAccess: true, read, write: false },
+        dqlValidator,
+      )
+    const restricted = await call(false)
+    expect(restricted.is_error).toBeFalsy()
+    expect(JSON.parse(restricted.content)).toEqual({
+      valid: false,
+      read_withheld: READ_DETAILS_WITHHELD,
+    })
+    expect(JSON.parse((await call(true)).content)).toEqual({
+      valid: false,
+      error: diagnostic,
+      position: 4,
+    })
+  })
+
+  it("rechecks Read before attaching an asynchronous result", async () => {
+    let read = true
+    let finish!: (value: {
+      valid: false
+      error: string
+      position: number
+    }) => void
+    const validateQuery = () =>
+      new Promise<Parameters<typeof finish>[0]>((resolve) => {
+        finish = resolve
+      })
+    const pending = dispatchTool(
+      "validate_query",
+      { query: "SELECT unit FROM measurements" },
+      { validateQuery } as unknown as Parameters<typeof dispatchTool>[2],
+      noop,
+      () => ({ grantSchemaAccess: true, read, write: false }),
+      dqlValidator,
+    )
+    read = false
+    finish({ valid: false, error: "Example late diagnostic", position: 4 })
+    const response = await pending
+    expect(response.is_error).toBe(true)
+    expect(response.content).toContain("Read permission")
+    expect(response.content).not.toContain("Example late diagnostic")
+  })
+})
+
+it("returns catalog configuration with Schema and catalog statistics with Read", async () => {
+  const detail = {
+    table_name: "measurements",
+    walEnabled: true,
+    table_row_count: 127,
+    table_max_timestamp: "2026-01-01",
+  }
+  const getTableDetails = vi.fn(() => Promise.resolve(detail))
+  const call = (read: boolean) =>
+    dispatchTool(
+      "get_table_details",
+      { table_name: detail.table_name },
+      { getTableDetails } as unknown as Parameters<typeof dispatchTool>[2],
+      noop,
+      { grantSchemaAccess: true, read, write: false },
+      dqlValidator,
+    )
+  expect(JSON.parse((await call(false)).content)).toEqual({
+    table_name: "measurements",
+    walEnabled: true,
+    read_withheld: READ_DETAILS_WITHHELD,
+  })
+  expect(JSON.parse((await call(true)).content)).toEqual(detail)
 })

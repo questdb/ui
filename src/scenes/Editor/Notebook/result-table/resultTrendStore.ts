@@ -12,17 +12,17 @@ export type TrendEntry = {
   previous: IdentityIndex | null
   revision: number
   capturedAt: number
+  // A successful poll verified this frame without replacing its rows.
+  newRowsExpired?: boolean
 }
 
 // When a result first showed: a result read back from storage landed when
 // it was saved, a run lands now.
 export type ResultLanding = { at: number; restored: boolean }
 
-// One per notebook, keyed per cell and statement. Fed once, when the cells
-// state changes, so every statement advances its baseline whether or not its
-// tab is mounted, and a cell remount keeps it. The grid only reads. A flash
-// is timed from the landing, so a result read back from storage never
-// replays it.
+// One per notebook, keyed per cell and statement. Cell state changes advance
+// the baseline even when a tab is unmounted. Unchanged polls expire new-row
+// marks separately. Flash timing follows the result's original landing.
 export type ResultTrendStore = {
   get: (cellId: string, statementKey: string) => TrendEntry | undefined
   capture: (
@@ -32,6 +32,11 @@ export type ResultTrendStore = {
     identityColumns: string[],
     landing: ResultLanding,
   ) => TrendEntry
+  expireNewRows: (
+    cellId: string,
+    statementKey: string,
+    result: DqlQueryResult,
+  ) => void
   // Forgets the cell's other statements: an edited statement gets a new key,
   // and the old one would otherwise hold its rows for good.
   retainStatements: (cellId: string, statementKeys: string[]) => void
@@ -117,6 +122,7 @@ const releasedEntryOf = (entry: LiveEntry): ReleasedEntry | null =>
         previous: entry.previous,
         revision: entry.revision,
         capturedAt: entry.capturedAt,
+        newRowsExpired: entry.newRowsExpired,
         columns: entry.result.columns,
         effectiveQuery: entry.result.effectiveQuery,
       }
@@ -138,6 +144,7 @@ const rehydratedEntryOf = (
     current: baselineIndexOf(result, identityColumns),
     revision: sameRun ? released.revision : released.revision + 1,
     capturedAt: sameRun ? released.capturedAt : landing.at,
+    newRowsExpired: sameRun && released.newRowsExpired,
     replaced: null,
   }
 }
@@ -225,10 +232,24 @@ export const createResultTrendStore = (): ResultTrendStore => {
           ? (existing?.revision ?? 0) + 1
           : existing.revision,
         capturedAt: isNewResult ? landing.at : existing.capturedAt,
+        ...(!isNewResult &&
+          existing.newRowsExpired && { newRowsExpired: true }),
         replaced: isNewResult ? replacedResultOf(existing) : existing.replaced,
       }
       entries.set(key, entry)
       return entry
+    },
+
+    expireNewRows(cellId, statementKey, result) {
+      const key = entryKey(cellId, statementKey)
+      const entry = entries.get(key)
+      if (
+        entry?.result === result &&
+        entry.previous !== null &&
+        !entry.newRowsExpired
+      ) {
+        entries.set(key, { ...entry, newRowsExpired: true })
+      }
     },
 
     retainStatements(cellId, statementKeys) {

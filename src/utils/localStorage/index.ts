@@ -26,7 +26,38 @@ import { StoreKey } from "./types"
 
 export const getValue = (key: StoreKey) => localStorage.getItem(key) ?? ""
 
-export const setValue = (key: StoreKey, value: string) =>
-  localStorage.setItem(key, value)
+const announceSettingsChange = (key: StoreKey) => {
+  if (
+    key === StoreKey.AI_ASSISTANT_SETTINGS &&
+    typeof window !== "undefined" &&
+    typeof window.dispatchEvent === "function"
+  )
+    window.dispatchEvent(new Event(StoreKey.AI_ASSISTANT_SETTINGS))
+}
 
-export const removeValue = (key: StoreKey) => localStorage.removeItem(key)
+export const setValue = (key: StoreKey, value: string) => {
+  localStorage.setItem(key, value)
+  announceSettingsChange(key)
+}
+
+export const removeValue = (key: StoreKey) => {
+  localStorage.removeItem(key)
+  announceSettingsChange(key)
+}
+
+export const onAiAssistantSettingsChanged = (listener: () => void) => {
+  if (
+    typeof window === "undefined" ||
+    typeof window.addEventListener !== "function"
+  )
+    return () => undefined
+  window.addEventListener(StoreKey.AI_ASSISTANT_SETTINGS, listener)
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === StoreKey.AI_ASSISTANT_SETTINGS) listener()
+  }
+  window.addEventListener("storage", onStorage)
+  return () => {
+    window.removeEventListener(StoreKey.AI_ASSISTANT_SETTINGS, listener)
+    window.removeEventListener("storage", onStorage)
+  }
+}

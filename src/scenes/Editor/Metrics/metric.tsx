@@ -269,7 +269,6 @@ export const Metric = ({
                 >
                   <ColorPalette
                     tokens={metricColorTokens}
-                    labelPrefix="Series color"
                     onSelect={(color) => {
                       onColorChange(metric, color)
                       setColorPickerOpen(false)

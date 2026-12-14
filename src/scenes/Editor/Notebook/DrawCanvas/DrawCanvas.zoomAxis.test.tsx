@@ -13,7 +13,7 @@ import { darkTheme, lightTheme } from "../../../../theme"
 import { echarts } from "../CellChart/echartsSetup"
 import {
   clearChartZoom,
-  getChartZoom,
+  chartZoomState,
 } from "../cellVirtualization/chartZoomStore"
 import { useCellsStore } from "../useCellsStore"
 import { DrawCanvas } from "."
@@ -79,7 +79,7 @@ const saveCells = vi.fn<[NotebookCell[]], void>()
 const Harness = ({ refreshed = false, view = "edit" }) => {
   const {
     cells: [cell],
-    setCellChartConfig,
+    setCellSettings,
   } = useCellsStore({
     initialCells: [initial],
     onCellsChange: () => {},
@@ -87,10 +87,11 @@ const Harness = ({ refreshed = false, view = "edit" }) => {
   })
   return (
     <DrawCanvas
+      isFocused
       key={view}
       cell={refreshed ? { ...cell, result: expanded } : cell}
       refreshIntervalMs={0}
-      onConfigChange={(config) => setCellChartConfig(ID, config)}
+      onSettingsChange={(patch) => setCellSettings(ID, patch)}
       onRetryUnmountWhileFocused={() => {}}
     />
   )
@@ -180,7 +181,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320)
 })
 afterEach(() => {
-  clearChartZoom(ID)
+  clearChartZoom({ bufferId: 0, cellId: ID })
   saveCells.mockClear()
 })
 
@@ -236,7 +237,9 @@ it.each([
       }),
     )
     expect(changed).not.toBe(original)
-    expect(getChartZoom(ID)).toEqual({ start: 20, end: 40 })
+    expect(chartZoomState({ bufferId: 0, cellId: ID }, "x0")).toMatchObject({
+      mode: "pinned",
+    })
   },
 )
 

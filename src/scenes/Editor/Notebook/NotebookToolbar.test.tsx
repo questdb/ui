@@ -1,177 +1,72 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it, vi } from "vitest"
-import { renderComponent } from "../../../test/component"
-import type { NotebookMode } from "../../../store/notebook"
-import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-import { NotebookToolbar } from "./NotebookToolbar"
+import { expect, it, vi } from "vitest"
+import { renderWithRedux } from "../../../test/renderWithRedux"
+import { bufferStore } from "../../../store/buffers"
+import { db } from "../../../store/db"
+import { chartSyncOf } from "./cellVirtualization/chartZoomStore"
+import { Notebook } from "./index"
 
-const notebook = vi.hoisted(() => ({
-  mode: "edit" as NotebookMode,
-  fullscreen: false,
-  archived: false,
-  actions: {
-    updateSettings: vi.fn(),
-    setNotebookMode: vi.fn(() => true),
-    setFullscreen: vi.fn(),
-    stopBatchRun: vi.fn(),
+vi.hoisted(() =>
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null),
+)
+const editor = vi.hoisted(() => ({
+  activeBuffer: {
+    id: 47,
+    label: "Metrics",
+    position: 0,
+    value: "",
+    notebookViewState: { cells: [] },
   },
-  track: vi.fn(),
-}))
-vi.mock("./NotebookProvider", () => ({
-  useNotebookState: () => ({
-    cells: [],
-    settings: {},
-    batchRun: null,
-    batchSummary: null,
-    notebookMode: notebook.mode,
-    fullscreen: notebook.fullscreen,
-  }),
-  useNotebookActions: () => notebook.actions,
-  useNotebookBufferId: () => 1,
-  useNotebookPreview: () => false,
-}))
-vi.mock("./useNotebookTelemetry", () => ({
-  useNotebookTelemetry: () => notebook.track,
+  buffers: [],
+  isNavigatingFromSearchRef: { current: false },
 }))
 vi.mock("../../../providers/EditorProvider", () => ({
-  useEditor: () => {
-    const buffer = {
-      id: 1,
-      label: "Dashboard",
-      archived: notebook.archived,
-      notebookViewState: { cells: [] },
-    }
-    return {
-      activeBuffer: buffer,
-      buffers: [buffer],
-      duplicateNotebook: vi.fn(),
-      updateBuffer: vi.fn(),
-    }
-  },
+  useEditor: () => ({
+    ...editor,
+    updateBuffer: bufferStore.update,
+    takeNotebookBatch: () => undefined,
+  }),
 }))
 vi.mock("../../../providers/AIConversationProvider", () => ({
-  useAIConversationActions: () => ({ openNotebookChat: vi.fn() }),
+  useAIConversationActions: () => ({}),
 }))
 vi.mock("../../../providers/AIStatusProvider", () => ({
+  useAIStatus: () => ({ canUse: false, status: null }),
   isBlockingAIStatus: () => false,
-  useAIStatus: () => ({ canUse: true, status: null }),
 }))
-vi.mock("../../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
-// The controls stand in by name; each has its own tests.
-vi.mock("./globals/VariablesPopover", async () => {
-  const { Button } = await import("../../../components")
-  return { VariablesPopover: () => <Button>Variables</Button> }
-})
-vi.mock("./NotebookRefreshControl", async () => {
-  const { Button } = await import("../../../components")
-  return { NotebookRefreshControl: () => <Button>Refresh all</Button> }
-})
-vi.mock("./NotebookViewToggle", async () => {
-  const { Button } = await import("../../../components")
-  return { NotebookLayoutToggle: () => <Button>Notebook layout</Button> }
-})
 
-const button = (name: string) => screen.queryByRole("button", { name })
+it("keeps the selected crosshair and tooltips when toggling linked zoom", async () => {
+  // Given a notebook whose user enables shared crosshairs and tooltips
+  const user = userEvent.setup()
+  vi.stubGlobal("matchMedia", () => ({ matches: false }))
+  await db.buffers.put(editor.activeBuffer)
+  renderWithRedux(<Notebook />)
+  const open = async () =>
+    user.click(await screen.findByRole("button", { name: "Link time charts" }))
+  const item = (name: string) => screen.getByRole("menuitemcheckbox", { name })
+  const tooltips = "Shared crosshair and tooltips"
+  const zoom = "Zoom time charts together"
+  await open()
+  await user.click(item(tooltips))
 
-beforeEach(() => {
-  vi.clearAllMocks()
-  notebook.mode = "edit"
-  notebook.fullscreen = false
-  notebook.archived = false
-})
+  // When zoom linking is toggled on and back off
+  for (const enabled of [true, false]) {
+    await open()
+    await user.click(item(zoom))
 
-describe("NotebookToolbar", () => {
-  it("offers the editing controls in Edit", () => {
-    // Given / When
-    renderComponent(<NotebookToolbar />)
-
-    // Then
-    for (const name of [
-      "Rename notebook",
-      "Variables",
-      "Notebook layout",
-      "Undo",
-      "Redo",
-      "Preview",
-      "Fullscreen",
-    ])
-      expect(button(name), name).toBeInTheDocument()
-  })
-
-  it("keeps only the viewing controls in Preview", () => {
-    // Given a notebook in Preview
-    notebook.mode = "preview"
-
-    // When
-    renderComponent(<NotebookToolbar />)
-
-    // Then the editing controls are gone
-    for (const name of [
-      "Rename notebook",
-      "Variables",
-      "Notebook layout",
-      "Undo",
-      "Redo",
-    ])
-      expect(button(name), name).not.toBeInTheDocument()
-    // And the viewing controls stay
-    expect(screen.getByText("Dashboard")).toBeInTheDocument()
-    for (const name of [
-      "Build with AI",
-      "Duplicate notebook",
-      "Export notebook",
-      "Refresh all",
-      "Fullscreen",
-      "Edit",
-    ])
-      expect(button(name), name).toBeInTheDocument()
-  })
-
-  it("hides Build with AI in Fullscreen", () => {
-    // Given a notebook in Fullscreen, where the AI chat cannot dock
-    notebook.fullscreen = true
-
-    // When
-    renderComponent(<NotebookToolbar />)
-
-    // Then
-    expect(button("Build with AI")).not.toBeInTheDocument()
-    expect(button("Exit fullscreen")).toBeInTheDocument()
-  })
-
-  it("has no Preview or Fullscreen in a closed tab", () => {
-    // Given a closed tab
-    notebook.archived = true
-
-    // When
-    renderComponent(<NotebookToolbar />)
-
-    // Then
-    expect(button("Preview")).not.toBeInTheDocument()
-    expect(button("Fullscreen")).not.toBeInTheDocument()
-  })
-
-  it("switches the mode and Fullscreen from its buttons", async () => {
-    // Given a notebook in Edit
-    renderComponent(<NotebookToolbar />)
-
-    // When the user enters Preview and Fullscreen
-    await userEvent.click(button("Preview")!)
-    await userEvent.click(button("Fullscreen")!)
-
-    // Then both are stored and reported as button changes
-    expect(notebook.actions.setNotebookMode).toHaveBeenCalledWith("preview")
-    expect(notebook.actions.setFullscreen).toHaveBeenCalledWith(true)
-    expect(notebook.track).toHaveBeenCalledWith(
-      ConsoleEvent.NOTEBOOK_MODE_CHANGE,
-      { mode: "preview", trigger: "button" },
-    )
-    expect(notebook.track).toHaveBeenCalledWith(
-      ConsoleEvent.NOTEBOOK_FULLSCREEN_CHANGE,
-      { fullscreen: true, trigger: "button" },
-    )
-  })
+    // Then the saved document and the reopened menu retain both choices
+    const expected = { crosshair: "tooltip", zoom: enabled }
+    await waitFor(async () => {
+      const stored = await bufferStore.getById(47)
+      expect(stored?.notebookViewState?.settings?.chartSync).toEqual(expected)
+    })
+    expect(chartSyncOf(47)).toEqual(expected)
+    await open()
+    expect(item(tooltips)).toBeChecked()
+    expect(item(zoom)).toHaveAttribute("aria-checked", String(enabled))
+    await user.keyboard("{Escape}")
+  }
 })

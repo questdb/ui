@@ -17,24 +17,17 @@ import {
 
 export const NotebookTransferActions: React.FC<{
   request?: NotebookTransferRequest
-  chart: boolean
   density: ResultActionDensity
   showMonitor: boolean
-}> = ({ request, chart, density, showMonitor }) => {
+}> = ({ request, density, showMonitor }) => {
   const { transfer, busy } = useNotebookTransfer()
   // A transfer would switch tabs and abort the editor's work.
   const editorBusy = useEditorBusyState()
   const isEditorBusy = useEditorBusy()
   const label = showMonitor
     ? "Auto-refresh in a notebook"
-    : chart
-      ? "Save chart to notebook"
-      : "Add query to notebook"
-  const compactLabel = showMonitor
-    ? "Auto-refresh"
-    : chart
-      ? "Save chart"
-      : "Add query"
+    : "Add query to notebook"
+  const compactLabel = showMonitor ? "Auto-refresh" : "Add query"
   return (
     <ResultToolbarAction
       density={density}

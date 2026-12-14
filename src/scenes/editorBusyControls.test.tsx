@@ -93,15 +93,13 @@ const CONTROLS: Array<{
     action: () => mocks.openDashboard,
   },
   ...[
-    { label: "Add query to notebook", chart: false, showMonitor: false },
-    { label: "Save chart to notebook", chart: true, showMonitor: false },
-    { label: "Auto-refresh in a notebook", chart: false, showMonitor: true },
-  ].map(({ label, chart, showMonitor }) => ({
+    { label: "Add query to notebook", showMonitor: false },
+    { label: "Auto-refresh in a notebook", showMonitor: true },
+  ].map(({ label, showMonitor }) => ({
     control: label,
     element: () => (
       <NotebookTransferActions
         request={transferRequest}
-        chart={chart}
         density="full"
         showMonitor={showMonitor}
       />

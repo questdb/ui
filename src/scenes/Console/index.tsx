@@ -463,10 +463,7 @@ const Console = () => {
                   <Bottom>
                     <Tab ref={resultRef}>
                       {result && (
-                        <Result
-                          viewMode="grid"
-                          canRerun={activeBufferSummary.canRerunResult}
-                        />
+                        <Result canRerun={activeBufferSummary.canRerunResult} />
                       )}
                     </Tab>
                     <Tab ref={importRef}>

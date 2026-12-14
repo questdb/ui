@@ -109,7 +109,7 @@ describe("monitoring template execution integration", () => {
             }
           }
           if (cell.highlightConfig) {
-            for (const name of cell.highlightConfig.identityColumns)
+            for (const name of cell.highlightConfig.identityColumns ?? [])
               expect(names, `${label}: identity ${name}`).toContain(name)
             for (const rule of cell.highlightConfig.rules) {
               if (rule.kind === "newRow" || rule.target.kind !== "column")

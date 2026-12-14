@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../utils/questdb/columnBindings"
 import type { ColumnDefinition } from "../../../utils/questdb/types"
 import type { CellValue, ResultGridRow } from "../types"
 import { columnKindOf, type ColumnKind } from "./columnKind"
@@ -44,6 +45,7 @@ type EvaluateInput = {
   dataset: ResultGridRow[]
   config: HighlightConfig
   previous: IdentityIndex | null
+  newRowsExpired?: boolean
 }
 
 type ColumnRules = Map<number, TargetedRule[]>
@@ -101,7 +103,7 @@ const resolveTargets = (
     return kinds.flatMap((kind, index) => (kind === "numeric" ? [index] : []))
   }
   const name = rule.target.name
-  const index = columns.findIndex((column) => column.name === name)
+  const index = columnIndexOf(columns, name)
   return index === -1 ? [] : [index]
 }
 
@@ -370,12 +372,14 @@ const createRuleMatchers = (
 type RowEvaluation = {
   cells: Map<number, OrderedHit>
   row: OrderedHit | undefined
+  newRowMark: CellHighlight | undefined
   directions: Map<number, CellDirection>
 }
 
 const EMPTY_ROW: RowEvaluation = {
   cells: new Map(),
   row: undefined,
+  newRowMark: undefined,
   directions: new Map(),
 }
 
@@ -438,22 +442,30 @@ export const evaluateHighlights = ({
   dataset,
   config,
   previous,
+  newRowsExpired = false,
 }: EvaluateInput): HighlightEvaluation => {
   const kinds = columns.map(columnKindOf)
   const rules = groupRulesByColumn(config.rules, columns, kinds)
   const directions = directionColumns(rules)
   const matchRule = createRuleMatchers(rules, columns, dataset)
-  const identityIndexes = identityColumnIndexes(columns, config.identityColumns)
+  const identityIndexes = identityColumnIndexes(
+    columns,
+    config.identityColumns ?? [],
+  )
   const comparison =
     previous !== null && identityIndexes !== null
       ? compareRows(dataset, previous, identityIndexes)
       : null
   const priority = new Map(config.rules.map((rule, order) => [rule, order]))
-  // The first enabled new-row rule wins for the row channel; list order
-  // still decides against cell rules.
+  // Mark new rows is pinned above column rules. For older configs with
+  // several new-row rules, the first enabled one still supplies the style.
   const newRowRule = config.rules.find(
     (rule): rule is NewRowRule => rule.enabled && rule.kind === "newRow",
   )
+  const newRowMark: CellHighlight | undefined =
+    newRowRule && !(newRowsExpired && newRowRule.display === "always")
+      ? { color: newRowRule.color, display: newRowRule.display }
+      : undefined
 
   const evaluateRow = (rowIndex: number): RowEvaluation => {
     const row = dataset[rowIndex]
@@ -466,12 +478,6 @@ export const evaluateHighlights = ({
     // hit settles its own cell, but the column keeps looking for a row rule
     // so the rest of the row still gets painted.
     let rowHit: OrderedHit | undefined
-    if (added && newRowRule) {
-      rowHit = {
-        order: priority.get(newRowRule) ?? Number.MAX_SAFE_INTEGER,
-        hit: { color: newRowRule.color, display: newRowRule.display },
-      }
-    }
     for (const [index, list] of rules) {
       const value = row[index]
       if (previousRow && directions.has(index)) {
@@ -496,7 +502,12 @@ export const evaluateHighlights = ({
         cells.set(index, cellHit)
       }
     }
-    return { cells, row: rowHit, directions: rowDirections }
+    return {
+      cells,
+      row: rowHit,
+      newRowMark: added ? newRowMark : undefined,
+      directions: rowDirections,
+    }
   }
 
   const rows = new Map<number, RowEvaluation>()
@@ -514,14 +525,30 @@ export const evaluateHighlights = ({
     const evaluated = rowAt(row)
     const cell = evaluated.cells.get(col)
     const rowHit = evaluated.row
-    if (cell && rowHit) return cell.order < rowHit.order ? cell.hit : rowHit.hit
-    return (cell ?? rowHit)?.hit
+    const regular =
+      cell && rowHit
+        ? cell.order < rowHit.order
+          ? cell.hit
+          : rowHit.hit
+        : (cell ?? rowHit)?.hit
+    const mark = evaluated.newRowMark
+    if (!mark) return regular
+    if (mark.display === "temporary" && regular?.display === "always") {
+      return {
+        ...mark,
+        underlay: { color: regular.color, blend: regular.blend },
+      }
+    }
+    return mark
   }
 
   return {
     lookup: {
       background: winner,
-      row: (row) => rowAt(row).row?.hit,
+      row: (row) => {
+        const evaluated = rowAt(row)
+        return evaluated.newRowMark ?? evaluated.row?.hit
+      },
       direction: (row, col) => rowAt(row).directions.get(col),
       hasDirection: (col) => comparison !== null && directions.has(col),
     },
