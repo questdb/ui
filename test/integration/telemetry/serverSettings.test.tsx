@@ -71,6 +71,7 @@ describe("Authenticated telemetry startup", () => {
         path: string
         body: Record<string, unknown>
         sql: string | null
+        delivery: string | null
       }> = []
       let authenticate!: () => void
       const authentication = new Promise<void>((resolve) => {
@@ -86,6 +87,7 @@ describe("Authenticated telemetry startup", () => {
               ? (JSON.parse(init.body as string) as Record<string, unknown>)
               : {},
             sql: url.searchParams.get("query"),
+            delivery: url.searchParams.get("telemetry"),
           })
           if (url.pathname === "/settings")
             return Response.json({
@@ -192,6 +194,14 @@ describe("Authenticated telemetry startup", () => {
         await vi.advanceTimersByTimeAsync(3_600_001)
       })
       expect(byPath("/add")).toHaveLength(0)
+      for (const { body } of byPath("/add-ent"))
+        expect(body.sender).toBe("console")
+      for (const { body } of byPath("/config"))
+        expect(body).not.toHaveProperty("sender")
+      if (!enabled)
+        expect(requests.filter((r) => r.delivery === "delivered")).toHaveLength(
+          release === "EE" ? 1 : 0,
+        )
       expect(
         requests.filter((request) => request.sql?.includes("with tel as")),
       ).toHaveLength(0)

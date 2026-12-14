@@ -43,13 +43,13 @@ describe("Hourly usage telemetry", () => {
     async (format) => {
       // Given hourly WAL buckets and raw events older than the last WAL commit
       vi.useFakeTimers()
-      vi.setSystemTime(new Date("2026-12-10T10:30:00Z"))
-      const initial = "2026-12-10T10:00:00.000Z"
-      const ends = [
+      vi.setSystemTime(new Date("2026-12-10T11:30:00Z"))
+      // The collector may have received a later row from another sender.
+      const cursors = [
+        "2026-12-10T09:43:00.000Z",
         "2026-12-10T10:25:00.000789Z",
         "2026-12-10T11:05:00.000000Z",
-        "2026-12-10T12:15:00.000000Z",
-        "2026-12-10T13:10:00.000123Z",
+        "2026-12-10T12:00:00.000000Z",
       ]
       const at = (time: string, extraMicros = 0) => {
         const micros = Date.parse(`2026-12-10T${time}Z`) * 1000 + extraMicros
@@ -71,7 +71,8 @@ describe("Hourly usage telemetry", () => {
       let enabled = true
       let disabledReads = 0
       const uploads: unknown[] = []
-      const bounds: string[] = []
+      let checks = 0
+      let reports = 0
       const windows: string[] = []
       const respond = (input: string, init?: RequestInit) => {
         const url = new URL(input, location.href)
@@ -82,11 +83,19 @@ describe("Hourly usage telemetry", () => {
           })
         if (url.pathname === "/warnings") return Response.json([])
         if (url.pathname === "/config")
-          return Response.json({ lastUpdated: initial })
+          return Response.json({ lastUpdated: cursors[checks++] })
+        if (url.searchParams.get("telemetry") === "delivered") {
+          expect(url.pathname).toBe("/exec")
+          expect(sql).toBe("select 1")
+          expect(url.searchParams.get("src")).toBe("con")
+          reports++
+        }
         if (url.pathname === "/add") {
           const body = JSON.parse(init?.body as string) as {
             dataset: unknown[]
+            sender: string
           }
+          expect(body.sender).toBe("console")
           uploads.push(body.dataset)
         }
         if (sql === "telemetry_config limit -1") {
@@ -97,14 +106,10 @@ describe("Hourly usage telemetry", () => {
           )
         }
         if (sql?.includes("FROM telemetry")) {
-          if (sql.includes("max(created)")) {
-            bounds.push(sql)
-            return dql(["max:TIMESTAMP"], [[ends[uploads.length]]])
-          }
           windows.push(sql)
           return dql(
             ["created:LONG", "event:SHORT", "origin:SHORT"],
-            batches[uploads.length],
+            [...batches[uploads.length]].reverse(),
           )
         }
         if (url.pathname === "/exec") return dql(["x:LONG"], [["1"]])
@@ -148,17 +153,17 @@ describe("Hourly usage telemetry", () => {
       })
       expect(disabledReads).toBe(1)
       expect(uploads).toEqual(batches)
-      expect(bounds).toHaveLength(4)
+      expect(checks).toBe(4)
+      expect(reports).toBe(4)
+      expect(store.getState().telemetry).not.toHaveProperty("remoteConfig")
       expect(windows).toHaveLength(4)
-      ends.forEach((end, i) => {
-        const since = i === 0 ? initial : ends[i - 1]
-        expect(bounds[i]).toContain("SELECT max(created) FROM (")
-        expect(bounds[i]).toContain("FROM sys.telemetry_wal")
-        expect(bounds[i]).toContain(`created > '${since}'`)
-        // Raw events and all three WAL aggregates use the same exact interval.
-        expect(
-          windows[i].match(/created > '[^']+' and created <= '[^']+'/g),
-        ).toEqual(Array(4).fill(`created > '${since}' and created <= '${end}'`))
+      windows.forEach((sql, i) => {
+        const since = `2026-12-10T${10 + i}:00:00.000Z`
+        const interval = `created >= '${since}' and created < timestamp_floor('h', now())`
+        expect(sql.split(interval)).toHaveLength(5)
+        expect(sql).toContain("FROM sys.telemetry_wal")
+        expect(sql).toContain("LIMIT 10001")
+        expect(sql.match(/SAMPLE BY 1h ALIGN TO CALENDAR/g)).toHaveLength(3)
       })
     },
   )
