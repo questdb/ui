@@ -5,6 +5,7 @@ import {
   useLocalAgentChannel,
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
+import { canReplayMessage } from "../../../utils/ai/historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
@@ -1078,9 +1079,10 @@ const AIChatWindow: React.FC = () => {
           break
         }
         default: {
-          const canReplay =
-            userMessage.readAccess === "restricted" ||
-            hasLiveReadForModel(aiAssistantSettings, currentModel)
+          const canReplay = canReplayMessage(userMessage, {
+            canRead: hasLiveReadForModel(aiAssistantSettings, currentModel),
+            canAccessSchema: channel?.canAccessSchema ?? hasSchemaAccess,
+          })
           config = createChatFlowConfig({
             ...commonConfig,
             userMessage:

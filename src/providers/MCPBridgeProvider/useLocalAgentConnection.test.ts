@@ -22,13 +22,13 @@ const attachBridge = () => {
     { model: "model-a" },
   )
   const getPermissions = () => DEFAULT_GRANTED
-  const hasSavedReadHistory = () => false
+  const hasSavedHistory = () => false
   const hook = renderHook(
     (settings) =>
       useLocalAgentConnection({
         aiAssistantSettings: settings,
         getPermissions,
-        hasSavedReadHistory,
+        hasSavedHistory,
       }),
     { initialProps: initial },
   )

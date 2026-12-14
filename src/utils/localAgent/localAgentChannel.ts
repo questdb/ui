@@ -55,8 +55,9 @@ export type LocalAgentUpdate =
 export type LocalAgentPrompt = {
   conversationId: string
   text: string
-  // Read when the console prepared the prompt, before any wait for Stop.
+  // Permission ceilings when the prompt was prepared, before any wait for Stop.
   canRead?: boolean
+  canAccessSchema?: boolean
   images?: AgentPromptImage[]
   notebookRead: NotebookRead | null
   signal?: AbortSignal
@@ -100,10 +101,16 @@ export type LocalAgentSnapshot = {
   acceptsImages: boolean
 }
 
+export type HistoryPermission = "readAccess" | "schemaAccess"
+
 export type LocalAgentChannelOptions = {
   info: AgentInfo
   canRead?: () => boolean
-  hasSavedReadHistory?: (conversationId: string) => boolean
+  canAccessSchema?: () => boolean
+  hasSavedHistory?: (
+    conversationId: string,
+    permission: HistoryPermission,
+  ) => boolean
   onNotebookRead: (conversationId: string, read: NotebookRead) => void
 }
 
@@ -115,6 +122,7 @@ export type ToolRequestTurn =
   | {
       stopped: false
       canRead: boolean
+      canAccessSchema: boolean
       setStatus: StatusCallback
       signal: AbortSignal
       onSuggestedQuery?: (sql: string) => void
@@ -131,6 +139,7 @@ type StoppedTurn = {
 type PendingTurn = {
   turnId: string
   canRead: boolean
+  canAccessSchema: boolean
   accept: () => void
   onUpdate: LocalAgentPrompt["onUpdate"]
   onToolStatus: StatusCallback
@@ -148,8 +157,11 @@ export class LocalAgentChannel {
   // An opaque history marker for this channel's lifetime, including reconnects.
   readonly sessionId = crypto.randomUUID()
   private turns = new Map<string, PendingTurn>()
-  // The agent retains its context per conversation, even after Read is revoked.
-  private conversationsWithRead = new Set<string>()
+  // Revoking a grant does not erase the agent's existing context.
+  private history = {
+    readAccess: new Set<string>(),
+    schemaAccess: new Set<string>(),
+  }
   // Turns the user stopped that the agent has not ended yet. The local Stop
   // grace can expire before the bridge sees the cancel, and the bridge keeps
   // running the stopped turn, rejecting the next prompt, until it ends.
@@ -188,10 +200,14 @@ export class LocalAgentChannel {
     return this.options.canRead?.() ?? false
   }
 
-  hasReadHistory(conversationId: string): boolean {
+  get canAccessSchema(): boolean {
+    return this.options.canAccessSchema?.() ?? this.canRead
+  }
+
+  hasHistory(conversationId: string, permission: HistoryPermission): boolean {
     return (
-      this.conversationsWithRead.has(conversationId) ||
-      this.options.hasSavedReadHistory?.(conversationId) === true
+      this.history[permission].has(conversationId) ||
+      this.options.hasSavedHistory?.(conversationId, permission) === true
     )
   }
 
@@ -216,6 +232,7 @@ export class LocalAgentChannel {
     conversationId,
     text,
     canRead = this.canRead,
+    canAccessSchema = this.canAccessSchema,
     images = [],
     notebookRead,
     signal,
@@ -241,6 +258,7 @@ export class LocalAgentChannel {
             conversationId,
             text,
             canRead,
+            canAccessSchema,
             images,
             notebookRead,
             signal,
@@ -259,6 +277,12 @@ export class LocalAgentChannel {
           "Read permission changed. Retry to send without the earlier context.",
       })
     }
+    if (canAccessSchema && !this.canAccessSchema) {
+      return Promise.resolve({
+        outcome: "failed",
+        error: "Schema access changed. Check your permissions and retry.",
+      })
+    }
     const turnId = crypto.randomUUID()
     const sent = this.client.sendAgentMessage({
       v: EXPECTED_MCP_VERSION,
@@ -271,7 +295,8 @@ export class LocalAgentChannel {
       ],
     })
     if (!sent) return Promise.resolve(connectionLost(this.options.info.label))
-    if (canRead) this.conversationsWithRead.add(conversationId)
+    if (canRead) this.history.readAccess.add(conversationId)
+    if (canAccessSchema) this.history.schemaAccess.add(conversationId)
     if (notebookRead) this.options.onNotebookRead(conversationId, notebookRead)
     // Once the new prompt is written, no subsequent reconnect may send its
     // predecessor's cancel. Messages without a turn ID stay the stopped
@@ -306,6 +331,7 @@ export class LocalAgentChannel {
       const turn: PendingTurn = {
         turnId,
         canRead,
+        canAccessSchema,
         accept,
         onUpdate,
         onToolStatus,
@@ -359,7 +385,7 @@ export class LocalAgentChannel {
   }
 
   // Capture the exact turn at receipt, not when the tool eventually reports
-  // progress. Its Read ceiling can only narrow the bridge's live permissions.
+  // progress. Its ceilings can only narrow the bridge's live permissions.
   captureToolRequest(
     client: MCPBridgeClient,
     conversationId: string,
@@ -388,6 +414,7 @@ export class LocalAgentChannel {
     return {
       stopped: false,
       canRead: turn.canRead,
+      canAccessSchema: turn.canAccessSchema,
       setStatus,
       signal: turn.toolSignal,
       ...(onSuggestedQuery && {

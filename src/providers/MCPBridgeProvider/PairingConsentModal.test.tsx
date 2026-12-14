@@ -86,6 +86,9 @@ describe("PairingConsentModal", () => {
     expect(
       getHook("mcp-pair-consent-workspace").parentElement,
     ).toHaveTextContent("Workspace~/.questdb/mcp-server/workspace")
+    expect(
+      screen.getByText(/without asking for confirmation/),
+    ).toHaveTextContent("The permissions below apply only to QuestDB tools.")
     expect(queryHook("mcp-pair-consent-ws")).not.toBeInTheDocument()
     expect(screen.queryByText(/On this computer only/)).not.toBeInTheDocument()
 

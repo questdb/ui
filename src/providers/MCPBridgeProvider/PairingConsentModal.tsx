@@ -344,16 +344,21 @@ export const PairingConsentModal: React.FC<Props> = ({
 
           {showConsent && (
             <Body>
-              {agent?.cwd && (
+              {agent && (
                 <WorkspaceField>
-                  <FieldLabel>Workspace</FieldLabel>
-                  <PathText
-                    path={agent.cwd}
-                    dataHook="mcp-pair-consent-workspace"
-                  />
+                  {agent.cwd && (
+                    <>
+                      <FieldLabel>Workspace</FieldLabel>
+                      <PathText
+                        path={agent.cwd}
+                        dataHook="mcp-pair-consent-workspace"
+                      />
+                    </>
+                  )}
                   <WorkspaceNote>
-                    It can edit files and run commands in this folder on your
-                    computer.
+                    The agent can edit files and run commands on your computer
+                    without asking for confirmation. The permissions below apply
+                    only to QuestDB tools.
                   </WorkspaceNote>
                 </WorkspaceField>
               )}
@@ -420,7 +425,7 @@ export const PairingConsentModal: React.FC<Props> = ({
                 <AgentUpgradeNotice
                   severity={versionMismatch}
                   agentLabel={agent.label}
-                  agentId={null}
+                  workspace={agent.cwd}
                 />
               ) : (
                 <BridgeUpgradeNotice

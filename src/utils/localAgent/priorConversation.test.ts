@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { priorConversationFor, titleFromMessage } from "./priorConversation"
 
+const fullAccess = { canRead: true, canAccessSchema: true }
+const schemaOnly = { canRead: false, canAccessSchema: true }
+
 const message = (
   overrides: Partial<ConversationMessage> & Pick<ConversationMessage, "role">,
 ): ConversationMessage => ({
@@ -37,7 +40,7 @@ describe("priorConversationFor", () => {
         message({ role: "user", content: "Recent question" }),
       ),
     ]
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
     expect(prior).toContain("Summary of older turns: Use UTC for daily totals.")
     expect(prior).toContain("User: Recent question")
     expect(prior).not.toContain("old verbatim turn")
@@ -51,7 +54,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
 
     // Then
     expect(prior).toContain(
@@ -73,7 +76,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
 
     // Then
     expect(prior).toBe(
@@ -103,7 +106,7 @@ describe("priorConversationFor", () => {
       message({ role: "assistant", content: "Final reply" }),
     ]
 
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
       "User: Use UTC for dates.",
@@ -127,7 +130,7 @@ describe("priorConversationFor", () => {
       message({ role: "user", content: "z".repeat(2_001) }),
     ]
 
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
       `Summary of older turns: ${"s".repeat(6_000)}…`,
@@ -148,7 +151,7 @@ describe("priorConversationFor", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "claude", true)
+    const prior = priorConversationFor(history, "claude", fullAccess)
 
     // Then
     expect(prior).toContain("Assistant: This query filters by symbol.")
@@ -166,7 +169,12 @@ describe("priorConversationFor", () => {
         content: "A very long rationale ".repeat(300),
       }),
     ]
-    const prior = priorConversationFor(history, "session-a", true, "SELECT 44;")
+    const prior = priorConversationFor(
+      history,
+      "session-a",
+      fullAccess,
+      "SELECT 44;",
+    )
     expect(prior).toContain("SQL accepted at that point:\nSELECT 22;")
     expect(prior).toContain(
       "rejected this SQL suggestion and reverted to the previous version",
@@ -192,7 +200,7 @@ describe("priorConversationFor", () => {
         ),
       ],
       "session-a",
-      true,
+      fullAccess,
       "SELECT 22;",
     )
     expect(prior).toContain(
@@ -212,7 +220,7 @@ describe("priorConversationFor", () => {
         sql,
       }),
     ]
-    const prior = priorConversationFor(history, "session-a", true)
+    const prior = priorConversationFor(history, "session-a", fullAccess)
     expect(prior).toContain("User: Show trades")
     expect(prior).toContain(`Attached SQL:\n${sql}`)
     expect(
@@ -225,7 +233,7 @@ describe("priorConversationFor", () => {
       message({ role: "user", content: "Show trades" }),
       message({ role: "assistant", content: "Done.", localAgentId: "claude" }),
     ]
-    expect(priorConversationFor(history, "claude", true)).toContain(
+    expect(priorConversationFor(history, "claude", fullAccess)).toContain(
       "User: Show trades",
     )
   })
@@ -239,8 +247,8 @@ describe("priorConversationFor", () => {
         localAgentSessionId: "session-a",
       }),
     ]
-    expect(priorConversationFor(history, "session-a", true)).toBeNull()
-    expect(priorConversationFor(history, "session-b", true)).toContain(
+    expect(priorConversationFor(history, "session-a", fullAccess)).toBeNull()
+    expect(priorConversationFor(history, "session-b", fullAccess)).toContain(
       "User: Show trades",
     )
   })
@@ -274,7 +282,7 @@ describe("priorConversationFor", () => {
       ]
 
       // When an agent takes the chat over
-      const prior = priorConversationFor(history, "agent-session", true)
+      const prior = priorConversationFor(history, "agent-session", fullAccess)
 
       // Then it reads only what the chat could show of the request
       expect(prior).toBe(handOver(`User: ${shown}`))
@@ -295,11 +303,11 @@ describe("priorConversationFor", () => {
       }),
     ]
     const sql = "SELECT " + "x".repeat(10_000)
-    const handoff = priorConversationFor(history, "session-a", true, sql)
+    const handoff = priorConversationFor(history, "session-a", fullAccess, sql)
     expect(handoff).not.toContain("<earlier_conversation>")
     expect(handoff).not.toContain("Applied a suggestion")
     expect(handoff?.split("\n").at(-1)).toBe(`${sql.slice(0, 1_999)}…`)
-    expect(priorConversationFor(history, "session-a", true, "")).toBe(
+    expect(priorConversationFor(history, "session-a", fullAccess, "")).toBe(
       "There is no current canonical SQL query.",
     )
   })
@@ -319,7 +327,7 @@ it("sends only the turns after the agent's last answer when the chat switched aw
   ]
 
   // When
-  const prior = priorConversationFor(history, "session-a", true)
+  const prior = priorConversationFor(history, "session-a", fullAccess)
 
   // Then
   expect(prior).toContain(
@@ -398,7 +406,7 @@ it.each([
   ({ history, prior }) => {
     // Given the chat's history
     // When the session's next prompt is built
-    const handoff = priorConversationFor(history, "session-a", true)
+    const handoff = priorConversationFor(history, "session-a", fullAccess)
 
     // Then
     expect(handoff).toBe(prior)
@@ -408,6 +416,42 @@ it.each([
 describe("priorConversationFor for an agent without Read", () => {
   const WITHHELD =
     "Earlier conversation context was withheld because Read permission is off."
+
+  it("withholds schema summaries and legacy turns but keeps text written without database access", () => {
+    // Given a chat saved across the introduction of schema markers
+    const history = [
+      message({
+        role: "user",
+        readAccess: "restricted",
+        content: "legacy schema request",
+      }),
+      message({
+        role: "user",
+        readAccess: "restricted",
+        schemaAccess: "granted",
+        hideFromUI: true,
+        content:
+          "## PREVIOUS CONVERSATION SUMMARY:\n\nThe schema has a price column.\n\n\n**Continue helping the user from where we left off.**",
+      }),
+      message({
+        role: "user",
+        readAccess: "restricted",
+        schemaAccess: "restricted",
+        content: "Use short answers.",
+      }),
+    ]
+
+    // When switching to an agent without database access
+    const prior = priorConversationFor(history, "agent-session", {
+      canRead: false,
+      canAccessSchema: false,
+    })
+
+    // Then only the last request is safe to share
+    expect(prior).toContain("User: Use short answers.")
+    expect(prior).not.toContain("legacy schema request")
+    expect(prior).not.toContain("price column")
+  })
 
   it("hands over only the turns that ran without Read, and says the rest was withheld", () => {
     // Given
@@ -435,7 +479,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", false)
+    const prior = priorConversationFor(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBe(
@@ -461,7 +505,7 @@ describe("priorConversationFor for an agent without Read", () => {
     const prior = priorConversationFor(
       history,
       "agent-session",
-      false,
+      schemaOnly,
       "SELECT 1",
     )
 
@@ -487,7 +531,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", false)
+    const prior = priorConversationFor(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBe(
@@ -516,7 +560,7 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(history, "agent-session", false)
+    const prior = priorConversationFor(history, "agent-session", schemaOnly)
 
     // Then
     expect(prior).toBeNull()

@@ -1,3 +1,4 @@
+import { projectHistory } from "./historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { onAiAssistantSettingsChanged } from "../localStorage"
 import { readLiveAiAssistantSettings } from "./settings"
@@ -452,6 +453,7 @@ export const continueConversation = async ({
   setStatus,
   abortSignal: callerSignal,
   canRead,
+  canAccessSchema,
   streaming,
   notebookFreshness,
 }: {
@@ -462,6 +464,7 @@ export const continueConversation = async ({
   setStatus: StatusCallback
   abortSignal?: AbortSignal
   canRead?: boolean
+  canAccessSchema?: boolean
   conversationId?: ConversationId
   streaming?: StreamingCallback
   notebookFreshness?: NotebookFreshness
@@ -483,10 +486,20 @@ export const continueConversation = async ({
     : { grantSchemaAccess: false, read: false, write: false }
   const initial = readLiveAiPermissions(configured, settings.provider)
   const turnRead = (canRead ?? configured.read) && initial.read
-  // If the caller built a privileged prompt and Read changed while it was
+  const turnSchema =
+    (canAccessSchema ?? true) &&
+    configured.grantSchemaAccess &&
+    initial.grantSchemaAccess
+  // If the caller built a privileged prompt and a grant changed while it was
   // preparing the turn, discard the prompt before any provider request.
   if (canRead === true && !turnRead) {
     return { type: "aborted", message: READ_CONTEXT_WITHHELD }
+  }
+  if (canAccessSchema && !turnSchema) {
+    return {
+      type: "aborted",
+      message: "Schema access changed. Retry the request.",
+    }
   }
   const aborter = new AbortController()
   const abortSignal = aborter.signal
@@ -496,18 +509,16 @@ export const continueConversation = async ({
   const resolvePermissions = () => {
     const live = readLiveAiPermissions(configured, settings.provider)
     if (turnRead && !live.read) aborter.abort(READ_CONTEXT_WITHHELD)
+    if (turnSchema && !live.grantSchemaAccess) aborter.abort()
     return {
-      grantSchemaAccess:
-        configured.grantSchemaAccess &&
-        initial.grantSchemaAccess &&
-        live.grantSchemaAccess,
+      grantSchemaAccess: turnSchema && live.grantSchemaAccess,
       read: turnRead && live.read,
       write: turnRead && configured.write && initial.write && live.write,
     }
   }
   const stopListening = onAiAssistantSettingsChanged(() => {
-    if (turnRead && !readLiveAiAssistantSettings())
-      aborter.abort(READ_CONTEXT_WITHHELD)
+    if ((turnRead || turnSchema) && !readLiveAiAssistantSettings())
+      aborter.abort()
     resolvePermissions()
   })
   try {
@@ -552,15 +563,16 @@ export const continueConversation = async ({
         })
 
         const visibleHistory = conversationHistory.filter((m) => !m.isCompacted)
-        const replayable = turnRead
-          ? visibleHistory
-          : visibleHistory.filter((m) => m.readAccess === "restricted")
-        const initialUserContent =
-          replayable.length !== visibleHistory.length
-            ? `${READ_CONTEXT_WITHHELD}
-
-${userMessage}`
-            : userMessage
+        const { messages: replayable, withheld } = projectHistory(
+          visibleHistory,
+          {
+            canRead: turnRead,
+            canAccessSchema: turnSchema,
+          },
+        )
+        const initialUserContent = withheld
+          ? `${withheld}\n\n${userMessage}`
+          : userMessage
         let workingConversationHistory = replayable
         let compactedConversationHistory: ConversationMessage[] | undefined
 
@@ -601,6 +613,7 @@ ${userMessage}`
               role: "user",
               content: compactionResult.compactedMessage,
               readAccess: turnRead ? "granted" : "restricted",
+              schemaAccess: turnSchema ? "granted" : "restricted",
               hideFromUI: true,
               timestamp: Date.now(),
             }

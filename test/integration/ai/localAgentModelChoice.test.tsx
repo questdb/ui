@@ -22,7 +22,10 @@ import type {
   AgentPromptMessage,
 } from "../../../src/utils/localAgent/protocol"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
-import { readPermissions } from "../../../src/utils/mcp/mcpBridgeStorage"
+import {
+  readPermissions,
+  writePermissions,
+} from "../../../src/utils/mcp/mcpBridgeStorage"
 import { READ_CONTEXT_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
 import {
@@ -406,6 +409,83 @@ it("selects the agent from the chat button when no API model can answer, keeping
   })
 })
 
+const completeAgentTurn = async (reply: string) => {
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+  )
+  const [{ conversationId, turnId, prompt }] = win.__mcpFakeWS.framesOfType(
+    "agent_prompt",
+  ) as unknown as AgentPromptMessage[]
+  act(() => {
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId,
+      turnId,
+      type: "agent_update",
+      update: { kind: "message_chunk", messageId: "reply", text: reply },
+    })
+    win.__mcpFakeWS.receive({
+      v,
+      conversationId,
+      turnId,
+      type: "agent_turn_end",
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    })
+  })
+  await screen.findByText(reply)
+  await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
+  return prompt
+}
+
+const ExplainSchema = () => {
+  const { handleExplainSchema } = useAIQuickActions()
+  return (
+    <Button onClick={() => void handleExplainSchema(1, "test_trades", "table")}>
+      Explain schema
+    </Button>
+  )
+}
+
+it("withholds a schema-only agent's request and answer from an API model without schema access", async () => {
+  // Given a schema-only agent, and a provider with no database permissions
+  writePermissions({ grantSchemaAccess: true, read: false, write: false })
+  const settings = gpt5Selected()
+  settings.providers.openai = {
+    ...settings.providers.openai!,
+    grantSchemaAccess: false,
+  }
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "I cannot see the schema."),
+  ])
+  const ddl = "CREATE TABLE test_trades (price DOUBLE)"
+  server.other = () =>
+    Response.json({
+      columns: [{ name: "ddl", type: "STRING" }],
+      dataset: [[ddl]],
+      count: 1,
+    })
+  await openChatWithAgent(
+    { model: null, effort: null },
+    { ...settings, selectedModel: LOCAL_AGENT_MODEL },
+    <ExplainSchema />,
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Explain schema" }))
+  const reply = "The price column is a double."
+  const prompt = await completeAgentTurn(reply)
+  expect(JSON.stringify(prompt)).toContain(ddl)
+
+  // When the user continues on the API model
+  await pickFromModelPicker("GPT 5")
+  await sendMessage("Continue the discussion")
+
+  // Then neither the hidden prompt nor the answer was replayed
+  await waitFor(() => expect(server.requests).toHaveLength(1))
+  const request = JSON.stringify(server.requests[0].body)
+  expect(request).toContain("Continue the discussion")
+  expect(request).not.toContain(ddl)
+  expect(request).not.toContain(reply)
+})
+
 it("hands the agent the table an API model explained, not its DDL", async () => {
   // Given the chat on an API model with schema access, which explained a
   // table's schema from its DDL
@@ -420,16 +500,6 @@ it("hands the agent the table an API model explained, not its DDL", async () => 
       dataset: [[ddl]],
       count: 1,
     })
-  const ExplainSchema = () => {
-    const { handleExplainSchema } = useAIQuickActions()
-    return (
-      <Button
-        onClick={() => void handleExplainSchema(1, "test_trades", "table")}
-      >
-        Explain schema
-      </Button>
-    )
-  }
   await openChatWithAgent(
     { model: null, effort: null },
     undefined,
@@ -485,34 +555,7 @@ it("does not replay to an API model without Read what an agent answered with Rea
   expect(readPermissions().read).toBe(true)
   expect(storedSettings().providers.openai?.read).toBeUndefined()
   await sendMessage("How many trades are there?")
-  await waitFor(() =>
-    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
-  )
-  const [{ conversationId, turnId }] = win.__mcpFakeWS.framesOfType(
-    "agent_prompt",
-  ) as unknown as AgentPromptMessage[]
-  act(() => {
-    win.__mcpFakeWS.receive({
-      v,
-      conversationId,
-      turnId,
-      type: "agent_update",
-      update: {
-        kind: "message_chunk",
-        messageId: "count",
-        text: "There are 127 trades.",
-      },
-    })
-    win.__mcpFakeWS.receive({
-      v,
-      conversationId,
-      turnId,
-      type: "agent_turn_end",
-      result: { outcome: "completed", stopReason: "end_turn", usage: null },
-    })
-  })
-  await screen.findByText("There are 127 trades.")
-  await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
+  await completeAgentTurn("There are 127 trades.")
 
   // When the user continues the chat on the API model
   await pickFromModelPicker("GPT 5")

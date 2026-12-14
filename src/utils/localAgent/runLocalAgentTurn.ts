@@ -20,6 +20,7 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
   connectCommandOf,
+  restartCommandOf,
   consoleUrlOf,
 } from "../../components/ConnectCodingAgent/connectCommand"
 import { chatAgentNames, chatAgentOf } from "./chatAgents"
@@ -37,6 +38,7 @@ type LocalAgentTurnParams = {
   conversationId: string
   userMessage: string
   canRead?: boolean
+  canAccessSchema?: boolean
   images?: AgentPromptImage[]
   notebookRead: NotebookRead | null
   setStatus: StatusCallback
@@ -51,17 +53,18 @@ type LocalAgentTurnParams = {
 // has no command the console could write.
 const notConnected = (info: AgentInfo | null): AiAssistantAPIError => {
   const names = chatAgentNames(info?.label ?? DEFAULT_AGENT_LABEL)
-  const preset = chatAgentOf(info)
-  const message =
-    info && !preset
+  const url =
+    typeof window === "undefined" ? null : consoleUrlOf(window.location)
+  const command = !url
+    ? null
+    : info
+      ? restartCommandOf(url, chatAgentOf(info), info.cwd)
+      : connectCommandOf(url, "npx")
+  const message = command
+    ? `${names.subject} is not connected. Start it${info ? " again" : ""}, then accept the connection: \`${command}\``
+    : info
       ? `${names.subject} is not connected. Run the connect command you started it with again, in your terminal.`
-      : typeof window === "undefined"
-        ? `${names.subject} is not connected. Run the connect command in your terminal, then accept the connection.`
-        : `${names.subject} is not connected. Start it${info ? " again" : ""}, then accept the connection: \`${connectCommandOf(
-            consoleUrlOf(window.location),
-            "npx",
-            preset?.id ?? null,
-          )}\``
+      : `${names.subject} is not connected. Run the connect command in your terminal, then accept the connection.`
   return { type: "network", message }
 }
 
@@ -301,6 +304,7 @@ export const runLocalAgentTurn = async ({
   conversationId,
   userMessage,
   canRead,
+  canAccessSchema,
   images,
   notebookRead,
   setStatus,
@@ -321,6 +325,7 @@ export const runLocalAgentTurn = async ({
     conversationId,
     text: userMessage,
     canRead,
+    canAccessSchema,
     images,
     notebookRead,
     signal: abortSignal,

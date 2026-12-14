@@ -15,7 +15,7 @@ import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { permissionLevelOf } from "../../../modules/ConsoleEventTracker/mcpToolEvents"
 import {
-  connectCommandOf,
+  restartCommandOf,
   consoleUrlOf,
 } from "../../../components/ConnectCodingAgent/connectCommand"
 import type { AgentChanges } from "./useAgentChanges"
@@ -84,6 +84,11 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const names = chatAgentNames(agentLabel)
     // A custom agent (--agent-command) has no preset: no command runs it.
     const preset = chatAgentOf({ id: agent?.info.id, label: agentLabel })
+    const restart = restartCommandOf(
+      consoleUrlOf(window.location),
+      preset,
+      workspace,
+    )
     const isConnected = status === "connected"
     const agentWarning = isConnected && agent?.state === "error" && agent.error
     const isDisconnected =
@@ -158,6 +163,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               severity={versionMismatch}
               agentLabel={agentLabel}
               agentId={agent?.info.id ?? null}
+              workspace={workspace}
             />
           </StatusRow>
         )}
@@ -197,16 +203,10 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           <StatusRow $tone="info" data-hook="agent-popover-reconnect">
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
-              {preset ? (
+              {restart ? (
                 <>
                   <span>Start {names.inline} again</span>
-                  <CopyableCommand
-                    command={connectCommandOf(
-                      consoleUrlOf(window.location),
-                      "npx",
-                      preset.id,
-                    )}
-                  />
+                  <CopyableCommand command={restart} />
                 </>
               ) : (
                 <span>

@@ -37,6 +37,7 @@ import {
 } from "../../utils/mcp/mcpBridgeStorage"
 import {
   DEFAULT_GRANTED,
+  DEFAULT_DENIED,
   normalizePermissions,
   type Permissions,
 } from "../../utils/tools/permissions"
@@ -59,7 +60,10 @@ import { createUserActionDigestState } from "../AIConversationProvider/userActio
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 import { PairingConsentModal } from "./PairingConsentModal"
 import { useLocalAgentConnection } from "./useLocalAgentConnection"
-import { getLocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
+import {
+  getLocalAgentChannel,
+  type HistoryPermission,
+} from "../../utils/localAgent/localAgentChannel"
 import {
   useLocalAgentSnapshot,
   LocalAgentContext,
@@ -191,12 +195,12 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const { getChatDispatchState } = useAIConversationActions()
   // A new bridge can resume the agent's saved session by conversation id.
   // A fresh channel marker alone does not prove the agent forgot earlier results.
-  const hasSavedReadHistory = useCallback(
-    (id: string) =>
+  const hasSavedHistory = useCallback(
+    (id: string, permission: HistoryPermission) =>
       getChatDispatchState(id)?.messages.some(
         (message) =>
           message.addressedToLocalAgentSessionId !== undefined &&
-          message.readAccess !== "restricted",
+          message[permission] !== "restricted",
       ) ?? false,
     [getChatDispatchState],
   )
@@ -207,7 +211,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   } = useLocalAgentConnection({
     aiAssistantSettings,
     getPermissions,
-    hasSavedReadHistory,
+    hasSavedHistory,
   })
 
   const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
@@ -373,6 +377,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       // Write implies Read, so a restricted turn cannot acquire either.
       const callPermissions = () => {
         const live = dispatchCtx.getPermissions()
+        if (turn?.canAccessSchema === false) return DEFAULT_DENIED
         return turn?.canRead === false
           ? { ...live, read: false, write: false }
           : live

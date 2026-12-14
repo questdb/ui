@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
-import { connectCommandOf, consoleUrlOf } from "./connectCommand"
+import {
+  connectCommandOf,
+  consoleUrlOf,
+  restartCommandOf,
+} from "./connectCommand"
 
 const ORIGIN = "https://console.example"
 const NPX = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`
@@ -40,6 +44,42 @@ const SHELL_SPECIAL: Array<[char: string, escape: string]> = [
 
 const commandAt = (pathname: string) =>
   connectCommandOf(consoleUrlOf({ origin: ORIGIN, pathname }), "npx")
+
+describe("restarting the same agent", () => {
+  const preset = { id: "codex", label: "Codex" } as const
+
+  it.each(["/tmp/agent work", "C:\\Users\\My Account\\work"])(
+    "preserves the workspace %s as one argument",
+    (cwd) => {
+      // Given an absolute workspace with spaces
+      // When the console offers to reconnect the preset
+      const command = restartCommandOf(ORIGIN, preset, cwd)
+
+      // Then the path is a single literal argument
+      expect(command).toBe(
+        `${NPX} connect ${ORIGIN} --agent codex --workspace "${cwd}"`,
+      )
+    },
+  )
+
+  it.each([
+    null,
+    "",
+    "relative",
+    "/tmp/…",
+    "/tmp/bad\nname",
+    "/tmp/$name",
+    '/tmp/"quoted"',
+    "/tmp/%name%",
+  ])("falls back to the original command for %j", (cwd) => {
+    // Given a missing or unsupported workspace
+    // When the console builds the restart guidance
+    const command = restartCommandOf(ORIGIN, preset, cwd)
+
+    // Then it must not offer a different workspace
+    expect(command).toBeNull()
+  })
+})
 
 describe("the console address in the connect command", () => {
   it("uses the Antigravity executable name in the command users copy", () => {

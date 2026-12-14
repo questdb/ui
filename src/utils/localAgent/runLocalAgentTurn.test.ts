@@ -715,7 +715,7 @@ describe("runLocalAgentTurn", () => {
     // Then
     expect(codex).toEqual({
       type: "network",
-      message: `Codex is not connected. Start it again, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex\``,
+      message: `Codex is not connected. Start it again, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex --workspace "/tmp/workspace"\``,
     })
     expect(custom).toEqual({
       type: "network",

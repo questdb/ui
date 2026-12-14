@@ -6,9 +6,10 @@ export const LOCALHOST_WS_RE =
 
 export const TOKEN_RE = /^[a-zA-Z0-9_-]{20,}$/
 
-// The agent's name and folder are only shown in the consent dialog, so they
-// are cleaned and cut rather than rejected: rejecting them would hide the
-// warning that the agent runs commands. The folder limit is Linux's PATH_MAX.
+// Clean and cut instead of rejecting the agent: rejecting it would hide
+// the warning that it runs commands. The folder limit is Linux's PATH_MAX.
+// Restart commands separately validate the path and reject replacements
+// and ellipses. Do not trim a path: that could name a different directory.
 const MAX_AGENT_LABEL_LENGTH = 128
 const MAX_AGENT_CWD_LENGTH = 4096
 export const DEFAULT_AGENT_LABEL = "Agent"
@@ -18,17 +19,20 @@ const UNSAFE_DISPLAY_RE =
   // eslint-disable-next-line no-control-regex
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
-const toDisplayText = (value: string, maxLength: number): string => {
-  const characters = Array.from(
-    value.replace(UNSAFE_DISPLAY_RE, "\uFFFD").trim(),
-  )
+const toDisplayText = (
+  value: string,
+  maxLength: number,
+  trim = false,
+): string => {
+  const cleaned = value.replace(UNSAFE_DISPLAY_RE, "\uFFFD")
+  const characters = Array.from(trim ? cleaned.trim() : cleaned)
   return characters.length > maxLength
     ? `${characters.slice(0, maxLength - 1).join("")}…`
     : characters.join("")
 }
 
 export const agentLabelForDisplay = (label: string): string =>
-  toDisplayText(label, MAX_AGENT_LABEL_LENGTH) || DEFAULT_AGENT_LABEL
+  toDisplayText(label, MAX_AGENT_LABEL_LENGTH, true) || DEFAULT_AGENT_LABEL
 
 export const agentCwdForDisplay = (cwd: string): string =>
   toDisplayText(cwd, MAX_AGENT_CWD_LENGTH)

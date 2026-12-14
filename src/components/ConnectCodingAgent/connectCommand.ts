@@ -2,7 +2,10 @@ import {
   EXPECTED_MCP_VERSION,
   MCP_PACKAGE,
 } from "../../utils/mcp/protocolVersion"
-import { chatAgentFlagOf } from "../../utils/localAgent/chatAgents"
+import {
+  chatAgentFlagOf,
+  type ChatAgent,
+} from "../../utils/localAgent/chatAgents"
 
 export const MCP_RELEASES_URL =
   "https://github.com/questdb/mcp-server-questdb/releases"
@@ -48,4 +51,25 @@ export const connectCommandOf = (
   const flag = chatAgentFlagOf(agentId)
   const agent = flag ? ` --agent ${flag}` : ""
   return `${launch} connect ${consoleUrl}${agent}`
+}
+
+// A workspace can come from the pairing link. Only copy absolute paths
+// that survive double quotes literally across shells. If the path is
+// missing, truncated or needs shell-specific escaping, ask for the original
+// command rather than silently switching to the default workspace.
+export const restartCommandOf = (
+  consoleUrl: string,
+  preset: ChatAgent | null,
+  workspace: string | null,
+): string | null => {
+  if (
+    !preset ||
+    typeof workspace !== "string" ||
+    !/^(?:\/[a-zA-Z0-9/._ ()-]*|[a-zA-Z]:[\\/][a-zA-Z0-9/\\._ ()-]+)$/.test(
+      workspace,
+    ) ||
+    workspace.endsWith("\\")
+  )
+    return null
+  return `${connectCommandOf(consoleUrl, "npx", preset.id)} --workspace "${workspace}"`
 }

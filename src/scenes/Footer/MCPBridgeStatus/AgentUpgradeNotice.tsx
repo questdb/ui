@@ -6,7 +6,7 @@ import {
   type BridgeVersionMismatch,
 } from "../../../utils/mcp/protocolVersion"
 import {
-  connectCommandOf,
+  restartCommandOf,
   consoleUrlOf,
 } from "../../../components/ConnectCodingAgent/connectCommand"
 import { CopyableCommand } from "./CopyableCommand"
@@ -38,13 +38,20 @@ export const AgentUpgradeNotice = ({
   severity,
   agentLabel,
   agentId = null,
+  workspace,
 }: {
   severity: BridgeVersionMismatch
   agentLabel: string
   agentId?: string | null
+  workspace: string | null
 }) => {
   // A custom agent (--agent-command) has no preset: no command runs it.
   const preset = chatAgentOf({ id: agentId ?? undefined, label: agentLabel })
+  const command = restartCommandOf(
+    consoleUrlOf(window.location),
+    preset,
+    workspace,
+  )
   return (
     <>
       <WarningIcon size={16} weight="duotone" />
@@ -55,20 +62,12 @@ export const AgentUpgradeNotice = ({
         <Detail>
           {messageOf(
             severity,
-            preset
+            command
               ? "restart with:"
               : "restart with the connect command you used before.",
           )}
         </Detail>
-        {preset && (
-          <CopyableCommand
-            command={connectCommandOf(
-              consoleUrlOf(window.location),
-              "npx",
-              preset.id,
-            )}
-          />
-        )}
+        {command && <CopyableCommand command={command} />}
       </Text>
     </>
   )

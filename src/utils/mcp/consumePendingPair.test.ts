@@ -191,10 +191,11 @@ describe("consumePendingPairFromUrl", () => {
     })
   })
 
-  it("keeps a long workspace path up to the Linux path limit", () => {
-    // Given
-    const cwd = `/${"a".repeat(4095)}`
-
+  it.each([
+    ["at the Linux path limit", `/${"a".repeat(4095)}`],
+    ["with a trailing space", "/tmp/agent "],
+  ])("keeps the exact workspace path %s", (_, cwd) => {
+    // Given a workspace to reuse when restarting the agent
     // When
     consumeAgent({ "mcp-agent": "Claude Code", "mcp-agent-cwd": cwd })
 

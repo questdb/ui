@@ -54,8 +54,10 @@ export type ConversationMessage = Message & {
   isAccepted?: boolean
   hideFromUI?: boolean
   isCompacted?: boolean
-  // Legacy messages without this marker are unsafe to replay without Read.
+  // What this turn could have seen. Schema-only turns may contain DDL.
+  // Missing markers on legacy messages do not prove a restriction.
   readAccess?: "granted" | "restricted"
+  schemaAccess?: "granted" | "restricted"
   operationHistory?: OperationHistory
   model?: string
   // Wall-clock time for the whole assistant turn, stored on its anchor.

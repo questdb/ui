@@ -1,5 +1,5 @@
 import { withoutInlineImages } from "../ai/inlineImages"
-import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
+import { projectHistory, type HistoryAccess } from "../ai/historyAccess"
 import { getTableKindLabel } from "../questdb/types"
 import type {
   ConversationMessage,
@@ -35,7 +35,7 @@ const withAttachedSql = (text: string, sql: string): string => {
 // permissions may withhold from it.
 const shownRequestText: Record<
   UserMessageDisplayType,
-  (message: ConversationMessage) => string
+  (message: ConversationMessage, canRead: boolean) => string
 > = {
   ask_request: (message) => message.displayUserMessage ?? "",
   explain_request: () => "Explain this query in detail.",
@@ -43,17 +43,23 @@ const shownRequestText: Record<
     "Help me debug and fix the error with the attached SQL query.",
   schema_explain_request: ({ displaySchemaData: schema }) =>
     `Explain the schema of ${schema ? `${getTableKindLabel(schema.kind).toLowerCase()} ${schema.tableName}` : "a table"}: an overview, detailed column descriptions and storage details.`,
-  health_issue_request: ({ displayHealthIssueData: issue }) =>
-    issue
+  health_issue_request: (
+    { displayHealthIssueData: issue, readAccess },
+    canRead,
+  ) =>
+    issue && canRead && readAccess !== "restricted"
       ? `Analyze the ${issue.severity} health issue of table ${issue.tableName} and provide steps for resolution: ${issue.issueMessage}`
       : "Analyze a table health issue and provide steps for resolution.",
 }
 
-const visibleText = (message: ConversationMessage): string | null => {
+const visibleText = (
+  message: ConversationMessage,
+  canRead: boolean,
+): string | null => {
   if (message.hideFromUI || message.isCompacted) return null
   if (message.role === "user") {
     const text = message.displayType
-      ? shownRequestText[message.displayType](message)
+      ? shownRequestText[message.displayType](message, canRead)
       : (message.displayUserMessage ??
         (typeof message.content === "string" ? message.content : ""))
     // Another agent's command means nothing to this one; say what it was.
@@ -90,12 +96,11 @@ const visibleText = (message: ConversationMessage): string | null => {
 // and one the bridge refused is not sent again. A session is this channel's,
 // not another bridge's advertising the same agent ID. Legacy markers lack
 // that distinction and cannot suppress history.
-// Without Read the agent gets only the turns that ran without Read, as a
-// model does when its history is replayed, and is told the rest was withheld.
+// Apply the same permission filter as for a model, including summaries.
 export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
-  canRead: boolean,
+  access: HistoryAccess,
   currentSQL?: string,
 ): string | null => {
   const lastSeenTurn = history.findLastIndex(
@@ -109,10 +114,7 @@ export const priorConversationFor = (
         message.addressedToLocalAgentSessionId !== sessionId &&
         !message.isCompacted,
     )
-  const unseen = canRead
-    ? notSeen
-    : notSeen.filter((message) => message.readAccess === "restricted")
-  const withheld = unseen.length !== notSeen.length
+  const { messages: unseen, withheld } = projectHistory(notSeen, access)
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry
   // their summary separately so a busy recent tail cannot crowd it out.
@@ -138,7 +140,9 @@ export const priorConversationFor = (
   let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
   for (let i = unseen.length - 1; i >= 0 && lines.length < MAX_MESSAGES; i--) {
     const message = unseen[i]
-    const text = withoutInlineImages(visibleText(message) ?? "").trim()
+    const text = withoutInlineImages(
+      visibleText(message, access.canRead) ?? "",
+    ).trim()
     if (!text) continue
     const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS)}`
     if (total + line.length > MAX_TOTAL_CHARS) break
@@ -157,7 +161,7 @@ export const priorConversationFor = (
           "</earlier_conversation>",
         ].join("\n")
   if (!withheld) return prior
-  return prior ? `${READ_CONTEXT_WITHHELD}\n\n${prior}` : READ_CONTEXT_WITHHELD
+  return prior ? `${withheld}\n\n${prior}` : withheld
 }
 
 const MAX_TITLE_LENGTH = 48

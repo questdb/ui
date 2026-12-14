@@ -27,7 +27,7 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
     disconnect: vi.fn(),
     permissions: bridge.permissions,
     setPermissions: bridge.setPermissions,
-    pairedAgent: { label: "Claude Code", cwd: "~/work" },
+    pairedAgent: { label: "Claude Code", cwd: "/tmp/agent workspace" },
   }),
 }))
 
@@ -110,7 +110,9 @@ describe("ChatAgentPopover", () => {
 
     // Then the title follows the pill, while the agent starts
     expect(screen.getByText("Claude Code connecting…")).toBeVisible()
-    expect(getHook("agent-popover-workspace")).toHaveTextContent("~/work")
+    expect(getHook("agent-popover-workspace")).toHaveTextContent(
+      "/tmp/agent workspace",
+    )
     expect(wordingOf(getHook("agent-popover"))).not.toMatch(NEVER_SAID)
   })
 
@@ -158,7 +160,7 @@ describe("ChatAgentPopover", () => {
 
     // Then
     expect(getHook("agent-popover-reconnect")).toHaveTextContent(
-      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent codex`,
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent codex --workspace "/tmp/agent workspace"`,
     )
   })
 
@@ -189,7 +191,9 @@ describe("ChatAgentPopover", () => {
     // Then
     const notice = getHook("agent-popover-version-mismatch")
     expect(notice).toHaveTextContent("Update recommended")
-    expect(notice).toHaveTextContent("--agent codex")
+    expect(notice).toHaveTextContent(
+      '--agent codex --workspace "/tmp/agent workspace"',
+    )
   })
 
   it("takes Write away from the agent when the user saves Read", async () => {

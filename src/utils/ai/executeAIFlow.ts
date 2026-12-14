@@ -1,5 +1,6 @@
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
+import { canReplayMessage, type HistoryAccess } from "./historyAccess"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentPromptImage } from "../localAgent/protocol"
 import { hasInlineImages, withoutInlineImages } from "./inlineImages"
@@ -99,10 +100,10 @@ const withPriorConversation = (
   history: ConversationMessage[],
   sessionId: string | undefined,
   currentSQL: string | undefined,
-  canRead: boolean,
+  access: HistoryAccess,
 ): string => {
   const prior = sessionId
-    ? priorConversationFor(history, sessionId, canRead, currentSQL)
+    ? priorConversationFor(history, sessionId, access, currentSQL)
     : null
   return prior ? `${prior}\n\n${message}` : message
 }
@@ -626,12 +627,27 @@ export async function executeAIFlow(
     config.aiAssistantSettings,
     config.settings.model,
   )
-  // Revoking Read limits new prompts and calls, but cannot erase the
-  // agent's memory. Do not replay its later turns to a restricted model.
-  const readAccess: ConversationMessage["readAccess"] =
-    canRead || localAgentChannel?.hasReadHistory(conversationId)
-      ? "granted"
-      : "restricted"
+  // Schema and health requests were prepared with schema access. Keep that
+  // requirement even if the grant was revoked during the asynchronous fetch.
+  const requiresSchema =
+    config.type === "schema_explain" || config.type === "health_issue"
+  if (requiresSchema && !hasSchemaAccess)
+    return { success: false, error: "Enable schema access before retrying." }
+  const canAccessSchema =
+    requiresSchema || (localAgentChannel?.canAccessSchema ?? hasSchemaAccess)
+  const access = { canRead, canAccessSchema }
+  // Revocation limits new prompts and calls, but cannot erase agent memory.
+  const historyAccess = {
+    readAccess:
+      canRead || localAgentChannel?.hasHistory(conversationId, "readAccess")
+        ? "granted"
+        : "restricted",
+    schemaAccess:
+      canAccessSchema ||
+      localAgentChannel?.hasHistory(conversationId, "schemaAccess")
+        ? "granted"
+        : "restricted",
+  } as const
 
   const isAgentCommand = isAgentCommandFlow(config)
   const capturedDigest = isAgentCommand
@@ -668,9 +684,8 @@ export async function executeAIFlow(
       lastAssistantMessage &&
       !lastAssistantMessage.error &&
       !lastAssistantMessage.interrupted &&
-      (canRead ||
-        (lastUserMessage.readAccess === "restricted" &&
-          lastAssistantMessage.readAccess === "restricted"))
+      canReplayMessage(lastUserMessage, localAgentChannel ?? access) &&
+      canReplayMessage(lastAssistantMessage, localAgentChannel ?? access)
     ) {
       capturedDigest?.finish(false)
       return {
@@ -692,7 +707,7 @@ export async function executeAIFlow(
   const message: ConversationMessage = {
     id: crypto.randomUUID(),
     role: "user",
-    readAccess,
+    ...historyAccess,
     content: userMsg.content,
     timestamp: Date.now(),
     ...addressedTo,
@@ -734,7 +749,7 @@ export async function executeAIFlow(
   callbacks.addMessage({
     id: anchorMessageId,
     role: "assistant",
-    readAccess,
+    ...historyAccess,
     content: null,
     timestamp: Date.now(),
     model: modelLabel,
@@ -1104,7 +1119,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: toolResultMessageId,
         role: "tool",
-        readAccess,
+        ...historyAccess,
         tool_call_id: result.tool_call_id,
         name: result.name,
         content: result.content,
@@ -1131,7 +1146,7 @@ export async function executeAIFlow(
       callbacks.addMessage({
         id: newId,
         role: "assistant",
-        readAccess,
+        ...historyAccess,
         content: null,
         timestamp: Date.now(),
       })
@@ -1188,7 +1203,7 @@ export async function executeAIFlow(
         callbacks.addMessage({
           id: messageId,
           role: "tool",
-          readAccess,
+          ...historyAccess,
           tool_call_id: call.id,
           name: call.name,
           content: INTERRUPTED_TOOL_RESULT,
@@ -1248,7 +1263,7 @@ export async function executeAIFlow(
                 ? { ...m, content: withoutInlineImages(m.content) }
                 : m,
             ),
-            canRead,
+            ...access,
             settings: providerSettings,
             modelToolsClient,
             setStatus: setStatusWithHistoryAndResetFlags,
@@ -1258,7 +1273,7 @@ export async function executeAIFlow(
           })
         : await runLocalAgentTurn({
             channel: localAgentChannel,
-            canRead,
+            ...access,
             conversationId,
             userMessage: isAgentCommand
               ? userMsg.content
@@ -1269,7 +1284,7 @@ export async function executeAIFlow(
                   config.type === "chat" && !config.isFirstMessage
                     ? config.currentSQL
                     : undefined,
-                  canRead,
+                  access,
                 ),
             images: config.type === "chat" ? config.images : undefined,
             notebookRead: isAgentCommand

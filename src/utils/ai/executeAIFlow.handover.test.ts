@@ -77,7 +77,7 @@ const promptText = (agent: ReturnType<typeof connectAgent>) =>
 const connectAgent = (read = true) => {
   const sent: AgentInboundMessage[] = []
   let deliver: (msg: AgentOutboundMessage) => void = () => undefined
-  const bridge = { dropPrompts: false, read }
+  const bridge = { dropPrompts: false, read, schema: true }
   const client = {
     canSendAgentMessage: () => true,
     on: (_event: "agentMessage", handler: typeof deliver) => {
@@ -93,6 +93,7 @@ const connectAgent = (read = true) => {
   const agentChannel = new LocalAgentChannel(client, {
     info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
     canRead: () => bridge.read,
+    canAccessSchema: () => bridge.schema,
     onNotebookRead: vi.fn(),
   })
   channel = agentChannel
@@ -294,7 +295,11 @@ it.each<{
     // Then the agent's next prompt carries the earlier history while the
     // agent has not read it, and never the agent's own turns
     expect(
-      priorConversationFor(chat.messages, agent.channel.sessionId, true),
+      priorConversationFor(
+        chat.messages,
+        agent.channel.sessionId,
+        agent.channel,
+      ),
     ).toBe(readHistory ? null : apiHandOver)
   },
 )
@@ -324,27 +329,41 @@ it("hands an agent without Read no answer a model gave with Read, and marks its 
   ])
 })
 
-it("withholds later answers from restricted models when the agent can remember earlier results", async () => {
-  const agent = connectAgent()
-  const chat = chatOf([])
-  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+it.each([
+  { grant: "read", marker: "readAccess" },
+  { grant: "schema", marker: "schemaAccess" },
+] as const)(
+  "withholds later answers when the agent can remember earlier $grant context",
+  async ({ grant, marker }) => {
+    // Given an agent that has already had this access
+    const agent = connectAgent(grant === "read")
+    const chat = chatOf([])
+    await answered(
+      agent,
+      chat,
+      chatTurn(chat, "Describe trades", {}),
+      COMPLETED,
+    )
 
-  agent.bridge.read = false
-  await answered(
-    agent,
-    chat,
-    chatTurn(chat, "Explain that count", {}),
-    COMPLETED,
-  )
+    // When the user revokes it and asks a follow-up
+    agent.bridge[grant] = false
+    await answered(
+      agent,
+      chat,
+      chatTurn(chat, "Explain that answer", {}),
+      COMPLETED,
+    )
 
-  expect(chat.messages.slice(-2).map((message) => message.readAccess)).toEqual([
-    "granted",
-    "granted",
-  ])
-  expect(
-    priorConversationFor(chat.messages, "another session", false),
-  ).not.toContain("Explain that count")
-})
+    // Then the follow-up still requires the earlier grant for replay
+    expect(chat.messages.slice(-2).map((message) => message[marker])).toEqual([
+      "granted",
+      "granted",
+    ])
+    expect(
+      priorConversationFor(chat.messages, "another session", agent.channel),
+    ).not.toContain("Explain that answer")
+  },
+)
 
 it("does not send a privileged prompt if Read is revoked during preparation", async () => {
   const agent = connectAgent()
@@ -360,6 +379,38 @@ it("does not send a privileged prompt if Read is revoked during preparation", as
   expect(result.success).toBe(false)
   expect(agent.sent).toEqual([])
   expect(chat.messages.at(-1)?.error).toContain("Read permission changed")
+})
+
+it("rechecks schema access after preparing a schema explanation without Read", async () => {
+  // Given a schema-only agent and an existing chat
+  const agent = connectAgent(false)
+  const chat = chatOf([])
+  const config = createSchemaExplainFlowConfig({
+    conversationId: CONVERSATION_ID,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: true,
+    tableName: "trades",
+    schema: "CREATE TABLE trades (price DOUBLE)",
+    kindLabel: "table",
+    schemaDisplayData: { tableName: "trades", kind: "table" },
+    useLastMessage: true,
+  })
+
+  // When the grant changes during the cache lookup
+  const result = await executeAIFlow(config, {
+    ...chat.callbacks,
+    getLastRoundMessages: () => {
+      agent.bridge.schema = false
+      return Promise.resolve({})
+    },
+  })
+
+  // Then the prepared prompt is refused, with an error the user can retry
+  expect(result.success).toBe(false)
+  expect(agent.sent).toEqual([])
+  expect(chat.messages.at(-1)?.error).toContain("Schema access changed")
 })
 
 // The quick actions whose prompt carries what only Read shows: the error of a
@@ -425,6 +476,15 @@ it.each(
     // Then the prompt carries the diagnostics only with Read, and the turn is
     // marked with the permission it ran under
     expect(promptText(agent).includes(diagnostic)).toBe(read)
+    if (!read) {
+      const handoff = priorConversationFor(
+        chat.messages,
+        "another session",
+        agent.channel,
+      )
+      expect(handoff).toContain("User:")
+      expect(handoff).not.toContain(diagnostic)
+    }
     expect(promptText(agent).includes(READ_DETAILS_WITHHELD)).toBe(!read)
     expect(chat.messages.map((message) => message.readAccess)).toEqual([
       readAccess,

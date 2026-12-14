@@ -7,6 +7,7 @@ import {
 } from "../../utils/notebooks/notebookFreshness"
 import {
   LocalAgentChannel,
+  type HistoryPermission,
   registerLocalAgentChannel,
   unregisterLocalAgentChannel,
 } from "../../utils/localAgent/localAgentChannel"
@@ -18,7 +19,10 @@ import type { AiAssistantSettings } from "../LocalStorageProvider/types"
 type LocalAgentConnectionOptions = {
   aiAssistantSettings: AiAssistantSettings
   getPermissions: () => Permissions
-  hasSavedReadHistory: (conversationId: string) => boolean
+  hasSavedHistory: (
+    conversationId: string,
+    permission: HistoryPermission,
+  ) => boolean
 }
 
 // Owns the local agent channel of the paired bridge: it exists while the
@@ -27,7 +31,7 @@ type LocalAgentConnectionOptions = {
 export const useLocalAgentConnection = ({
   aiAssistantSettings,
   getPermissions,
-  hasSavedReadHistory,
+  hasSavedHistory,
 }: LocalAgentConnectionOptions) => {
   const [channel, setChannel] = useState<LocalAgentChannel | null>(null)
   // Each agent conversation reads and edits notebooks on its own, so each
@@ -69,7 +73,8 @@ export const useLocalAgentConnection = ({
         current = new LocalAgentChannel(client, {
           info: ack.agent,
           canRead: () => getPermissions().read,
-          hasSavedReadHistory,
+          canAccessSchema: () => getPermissions().grantSchemaAccess,
+          hasSavedHistory,
           onNotebookRead: (conversationId, read) =>
             freshnessFor(conversationId).recordRead(
               read.bufferId,
@@ -94,7 +99,7 @@ export const useLocalAgentConnection = ({
         release()
       }
     },
-    [freshnessFor, getPermissions, hasSavedReadHistory],
+    [freshnessFor, getPermissions, hasSavedHistory],
   )
 
   const agentId = channel?.info.id
