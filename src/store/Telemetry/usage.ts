@@ -63,7 +63,12 @@ export const completeBatch = ({
   const next = Math.floor(Number(rows[MAX_ROWS][0]) / HOUR_MICROS) * HOUR_MICROS
   const end = rows.findIndex(([created]) => Number(created) >= next)
   // A single oversized hour cannot be split safely with an hourly cursor.
-  if (end === 0) return
+  if (end === 0) {
+    console.warn(
+      `Telemetry upload paused: one UTC hour exceeds ${MAX_ROWS} rows`,
+    )
+    return
+  }
   return {
     columns,
     dataset: rows.slice(0, end),

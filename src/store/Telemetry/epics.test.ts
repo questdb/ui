@@ -95,6 +95,7 @@ describe("startTelemetry", () => {
   afterEach(() => {
     authSessionState.endSession()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     vi.useRealTimers()
     expect(error).not.toHaveBeenCalled()
   })
@@ -341,8 +342,9 @@ describe("startTelemetry", () => {
     ["truncated", dql([[created, 1, 2]], 2)],
     ["oversized", dql(Array.from({ length: 10001 }, () => [created, 1, 2]))],
     ["invalid", dql([[null, 1, 2]])],
-  ] as const)("never marks a %s hour as complete", async (_, result) => {
+  ] as const)("never marks a %s hour as complete", async (reason, result) => {
     // Given
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     mockQueryRaw.mockResolvedValueOnce(result)
     // When
     start()
@@ -350,6 +352,11 @@ describe("startTelemetry", () => {
     // Then
     expect(requests).toEqual(["/add-ent", "/config"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls).toEqual(
+      reason === "oversized"
+        ? [["Telemetry upload paused: one UTC hour exceeds 10000 rows"]]
+        : [],
+    )
   })
 })
 
