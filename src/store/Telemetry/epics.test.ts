@@ -262,6 +262,56 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenCalledWith("select 1", marker)
   })
 
+  it("packs three small hours into one chronological upload", async () => {
+    // Given three hours of raw events followed by the WAL aggregates
+    const hours = [0, 1, 2].map((i) => created + i * HOUR * 1000)
+    const raw = hours.flatMap((t) =>
+      Array.from({ length: 1000 }, (_, i) => [String(t + i + 1), 7, 1]),
+    )
+    const wal = hours.flatMap((t) =>
+      [1000, 2000, 3000].map((event) => [String(t), event, 2]),
+    )
+    mockQueryRaw.mockResolvedValueOnce(dql([...raw, ...wal]))
+    // When
+    start()
+    await advance()
+    // Then
+    expect(uploads).toEqual([
+      hours.flatMap((_, i) => [
+        ...wal.slice(3 * i, 3 * (i + 1)),
+        ...raw.slice(1000 * i, 1000 * (i + 1)),
+      ]),
+    ])
+    expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
+  })
+
+  it("does not report a partial backfill and refreshes the cursor next hour", async () => {
+    // Given the first page succeeds but the next query fails
+    const time = created + HOUR * 1000
+    const first = Array.from({ length: 10_000 }, (_, i) => [created + i, 7, 1])
+    const second = [[time, 8, 1]]
+    mockQueryRaw
+      .mockResolvedValueOnce(dql([...first, ...second]))
+      .mockRejectedValueOnce(new Error("second page unavailable"))
+      .mockResolvedValueOnce(dql(second))
+    // When
+    start()
+    await advance()
+    // Then
+    expect(uploads).toEqual([first])
+    expect(mockQueryRaw).not.toHaveBeenCalledWith("select 1", marker)
+    respond(undefined, { lastUpdated: "2026-12-10T10:00:00.009Z" })
+    await advance(HOUR)
+    expect(requests).toEqual(["/add-ent", "/config", "/add", "/config", "/add"])
+    expect(uploads).toEqual([first, second])
+    expect(mockQueryRaw).toHaveBeenNthCalledWith(
+      3,
+      expect.stringContaining("created >= '2026-12-10T11:00:00.000Z'"),
+      { background: true, refreshAuth: false },
+    )
+    expect(mockQueryRaw).toHaveBeenNthCalledWith(4, "select 1", marker)
+  })
+
   it("defers the entire cut hour including WAL, and sends it in a second batch", async () => {
     // Given 10,050 raw events and one WAL bucket in each hour
     const nextHour = created + HOUR * 1000
