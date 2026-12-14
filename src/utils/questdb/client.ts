@@ -675,7 +675,7 @@ export class Client {
   private async _executeQwp(
     qwp: QwpQueryTransport,
     query: string,
-    queryOptions: Pick<Options, "limit" | "count" | "explain">,
+    queryOptions: Pick<Options, "limit" | "count" | "explain" | "variables">,
     controller: AbortController,
     queryId: QueryId,
     execution: RequestExecution,
@@ -709,6 +709,7 @@ export class Client {
       this.ensureRequestAllowed(session, signal)
       const outcome = await qwp.execute({
         sql: query,
+        variables: queryOptions.variables,
         window: parseLimit(queryOptions.limit),
         countRows: queryOptions.count !== false,
         signal,
@@ -784,7 +785,13 @@ export class Client {
         }
         return Promise.reject(
           toErrorResult(
-            { error: error.message, position: error.position },
+            {
+              error: error.message,
+              position: error.position,
+              // An error in the variables has a position in them, as over
+              // `/exec`.
+              ...(error.errorSource ? { errorSource: error.errorSource } : {}),
+            },
             query,
             "Query failed",
           ),
@@ -832,13 +839,13 @@ export class Client {
     })
 
     let reopenSession = false
-    // A column projection, the `variables` parameter and the cookie session
-    // are `/exec` features. A lost cookie session is reopened by the next SQL
-    // request over HTTP; downloads depend on it.
+    // A column projection and the cookie session are `/exec` features. A lost
+    // cookie session is reopened by the next SQL request over HTTP; downloads
+    // depend on it. Notebook variables go over QWP, which declares them as the
+    // `variables` parameter of `/exec` does.
     if (
       this.qwp &&
       queryOptions.cols === undefined &&
-      queryOptions.variables === undefined &&
       queryOptions.session === undefined &&
       !this.canReopenCookieSession()
     ) {

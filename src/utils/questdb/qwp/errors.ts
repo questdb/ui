@@ -8,12 +8,17 @@
  */
 export const QWP_STATUS_SECURITY_ERROR = 8
 
-/** The server ended the query with an error. */
+/**
+ * The server ended the query with an error. `errorSource` is "variables" when
+ * the error lies in the variables the query declared outside its SQL text:
+ * `position` is then an offset into them, as `/exec` reports such an error.
+ */
 export class QwpQueryFailure extends Error {
   constructor(
     readonly status: number,
     message: string,
     readonly position?: number,
+    readonly errorSource?: "variables",
   ) {
     super(message)
     this.name = "QwpQueryFailure"

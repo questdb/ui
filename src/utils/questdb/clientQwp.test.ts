@@ -313,9 +313,42 @@ describe("Client over QWP", () => {
     expect(requestedUrl(fetchMock).searchParams.get("cols")).toBe('"a"')
   })
 
-  it("runs a statement with notebook variables over HTTP, which /exec reads", async () => {
-    // Given a QWP transport, which has no way to send the variables
-    const qwp = transport(() => Promise.reject(new Error("unexpected")))
+  it("runs a statement with notebook variables over QWP, beside the statement", async () => {
+    // Given a QWP transport, which sends the variables beside the statement
+    const qwp = transport(() =>
+      Promise.resolve({
+        kind: "result",
+        columns: [{ name: "@b", type: "INT" }],
+        dataset: [[2]],
+        rowCount: 1,
+        timestamp: -1,
+        stats,
+      }),
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+
+    // When a notebook cell runs a statement that reads its variables
+    const result = await clientWith(qwp).queryRaw("select @b", {
+      variables: "@a := 1\n, @b := @a + 1",
+    })
+
+    // Then QWP runs the statement as written, with the variables beside it
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(qwp.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sql: "select @b",
+        variables: "@a := 1\n, @b := @a + 1",
+      }),
+    )
+    expect(result).toMatchObject({ dataset: [[2]], type: Type.DQL })
+  })
+
+  it("runs a statement with notebook variables over HTTP where QWP cannot read them", async () => {
+    // Given a server whose QWP connections cannot read the variables
+    const qwp = transport(() =>
+      Promise.resolve({ kind: "unavailable", reopenSession: false }),
+    )
     const fetchMock = vi.fn().mockResolvedValue(
       execResponse({
         query: "select @b",
@@ -332,12 +365,50 @@ describe("Client over QWP", () => {
     })
 
     // Then /exec runs the statement as written, with the variables beside it
-    expect(qwp.execute).not.toHaveBeenCalled()
+    expect(qwp.execute).toHaveBeenCalledTimes(1)
     const url = requestedUrl(fetchMock)
     expect(url.pathname).toBe("/exec")
     expect(url.searchParams.get("query")).toBe("select @b")
     expect(url.searchParams.get("variables")).toBe("@a := 1\n, @b := @a + 1")
     expect(result).toMatchObject({ dataset: [[2]], type: Type.DQL })
+  })
+
+  it("rejects an error in the variables with its position in them, as /exec does", async () => {
+    // Given errors the server places at offset 12, past the end of the
+    // statement: one in the variables, and one in the statement
+    const variables = "@a := 1, @b :=, 2"
+    const inVariables = transport(() =>
+      Promise.reject(
+        new QwpQueryFailure(
+          QWP_STATUS.PARSE_ERROR,
+          "unexpected token [,]",
+          12,
+          "variables",
+        ),
+      ),
+    )
+    const inStatement = transport(() =>
+      Promise.reject(
+        new QwpQueryFailure(QWP_STATUS.PARSE_ERROR, "unexpected token", 12),
+      ),
+    )
+
+    // Then the one in the variables keeps its offset in them, and says so
+    await expect(
+      clientWith(inVariables).queryRaw("select @b", { variables }),
+    ).rejects.toMatchObject({
+      query: "select @b",
+      error: "unexpected token [,]",
+      position: 12,
+      errorSource: "variables",
+      type: Type.ERROR,
+    })
+    // And a position past the end of the statement points nowhere in it
+    const error = await clientWith(inStatement)
+      .queryRaw("select @b", { variables })
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ position: -1, type: Type.ERROR })
+    expect(error).not.toHaveProperty("errorSource")
   })
 
   it("reopens a lost cookie session with an HTTP request", async () => {

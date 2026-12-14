@@ -10,19 +10,37 @@ const sleepQuery = "sleep(30.0) /* qwp_cancel_journey */"
 
 let httpQueries = []
 
-const loadConsole = (query, onBeforeLoad) => {
+const loadBuffer = (buffer, onBeforeLoad) => {
   httpQueries = []
   cy.intercept("GET", "**/exec*", (request) => {
     httpQueries.push(new URL(request.url).searchParams.get("query"))
   })
-  cy.loadConsoleWithAuth(
-    false,
-    {},
-    { buffers: [{ value: query }], onBeforeLoad },
-  )
+  cy.loadConsoleWithAuth(false, {}, { buffers: [buffer], onBeforeLoad })
   // The console's first reads open the first connection.
   cy.window().its("__sqlRequests.qwp").should("be.above", 0)
 }
+
+const loadConsole = (query, onBeforeLoad) =>
+  loadBuffer({ value: query }, onBeforeLoad)
+
+// A notebook whose one cell runs `sql` with the notebook's `variables`.
+const loadNotebook = (variables, sql, onBeforeLoad) =>
+  loadBuffer(
+    {
+      label: "Variables",
+      notebookViewState: {
+        settings: { variables },
+        cells: [
+          { id: "query", position: 0, value: sql, paneView: "editor_result" },
+        ],
+      },
+    },
+    onBeforeLoad,
+  )
+
+const queryCell = () => cy.get('[data-notebook-cell][data-cell-id="query"]')
+
+const runCell = () => queryCell().find('[aria-label="Run cell"]').click()
 
 // Waits until QuestDB no longer runs a query whose text holds the mark, and
 // fails once the deadline has passed.
@@ -240,6 +258,74 @@ describeQwp("SQL over QWP", () => {
     // Then
     cy.getByDataHook("success-notification").should("contain", "INSERT")
     sentOverHttp(table).should("be.empty")
+  })
+
+  it("runs a notebook cell with the notebook's variables", () => {
+    // Given a notebook whose cell reads its variables, one of which reads
+    // another
+    loadNotebook(
+      [
+        { name: "lo", value: "3" },
+        { name: "label", value: "concat('from ', @lo)" },
+      ],
+      "select x, @label label from long_sequence(5) where x >= @lo",
+    )
+
+    // When
+    runCell()
+
+    // Then
+    queryCell()
+      .find('[data-hook="success-notification"]', { timeout: 20000 })
+      .should("be.visible")
+    queryCell().find('[data-hook="grid-row"]').should("have.length", 3)
+    queryCell()
+      .find("[data-grid-coordinate='cell-0-0']")
+      .should("have.text", "3")
+    queryCell()
+      .find("[data-grid-coordinate='cell-0-1']")
+      .should("have.text", "from 3")
+    sentOverHttp("long_sequence(5) where x >= @lo").should("be.empty")
+  })
+
+  it("names the variable a notebook cell fails in", () => {
+    // Given a notebook whose second variable calls no function QuestDB has
+    loadNotebook(
+      [
+        { name: "a", value: "1" },
+        { name: "b", value: "nope(@a)" },
+      ],
+      "select @b from long_sequence(1)",
+    )
+
+    // When
+    runCell()
+
+    // Then
+    queryCell()
+      .find('[data-hook="error-notification"]', { timeout: 20000 })
+      .should("contain", "nope")
+      .and("contain", "(in variable @b)")
+    sentOverHttp("select @b from").should("be.empty")
+  })
+
+  it("leaves notebook variables a QuestDB on QWP version 1 cannot read to /exec", () => {
+    // Given
+    loadNotebook(
+      [{ name: "lo", value: "3" }],
+      "select x from long_sequence(5) where x >= @lo",
+      askForQwpVersion1,
+    )
+
+    // When
+    runCell()
+
+    // Then
+    queryCell()
+      .find('[data-hook="success-notification"]', { timeout: 20000 })
+      .should("be.visible")
+    queryCell().find('[data-hook="grid-row"]').should("have.length", 3)
+    sentOverHttp("long_sequence(5) where x >= @lo").should("have.length", 1)
   })
 
   it("leaves results a QuestDB on QWP version 1 cannot send to /exec", () => {

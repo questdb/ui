@@ -91,11 +91,14 @@ Until a connection has worked, queries go to `exec` while the console opens
 one in the background. A query also goes to `exec` when QWP cannot serve it:
 a row too large for QuestDB's send buffer (`http.send.buffer.size`, 2 MiB by
 default), such as a large `array_agg()` result, which `exec` sends in parts,
-or a result with an `INTERVAL` column from a QuestDB that speaks only
-version 1 of QWP. Version 1 does not send the declared types of `STRING`,
-`DECIMAL` and array columns either: there the console names `STRING` columns
-`VARCHAR`, gives a `DECIMAL` the widest precision of its storage, and takes an
-array's dimensions from its first value. Nor does version 1 report the
+or, from a QuestDB that speaks only version 1 of QWP, a result with an
+`INTERVAL` column or a statement with notebook variables. Version 3 carries
+the variables beside the statement, as the `variables` parameter of `exec`
+does, and places an error in them at its position in them. Version 1 does not
+send the declared types of `STRING`, `DECIMAL` and array columns either: there
+the console names `STRING` columns `VARCHAR`, gives a `DECIMAL` the widest
+precision of its storage, and takes an array's dimensions from its first
+value. Nor does version 1 report the
 designated timestamp, which the grids then leave uncolored, or leave out the
 bytes of `BINARY` values, which the grid shows as `[]` all the same. When QWP
 connections keep failing while `exec` works, for example behind a proxy

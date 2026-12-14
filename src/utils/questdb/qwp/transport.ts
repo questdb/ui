@@ -1,11 +1,13 @@
 import {
   QWP_EGRESS_CAPABILITY,
+  QWP_ERROR_SOURCE,
   QWP_STATUS,
   QwpEgressQueryAbandonedError,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
   QwpEgressServiceAccountUnsupportedError,
   QwpEgressSessionClosedError,
+  QwpEgressVariablesUnsupportedError,
   type QwpEgressQuery,
   type QwpEgressSession,
   type QwpQueryStats,
@@ -23,6 +25,11 @@ import {
 
 export type QwpQueryRequest = {
   sql: string
+  /**
+   * Variables the query declares outside its SQL text, as the `variables`
+   * parameter of `/exec` carries them; none when undefined or empty.
+   */
+  variables?: string
   window: RowWindow
   countRows: boolean
   signal: AbortSignal
@@ -237,6 +244,7 @@ export class QwpTransport {
           skipRows: request.window.skipRows,
           maxRows: request.window.maxRows,
           serviceAccount: sent.serviceAccount,
+          variables: request.variables,
         })
       } catch (error) {
         if (error instanceof QwpEgressServiceAccountUnsupportedError) {
@@ -249,6 +257,12 @@ export class QwpTransport {
             QWP_STATUS.INTERNAL_ERROR,
             `This QuestDB server cannot run queries as service account ${error.serviceAccount}. Your next queries run as the user you signed in as.`,
           )
+        }
+        if (error instanceof QwpEgressVariablesUnsupportedError) {
+          // A server that cannot read the variables would run the query
+          // without them, so nothing was sent: `/exec` reads them.
+          lease.release(true)
+          return { kind: "unavailable", reopenSession: false }
         }
         lease.release(false)
         if (request.signal.aborted) throw abortError()
@@ -443,7 +457,14 @@ export class QwpTransport {
         return { kind: "unavailable", reopenSession: false }
       }
       if (error instanceof QwpEgressQueryError) {
-        throw new QwpQueryFailure(error.status, error.message, error.position)
+        throw new QwpQueryFailure(
+          error.status,
+          error.message,
+          error.position,
+          error.errorSource === QWP_ERROR_SOURCE.VARIABLES
+            ? "variables"
+            : undefined,
+        )
       }
       throw new QwpConnectionLostError(error)
     } finally {

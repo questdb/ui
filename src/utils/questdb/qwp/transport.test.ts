@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest"
 import {
   QWP_COLUMN_TYPE,
   QWP_EGRESS_CAPABILITY,
+  QWP_ERROR_SOURCE,
   QWP_STATUS,
   QwpEgressQueryError,
   QwpEgressRowWindowUnsupportedError,
   QwpEgressServiceAccountUnsupportedError,
   QwpEgressSessionClosedError,
+  QwpEgressVariablesUnsupportedError,
   QwpSendClosedError,
   QwpSendError,
   QwpSendTimeoutError,
@@ -908,6 +910,93 @@ describe("QwpTransport", () => {
       expect(accountOf(session, 2)).toMatchObject({ serviceAccount: null })
       expect(connect).toHaveBeenCalledTimes(1)
     })
+  })
+
+  describe("variables", () => {
+    const answered = () =>
+      Promise.resolve(
+        egressQuery({ completion: Promise.resolve(resultEnd(0)) }),
+      )
+
+    const optionsOf = (session: Session, call: number) =>
+      (session.queryMock.mock.calls[call] as unknown[])[1]
+
+    it("sends the variables a notebook declares with its query", async () => {
+      const session = fakeSession([answered, answered])
+      const { transport } = await readyTransport(session)
+
+      await transport.execute(
+        request({ sql: "select @b", variables: "@a := 1, @b := @a + 1" }),
+      )
+      await transport.execute(request())
+
+      expect((session.queryMock.mock.calls[0] as unknown[])[0]).toBe(
+        "select @b",
+      )
+      expect(optionsOf(session, 0)).toMatchObject({
+        variables: "@a := 1, @b := @a + 1",
+      })
+      expect(optionsOf(session, 1)).toMatchObject({ variables: undefined })
+    })
+
+    it("leaves a query whose variables the server cannot read to HTTP, unsent", async () => {
+      // Given a server that would run the query without its variables
+      const session = fakeSession([
+        () => Promise.reject(new QwpEgressVariablesUnsupportedError(BigInt(1))),
+        answered,
+      ])
+      const { transport, connect } = await readyTransport(session)
+
+      // When a notebook runs a query that declares variables
+      const outcome = await transport.execute(request({ variables: "@a := 1" }))
+
+      // Then HTTP runs it, and QWP keeps serving the queries that declare none
+      expect(outcome).toEqual({ kind: "unavailable", reopenSession: false })
+      await expect(transport.execute(request())).resolves.toMatchObject({
+        kind: "result",
+      })
+      expect(connect).toHaveBeenCalledTimes(1)
+      expect(session.wasClosed()).toBe(false)
+    })
+
+    it.each([
+      ["in the variables", QWP_ERROR_SOURCE.VARIABLES, "variables"],
+      ["in the statement", QWP_ERROR_SOURCE.SQL, undefined],
+    ])(
+      "reports an error the server places %s",
+      async (_where, errorSource, expected) => {
+        const session = fakeSession([
+          () =>
+            Promise.resolve(
+              egressQuery({
+                completion: Promise.reject(
+                  new QwpEgressQueryError(
+                    BigInt(1),
+                    QWP_STATUS.PARSE_ERROR,
+                    "unexpected token [,]",
+                    12,
+                    "",
+                    errorSource,
+                  ),
+                ),
+              }),
+            ),
+        ])
+        const { transport } = await readyTransport(session)
+
+        const failure = await transport
+          .execute(request({ variables: "@a := 1, @b :=, 2" }))
+          .catch((e: unknown) => e)
+
+        expect(failure).toBeInstanceOf(QwpQueryFailure)
+        expect(failure).toMatchObject({
+          status: QWP_STATUS.PARSE_ERROR,
+          message: "unexpected token [,]",
+          position: 12,
+          errorSource: expected,
+        })
+      },
+    )
   })
 
   it("opens new connections after a reset", async () => {
