@@ -13,7 +13,6 @@ import {
 } from "../localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import { priorConversationFor } from "../localAgent/priorConversation"
-import { writePermissions } from "../mcp/mcpBridgeStorage"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import {
@@ -67,16 +66,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// The permission the user gave the connected agent, as the console stores it.
-const giveAgentRead = (read: boolean) => {
-  const stored = new Map<string, string>()
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => stored.set(key, value),
-  })
-  writePermissions({ grantSchemaAccess: true, read, write: false })
-}
-
 const promptText = (agent: ReturnType<typeof connectAgent>) =>
   agent
     .lastPrompt()
@@ -85,10 +74,10 @@ const promptText = (agent: ReturnType<typeof connectAgent>) =>
 
 // The bridge: it records what the console writes, and fails to write a prompt
 // once `dropPrompts` is set.
-const connectAgent = () => {
+const connectAgent = (read = true) => {
   const sent: AgentInboundMessage[] = []
   let deliver: (msg: AgentOutboundMessage) => void = () => undefined
-  const bridge = { dropPrompts: false }
+  const bridge = { dropPrompts: false, read }
   const client = {
     canSendAgentMessage: () => true,
     on: (_event: "agentMessage", handler: typeof deliver) => {
@@ -103,6 +92,7 @@ const connectAgent = () => {
   } as unknown as MCPBridgeClient
   const agentChannel = new LocalAgentChannel(client, {
     info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    canRead: () => bridge.read,
     onNotebookRead: vi.fn(),
   })
   channel = agentChannel
@@ -120,7 +110,7 @@ const connectAgent = () => {
       turnId: prompt.turnId,
       result,
     })
-  return { channel: agentChannel, bridge, lastPrompt, end }
+  return { channel: agentChannel, bridge, sent, lastPrompt, end }
 }
 
 type Agent = ReturnType<typeof connectAgent>
@@ -311,8 +301,7 @@ it.each<{
 
 it("hands an agent without Read no answer a model gave with Read, and marks its own turn as run without Read", async () => {
   // Given a chat a model answered with Read, and an agent whose Read is off
-  giveAgentRead(false)
-  const agent = connectAgent()
+  const agent = connectAgent(false)
   const chat = chatOf(
     apiTurns.map((turn) => ({ ...turn, readAccess: "granted" as const })),
   )
@@ -333,6 +322,44 @@ it("hands an agent without Read no answer a model gave with Read, and marks its 
     { role: "user", readAccess: "restricted" },
     { role: "assistant", readAccess: "restricted" },
   ])
+})
+
+it("withholds later answers from restricted models when the agent can remember earlier results", async () => {
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, chatTurn(chat, "Count trades", {}), COMPLETED)
+
+  agent.bridge.read = false
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "Explain that count", {}),
+    COMPLETED,
+  )
+
+  expect(chat.messages.slice(-2).map((message) => message.readAccess)).toEqual([
+    "granted",
+    "granted",
+  ])
+  expect(
+    priorConversationFor(chat.messages, "another session", false),
+  ).not.toContain("Explain that count")
+})
+
+it("does not send a privileged prompt if Read is revoked during preparation", async () => {
+  const agent = connectAgent()
+  const chat = chatOf(apiTurns)
+  const result = await executeAIFlow(chatTurn(chat, "Count trades", {}), {
+    ...chat.callbacks,
+    persistFirstNotebookMessage: () => {
+      agent.bridge.read = false
+      return Promise.resolve(true)
+    },
+  })
+
+  expect(result.success).toBe(false)
+  expect(agent.sent).toEqual([])
+  expect(chat.messages.at(-1)?.error).toContain("Read permission changed")
 })
 
 // The quick actions whose prompt carries what only Read shows: the error of a
@@ -389,8 +416,7 @@ it.each(
   "sends an agent the diagnostics of $action only with its own Read permission (Read: $read), whatever an API provider is allowed",
   async ({ config, diagnostic, read, readAccess }) => {
     // Given no API provider with Read, and the agent's own Read permission
-    giveAgentRead(read)
-    const agent = connectAgent()
+    const agent = connectAgent(read)
     const chat = chatOf([])
 
     // When the user starts the quick action on the agent

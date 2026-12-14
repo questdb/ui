@@ -631,6 +631,7 @@ type AssistantModesCompactProps = {
   operationHistory: OperationHistory
   status?: AIOperationStatus | null
   isLive?: boolean
+  interrupted?: boolean
   onScrollNeeded?: () => void
   collapsed?: boolean
   endTimestamp?: number
@@ -640,6 +641,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   operationHistory,
   status,
   isLive = false,
+  interrupted = false,
   onScrollNeeded,
   collapsed = false,
   endTimestamp,
@@ -770,6 +772,16 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
         : isLive
           ? "running"
           : "open"
+    // Non-tool steps normally end when the next step starts. Parallel
+    // tool calls with their own ids can still be open before the last step.
+    const unfinished =
+      planState === "open" ||
+      (interrupted &&
+        section.endedAt === undefined &&
+        (isLastSection ||
+          section.operations.some(
+            (op) => op.args?.callId && op.endedAt === undefined,
+          )))
     const isContentSection =
       section.type === AIOperationStatus.Thinking || isQuerySection || !!plan
     const sectionContentText =
@@ -810,7 +822,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
                 ? "running"
                 : section.abort || section.failed
                   ? "failed"
-                  : planState === "open"
+                  : unfinished
                     ? "open"
                     : "done"
             }
@@ -819,7 +831,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
               <CircleNotchSpinner size={14} />
             ) : section.abort || section.failed ? (
               <FailedIcon />
-            ) : planState === "open" ? (
+            ) : unfinished ? (
               <CircleDashedIcon size={16} color={theme.color.contentMuted} />
             ) : (
               <CheckIcon />
@@ -928,7 +940,11 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             tabIndex={0}
             aria-expanded={collapsedProcessingExpanded}
           >
-            <CheckIcon />
+            {interrupted ? (
+              <CircleDashedIcon size={16} color={theme.color.contentMuted} />
+            ) : (
+              <CheckIcon />
+            )}
             <ModeTitle $isActive={false}>
               {durationText ? `Worked for ${durationText}` : "Worked"}
             </ModeTitle>

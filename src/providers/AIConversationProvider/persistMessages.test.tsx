@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../test/component"
 import rootReducer from "../../store/reducers"
 import type { ConversationMessage } from "./types"
+import { aiConversationStore } from "../../store/aiConversations"
 
 const store = vi.hoisted(() => ({
   messages: new Map<string, unknown[]>(),
@@ -41,6 +42,7 @@ const Probe = () => {
 
 afterEach(() => {
   store.messages.clear()
+  vi.restoreAllMocks()
   vi.resetAllMocks()
 })
 
@@ -109,6 +111,34 @@ describe("markHistorySeen", () => {
       ["A", [message("a1"), marked]],
     ])
   })
+
+  it.each(["saving A", "loading B"])(
+    "saves a late history mark for A received while %s",
+    async (stage) => {
+      store.messages.set("A", [message("a1"), anchor])
+      store.messages.set("B", [message("b1")])
+      await openChats("A")
+
+      // The outgoing save already has its snapshot when the bridge responds.
+      const accept = () => actions.markHistorySeen("A", "a2", "session-a")
+      if (stage === "saving A") {
+        store.saveMessages.mockImplementationOnce(accept)
+      } else {
+        vi.spyOn(aiConversationStore, "getMessages").mockImplementationOnce(
+          async () => {
+            await accept()
+            return [message("b1")]
+          },
+        )
+      }
+      await act(() => actions.openChatWindow("B"))
+
+      expect(store.saveMessages.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+        "A",
+        [message("a1"), marked],
+      ])
+    },
+  )
 
   it("marks the turn in the open chat, which saves it with the chat", async () => {
     // Given chat A open with its turn

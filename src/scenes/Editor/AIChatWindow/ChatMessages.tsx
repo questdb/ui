@@ -70,6 +70,7 @@ import {
   type VisibleEntry,
 } from "../../../utils/ai/turnView"
 import { ChatErrorText } from "./ChatErrorText"
+import { NoticeRecord } from "./NoticeRecord"
 
 type QueryRunStatus = "neutral" | "loading" | "success" | "error"
 
@@ -339,6 +340,9 @@ const ErrorContainer = styled.div`
 const RetryButton = styled(Button)`
   margin-left: auto;
   flex-shrink: 0;
+  max-width: 50%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 0.5rem 0.8rem;
   height: auto;
 `
@@ -517,7 +521,8 @@ export type ChatMessagesProps = {
   // Apply SQL to editor and mark that specific message as accepted
   onApplyToEditor?: (messageId: string, sql: string) => void
   onRetry?: (userMessageId: string) => void
-  retryDisabled?: boolean
+  retryDisabledReason?: string
+  retryLabel?: (request: ConversationMessage) => string
   onCancelQuery?: (queryKey: QueryKey) => void
   // Query execution status
   runningQueryKey?: QueryKey | null
@@ -600,7 +605,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   onOpenInEditor,
   onApplyToEditor,
   onRetry,
-  retryDisabled,
+  retryDisabledReason,
+  retryLabel,
   onCancelQuery,
   runningQueryKey,
   queryNotifications,
@@ -1157,8 +1163,10 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     const currentSQLForDiff = trimSemicolonForDisplay(message.sql)
 
     const hasError = !!message.error
-    const showRetry =
+    const retryRequest =
       hasError && !isStreaming && !isOperationInProgress && isLastVisibleMessage
+        ? messages[lastVisibleUserIndex]
+        : undefined
 
     const isLiveOperation =
       originalIndex === lastAssistantMessageIndex &&
@@ -1370,6 +1378,15 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
             )}
           </DiffContainer>
         )}
+        {message.interrupted === "replaced" && (
+          <NoticeRecord
+            notice={{
+              severity: "info",
+              title: "Stopped to send your next message",
+              description: null,
+            }}
+          />
+        )}
         {hasError && (
           <ErrorContainer role="alert" data-hook="chat-message-error">
             <CloseCircle
@@ -1378,24 +1395,17 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
               style={{ flexShrink: 0 }}
             />
             <ChatErrorText error={message.error ?? ""} />
-            {showRetry && onRetry && (
+            {retryRequest && onRetry && (
               <RetryButton
                 size="sm"
                 variant="secondary"
                 prefixIcon={<ArrowCounterClockwiseIcon size={12} />}
-                onClick={() => {
-                  const userMessageIndex = messages
-                    .slice(0, originalIndex)
-                    .findLastIndex((m) => m.role === "user")
-                  if (userMessageIndex >= 0) {
-                    onRetry(messages[userMessageIndex].id)
-                  }
-                }}
-                disabled={retryDisabled}
-                title={retryDisabled ? "Waiting for your agent" : undefined}
+                onClick={() => onRetry(retryRequest.id)}
+                disabled={!!retryDisabledReason}
+                title={retryDisabledReason}
                 data-hook="retry-button"
               >
-                Retry
+                {retryLabel?.(retryRequest) ?? "Retry"}
               </RetryButton>
             )}
           </ErrorContainer>

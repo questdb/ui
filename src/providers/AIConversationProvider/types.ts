@@ -39,6 +39,7 @@ export type ConversationMessage = Message & {
   id: string
   timestamp: number
   error?: string
+  interrupted?: "replaced"
   sql?: string
   tokenUsage?: TokenUsage
   // How full the model's context was after this answer.

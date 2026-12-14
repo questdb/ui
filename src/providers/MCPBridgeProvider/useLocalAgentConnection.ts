@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import type { Permissions } from "../../utils/tools/permissions"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
 import {
   createNotebookFreshness,
@@ -16,6 +17,8 @@ import type { AiAssistantSettings } from "../LocalStorageProvider/types"
 
 type LocalAgentConnectionOptions = {
   aiAssistantSettings: AiAssistantSettings
+  getPermissions: () => Permissions
+  hasSavedReadHistory: (conversationId: string) => boolean
 }
 
 // Owns the local agent channel of the paired bridge: it exists while the
@@ -23,6 +26,8 @@ type LocalAgentConnectionOptions = {
 // with the user's agent preferences.
 export const useLocalAgentConnection = ({
   aiAssistantSettings,
+  getPermissions,
+  hasSavedReadHistory,
 }: LocalAgentConnectionOptions) => {
   const [channel, setChannel] = useState<LocalAgentChannel | null>(null)
   // Each agent conversation reads and edits notebooks on its own, so each
@@ -63,6 +68,8 @@ export const useLocalAgentConnection = ({
         if (!ack.agent) return
         current = new LocalAgentChannel(client, {
           info: ack.agent,
+          canRead: () => getPermissions().read,
+          hasSavedReadHistory,
           onNotebookRead: (conversationId, read) =>
             freshnessFor(conversationId).recordRead(
               read.bufferId,
@@ -87,7 +94,7 @@ export const useLocalAgentConnection = ({
         release()
       }
     },
-    [freshnessFor],
+    [freshnessFor, getPermissions, hasSavedReadHistory],
   )
 
   const agentId = channel?.info.id

@@ -81,6 +81,7 @@ const runFlow = async (
   } as unknown as MCPBridgeClient
   channel = new LocalAgentChannel(client, {
     info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    canRead: () => true,
     onNotebookRead: vi.fn(),
   })
   registerLocalAgentChannel(channel)

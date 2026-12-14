@@ -20,6 +20,7 @@ import {
 } from "../../../src/providers/MCPBridgeProvider"
 import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
+import { writePermissions } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
 import {
   registerController,
@@ -702,7 +703,7 @@ const stubQueries = () => {
     columns: [],
     timestamp: -1,
   })
-  vi.spyOn(questClient, "queryRaw").mockImplementation((() => ({
+  return vi.spyOn(questClient, "queryRaw").mockImplementation((() => ({
     promise: Promise.resolve({
       type: "dql",
       columns: [],
@@ -712,6 +713,26 @@ const stubQueries = () => {
     queryId: 44,
   })) as unknown as typeof questClient.queryRaw)
 }
+
+it("applies a new Read grant to the next agent turn, not the one already running", async () => {
+  const query = stubQueries()
+  writePermissions({ grantSchemaAccess: true, read: false, write: false })
+  const socket = await connectLocalAgent()
+  const turn = startStoppableTurn(socket)
+
+  await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+  act(() => socket.receive(runQueryCall("restricted", "SELECT 1")))
+  await act(flush)
+  expect(resultOf(socket, "restricted")?.isError).toBe(true)
+  expect(query).not.toHaveBeenCalled()
+
+  turn.end()
+  startStoppableTurn(socket)
+  act(() => socket.receive(runQueryCall("granted", "SELECT 1")))
+  await act(flush)
+  expect(resultOf(socket, "granted")?.isError).toBe(false)
+  expect(query).toHaveBeenCalledTimes(1)
+})
 
 describe.each(bridgeTools.map(({ name }) => name))(
   "a %s call in flight when the user stops its turn",

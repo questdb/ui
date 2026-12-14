@@ -98,6 +98,13 @@ const ComposerField = styled.div`
   width: 100%;
 `
 
+const UnavailableReason = styled.p`
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.5;
+  color: ${color("contentSecondary")};
+`
+
 // Why an image could not be attached.
 const AttachError = styled.p`
   margin: -0.2rem 0 0;
@@ -397,6 +404,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       getOperationSignal,
       abortOperation,
       steerOperation,
+      unavailableReason,
       currentModel,
       aiAssistantSettings,
     } = useAIStatus()
@@ -948,6 +956,12 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   conversationId && unqueue(conversationId, queued)
                 }
               />
+            )}
+            {unavailableReason && (
+              <UnavailableReason role="status">
+                {unavailableReason}. Open Assistant settings to connect an agent
+                or configure an API model.
+              </UnavailableReason>
             )}
             <ComposerField
               onDragOver={(event) => {

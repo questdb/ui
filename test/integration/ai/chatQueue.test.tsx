@@ -111,7 +111,11 @@ describe("messages written while the assistant answers", () => {
     await waitFor(() => expect(server.requests).toHaveLength(2))
 
     // Then the stopped answer winds down without touching the new one
+    expect(getByHook("chat-notice")).toHaveTextContent(
+      "Stopped to send your next message",
+    )
     expect(lastRequestText(server)).toContain("Only for BTC-USD.")
+    expect(lastRequestText(server)).not.toContain("Stopped to send")
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     expect(getByHook("chat-stop-button")).toBeVisible()
     expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
@@ -223,6 +227,55 @@ const openHistoryChat = async (title: string) => {
     }),
   )
 }
+
+it("keeps the interruption visible and the unfinished tool unchecked after reopening the chat", async () => {
+  const tool = gate()
+  const server = chatServer("openai", [
+    fixtures.createToolCallResponse("openai", "get_questdb_toc", {}),
+    fixtures.createFinalResponse("openai", "The steered answer."),
+  ])
+  server.other = async () => {
+    await tool.promise
+    return Response.json({
+      functions: ["sum"],
+      operators: [],
+      sql: [],
+      concepts: [],
+      schema: [],
+    })
+  }
+  renderChat()
+  await openChat()
+  try {
+    await sendMessage("Which aggregate functions can I use?")
+    await waitFor(() => expect(server.otherRequests).toHaveLength(1))
+    await sendMessage("Only sum.")
+    vi.setSystemTime(Date.now() + 3000)
+    await userEvent.click(getByHook("chat-queued-send-now"))
+    await waitFor(() =>
+      expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
+        "The steered answer.",
+      ),
+    )
+
+    await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
+    const [chat] = await db.ai_conversations.toArray()
+    await userEvent.click(getByHook("chat-window-new"))
+    await waitFor(() =>
+      expect(queryByHook("chat-notice")).not.toBeInTheDocument(),
+    )
+    await openHistoryChat(chat.conversationName)
+    expect(
+      await screen.findByText("Stopped to send your next message"),
+    ).toBeVisible()
+    expect(
+      getByHook("assistant-mode-reviewing-docs").querySelector("[data-state]"),
+    ).toHaveAttribute("data-state", "open")
+    expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
+  } finally {
+    await tool.release()
+  }
+})
 
 const holdNotebookSnapshot = async () => {
   const bufferId = await db.buffers.add({

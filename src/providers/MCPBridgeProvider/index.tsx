@@ -54,6 +54,7 @@ import { QuestContext } from "../QuestProvider"
 import { useLocalStorage } from "../LocalStorageProvider"
 import { on as onUserAction } from "../../utils/notebooks/notebookAIBridge"
 import type { ToolDefinition } from "../../utils/ai/types"
+import { useAIConversationActions } from "../AIConversationProvider"
 import { createUserActionDigestState } from "../AIConversationProvider/userActionDigest"
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 import { PairingConsentModal } from "./PairingConsentModal"
@@ -169,7 +170,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     readPermissions(),
   )
   const permissionsRef = useRef<Permissions>(permissions)
-  permissionsRef.current = permissions
+  const getPermissions = useCallback(() => permissionsRef.current, [])
   // The agent learns of a permission change from the next tool result sent.
   const permissionsNoticeRef = useRef(createPermissionsNoticeState())
   const [retryAttempt, setRetryAttempt] = useState(0)
@@ -187,11 +188,27 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [connectAttempt, setConnectAttempt] = useState(0)
 
   const freshnessRef = useRef(createNotebookFreshness())
+  const { getChatDispatchState } = useAIConversationActions()
+  // A new bridge can resume the agent's saved session by conversation id.
+  // A fresh channel marker alone does not prove the agent forgot earlier results.
+  const hasSavedReadHistory = useCallback(
+    (id: string) =>
+      getChatDispatchState(id)?.messages.some(
+        (message) =>
+          message.addressedToLocalAgentSessionId !== undefined &&
+          message.readAccess !== "restricted",
+      ) ?? false,
+    [getChatDispatchState],
+  )
   const {
     channel: localAgentChannel,
     attachClient: attachLocalAgent,
     freshnessFor: agentFreshnessFor,
-  } = useLocalAgentConnection({ aiAssistantSettings })
+  } = useLocalAgentConnection({
+    aiAssistantSettings,
+    getPermissions,
+    hasSavedReadHistory,
+  })
 
   const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
   const pairingAgent =
@@ -216,8 +233,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   )
 
   // Refs let the dispatcher read live values outside React's render flow.
-  const getPermissions = useCallback(() => permissionsRef.current, [])
-
   const dispatchCtxRef = useRef({
     modelToolsClientFor,
     freshness: freshnessRef.current,
@@ -354,10 +369,19 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const abortWithTurn = () => aborter.abort(turnSignal?.reason)
       turnSignal?.addEventListener("abort", abortWithTurn, { once: true })
       const { modelToolsClientFor, ...dispatchCtx } = dispatchCtxRef.current
-      const readAtStart = dispatchCtx.getPermissions().read
+      // A grant applies to the next prompt. A revocation applies immediately.
+      // Write implies Read, so a restricted turn cannot acquire either.
+      const callPermissions = () => {
+        const live = dispatchCtx.getPermissions()
+        return turn?.canRead === false
+          ? { ...live, read: false, write: false }
+          : live
+      }
+      const readAtStart = callPermissions().read
       const toldOnSend = deferUntilSent(
         {
           ...dispatchCtx,
+          getPermissions: callPermissions,
           onNotebookTelemetry: (payload) => {
             notebookTelemetry = payload
           },
@@ -511,6 +535,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       (prev.write && !next.write)
     writePermissions(next)
     permissionsNoticeRef.current.markChanged()
+    permissionsRef.current = next
     setPermissionsState(next)
     clientRef.current?.setPermissions(next)
     // Calls already past the dispatcher gate keep running; abort them so a

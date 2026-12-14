@@ -7,6 +7,7 @@ import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
 import {
+  chatServer,
   fixtures,
   gate,
   getByHook,
@@ -40,6 +41,7 @@ import {
 import { AIChatWindowLazy } from "../../../src/scenes/Editor/AIChatWindow/AIChatWindowLazy"
 import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
+import { writePermissions } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
 import {
   HELLO_TIMEOUT_MS,
@@ -150,11 +152,12 @@ const reportReady = (
     acceptsImages,
   })
 
-const openLocalChat = async (
+const openLocalChat = async ({
   query = false,
   starting = false,
   failedQuery = false,
-) => {
+  withApiModel = true,
+} = {}) => {
   sockets.length = 0
   vi.stubGlobal("WebSocket", MemorySocket)
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
@@ -211,6 +214,7 @@ const openLocalChat = async (
         fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
       ),
       selectedModel: LOCAL_AGENT_MODEL,
+      ...(!withApiModel && { providers: {} }),
     }),
   )
   render(
@@ -288,45 +292,138 @@ const openLocalChat = async (
 
 const openNotebookChat = () => openLocalChat()
 
-it("settles a pending turn when replacement sockets never acknowledge hello", async () => {
-  const { first, reconnect } = await openNotebookChat()
-  await sendMessage("Describe the sample notebook.")
-  await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  expect(screen.getByRole("button", { name: "Chat history" })).toBeDisabled()
+it.each([true, false])(
+  "settles a pending turn and explains Retry after disconnect (API model: %s)",
+  async (withApiModel) => {
+    const { first, reconnect } = await openLocalChat({ withApiModel })
+    await sendMessage("Describe the sample notebook.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    expect(screen.getByRole("button", { name: "Chat history" })).toBeDisabled()
 
-  // The chat harness only fakes Date. Include the handshake and retry timers.
-  const now = Date.now()
-  vi.useRealTimers()
-  vi.useFakeTimers({ now, toFake: ["Date", "setTimeout", "clearTimeout"] })
-  try {
-    let waiting = reconnect()
-    for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
-      act(() => {
-        vi.advanceTimersByTime(HELLO_TIMEOUT_MS)
-      })
-      expect(waiting.readyState).toBe(3)
-      if (attempt < MAX_RECONNECT_ATTEMPTS) {
-        // Foregrounding speeds up a scheduled retry without resetting it.
-        act(() => {
-          document.dispatchEvent(new Event("visibilitychange"))
-        })
-        const next = sockets.at(-1)!
-        expect(next).not.toBe(waiting)
-        act(() => next.open())
-        waiting = next
-      }
-    }
-    expect(sockets).toHaveLength(1 + MAX_RECONNECT_ATTEMPTS)
-    expect(getByHook("bridge-status")).toHaveTextContent("disconnected/")
-    expect(getLocalAgentChannel()).toBeNull()
-  } finally {
+    // The chat harness only fakes Date. Include the handshake and retry timers.
+    const now = Date.now()
     vi.useRealTimers()
-  }
-  await screen.findByText("The connection to Mock local agent was lost.")
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Chat history" })).toBeEnabled(),
-  )
-  expect(fetch).not.toHaveBeenCalled()
+    vi.useFakeTimers({ now, toFake: ["Date", "setTimeout", "clearTimeout"] })
+    try {
+      let waiting = reconnect()
+      for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
+        act(() => {
+          vi.advanceTimersByTime(HELLO_TIMEOUT_MS)
+        })
+        expect(waiting.readyState).toBe(3)
+        if (attempt < MAX_RECONNECT_ATTEMPTS) {
+          // Foregrounding speeds up a scheduled retry without resetting it.
+          act(() => {
+            document.dispatchEvent(new Event("visibilitychange"))
+          })
+          const next = sockets.at(-1)!
+          expect(next).not.toBe(waiting)
+          act(() => next.open())
+          waiting = next
+        }
+      }
+      expect(sockets).toHaveLength(1 + MAX_RECONNECT_ATTEMPTS)
+      expect(getByHook("bridge-status")).toHaveTextContent("disconnected/")
+      expect(getLocalAgentChannel()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+    await screen.findByText("The connection to Mock local agent was lost.")
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Chat history" }),
+      ).toBeEnabled(),
+    )
+    expect(fetch).not.toHaveBeenCalled()
+    const retry = getByHook("retry-button")
+    if (withApiModel) {
+      expect(retry).toBeEnabled()
+      expect(retry).toHaveAccessibleName("Retry with GPT 5 Mini via API")
+      const server = chatServer("openai", [
+        fixtures.createFinalResponse("openai", "API reply."),
+      ])
+      await userEvent.click(retry)
+      await screen.findByText("API reply.")
+      expect(server.requests[0].body.model).toBe("gpt-5-mini")
+    } else {
+      expect(retry).toBeDisabled()
+      expect(retry).toHaveAttribute("title", "Your agent is not connected")
+      expect(getByHook("chat-input-textarea")).toBeDisabled()
+      expect(
+        screen.getByText(
+          /Your agent is not connected\. Open Assistant settings/,
+        ),
+      ).toBeVisible()
+    }
+  },
+)
+
+it.each([false, true])(
+  "uses this tab's Read for snapshots and history when another tab changes storage (Read: %s)",
+  async (read) => {
+    writePermissions({ grantSchemaAccess: true, read, write: false })
+    const { first, bufferId } = await openNotebookChat()
+    const snapshot = vi.spyOn(notebookSnapshot, "buildSnapshot")
+
+    writePermissions({ grantSchemaAccess: true, read: !read, write: false })
+    await sendMessage("Describe the sample notebook.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    expect(snapshot).toHaveBeenCalledWith(bufferId, read)
+    act(() => answer(first, "It is empty."))
+    await screen.findByText("It is empty.")
+    await waitFor(async () => {
+      const saved = await aiConversationStore.getMessages(
+        first.prompts()[0].conversationId,
+      )
+      const expected = read ? "granted" : "restricted"
+      expect(saved.map((message) => message.readAccess)).toEqual([
+        expected,
+        expected,
+      ])
+    })
+  },
+)
+
+it("keeps a restored agent’s retry out of restricted history even when it replaces the only earlier turn", async () => {
+  writePermissions({ grantSchemaAccess: true, read: false, write: false })
+  const { first } = await openNotebookChat()
+  const chat = await seedChat("Previous session", {
+    messages: [
+      {
+        id: "question",
+        role: "user",
+        content: "Count trades",
+        displayUserMessage: "Count trades",
+        timestamp: 1,
+        addressedToLocalAgentSessionId: "previous",
+        readAccess: "granted",
+      },
+      {
+        id: "reply",
+        role: "assistant",
+        content: "The earlier count.",
+        error: "Connection lost",
+        timestamp: 2,
+        addressedToLocalAgentSessionId: "previous",
+        readAccess: "granted",
+      },
+    ],
+  })
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(await screen.findByText(chat.conversationName))
+  await screen.findByText("The earlier count.")
+
+  await userEvent.click(getByHook("retry-button"))
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  expect(promptText(first.prompts()[0])).not.toContain("The earlier count.")
+  act(() => answer(first, "Explanation from memory."))
+  await waitFor(async () => {
+    const saved = await aiConversationStore.getMessages(chat.id)
+    expect(saved.at(-1)).toMatchObject({
+      content: "Explanation from memory.",
+      readAccess: "granted",
+    })
+  })
 })
 
 const holdSnapshot = () => {
@@ -391,7 +488,7 @@ it("keeps a prepared prompt queued until the replacement socket acknowledges hel
 it.each(["initial model only", "later model change"])(
   "revalidates a startup prompt during notebook preparation: %s",
   async (transition) => {
-    const { bufferId, first, channel } = await openLocalChat(false, true)
+    const { bufferId, first, channel } = await openLocalChat({ starting: true })
     expect(channel?.getSnapshot().state).toBe("starting")
     const { build, release, snapshot } = holdSnapshot()
     const text = "Summarize the sample notebook."
@@ -427,7 +524,7 @@ it.each(["initial model only", "later model change"])(
 )
 
 it("shows the query preview through /effort and keeps query actions out of a fresh chat", async () => {
-  const { first } = await openLocalChat(true)
+  const { first } = await openLocalChat({ query: true })
   act(() =>
     reportReady(first, {
       model: "mock-default",
@@ -464,11 +561,10 @@ it.each([
 ])(
   "does not record %s while the bridge is waiting for hello",
   async (_action, hook, asks) => {
-    const { first, reconnect } = await openLocalChat(
-      true,
-      false,
-      hook === "button-fix-query",
-    )
+    const { first, reconnect } = await openLocalChat({
+      query: true,
+      failedQuery: hook === "button-fix-query",
+    })
     const second = reconnect()
     await userEvent.click(getByHook(hook))
     const feedback = await screen.findByText(/Waiting for Mock local agent/)

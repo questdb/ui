@@ -50,6 +50,7 @@ import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import {
+  getLocalAgentChannel,
   isCurrentLocalAgentChannel,
   type LocalAgentChannel,
   type NotebookRead,
@@ -65,7 +66,6 @@ import {
   titleFromMessage,
 } from "../localAgent/priorConversation"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import { readPermissions } from "../mcp/mcpBridgeStorage"
 
 // Prepended onto every user turn. buffer_id is internal — the AI must never surface it to the user.
 export type NotebookFlowContext = {
@@ -332,7 +332,7 @@ export const hasLiveReadForModel = (
   model: string | null,
 ): boolean =>
   model !== null && isLocalAgentModel(model)
-    ? readPermissions().read
+    ? (getLocalAgentChannel()?.canRead ?? false)
     : hasLiveAiRead(settings, model)
 
 export function buildUserMessage(
@@ -478,6 +478,9 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
   } = config
 
   if (isAiAssistantError(response) && response.type === "aborted" && steered) {
+    callbacks.updateMessage(conversationId, anchorMessageId, {
+      interrupted: "replaced",
+    })
     return { success: false, error: formatErrorMessage(response) }
   }
   if (isAiAssistantError(response)) {
@@ -623,9 +626,12 @@ export async function executeAIFlow(
     config.aiAssistantSettings,
     config.settings.model,
   )
-  const readAccess: ConversationMessage["readAccess"] = canRead
-    ? "granted"
-    : "restricted"
+  // Revoking Read limits new prompts and calls, but cannot erase the
+  // agent's memory. Do not replay its later turns to a restricted model.
+  const readAccess: ConversationMessage["readAccess"] =
+    canRead || localAgentChannel?.hasReadHistory(conversationId)
+      ? "granted"
+      : "restricted"
 
   const isAgentCommand = isAgentCommandFlow(config)
   const capturedDigest = isAgentCommand
@@ -661,6 +667,7 @@ export async function executeAIFlow(
       lastUserMessage.content === userMsg.content &&
       lastAssistantMessage &&
       !lastAssistantMessage.error &&
+      !lastAssistantMessage.interrupted &&
       (canRead ||
         (lastUserMessage.readAccess === "restricted" &&
           lastAssistantMessage.readAccess === "restricted"))
@@ -1251,6 +1258,7 @@ export async function executeAIFlow(
           })
         : await runLocalAgentTurn({
             channel: localAgentChannel,
+            canRead,
             conversationId,
             userMessage: isAgentCommand
               ? userMsg.content

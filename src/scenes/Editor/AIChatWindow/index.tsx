@@ -30,6 +30,7 @@ import {
   useAIConversation,
   useActiveConversationMessages,
 } from "../../../providers/AIConversationProvider"
+import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
 import { extractErrorByQueryKey } from "../utils"
 import {
   createDetachedQueryKey,
@@ -85,7 +86,7 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
-import {} from "../../../utils/ai/settings"
+import { getAllModelOptions } from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type {
   AIFlowConfig,
@@ -266,6 +267,7 @@ const AIChatWindow: React.FC = () => {
     setStatus,
     getOperationSignal,
     canUse,
+    unavailableReason,
     hasSchemaAccess,
     currentModel,
     apiKey,
@@ -942,6 +944,29 @@ const AIChatWindow: React.FC = () => {
     }
   })
 
+  const retryDisabledReason =
+    unavailableReason ??
+    (currentModel === LOCAL_AGENT_MODEL && !localAgentTransportReady
+      ? "Waiting for your agent"
+      : undefined)
+
+  // An offline agent can leave an API model selected. Name a different
+  // destination on the button before the user sends the request there.
+  const retryLabel = (request: ConversationMessage) => {
+    if (!request.addressedToLocalAgentSessionId || !canUse) return "Retry"
+    if (currentModel === LOCAL_AGENT_MODEL) {
+      return localAgentChannel &&
+        localAgentChannel.sessionId !== request.addressedToLocalAgentSessionId
+        ? `Retry with ${localAgentChannel.info.label}`
+        : "Retry"
+    }
+    if (request.agentCommand || request.images?.length) return "Retry"
+    const model = getAllModelOptions(aiAssistantSettings).find(
+      (option) => option.value === currentModel,
+    )
+    return `Retry with ${model?.label ?? currentModel} via API`
+  }
+
   const handleRetry = async (userMessageId: string) => {
     if (!conversationId || isOperationBlocking()) return
     const active = getChatDispatchState(conversationId)
@@ -1073,13 +1098,18 @@ const AIChatWindow: React.FC = () => {
           })
         }
       }
-      // Only consume the failed turn once the retry is ready to start.
       if (!stillOwnsRetry()) return
-      removeMessages(
-        messages.slice(userMessageIndex).map((message) => message.id),
-      )
+      // Replace the failed turn only when its replacement is added. Until
+      // then it may be the only record that a restored agent had Read.
+      const replacedIds = messages
+        .slice(userMessageIndex)
+        .map((message) => message.id)
       void executeAIFlow(config, {
-        addMessage,
+        addMessage: (message) =>
+          addMessage(
+            message,
+            message.role === "user" ? replacedIds : undefined,
+          ),
         updateMessage,
         markHistorySeen,
         removeMessages,
@@ -1288,10 +1318,8 @@ const AIChatWindow: React.FC = () => {
                   onOpenInEditor={handleOpenInEditor}
                   onApplyToEditor={handleApplyToEditor}
                   onRetry={handleRetry}
-                  retryDisabled={
-                    currentModel === LOCAL_AGENT_MODEL &&
-                    !localAgentTransportReady
-                  }
+                  retryDisabledReason={retryDisabledReason}
+                  retryLabel={retryLabel}
                   onCancelQuery={handleCancelQuery}
                   runningQueryKey={runningQueryKey}
                   queryNotifications={queryNotifications}

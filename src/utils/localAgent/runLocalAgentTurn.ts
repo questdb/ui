@@ -36,6 +36,7 @@ type LocalAgentTurnParams = {
   channel: LocalAgentChannel | null
   conversationId: string
   userMessage: string
+  canRead?: boolean
   images?: AgentPromptImage[]
   notebookRead: NotebookRead | null
   setStatus: StatusCallback
@@ -299,6 +300,7 @@ export const runLocalAgentTurn = async ({
   channel,
   conversationId,
   userMessage,
+  canRead,
   images,
   notebookRead,
   setStatus,
@@ -318,6 +320,7 @@ export const runLocalAgentTurn = async ({
   const result = await channel.prompt({
     conversationId,
     text: userMessage,
+    canRead,
     images,
     notebookRead,
     signal: abortSignal,

@@ -120,7 +120,7 @@ export const ComposerControls = ({
         )}
       </Pickers>
       {/* An agent shows how full its context is; an API model, the tokens
-          the chat spent on the user's key. */}
+          reported for completed answers. */}
       {model.usesAgent
         ? contextUsage && <ContextUsage usage={contextUsage} />
         : chatTokens && <TokenUsage usage={chatTokens} />}

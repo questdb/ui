@@ -45,9 +45,12 @@ describe("a finished answer", () => {
     expect(copyToClipboard).toHaveBeenCalledWith(
       "Use `SAMPLE BY 1h` to bucket trades by hour.",
     )
-    // The tokens the chat spent show beside the assistant settings
+    // The counter reports completed answers, not all provider spending.
     expect(getByHook("chat-token-usage")).toHaveTextContent(
       /^[\d.]+K?\/[\d.]+K?$/,
+    )
+    expect(getByHook("chat-token-usage")).toHaveAccessibleName(
+      /for completed answers/,
     )
     expect(getByHook("chat-response-metadata")).not.toHaveTextContent(
       /\d+\/\d+/,

@@ -821,9 +821,10 @@ export const AIConversationProvider: React.FC<{
       }
 
       try {
+        let outgoing = activeConversationMessagesRef.current
         if (prevId && prevId !== conversationId) {
           const prevMeta = conversationMetas.get(prevId)
-          const empty = activeConversationMessagesRef.current.length === 0
+          const empty = outgoing.length === 0
           if (prevMeta && empty && !pendingSubmissions.current.has(prevId)) {
             await aiConversationStore.deleteConversation(prevId, {
               onlyIfEmpty: true,
@@ -833,11 +834,21 @@ export const AIConversationProvider: React.FC<{
           }
         }
 
-        if (loadMessages && conversationId !== prevId) {
-          const msgs = await aiConversationStore.getMessages(conversationId)
-          showConversationMessages(conversationId, msgs)
-        } else if (!loadMessages) {
-          showConversationMessages(conversationId, [])
+        if (!loadMessages || conversationId !== prevId) {
+          const messages = loadMessages
+            ? await aiConversationStore.getMessages(conversationId)
+            : []
+          // The bridge can acknowledge a stopped prompt during either await.
+          // Save its history mark before replacing the outgoing transcript.
+          while (
+            prevId &&
+            prevId !== conversationId &&
+            outgoing !== activeConversationMessagesRef.current
+          ) {
+            outgoing = activeConversationMessagesRef.current
+            await persistMessages(prevId, false)
+          }
+          showConversationMessages(conversationId, messages)
         }
 
         activeConversationIdRef.current = conversationId

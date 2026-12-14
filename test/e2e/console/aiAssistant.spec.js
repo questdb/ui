@@ -837,13 +837,14 @@ describe("ai assistant", () => {
         .should("be.visible")
         .should("contain", assistantResponse)
 
-      // Then both validations and the suggestion contribute to the tokens
-      // the chat spent, beside the assistant settings
+      // Both validations and the suggestion contribute to the completed answer.
       cy.getByDataHook("chat-token-usage")
         .should("be.visible")
         .should("contain", "500/250")
         .realHover()
-      cy.contains("Input/output tokens spent").should("be.visible")
+      cy.contains("Input/output tokens for completed answers").should(
+        "be.visible",
+      )
     })
   })
 

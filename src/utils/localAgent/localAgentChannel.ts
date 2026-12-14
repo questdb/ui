@@ -55,6 +55,8 @@ export type LocalAgentUpdate =
 export type LocalAgentPrompt = {
   conversationId: string
   text: string
+  // Read when the console prepared the prompt, before any wait for Stop.
+  canRead?: boolean
   images?: AgentPromptImage[]
   notebookRead: NotebookRead | null
   signal?: AbortSignal
@@ -100,6 +102,8 @@ export type LocalAgentSnapshot = {
 
 export type LocalAgentChannelOptions = {
   info: AgentInfo
+  canRead?: () => boolean
+  hasSavedReadHistory?: (conversationId: string) => boolean
   onNotebookRead: (conversationId: string, read: NotebookRead) => void
 }
 
@@ -110,6 +114,7 @@ export type ToolRequestTurn =
   | { stopped: true }
   | {
       stopped: false
+      canRead: boolean
       setStatus: StatusCallback
       signal: AbortSignal
       onSuggestedQuery?: (sql: string) => void
@@ -125,6 +130,7 @@ type StoppedTurn = {
 
 type PendingTurn = {
   turnId: string
+  canRead: boolean
   accept: () => void
   onUpdate: LocalAgentPrompt["onUpdate"]
   onToolStatus: StatusCallback
@@ -142,6 +148,8 @@ export class LocalAgentChannel {
   // An opaque history marker for this channel's lifetime, including reconnects.
   readonly sessionId = crypto.randomUUID()
   private turns = new Map<string, PendingTurn>()
+  // The agent retains its context per conversation, even after Read is revoked.
+  private conversationsWithRead = new Set<string>()
   // Turns the user stopped that the agent has not ended yet. The local Stop
   // grace can expire before the bridge sees the cancel, and the bridge keeps
   // running the stopped turn, rejecting the next prompt, until it ends.
@@ -176,6 +184,17 @@ export class LocalAgentChannel {
     return this.options.info
   }
 
+  get canRead(): boolean {
+    return this.options.canRead?.() ?? false
+  }
+
+  hasReadHistory(conversationId: string): boolean {
+    return (
+      this.conversationsWithRead.has(conversationId) ||
+      this.options.hasSavedReadHistory?.(conversationId) === true
+    )
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => {
@@ -196,6 +215,7 @@ export class LocalAgentChannel {
   prompt({
     conversationId,
     text,
+    canRead = this.canRead,
     images = [],
     notebookRead,
     signal,
@@ -220,6 +240,7 @@ export class LocalAgentChannel {
           this.prompt({
             conversationId,
             text,
+            canRead,
             images,
             notebookRead,
             signal,
@@ -229,6 +250,14 @@ export class LocalAgentChannel {
             onSuggestedQuery,
           }),
         )
+    }
+    // The prompt may already contain diagnostics or privileged history.
+    if (canRead && !this.canRead) {
+      return Promise.resolve({
+        outcome: "failed",
+        error:
+          "Read permission changed. Retry to send without the earlier context.",
+      })
     }
     const turnId = crypto.randomUUID()
     const sent = this.client.sendAgentMessage({
@@ -242,6 +271,7 @@ export class LocalAgentChannel {
       ],
     })
     if (!sent) return Promise.resolve(connectionLost(this.options.info.label))
+    if (canRead) this.conversationsWithRead.add(conversationId)
     if (notebookRead) this.options.onNotebookRead(conversationId, notebookRead)
     // Once the new prompt is written, no subsequent reconnect may send its
     // predecessor's cancel. Messages without a turn ID stay the stopped
@@ -275,6 +305,7 @@ export class LocalAgentChannel {
       }
       const turn: PendingTurn = {
         turnId,
+        canRead,
         accept,
         onUpdate,
         onToolStatus,
@@ -328,7 +359,7 @@ export class LocalAgentChannel {
   }
 
   // Capture the exact turn at receipt, not when the tool eventually reports
-  // progress. Ownership is for status and cancellation, not authorization.
+  // progress. Its Read ceiling can only narrow the bridge's live permissions.
   captureToolRequest(
     client: MCPBridgeClient,
     conversationId: string,
@@ -356,6 +387,7 @@ export class LocalAgentChannel {
     // later calls of the turn are refused above.
     return {
       stopped: false,
+      canRead: turn.canRead,
       setStatus,
       signal: turn.toolSignal,
       ...(onSuggestedQuery && {

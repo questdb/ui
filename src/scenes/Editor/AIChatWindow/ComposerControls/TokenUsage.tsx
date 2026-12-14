@@ -25,16 +25,18 @@ const Root = styled.span`
   }
 `
 
-// The input and output tokens the chat's answers spent, on the user's own
-// API key.
+// Only completed answers report usage, not cancelled turns or helper requests.
 export const TokenUsage = ({ usage }: { usage: TokenUsageCounts }) => {
   const input = formatTokenCount(usage.inputTokens)
   const output = formatTokenCount(usage.outputTokens)
   return (
-    <Tooltip content="Input/output tokens spent" placement="top">
+    <Tooltip
+      content="Input/output tokens for completed answers"
+      placement="top"
+    >
       <Root
         tabIndex={0}
-        aria-label={`${input} input and ${output} output tokens spent`}
+        aria-label={`${input} input and ${output} output tokens for completed answers`}
         data-hook="chat-token-usage"
       >
         <GaugeIcon size={14} aria-hidden="true" />

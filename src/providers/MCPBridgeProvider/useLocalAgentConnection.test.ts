@@ -10,6 +10,7 @@ import type {
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import { withLocalAgentPreferences } from "../../utils/localAgent/localAgentSettings"
 import { DEFAULT_AI_ASSISTANT_SETTINGS } from "../LocalStorageProvider"
+import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
 import { useLocalAgentConnection } from "./useLocalAgentConnection"
 
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
@@ -20,8 +21,15 @@ const attachBridge = () => {
     "agent",
     { model: "model-a" },
   )
+  const getPermissions = () => DEFAULT_GRANTED
+  const hasSavedReadHistory = () => false
   const hook = renderHook(
-    (settings) => useLocalAgentConnection({ aiAssistantSettings: settings }),
+    (settings) =>
+      useLocalAgentConnection({
+        aiAssistantSettings: settings,
+        getPermissions,
+        hasSavedReadHistory,
+      }),
     { initialProps: initial },
   )
   const sent: AgentInboundMessage[] = []
