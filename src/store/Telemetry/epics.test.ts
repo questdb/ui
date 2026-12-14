@@ -35,7 +35,8 @@ vi.mock("../../utils/questdb/queryClient", () => ({
   questClient: { queryRaw: mockQueryRaw, query: mockQuery },
 }))
 
-vi.mock("../../utils/questdb", () => ({
+vi.mock("../../utils/questdb", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   Client: vi.fn().mockImplementation(() => ({
     queryRaw: mockQueryRaw,
     query: vi.fn(),

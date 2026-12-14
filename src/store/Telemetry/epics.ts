@@ -28,23 +28,12 @@ import {
   map,
   switchMap,
   withLatestFrom,
-  retryWhen,
+  retry,
   tap,
   catchError,
-  scan,
-  delayWhen,
   takeUntil,
 } from "rxjs/operators"
-import {
-  defer,
-  EMPTY,
-  from,
-  NEVER,
-  of,
-  timer,
-  throwError,
-  Observable,
-} from "rxjs"
+import { defer, EMPTY, from, NEVER, of, timer, Observable } from "rxjs"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { isSessionEnded } from "../../modules/OAuth2/session"
 
@@ -65,6 +54,7 @@ import {
   StoreShape,
   TelemetryAction,
   TelemetryAT,
+  TelemetryConfigShape,
 } from "../../types"
 
 import { fromFetch } from "../../utils"
@@ -77,7 +67,7 @@ import {
 
 import {
   queryTelemetryConfig,
-  readTelemetryConsent,
+  readTelemetryConfig,
   TELEMETRY_QUERY_OPTIONS,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "../../utils/telemetryQueries"
@@ -119,8 +109,7 @@ export const getLatestTelemetryTimestamp: Epic<
       return getTelemetryTimestamp(serverInfo).pipe(takeUntil(sessionEnded$))
     }),
     map((response) => {
-      // Start the loop even if fetching remote config fails.
-      // startTelemetry will handle missing lastUpdated by scheduling next check.
+      // The reducer supplies a default cursor if /config has no history.
       return actions.telemetry.setRemoteConfig(
         response.error ? {} : response.data,
       )
@@ -131,7 +120,7 @@ const singleLine = (query: string) => query.replace(/\s+/g, " ").trim()
 
 const newestUsageRowQuery = (since: string) =>
   singleLine(`
-    SELECT cast(max(created) as long) FROM (
+    SELECT max(created) FROM (
       SELECT max(created) created FROM ${TelemetryTable.MAIN}
       WHERE created > '${since}'
       UNION ALL
@@ -174,36 +163,69 @@ const usageQuery = (since: string, until: string) => {
   `)
 }
 
-// A batch ends at the newest row of both tables, read before the batch, so
-// that the next batch, which starts after it, sends each row once.
-const readBatchEnd = async (since: string) => {
-  const result = await quest.queryRaw(
+const readUsageBatch = async (lastUpdated?: string) => {
+  if (!lastUpdated) return { type: "skip" as const }
+
+  const config = await readTelemetryConfig(quest)
+  if (!config) return { type: "skip" as const }
+  if (!config.enabled) return { type: "stop" as const }
+
+  // The last upload row can be a WAL hour bucket. Use the newest source
+  // TIMESTAMP instead, keeping all six fractional digits without a JS Date.
+  const since = QuestDB.escapeSqlLiteral(lastUpdated)
+  const latest = await quest.queryRaw(
     newestUsageRowQuery(since),
     TELEMETRY_QUERY_OPTIONS,
   )
-  const newestMicros =
-    result.type === QuestDB.Type.DQL ? result.dataset[0]?.[0] : null
-  if (newestMicros == null) return undefined
-  // /exec returns the long microseconds as a string for the console. Rounded
-  // down, the rest of that millisecond goes to the next batch.
-  return new Date(Math.floor(Number(newestMicros) / 1000)).toISOString()
-}
+  const until = latest.type === QuestDB.Type.DQL ? latest.dataset[0]?.[0] : null
+  if (typeof until !== "string") return { type: "skip" as const }
 
-const readUsageBatch = async (since: string) => {
-  const consent = await readTelemetryConsent(quest)
-  if (consent.status === "withdrawn") return { type: "stop" as const }
-  if (consent.status === "unknown") return { type: "skip" as const }
-  const until = await readBatchEnd(since)
-  if (!until) return { type: "skip" as const }
   const result = await quest.queryRaw(
-    usageQuery(since, until),
+    usageQuery(since, QuestDB.escapeSqlLiteral(until)),
     TELEMETRY_QUERY_OPTIONS,
   )
   if (result.type !== QuestDB.Type.DQL || result.count === 0) {
     return { type: "skip" as const }
   }
-  return { type: "send" as const, config: consent.config, result, until }
+  return { type: "send" as const, config, result, until }
 }
+
+const sendUsage = (
+  { id, version, os, package: pkg }: TelemetryConfigShape,
+  { columns, dataset }: Pick<QuestDB.RawDqlResult, "columns" | "dataset">,
+) =>
+  defer(() =>
+    fromFetch<{ _: void }>(
+      `${API}/add`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          columns,
+          dataset,
+          id,
+          version,
+          os,
+          package: pkg,
+        }),
+      },
+      false,
+    ),
+  ).pipe(
+    tap((response) => {
+      if (response.error) throw new Error("Telemetry request failed")
+    }),
+    retry({
+      count: MAX_RETRIES,
+      delay: (_, attempt) =>
+        timer(
+          Math.min(
+            RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+            RETRY_MAX_DELAY_MS,
+          ),
+        ),
+    }),
+  )
 
 export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
@@ -216,86 +238,25 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
     withLatestFrom(state$),
     switchMap(([_, state]) => {
       const remoteConfig = selectors.telemetry.getRemoteConfig(state)
-
-      if (!remoteConfig?.lastUpdated) {
-        // No lastUpdated yet, schedule next check in 1 hour
-        return of({ type: "skip" as const, remoteConfig })
-      }
-
-      const since = new Date(remoteConfig.lastUpdated).toISOString()
-      return from(readUsageBatch(since)).pipe(
-        map((batch) => ({ ...batch, remoteConfig })),
-        // Keep the root listener alive for a later login, but stop the old
-        // session's loop on authentication failure. Transient failures retry.
+      return from(readUsageBatch(remoteConfig?.lastUpdated)).pipe(
+        switchMap((batch) => {
+          if (batch.type === "stop") return EMPTY
+          if (batch.type === "skip") return of(remoteConfig)
+          return sendUsage(batch.config, batch.result).pipe(
+            map(() => ({ ...remoteConfig, lastUpdated: batch.until })),
+          )
+        }),
+        // On transient failures retry next hour from the same cursor.
         catchError((error: unknown) =>
           error &&
           typeof error === "object" &&
           (("status" in error && error.status === 401) || isSessionEnded(error))
-            ? of({ type: "stop" as const })
-            : of({ type: "skip" as const, remoteConfig }),
+            ? EMPTY
+            : of(remoteConfig),
         ),
-        takeUntil(sessionEnded$),
-      )
-    }),
-    switchMap((payload) => {
-      if (payload.type === "stop") return EMPTY
-
-      if (payload.type === "skip") {
-        return of(null).pipe(
-          delay(TELEMETRY_INTERVAL_MS),
-          takeUntil(sessionEnded$),
-          map(() =>
-            actions.telemetry.setRemoteConfig(payload.remoteConfig ?? {}),
-          ),
-        )
-      }
-
-      const { config, result, until, remoteConfig } = payload
-      return defer(() =>
-        fromFetch<{ _: void }>(
-          `${API}/add`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              columns: result.columns,
-              dataset: result.dataset,
-              id: config.id,
-              version: config.version,
-              os: config.os,
-              package: config.package,
-            }),
-          },
-          false,
-        ),
-      ).pipe(
-        tap((response) => {
-          if (response.error) {
-            throw new Error("Telemetry request failed")
-          }
-        }),
-        retryWhen((errors) =>
-          errors.pipe(
-            scan((retryCount) => retryCount + 1, 0),
-            delayWhen((retryCount) => {
-              if (retryCount > MAX_RETRIES) {
-                return throwError(() => new Error("Max retries exceeded"))
-              }
-              const delayMs = Math.min(
-                RETRY_BASE_DELAY_MS * Math.pow(2, retryCount - 1),
-                RETRY_MAX_DELAY_MS,
-              )
-              return timer(delayMs)
-            }),
-          ),
-        ),
-        map(() => ({ ...remoteConfig, lastUpdated: until })),
-        catchError(() => of(remoteConfig)),
         delay(TELEMETRY_INTERVAL_MS),
         takeUntil(sessionEnded$),
-        map((cfg) => actions.telemetry.setRemoteConfig(cfg)),
+        map((cfg) => actions.telemetry.setRemoteConfig(cfg ?? {})),
       )
     }),
   )

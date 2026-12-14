@@ -5,10 +5,7 @@ const API: string =
   (import.meta.env.VITE_TELEMETRY_DEV as string) || DEFAULT_API
 import { StoreKey } from "../../utils/localStorage/types"
 import { questClient } from "../../utils/questdb/queryClient"
-import {
-  readTelemetryConsent,
-  type TelemetryConsent,
-} from "../../utils/telemetryQueries"
+import { readTelemetryConfig } from "../../utils/telemetryQueries"
 import * as telemetryDb from "./db"
 import type { TelemetryConfigShape } from "../../store/Telemetry/types"
 
@@ -105,19 +102,11 @@ let backoff = async (attempt: number): Promise<void> => {
   await new Promise((r) => setTimeout(r, delay))
 }
 
-const readConsentStatus = async (): Promise<TelemetryConsent["status"]> => {
-  try {
-    return (await readTelemetryConsent(questClient)).status
-  } catch {
-    return "unknown"
-  }
-}
-
 let stopped = false
 let ongoing = false
 let checkAttempt = 0
 let sendAttempt = 0
-let onConsentWithdrawn = () => stopPipeline()
+let onDisabled = () => stopPipeline()
 
 const run = async (): Promise<void> => {
   if (!config?.id || ongoing) return
@@ -129,12 +118,14 @@ const run = async (): Promise<void> => {
     const attempt = Math.max(checkAttempt, sendAttempt)
     await backoff(attempt)
 
-    const consentStatus = await readConsentStatus()
-    if (consentStatus === "withdrawn") {
-      onConsentWithdrawn()
+    const current = await readTelemetryConfig(questClient).catch(
+      () => undefined,
+    )
+    if (stopped || !current) break
+    if (!current.enabled) {
+      onDisabled()
       break
     }
-    if (consentStatus === "unknown" || stopped) break
 
     let cursor: number | null = null
     try {
@@ -181,10 +172,10 @@ const run = async (): Promise<void> => {
 
 export const startPipeline = (
   telemetryConfig: TelemetryConfigShape,
-  handlers: { onConsentWithdrawn: () => void },
+  stopTracking: () => void,
 ): void => {
   config = telemetryConfig
-  onConsentWithdrawn = handlers.onConsentWithdrawn
+  onDisabled = stopTracking
   stopped = false
   ongoing = false
   checkAttempt = 0

@@ -29,20 +29,8 @@ export const queryTelemetryConfig = (
     options,
   )
 
-// The server records telemetry.enabled at startup, so a running console reads
-// it again before each upload: an operator may restart with telemetry off.
-export const readTelemetryConsent = async (
-  quest: Pick<Client, "query">,
-): Promise<TelemetryConsent> => {
+// Recheck before uploading: the server may have restarted with telemetry off.
+export const readTelemetryConfig = async (quest: Pick<Client, "query">) => {
   const result = await queryTelemetryConfig(quest)
-  const config = result.type === Type.DQL ? result.data[0] : undefined
-  if (!config) return { status: "unknown" }
-  return config.enabled
-    ? { status: "granted", config }
-    : { status: "withdrawn" }
+  return result.type === Type.DQL ? result.data[0] : undefined
 }
-
-export type TelemetryConsent =
-  | { status: "granted"; config: TelemetryConfigShape }
-  | { status: "withdrawn" }
-  | { status: "unknown" }
