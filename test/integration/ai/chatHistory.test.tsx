@@ -15,6 +15,8 @@ import { describe, expect, it } from "vitest"
 import { fireEvent, waitFor, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { db } from "../../../src/store/db"
+import { aiConversationStore } from "../../../src/store/aiConversations"
+import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import {
   AIOperationStatus,
   type OperationHistory,
@@ -185,6 +187,65 @@ describe("chat history", () => {
     expect(history).toContain(userImage)
     expect(history).toContain("Here is [image: preview]")
     expect(history).not.toContain(assistantImage)
+  })
+
+  it("keeps the saved chart when an API follow-up compacts agent history", async () => {
+    // Given a saved chart and enough history to trigger the 50k token threshold
+    const provider = "openai-chat-completions"
+    const settings = JSON.parse(
+      fixtures.getCustomProviderConfiguredSettings({ contextWindow: 100_000 })[
+        "ai.assistant.settings"
+      ],
+    ) as AiAssistantSettings
+    settings.providers["test-provider"]!.read = true
+    const src = "data:image/png;base64,iVBORw0KGgo="
+    const chart = `![Hourly trades](${src})`
+    const { id } = await seedChat("Trades", {
+      messages: [
+        {
+          id: "user",
+          role: "user",
+          content: "Chart these trades: " + "12:00,100 ".repeat(18_000),
+          timestamp: 1,
+        },
+        { id: "chart", role: "assistant", content: chart, timestamp: 2 },
+      ],
+    })
+    const server = chatServer(provider, [
+      fixtures.createFinalResponse(provider, "Chart summary"),
+      fixtures.createFinalResponse(provider, "Noon."),
+    ])
+    const view = renderChat(provider, undefined, settings)
+    await openChat()
+
+    // When the model summarizes the chat and the reply is saved
+    await sendMessage("Which hour had the most trades?")
+    await waitFor(async () => {
+      expect((await aiConversationStore.getMessages(id)).at(-1)?.content).toBe(
+        "Noon.",
+      )
+    })
+    view.unmount()
+
+    // Then only the provider sees the placeholder, even after a reload
+    const history = JSON.stringify(server.requests[0].body.messages)
+    expect(history).toContain("[image: Hourly trades]")
+    expect(history).not.toContain(src)
+    expect(JSON.stringify(server.requests[1].body.messages)).toContain(
+      "Chart summary",
+    )
+    db.close()
+    await db.open()
+    const saved = await aiConversationStore.getMessages(id)
+    expect(saved.find((m) => m.id === "chart")).toMatchObject({
+      content: chart,
+      isCompacted: true,
+    })
+    renderChat(provider, undefined, settings)
+    await openChat()
+    expect(
+      await screen.findByRole("img", { name: "Hourly trades" }),
+    ).toHaveAttribute("src", src)
   })
 
   it("filters stored conversations and handles clear and Escape without closing too early", async () => {

@@ -3,6 +3,7 @@ import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
 import {
   createModelToolsClient,
   type ModelToolsClient,
@@ -474,16 +475,21 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           results: ["success", "ERROR: boom", "cancelled"],
         }),
     })
+    const status = vi.fn(noopStatus)
     // When the agent adds a cell and runs it
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1; SELECT bad; SELECT 2", run: true },
       makeClient(),
-      noopStatus,
+      status,
       ALL_GRANTED,
       dqlValidator,
     )
     // Then the run is auto-run gated and every query status is reported
+    expect(status).toHaveBeenLastCalledWith(
+      AIOperationStatus.RunningCell,
+      expect.objectContaining({ failed: "ERROR: boom" }),
+    )
     expect(runCell).toHaveBeenCalledWith(
       expect.any(String),
       undefined,
@@ -524,16 +530,25 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           results: ["ERROR: syntax"],
         }),
     })
+    const status = vi.fn(noopStatus)
     // When the agent runs the cell
     const res = await dispatchTool(
       "run_cell",
       { buffer_id: 1, cell_id: "c" },
       makeClient(),
-      noopStatus,
+      status,
       ALL_GRANTED,
       dqlValidator,
     )
-    // Then the response is the explicit per-query shape
+    // Then the step fails but the agent still receives the per-query result
+    expect(status).toHaveBeenLastCalledWith(
+      AIOperationStatus.RunningCell,
+      expect.objectContaining({
+        cellId: "c",
+        failed: "ERROR: syntax",
+      }),
+    )
+    expect(res.is_error).not.toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed).toEqual({
       success: false,

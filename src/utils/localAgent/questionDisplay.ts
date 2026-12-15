@@ -1,5 +1,8 @@
-import type { AgentQuestionField, AgentQuestionMessage } from "./protocol"
-import { ownValue } from "../ownValue"
+import {
+  answerValues,
+  type AgentQuestionField,
+  type AgentQuestionMessage,
+} from "./protocol"
 
 export type QuestionView = {
   // The question to show.
@@ -45,16 +48,9 @@ export const answerSummary = (
   field: AgentQuestionField,
   answers: Record<string, string | string[]>,
 ): string | null => {
-  const listOf = (id: string | null) => {
-    if (!id) return []
-    const answer = ownValue(answers, id)
-    return (Array.isArray(answer) ? answer : [answer ?? ""]).filter(
-      (value) => value.trim() !== "",
-    )
-  }
-  if (field.kind === "text") return listOf(field.id).join(", ") || null
+  const values = answerValues(answers, field.id)
+  if (field.kind === "text") return values.join(", ") || null
   // In the options' order, whatever order they were picked in.
-  const values = listOf(field.id)
   const picked = [
     ...field.options
       .filter((option) => values.includes(option.value))
@@ -63,6 +59,9 @@ export const answerSummary = (
       (value) => !field.options.some((option) => option.value === value),
     ),
   ]
-  const parts = [...picked, ...listOf(field.otherFieldId).map((s) => s.trim())]
+  const parts = [
+    ...picked,
+    ...answerValues(answers, field.otherFieldId).map((s) => s.trim()),
+  ]
   return parts.length > 0 ? parts.join(", ") : null
 }

@@ -400,6 +400,9 @@ type ResponseBuilders = {
   ) => boolean
   getOpenAIConfiguredSettings: () => Record<string, string>
   getAnthropicConfiguredSettings: () => Record<string, string>
+  getCustomProviderConfiguredSettings: (config: {
+    contextWindow: number
+  }) => Record<string, string>
 }
 export const fixtures = createRequire(import.meta.url)(
   "../../../e2e/utils/aiAssistant.js",

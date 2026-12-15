@@ -78,6 +78,25 @@ const renderCard = (
 }
 
 describe("QuestionCard", () => {
+  it("leaves an unsafe integer editable and sends the corrected value", async () => {
+    // Given an optional integer still needs to be exact when supplied
+    const { onAnswer } = renderCard(
+      question([{ ...label, required: false, numericType: "integer" }]),
+    )
+    const input = screen.getByRole("textbox")
+
+    // When the value would be rounded by JavaScript
+    await userEvent.type(input, "9007199254740993{Enter}")
+
+    // Then neither Enter nor Send can submit it
+    expect(onAnswer).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled()
+    expect(screen.getByRole("alert")).toHaveTextContent("9007199254740991")
+    await userEvent.clear(input)
+    await userEvent.type(input, "9007199254740991{Enter}")
+    expect(onAnswer).toHaveBeenCalledWith({ label: "9007199254740991" })
+  })
+
   it("answers a single question with one click", async () => {
     // Given
     const { onAnswer } = renderCard(question([database]))

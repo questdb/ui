@@ -10,24 +10,23 @@ import { CheckIcon, PencilSimpleIcon } from "@phosphor-icons/react"
 import { Button, ButtonBase } from "../../../components"
 import { AIStopButton } from "../../../components/AIStopButton"
 import { Input } from "../../../components/Input"
-import type {
-  AgentQuestionField,
-  AgentQuestionMessage,
+import {
+  answerValues,
+  questionAnswerError,
+  type AgentQuestionField,
+  type AgentQuestionMessage,
 } from "../../../utils/localAgent/protocol"
 import {
   answerSummary,
   questionViews,
 } from "../../../utils/localAgent/questionDisplay"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
-import { ownValue } from "../../../utils/ownValue"
 import { focusWithinChat } from "./focusWithinChat"
 import {
   escapeClaimOf,
   useDrawerEscape,
 } from "../../../components/Drawer/escapeClaim"
 
-// By the agent's field ids, which may be any name, like "constructor": read
-// with ownValue and set with withAnswer.
 type Answers = Record<string, string | string[]>
 
 type QuestionDraft = {
@@ -267,11 +266,6 @@ const KeyHint = styled.span`
   color: ${({ theme }) => theme.color.contentMuted};
 `
 
-const valuesOf = (answer: string | string[] | undefined): string[] =>
-  (Array.isArray(answer) ? answer : [answer ?? ""]).filter(
-    (value) => value.trim() !== "",
-  )
-
 // The answers with one set, or removed for null. The computed key keeps an id
 // like "__proto__" an own property; assigning it would set the prototype.
 const withAnswer = (
@@ -286,7 +280,7 @@ const withAnswer = (
 }
 
 const isAnswered = (field: AgentQuestionField, answers: Answers): boolean =>
-  answerSummary(field, answers) !== null
+  answerSummary(field, answers) !== null && !questionAnswerError(field, answers)
 
 type QuestionCardProps = {
   agentLabel: string
@@ -342,12 +336,15 @@ export const QuestionCard = ({
   const draft =
     field?.kind === "choice" && field.otherFieldId
       ? (customDrafts.get(field.id) ??
-        valuesOf(ownValue(answers, field.otherFieldId))[0] ??
+        answerValues(answers, field.otherFieldId)[0] ??
         "")
       : ""
-  const canSend = fields.every(
-    (candidate) => !candidate.required || isAnswered(candidate, answers),
-  )
+  const canSend = (values: Answers) =>
+    fields.every((candidate) => !questionAnswerError(candidate, values))
+  const inputError =
+    field?.kind === "text" && answerSummary(field, answers)
+      ? questionAnswerError(field, answers)
+      : null
 
   useEffect(() => {
     focusWithinChat(headingRef.current)
@@ -387,7 +384,7 @@ export const QuestionCard = ({
   // single question is sent right away.
   const moveOn = (next: Answers) => {
     if (single) {
-      if (fields.every((f) => !f.required || isAnswered(f, next))) finish(next)
+      if (canSend(next)) finish(next)
       return
     }
     goTo(tab + 1, true)
@@ -407,7 +404,7 @@ export const QuestionCard = ({
   const pick = (target: AgentQuestionField, value: string) => {
     if (target.kind !== "choice") return
     if (target.multiple) {
-      const picked = valuesOf(ownValue(answers, target.id))
+      const picked = answerValues(answers, target.id)
       setAnswer(
         target.id,
         picked.includes(value)
@@ -444,6 +441,7 @@ export const QuestionCard = ({
   }
 
   const next = () => {
+    if (inputError) return
     moveOn(editing && field ? commitOwnAnswer(field) : answers)
   }
 
@@ -480,10 +478,8 @@ export const QuestionCard = ({
   const renderChoice = (
     target: Extract<AgentQuestionField, { kind: "choice" }>,
   ) => {
-    const picked = valuesOf(ownValue(answers, target.id))
-    const own = target.otherFieldId
-      ? (valuesOf(ownValue(answers, target.otherFieldId))[0] ?? "")
-      : ""
+    const picked = answerValues(answers, target.id)
+    const own = answerValues(answers, target.otherFieldId)[0] ?? ""
     return (
       <Options
         role={target.multiple ? "group" : "radiogroup"}
@@ -649,6 +645,9 @@ export const QuestionCard = ({
           <Review>
             {fields.map((candidate, index) => {
               const summary = answerSummary(candidate, answers)
+              const error = summary
+                ? questionAnswerError(candidate, answers)
+                : null
               return (
                 <ReviewItem
                   key={candidate.id}
@@ -657,8 +656,8 @@ export const QuestionCard = ({
                   data-hook="chat-question-review-item"
                 >
                   <ReviewQuestion>{views[index].text}</ReviewQuestion>
-                  <ReviewAnswer $missing={!summary}>
-                    {summary ?? "Not answered"}
+                  <ReviewAnswer $missing={!summary || !!error}>
+                    {error ?? summary ?? "Not answered"}
                   </ReviewAnswer>
                 </ReviewItem>
               )
@@ -682,7 +681,7 @@ export const QuestionCard = ({
               ) : (
                 <Input
                   ref={textAnswerRef}
-                  value={valuesOf(ownValue(answers, field.id))[0] ?? ""}
+                  value={answerValues(answers, field.id)[0] ?? ""}
                   onChange={(event) =>
                     setAnswer(field.id, event.target.value || null)
                   }
@@ -693,6 +692,7 @@ export const QuestionCard = ({
                     }
                   }}
                   placeholder="Type your answer"
+                  aria-invalid={!!inputError}
                   aria-label={views[tab].text}
                   disabled={answered}
                   data-hook="chat-question-text-answer"
@@ -702,6 +702,7 @@ export const QuestionCard = ({
           )
         )}
 
+        {inputError && <SendError role="alert">{inputError}</SendError>}
         {sendFailed && <AnswerSendError />}
       </QuestionBody>
       <Footer>
@@ -709,7 +710,7 @@ export const QuestionCard = ({
           <Button
             size="sm"
             variant="primary"
-            disabled={answered || !canSend}
+            disabled={answered || !canSend(answers)}
             onClick={() => finish(answers)}
             data-hook="chat-question-send"
           >
@@ -726,7 +727,8 @@ export const QuestionCard = ({
                 field?.kind === "choice" &&
                 !field.multiple &&
                 !hasCustomDraft) ||
-              (single && !canSend && !hasCustomDraft)
+              !!inputError ||
+              (single && !canSend(answers) && !hasCustomDraft)
             }
             onClick={next}
             data-hook="chat-question-next"

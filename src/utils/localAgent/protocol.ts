@@ -200,10 +200,64 @@ export type AgentQuestionField =
   | {
       id: string
       kind: "text"
+      numericType?: "integer" | "number"
       title: string | null
       prompt: string | null
       required: boolean
     }
+
+// The console and bridge must agree on what can be sent as a JSON number.
+export const numericAnswer = (
+  type: "integer" | "number",
+  text: string,
+): number | null => {
+  const value = text.trim()
+  if (!value) return null
+  const number = Number(value)
+  if (type === "integer") {
+    return /^[+-]?\d+$/.test(value) && Number.isSafeInteger(number)
+      ? number
+      : null
+  }
+  return Number.isFinite(number) ? number : null
+}
+
+// Field IDs come from the agent and may be names like "constructor".
+export const answerValues = (
+  answers: Record<string, string | string[]>,
+  id: string | null,
+): string[] => {
+  if (id === null || !Object.prototype.hasOwnProperty.call(answers, id))
+    return []
+  const answer = answers[id]
+  return (Array.isArray(answer) ? answer : [answer]).filter(
+    (value) => value.trim() !== "",
+  )
+}
+
+export const questionAnswerError = (
+  field: AgentQuestionField,
+  answers: Record<string, string | string[]>,
+): string | null => {
+  const supplied = answerValues(answers, field.id)
+  if (!supplied.length) {
+    const own =
+      field.kind === "choice" &&
+      answerValues(answers, field.otherFieldId).length > 0
+    return field.required && !own ? "This question requires an answer." : null
+  }
+  if (
+    field.kind === "text" &&
+    field.numericType &&
+    (supplied.length !== 1 ||
+      numericAnswer(field.numericType, supplied[0]) === null)
+  ) {
+    return field.numericType === "integer"
+      ? "Enter a whole number between -9007199254740991 and 9007199254740991."
+      : "Enter a valid number."
+  }
+  return null
+}
 
 // A question the agent asks the user in the middle of a turn, like which of a
 // few options to take. The agent's tools are approved without asking.

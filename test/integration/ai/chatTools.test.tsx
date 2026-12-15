@@ -208,38 +208,52 @@ const pauseBeforeEvent = (
   return { response: { ...response, body: stream }, release: pause.release }
 }
 
-it("keeps every Anthropic text block in the completed and saved reply", async () => {
-  // Given a response split across two text blocks
-  const reply = pauseBeforeEvent(
-    "message_delta",
-    fixtures.createResponse("anthropic", {
-      id: "msg_blocks",
-      model: "claude-sonnet-4-5",
-      content: [
-        { type: "text", text: "Count the rows." },
-        { type: "text", text: " Then group by day." },
-      ],
-    }),
-  )
-  chatServer("anthropic", [reply.response])
-  renderChat("anthropic")
-  await openChat()
+it.each(["anthropic", "openai"] as const)(
+  "keeps every %s text block in the completed and saved reply",
+  async (provider) => {
+    // Given a response split across text blocks and, for OpenAI, messages
+    const parts = ["Count the rows.", " Then group by day.", " Compare totals."]
+    const answer = parts.join("")
+    const reply =
+      provider === "anthropic"
+        ? pauseBeforeEvent(
+            "message_delta",
+            fixtures.createResponse(provider, {
+              id: "msg_blocks",
+              model: "claude-sonnet-4-5",
+              content: parts.map((text) => ({ type: "text", text })),
+            }),
+          )
+        : pauseBeforeEvent(
+            "response.completed",
+            fixtures.createResponse(provider, {
+              output: [parts.slice(0, 2), parts.slice(2)].map((texts) => ({
+                type: "message",
+                role: "assistant",
+                content: texts.map((text) => ({ type: "output_text", text })),
+              })),
+              output_text: answer,
+            }),
+          )
+    chatServer(provider, [reply.response])
+    renderChat(provider)
+    await openChat()
 
-  // When the whole answer renders before the final event arrives
-  const answer = "Count the rows. Then group by day."
-  await sendMessage("How do I summarize sales?")
-  await waitFor(() =>
-    expect(getByHook("chat-message-assistant")).toHaveTextContent(answer),
-  )
-  await reply.release()
+    // When the whole answer renders before the final event arrives
+    await sendMessage("How do I summarize sales?")
+    await waitFor(() =>
+      expect(getByHook("chat-message-assistant")).toHaveTextContent(answer),
+    )
+    await reply.release()
 
-  // Then completion keeps the same text on screen and in storage
-  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-  expect(getByHook("chat-message-assistant")).toHaveTextContent(answer)
-  const [chat] = await aiConversationStore.getAllMetas()
-  const messages = await aiConversationStore.getMessages(chat.id)
-  expect(messages.find((m) => m.role === "assistant")?.content).toBe(answer)
-})
+    // Then completion keeps the same text on screen and in storage
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+    expect(getByHook("chat-message-assistant")).toHaveTextContent(answer)
+    const [chat] = await aiConversationStore.getAllMetas()
+    const messages = await aiConversationStore.getMessages(chat.id)
+    expect(messages.find((m) => m.role === "assistant")?.content).toBe(answer)
+  },
+)
 
 describe.each(["openai", "anthropic"] as const)("%s reasoning", (provider) => {
   it("shows live reasoning, collapses it after completion, and lets the user read it again", async () => {

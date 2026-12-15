@@ -1,5 +1,4 @@
 import OpenAI from "openai"
-import type { ResponseOutputItem } from "openai/resources/responses/responses"
 import type {
   AiAssistantAPIError,
   StatusCallback,
@@ -242,31 +241,21 @@ function getOpenAIText(response: OpenAI.Responses.Response): {
   type: "refusal" | "text"
   message: string
 } {
-  const out = response.output || []
-  if (
-    out.find(
-      (item: ResponseOutputItem) =>
-        item.type === "message" &&
-        item.content.some((c) => c.type === "refusal"),
-    )
-  ) {
-    return {
-      type: "refusal",
-      message: "The model refused to generate a response for this request.",
-    }
-  }
-
-  for (const item of out) {
-    if (item.type === "message" && item.content) {
-      for (const content of item.content) {
-        if (content.type === "output_text" && "text" in content) {
-          return { type: "text", message: content.text }
+  // History slices use offsets into the concatenated text deltas.
+  let message = ""
+  for (const item of response.output ?? []) {
+    if (item.type !== "message") continue
+    for (const part of item.content) {
+      if (part.type === "refusal") {
+        return {
+          type: "refusal",
+          message: "The model refused to generate a response for this request.",
         }
       }
+      if (part.type === "output_text") message += part.text
     }
   }
-
-  return { type: "text", message: "" }
+  return { type: "text", message }
 }
 
 function stripReasoning(

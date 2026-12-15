@@ -259,19 +259,6 @@ const readSettings = (
 
 const validationResult = validationErrorResult
 
-const runCellBound = (
-  bufferId: number,
-  cellId: string,
-  signal: AbortSignal | undefined,
-  sql: string,
-  gate: RunCellGate,
-) =>
-  withBoundNotebook(
-    bufferId,
-    (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
-    signal,
-  )
-
 const routeNotebookResponse = async <T>(
   canRead: boolean,
   op: () => Promise<T>,
@@ -468,6 +455,37 @@ const dispatchToolInner = async (
   }
   const validateSql = (sql: string) =>
     validateRequest(() => rawValidateSql(sql))
+  const runCell = async (
+    bufferId: number,
+    cellId: string,
+    sql: string,
+    gate: RunCellGate,
+  ) => {
+    const summary = await withBoundNotebook(
+      bufferId,
+      (ctrl) => ctrl.runCell(cellId, signal, sql, gate),
+      signal,
+    )
+    // The tool returns the structured summary even when a query failed.
+    if (
+      !summary.success &&
+      !signal?.aborted &&
+      summary.denied === undefined &&
+      summary.skipped === undefined
+    ) {
+      const error = summary.results.find((result) =>
+        result.startsWith("ERROR:"),
+      )
+      setStatus(AIOperationStatus.RunningCell, {
+        cellId,
+        failed:
+          resolvePermissions().read && error
+            ? toolErrorDetail(error)
+            : "Cell execution failed.",
+      })
+    }
+    return summary
+  }
   const routeNotebookTool = <T>(
     op: () => Promise<T>,
     context?: ToolExecutionContext,
@@ -874,7 +892,7 @@ const dispatchToolInner = async (
             setStatus(AIOperationStatus.RunningCell, { cellId })
             // The runner's barrier classification decides auto-run
             // eligibility — writes are skipped at launch, never pre-checked.
-            const r = await runCellBound(buffer_id, cellId, signal, sql, {
+            const r = await runCell(buffer_id, cellId, sql, {
               kind: "autoRun",
             })
             if (r.denied !== undefined) {
@@ -1050,11 +1068,11 @@ const dispatchToolInner = async (
         const { buffer_id, cell_id } =
           (input as { buffer_id: number; cell_id: string }) || {}
         setStatus(AIOperationStatus.RunningCell, { cellId: cell_id })
-        const runCell = (await readCells(buffer_id, signal)).find(
+        const cell = (await readCells(buffer_id, signal)).find(
           (c) => c.id === cell_id,
         )
-        const value = runCell?.value ?? null
-        if (runCell?.type === "markdown") {
+        const value = cell?.value ?? null
+        if (cell?.type === "markdown") {
           return routeNotebookTool(() =>
             Promise.resolve({
               cellId: cell_id,
@@ -1074,16 +1092,10 @@ const dispatchToolInner = async (
         // classification per launch, shared with strategy selection.
         let deniedReason: string | undefined
         const routed = await routeNotebookTool(async () => {
-          const summary = await runCellBound(
-            buffer_id,
-            cell_id,
-            signal,
-            value,
-            {
-              kind: "explicit",
-              permissions: perms,
-            },
-          )
+          const summary = await runCell(buffer_id, cell_id, value, {
+            kind: "explicit",
+            permissions: perms,
+          })
           if (summary.denied !== undefined) {
             deniedReason = runDenialForAgent(
               perms.read,
