@@ -150,29 +150,18 @@ const reportDelivery = () => {
     .catch(() => {})
 }
 
-// Emit true only after a complete check, false to stop on opt-out.
-// An incomplete check completes without emitting, so fallback stays active.
-const sendBatches = (id: string, since?: string): Observable<boolean> =>
-  defer(() => readBatch(quest, since)).pipe(
-    switchMap((batch) => {
-      if (!batch) return EMPTY
-      if (!batch.dataset.length) return of(true)
-
-      return sendUsage(id, batch).pipe(
-        switchMap((sent) =>
-          sent && batch.next ? sendBatches(id, batch.next) : of(sent),
-        ),
-      )
-    }),
-  )
-
 const usageLoop = () =>
   defer(() => readTelemetryConfig(quest)).pipe(
     switchMap((config) => {
       if (!config) return EMPTY
       if (!config.enabled) return of(false)
       return getTelemetryTimestamp(config).pipe(
-        switchMap((since) => sendBatches(config.id, since)),
+        switchMap((since) => readBatch(quest, since)),
+        switchMap((batch) => {
+          // Only a verified empty check or a successful upload reports delivery.
+          if (!batch) return EMPTY
+          return batch.dataset.length ? sendUsage(config.id, batch) : of(true)
+        }),
       )
     }),
     catchError((error: unknown) =>

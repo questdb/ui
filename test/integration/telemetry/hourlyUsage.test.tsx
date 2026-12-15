@@ -162,7 +162,8 @@ describe("Hourly usage telemetry", () => {
         const interval = `created >= '${since}' and created < timestamp_floor('h', now())`
         expect(sql.split(interval)).toHaveLength(5)
         expect(sql).toContain("FROM sys.telemetry_wal")
-        expect(sql).toContain("LIMIT 10001")
+        expect(sql).toContain(`FROM telemetry WHERE ${interval} LIMIT -10000 )`)
+        expect(sql.match(/LIMIT /g)).toHaveLength(1)
         expect(sql.match(/SAMPLE BY 1h ALIGN TO CALENDAR/g)).toHaveLength(3)
       })
     },

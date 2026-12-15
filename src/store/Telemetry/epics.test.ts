@@ -286,50 +286,66 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
   })
 
-  it("does not report a partial backfill and refreshes the cursor next hour", async () => {
-    // Given the first page succeeds but the next query fails
-    const time = created + HOUR * 1000
-    const first = Array.from({ length: 10_000 }, (_, i) => [created + i, 7, 1])
-    const second = [[time, 8, 1]]
+  it.each([0, 1, 168])(
+    "uploads 10,000 raw events plus %i hours of WAL in one request",
+    async (walHours) => {
+      // Given the raw limit is already applied by SQL, not by the uploader.
+      const raw = Array.from({ length: 10_000 }, (_, i) => [
+        String(created + i + 1),
+        7,
+        1,
+      ])
+      const wal = Array.from({ length: walHours }, (_, i) =>
+        [1000, 2000, 3000].map((code) => [
+          String(created + i * HOUR * 1000),
+          code,
+          5,
+        ]),
+      ).flat()
+      mockQueryRaw.mockResolvedValueOnce(dql([...raw, ...wal]))
+
+      // When
+      start()
+      await advance()
+
+      // Then a later WAL-only hour must come after the last raw event.
+      expect(mockQueryRaw).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining(
+          "FROM telemetry WHERE created < timestamp_floor('h', now()) LIMIT -10000 )",
+        ),
+        { background: true, refreshAuth: false },
+      )
+      expect(requests).toEqual(["/add-ent", "/config", "/add"])
+      expect(uploads).toEqual([[...wal.slice(0, 3), ...raw, ...wal.slice(3)]])
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+      expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
+    },
+  )
+
+  it("skips a truncated result and resumes from the collector next hour", async () => {
+    // Given a response limit cut off the last WAL-only hour.
+    const raw = Array.from({ length: 10_000 }, (_, i) => [created + i, 7, 1])
+    const wal = [1000, 2000, 3000].map((code) => [
+      created + HOUR * 1000,
+      code,
+      1,
+    ])
     mockQueryRaw
-      .mockResolvedValueOnce(dql([...first, ...second]))
-      .mockRejectedValueOnce(new Error("second page unavailable"))
-      .mockResolvedValueOnce(dql(second))
-    // When
+      .mockResolvedValueOnce(dql(raw, raw.length + wal.length))
+      .mockResolvedValueOnce(dql(wal))
+
+    // When another sender delivers the raw events before the next cycle
     start()
     await advance()
-    // Then
-    expect(uploads).toEqual([first])
-    expect(mockQueryRaw).not.toHaveBeenCalledWith("select 1", marker)
+    expect(requests).toEqual(["/add-ent", "/config"])
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1)
     respond(undefined, { lastUpdated: "2026-12-10T10:00:00.009Z" })
     await advance(HOUR)
-    expect(requests).toEqual(["/add-ent", "/config", "/add", "/config", "/add"])
-    expect(uploads).toEqual([first, second])
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(
-      3,
-      expect.stringContaining("created >= '2026-12-10T11:00:00.000Z'"),
-      { background: true, refreshAuth: false },
-    )
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(4, "select 1", marker)
-  })
 
-  it("defers the entire cut hour including WAL, and sends it in a second batch", async () => {
-    // Given 10,050 raw events and one WAL bucket in each hour
-    const nextHour = created + HOUR * 1000
-    const rows = (n: number, t: number) =>
-      Array.from({ length: n }, (_, i) => [String(t + i + 1), 1, 2])
-    const first = [[created, 2000, 6200], ...rows(6200, created)]
-    const second = [[nextHour, 2000, 3850], ...rows(3850, nextHour)]
-    mockQueryRaw
-      .mockResolvedValueOnce(
-        dql([first[0], second[0], ...first.slice(1), ...second.slice(1, 3802)]),
-      )
-      .mockResolvedValueOnce(dql(second))
-    // When
-    start()
-    await advance()
     // Then
-    expect(uploads).toEqual([first, second])
+    expect(requests).toEqual(["/add-ent", "/config", "/config", "/add"])
+    expect(uploads).toEqual([wal])
     expect(mockQueryRaw).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining("created >= '2026-12-10T11:00:00.000Z'"),
@@ -338,76 +354,10 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenNthCalledWith(3, "select 1", marker)
   })
 
-  it.each([0, 3])(
-    "keeps the newest raw events and %i WAL summaries in an oversized hour, then continues",
-    async (walCount) => {
-      // Given: the initial lookahead cannot see the end of the first hour.
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-      const raw = Array.from({ length: 12_000 }, (_, i) => [
-        String(created + i + 1),
-        7,
-        1,
-      ])
-      const wal = [1000, 2000, 3000]
-        .slice(0, walCount)
-        .map((code) => [created, code, 5])
-      const limit = 10_000 - walCount
-      const later = [[created + HOUR * 1000, 8, 2]]
-      mockQueryRaw
-        .mockResolvedValueOnce(dql([...raw.slice(0, 10_001), ...wal]))
-        .mockResolvedValueOnce(dql(raw.slice(-limit)))
-        .mockResolvedValueOnce(dql(later))
-      // When
-      start()
-      await advance()
-      // Then
-      expect(mockQueryRaw).toHaveBeenNthCalledWith(
-        2,
-        expect.stringContaining(
-          "created >= '2026-12-10T10:00:00.000Z' and created < '2026-12-10T11:00:00.000Z' ORDER BY created ASC LIMIT -" +
-            limit,
-        ),
-        { background: true, refreshAuth: false },
-      )
-      expect(warn.mock.calls).toEqual([
-        [
-          "Telemetry capped at 10000 rows for UTC hour 2026-12-10T10:00:00.000Z",
-        ],
-      ])
-      expect(uploads).toEqual([[...wal, ...raw.slice(-limit)], later])
-      expect(mockQueryRaw).toHaveBeenNthCalledWith(4, "select 1", marker)
-    },
-  )
-
-  it.each([
-    ["truncated", dql([[created, 1, 2]], 2)],
-    ["short", dql([[created, 1, 2]])],
-    ["failed", { type: QuestDB.Type.ERROR }],
-    [
-      "wrong hour",
-      dql(Array.from({ length: 10_000 }, () => [created + HOUR * 1000, 1, 2])),
-    ],
-  ] as const)(
-    "does not upload or report a %s oversized-hour reread",
-    async (_, result) => {
-      // Given
-      mockQueryRaw
-        .mockResolvedValueOnce(
-          dql(Array.from({ length: 10_001 }, () => [created, 1, 2])),
-        )
-        .mockResolvedValueOnce(result)
-      // When
-      start()
-      await advance()
-      // Then
-      expect(requests).toEqual(["/add-ent", "/config"])
-      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
-    },
-  )
-
   it.each([
     ["truncated", dql([[created, 1, 2]], 2)],
     ["invalid", dql([[null, 1, 2]])],
+    ["failed", { type: QuestDB.Type.ERROR }],
   ] as const)("never marks a %s hour as complete", async (_, result) => {
     // Given
     mockQueryRaw.mockResolvedValueOnce(result)
