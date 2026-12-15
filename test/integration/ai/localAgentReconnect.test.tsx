@@ -18,6 +18,7 @@ import {
   editorAdapter,
 } from "./support/chatHarness"
 import { darkTheme } from "../../../src/theme"
+import { AIStatusIndicator } from "../../../src/components/AIStatusIndicator"
 import { Button } from "../../../src/components/Button"
 import { ToastContainer } from "../../../src/components/Toast"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
@@ -227,6 +228,7 @@ const openLocalChat = async ({
                 <AIStatusProvider>
                   <div id="side-panel-right" />
                   <AIChatWindowLazy />
+                  <AIStatusIndicator />
                   <Probe />
                   <ToastContainer />
                 </AIStatusProvider>
@@ -621,21 +623,61 @@ it.each([
   },
 )
 
+const openHistoryWithQueuedFollowUp = async () => {
+  const { first, reconnect } = await openNotebookChat()
+  await sendMessage("Show a sample query.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  const { conversationId } = first.prompts()[0]
+  act(() => answer(first, "Sample query."))
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  const second = reconnect()
+  await sendMessage("Explain the sample result.")
+  expect(getByHook("chat-queued-message-text")).toHaveTextContent(
+    "Explain the sample result.",
+  )
+  await userEvent.click(getByHook("chat-window-history"))
+  return { second, conversationId }
+}
+
+it("offers a return from chat history when the agent needs an answer", async () => {
+  // Given a queued follow-up that starts while history is open
+  const { second, conversationId } = await openHistoryWithQueuedFollowUp()
+  act(() => ack(second, true))
+  await waitFor(() => expect(second.prompts()).toHaveLength(1))
+  expect(queryByHook("ai-status-indicator")).toBeNull()
+
+  // When the agent asks for input
+  act(() =>
+    second.receive({
+      v,
+      type: "agent_question",
+      conversationId,
+      requestId: "sample-question",
+      message: "Which table?",
+      fields: [
+        {
+          id: "table",
+          kind: "text",
+          title: null,
+          prompt: "Which table?",
+          required: true,
+        },
+      ],
+    }),
+  )
+
+  // Then the indicator leads back to the question and disappears
+  expect(screen.getByRole("button", { name: "Back to chat" })).toBeVisible()
+  expect(screen.getByText("Waiting for your answer")).toBeVisible()
+  await userEvent.click(screen.getByRole("button", { name: "View chat" }))
+  expect(screen.getByRole("textbox", { name: "Which table?" })).toBeVisible()
+  expect(queryByHook("ai-status-indicator")).toBeNull()
+})
+
 it.each(["cancel", "delete"] as const)(
   "pauses a reconnecting queue during delete confirmation (%s)",
   async (decision) => {
-    const { first, reconnect } = await openNotebookChat()
-    await sendMessage("Show a sample query.")
-    await waitFor(() => expect(first.prompts()).toHaveLength(1))
-    const { conversationId } = first.prompts()[0]
-    act(() => answer(first, "Sample query."))
-    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
-    const second = reconnect()
-    await sendMessage("Explain the sample result.")
-    expect(getByHook("chat-queued-message-text")).toHaveTextContent(
-      "Explain the sample result.",
-    )
-    await userEvent.click(getByHook("chat-window-history"))
+    const { second, conversationId } = await openHistoryWithQueuedFollowUp()
     await userEvent.click(getByHook("chat-history-delete"))
     const dialog = screen.getByRole("alertdialog", {
       name: "Delete conversation",

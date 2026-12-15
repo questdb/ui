@@ -231,7 +231,8 @@ const AssistantModesContainer = styled.div`
 export const AIStatusIndicator: React.FC = () => {
   const { status, currentOperation, abortOperation, clearOperation } =
     useAIStatus()
-  const { chatWindowState, openChatWindow } = useAIConversation()
+  const { chatWindowState, isLoadingMessages, openChatWindow } =
+    useAIConversation()
   const [expanded, setExpanded] = useState(false)
   const [dismissed, setDismissed] = useState<{ requestId?: string } | null>(
     null,
@@ -241,7 +242,6 @@ export const AIStatusIndicator: React.FC = () => {
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
   const statusRef = useRef<AIOperationStatus | null>(null)
-  // An agent question waits in the chat; say so while the chat is closed.
   const pendingQuestion = useLocalAgent()?.questions[0]
   const viewChatId =
     pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
@@ -250,6 +250,13 @@ export const AIStatusIndicator: React.FC = () => {
   const fullscreen = useFullscreen()
   const revealSelectedPanel = useRevealSelectedPanel()
   const chatSelected = activeSidebar?.type === "aiChat"
+  // History and the loading screen replace the composer, even in this chat.
+  const questionVisible =
+    chatSelected &&
+    !fullscreen &&
+    !chatWindowState.isHistoryOpen &&
+    !isLoadingMessages &&
+    chatWindowState.activeConversationId === pendingQuestion?.conversationId
 
   const operationSections = useMemo(
     () => buildOperationSections(currentOperation, status, true),
@@ -307,7 +314,7 @@ export const AIStatusIndicator: React.FC = () => {
     (dismissed &&
       (!pendingQuestion ||
         dismissed.requestId === pendingQuestion.requestId)) ||
-    (fullscreen ? !pendingQuestion : chatSelected)
+    (pendingQuestion ? questionVisible : fullscreen || chatSelected)
   ) {
     return null
   }
