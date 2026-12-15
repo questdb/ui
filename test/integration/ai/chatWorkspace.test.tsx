@@ -13,6 +13,7 @@ import {
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import Dexie from "dexie"
 import { db } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
@@ -79,7 +80,50 @@ const mountDashboardChat = async () => {
 }
 
 describe("the first prompt in a monitoring dashboard chat", () => {
-  it("locks Send before the first save and preserves a second draft", async () => {
+  it("allows recall and correction while the first notebook snapshot is pending", async () => {
+    // Given a submitted prompt whose snapshot is still being prepared
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "It shows table health."),
+    ])
+    const { conversationId } = await mountDashboardChat()
+    const snapshot = gate()
+    const build = vi
+      .spyOn(notebookSnapshot, "buildSnapshot")
+      .mockImplementation(async () => {
+        await snapshot.promise
+        return null
+      })
+    const original = "Count trades."
+    const corrected = "Count bars."
+    try {
+      await sendMessage(original)
+      await waitFor(() => expect(build).toHaveBeenCalled())
+
+      // When the user recalls the prompt and submits a correction
+      const input = getByHook("chat-input-textarea")
+      fireEvent.keyDown(input, { key: "ArrowUp" })
+      expect(input).toHaveValue(original)
+      fireEvent.change(input, { target: { value: corrected } })
+      fireEvent.keyDown(input, { key: "Enter" })
+    } finally {
+      await snapshot.release()
+    }
+
+    // Then only the corrected prompt reaches the provider and saved history
+    await screen.findByText("It shows table health.")
+    expect(server.requests).toHaveLength(1)
+    const request = JSON.stringify(server.requests[0].body.input)
+    expect(request).toContain(corrected)
+    expect(request).not.toContain(original)
+    const history = await aiConversationStore.getMessages(conversationId)
+    expect(
+      history
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual([expect.stringContaining(corrected)])
+  })
+
+  it("locks recall and Send during the first save and preserves a second draft", async () => {
     // Given an empty bound chat and a held first IndexedDB write
     const answer = gate()
     const server = chatServer("openai", [
@@ -107,19 +151,25 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     const second = "Which readings should I watch?"
 
     try {
-      // When the user submits, then types another draft and presses Enter
+      // When the user submits, tries to recall the prompt and switches models
       const input = getByHook("chat-input-textarea")
       fireEvent.change(input, { target: { value: first } })
       fireEvent.keyDown(input, { key: "Enter" })
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
       expect(input).toHaveValue("")
+      fireEvent.keyDown(input, { key: "ArrowUp" })
+      expect(input).toHaveValue("")
+      await userEvent.click(getByHook("chat-model-picker"))
+      await userEvent.click(
+        await screen.findByRole("option", { name: "GPT 5" }),
+      )
+      expect(queryByHook("chat-queued-remove")).not.toBeInTheDocument()
       expect(getByHook("chat-send-button")).toHaveAttribute("aria-busy", "true")
       expect(getByHook("chat-send-button")).toBeDisabled()
       fireEvent.change(input, { target: { value: second } })
       fireEvent.keyDown(input, { key: "Enter" })
 
-      // Then the second draft stays put, the first prompt is not shown before
-      // it is stored, and Stop is not shown before dispatch
+      // Then only the first prompt goes to its original model, after storage.
       expect(input).toHaveValue(second)
       expect(getByHook("chat-send-button")).toBeDisabled()
       expect(queryByHook("chat-stop-button")).not.toBeInTheDocument()
@@ -129,6 +179,7 @@ describe("the first prompt in a monitoring dashboard chat", () => {
       await write.release()
       await waitFor(() => expect(server.requests).toHaveLength(1))
       expect(getByHook("chat-stop-button")).toBeVisible()
+      expect(server.requests[0].body.model).toBe("gpt-5-mini")
       expect(getByHook("chat-message-user")).toHaveTextContent(first)
       // The stored prompt has left the queue: it is in the chat only
       expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()

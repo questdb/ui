@@ -1,8 +1,7 @@
 import { useMemo } from "react"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
 import { useAIStatus } from "../../../../providers/AIStatusProvider"
-import { providerForModel } from "../../../../utils/ai"
-import { StoreKey } from "../../../../utils/localStorage/types"
+import { getAllEnabledModels, providerForModel } from "../../../../utils/ai"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import {
@@ -27,7 +26,7 @@ import {
 // API models write the selected model and the provider's reasoning effort,
 // an agent model selects the local agent and stores the agent's preferences.
 export const useComposerModel = () => {
-  const { aiAssistantSettings, updateSettings } = useLocalStorage()
+  const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
   const { models: enabledModels, currentModel } = useAIStatus()
   const agent = useLocalAgent()
   const channel = useLocalAgentChannel()
@@ -62,49 +61,42 @@ export const useComposerModel = () => {
 
   const selectModel = (selection: ModelSelection) => {
     void trackEvent(ConsoleEvent.AI_MODEL_CHANGE)
-    if (selection.kind === "api") {
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-        ...aiAssistantSettings,
-        selectedModel: selection.model,
-      })
-      return
-    }
-    updateSettings(
-      StoreKey.AI_ASSISTANT_SETTINGS,
-      withLocalAgentPreferences(
-        withLocalAgentSelected(aiAssistantSettings),
+    updateAiAssistantSettings((settings) => {
+      if (selection.kind === "api") {
+        if (!getAllEnabledModels(settings).includes(selection.model))
+          return settings
+        return { ...settings, selectedModel: selection.model }
+      }
+      return withLocalAgentPreferences(
+        withLocalAgentSelected(settings),
         selection.agentId,
         selection.model === null ? {} : { model: selection.model },
-      ),
-    )
+      )
+    })
   }
 
   const selectEffort = (value: string) => {
-    if (currentModel === LOCAL_AGENT_MODEL && agent) {
-      updateSettings(
-        StoreKey.AI_ASSISTANT_SETTINGS,
-        withLocalAgentPreferences(aiAssistantSettings, agent.info.id, {
+    if (!currentModel) return
+    updateAiAssistantSettings((settings) => {
+      if (currentModel === LOCAL_AGENT_MODEL && agent) {
+        return withLocalAgentPreferences(settings, agent.info.id, {
           effort: value,
-        }),
-      )
-      return
-    }
-    const provider = currentModel
-      ? providerForModel(currentModel, aiAssistantSettings)
-      : null
-    const providerSettings = provider
-      ? aiAssistantSettings.providers?.[provider]
-      : undefined
-    if (!provider || !providerSettings) return
-    updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-      ...aiAssistantSettings,
-      providers: {
-        ...aiAssistantSettings.providers,
-        [provider]: {
-          ...providerSettings,
-          reasoningEffort: value === "high" ? "high" : "default",
+        })
+      }
+      const provider = providerForModel(currentModel, settings)
+      if (!provider) return settings
+      const providerSettings = settings.providers[provider]
+      if (!providerSettings) return settings
+      return {
+        ...settings,
+        providers: {
+          ...settings.providers,
+          [provider]: {
+            ...providerSettings,
+            reasoningEffort: value === "high" ? "high" : "default",
+          },
         },
-      },
+      }
     })
   }
 

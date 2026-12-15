@@ -31,7 +31,11 @@ import React, {
   useMemo,
   useRef,
 } from "react"
-import { getValue, setValue } from "../../utils/localStorage"
+import {
+  getValue,
+  onAiAssistantSettingsChanged,
+  setValue,
+} from "../../utils/localStorage"
 import { migrateLocalStorage } from "../../utils/localStorage/migrate"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
@@ -85,6 +89,8 @@ const defaultConfig: LocalConfig = {
   notebookOnboarding: DEFAULT_NOTEBOOK_ONBOARDING,
 }
 
+type AiSettingsUpdate = (current: AiAssistantSettings) => AiAssistantSettings
+
 type ContextProps = {
   editorCol: number
   editorLine: number
@@ -104,6 +110,7 @@ type ContextProps = {
   // only, so it applies until the user stores a choice.
   applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
+  updateAiAssistantSettings: (update: AiSettingsUpdate) => void
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
   notebookOnboarding: NotebookOnboarding
@@ -146,6 +153,7 @@ const defaultValues: ContextProps = {
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
   applyDefaultLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
+  updateAiAssistantSettings: () => undefined,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
   notebookOnboarding: defaultConfig.notebookOnboarding,
@@ -218,6 +226,14 @@ export const LocalStorageProvider = ({
       if (!migrateLocalStorage()) return defaultConfig.aiAssistantSettings
       return getAiAssistantSettings()
     })
+
+  useEffect(
+    () =>
+      onAiAssistantSettingsChanged(() =>
+        setAiAssistantSettings(getAiAssistantSettings()),
+      ),
+    [],
+  )
 
   const [aiChatPanelWidth, setAiChatPanelWidth] = useState<number>(
     parseInteger(
@@ -304,9 +320,6 @@ export const LocalStorageProvider = ({
       case StoreKey.MAX_COLUMN_WIDTH:
         setMaxColumnWidth(parseMaxColumnWidth(value))
         break
-      case StoreKey.AI_ASSISTANT_SETTINGS:
-        setAiAssistantSettings(getAiAssistantSettings())
-        break
     }
   }, [])
 
@@ -317,27 +330,38 @@ export const LocalStorageProvider = ({
       } else {
         const typedValue = value as string | boolean | number
         setValue(key, typedValue as string)
+        refreshSettings(key)
       }
-      refreshSettings(key)
     },
     [refreshSettings],
+  )
+
+  // A different tab may have saved a change before its storage event arrives.
+  const updateAiAssistantSettings = useCallback(
+    (update: AiSettingsUpdate) => {
+      const current = getAiAssistantSettings()
+      const next = update(current)
+      if (next !== current) updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, next)
+    },
+    [updateSettings],
   )
 
   useEffect(
     () =>
       onReasoningUnsupported((providerId) => {
-        const settings = getAiAssistantSettings()
-        const providerSettings = settings.providers[providerId]
-        if (providerSettings?.reasoningEffort !== "high") return
-        updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-          ...settings,
-          providers: {
-            ...settings.providers,
-            [providerId]: { ...providerSettings, reasoningEffort: "default" },
-          },
+        updateAiAssistantSettings((settings) => {
+          const provider = settings.providers[providerId]
+          if (provider?.reasoningEffort !== "high") return settings
+          return {
+            ...settings,
+            providers: {
+              ...settings.providers,
+              [providerId]: { ...provider, reasoningEffort: "default" },
+            },
+          }
         })
       }),
-    [updateSettings],
+    [updateAiAssistantSettings],
   )
 
   const value = useMemo(
@@ -356,6 +380,7 @@ export const LocalStorageProvider = ({
       updateLeftPanelState,
       applyDefaultLeftPanelState,
       aiAssistantSettings,
+      updateAiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
       notebookOnboarding,
@@ -376,6 +401,7 @@ export const LocalStorageProvider = ({
       updateLeftPanelState,
       applyDefaultLeftPanelState,
       aiAssistantSettings,
+      updateAiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
       notebookOnboarding,

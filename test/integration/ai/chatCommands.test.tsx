@@ -7,8 +7,10 @@ import {
   queryByHook,
 } from "./support/chatHarness"
 import { describe, expect, it } from "vitest"
-import { screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
+import { StoreKey } from "../../../src/utils/localStorage/types"
 
 const findMenuItem = (name: string) =>
   screen.findByRole("menuitemradio", { name })
@@ -146,6 +148,61 @@ describe("slash commands", () => {
       "No model matches “llama”. Type /model to pick one from the list.",
     )
     expect(getByHook("chat-input-textarea")).toHaveValue("/model llama")
+  })
+
+  it.each(["command", "picker"])(
+    "preserves another tab's model when changing effort via the %s",
+    async (route) => {
+      // Given the other tab has saved a model but its storage event is still pending
+      const key = StoreKey.AI_ASSISTANT_SETTINGS
+      const stored = () =>
+        JSON.parse(localStorage.getItem(key)!) as AiAssistantSettings
+      renderChat()
+      await openChat()
+      expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
+      const otherTab = stored()
+      otherTab.selectedModel = "openai:gpt-5"
+      otherTab.localAgent = { preferences: { codex: { effort: "low" } } }
+      localStorage.setItem(key, JSON.stringify(otherTab))
+
+      // When the composer changes just the effort
+      if (route === "command") await typeInChat("/effort high{Enter}")
+      else {
+        await userEvent.click(getByHook("chat-effort-picker"))
+        await userEvent.click(await findMenuItem("High"))
+      }
+
+      // Then both changes survive, and a later storage notification updates the picker
+      expect(stored()).toEqual({
+        ...otherTab,
+        providers: {
+          ...otherTab.providers,
+          openai: { ...otherTab.providers.openai, reasoningEffort: "high" },
+        },
+      })
+      expect(getByHook("chat-model-picker")).toHaveTextContent(/^GPT 5$/)
+      const newValue = JSON.stringify({
+        ...stored(),
+        selectedModel: "openai:gpt-5-mini",
+      })
+      localStorage.setItem(key, newValue)
+      fireEvent(window, new StorageEvent("storage", { key, newValue }))
+      expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
+      expect(getByHook("chat-effort-picker")).toHaveTextContent("High")
+    },
+  )
+
+  it("does not restore a provider removed by another tab on a stale effort change", async () => {
+    // Given the other tab cleared settings before this one received the event
+    renderChat()
+    await openChat()
+    localStorage.removeItem(StoreKey.AI_ASSISTANT_SETTINGS)
+
+    // When
+    await typeInChat("/effort high{Enter}")
+
+    // Then
+    expect(localStorage.getItem(StoreKey.AI_ASSISTANT_SETTINGS)).toBeNull()
   })
 
   it("sets the effort a /effort names, and lists the levels for a wrong one", async () => {

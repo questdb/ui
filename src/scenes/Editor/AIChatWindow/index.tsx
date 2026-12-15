@@ -524,6 +524,7 @@ const AIChatWindow: React.FC = () => {
   const confirmDeleteConversation = async (id: string) => {
     if (
       deleteTargetRef.current !== id ||
+      chatQueueRef.current[id]?.saving ||
       deletingConversationRef.current !== null ||
       (isOperationBlocking() &&
         (conversationId === id || getChatDispatchState(id) !== null))
@@ -558,6 +559,7 @@ const AIChatWindow: React.FC = () => {
     deletingConversationRef.current !== id &&
     !isOperationBlocking() &&
     !getOperationSignal().aborted &&
+    !entry.saving &&
     !entry.heldByStop &&
     !wasQueueCancelled(entry) &&
     (currentModel !== LOCAL_AGENT_MODEL ||
@@ -597,12 +599,21 @@ const AIChatWindow: React.FC = () => {
       )
         return
 
+      // The snapshot is revocable. Once storage starts, claim the exact entry
+      // so stale composer actions cannot withdraw or replace it during the write.
+      const firstNotebookMessage =
+        conversation.notebookBufferId !== undefined &&
+        conversation.messages.length === 0
+      const submission = firstNotebookMessage
+        ? { ...entry, saving: true }
+        : entry
+      if (firstNotebookMessage) {
+        setChatQueue((current) => ({ ...current, [id]: submission }))
+      }
+
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
       if (hasUnactionedDiff) void closePreviewBuffer()
 
-      // The first message of a notebook chat is stored before the flow adds
-      // it. The entry stays queued, and is not prepared again, until the flow
-      // takes it or refuses it.
       let accepted = false
       preparingQueued.current.add(id)
       void executeAIFlow(
@@ -633,7 +644,7 @@ const AIChatWindow: React.FC = () => {
             // The flow has added the first message before releasing
             // protection from empty-chat cleanup.
             setChatQueue((current) => {
-              if (current[id] !== entry) return current
+              if (current[id] !== submission) return current
               const { [id]: _sent, ...rest } = current
               return rest
             })
@@ -644,11 +655,9 @@ const AIChatWindow: React.FC = () => {
           setStatus,
           setIsStreaming,
           persistMessages,
-          persistFirstNotebookMessage:
-            conversation.notebookBufferId !== undefined &&
-            conversation.messages.length === 0
-              ? persistFirstNotebookMessage
-              : undefined,
+          persistFirstNotebookMessage: firstNotebookMessage
+            ? persistFirstNotebookMessage
+            : undefined,
           updateConversationName,
           bindConversationToNotebook,
           captureUserActionDigest,
@@ -664,7 +673,7 @@ const AIChatWindow: React.FC = () => {
           preparingQueued.current.delete(id)
           // A refused message keeps Edit and Remove, and is not sent again.
           setChatQueue((current) =>
-            current[id] === entry
+            current[id] === submission
               ? { ...current, [id]: { ...entry, heldByStop: true } }
               : current,
           )

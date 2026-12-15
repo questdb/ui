@@ -3,22 +3,18 @@ import { useLocalStorage } from "../../providers/LocalStorageProvider"
 import { useAIConversationActions } from "../../providers/AIConversationProvider"
 import { onLocalAgentPairedViaLink } from "../../utils/localAgent/localAgentPairing"
 import { withLocalAgentSelected } from "../../utils/localAgent/localAgentSettings"
-import { StoreKey } from "../../utils/localStorage/types"
 
 export const LocalAgentChatLauncher = () => {
-  const { aiAssistantSettings, updateSettings } = useLocalStorage()
+  const { updateAiAssistantSettings } = useLocalStorage()
   const { openOrCreateBlankChatWindow } = useAIConversationActions()
 
   useEffect(
     () =>
       onLocalAgentPairedViaLink(() => {
-        updateSettings(
-          StoreKey.AI_ASSISTANT_SETTINGS,
-          withLocalAgentSelected(aiAssistantSettings),
-        )
+        updateAiAssistantSettings(withLocalAgentSelected)
         void openOrCreateBlankChatWindow()
       }),
-    [aiAssistantSettings, updateSettings, openOrCreateBlankChatWindow],
+    [updateAiAssistantSettings, openOrCreateBlankChatWindow],
   )
 
   return null

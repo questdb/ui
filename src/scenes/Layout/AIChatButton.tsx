@@ -12,7 +12,6 @@ import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
 import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { withLocalAgentSelected } from "../../utils/localAgent/localAgentSettings"
 import { getApiKey, providerForModel } from "../../utils/ai/settings"
-import { StoreKey } from "../../utils/localStorage/types"
 
 const ChatButton = styled(PrimaryToggleButton)`
   padding: 0;
@@ -27,7 +26,7 @@ export const AIChatButton = () => {
   const { openOrCreateBlankChatWindow, closeChatWindow, conversationMetas } =
     useAIConversation()
   const { canUse, models } = useAIStatus()
-  const { aiAssistantSettings, updateSettings } = useLocalStorage()
+  const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
   const localAgent = useLocalAgent()
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
   const isActive = activeSidebar?.type === "aiChat"
@@ -56,10 +55,7 @@ export const AIChatButton = () => {
       closeChatWindow()
     } else {
       if (!canUse && localAgent) {
-        updateSettings(
-          StoreKey.AI_ASSISTANT_SETTINGS,
-          withLocalAgentSelected(aiAssistantSettings),
-        )
+        updateAiAssistantSettings(withLocalAgentSelected)
       }
       void openOrCreateBlankChatWindow()
     }

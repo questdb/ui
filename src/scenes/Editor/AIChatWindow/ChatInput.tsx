@@ -171,6 +171,7 @@ export type QueuedEntry = {
   agentModel: string | null
   agentModelPreference: string | null
   awaitingInitialAgentModel: boolean
+  saving?: boolean
   heldByStop?: boolean
   preparationFailed?: boolean
   waitingFor?: AbortSignal
@@ -249,6 +250,7 @@ export const retargetQueueToChannel = (
   let retargeted: ChatQueue | undefined
   for (const [id, entry] of Object.entries(queue)) {
     if (
+      entry.saving ||
       !entry.channel ||
       entry.channel === channel ||
       entry.channel.info.id !== channel.info.id
@@ -353,7 +355,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     {
       conversationId,
       queue,
-      sendingImmediately = false,
+      sendingImmediately: preparing = false,
       setQueue,
       contextUsage = null,
       chatTokens = null,
@@ -414,7 +416,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     } = useAIStatus()
 
     const isAIInProgress = isBlockingAIStatus(aiStatus)
-    const queued = conversationId ? queue[conversationId] : undefined
+    const submission = conversationId ? queue[conversationId] : undefined
+    const sendingImmediately = preparing || submission?.saving === true
+    const queued = submission?.saving ? undefined : submission
     // Images attached to the message being written.
     const [attachments, setAttachments] = useState<AgentPromptImage[]>([])
     const fileInputRef = useRef<HTMLInputElement>(null)
@@ -637,6 +641,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       let error: string | null = null
       const submitted = setQueue((current) => {
         const previous = current[conversationId]
+        if (previous?.saving) return current
         if (previous?.heldByStop && !previous.agentCommand) {
           error = "Edit or remove the held queued message before sending."
           return current
