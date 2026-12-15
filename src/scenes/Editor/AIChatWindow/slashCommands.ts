@@ -1,3 +1,4 @@
+import { stripModelNamespace } from "../../../utils/ai/settings"
 import type {
   AgentCommand,
   AgentConfig,
@@ -155,6 +156,12 @@ export const resolveModel = (
     ({ group, option }) =>
       option.label.toLowerCase() === typed ||
       option.selection.model?.toLowerCase() === typed ||
+      (option.selection.kind === "api" &&
+        group.provider !== null &&
+        stripModelNamespace(
+          option.selection.model,
+          group.provider,
+        ).toLowerCase() === typed) ||
       `${group.label} ${option.label}`.toLowerCase() === typed,
   )
   const found =

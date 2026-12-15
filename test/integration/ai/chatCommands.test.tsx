@@ -85,6 +85,13 @@ describe("slash commands", () => {
     expect(getByHook("chat-command-done")).toHaveTextContent(
       "Model set to GPT 5 Mini",
     )
+
+    // When the user enters the raw ID from Settings, also a prefix of Mini's ID
+    await typeInChat("/model gpt-5{Enter}")
+
+    // Then the exact match wins
+    expect(getByHook("chat-model-picker")).toHaveTextContent(/^GPT 5$/)
+    expect(getByHook("chat-input-textarea")).toHaveValue("")
   })
 
   it("filters slash suggestions and opens the effort picker after a blank line", async () => {

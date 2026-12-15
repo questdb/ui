@@ -237,6 +237,31 @@ describe("resolveModel", () => {
     })
   })
 
+  it("keeps a shared raw ID ambiguous until the provider is named", () => {
+    // Given two providers with different labels for the same ID
+    const choices = [
+      ...groups,
+      {
+        key: "other",
+        label: "Other",
+        caption: null,
+        provider: "other",
+        options: [option("GPT 5", "other:gpt-5")],
+      },
+    ]
+
+    // When / Then
+    expect(resolveModel(choices, "gpt-5")).toEqual({
+      ok: false,
+      error:
+        "“gpt-5” matches several models: GPT-5 (OpenAI) and GPT 5 (Other). Be more specific.",
+    })
+    expect(resolveModel(choices, "openai:gpt-5")).toMatchObject({
+      ok: true,
+      value: { selection: { model: "openai:gpt-5" } },
+    })
+  })
+
   it("says why it cannot pick one", () => {
     expect(resolveModel(groups, "claude")).toEqual({
       ok: false,
