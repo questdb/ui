@@ -338,13 +338,78 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenNthCalledWith(3, "select 1", marker)
   })
 
+  it.each([0, 3])(
+    "keeps the newest raw events and %i WAL summaries in an oversized hour, then continues",
+    async (walCount) => {
+      // Given: the initial lookahead cannot see the end of the first hour.
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const raw = Array.from({ length: 12_000 }, (_, i) => [
+        String(created + i + 1),
+        7,
+        1,
+      ])
+      const wal = [1000, 2000, 3000]
+        .slice(0, walCount)
+        .map((code) => [created, code, 5])
+      const limit = 10_000 - walCount
+      const later = [[created + HOUR * 1000, 8, 2]]
+      mockQueryRaw
+        .mockResolvedValueOnce(dql([...raw.slice(0, 10_001), ...wal]))
+        .mockResolvedValueOnce(dql(raw.slice(-limit)))
+        .mockResolvedValueOnce(dql(later))
+      // When
+      start()
+      await advance()
+      // Then
+      expect(mockQueryRaw).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining(
+          "created >= '2026-12-10T10:00:00.000Z' and created < '2026-12-10T11:00:00.000Z' ORDER BY created ASC LIMIT -" +
+            limit,
+        ),
+        { background: true, refreshAuth: false },
+      )
+      expect(warn.mock.calls).toEqual([
+        [
+          "Telemetry capped at 10000 rows for UTC hour 2026-12-10T10:00:00.000Z",
+        ],
+      ])
+      expect(uploads).toEqual([[...wal, ...raw.slice(-limit)], later])
+      expect(mockQueryRaw).toHaveBeenNthCalledWith(4, "select 1", marker)
+    },
+  )
+
   it.each([
     ["truncated", dql([[created, 1, 2]], 2)],
-    ["oversized", dql(Array.from({ length: 10001 }, () => [created, 1, 2]))],
+    ["short", dql([[created, 1, 2]])],
+    ["failed", { type: QuestDB.Type.ERROR }],
+    [
+      "wrong hour",
+      dql(Array.from({ length: 10_000 }, () => [created + HOUR * 1000, 1, 2])),
+    ],
+  ] as const)(
+    "does not upload or report a %s oversized-hour reread",
+    async (_, result) => {
+      // Given
+      mockQueryRaw
+        .mockResolvedValueOnce(
+          dql(Array.from({ length: 10_001 }, () => [created, 1, 2])),
+        )
+        .mockResolvedValueOnce(result)
+      // When
+      start()
+      await advance()
+      // Then
+      expect(requests).toEqual(["/add-ent", "/config"])
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it.each([
+    ["truncated", dql([[created, 1, 2]], 2)],
     ["invalid", dql([[null, 1, 2]])],
-  ] as const)("never marks a %s hour as complete", async (reason, result) => {
+  ] as const)("never marks a %s hour as complete", async (_, result) => {
     // Given
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     mockQueryRaw.mockResolvedValueOnce(result)
     // When
     start()
@@ -352,11 +417,6 @@ describe("startTelemetry", () => {
     // Then
     expect(requests).toEqual(["/add-ent", "/config"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls).toEqual(
-      reason === "oversized"
-        ? [["Telemetry upload paused: one UTC hour exceeds 10000 rows"]]
-        : [],
-    )
   })
 })
 

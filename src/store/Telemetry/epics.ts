@@ -58,7 +58,7 @@ import {
   TELEMETRY_QUERY_OPTIONS,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "../../utils/telemetryQueries"
-import { completeBatch, usageQuery } from "./usage"
+import { readBatch } from "./usage"
 
 const sessionEnded$ = new Observable<void>((subscriber) =>
   authSessionState.onEnd(() => subscriber.next()),
@@ -153,10 +153,8 @@ const reportDelivery = () => {
 // Emit true only after a complete check, false to stop on opt-out.
 // An incomplete check completes without emitting, so fallback stays active.
 const sendBatches = (id: string, since?: string): Observable<boolean> =>
-  defer(() => quest.queryRaw(usageQuery(since), TELEMETRY_QUERY_OPTIONS)).pipe(
-    switchMap((result) => {
-      if (result.type !== QuestDB.Type.DQL) return EMPTY
-      const batch = completeBatch(result)
+  defer(() => readBatch(quest, since)).pipe(
+    switchMap((batch) => {
       if (!batch) return EMPTY
       if (!batch.dataset.length) return of(true)
 
