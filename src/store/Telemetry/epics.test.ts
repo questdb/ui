@@ -106,11 +106,14 @@ describe("startTelemetry", () => {
   afterEach(() => {
     authSessionState.endSession()
     vi.unstubAllGlobals()
-    vi.restoreAllMocks()
     vi.useRealTimers()
-    for (const call of mockReport.mock.calls)
-      expect(call).toEqual(["select 1", marker])
-    expect(error).not.toHaveBeenCalled()
+    try {
+      for (const call of mockReport.mock.calls)
+        expect(call).toEqual(["select 1", marker])
+      expect(error).not.toHaveBeenCalled()
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it("reports a verified empty first cycle and polls again even if the report failed", async () => {
@@ -263,6 +266,43 @@ describe("startTelemetry", () => {
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
     expect(mockReport).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    ["same instance", 2],
+    ["different instance", 1],
+    ["new login", 1],
+  ] as const)(
+    "handles a late metadata response after Retry: %s",
+    async (scenario, reports) => {
+      // Given a pending metadata upload and no successful usage checks
+      const first = Promise.withResolvers<Response>()
+      vi.stubGlobal("fetch", () => first.promise)
+      start()
+      respond("/config")
+      await advance()
+
+      // When Retry loads the config again before the first upload completes
+      if (scenario === "new login") {
+        authSessionState.endSession()
+        authSessionState.markNonSSOAuthenticated()
+      }
+      actions$.next({
+        type: TelemetryAT.SET_CONFIG,
+        payload:
+          scenario === "different instance"
+            ? { ...config, id: "other" }
+            : config,
+      })
+      await advance()
+      expect(mockReport).toHaveBeenCalledOnce()
+      first.resolve(new Response(null, { status: 200 }))
+      await advance(HOUR)
+
+      // Then only the same login and instance can report the late success
+      expect(mockReport).toHaveBeenCalledTimes(reports)
+      expect(requests.filter((path) => path === "/config")).toHaveLength(3)
+    },
+  )
 
   it("reports only successful metadata when usage is off", async () => {
     // Given

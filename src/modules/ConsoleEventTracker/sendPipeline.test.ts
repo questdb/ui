@@ -409,6 +409,24 @@ describe("run — IDB cleanup failure", () => {
 })
 
 describe("run — stopPipeline", () => {
+  it("does not recheck telemetry after stopping during retry backoff", async () => {
+    // Given a failed cursor lookup
+    _internals.setConfig(mockConfig)
+    fetchSpy.mockResolvedValueOnce(mockSendResponse(503))
+    _internals.backoff = (attempt) => {
+      if (attempt === 1) stopPipeline()
+      return Promise.resolve()
+    }
+
+    // When the tracker stops before the next attempt
+    await _internals.run()
+
+    // Then only the initial attempt read the config and contacted the collector
+    expect(_internals.stopped).toBe(true)
+    expect(mockQuery).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
   it("stops retrying when stopPipeline is called", async () => {
     await db.events.add({ created: 100, name: "a" })
 

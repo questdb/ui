@@ -35,8 +35,10 @@ import {
 } from "rxjs"
 import {
   catchError,
+  filter,
   ignoreElements,
   map,
+  mergeMap,
   repeat,
   retry,
   shareReplay,
@@ -181,21 +183,33 @@ const usageLoop = () => {
 
 export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
-) =>
-  action$.pipe(
+) => {
+  const config$ = action$.pipe(
     ofType<StoreAction, TelemetryAT.SET_CONFIG>(TelemetryAT.SET_CONFIG),
-    switchMap(({ payload: config }) =>
-      merge(
-        from(sendServerInfoTelemetry(config)).pipe(
-          tap((sent) => {
-            if (sent) reportTelemetryDelivered(quest)
-          }),
-          catchError(() => EMPTY),
-        ),
-        config.enabled ? usageLoop() : EMPTY,
-      ).pipe(ignoreElements(), takeUntil(sessionEnded$)),
+    map(({ payload }) => payload),
+  )
+
+  // Retry can reload the same config while an earlier metadata upload is
+  // still in flight. Report both successes, but keep only one usage loop.
+  const metadata$ = config$.pipe(
+    mergeMap((config) =>
+      from(sendServerInfoTelemetry(config)).pipe(
+        takeUntil(sessionEnded$),
+        takeUntil(config$.pipe(filter((next) => next.id !== config.id))),
+        tap((sent) => {
+          if (sent) reportTelemetryDelivered(quest)
+        }),
+        catchError(() => EMPTY),
+      ),
     ),
   )
+  const usage$ = config$.pipe(
+    switchMap((config) =>
+      config.enabled ? usageLoop().pipe(takeUntil(sessionEnded$)) : EMPTY,
+    ),
+  )
+  return merge(metadata$, usage$).pipe(ignoreElements())
+}
 
 export default [
   getServerInfo,

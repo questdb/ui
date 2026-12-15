@@ -117,6 +117,7 @@ const run = async (): Promise<void> => {
   while (!sent && !stopped) {
     const attempt = Math.max(checkAttempt, sendAttempt)
     await backoff(attempt)
+    if (stopped) break
 
     const current = await readTelemetryConfig(questClient).catch(
       () => undefined,
