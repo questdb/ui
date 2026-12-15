@@ -413,6 +413,22 @@ it.each([
   },
 )
 
+it("restores delivered turns within current access, not refused prompts", () => {
+  const history = [
+    ...turnTo("session-a", "Count trades", true),
+    ...turnTo("session-a", "Unsent request", false),
+  ]
+  const restored = (access: typeof fullAccess) =>
+    priorConversationFor(history, "session-a", access, undefined, true)
+
+  expect(restored(fullAccess)).toBe(
+    handOver("User: Count trades", "Assistant: Answered Count trades"),
+  )
+  expect(restored(schemaOnly)).toBe(
+    "Earlier conversation context was withheld because Read permission is off.",
+  )
+})
+
 describe("priorConversationFor for an agent without Read", () => {
   const WITHHELD =
     "Earlier conversation context was withheld because Read permission is off."

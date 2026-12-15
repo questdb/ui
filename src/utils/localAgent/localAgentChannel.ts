@@ -56,6 +56,7 @@ export type LocalAgentUpdate =
 export type LocalAgentPrompt = {
   conversationId: string
   text: string
+  continuesSession?: boolean
   // Permission ceilings when the prompt was prepared, before any wait for Stop.
   canRead?: boolean
   canAccessSchema?: boolean
@@ -232,6 +233,7 @@ export class LocalAgentChannel {
   prompt({
     conversationId,
     text,
+    continuesSession,
     canRead = this.canRead,
     canAccessSchema = this.canAccessSchema,
     images = [],
@@ -258,6 +260,7 @@ export class LocalAgentChannel {
           this.prompt({
             conversationId,
             text,
+            continuesSession,
             canRead,
             canAccessSchema,
             images,
@@ -290,6 +293,7 @@ export class LocalAgentChannel {
       type: "agent_prompt",
       conversationId,
       turnId,
+      ...(continuesSession && { continuesSession: true }),
       prompt: [
         { type: "text", text },
         ...images.map((image) => ({ type: "image" as const, ...image })),
@@ -579,14 +583,24 @@ export class LocalAgentChannel {
         const refusedWhileStopping =
           stopped !== undefined &&
           stopped.turnId !== msg.turnId &&
-          msg.result.outcome === "failed"
+          msg.result.outcome === "failed" &&
+          !msg.result.needsHistory
+        const delivered =
+          msg.result.outcome === "completed" && msg.result.dispatched !== false
         if (stopped?.turnId === msg.turnId) {
           this.stoppedTurns.delete(msg.conversationId)
-          if (msg.result.outcome === "completed") stopped.accept()
+          if (delivered) stopped.accept()
         }
-        if (msg.result.outcome === "completed") {
-          this.turnOf(msg.conversationId, msg.turnId)?.accept()
+        const current = this.turnOf(msg.conversationId, msg.turnId)
+        if (
+          current &&
+          msg.result.outcome === "failed" &&
+          msg.result.needsHistory
+        ) {
+          // A replacement session cannot still be running the old prompt.
+          this.stoppedTurns.delete(msg.conversationId)
         }
+        if (delivered) current?.accept()
         this.settleTurn(
           msg.conversationId,
           msg.turnId,

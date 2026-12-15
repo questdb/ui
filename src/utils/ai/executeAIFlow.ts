@@ -1,6 +1,6 @@
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import { hasLiveAiRead } from "./settings"
-import { canReplayMessage, type HistoryAccess } from "./historyAccess"
+import { canReplayMessage } from "./historyAccess"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentPromptImage } from "../localAgent/protocol"
 import { hasInlineImages, withoutInlineImages } from "./inlineImages"
@@ -93,19 +93,6 @@ const localAgentDisplayNameFor = (
       ? localAgentPreferencesOf(settings, agent.info.id).model
       : null
   return localAgentDisplayName(agent, preferredModel)
-}
-
-const withPriorConversation = (
-  message: string,
-  history: ConversationMessage[],
-  sessionId: string | undefined,
-  currentSQL: string | undefined,
-  access: HistoryAccess,
-): string => {
-  const prior = sessionId
-    ? priorConversationFor(history, sessionId, access, currentSQL)
-    : null
-  return prior ? `${prior}\n\n${message}` : message
 }
 
 // Per-turn freshness tracker for the flow. Seeded with the bound notebook's
@@ -1252,6 +1239,17 @@ export async function executeAIFlow(
       localAgentSessionId !== undefined &&
       config.type === "chat" &&
       !isAgentCommand
+    const agentPrompt = (restoreSession = false) => {
+      if (!marksHistorySeen) return userMsg.content
+      const prior = priorConversationFor(
+        conversationHistory,
+        localAgentSessionId,
+        access,
+        !config.isFirstMessage ? config.currentSQL : undefined,
+        restoreSession,
+      )
+      return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
+    }
     const result: Awaited<ReturnType<typeof continueConversation>> =
       providerSettings
         ? await continueConversation({
@@ -1276,17 +1274,18 @@ export async function executeAIFlow(
             channel: localAgentChannel,
             ...access,
             conversationId,
-            userMessage: isAgentCommand
-              ? userMsg.content
-              : withPriorConversation(
-                  userMsg.content,
-                  conversationHistory,
-                  localAgentSessionId,
-                  config.type === "chat" && !config.isFirstMessage
-                    ? config.currentSQL
-                    : undefined,
-                  access,
-                ),
+            userMessage: agentPrompt(),
+            restorePrompt:
+              marksHistorySeen &&
+              conversationHistory.some(
+                (m) => m.localAgentSessionId === localAgentSessionId,
+              )
+                ? () => agentPrompt(true)
+                : undefined,
+            onModelConfirmed: (model) =>
+              callbacks.updateMessage(conversationId, anchorMessageId, {
+                model,
+              }),
             images: config.type === "chat" ? config.images : undefined,
             notebookRead: isAgentCommand
               ? null

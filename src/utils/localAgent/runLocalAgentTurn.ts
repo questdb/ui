@@ -29,6 +29,7 @@ import { DEFAULT_AGENT_LABEL } from "../mcp/pairValidation"
 import {
   isCurrentLocalAgentChannel,
   type LocalAgentChannel,
+  type LocalAgentPrompt,
   type LocalAgentUpdate,
   type NotebookRead,
 } from "./localAgentChannel"
@@ -37,6 +38,8 @@ type LocalAgentTurnParams = {
   channel: LocalAgentChannel | null
   conversationId: string
   userMessage: string
+  restorePrompt?: () => string
+  onModelConfirmed?: (label: string) => void
   canRead?: boolean
   canAccessSchema?: boolean
   images?: AgentPromptImage[]
@@ -303,6 +306,8 @@ export const runLocalAgentTurn = async ({
   channel,
   conversationId,
   userMessage,
+  restorePrompt,
+  onModelConfirmed,
   canRead,
   canAccessSchema,
   images,
@@ -321,7 +326,7 @@ export const runLocalAgentTurn = async ({
     createUpdateHandler(setStatus, streaming, abortSignal, channel.sessionId)
   // The answer shows the agent's last suggest_query as its suggested change.
   let suggestedSql: string | null = null
-  const result = await channel.prompt({
+  const prompt: LocalAgentPrompt = {
     conversationId,
     text: userMessage,
     canRead,
@@ -335,7 +340,23 @@ export const runLocalAgentTurn = async ({
     onSuggestedQuery: (sql) => {
       suggestedSql = sql
     },
+  }
+  let result = await channel.prompt({
+    ...prompt,
+    continuesSession: !!restorePrompt,
   })
+  // Only the bridge knows whether reopening succeeded. A fresh session
+  // refuses the abbreviated prompt before dispatch, so retry it once using
+  // the same turn's access limits and the channel's live permission checks.
+  if (
+    result.outcome === "failed" &&
+    result.needsHistory &&
+    restorePrompt &&
+    !abortSignal?.aborted &&
+    isCurrentLocalAgentChannel(channel)
+  ) {
+    result = await channel.prompt({ ...prompt, text: restorePrompt() })
+  }
 
   void trackEvent(ConsoleEvent.LOCAL_AGENT_TURN, {
     agent: channel.info.id,
@@ -344,6 +365,12 @@ export const runLocalAgentTurn = async ({
   })
 
   if (result.outcome === "completed") {
+    if (result.modelName !== undefined && !abortSignal?.aborted) {
+      const label = channel.info.label
+      onModelConfirmed?.(
+        result.modelName ? `${result.modelName} · ${label}` : label,
+      )
+    }
     const notice = stopReasonNotice(result.stopReason)
     if (notice) streaming.onNotice?.(notice)
   }

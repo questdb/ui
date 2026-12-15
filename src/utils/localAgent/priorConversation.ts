@@ -102,18 +102,23 @@ export const priorConversationFor = (
   sessionId: string,
   access: HistoryAccess,
   currentSQL?: string,
+  restoreSession = false,
 ): string | null => {
   const lastSeenTurn = history.findLastIndex(
     (message) =>
       message.role === "assistant" && message.localAgentSessionId === sessionId,
   )
   const notSeen = history
-    .slice(lastSeenTurn + 1)
-    .filter(
-      (message) =>
-        message.addressedToLocalAgentSessionId !== sessionId &&
-        !message.isCompacted,
-    )
+    .slice(restoreSession ? 0 : lastSeenTurn + 1)
+    .filter((message, index) => {
+      if (message.isCompacted) return false
+      if (message.addressedToLocalAgentSessionId !== sessionId) return true
+      // Rebuild only delivered turns. A refused user prompt and its
+      // assistant anchor must not become instructions after a restart.
+      if (!restoreSession) return false
+      const anchor = message.role === "user" ? history[index + 1] : message
+      return anchor?.localAgentSessionId === sessionId
+    })
   const { messages: unseen, withheld } = projectHistory(notSeen, access)
   const lines: string[] = []
   // Compaction already keeps the old turns out of the live context. Carry

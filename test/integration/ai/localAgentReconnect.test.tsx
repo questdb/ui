@@ -866,6 +866,66 @@ it.each(["", "Circle"])(
   },
 )
 
+it("rebuilds eligible history once when the same bridge replaces an agent session", async () => {
+  const { first } = await openNotebookChat()
+  await sendMessage("Call this report Cobalt-917.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  act(() =>
+    answer(first, "Noted.", {
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+      modelName: "Fast",
+    }),
+  )
+  await screen.findByText("Noted.")
+  const { conversationId } = first.prompts()[0]
+  await waitFor(async () => {
+    const saved = await aiConversationStore.getMessages(conversationId)
+    expect(saved.find(({ role }) => role === "assistant")?.model).toBe(
+      "Fast · Mock local agent",
+    )
+  })
+
+  await sendMessage("What is the report called?")
+  await waitFor(() => expect(first.prompts()).toHaveLength(2))
+  const followUp = first.prompts()[1]
+  expect(followUp.continuesSession).toBe(true)
+  expect(promptText(followUp)).not.toContain("Cobalt-917")
+  act(() =>
+    first.receive({
+      v,
+      type: "agent_turn_end",
+      conversationId,
+      turnId: followUp.turnId,
+      result: {
+        outcome: "failed",
+        needsHistory: true,
+        error: "Session replaced.",
+      },
+    }),
+  )
+  await waitFor(() => expect(first.prompts()).toHaveLength(3))
+  const restored = first.prompts()[2]
+  expect(restored.continuesSession).toBeUndefined()
+  expect(restored.turnId).not.toBe(followUp.turnId)
+  expect(promptText(restored)).toContain(
+    "User: Call this report Cobalt-917.\nAssistant: Noted.",
+  )
+  expect(promptText(restored)).toContain("What is the report called?")
+  act(() => answer(first, "The name is Cobalt-917."))
+  await screen.findByText("The name is Cobalt-917.")
+  await waitFor(async () => {
+    const saved = await aiConversationStore.getMessages(conversationId)
+    expect(saved.map(({ role }) => role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ])
+  })
+})
+
 it("resends seen history to a new channel advertising the same agent ID, but not on reconnect", async () => {
   const { first, channel, reconnect, replace } = await openNotebookChat()
   const question = "What is in the sample notebook?"
@@ -1009,14 +1069,23 @@ const promptText = (prompt: AgentPromptMessage | undefined) => {
   return block?.type === "text" ? block.text : ""
 }
 
-const endCancelled = (socket: MemorySocket, prompt: AgentPromptMessage) =>
+const endCancelled = (
+  socket: MemorySocket,
+  prompt: AgentPromptMessage,
+  dispatched = true,
+) =>
   act(() => {
     socket.receive({
       v,
       type: "agent_turn_end",
       conversationId: prompt.conversationId,
       turnId: prompt.turnId,
-      result: { outcome: "completed", stopReason: "cancelled", usage: null },
+      result: {
+        outcome: "completed",
+        stopReason: "cancelled",
+        usage: null,
+        ...(!dispatched && { dispatched: false }),
+      },
     })
     return Promise.resolve()
   })
@@ -1057,72 +1126,80 @@ it("does not repeat a request replaced before the agent's first update in the me
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it("keeps that the agent read the earlier history when it ends a stopped request after the user left the chat", async () => {
-  // Given a chat another model answered, open on the agent
-  const { first, channel } = await openNotebookChat()
-  const earlier = await seedChat("Earlier sample chat", {
-    messages: [
-      {
-        id: "api-question",
-        role: "user",
-        content: "Which tables hold trades?",
-        timestamp: Date.now(),
-      },
-      {
-        id: "api-answer",
-        role: "assistant",
-        content: "The trades table.",
-        timestamp: Date.now(),
-      },
-    ],
-  })
-  const other = await seedChat("Other sample chat")
-  const openChat = async (name: string) => {
-    await userEvent.click(getByHook("chat-window-history"))
-    await userEvent.click(await screen.findByText(name))
-    await waitFor(() => expect(getByHook("chat-input-textarea")).toBeVisible())
-  }
-  await openChat(earlier.conversationName)
-  await screen.findByText("The trades table.")
+it.each([true, false])(
+  "records whether the stopped prompt reached the agent after leaving chat (dispatched: %s)",
+  async (dispatched) => {
+    // Given a chat another model answered, open on the agent
+    const { first, channel } = await openNotebookChat()
+    const earlier = await seedChat("Earlier sample chat", {
+      messages: [
+        {
+          id: "api-question",
+          role: "user",
+          content: "Which tables hold trades?",
+          timestamp: Date.now(),
+        },
+        {
+          id: "api-answer",
+          role: "assistant",
+          content: "The trades table.",
+          timestamp: Date.now(),
+        },
+      ],
+    })
+    const other = await seedChat("Other sample chat")
+    const openChat = async (name: string) => {
+      await userEvent.click(getByHook("chat-window-history"))
+      await userEvent.click(await screen.findByText(name))
+      await waitFor(() =>
+        expect(getByHook("chat-input-textarea")).toBeVisible(),
+      )
+    }
+    await openChat(earlier.conversationName)
+    await screen.findByText("The trades table.")
 
-  // When the user sends a request that carries that history, stops it before
-  // the agent's first update, and opens another chat, where the agent ends
-  // the stopped turn
-  await sendMessage("Count the trades.")
-  await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  const stopped = first.prompts()[0]
-  expect(promptText(stopped)).toContain(
-    "User: Which tables hold trades?\nAssistant: The trades table.",
-  )
-  await userEvent.click(
-    screen.getByRole("button", { name: "Stop AI generation" }),
-  )
-  await openChat(other.conversationName)
-  await endCancelled(first, stopped)
+    // When the user sends a request that carries that history, stops it before
+    // the agent's first update, and opens another chat, where the agent ends
+    // the stopped turn
+    await sendMessage("Count the trades.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const stopped = first.prompts()[0]
+    expect(promptText(stopped)).toContain(
+      "User: Which tables hold trades?\nAssistant: The trades table.",
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: "Stop AI generation" }),
+    )
+    await openChat(other.conversationName)
+    await endCancelled(first, stopped, dispatched)
 
-  // Then the chat's saved transcript keeps that the agent read the history
-  await waitFor(async () => {
-    const saved = await aiConversationStore.getMessages(earlier.id)
-    expect(
-      saved
-        .filter((message) => message.role === "assistant")
-        .map((message) => message.localAgentSessionId),
-    ).toEqual([undefined, channel?.sessionId])
-  })
+    // Then the chat's saved transcript records only a delivered prompt
+    await waitFor(async () => {
+      const saved = await aiConversationStore.getMessages(earlier.id)
+      expect(
+        saved
+          .filter((message) => message.role === "assistant")
+          .map((message) => message.localAgentSessionId),
+      ).toEqual([undefined, dispatched ? channel?.sessionId : undefined])
+    })
 
-  // And the next message in the chat repeats neither that history nor the
-  // stopped request
-  await openChat(earlier.conversationName)
-  await sendMessage("Chart the trades.")
-  await waitFor(() => expect(first.prompts()).toHaveLength(2))
-  const text = promptText(first.prompts()[1])
-  expect(text).toContain("Chart the trades.")
-  expect(text).not.toContain("<earlier_conversation>")
-  expect(text).not.toContain("Count the trades.")
-  act(() => answer(first, "Here is a chart query."))
-  expect(await screen.findByText("Here is a chart query.")).toBeVisible()
-  expect(fetch).not.toHaveBeenCalled()
-})
+    // Carry unseen history, but never the stopped request itself.
+    await openChat(earlier.conversationName)
+    await sendMessage("Chart the trades.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(2))
+    const text = promptText(first.prompts()[1])
+    expect(text).toContain("Chart the trades.")
+    if (dispatched) expect(text).not.toContain("<earlier_conversation>")
+    else
+      expect(text).toContain(
+        "User: Which tables hold trades?\nAssistant: The trades table.",
+      )
+    expect(text).not.toContain("Count the trades.")
+    act(() => answer(first, "Here is a chart query."))
+    expect(await screen.findByText("Here is a chart query.")).toBeVisible()
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)
 
 it("keeps the original failed turn if a reconnect starts while Retry prepares", async () => {
   const { bufferId, first, channel, reconnect } = await openNotebookChat()

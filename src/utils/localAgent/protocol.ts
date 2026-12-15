@@ -47,6 +47,8 @@ export type AgentPromptMessage = {
   // Chosen by the console; every update and the end of the turn carry it, so
   // a late message of a cancelled turn never lands in the next one.
   turnId: string
+  // This prompt omits history already delivered to the agent session.
+  continuesSession?: true
   prompt: AgentPromptBlock[]
 }
 
@@ -165,8 +167,22 @@ export type AgentTokenUsage = {
 }
 
 export type AgentTurnResult =
-  | { outcome: "completed"; stopReason: string; usage: AgentTokenUsage | null }
-  | { outcome: "failed"; error: string }
+  | {
+      outcome: "completed"
+      stopReason: string
+      usage: AgentTokenUsage | null
+      // A Stop during setup ends the turn without delivering the prompt.
+      dispatched?: false
+      // The session's reported model, not the requested preference.
+      modelName?: string | null
+    }
+  | {
+      outcome: "failed"
+      error: string
+      // The old session could not be resumed. No prompt was dispatched;
+      // the console can submit it once with the eligible transcript.
+      needsHistory?: true
+    }
 
 export type AgentTurnEndMessage = {
   v: string
