@@ -269,6 +269,42 @@ describe("the coding agent promo", () => {
     expect(connectCommand()).toHaveTextContent("--agent codex")
   })
 
+  it("keeps the command still after a badge is released with reduced motion", () => {
+    // Given the gallery is still and the user picks Codex by keyboard
+    vi.useFakeTimers()
+    const preference = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal("matchMedia", () => preference)
+    renderComponent(<AgentPromoModal />)
+    const badge = screen.getByRole("button", { name: "Codex" })
+    act(() => badge.focus())
+    fireEvent.click(badge)
+    expect(badge).toHaveAttribute("aria-pressed", "true")
+    expect(connectCommand()).toHaveTextContent("--agent codex")
+
+    // When they release the badge without leaving it
+    fireEvent.click(badge)
+    act(() => {
+      vi.advanceTimersByTime(6000)
+    })
+
+    // Then neither the badge label nor the command rotated
+    expect(badge).toHaveAttribute("aria-pressed", "false")
+    expect(getHook("agent-promo-works-with")).toHaveTextContent("Codex")
+    expect(connectCommand()).toHaveTextContent("--agent codex")
+
+    // When the system preference changes, it starts and stops the interval
+    for (const matches of [false, true]) {
+      act(() => {
+        preference.matches = matches
+        preference.dispatchEvent(new Event("change"))
+      })
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      expect(connectCommand()).toHaveTextContent("--agent cursor")
+    }
+  })
+
   it("holds the gallery while the user is at the commands, so the command they copy stays put", () => {
     // Given the gallery shows Claude Code
     vi.useFakeTimers()

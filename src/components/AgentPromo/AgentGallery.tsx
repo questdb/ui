@@ -45,7 +45,9 @@ const WhoName = styled.span<{ $on: boolean }>`
   font-weight: 500;
   color: ${({ $on, theme }) =>
     $on ? theme.color.contentPrimary : theme.color.contentSecondary};
-  transition: color 0.15s;
+  @media (prefers-reduced-motion: no-preference) {
+    transition: color 0.15s;
+  }
 `
 
 const Row = styled.div`
@@ -85,8 +87,10 @@ const Badge = styled(ButtonBase)<{
     box-shadow:
       0 0 0 0.25rem ${color("surfaceOverlay")},
       inset 0 0 0 1px ${color("borderSubtle")};
-    transition: transform 0.25s cubic-bezier(0.3, 0.7, 0.4, 1);
-    animation: agentBadgeIn 0.35s ease backwards;
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 0.25s cubic-bezier(0.3, 0.7, 0.4, 1);
+      animation: agentBadgeIn 0.35s ease backwards;
+    }
   }
 
   &&:first-child {
@@ -153,7 +157,8 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
   const [hovered, setHovered] = useState<number>(-1)
   const [kept, setKept] = useState<number>(-1)
   const [turn, setTurn] = useState<number>(-1)
-  const [galleryOn, setGalleryOn] = useState(false)
+  const [motionAllowed, setMotionAllowed] = useState(false)
+  const galleryOn = motionAllowed && turn >= 0
   const hoveredRef = useRef(-1)
   const keptRef = useRef(-1)
   const onKeepRef = useRef(onKeep)
@@ -168,26 +173,29 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
     onShow(shownId)
   }, [shownId])
 
+  useEffect(() => {
+    const query = window.matchMedia?.("(prefers-reduced-motion: reduce)")
+    const update = () => setMotionAllowed(!query?.matches)
+    update()
+    query?.addEventListener?.("change", update)
+    return () => query?.removeEventListener?.("change", update)
+  }, [])
+
   // The gallery starts once the badges are in, and runs while nobody points
   // at the row and none is kept.
   const pausedRef = useRef(paused)
   pausedRef.current = paused
   useEffect(() => {
-    if (
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return
+    if (!motionAllowed || galleryOn) return
     const start = setTimeout(() => {
       // Not over a command the user is reading: it would change under them.
       if (pausedRef.current) return
       if (hoveredRef.current < 0 && keptRef.current < 0) {
         setTurn(0)
-        setGalleryOn(true)
       }
     }, GALLERY_START_MS)
     return () => clearTimeout(start)
-  }, [])
+  }, [motionAllowed, galleryOn])
   useEffect(() => {
     if (!galleryOn || paused || hovered >= 0 || kept >= 0) return
     const id = setInterval(
@@ -200,11 +208,8 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
   const keep = (index: number) => {
     const next = keptRef.current === index ? -1 : index
     setKept(next)
-    // Let go of a kept agent: the gallery takes turns again.
-    if (next < 0) {
-      setTurn(index)
-      setGalleryOn(true)
-    }
+    // Keep the released agent on display until the next turn, if any.
+    if (next < 0) setTurn(index)
     onKeepRef.current?.(next >= 0 ? PROMO_AGENT_IDS[next] : null)
   }
 
