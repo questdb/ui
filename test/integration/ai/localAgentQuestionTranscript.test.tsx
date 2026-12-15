@@ -294,7 +294,8 @@ it("restores only the active question draft after the drawer temporarily closes"
     )
     ask("request-2")
     await userEvent.click(getByHook("chat-question-review-tab"))
-    expect(screen.getAllByText("Not answered")).toHaveLength(2)
+    const required = "This question requires an answer."
+    expect(screen.getAllByText(required)).toHaveLength(2)
     expect(getByHook("chat-question-send")).toBeDisabled()
 
     // Different fields are a new form, even if the mounted card's ID is reused.
@@ -303,7 +304,7 @@ it("restores only the active question draft after the drawer temporarily closes"
     ask("request-2", [choice, { ...fields[1], prompt: "What color?" }])
     await userEvent.click(getByHook("chat-question-review-tab"))
     expect(
-      screen.getByRole("button", { name: /What color\? Not answered/ }),
+      screen.getByRole("button", { name: `What color? ${required}` }),
     ).toBeVisible()
     act(() =>
       deliver({

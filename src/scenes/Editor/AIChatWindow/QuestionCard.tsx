@@ -655,9 +655,7 @@ const QuestionForm = ({
           <Review>
             {fields.map((candidate, index) => {
               const summary = answerSummary(candidate, answers)
-              const error = summary
-                ? questionAnswerError(candidate, answers)
-                : null
+              const error = questionAnswerError(candidate, answers)
               return (
                 <ReviewItem
                   key={candidate.id}
