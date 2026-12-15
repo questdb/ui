@@ -153,6 +153,24 @@ describeQwp("SQL over QWP", () => {
     sentOverHttp("1:3 r").should("be.empty")
   })
 
+  it("shows LONG128 values in hex, which /exec cannot send", () => {
+    // Given
+    loadConsole(
+      "select to_long128(1, 2) l, to_long128(-1, -1) m, " +
+        "to_long128(null, null) n from long_sequence(1)",
+    )
+
+    // When
+    cy.clickRunQuery()
+
+    // Then
+    cy.getGridCellAt(0, 0).should("have.text", "0x020000000000000001")
+    cy.getGridCellAt(0, 1).should("have.text", "0x" + "f".repeat(32))
+    cy.getGridCellAt(0, 2).should("have.text", "null")
+    cy.get("[role='columnheader']").eq(0).should("contain", "long128")
+    sentOverHttp("to_long128(").should("be.empty")
+  })
+
   it("names column types as /exec does", () => {
     // Given: a DOUBLE[][] column that is NULL in every row, so no value tells
     // its dimensions

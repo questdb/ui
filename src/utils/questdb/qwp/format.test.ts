@@ -12,6 +12,7 @@ import {
   formatEpoch,
   formatGeohash,
   formatIPv4,
+  formatLong128,
   formatLong256,
   formatUuid,
   QwpUnsupportedColumnError,
@@ -157,6 +158,21 @@ describe("value formatting", () => {
         words: words as [bigint, bigint, bigint, bigint],
       }),
     ).toBe(expected)
+  })
+
+  it.each([
+    [big(1), big(2), "0x020000000000000001"],
+    [big(1), big(0), "0x01"],
+    [big(0), big(0), "0x00"],
+    [big(0x123), big(0), "0x0123"],
+    // the halves are signed, and print as the bits they hold
+    [big(-1), big(-1), "0x" + "f".repeat(32)],
+    [big(-1), big(0), "0xffffffffffffffff"],
+    [big("-9223372036854775808"), big(7), "0x078000000000000000"],
+    [big(0), big("-9223372036854775808"), "0x80000000000000000000000000000000"],
+  ])("formats LONG128 %s, %s like a LONG256", (low, high, expected) => {
+    expect(formatLong128({ low, high })).toBe(expected)
+    expect(formatLong256({ words: [low, high, big(0), big(0)] })).toBe(expected)
   })
 
   it("formats a UUID", () => {
@@ -352,6 +368,11 @@ const cellsByType: Record<ColumnType, { value: Cell; nullValue?: Cell }> = {
     ],
     nullValue: [null, null],
   },
+  // `/exec` cannot send a LONG128: the console shows it in hex, as a LONG256.
+  LONG128: {
+    value: [{ low: big(1), high: big(2) }, "0x020000000000000001"],
+    nullValue: [null, null],
+  },
   LONG256: {
     value: [
       { words: [big(1), big(2), big(0), big(0)] },
@@ -545,6 +566,7 @@ describe("column definitions", () => {
   it.each([
     [{ type: QWP_COLUMN_TYPE.TIMESTAMP_NANOS }, "TIMESTAMP_NS"],
     [{ type: QWP_COLUMN_TYPE.INTERVAL }, "INTERVAL"],
+    [{ type: QWP_COLUMN_TYPE.LONG128 }, "LONG128"],
     // `/exec` reports the type of the NULL and NaN literals as STRING.
     [{ type: QWP_COLUMN_TYPE.NULL }, "STRING"],
     [{ type: QWP_COLUMN_TYPE.IPV4 }, "IPv4"],

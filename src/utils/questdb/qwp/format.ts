@@ -5,6 +5,7 @@ import {
   type QwpDecimalValue,
   type QwpGeohashValue,
   type QwpIntervalValue,
+  type QwpLong128Value,
   type QwpLong256Value,
   type QwpResultArrayValue,
   type QwpResultColumnSchema,
@@ -70,6 +71,8 @@ const TYPE_NAMES: Partial<Record<QwpColumnType, string>> = {
   [QWP_COLUMN_TYPE.TIMESTAMP_NANOS]: "TIMESTAMP_NS",
   [QWP_COLUMN_TYPE.DATE]: "DATE",
   [QWP_COLUMN_TYPE.UUID]: "UUID",
+  // QWP version 3 only; `/exec` cannot send LONG128 columns
+  [QWP_COLUMN_TYPE.LONG128]: "LONG128",
   [QWP_COLUMN_TYPE.LONG256]: "LONG256",
   [QWP_COLUMN_TYPE.BINARY]: "BINARY",
   [QWP_COLUMN_TYPE.IPV4]: "IPv4",
@@ -266,8 +269,9 @@ const finiteOrNull = (value: number) => (Number.isFinite(value) ? value : null)
 const hexWord = (word: bigint) => BigInt.asUintN(64, word).toString(16)
 
 // Numbers.appendLong256(): the most significant non-zero word without leading
-// zeros, padded to whole bytes, then every lower word as 16 digits.
-export const formatLong256 = ({ words }: QwpLong256Value): string => {
+// zeros, padded to whole bytes, then every lower word as 16 digits. Words are
+// least significant first.
+const formatHexWords = (words: readonly bigint[]): string => {
   let top = words.length - 1
   while (top > 0 && words[top] === ZERO) top--
   let hex = hexWord(words[top])
@@ -277,6 +281,14 @@ export const formatLong256 = ({ words }: QwpLong256Value): string => {
   }
   return `0x${hex}`
 }
+
+export const formatLong256 = ({ words }: QwpLong256Value): string =>
+  formatHexWords(words)
+
+// `/exec` cannot send a LONG128, so there is no text of it to match: the
+// console shows it in hex, as it shows a LONG256.
+export const formatLong128 = ({ low, high }: QwpLong128Value): string =>
+  formatHexWords([low, high])
 
 export const formatUuid = ({ low, high }: QwpUuidValue): string => {
   const hi = hexWord(high).padStart(16, "0")
@@ -400,6 +412,8 @@ export const cellFormatter = (column: QwpResultColumnSchema): CellFormatter => {
       return nullable<bigint>(epochFormatter("millis"))
     case QWP_COLUMN_TYPE.UUID:
       return nullable<QwpUuidValue>(formatUuid)
+    case QWP_COLUMN_TYPE.LONG128:
+      return nullable<QwpLong128Value>(formatLong128)
     case QWP_COLUMN_TYPE.LONG256:
       // A null LONG256 prints as nothing between the quotes.
       return (value) =>

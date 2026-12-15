@@ -100,7 +100,9 @@ the console names `STRING` columns `VARCHAR`, gives a `DECIMAL` the widest
 precision of its storage, and takes an array's dimensions from its first
 value. Nor does version 1 report the
 designated timestamp, which the grids then leave uncolored, or leave out the
-bytes of `BINARY` values, which the grid shows as `[]` all the same. When QWP
+bytes of `BINARY` values, which the grid shows as `[]` all the same. Only
+version 3 sends `LONG128` columns, which `exec` cannot send at all: the console
+shows their values in hex, as it shows `LONG256` values. When QWP
 connections keep failing while `exec` works, for example behind a proxy
 without WebSocket support, the console uses `exec` until the page reloads. To
 use `exec` only, run
