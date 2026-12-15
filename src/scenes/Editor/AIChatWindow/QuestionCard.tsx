@@ -298,7 +298,17 @@ type QuestionCardProps = {
 // user's own answer is the last option, and several questions end in a
 // review. Escape in the chat skips the question; inside the user's own
 // answer it closes that answer first.
-export const QuestionCard = ({
+export const QuestionCard = (props: QuestionCardProps) => {
+  // The channel keeps the same object for replays. A replacement under the
+  // same request ID must start a fresh form even while the drawer stays open.
+  const [form, setForm] = useState({ question: props.question, revision: 0 })
+  if (form.question !== props.question) {
+    setForm({ question: props.question, revision: form.revision + 1 })
+  }
+  return <QuestionForm key={form.revision} {...props} />
+}
+
+const QuestionForm = ({
   agentLabel,
   question,
   drafts,

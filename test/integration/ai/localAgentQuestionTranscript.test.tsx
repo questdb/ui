@@ -233,6 +233,7 @@ it.each([
 )
 
 it("restores only the active question draft after the drawer temporarily closes", async () => {
+  // Given a live form with two required answers
   const { sent, deliver, dispose } = mockAgent()
   try {
     renderChat("openai", undefined, localAgentSettings)
@@ -251,7 +252,7 @@ it("restores only the active question draft after the drawer temporarily closes"
         required: true,
       },
     ]
-    const ask = (requestId: string) =>
+    const ask = (requestId: string, form = fields) =>
       act(() =>
         deliver({
           v,
@@ -259,7 +260,7 @@ it("restores only the active question draft after the drawer temporarily closes"
           type: "agent_question",
           requestId,
           message: "Display preferences",
-          fields,
+          fields: structuredClone(form),
         }),
       )
     ask("request-1")
@@ -270,7 +271,17 @@ it("restores only the active question draft after the drawer temporarily closes"
     expect(original).not.toBeInTheDocument()
     await openChat()
     expect(getByHook("chat-question-text-answer")).toHaveValue("Sample label")
+
+    // When a reconnect replays the pending question while the card is unmounted
+    await userEvent.click(getByHook("chat-window-close"))
+    expect(queryByHook("chat-question-card")).not.toBeInTheDocument()
+    ask("request-1")
+    await openChat()
+
+    // Then the current tab and both answers survive without being submitted
+    expect(getByHook("chat-question-text-answer")).toHaveValue("Sample label")
     await userEvent.click(getByHook("chat-question-review-tab"))
+    expect(getByHook("chat-question-send")).toBeEnabled()
     expect(
       screen.getByRole("button", { name: /Which display style\? Compact/ }),
     ).toBeVisible()
@@ -285,6 +296,15 @@ it("restores only the active question draft after the drawer temporarily closes"
     await userEvent.click(getByHook("chat-question-review-tab"))
     expect(screen.getAllByText("Not answered")).toHaveLength(2)
     expect(getByHook("chat-question-send")).toBeDisabled()
+
+    // Different fields are a new form, even if the mounted card's ID is reused.
+    await userEvent.click(screen.getByRole("button", { name: /What label/ }))
+    await userEvent.type(getByHook("chat-question-text-answer"), "Label")
+    ask("request-2", [choice, { ...fields[1], prompt: "What color?" }])
+    await userEvent.click(getByHook("chat-question-review-tab"))
+    expect(
+      screen.getByRole("button", { name: /What color\? Not answered/ }),
+    ).toBeVisible()
     act(() =>
       deliver({
         v,
@@ -293,6 +313,9 @@ it("restores only the active question draft after the drawer temporarily closes"
         type: "agent_turn_end",
         result: { outcome: "completed", stopReason: "end_turn", usage: null },
       }),
+    )
+    await waitFor(() =>
+      expect(queryByHook("chat-question-card")).not.toBeInTheDocument(),
     )
   } finally {
     dispose()

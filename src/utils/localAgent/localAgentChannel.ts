@@ -1,3 +1,4 @@
+import isEqual from "lodash.isequal"
 import type { StatusCallback } from "../ai/aiAssistant"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -606,6 +607,10 @@ export class LocalAgentChannel {
       case "agent_question": {
         // Questions have no wire turn ID. A stopped turn can no longer ask.
         if (!this.liveTurnOf(msg.conversationId)) return
+        // The drawer keys unsent drafts by the live object. An identical
+        // reconnect replay must not replace it or reorder pending questions.
+        if (this.snapshot.questions.some((question) => isEqual(question, msg)))
+          return
         this.update({
           questions: [
             ...this.snapshot.questions.filter(
