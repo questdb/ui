@@ -1789,6 +1789,24 @@ const dispatchToolInner = async (
   }
 }
 
+const failedStep = (content: string) => ({
+  failed: toolErrorDetail(withoutGrantPermissionHint(content)),
+})
+
+// A gate can refuse the call before its handler shows a step, including
+// the MCP notebook freshness check that runs before dispatchTool.
+export const reportToolRefusal = (
+  toolName: string,
+  content: string,
+  setStatus: StatusCallback,
+  callId = generateId(),
+) => {
+  const status = toolStatusOf(toolName)
+  if (!status) return
+  setStatus(status, { callId })
+  setStatus(status, { callId, ...failedStep(content) })
+}
+
 /**
  * Runs a tool for the model. Checks Read again at egress, including replies
  * from asynchronous controllers. A tool that fails marks the step it shows as
@@ -1858,12 +1876,10 @@ export const dispatchTool = async (
   if (signal?.aborted) return out
   if (out.is_error) {
     if (!shown.current) {
-      const status = toolStatusOf(toolName)
-      if (status) report(status)
+      reportToolRefusal(toolName, out.content, setStatus, callId)
+      return out
     }
-    outcome = {
-      failed: toolErrorDetail(withoutGrantPermissionHint(out.content)),
-    }
+    outcome = failedStep(out.content)
   }
   if (shown.current) {
     setStatus(shown.current.status, { ...shown.current.args, ...outcome })

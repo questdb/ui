@@ -3,7 +3,11 @@ import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import type { ToolExecutionContext } from "../ai/shared"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
-import { dispatchTool, type DispatchOutput } from "../tools/dispatch"
+import {
+  dispatchTool,
+  reportToolRefusal,
+  type DispatchOutput,
+} from "../tools/dispatch"
 import {
   INVALID_BUFFER_ID_MESSAGE,
   notebookToolErrorResult,
@@ -244,13 +248,19 @@ const dispatchInner = async (
   }
 
   if (requiresFreshNotebookRead(call.name)) {
+    const refuse = (message: string) => {
+      if (ctx.setStatus && !ctx.signal?.aborted) {
+        reportToolRefusal(call.name, message, ctx.setStatus)
+      }
+      return errorPayload(message)
+    }
     const target = bufferIdOf(call.arguments)
-    if (target === null) return errorPayload(INVALID_BUFFER_ID_MESSAGE)
+    if (target === null) return refuse(INVALID_BUFFER_ID_MESSAGE)
     switch (ctx.freshness.assertFresh(target)) {
       case "not_fetched":
-        return errorPayload(STATE_NOT_FETCHED_MESSAGE)
+        return refuse(STATE_NOT_FETCHED_MESSAGE)
       case "stale":
-        return errorPayload(STATE_STALE_MESSAGE)
+        return refuse(STATE_STALE_MESSAGE)
     }
   }
 
