@@ -189,6 +189,52 @@ describe("chat history", () => {
     expect(history).not.toContain(assistantImage)
   })
 
+  const sql = "SELECT 42 AS answer"
+  it.each([
+    { content: "I suggested a number.", read: true },
+    { content: null, read: true },
+    { content: `Try ${sql}`, read: true },
+    { content: "I suggested a number.", read: false },
+  ])(
+    "sends the pending agent SQL once in eligible API history (reply: $content, Read: $read)",
+    async ({ content, read }) => {
+      // Given a saved agent suggestion, separate from the agent's reply
+      await seedChat("A number", {
+        currentSQL: sql,
+        messages: [
+          { id: "ask", role: "user", content: "Pick a number", timestamp: 1 },
+          {
+            id: "draft",
+            role: "assistant",
+            addressedToLocalAgentSessionId: "earlier-agent",
+            readAccess: "granted",
+            schemaAccess: "granted",
+            content,
+            sql,
+            previousSQL: "",
+            timestamp: 2,
+          },
+        ],
+      })
+      const server = chatServer("openai", [
+        fixtures.createFinalResponse("openai", "Done."),
+      ])
+      renderChat("openai", undefined, read ? settingsWithRead() : undefined)
+      await openChat()
+
+      // When the follow-up does not repeat the query
+      await sendMessage("Double it")
+      await screen.findByText("Done.")
+
+      // Then the request includes the draft only when it can replay that reply
+      const input = JSON.stringify(server.requests[0].body.input)
+      expect(input.match(/SELECT 42 AS answer/g) ?? []).toEqual(
+        read ? [sql] : [],
+      )
+      if (content && read) expect(input).toContain(content)
+    },
+  )
+
   it("keeps the saved chart when an API follow-up compacts agent history", async () => {
     // Given a saved chart and enough history to trigger the 50k token threshold
     const provider = "openai-chat-completions"
@@ -208,7 +254,13 @@ describe("chat history", () => {
           content: "Chart these trades: " + "12:00,100 ".repeat(18_000),
           timestamp: 1,
         },
-        { id: "chart", role: "assistant", content: chart, timestamp: 2 },
+        {
+          id: "chart",
+          role: "assistant",
+          content: chart,
+          sql: "SELECT count() FROM trades",
+          timestamp: 2,
+        },
       ],
     })
     const server = chatServer(provider, [
@@ -230,6 +282,7 @@ describe("chat history", () => {
     // Then only the provider sees the placeholder, even after a reload
     const history = JSON.stringify(server.requests[0].body.messages)
     expect(history).toContain("[image: Hourly trades]")
+    expect(history).toContain("SELECT count() FROM trades")
     expect(history).not.toContain(src)
     expect(JSON.stringify(server.requests[1].body.messages)).toContain(
       "Chart summary",
