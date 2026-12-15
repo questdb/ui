@@ -135,50 +135,57 @@ const listOf = (names: string[], limit = 3, last = "and"): string =>
       ? `${names.slice(0, -1).join(", ")} ${last} ${names[names.length - 1]}`
       : names.join("")
 
-// The model a /model argument names: its exact name or id, else the one model
-// every word of it matches.
+const modelOptions = (groups: ModelGroup[]) =>
+  groups.flatMap((group) => group.options.map((option) => ({ group, option })))
+
+// A full model ID takes precedence over display names, which can repeat
+// even within the same agent. Try the original spelling before folding case.
 export const resolveModel = (
   groups: ModelGroup[],
   query: string,
 ): Resolved<ModelOption> => {
-  const typed = query.trim().toLowerCase()
-  const options = groups.flatMap((group) =>
-    group.options.map((option) => ({ group, option })),
-  )
-  const describe = ({
-    group,
-    option,
-  }: {
-    group: ModelGroup
-    option: ModelOption
-  }) => `${option.label} (${group.label})`
-  const exact = options.filter(
-    ({ group, option }) =>
-      option.label.toLowerCase() === typed ||
-      option.selection.model?.toLowerCase() === typed ||
-      (option.selection.kind === "api" &&
-        group.provider !== null &&
-        stripModelNamespace(
-          option.selection.model,
-          group.provider,
-        ).toLowerCase() === typed) ||
-      `${group.label} ${option.label}`.toLowerCase() === typed,
-  )
-  const found =
-    exact.length > 0
-      ? exact
-      : filterModelGroups(groups, query).flatMap((group) =>
-          group.options.map((option) => ({ group, option })),
-        )
+  const input = query.trim()
+  const typed = input.toLowerCase()
+  const options = modelOptions(groups)
+  let found = options.filter(({ option }) => option.selection.model === input)
+  if (!found.length) {
+    found = options.filter(
+      ({ option }) => option.selection.model?.toLowerCase() === typed,
+    )
+  }
+  if (!found.length) {
+    found = options.filter(
+      ({ group, option }) =>
+        option.label.toLowerCase() === typed ||
+        (option.selection.kind === "api" &&
+          group.provider !== null &&
+          stripModelNamespace(
+            option.selection.model,
+            group.provider,
+          ).toLowerCase() === typed) ||
+        `${group.label} ${option.label}`.toLowerCase() === typed,
+    )
+  }
+  if (!found.length) found = modelOptions(filterModelGroups(groups, input))
   if (found.length === 1) return { ok: true, value: found[0].option }
   if (found.length === 0)
     return {
       ok: false,
-      error: `No model matches ${quoted(query.trim())}. Type /model to pick one from the list.`,
+      error: `No model matches ${quoted(input)}. Type /model to pick one from the list.`,
     }
+  const names = found.map(
+    ({ group, option }) => `${option.label} (${group.label})`,
+  )
+  const alternatives =
+    new Set(names.map((name) => name.toLowerCase())).size === names.length
+      ? names
+      : found.map(
+          ({ group, option }) =>
+            `${option.selection.model ?? option.label} (${group.label})`,
+        )
   return {
     ok: false,
-    error: `${quoted(query.trim())} matches several models: ${listOf(found.map(describe))}. Be more specific.`,
+    error: `${quoted(input)} matches several models: ${listOf(alternatives)}. Be more specific.`,
   }
 }
 

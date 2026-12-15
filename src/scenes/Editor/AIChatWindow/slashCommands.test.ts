@@ -237,6 +237,25 @@ describe("resolveModel", () => {
     })
   })
 
+  it("prefers a full ID to a shared model name and lists IDs for ambiguous names", () => {
+    // Given two models with the same name from one agent
+    const auto = option("Auto", "auto", "agent")
+    const other = option("Auto", "agent-auto", "agent")
+    const choices = [{ ...groups[1], options: [other, auto] }]
+
+    // When
+    const byId = resolveModel(choices, "auto")
+    const byName = resolveModel(choices, "Pi Auto")
+
+    // Then
+    expect(byId).toEqual({ ok: true, value: auto })
+    expect(byName).toEqual({
+      ok: false,
+      error:
+        "“Pi Auto” matches several models: agent-auto (Pi) and auto (Pi). Be more specific.",
+    })
+  })
+
   it("keeps a shared raw ID ambiguous until the provider is named", () => {
     // Given two providers with different labels for the same ID
     const choices = [
