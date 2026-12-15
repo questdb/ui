@@ -85,9 +85,12 @@ describe("startTelemetry", () => {
     requests.length = 0
     uploads.length = 0
     respond()
-    mockQuery
-      .mockReset()
-      .mockResolvedValue({ type: QuestDB.Type.DQL, data: [config] })
+    mockQuery.mockReset().mockImplementation((sql: string) =>
+      Promise.resolve({
+        type: QuestDB.Type.DQL,
+        data: sql.includes("SHOW PARAMETERS") ? [{ value: "sys." }] : [config],
+      }),
+    )
     mockQueryRaw.mockReset().mockResolvedValue(dql([]))
     mockReport.mockReset().mockResolvedValue(dql([[1]]))
     actions$ = new Subject<StoreAction>()
@@ -277,6 +280,30 @@ describe("startTelemetry", () => {
     expect(requests).toEqual(Array(5).fill("/add-ent"))
     expect(mockQueryRaw).not.toHaveBeenCalled()
     expect(mockReport).toHaveBeenCalledOnce()
+  })
+
+  it("skips an invalid WAL prefix and retries its lookup on the next check", async () => {
+    // Given
+    mockQuery
+      .mockResolvedValueOnce({ type: QuestDB.Type.DQL, data: [config] })
+      .mockResolvedValueOnce({
+        type: QuestDB.Type.DQL,
+        data: [{ value: 'bad"' }],
+      })
+    // When
+    start()
+    await advance()
+    // Then
+    expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).toHaveBeenCalledOnce() // metadata only
+    await advance(HOUR)
+    expect(mockQuery).toHaveBeenCalledWith(
+      "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'",
+      { background: true, refreshAuth: false },
+    )
+    expect(mockQueryRaw).toHaveBeenCalledOnce()
+    expect(mockQueryRaw.mock.calls[0][0]).toContain('FROM "sys.telemetry_wal"')
+    expect(mockReport).toHaveBeenCalledTimes(2)
   })
 
   it("requests chronological order across raw and WAL rows and sends them together", async () => {

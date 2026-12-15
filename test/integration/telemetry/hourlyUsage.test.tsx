@@ -38,9 +38,12 @@ const dql = (columns: string[], dataset: unknown[][]) =>
   })
 
 describe("Hourly usage telemetry", () => {
-  it.each(["string", "number"])(
-    "sends each batch once until disabled with LONG values returned as %s",
-    async (format) => {
+  it.each([
+    ["string", "sys."],
+    ["number", "custom."],
+  ])(
+    "sends each batch once until disabled with %s LONGs and prefix %s",
+    async (format, prefix) => {
       // Given hourly WAL buckets and raw events older than the last WAL commit
       vi.useFakeTimers()
       vi.setSystemTime(new Date("2026-12-10T11:30:00Z"))
@@ -70,6 +73,7 @@ describe("Hourly usage telemetry", () => {
       ]
       let enabled = true
       let disabledReads = 0
+      let prefixReads = 0
       const uploads: unknown[] = []
       let checks = 0
       let reports = 0
@@ -104,6 +108,13 @@ describe("Hourly usage telemetry", () => {
             ["id:STRING", "enabled:BOOLEAN"],
             [["instance-id", enabled]],
           )
+        }
+        if (
+          sql ===
+          "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'"
+        ) {
+          prefixReads++
+          return dql(["value:STRING"], [[prefix]])
         }
         if (sql?.includes("FROM telemetry")) {
           windows.push(sql)
@@ -155,6 +166,7 @@ describe("Hourly usage telemetry", () => {
       expect(disabledReads).toBe(1)
       expect(uploads).toEqual(batches)
       expect(checks).toBe(4)
+      expect(prefixReads).toBe(1)
       expect(reports).toBe(5)
       expect(store.getState().telemetry).not.toHaveProperty("remoteConfig")
       expect(windows).toHaveLength(4)
@@ -164,7 +176,7 @@ describe("Hourly usage telemetry", () => {
         expect(sql.split(interval)).toHaveLength(5)
         expect(
           sql.split(
-            `FROM "sys.telemetry_wal" WHERE ${interval} AND rowCount > 0`,
+            `FROM "${prefix}telemetry_wal" WHERE ${interval} AND rowCount > 0`,
           ),
         ).toHaveLength(4)
         expect(

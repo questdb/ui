@@ -105,6 +105,12 @@ describe("Authenticated telemetry startup", () => {
           if (url.pathname === "/exec") {
             const sql = url.searchParams.get("query")
             if (sql === "SELECT 1") await authentication
+            if (sql?.includes("SHOW PARAMETERS"))
+              return Response.json({
+                columns: [{ name: "value", type: "STRING" }],
+                dataset: [["sys."]],
+                count: 1,
+              })
             if (sql === "telemetry_config limit -1")
               return Response.json({
                 columns: ["id", "enabled", "version", "os", "package"].map(
@@ -194,6 +200,9 @@ describe("Authenticated telemetry startup", () => {
         await vi.advanceTimersByTimeAsync(3_600_001)
       })
       expect(byPath("/add")).toHaveLength(0)
+      expect(
+        requests.filter((request) => request.sql?.includes("SHOW PARAMETERS")),
+      ).toHaveLength(enabled ? 1 : 0)
       for (const { body } of byPath("/add-ent"))
         expect(body.sender).toBe("console")
       for (const { body } of byPath("/config"))

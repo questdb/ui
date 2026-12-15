@@ -23,13 +23,23 @@
  ******************************************************************************/
 
 import { Epic, ofType } from "redux-observable"
-import { defer, EMPTY, from, merge, of, timer, Observable } from "rxjs"
+import {
+  defer,
+  EMPTY,
+  forkJoin,
+  from,
+  merge,
+  of,
+  timer,
+  Observable,
+} from "rxjs"
 import {
   catchError,
   ignoreElements,
   map,
   repeat,
   retry,
+  shareReplay,
   switchMap,
   takeUntil,
   takeWhile,
@@ -58,7 +68,7 @@ import {
   reportTelemetryDelivered,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "../../utils/telemetryQueries"
-import { readBatch } from "./usage"
+import { readBatch, readWalTable } from "./usage"
 
 const sessionEnded$ = new Observable<void>((subscriber) =>
   authSessionState.onEnd(() => subscriber.next()),
@@ -139,13 +149,15 @@ const sendUsage = (
     }),
   )
 
-const usageLoop = () =>
-  defer(() => readTelemetryConfig(quest)).pipe(
+const usageLoop = () => {
+  // Reuse the name only within this enabled session. Failed lookups retry next hour.
+  const walTable$ = defer(() => readWalTable(quest)).pipe(shareReplay(1))
+  return defer(() => readTelemetryConfig(quest)).pipe(
     switchMap((config) => {
       if (!config) return EMPTY
       if (!config.enabled) return of(false)
-      return getTelemetryTimestamp(config).pipe(
-        switchMap((since) => readBatch(quest, since)),
+      return forkJoin([getTelemetryTimestamp(config), walTable$]).pipe(
+        switchMap(([since, walTable]) => readBatch(quest, walTable, since)),
         switchMap((batch) => {
           // Only a verified empty check or a successful upload reports delivery.
           if (!batch) return EMPTY
@@ -165,6 +177,7 @@ const usageLoop = () =>
     takeWhile((enabled) => enabled),
     tap(() => reportTelemetryDelivered(quest)),
   )
+}
 
 export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
