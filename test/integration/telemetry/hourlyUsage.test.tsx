@@ -109,7 +109,7 @@ describe("Hourly usage telemetry", () => {
           windows.push(sql)
           return dql(
             ["created:LONG", "event:SHORT", "origin:SHORT"],
-            [...batches[uploads.length]].reverse(),
+            batches[uploads.length],
           )
         }
         if (url.pathname === "/exec") return dql(["x:LONG"], [["1"]])
@@ -160,10 +160,18 @@ describe("Hourly usage telemetry", () => {
       expect(windows).toHaveLength(4)
       windows.forEach((sql, i) => {
         const since = `2026-12-10T${10 + i}:00:00.000Z`
-        const interval = `created >= '${since}' and created < timestamp_floor('h', now())`
+        const interval = `created >= '${since}' AND created < timestamp_floor('h', now())`
         expect(sql.split(interval)).toHaveLength(5)
-        expect(sql).toContain("FROM sys.telemetry_wal")
-        expect(sql).toContain(`FROM telemetry WHERE ${interval} LIMIT -10000 )`)
+        expect(
+          sql.split(
+            `FROM "sys.telemetry_wal" WHERE ${interval} AND rowCount > 0`,
+          ),
+        ).toHaveLength(4)
+        expect(
+          sql.endsWith(
+            `FROM telemetry WHERE ${interval} LIMIT -10_000 ) ) ORDER BY 1 ASC`,
+          ),
+        ).toBe(true)
         expect(sql.match(/LIMIT /g)).toHaveLength(1)
         expect(sql.match(/SAMPLE BY 1h ALIGN TO CALENDAR/g)).toHaveLength(3)
       })

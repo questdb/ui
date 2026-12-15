@@ -2,35 +2,30 @@ import { TelemetryTable } from "../../consts"
 import { Type, type Client } from "../../utils/questdb"
 import { TELEMETRY_QUERY_OPTIONS } from "../../utils/telemetryQueries"
 
-const MAX_RAW_EVENTS = 10_000
-
-// Both bounds are UTC. The upper bound comes from the instance, not the browser.
+// Match TelemetryReader.buildUsageSql. /exec has no timestamp binds, so use
+// Core's Long.MIN_VALUE + 1 for missing history and the instance's UTC clock.
 const usageQuery = (since?: string) => {
-  const lower = since ? `created >= '${since}' and ` : ""
-  const interval = `${lower}created < timestamp_floor('h', now())`
+  const from = since ? `'${since}'` : "-9223372036854775807"
+  const interval = `created >= ${from} AND created < timestamp_floor('h', now())`
   const wal = (event: number, aggregate: string) => `
-    SELECT cast(created as long) AS created, cast(${event} as short) AS event,
-      cast(case when v > 32767 or v < 0 then 32767 else v end as short) AS origin
-    FROM (
-      SELECT created, ${aggregate} AS v
-      FROM ${TelemetryTable.WAL}
-      WHERE ${interval} and rowCount > 0
-      SAMPLE BY 1h ALIGN TO CALENDAR
+    SELECT created::long, ${event}::short, case when v > 32_767 or v < 0 then 32_767::short else v::short end FROM (
+      SELECT created, ${aggregate} AS v FROM "${TelemetryTable.WAL}"
+      WHERE ${interval} AND rowCount > 0 SAMPLE BY 1h ALIGN TO CALENDAR
     )`
 
-  // Like Core, limit only the newest raw events across the entire interval.
-  // WAL summaries are independent of this limit.
+  // Limit only raw events. /config follows the last row of the combined result.
   return `
-    with tel as (
-      SELECT created, event, origin
-      FROM ${TelemetryTable.MAIN}
-      WHERE ${interval}
-      LIMIT -${MAX_RAW_EVENTS}
-    )
-    ${wal(1000, "ceil(sum(rowCount) / 1000.0)")}
-    UNION ALL ${wal(2000, "count()")}
-    UNION ALL ${wal(3000, "max(latency) / 1000.0")}
-    UNION ALL SELECT cast(created as long), event, origin FROM tel
+    SELECT * FROM (
+      ${wal(1000, "ceil(sum(rowCount) / 1000.0)")}
+      UNION ALL
+      ${wal(2000, "count()")}
+      UNION ALL
+      ${wal(3000, "max(latency) / 1000.0")}
+      UNION ALL
+      SELECT created::long, event, origin FROM (
+        SELECT created, event, origin FROM ${TelemetryTable.MAIN} WHERE ${interval} LIMIT -10_000
+      )
+    ) ORDER BY 1 ASC
   `
     .replace(/\s+/g, " ")
     .trim()
@@ -61,10 +56,5 @@ export const readBatch = async (
   )
     return
 
-  // /config follows the last received row. Sort by source time in the browser
-  // without changing the wire representation of LONG microseconds.
-  return {
-    columns,
-    dataset: [...dataset].sort((a, b) => Number(a[0]) - Number(b[0])),
-  }
+  return { columns, dataset }
 }

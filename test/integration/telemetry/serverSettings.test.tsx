@@ -204,7 +204,9 @@ describe("Authenticated telemetry startup", () => {
         enabled || release === "EE" ? 1 : 0,
       )
       expect(
-        requests.filter((request) => request.sql?.includes("with tel as")),
+        requests.filter((request) =>
+          request.sql?.includes("FROM telemetry WHERE"),
+        ),
       ).toHaveLength(0)
       if (!enabled) {
         expect(byPath("/config")).toHaveLength(0)

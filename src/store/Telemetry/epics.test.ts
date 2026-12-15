@@ -279,8 +279,8 @@ describe("startTelemetry", () => {
     expect(mockReport).toHaveBeenCalledOnce()
   })
 
-  it("packs three small hours into one chronological upload", async () => {
-    // Given three hours of raw events followed by the WAL aggregates
+  it("requests chronological order across raw and WAL rows and sends them together", async () => {
+    // Given the rows returned by QuestDB for three completed hours
     const hours = [0, 1, 2].map((i) => created + i * HOUR * 1000)
     const raw = hours.flatMap((t) =>
       Array.from({ length: 1000 }, (_, i) => [String(t + i + 1), 7, 1]),
@@ -288,17 +288,19 @@ describe("startTelemetry", () => {
     const wal = hours.flatMap((t) =>
       [1000, 2000, 3000].map((event) => [String(t), event, 2]),
     )
-    mockQueryRaw.mockResolvedValueOnce(dql([...raw, ...wal]))
+    const rows = hours.flatMap((_, i) => [
+      ...wal.slice(3 * i, 3 * (i + 1)),
+      ...raw.slice(1000 * i, 1000 * (i + 1)),
+    ])
+    mockQueryRaw.mockResolvedValueOnce(dql(rows))
     // When
     start()
     await advance()
     // Then
-    expect(uploads).toEqual([
-      hours.flatMap((_, i) => [
-        ...wal.slice(3 * i, 3 * (i + 1)),
-        ...raw.slice(1000 * i, 1000 * (i + 1)),
-      ]),
-    ])
+    expect(mockQueryRaw.mock.calls[0][0]).toMatch(
+      /^SELECT \* FROM \( .* UNION ALL SELECT created::long, event, origin FROM \( .* \) \) ORDER BY 1 ASC$/,
+    )
+    expect(uploads).toEqual([rows])
     expect(mockReport).toHaveBeenCalledTimes(2)
   })
 
@@ -318,7 +320,9 @@ describe("startTelemetry", () => {
           5,
         ]),
       ).flat()
-      mockQueryRaw.mockResolvedValueOnce(dql([...raw, ...wal]))
+      mockQueryRaw.mockResolvedValueOnce(
+        dql([...wal.slice(0, 3), ...raw, ...wal.slice(3)]),
+      )
 
       // When
       start()
@@ -328,7 +332,7 @@ describe("startTelemetry", () => {
       expect(mockQueryRaw).toHaveBeenNthCalledWith(
         1,
         expect.stringContaining(
-          "FROM telemetry WHERE created < timestamp_floor('h', now()) LIMIT -10000 )",
+          "FROM telemetry WHERE created >= -9223372036854775807 AND created < timestamp_floor('h', now()) LIMIT -10_000 ) ) ORDER BY 1 ASC",
         ),
         { background: true, refreshAuth: false },
       )
