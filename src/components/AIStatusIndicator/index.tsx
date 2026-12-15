@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from "react"
 import styled, { css, useTheme } from "styled-components"
-import { CheckboxCircle, CloseCircle } from "../icons"
 import { SidebarSimpleIcon, XIcon } from "@phosphor-icons/react"
 import {
   useAIStatus,
@@ -14,8 +13,11 @@ import { assistantLinearGradientHorizontal } from "../../theme"
 import { useAIConversation } from "../../providers/AIConversationProvider"
 import { Button } from "../Button"
 import { AIStopButton } from "../AIStopButton"
-import { AssistantModes, buildOperationSections } from "./AssistantModes"
-import { CircleNotchSpinner } from "../../scenes/Editor/Monaco/icons"
+import {
+  AssistantModes,
+  buildOperationSections,
+  SectionIcon,
+} from "./AssistantModes"
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
@@ -162,18 +164,6 @@ const ThoughtStreamContent = styled.div`
   height: 100%;
   border-radius: 1rem;
   padding: 0.95rem 1.2rem;
-`
-
-const CheckIcon = styled(CheckboxCircle)`
-  width: 2.4rem;
-  height: 2.4rem;
-  color: ${color("aiPinkStart")};
-  flex-shrink: 0;
-`
-
-const CloseCircleIcon = styled(CloseCircle)`
-  color: ${color("statusDanger")};
-  flex-shrink: 0;
 `
 
 const ThoughtText = styled.div<{ $active: boolean }>`
@@ -335,13 +325,7 @@ export const AIStatusIndicator: React.FC = () => {
               $level={index - (operationSections.length - 1)}
             >
               <ThoughtStreamContent>
-                {section.active ? (
-                  <CircleNotchSpinner size={24} />
-                ) : section.abort ? (
-                  <CloseCircleIcon size={24} />
-                ) : (
-                  <CheckIcon />
-                )}
+                <SectionIcon section={section} size={24} />
                 <ThoughtText $active={section.active}>
                   {section.type}
                 </ThoughtText>
@@ -388,7 +372,12 @@ export const AIStatusIndicator: React.FC = () => {
             </ViewChatButton>
           )}
         </HeaderLeft>
-        <ChevronButton onClick={handleToggleExpand} type="button">
+        <ChevronButton
+          onClick={handleToggleExpand}
+          type="button"
+          aria-label={expanded ? "Hide activity" : "Show activity"}
+          aria-expanded={expanded}
+        >
           {expanded ? (
             <CaretGradient style={{ transform: "rotate(180deg)" }} />
           ) : (

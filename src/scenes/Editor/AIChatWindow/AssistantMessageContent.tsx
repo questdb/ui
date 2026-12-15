@@ -1,6 +1,7 @@
 import React, { memo, useMemo } from "react"
 import styled, { keyframes } from "styled-components"
 import { CopyButton } from "../../../components"
+import { isOpenTool } from "../../../components/AIStatusIndicator/AssistantModes"
 import { AssistantModesCompact } from "../../../components/AIStatusIndicator/AssistantModesCompact"
 import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../../../providers/AIStatusProvider"
@@ -80,6 +81,12 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
     onScrollNeeded,
     onOpenInEditor,
   }) => {
+    // Older stopped replies recorded only the cancellation error. A tool
+    // can still be outstanding in an earlier block of an interleaved turn.
+    const interrupted =
+      !!anchorMessage.interrupted ||
+      anchorMessage.error === AIOperationStatus.Aborted
+
     // A live answer shows a spinning step, or its text as it streams. When
     // neither moves for a moment, like after a failed step, between tool
     // rounds or after the user answered a question, "Working" shows.
@@ -90,6 +97,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
       status !== AIOperationStatus.Aborted &&
       lastStep?.type === status &&
       lastStep.args?.failed === undefined &&
+      lastStep.args?.cancelled === undefined &&
       lastStep.endedAt === undefined
     const mayShowWorking = isLiveOperation && !hasActiveStep
 
@@ -178,7 +186,10 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
                     operationHistory={item.operations}
                     status={status}
                     isLive={isLiveOperation && isLast}
-                    interrupted={!!anchorMessage.interrupted && isLast}
+                    interrupted={
+                      interrupted &&
+                      (isLast || item.operations.some(isOpenTool))
+                    }
                     onScrollNeeded={onScrollNeeded}
                     collapsed={!isLast}
                     endTimestamp={
@@ -228,7 +239,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
               operationHistory={operationHistory}
               status={status}
               isLive={isLiveOperation}
-              interrupted={!!anchorMessage.interrupted}
+              interrupted={interrupted}
               onScrollNeeded={onScrollNeeded}
               collapsed={hasContent || !!anchorMessage.error}
               endTimestamp={endTimestamp}

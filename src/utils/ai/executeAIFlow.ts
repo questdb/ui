@@ -447,7 +447,7 @@ function buildFlowSpecificUserMessage(
 
 function formatErrorMessage(error: AiAssistantAPIError): string {
   if (error.type === "aborted") {
-    return "Operation has been cancelled"
+    return AIOperationStatus.Aborted
   }
   return error.message || "An unexpected error occurred"
 }
@@ -486,6 +486,7 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     const errorMessage = formatErrorMessage(response)
     callbacks.updateMessage(conversationId, anchorMessageId, {
       error: errorMessage,
+      ...(response.type === "aborted" && { interrupted: "cancelled" }),
     })
     return { success: false, error: errorMessage }
   }

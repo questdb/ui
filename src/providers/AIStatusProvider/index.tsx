@@ -99,8 +99,7 @@ export type StatusArgs = {
   markdownBlockOffset?: number
   // The agent's tool kind (execute, read, edit, …) for its own tool calls.
   toolKind?: string
-  // The agent's id for one of its tool calls, which tells two runs of the
-  // same command apart.
+  // Identifies a tool invocation independently of its displayed details.
   callId?: string
   // What an agent's own tool printed, and the files it changed.
   output?: string
@@ -110,12 +109,10 @@ export type StatusArgs = {
   // A transient status shows only while it is the latest one: the next
   // status replaces it instead of following it in the history.
   transient?: boolean
-  // Why the step failed. Setting a status with it marks the step with the
-  // same status and details as failed, and ended, instead of adding one.
+  // Each of these ends the corresponding tool step. A cancelled step
+  // describes the interruption, not an execution error.
   failed?: string
-  // Setting a status with it marks the step with the same status and details
-  // as ended, instead of adding one: its tool is done. A step without it
-  // ends when the next one starts.
+  cancelled?: string
   ended?: boolean
   // Drops all but this many steps first: a retried answer starts over from
   // the steps it showed before its first attempt.
@@ -166,26 +163,37 @@ export type StatusEntry = {
 
 export type OperationHistory = StatusEntry[]
 
-// Updates the latest step with this status and details; null if there is no
-// such step. Only the very step: a failure without one becomes a failed step
-// of its own.
+// Calls can finish out of order. Only fall back to matching the displayed
+// details for statuses that do not carry an invocation id.
 const updateStep = (
   history: OperationHistory,
   status: AIOperationStatus,
   details: StatusArgs,
   update: (entry: StatusEntry) => StatusEntry,
 ): OperationHistory | null => {
-  const sameDetails = JSON.stringify(details)
+  const sameDetails =
+    details.callId === undefined ? JSON.stringify(details) : undefined
   const index = history.findLastIndex(
     (entry) =>
-      entry.type === status && JSON.stringify(entry.args ?? {}) === sameDetails,
+      entry.type === status &&
+      (details.callId !== undefined
+        ? entry.args?.callId === details.callId
+        : JSON.stringify(entry.args ?? {}) === sameDetails),
   )
   if (index === -1) return null
-  return history.map((entry, i) => (i === index ? update(entry) : entry))
+  const updated = update(history[index])
+  if (updated === history[index]) return history
+  return history.map((entry, i) => (i === index ? updated : entry))
 }
 
-const endStep = (entry: StatusEntry): StatusEntry =>
-  entry.endedAt === undefined ? { ...entry, endedAt: Date.now() } : entry
+const endStep = (entry: StatusEntry, outcome?: StatusArgs): StatusEntry => {
+  if (entry.endedAt !== undefined) return entry
+  return {
+    ...entry,
+    ...(outcome && { args: { ...entry.args, ...outcome } }),
+    endedAt: Date.now(),
+  }
+}
 
 export const dropTransientTail = (
   history: OperationHistory,
@@ -320,20 +328,24 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
       }
       if (
         newStatus !== null &&
-        (args?.failed !== undefined || args?.ended === true)
+        (args?.failed !== undefined ||
+          args?.cancelled !== undefined ||
+          args?.ended === true)
       ) {
-        const { failed, ended: _ended, ...details } = args
+        const { failed, cancelled, ended: _ended, ...details } = args
+        const outcome =
+          failed !== undefined
+            ? { failed }
+            : cancelled !== undefined
+              ? { cancelled }
+              : undefined
         const marked = updateStep(
           currentOperationRef.current,
           newStatus,
           details,
-          (entry) =>
-            endStep(
-              failed === undefined
-                ? entry
-                : { ...entry, args: { ...entry.args, failed } },
-            ),
+          (entry) => endStep(entry, outcome),
         )
+        if (marked === currentOperationRef.current) return
         if (marked) {
           currentOperationRef.current = marked
           onUpdate?.([...marked])
@@ -341,8 +353,8 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
           return
         }
         // Ending a step that is not shown changes nothing.
-        if (failed === undefined) return
-        args = { ...details, failed }
+        if (!outcome) return
+        args = { ...details, ...outcome }
       }
       if (newStatus !== null) {
         const normalizedArgs = args || null
@@ -350,6 +362,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
         const lastEntry = settledHistory[settledHistory.length - 1]
         const isDuplicateConsecutiveStatus =
           !!lastEntry &&
+          lastEntry.endedAt === undefined &&
           lastEntry.type === newStatus &&
           JSON.stringify(lastEntry.args ?? null) ===
             JSON.stringify(normalizedArgs)
@@ -364,10 +377,13 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
           }
           currentOperationRef.current = settledHistory
         } else {
+          const timestamp = Date.now()
           const statusPayload: StatusEntry = {
             type: newStatus,
             args: normalizedArgs ?? undefined,
-            timestamp: Date.now(),
+            timestamp,
+            ...((args?.failed !== undefined ||
+              args?.cancelled !== undefined) && { endedAt: timestamp }),
             ...(normalizedArgs?.content !== undefined && {
               content: normalizedArgs.content,
             }),

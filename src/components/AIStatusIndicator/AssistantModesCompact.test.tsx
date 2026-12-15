@@ -59,6 +59,27 @@ describe("AssistantModesCompact", () => {
     expect(stepState("assistant-mode-reviewing-tables")).toBe("failed")
   })
 
+  it("shows a cancelled cell run as unfinished, not failed or successful", () => {
+    // Given a run cancelled while validating the cell
+    const cancelled = "Cell run cancelled before it started."
+    const type = AIOperationStatus.RunningCell
+
+    // When
+    renderComponent(
+      <AssistantModesCompact
+        operationHistory={[
+          { type, args: { cellId: "c", cancelled }, timestamp: 1, endedAt: 2 },
+        ]}
+        status={type}
+        isLive
+      />,
+    )
+
+    // Then
+    expect(stepState("assistant-mode-running-cell")).toBe("open")
+    expect(screen.getByText(cancelled)).toBeVisible()
+  })
+
   it("keeps a failed step's reason under the step once the answer has moved on", () => {
     // When
     renderComponent(

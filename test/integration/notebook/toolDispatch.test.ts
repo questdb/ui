@@ -51,6 +51,7 @@ import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import { cancelledBeforeLaunchSummary } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
 
@@ -503,6 +504,38 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
   })
 
+  it.each(["notebook_left", "script_running"] as const)(
+    "preserves a %s cancellation without reporting a cell execution failure",
+    async (reason) => {
+      // Given a run cancelled before launch
+      const summary = cancelledBeforeLaunchSummary(reason)
+      mountLive(1, [cell("c")], { runCell: () => Promise.resolve(summary) })
+      const status = vi.fn(noopStatus)
+
+      // When
+      const res = await dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: "c" },
+        makeClient(),
+        status,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+      // Then the tool keeps the reason and the activity shows nothing ran
+      expect(JSON.parse(res.content)).toEqual(summary)
+      expect(res.is_error).not.toBe(true)
+      expect(status.mock.calls.at(-1)).toEqual([
+        AIOperationStatus.RunningCell,
+        {
+          cellId: "c",
+          callId: expect.any(String) as string,
+          cancelled: "Cell run cancelled before it started.",
+        },
+      ])
+    },
+  )
+
   it("update_cell writes only the value", async () => {
     // Given a named cell
     const { state } = mountLive(1, [cell("c", "SELECT 1", { name: "keep" })])
@@ -521,26 +554,50 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("run_cell serialises the explicit per-query shape and never leaks data keys", async () => {
-    // Given a runner that fails its only query
+    // Given a cell whose first run succeeds
     mountLive(1, [cell("c")], {
-      runCell: () =>
-        Promise.resolve({
-          success: false,
-          queryCount: 1,
-          results: ["ERROR: syntax"],
-        }),
+      runCell: (_id, _signal, sql) =>
+        sql === "SELECT 1"
+          ? okRun()
+          : Promise.resolve({
+              success: false,
+              queryCount: 1,
+              results: ["ERROR: syntax"],
+            }),
     })
     const status = vi.fn(noopStatus)
-    // When the agent runs the cell
-    const res = await dispatchTool(
-      "run_cell",
-      { buffer_id: 1, cell_id: "c" },
+    const run = () =>
+      dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: "c" },
+        makeClient(),
+        status,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+    expect(JSON.parse((await run()).content)).toEqual(await okRun())
+
+    // When the agent edits the cell and the rerun fails
+    await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT FROM" },
       makeClient(),
-      status,
+      noopStatus,
       ALL_GRANTED,
       dqlValidator,
     )
-    // Then the step fails but the agent still receives the per-query result
+    const res = await run()
+
+    // Then each invocation has its own start and single outcome
+    const first = status.mock.calls[0][1]?.callId
+    const second = status.mock.calls[2][1]?.callId
+    expect(first).not.toBe(second)
+    expect(status.mock.calls.map(([, args]) => args)).toEqual([
+      { cellId: "c", callId: first },
+      { cellId: "c", callId: first, ended: true },
+      { cellId: "c", callId: second },
+      { cellId: "c", callId: second, failed: "ERROR: syntax" },
+    ])
     expect(status).toHaveBeenLastCalledWith(
       AIOperationStatus.RunningCell,
       expect.objectContaining({

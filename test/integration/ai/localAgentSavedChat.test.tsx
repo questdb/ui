@@ -33,6 +33,8 @@ vi.mock("../../../src/utils/localAgent/LocalAgentContext", async (load) => ({
   >()),
   useLocalAgent: () => bridge.channel?.getSnapshot() ?? null,
   useLocalAgentChannel: () => bridge.channel,
+  useLocalAgentTransportReady: () =>
+    bridge.channel?.isTransportReady() ?? false,
 }))
 
 const localAgentSettings = {
@@ -72,6 +74,7 @@ const mockAgent = () => {
   return {
     sent,
     deliver,
+    tool: (id: string) => channel.captureToolRequest(client, id),
     dispose: () => {
       unregisterLocalAgentChannel(channel)
       bridge.channel = null
@@ -96,6 +99,75 @@ const savedTranscript = async (conversationId: string) => {
 }
 const occurrences = (text: string, part: string) =>
   text.split(JSON.stringify(part).slice(1, -1)).length - 1
+
+it("keeps Retry and marks only the unfinished query as interrupted after Stop and reload", async () => {
+  // Given two queries in one activity group, only the first completed
+  const agent = mockAgent()
+  try {
+    const mounted = renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("Run two queries")
+    const prompt = agent.sent.find((message) => message.type === "agent_prompt")
+    if (!prompt) throw new Error("Expected a local agent prompt")
+    const { v, conversationId, turnId } = prompt
+    const first = agent.tool(conversationId)
+    const second = agent.tool(conversationId)
+    if (!first || first.stopped || !second || second.stopped)
+      throw new Error("Expected live tools")
+    const query = AIOperationStatus.RunningQuery
+    act(() => {
+      first.setStatus(query, { content: "SELECT 1" })
+      first.setStatus(query, { content: "SELECT 1", ended: true })
+      second.setStatus(query, { content: "SELECT 2" })
+    })
+
+    // When the user stops the agent
+    await userEvent.click(getByHook("chat-stop-button"))
+    const checkStopped = async () => {
+      expect(getByHook("chat-message-error")).toHaveTextContent(
+        "Operation has been cancelled",
+      )
+      expect(getByHook("retry-button")).toBeEnabled()
+      expect(screen.queryByText("Stopped to send your next message")).toBeNull()
+      await userEvent.click(getByHook("assistant-mode-processing-collapsed"))
+      const group = getByHook("assistant-mode-running-query")
+      expect(group.querySelector("[data-state]")).toHaveAttribute(
+        "data-state",
+        "open",
+      )
+      await userEvent.click(group)
+      expect(screen.getByText("SELECT 1").parentElement).not.toHaveTextContent(
+        "Interrupted",
+      )
+      expect(screen.getByText("SELECT 2").parentElement).toHaveTextContent(
+        "Interrupted",
+      )
+    }
+
+    // Then the unfinished call stays open, including after reopening the saved chat
+    await checkStopped()
+    act(() =>
+      agent.deliver({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "cancelled", usage: null },
+      }),
+    )
+    await waitFor(async () =>
+      expect(await savedTranscript(conversationId)).toContain(
+        '"interrupted":"cancelled"',
+      ),
+    )
+    mounted.unmount()
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await checkStopped()
+  } finally {
+    agent.dispose()
+  }
+})
 
 it("keeps an agent turn's image, tool output and diff out of the saved transcript, with its reply once, and reopens the chat with them", async () => {
   const { sent, deliver, dispose } = mockAgent()

@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import React, { useState } from "react"
 import { act } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import {
+  buildOperationSections,
+  getSectionDuration,
+} from "../../components/AIStatusIndicator/AssistantModes"
 import { LocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
 import { LocalAgentContext } from "../../utils/localAgent/LocalAgentContext"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
@@ -193,6 +197,45 @@ describe("AIStatusProvider", () => {
     ])
   })
 
+  it("times a repeated query until its own result arrives, even without a call id", () => {
+    // Given a completed sample followed by a transient provider update
+    const status = renderStatus()
+    const query = AIOperationStatus.RunningQuery
+    const args = { content: "SELECT x FROM long_sequence(100)" }
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 })
+    act(() => {
+      status().setStatus(query, args)
+      vi.setSystemTime(100_200)
+      status().setStatus(query, { ...args, ended: true })
+      status().setStatus(AIOperationStatus.GeneratingResponse, {
+        transient: true,
+      })
+    })
+
+    // When the next sample uses the same SQL
+    act(() => status().setStatus(query, args))
+    const section = () =>
+      buildOperationSections(status().currentOperation, query, true)[0]
+
+    // Then the group spins rather than showing the first call's duration
+    expect(section().active).toBe(true)
+    expect(getSectionDuration(section(), undefined)).toBeNull()
+    act(() => {
+      vi.setSystemTime(105_000)
+      status().setStatus(query, { ...args, failed: "Query timed out" })
+    })
+    expect(
+      status().currentOperation.map((step) => [
+        step.endedAt,
+        step.args?.failed,
+      ]),
+    ).toEqual([
+      [100_200, undefined],
+      [105_000, "Query timed out"],
+    ])
+    expect(getSectionDuration(section(), undefined)).toBe("5s")
+  })
+
   it("keeps separate records and outcomes for equal local query statuses", async () => {
     const status = renderStatus()
     const client = {
@@ -226,6 +269,13 @@ describe("AIStatusProvider", () => {
         status().setStatus(query, { transient: true })
         reportSecond?.(query, args)
         reportSecond?.(query, { ...args, failed: "Sample query failed" })
+        // A duplicate terminal report must not add a step or rewrite either result.
+        reportSecond?.(query, {
+          ...args,
+          failed: "Sample query failed",
+          ended: true,
+        })
+        reportFirst?.(query, { ...args, failed: "Late report" })
       })
       const entries = status().currentOperation
       expect(entries).toHaveLength(2)

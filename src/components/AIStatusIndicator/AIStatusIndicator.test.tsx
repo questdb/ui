@@ -2,7 +2,7 @@
 import React, { useState } from "react"
 import { Provider } from "react-redux"
 import { createStore, type Store } from "redux"
-import { screen } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
@@ -11,6 +11,10 @@ import { actions } from "../../store"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { LocalStorageProvider } from "../../providers/LocalStorageProvider"
+import {
+  AIOperationStatus,
+  type OperationHistory,
+} from "../../providers/AIStatusProvider"
 import type { AgentQuestionMessage } from "../../utils/localAgent/protocol"
 import { FullscreenProvider } from "../../scenes/Layout/fullscreen"
 import { AIStatusIndicator } from "."
@@ -23,6 +27,7 @@ const workspace = vi.hoisted(() => ({
 // A running agent turn, the chat it runs in, and what the agent waits on.
 const turn = vi.hoisted(() => ({
   questions: [] as AgentQuestionMessage[],
+  history: [] as OperationHistory,
   openChatWindow: (_conversationId: string) => undefined as void,
 }))
 vi.mock("../../providers/EditorProvider", () => ({
@@ -47,12 +52,11 @@ vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
 vi.mock("../../providers/AIStatusProvider", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("../../providers/AIStatusProvider")>()
-  const status = original.AIOperationStatus.Processing
   return {
     ...original,
     useAIStatus: () => ({
-      status,
-      currentOperation: [{ type: status, timestamp: 1 }],
+      status: turn.history.at(-1)?.type,
+      currentOperation: turn.history,
       abortOperation: () => undefined,
       clearOperation: () => undefined,
     }),
@@ -108,6 +112,37 @@ const fullscreenExits = () =>
 beforeEach(() => {
   vi.clearAllMocks()
   turn.questions = []
+  turn.history = [{ type: AIOperationStatus.Processing, timestamp: 1 }]
+})
+
+it("marks invalid SQL as failed in both the floating summary and expanded activity", () => {
+  // Given the provider is preparing its response after an invalid query
+  turn.history = [
+    {
+      type: AIOperationStatus.ValidatingQuery,
+      timestamp: 1,
+      endedAt: 2,
+      args: { failed: "Unknown column" },
+    },
+    {
+      type: AIOperationStatus.GeneratingResponse,
+      timestamp: 2,
+      args: { transient: true },
+    },
+  ]
+  vi.useFakeTimers()
+  renderComponent(
+    <Provider store={createStore(rootReducer)}>
+      <AIStatusIndicator />
+    </Provider>,
+  )
+
+  // When
+  expect(screen.getByRole("img", { name: "Failed" })).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: "Show activity" }))
+
+  // Then
+  expect(screen.getAllByRole("img", { name: "Failed" })).toHaveLength(2)
 })
 
 describe("the AI status indicator in notebook Fullscreen", () => {

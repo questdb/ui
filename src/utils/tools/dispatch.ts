@@ -476,13 +476,29 @@ const dispatchToolInner = async (
       const error = summary.results.find((result) =>
         result.startsWith("ERROR:"),
       )
-      setStatus(AIOperationStatus.RunningCell, {
-        cellId,
-        failed:
-          resolvePermissions().read && error
-            ? toolErrorDetail(error)
-            : "Cell execution failed.",
-      })
+      if (
+        !error &&
+        (summary.cancelled !== undefined ||
+          summary.results.includes("cancelled"))
+      ) {
+        // A discarded result can also have zero queries. Only a verified
+        // pre-launch cancellation tells us that nothing ran.
+        setStatus(AIOperationStatus.RunningCell, {
+          cellId,
+          cancelled:
+            summary.queryCount === 0 && !summary.unverified
+              ? "Cell run cancelled before it started."
+              : "Cell run cancelled.",
+        })
+      } else {
+        setStatus(AIOperationStatus.RunningCell, {
+          cellId,
+          failed:
+            resolvePermissions().read && error
+              ? toolErrorDetail(error)
+              : "Cell execution failed.",
+        })
+      }
     }
     return summary
   }
@@ -1801,17 +1817,37 @@ export const dispatchTool = async (
       write: initial.write && live.write,
     }
   }
+  const callId = generateId()
   const shown: {
-    current: { status: AIOperationStatus; args?: StatusArgs } | null
+    current: { status: AIOperationStatus; args: StatusArgs } | null
   } = { current: null }
+  let outcome: StatusArgs = { ended: true }
+  const report: StatusCallback = (status, args) => {
+    // Some tools return a structured result even for a failed or cancelled
+    // step. Publish its outcome only once, after the final Read check.
+    if (args?.failed !== undefined || args?.cancelled !== undefined) {
+      outcome = args
+      return
+    }
+    // add_cell can move on to run_cell within the same invocation.
+    if (shown.current && shown.current.status !== status) {
+      setStatus(shown.current.status, { ...shown.current.args, ...outcome })
+      outcome = { ended: true }
+    }
+    if (status === null) {
+      shown.current = null
+      setStatus(null)
+      return
+    }
+    const step = { ...args, callId }
+    shown.current = { status, args: step }
+    setStatus(status, step)
+  }
   const result = await dispatchToolInner(
     toolName,
     input,
     client,
-    (status, args) => {
-      shown.current = status === null ? null : { status, args }
-      setStatus(status, args)
-    },
+    report,
     effective,
     validateSql,
     signal,
@@ -1821,17 +1857,16 @@ export const dispatchTool = async (
     initial.read && !effective().read ? readDenied() : result
   if (signal?.aborted) return out
   if (out.is_error) {
-    const status = shown.current?.status ?? toolStatusOf(toolName)
-    if (status) {
-      if (!shown.current) setStatus(status)
-      setStatus(status, {
-        ...shown.current?.args,
-        failed: toolErrorDetail(withoutGrantPermissionHint(out.content)),
-      })
+    if (!shown.current) {
+      const status = toolStatusOf(toolName)
+      if (status) report(status)
     }
-  } else if (shown.current) {
-    // The step shows how long the tool itself took.
-    setStatus(shown.current.status, { ...shown.current.args, ended: true })
+    outcome = {
+      failed: toolErrorDetail(withoutGrantPermissionHint(out.content)),
+    }
+  }
+  if (shown.current) {
+    setStatus(shown.current.status, { ...shown.current.args, ...outcome })
   }
   return out
 }

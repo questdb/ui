@@ -1,6 +1,7 @@
 import { READ_DETAILS_WITHHELD } from "./agentReadPolicy"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import type { Permissions } from "./permissions"
+import type { StatusCallback } from "../ai/aiAssistant"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { dispatchTool, withPicture } from "./dispatch"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
@@ -165,7 +166,7 @@ describe("dispatch — failed steps", () => {
 
   it("marks the step a failed tool showed as failed, with the reason", async () => {
     // Given a table the client cannot describe
-    const setStatus = vi.fn()
+    const setStatus = vi.fn<Parameters<StatusCallback>, void>()
     const client = {
       getTableDetails: vi.fn(() => Promise.resolve(null)),
     } as unknown as Parameters<typeof dispatchTool>[2]
@@ -182,16 +183,19 @@ describe("dispatch — failed steps", () => {
 
     // Then
     expect(res.is_error).toBe(true)
+    const callId = setStatus.mock.calls[0][1]?.callId
+    expect(callId).toEqual(expect.any(String))
     expect(setStatus.mock.calls).toEqual([
       [
         AIOperationStatus.InvestigatingTable,
-        { name: "trades", tableOpType: "details" },
+        { name: "trades", tableOpType: "details", callId },
       ],
       [
         AIOperationStatus.InvestigatingTable,
         {
           name: "trades",
           tableOpType: "details",
+          callId,
           failed: "Table details not found",
         },
       ],
@@ -230,6 +234,7 @@ describe("dispatch — failed steps", () => {
       {
         name: "trades",
         tableOpType: "details",
+        callId: expect.any(String) as string,
         failed: `PERMISSION_DENIED: ${READ_DETAILS_WITHHELD}`,
       },
     ])
@@ -259,6 +264,7 @@ describe("dispatch — failed steps", () => {
     expect(setStatus.mock.calls).toHaveLength(2)
     expect(setStatus.mock.calls[0]).toEqual([
       AIOperationStatus.RetrievingTables,
+      { callId: expect.any(String) as string },
     ])
     const [failedStatus, failedArgs] = setStatus.mock.calls[1] as [
       AIOperationStatus,
@@ -320,14 +326,19 @@ describe("dispatch — validate_query", () => {
     )
 
     // Then
+    expect(setStatus.mock.calls).toHaveLength(2)
     const [shown, failed] = setStatus.mock.calls as Array<
-      [AIOperationStatus, { content?: string; failed?: string }]
+      [AIOperationStatus, { content?: string; failed?: string; callId: string }]
     >
     expect(shown[0]).toBe(AIOperationStatus.ValidatingQuery)
     expect(shown[1].content).toMatch(/prices/i)
     expect(failed).toEqual([
       AIOperationStatus.ValidatingQuery,
-      { content: shown[1].content, failed: "unknown column: prices" },
+      {
+        content: shown[1].content,
+        callId: shown[1].callId,
+        failed: "unknown column: prices",
+      },
     ])
   })
 })

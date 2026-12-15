@@ -25,6 +25,7 @@ import {
   formatDurationMs,
   getIsExpandableSection,
   getSectionDuration,
+  isOpenTool,
   type OperationSection,
 } from "./AssistantModes"
 import { slideAnimation } from "../Animation"
@@ -350,12 +351,20 @@ const FailureText = styled.div`
 
 // Why a step failed, under the step. A step with no detail of its own, like
 // listing tables, names the step first.
-const StepFailure = ({
+const StepOutcome = ({
   op,
+  interrupted,
 }: {
   op: OperationSection["operations"][number]
+  interrupted: boolean
 }) => {
-  const detail = op.args?.failed || "Failed"
+  const cancellation =
+    op.args?.cancelled ??
+    (interrupted && isOpenTool(op) ? "Interrupted" : undefined)
+  if (cancellation)
+    return <ReasoningTextPart role="status">{cancellation}</ReasoningTextPart>
+  if (op.args?.failed === undefined) return null
+  const detail = op.args.failed || "Failed"
   return (
     <FailureText role="status" data-hook="assistant-mode-step-failure">
       {hasStepDetails(op) ? detail : `${op.type} failed: ${detail}`}
@@ -656,8 +665,8 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   const containerRef = useRef<HTMLDivElement>(null)
 
   const operationSections = useMemo(
-    () => buildOperationSections(operationHistory, status, isLive),
-    [operationHistory, status, isLive],
+    () => buildOperationSections(operationHistory, status, isLive, interrupted),
+    [operationHistory, status, isLive, interrupted],
   )
 
   const prevIsLiveRef = useRef(isLive)
@@ -772,16 +781,11 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
         : isLive
           ? "running"
           : "open"
-    // Non-tool steps normally end when the next step starts. Parallel
-    // tool calls with their own ids can still be open before the last step.
+    // Non-tool steps normally end when the next step starts.
     const unfinished =
       planState === "open" ||
-      (interrupted &&
-        section.endedAt === undefined &&
-        (isLastSection ||
-          section.operations.some(
-            (op) => op.args?.callId && op.endedAt === undefined,
-          )))
+      section.interrupted ||
+      (interrupted && isLastSection && section.endedAt === undefined)
     const isContentSection =
       section.type === AIOperationStatus.Thinking || isQuerySection || !!plan
     const sectionContentText =
@@ -883,9 +887,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
                             />
                           </>
                         ) : null}
-                        {op.args?.failed !== undefined && (
-                          <StepFailure op={op} />
-                        )}
+                        <StepOutcome op={op} interrupted={interrupted} />
                       </QueryStep>
                     )
                   })}
@@ -909,7 +911,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
                   return (
                     <React.Fragment key={opKey}>
                       <OperationStep op={op} opKey={opKey} />
-                      {op.args?.failed !== undefined && <StepFailure op={op} />}
+                      <StepOutcome op={op} interrupted={interrupted} />
                     </React.Fragment>
                   )
                 })}
