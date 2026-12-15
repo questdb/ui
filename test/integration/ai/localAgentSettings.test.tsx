@@ -27,6 +27,7 @@ import type {
 } from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import { emitLocalAgentPairedViaLink } from "../../../src/utils/localAgent/localAgentPairing"
+import { StoreKey } from "../../../src/utils/localStorage/types"
 
 const agent: LocalAgentSnapshot = {
   info: { id: "fixture", label: "Test local agent", cwd: "/tmp" },
@@ -107,6 +108,46 @@ const modelChoiceOf = (settings: AiAssistantSettings): ModelChoice => ({
 const customProviderId = () =>
   Object.keys(storedSettings().customProviders ?? {})[0]
 
+const activateOpenAI = async () => {
+  await openConfiguration()
+  await userEvent.click(getByHook("ai-settings-provider-openai"))
+  await userEvent.type(getByHook("ai-settings-api-key"), "test-key")
+  await userEvent.click(getByHook("multi-step-modal-next-button"))
+  await waitForModelRows("configure-models")
+  await userEvent.click(modelCheckbox("configure-models", "gpt-5.4"))
+  await userEvent.click(getByHook("multi-step-modal-next-button"))
+}
+
+it("keeps a provider and fallback configured in another tab while agent settings are open", async () => {
+  // Given the setup wizard's save in the tab without an agent
+  modelServer()
+  const initial = agentSelected({})
+  const wizard = renderAISettings(<SetupAIAssistant />, initial)
+  await activateOpenAI()
+  const configured = storedSettings()
+  expect(configured.providers.openai?.enabledModels).toEqual(["openai:gpt-5.4"])
+  expect(configured.localAgent?.apiModel).toBe("openai:gpt-5.4")
+  wizard.unmount()
+
+  // When that save reaches the connected tab after it opened settings
+  renderAISettings(
+    <LocalAgentContext.Provider value={agentChannel}>
+      <SetupAIAssistant />
+    </LocalAgentContext.Provider>,
+    initial,
+  )
+  await userEvent.click(getByHook("ai-assistant-settings-button"))
+  expect(getByHook("ai-settings-local-agent")).toBeVisible()
+  const key = StoreKey.AI_ASSISTANT_SETTINGS
+  const newValue = JSON.stringify(configured)
+  localStorage.setItem(key, newValue)
+  fireEvent(window, new StorageEvent("storage", { key, newValue }))
+  await userEvent.click(getByHook("ai-settings-save"))
+
+  // Then saving without API edits leaves the wizard's settings intact
+  expect(storedSettings()).toEqual(configured)
+})
+
 // Every writer of selectedModel. Only choosing an API model in the model
 // picker replaces the agent's marker; every other writer of an API model
 // keeps the agent selected and stores the model in localAgent.apiModel, the
@@ -124,15 +165,7 @@ const writers: {
     writer: "the setup wizard's API key (ConfigurationModal)",
     settings: agentSelected({}),
     agentOnline: false,
-    write: async () => {
-      await openConfiguration()
-      await userEvent.click(getByHook("ai-settings-provider-openai"))
-      await userEvent.type(getByHook("ai-settings-api-key"), "test-key")
-      await userEvent.click(getByHook("multi-step-modal-next-button"))
-      await waitForModelRows("configure-models")
-      await userEvent.click(modelCheckbox("configure-models", "gpt-5.4"))
-      await userEvent.click(getByHook("multi-step-modal-next-button"))
-    },
+    write: activateOpenAI,
     expected: () => ({
       selectedModel: LOCAL_AGENT_MODEL,
       apiModel: "openai:gpt-5.4",

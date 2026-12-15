@@ -12,7 +12,6 @@ import { TabButton } from "../TabButton"
 import { TextButton } from "../TextButton"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
-import { StoreKey } from "../../utils/localStorage/types"
 import { toast } from "../Toast"
 import { Edit } from "../icons"
 import {
@@ -481,6 +480,28 @@ type SettingsModalProps = {
   onOpenChange?: (open: boolean) => void
 }
 
+type ProviderEdit = {
+  key?: "edited" | "reset"
+  permissions?: Permissions
+  reasoningEffort?: ReasoningEffortLevel
+}
+
+const withEnabledApiModel = (settings: AiAssistantSettings) => {
+  const selected = selectedApiModelOf(settings)
+  const enabledModels = Object.fromEntries(
+    getAllProviders(settings).map((id) => [
+      id,
+      settings.providers[id]?.enabledModels ??
+        settings.customProviders?.[id]?.models.map((m) =>
+          makeModelValue(id, m),
+        ) ??
+        [],
+    ]),
+  )
+  const next = getNextModel(selected, enabledModels, settings) ?? undefined
+  return selected === next ? settings : withApiModelSelected(settings, next)
+}
+
 const getModelsForProvider = (
   provider: ProviderId,
   settings?: AiAssistantSettings,
@@ -550,7 +571,7 @@ const ProviderStatusChip = ({
 
 export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const theme = useTheme()
-  const { aiAssistantSettings, updateSettings } = useLocalStorage()
+  const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
   const {
     disconnect,
     permissions: agentPermissions,
@@ -618,43 +639,14 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       {},
     ),
   )
-  const [utilityModels, setUtilityModels] = useState<
-    Record<ProviderId, string | undefined>
-  >(() =>
-    initializeProviderState(
-      (provider) => aiAssistantSettings.providers?.[provider]?.utilityModel,
-      undefined,
-    ),
-  )
-  const [reasoningEffort, setReasoningEffort] = useState<
-    Record<ProviderId, ReasoningEffortLevel>
-  >(() =>
-    initializeProviderState(
-      (provider) =>
-        aiAssistantSettings.providers?.[provider]?.reasoningEffort ?? "default",
-      "default",
-    ),
-  )
-  const [permissions, setPermissions] = useState<
-    Record<ProviderId, Permissions>
-  >(() =>
-    initializeProviderState<Permissions>(
-      (provider) => {
-        const providerSettings = aiAssistantSettings.providers?.[provider]
-        const custom = aiAssistantSettings.customProviders?.[provider]
-        const source = providerSettings ?? custom
-        if (!source) {
-          return { grantSchemaAccess: true, read: false, write: false }
-        }
-        return {
-          grantSchemaAccess: source.grantSchemaAccess !== false,
-          read: source.read === true,
-          write: source.write === true,
-        }
-      },
-      { grantSchemaAccess: true, read: false, write: false },
-    ),
-  )
+  // Only explicit edits belong to Save Settings. The model dialogs commit
+  // separately, and another tab can change any untouched field in the meantime.
+  const [providerEdits, setProviderEdits] = useState<
+    Record<ProviderId, ProviderEdit>
+  >({})
+  const editProvider = useCallback((id: ProviderId, edit: ProviderEdit) => {
+    setProviderEdits((prev) => ({ ...prev, [id]: { ...prev[id], ...edit } }))
+  }, [])
   const [validatedApiKeys, setValidatedApiKeys] = useState<
     Record<ProviderId, boolean>
   >(() =>
@@ -732,6 +724,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     (provider: ProviderId, value: string) => {
       validationTokenRef.current[provider] =
         (validationTokenRef.current[provider] ?? 0) + 1
+      editProvider(provider, { key: "edited" })
       setApiKeys((prev) => ({ ...prev, [provider]: value }))
       setValidationErrors((prev) => ({ ...prev, [provider]: null }))
       setValidationState((prev) => ({ ...prev, [provider]: "idle" }))
@@ -740,7 +733,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         setValidatedApiKeys((prev) => ({ ...prev, [provider]: false }))
       }
     },
-    [validatedApiKeys],
+    [editProvider, validatedApiKeys],
   )
 
   const handleValidateApiKey = useCallback(
@@ -776,7 +769,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         if (isBuiltin && apiKey !== storedKey) {
           setEnabledModels((prev) => ({ ...prev, [provider]: [] }))
           setModelLabels((prev) => ({ ...prev, [provider]: {} }))
-          setUtilityModels((prev) => ({ ...prev, [provider]: undefined }))
         }
         if (isBuiltin) {
           setManageModelsProvider(provider)
@@ -807,83 +799,25 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     [apiKeys, localSettings],
   )
 
-  // Emit the legacy schema-access-removed event on grantSchemaAccess → false
-  // so existing dashboards keep working.
-  const handlePermissionsChange = useCallback(
-    (provider: ProviderId, next: Permissions) => {
-      setPermissions((prev) => {
-        const prior = prev[provider]
-        if (prior?.grantSchemaAccess && !next.grantSchemaAccess) {
-          void trackEvent(ConsoleEvent.AI_SETTINGS_SCHEMA_ACCESS_REMOVE)
-        }
-        return { ...prev, [provider]: next }
-      })
-    },
-    [],
-  )
+  const storedProvider = aiAssistantSettings.providers[selectedProvider]
+  const permissionSource =
+    storedProvider ?? localCustomProviders[selectedProvider]
+  const edit = providerEdits[selectedProvider]
+  const permissions = edit?.permissions ?? {
+    grantSchemaAccess: permissionSource?.grantSchemaAccess !== false,
+    read: permissionSource?.read === true,
+    write: permissionSource?.write === true,
+  }
+
+  const handlePermissionsChange = (next: Permissions) => {
+    // Emit the legacy schema-access-removed event for existing dashboards.
+    if (permissions.grantSchemaAccess && !next.grantSchemaAccess) {
+      void trackEvent(ConsoleEvent.AI_SETTINGS_SCHEMA_ACCESS_REMOVE)
+    }
+    editProvider(selectedProvider, { permissions: next })
+  }
 
   const handleSave = useCallback(() => {
-    const updatedProviders = { ...aiAssistantSettings.providers }
-    const allProviderIds = getAllProviders(localSettings)
-
-    for (const provider of allProviderIds) {
-      const isCustom = !BUILTIN_PROVIDERS[provider]
-      if (validatedApiKeys[provider] || isCustom) {
-        const perms = permissions[provider]
-        const labels = modelLabels[provider]
-        updatedProviders[provider] = buildProviderSettings({
-          apiKey: apiKeys[provider] ?? "",
-          enabledModels: enabledModels[provider],
-          permissions: perms,
-          modelLabels: labels,
-          utilityModel: utilityModels[provider],
-          reasoningEffort: reasoningEffort[provider],
-        })
-      } else {
-        delete updatedProviders[provider]
-      }
-    }
-
-    // Remove provider entries for deleted custom providers
-    for (const provider of Object.keys(updatedProviders)) {
-      if (!BUILTIN_PROVIDERS[provider] && !localCustomProviders[provider]) {
-        delete updatedProviders[provider]
-      }
-    }
-
-    const updatedCustomProviders =
-      Object.keys(localCustomProviders).length > 0
-        ? { ...localCustomProviders }
-        : undefined
-    if (updatedCustomProviders) {
-      for (const provider of Object.keys(updatedCustomProviders)) {
-        const perms = permissions[provider]
-        updatedCustomProviders[provider] = {
-          ...updatedCustomProviders[provider],
-          apiKey: apiKeys[provider] || undefined,
-          grantSchemaAccess: perms.grantSchemaAccess,
-          read: perms.read,
-          write: perms.write,
-        }
-      }
-    }
-
-    const updatedSettings: AiAssistantSettings = {
-      ...aiAssistantSettings,
-      providers: updatedProviders,
-      customProviders: updatedCustomProviders,
-    }
-
-    const nextModel = getNextModel(
-      selectedApiModelOf(updatedSettings),
-      enabledModels,
-      updatedSettings,
-    )
-    const savedSettings = withApiModelSelected(
-      updatedSettings,
-      nextModel || undefined,
-    )
-
     if (localAgent && draftAgentPermissions) {
       const level = permissionLevelOf(draftAgentPermissions)
       if (level !== permissionLevelOf(agentPermissions)) {
@@ -891,25 +825,67 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         void trackEvent(ConsoleEvent.MCP_PERMISSIONS_CHANGE, { level })
       }
     }
-    updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, savedSettings)
+    updateAiAssistantSettings((current) => {
+      const edits = Object.entries(providerEdits)
+      // Saving the API panel also repairs a selection that's no longer enabled.
+      if (!edits.length)
+        return showAgentPanel ? current : withEnabledApiModel(current)
+
+      const providers = { ...current.providers }
+      const customProviders = { ...current.customProviders }
+      for (const [id, draft] of edits) {
+        const builtin = Object.hasOwn(BUILTIN_PROVIDERS, id)
+        if (
+          draft.key === "reset" ||
+          (builtin && draft.key === "edited" && !validatedApiKeys[id])
+        ) {
+          delete providers[id]
+          delete customProviders[id]
+          continue
+        }
+
+        // Built-in keys are saved together with their models, not here.
+        const keyEdited = !builtin && draft.key === "edited"
+        const provider = providers[id]
+        if (provider) {
+          providers[id] = {
+            ...provider,
+            ...draft.permissions,
+            ...(keyEdited && { apiKey: apiKeys[id] }),
+            ...(draft.reasoningEffort && {
+              reasoningEffort:
+                draft.reasoningEffort === "high" ? "high" : undefined,
+            }),
+          }
+        }
+        if (customProviders[id]) {
+          customProviders[id] = {
+            ...customProviders[id],
+            ...draft.permissions,
+            ...(keyEdited && { apiKey: apiKeys[id] || undefined }),
+          }
+        }
+      }
+      return withEnabledApiModel({
+        ...current,
+        providers,
+        customProviders: Object.keys(customProviders).length
+          ? customProviders
+          : undefined,
+      })
+    })
     toast.success("Settings saved successfully")
     onOpenChange?.(false)
   }, [
-    aiAssistantSettings,
-    localSettings,
-    localCustomProviders,
+    showAgentPanel,
+    providerEdits,
     apiKeys,
-    enabledModels,
-    modelLabels,
-    utilityModels,
-    reasoningEffort,
-    permissions,
     validatedApiKeys,
     localAgent,
     agentPermissions,
     draftAgentPermissions,
     setAgentPermissions,
-    updateSettings,
+    updateAiAssistantSettings,
     onOpenChange,
   ])
 
@@ -933,17 +909,16 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       }
 
       setApiKeys((prev) => ({ ...prev, [providerId]: "" }))
-      setPermissions((prev) => ({
-        ...prev,
-        [providerId]: { grantSchemaAccess: false, read: false, write: false },
-      }))
+      editProvider(providerId, {
+        key: "reset",
+        permissions: { grantSchemaAccess: false, read: false, write: false },
+        reasoningEffort: "default",
+      })
       setValidatedApiKeys((prev) => ({ ...prev, [providerId]: false }))
       setValidationState((prev) => ({ ...prev, [providerId]: "idle" }))
       setValidationErrors((prev) => ({ ...prev, [providerId]: null }))
       setEnabledModels((prev) => ({ ...prev, [providerId]: [] }))
       setModelLabels((prev) => ({ ...prev, [providerId]: {} }))
-      setUtilityModels((prev) => ({ ...prev, [providerId]: undefined }))
-      setReasoningEffort((prev) => ({ ...prev, [providerId]: "default" }))
       setIsInputFocused((prev) => ({ ...prev, [providerId]: false }))
 
       // Switch to first remaining active provider
@@ -959,7 +934,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       }).filter((p) => p !== providerId || BUILTIN_PROVIDERS[p])
       setSelectedProvider(remaining[0] ?? "openai")
     },
-    [localSettings, localCustomProviders],
+    [editProvider, localSettings, localCustomProviders],
   )
 
   const handleCustomProviderSave = useCallback(
@@ -976,14 +951,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         ...prev,
         [providerId]: definition.apiKey ?? "",
       }))
-      setPermissions((prev) => ({
-        ...prev,
-        [providerId]: {
-          grantSchemaAccess: definition.grantSchemaAccess ?? false,
-          read: definition.read ?? false,
-          write: definition.write ?? false,
-        },
-      }))
       setValidatedApiKeys((prev) => ({
         ...prev,
         [providerId]: true,
@@ -993,31 +960,31 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         [providerId]: newEnabledModels,
       }))
 
-      const updatedCustomProviders = {
-        ...(aiAssistantSettings.customProviders ?? {}),
-        [providerId]: definition,
-      }
-      const updatedProviders = {
-        ...aiAssistantSettings.providers,
-        [providerId]: {
-          apiKey: definition.apiKey ?? "",
-          enabledModels: newEnabledModels,
-          grantSchemaAccess: definition.grantSchemaAccess ?? false,
-          read: definition.read ?? false,
-          write: definition.write ?? false,
-        },
-      }
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-        ...aiAssistantSettings,
-        customProviders: updatedCustomProviders,
-        providers: updatedProviders,
-      })
+      updateAiAssistantSettings((current) =>
+        withEnabledApiModel({
+          ...current,
+          customProviders: {
+            ...current.customProviders,
+            [providerId]: definition,
+          },
+          providers: {
+            ...current.providers,
+            [providerId]: {
+              apiKey: definition.apiKey ?? "",
+              enabledModels: newEnabledModels,
+              grantSchemaAccess: definition.grantSchemaAccess ?? false,
+              read: definition.read ?? false,
+              write: definition.write ?? false,
+            },
+          },
+        }),
+      )
 
       setIsAgentTabActive(false)
       setSelectedProvider(providerId)
       setCustomProviderModalOpen(false)
     },
-    [aiAssistantSettings, updateSettings],
+    [updateAiAssistantSettings],
   )
 
   const handleManageModelsSave = useCallback(
@@ -1037,58 +1004,55 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         },
       }))
 
-      // Determine which models are truly new (not in the previous model list)
-      const oldModelValues = (
-        localCustomProviders[providerId]?.models || []
-      ).map((m) => makeModelValue(providerId, m))
-      const trulyNew = newModelValues.filter((m) => !oldModelValues.includes(m))
-
-      // Local state: respect unsaved checkbox toggles, add truly new as enabled
-      const localEnabled = enabledModels[providerId] || []
-      const localStillEnabled = localEnabled.filter((m: string) =>
-        newModelValues.includes(m),
-      )
+      // Preserve enabled/disabled choices separately in the draft and in
+      // storage. A new model in the draft might already exist in another tab.
+      const nextEnabled = (previous: string[], enabled: string[]) => {
+        const oldValues = previous.map((m) => makeModelValue(providerId, m))
+        return [
+          ...enabled.filter((m) => newModelValues.includes(m)),
+          ...newModelValues.filter((m) => !oldValues.includes(m)),
+        ]
+      }
       setEnabledModels((prev) => ({
         ...prev,
-        [providerId]: [...localStillEnabled, ...trulyNew],
+        [providerId]: nextEnabled(
+          localCustomProviders[providerId].models,
+          prev[providerId] ?? [],
+        ),
       }))
 
-      // Storage: preserve stored enabled/disabled state, only add truly new models.
-      // Unsaved toggle changes (apiKey, grantSchemaAccess, enable/disable) are not
-      // persisted here — they require "Save Settings".
-      const storedProviderSettings = aiAssistantSettings.providers?.[providerId]
-      const storedEnabled = storedProviderSettings?.enabledModels || []
-      const storedStillEnabled = storedEnabled.filter((m: string) =>
-        newModelValues.includes(m),
-      )
-      const storedCustomProvider =
-        aiAssistantSettings.customProviders?.[providerId]
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, {
-        ...aiAssistantSettings,
-        customProviders: {
-          ...(aiAssistantSettings.customProviders ?? {}),
-          ...(storedCustomProvider && {
+      updateAiAssistantSettings((current) => {
+        const custom = current.customProviders?.[providerId]
+        if (!custom) return current
+        const provider = current.providers[providerId]
+        return withEnabledApiModel({
+          ...current,
+          customProviders: {
+            ...current.customProviders,
             [providerId]: {
-              ...storedCustomProvider,
+              ...custom,
               models: definition.models,
               contextWindow: definition.contextWindow,
             },
-          }),
-        },
-        providers: {
-          ...aiAssistantSettings.providers,
-          ...(storedProviderSettings && {
-            [providerId]: {
-              ...storedProviderSettings,
-              enabledModels: [...storedStillEnabled, ...trulyNew],
-            },
-          }),
-        },
+          },
+          providers: {
+            ...current.providers,
+            ...(provider && {
+              [providerId]: {
+                ...provider,
+                enabledModels: nextEnabled(
+                  custom.models,
+                  provider.enabledModels ?? [],
+                ),
+              },
+            }),
+          },
+        })
       })
 
       toast.success("Model preferences updated")
     },
-    [aiAssistantSettings, enabledModels, localCustomProviders, updateSettings],
+    [localCustomProviders, updateAiAssistantSettings],
   )
 
   const builtinModelsSavedRef = useRef(false)
@@ -1115,10 +1079,6 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
           ...prev,
           [provider]: stored.modelLabels ?? {},
         }))
-        setUtilityModels((prev) => ({
-          ...prev,
-          [provider]: stored.utilityModel,
-        }))
         return
       }
       setValidatedApiKeys((prev) => ({ ...prev, [provider]: false }))
@@ -1138,57 +1098,37 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
         [providerId]: modelValues,
       }))
       setModelLabels((prev) => ({ ...prev, [providerId]: result.modelLabels }))
-      setUtilityModels((prev) => ({
-        ...prev,
-        [providerId]: result.utilityModel,
-      }))
 
-      const storedProvider = aiAssistantSettings.providers?.[providerId]
       // The nested dialog commits its API key and model preferences only.
       // Permission and reasoning edits remain drafts until Save Settings.
-      const persistedPermissions: Permissions = storedProvider
-        ? {
-            grantSchemaAccess: storedProvider.grantSchemaAccess,
-            read: storedProvider.read === true,
-            write: storedProvider.write === true,
-          }
-        : { grantSchemaAccess: true, read: false, write: false }
-      const updatedSettings: AiAssistantSettings = {
-        ...aiAssistantSettings,
-        providers: {
-          ...aiAssistantSettings.providers,
-          [providerId]: buildProviderSettings({
-            apiKey: apiKeys[providerId] ?? "",
-            enabledModels: modelValues,
-            permissions: persistedPermissions,
-            modelLabels: result.modelLabels,
-            utilityModel: result.utilityModel,
-            reasoningEffort: storedProvider?.reasoningEffort ?? "default",
-          }),
-        },
-      }
-      const persistedEnabledModels = Object.fromEntries(
-        Object.entries(updatedSettings.providers).map(
-          ([provider, providerSettings]) => [
-            provider,
-            providerSettings?.enabledModels ?? [],
-          ],
-        ),
-      )
-      const nextModel = getNextModel(
-        selectedApiModelOf(updatedSettings),
-        persistedEnabledModels,
-        updatedSettings,
-      )
-      const savedSettings = withApiModelSelected(
-        updatedSettings,
-        nextModel || undefined,
-      )
-
-      updateSettings(StoreKey.AI_ASSISTANT_SETTINGS, savedSettings)
+      updateAiAssistantSettings((current) => {
+        const provider = current.providers[providerId]
+        const apiKey = validationListings[providerId]
+          ? apiKeys[providerId]
+          : provider?.apiKey
+        if (!apiKey) return current
+        return withEnabledApiModel({
+          ...current,
+          providers: {
+            ...current.providers,
+            [providerId]: buildProviderSettings({
+              apiKey,
+              enabledModels: modelValues,
+              permissions: {
+                grantSchemaAccess: provider?.grantSchemaAccess ?? true,
+                read: provider?.read === true,
+                write: provider?.write === true,
+              },
+              modelLabels: result.modelLabels,
+              utilityModel: result.utilityModel,
+              reasoningEffort: provider?.reasoningEffort,
+            }),
+          },
+        })
+      })
       toast.success("Model preferences updated")
     },
-    [aiAssistantSettings, apiKeys, updateSettings],
+    [apiKeys, validationListings, updateAiAssistantSettings],
   )
 
   const currentProviderValidated = validatedApiKeys[selectedProvider]
@@ -1590,13 +1530,14 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         <ContentSection>
                           <ReasoningSection
                             value={
-                              reasoningEffort[selectedProvider] ?? "default"
+                              edit?.reasoningEffort ??
+                              storedProvider?.reasoningEffort ??
+                              "default"
                             }
-                            onChange={(next) =>
-                              setReasoningEffort((prev) => ({
-                                ...prev,
-                                [selectedProvider]: next,
-                              }))
+                            onChange={(reasoningEffort) =>
+                              editProvider(selectedProvider, {
+                                reasoningEffort,
+                              })
                             }
                             disabled={!currentProviderValidated}
                           />
@@ -1604,16 +1545,8 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                       )}
                       <ContentSection>
                         <PermissionsSection
-                          value={
-                            permissions[selectedProvider] ?? {
-                              grantSchemaAccess: false,
-                              read: false,
-                              write: false,
-                            }
-                          }
-                          onChange={(next) =>
-                            handlePermissionsChange(selectedProvider, next)
-                          }
+                          value={permissions}
+                          onChange={handlePermissionsChange}
                           disabled={
                             !currentProviderValidated &&
                             !(isCustomProvider && modelsForProvider.length > 0)
