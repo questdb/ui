@@ -12,13 +12,20 @@ import {
 import * as QuestDB from "../../utils/questdb"
 import { getServerInfo, startTelemetry } from "./epics"
 
-const { mockQueryRaw, mockQuery } = vi.hoisted(() => ({
-  mockQueryRaw: vi.fn(),
+const { mockQueryRaw, mockReport, mockQuery } = vi.hoisted(() => ({
+  mockQueryRaw: vi.fn<[string, unknown], Promise<unknown>>(),
+  mockReport: vi.fn<[string, unknown], Promise<unknown>>(),
   mockQuery: vi.fn(),
 }))
 
 vi.mock("../../utils/questdb/queryClient", () => ({
-  questClient: { queryRaw: mockQueryRaw, query: mockQuery },
+  questClient: {
+    queryRaw: (sql: string, options: unknown) =>
+      sql === "select 1"
+        ? mockReport(sql, options)
+        : mockQueryRaw(sql, options),
+    query: mockQuery,
+  },
 }))
 vi.mock("../../utils/localStorage", () => ({ getValue: () => "EE" }))
 
@@ -82,6 +89,7 @@ describe("startTelemetry", () => {
       .mockReset()
       .mockResolvedValue({ type: QuestDB.Type.DQL, data: [config] })
     mockQueryRaw.mockReset().mockResolvedValue(dql([]))
+    mockReport.mockReset().mockResolvedValue(dql([[1]]))
     actions$ = new Subject<StoreAction>()
     const state$ = new StateObservable<StoreShape>(new Subject<StoreShape>(), {
       telemetry: { config },
@@ -97,27 +105,26 @@ describe("startTelemetry", () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     vi.useRealTimers()
+    for (const call of mockReport.mock.calls)
+      expect(call).toEqual(["select 1", marker])
     expect(error).not.toHaveBeenCalled()
   })
 
   it("reports a verified empty first cycle and polls again even if the report failed", async () => {
     // Given
-    mockQueryRaw
-      .mockResolvedValueOnce(dql([]))
-      .mockRejectedValueOnce(new Error("report failed"))
+    mockReport.mockRejectedValue(new Error("report failed"))
     // When
     start()
     await advance(HOUR)
     // Then
     expect(requests).toEqual(["/add-ent", "/config", "/config"])
-    expect(mockQueryRaw).toHaveBeenCalledTimes(4)
+    expect(mockQueryRaw).toHaveBeenCalledTimes(2)
     expect(mockQueryRaw).toHaveBeenNthCalledWith(
       1,
       expect.stringContaining("FROM telemetry"),
       { refreshAuth: false, background: true },
     )
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(4, "select 1", marker)
+    expect(mockReport).toHaveBeenCalledTimes(3)
   })
 
   it.each([
@@ -138,11 +145,13 @@ describe("startTelemetry", () => {
       mockQueryRaw.mockRejectedValueOnce(failure)
       // When
       start()
+      await advance()
+      expect(mockReport).toHaveBeenCalledOnce() // metadata only
       await advance(HOUR)
       // Then
       expect(requests).toEqual(["/add-ent", "/config", "/config"])
-      expect(mockQueryRaw).toHaveBeenCalledTimes(3)
-      expect(mockQueryRaw).toHaveBeenNthCalledWith(3, "select 1", marker)
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+      expect(mockReport).toHaveBeenCalledTimes(2)
     },
   )
 
@@ -163,12 +172,13 @@ describe("startTelemetry", () => {
       start()
       await advance(3 * HOUR)
       // Then
-      expect(mockQueryRaw).toHaveBeenCalledTimes(3)
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+      expect(mockReport).toHaveBeenCalledTimes(3)
       expect(next).not.toHaveBeenCalled()
       start()
       await advance()
-      expect(mockQueryRaw).toHaveBeenCalledTimes(5)
-      expect(mockQueryRaw).toHaveBeenNthCalledWith(5, "select 1", marker)
+      expect(mockQueryRaw).toHaveBeenCalledTimes(3)
+      expect(mockReport).toHaveBeenCalledTimes(5)
     },
   )
 
@@ -198,7 +208,7 @@ describe("startTelemetry", () => {
     [undefined, { lastUpdated: "not a timestamp" }],
     [undefined, []],
   ])(
-    "does not replay history or report delivery on a failed or malformed lookup: %s %j",
+    "reports only metadata on a failed or malformed lookup: %s %j",
     async (path, remote) => {
       // Given
       respond(path, remote)
@@ -208,22 +218,26 @@ describe("startTelemetry", () => {
       // Then
       expect(requests).toEqual(["/add-ent", "/config", "/config"])
       expect(mockQueryRaw).not.toHaveBeenCalled()
+      expect(mockReport).toHaveBeenCalledOnce()
     },
   )
 
-  it("retries usage without letting successful metadata suppress fallback", async () => {
+  it("reports metadata immediately and does not report failed usage retries", async () => {
     // Given
     respond("/add")
     mockQueryRaw.mockResolvedValueOnce(dql([[created, 1, 2]]))
     // When
     start()
+    await advance()
+    expect(mockReport).toHaveBeenCalledOnce()
     await advance(31_000)
     // Then
     expect(requests.filter((x) => x === "/add")).toHaveLength(6)
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
     await advance(HOUR)
     expect(requests.filter((x) => x === "/config")).toHaveLength(2)
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(3, "select 1", marker)
+    expect(mockReport).toHaveBeenCalledTimes(2)
   })
 
   it("does not retry an upload after the server restarts with usage disabled", async () => {
@@ -244,6 +258,7 @@ describe("startTelemetry", () => {
     // Then
     expect(requests).toEqual(["/add-ent", "/config", "/add"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
   })
 
   it("reports only successful metadata when usage is off", async () => {
@@ -255,12 +270,13 @@ describe("startTelemetry", () => {
     // Then
     expect(requests).toEqual(Array(4).fill("/add-ent"))
     expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).not.toHaveBeenCalled()
     respond()
     start(false)
     await advance(HOUR)
     expect(requests).toEqual(Array(5).fill("/add-ent"))
-    expect(mockQueryRaw).toHaveBeenCalledOnce()
-    expect(mockQueryRaw).toHaveBeenCalledWith("select 1", marker)
+    expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).toHaveBeenCalledOnce()
   })
 
   it("packs three small hours into one chronological upload", async () => {
@@ -283,7 +299,7 @@ describe("startTelemetry", () => {
         ...raw.slice(1000 * i, 1000 * (i + 1)),
       ]),
     ])
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
+    expect(mockReport).toHaveBeenCalledTimes(2)
   })
 
   it.each([0, 1, 168])(
@@ -318,8 +334,8 @@ describe("startTelemetry", () => {
       )
       expect(requests).toEqual(["/add-ent", "/config", "/add"])
       expect(uploads).toEqual([[...wal.slice(0, 3), ...raw, ...wal.slice(3)]])
-      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
-      expect(mockQueryRaw).toHaveBeenNthCalledWith(2, "select 1", marker)
+      expect(mockQueryRaw).toHaveBeenCalledOnce()
+      expect(mockReport).toHaveBeenCalledTimes(2)
     },
   )
 
@@ -340,6 +356,7 @@ describe("startTelemetry", () => {
     await advance()
     expect(requests).toEqual(["/add-ent", "/config"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
     respond(undefined, { lastUpdated: "2026-12-10T10:00:00.009Z" })
     await advance(HOUR)
 
@@ -351,7 +368,7 @@ describe("startTelemetry", () => {
       expect.stringContaining("created >= '2026-12-10T11:00:00.000Z'"),
       { background: true, refreshAuth: false },
     )
-    expect(mockQueryRaw).toHaveBeenNthCalledWith(3, "select 1", marker)
+    expect(mockReport).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -367,6 +384,7 @@ describe("startTelemetry", () => {
     // Then
     expect(requests).toEqual(["/add-ent", "/config"])
     expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
   })
 })
 

@@ -55,7 +55,7 @@ import {
 import {
   queryTelemetryConfig,
   readTelemetryConfig,
-  TELEMETRY_QUERY_OPTIONS,
+  reportTelemetryDelivered,
   TELEMETRY_STARTUP_QUERY_OPTIONS,
 } from "../../utils/telemetryQueries"
 import { readBatch } from "./usage"
@@ -139,17 +139,6 @@ const sendUsage = (
     }),
   )
 
-const reportDelivery = () => {
-  // Best effort only: a lost report must not retry an accepted upload or
-  // prevent the next check. The quest client supplies src=con and auth.
-  void quest
-    .queryRaw("select 1", {
-      ...TELEMETRY_QUERY_OPTIONS,
-      telemetry: "delivered",
-    })
-    .catch(() => {})
-}
-
 const usageLoop = () =>
   defer(() => readTelemetryConfig(quest)).pipe(
     switchMap((config) => {
@@ -174,7 +163,7 @@ const usageLoop = () =>
     // Wait after completion; never overlap cycles or retain a browser cursor.
     repeat({ delay: TELEMETRY_INTERVAL_MS }),
     takeWhile((enabled) => enabled),
-    tap(reportDelivery),
+    tap(() => reportTelemetryDelivered(quest)),
   )
 
 export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
@@ -186,7 +175,7 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
       merge(
         from(sendServerInfoTelemetry(config)).pipe(
           tap((sent) => {
-            if (sent && !config.enabled) reportDelivery()
+            if (sent) reportTelemetryDelivered(quest)
           }),
           catchError(() => EMPTY),
         ),

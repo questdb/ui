@@ -139,6 +139,7 @@ describe("Hourly usage telemetry", () => {
         await vi.advanceTimersByTimeAsync(0)
       })
       expect(uploads).toEqual(batches.slice(0, 1))
+      expect(reports).toBe(2) // metadata and usage
       for (let hour = 1; hour <= 3; hour++) {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(HOUR)
@@ -154,7 +155,7 @@ describe("Hourly usage telemetry", () => {
       expect(disabledReads).toBe(1)
       expect(uploads).toEqual(batches)
       expect(checks).toBe(4)
-      expect(reports).toBe(4)
+      expect(reports).toBe(5)
       expect(store.getState().telemetry).not.toHaveProperty("remoteConfig")
       expect(windows).toHaveLength(4)
       windows.forEach((sql, i) => {

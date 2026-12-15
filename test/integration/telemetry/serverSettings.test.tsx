@@ -198,10 +198,11 @@ describe("Authenticated telemetry startup", () => {
         expect(body.sender).toBe("console")
       for (const { body } of byPath("/config"))
         expect(body).not.toHaveProperty("sender")
-      if (!enabled)
-        expect(requests.filter((r) => r.delivery === "delivered")).toHaveLength(
-          release === "EE" ? 1 : 0,
-        )
+      // /config returns an invalid cursor, but a successful metadata upload
+      // still reports delivery independently of usage.
+      expect(requests.filter((r) => r.delivery === "delivered")).toHaveLength(
+        enabled || release === "EE" ? 1 : 0,
+      )
       expect(
         requests.filter((request) => request.sql?.includes("with tel as")),
       ).toHaveLength(0)

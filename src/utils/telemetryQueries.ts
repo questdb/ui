@@ -19,6 +19,17 @@ export const TELEMETRY_STARTUP_QUERY_OPTIONS = {
   background: true,
 } as const satisfies Options
 
+// Report each successful delivery independently. A lost report must not
+// retry an accepted upload or prevent the next check.
+export const reportTelemetryDelivered = (quest: Pick<Client, "queryRaw">) => {
+  void quest
+    .queryRaw("select 1", {
+      ...TELEMETRY_QUERY_OPTIONS,
+      telemetry: "delivered",
+    })
+    .catch(() => {})
+}
+
 // Shared by startup telemetry and the instance-settings save path.
 export const queryTelemetryConfig = (
   quest: Pick<Client, "query">,
