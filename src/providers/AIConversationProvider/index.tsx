@@ -116,7 +116,7 @@ type AIConversationContextType = {
   deleteConversation: (conversationId: ConversationId) => Promise<void>
 
   addMessage: (
-    message: Omit<ConversationMessage, "id"> & { id?: string },
+    message: ConversationMessage,
     messageIdsToRemove?: string[],
   ) => void
   removeMessages: (messageIdsToRemove: string[]) => void
@@ -594,14 +594,7 @@ export const AIConversationProvider: React.FC<{
   )
 
   const addMessage = useCallback(
-    (
-      message: Omit<ConversationMessage, "id"> & { id?: string },
-      messageIdsToRemove?: string[],
-    ) => {
-      const messageWithId: ConversationMessage = {
-        ...message,
-        id: message.id || crypto.randomUUID(),
-      }
+    (message: ConversationMessage, messageIdsToRemove?: string[]) => {
       setActiveConversationMessages((prev) => {
         let newMessages = [...prev]
         if (messageIdsToRemove) {
@@ -609,7 +602,8 @@ export const AIConversationProvider: React.FC<{
             (msg) => !messageIdsToRemove.includes(msg.id),
           )
         }
-        newMessages.push(messageWithId)
+        // The store recognizes the first notebook message's saved payloads by identity.
+        newMessages.push(message)
         return newMessages
       })
     },

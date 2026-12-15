@@ -207,8 +207,7 @@ describe.each(levels)("AI permission flow: $name", (level) => {
     )
     const messages: ConversationMessage[] = []
     const callbacks: AIFlowCallbacks = {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_conversationId, messageId, update) =>
         Object.assign(
           messages.find((message) => message.id === messageId)!,
@@ -430,8 +429,7 @@ it("omits earlier Read and legacy turns from a provider request after revocation
       questClient: new Client(),
     },
     {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_id, messageId, patch) =>
         Object.assign(messages.find((m) => m.id === messageId)!, patch),
       setStatus: vi.fn(),
@@ -536,8 +534,7 @@ it("stops the provider follow-up when Read is turned off during a tool call", as
       questClient: new Client(),
     },
     {
-      addMessage: (message) =>
-        messages.push({ id: crypto.randomUUID(), ...message }),
+      addMessage: (message) => messages.push({ ...message }),
       updateMessage: (_id, id, patch) =>
         Object.assign(messages.find((m) => m.id === id)!, patch),
       setStatus: vi.fn(),

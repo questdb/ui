@@ -299,9 +299,14 @@ it("restores only the active question draft after the drawer temporarily closes"
   }
 })
 
-it.each(["question", "link"])(
-  "tells the user a pending %s waits for them while the chat is closed",
-  async (kind) => {
+it.each([
+  ["question", false],
+  ["link", false],
+  ["question", true],
+] as const)(
+  "shows a pending %s while the chat is closed (dismissed progress: %s)",
+  async (kind, dismissed) => {
+    // Given a running agent turn
     const { sent, deliver, dispose } = mockAgent()
     try {
       renderChat("openai", <AIStatusIndicator />, localAgentSettings)
@@ -317,6 +322,14 @@ it.each(["question", "link"])(
         expect(getByHook("ai-status-text")).toHaveTextContent("Working..."),
       )
 
+      if (dismissed) {
+        await userEvent.click(
+          screen.getByRole("button", { name: "Dismiss AI status" }),
+        )
+        expect(queryByHook("ai-status-indicator")).toBeNull()
+      }
+
+      // When the same turn needs input
       const link = kind === "link"
       const url = "https://example.invalid/setup"
       act(() => {
@@ -330,6 +343,7 @@ it.each(["question", "link"])(
           fields: link ? [] : [choice],
         } as AgentOutboundMessage)
       })
+      // Then a dismissed progress indicator must not hide the question
       expect(getByHook("ai-status-text")).toHaveTextContent(
         "Waiting for your answer",
       )

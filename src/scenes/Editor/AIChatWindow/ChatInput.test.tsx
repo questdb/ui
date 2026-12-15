@@ -18,6 +18,7 @@ import type {
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
 import {
   ChatInput,
+  matchesQueuedDestination,
   retargetQueueToChannel,
   type ChatQueue,
   type QueuedEntry,
@@ -208,6 +209,30 @@ const queuedFor = (channel: LocalAgentChannel | null): QueuedEntry => ({
   agentModelPreference: null,
   awaitingInitialAgentModel: false,
   heldByStop: true,
+})
+
+it("recognizes a reselected default model only when the queued model was known", () => {
+  // Given a message queued for the agent's implicit Fast model
+  const entry = { ...queuedFor(agentChannel("agent")), heldByStop: false }
+
+  // When Fast is selected explicitly on the same connection
+  const destination = {
+    model: entry.model,
+    channel: entry.channel,
+    agentModel: "fast",
+    agentModelPreference: "fast",
+    initialAgentModel: "fast",
+    acceptsImages: false,
+  }
+
+  // Then the known model matches, but a change before discovery still blocks
+  expect(matchesQueuedDestination(entry, destination)).toBe(true)
+  expect(
+    matchesQueuedDestination(
+      { ...entry, agentModel: null, awaitingInitialAgentModel: true },
+      destination,
+    ),
+  ).toBe(false)
 })
 
 it("moves only messages queued for the same agent to its new channel", () => {

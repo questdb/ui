@@ -217,9 +217,7 @@ type AIFlowUserMessage = {
 }
 
 export type AIFlowCallbacks = {
-  addMessage: (
-    message: Omit<ConversationMessage, "id"> & { id?: string },
-  ) => void
+  addMessage: (message: ConversationMessage) => void
   // Acknowledge the user turn only after any required save and transcript add.
   onUserMessageAccepted?: () => void
   removeMessages?: (messageIdsToRemove: string[]) => void
@@ -916,7 +914,9 @@ export async function executeAIFlow(
     config.type === "fix"
 
   if (shouldGenerateTitle && usesLocalAgent) {
-    const title = titleFromMessage(userMsg.displayUserMessage ?? "")
+    const title = titleFromMessage(
+      userMsg.displayUserMessage ?? userMsg.sql ?? "",
+    )
     if (title) {
       void callbacks.updateConversationName?.(conversationId, title, true)
     }

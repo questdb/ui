@@ -69,12 +69,7 @@ const settings: AiAssistantSettings = {
 const conversation = () => {
   const messages: ConversationMessage[] = []
   const callbacks: AIFlowCallbacks = {
-    addMessage: (message) => {
-      messages.push({
-        id: crypto.randomUUID(),
-        ...message,
-      } as ConversationMessage)
-    },
+    addMessage: (message) => messages.push(message),
     updateMessage: (_conversationId, messageId, updates) => {
       const index = messages.findIndex((message) => message.id === messageId)
       if (index >= 0) messages[index] = { ...messages[index], ...updates }

@@ -243,7 +243,9 @@ export const AIStatusIndicator: React.FC = () => {
     useAIStatus()
   const { chatWindowState, openChatWindow } = useAIConversation()
   const [expanded, setExpanded] = useState(false)
-  const [isClosed, setIsClosed] = useState(false)
+  const [dismissed, setDismissed] = useState<{ requestId?: string } | null>(
+    null,
+  )
   const isCompleted = status === null && currentOperation.length > 0
   const isAborted = status === AIOperationStatus.Aborted
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
@@ -280,7 +282,7 @@ export const AIStatusIndicator: React.FC = () => {
     if (isCompleted) {
       clearOperation()
     }
-    setIsClosed(true)
+    setDismissed({ requestId: pendingQuestion?.requestId })
   }
 
   const handleScrollNeeded = () => {
@@ -300,7 +302,7 @@ export const AIStatusIndicator: React.FC = () => {
 
   useEffect(() => {
     if (statusRef.current === null && status !== null) {
-      setIsClosed(false)
+      setDismissed(null)
     }
     if (status === null && activeSidebar?.type === "aiChat") {
       clearOperation()
@@ -311,7 +313,10 @@ export const AIStatusIndicator: React.FC = () => {
   if (
     !currentOperation ||
     currentOperation.length === 0 ||
-    isClosed ||
+    // Dismissing progress doesn't dismiss a later question in the same turn.
+    (dismissed &&
+      (!pendingQuestion ||
+        dismissed.requestId === pendingQuestion.requestId)) ||
     (fullscreen ? !pendingQuestion : chatSelected)
   ) {
     return null
@@ -391,7 +396,11 @@ export const AIStatusIndicator: React.FC = () => {
           )}
         </ChevronButton>
         {!isAborted && (
-          <CloseButton variant="ghost" onClick={handleClose}>
+          <CloseButton
+            variant="ghost"
+            aria-label="Dismiss AI status"
+            onClick={handleClose}
+          >
             <XIcon size={16} weight="bold" />
           </CloseButton>
         )}

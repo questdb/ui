@@ -229,7 +229,11 @@ export const matchesQueuedDestination = (
   (destination.model !== LOCAL_AGENT_MODEL ||
     (destination.channel !== null &&
       entry.channel === destination.channel &&
-      entry.agentModelPreference === destination.agentModelPreference &&
+      // Explicitly choosing the known default still reaches the same model.
+      // Before discovery the preference is all we can compare.
+      (entry.agentModelPreference === destination.agentModelPreference ||
+        (entry.agentModel !== null &&
+          entry.agentModel === destination.agentModelPreference)) &&
       (entry.awaitingInitialAgentModel
         ? destination.initialAgentModel
         : entry.agentModel) === destination.agentModel)) &&

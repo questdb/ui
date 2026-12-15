@@ -149,7 +149,8 @@ export const ConnectCodingAgentDialog = ({
                   <a href={MCP_RELEASES_URL} target="_blank" rel="noreferrer">
                     GitHub releases
                   </a>{" "}
-                  and run it with node.{" "}
+                  and run it with Node.js. Claude Code, Codex and Pi still need
+                  npm to install their adapters on first use.{" "}
                   <TextButton
                     type="button"
                     onClick={() => setChannel(CHANNEL_SWITCH[channel].to)}

@@ -292,6 +292,30 @@ const openLocalChat = async ({
 
 const openNotebookChat = () => openLocalChat()
 
+it("writes the first notebook attachment only once across both saves", async () => {
+  // Given an empty notebook chat with an image-capable agent
+  const { first } = await openNotebookChat()
+  act(() => reportReady(first, { acceptsImages: true }))
+  const puts = vi.spyOn(db.ai_message_images, "bulkPut")
+  await userEvent.upload(
+    getByHook("chat-attach-image-input"),
+    new File(["chart"], "chart.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+
+  // When the first message and then its completed turn are saved
+  await sendMessage("Describe the chart")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  act(() => answer(first, "A chart."))
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+  // Then the second save does not resubmit the user's image row
+  const rows = puts.mock.calls.flatMap(([batch]) => batch)
+  expect(rows.map((row) => row.images)).toEqual([
+    [{ mimeType: "image/png", data: btoa("chart") }],
+  ])
+})
+
 it.each([true, false])(
   "settles a pending turn and explains Retry after disconnect (API model: %s)",
   async (withApiModel) => {
@@ -561,6 +585,7 @@ it.each([
 ])(
   "does not record %s while the bridge is waiting for hello",
   async (_action, hook, asks) => {
+    // Given a query chat that lost its agent connection
     const { first, reconnect } = await openLocalChat({
       query: true,
       failedQuery: hook === "button-fix-query",
@@ -574,6 +599,7 @@ it.each([
     expect(queryByHook("chat-message-user")).not.toBeInTheDocument()
     expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
 
+    // When the quick action runs after reconnect
     act(() => ack(second, true))
     await userEvent.click(getByHook(hook))
     await waitFor(() => expect(second.prompts()).toHaveLength(1))
@@ -586,6 +612,11 @@ it.each([
       )
       expect(messages.map(({ role }) => role)).toEqual(["user", "assistant"])
     })
+    // Then the stored title identifies the query without an API call
+    const chat = await db.ai_conversations.get(
+      second.prompts()[0].conversationId,
+    )
+    expect(chat?.conversationName).toBe("SELECT 1")
     expect(fetch).not.toHaveBeenCalled()
   },
 )

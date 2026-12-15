@@ -71,6 +71,9 @@ describe("connecting a coding agent", () => {
 
     // When the user runs the downloaded file instead, a help detail
     await userEvent.click(getByHook("connect-agent-troubles-toggle"))
+    expect(getByHook("connect-agent-troubles")).toHaveTextContent(
+      "Claude Code, Codex and Pi still need npm to install their adapters on first use.",
+    )
     await userEvent.click(getByHook("connect-agent-channel-switch"))
 
     // Then
