@@ -2,6 +2,7 @@
 import {
   renderChat,
   openChat,
+  seedChat,
   sendMessage,
   chatServer,
   fixtures,
@@ -15,7 +16,7 @@ import { describe, expect, it, vi } from "vitest"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import Dexie from "dexie"
-import { db } from "../../../src/store/db"
+import { db, type PersistedMessagePayloads } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import * as notebookSnapshot from "../../../src/utils/ai/notebookSnapshot"
 import { useAIConversation } from "../../../src/providers/AIConversationProvider"
@@ -78,6 +79,50 @@ const mountDashboardChat = async () => {
   })
   return { dashboard, conversationId: meta.id }
 }
+
+it("loads attachments only once when switching to a saved notebook chat", async () => {
+  // Given another chat is active and the notebook chat has a stored image
+  const images = [{ mimeType: "image/png", data: "iVBORw0KGgo=" }]
+  const notebook = await seedChat("Dashboard", {
+    notebookBufferId: 1,
+    messages: [
+      {
+        id: "chart",
+        role: "user",
+        content: "Describe it",
+        images,
+        timestamp: 1,
+      },
+    ],
+  })
+  await seedChat("Other")
+  let chat!: ReturnType<typeof useAIConversation>
+  const CaptureChat = () => {
+    chat = useAIConversation()
+    return null
+  }
+  renderChat("openai", <CaptureChat />)
+  await openChat()
+  await screen.findByText("Question about Other")
+  await waitFor(() => expect(chat.findNotebookChat(1)?.id).toBe(notebook.id))
+  const read = vi.fn((row: PersistedMessagePayloads) => row)
+  db.ai_message_images.hook("reading", read)
+  try {
+    // When Build with AI opens the notebook chat, then targets it again
+    await act(() => chat.openNotebookChat(1))
+    await act(() => chat.openNotebookChat(1))
+
+    // Then the drawer has the image and only the switch loaded it
+    expect(getByHook("chat-message-user")).toContainElement(
+      getByHook("chat-image-enlarge"),
+    )
+    expect(read.mock.calls.map(([row]) => row)).toEqual([
+      { conversationId: notebook.id, messageId: "chart", images },
+    ])
+  } finally {
+    db.ai_message_images.hook("reading").unsubscribe(read)
+  }
+})
 
 describe("the first prompt in a monitoring dashboard chat", () => {
   it("allows recall and correction while the first notebook snapshot is pending", async () => {

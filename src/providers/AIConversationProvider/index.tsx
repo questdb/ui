@@ -959,11 +959,13 @@ export const AIConversationProvider: React.FC<{
 
   const openNotebookChat = useCallback(
     async (notebookBufferId: number): Promise<void> => {
-      const conv = await findOrCreateNotebookChat(notebookBufferId)
-      const isExisting = conversationMetasRef.current.has(conv.id)
-      await openChatWindow(conv.id, { loadMessages: isExisting })
+      const existing = findNotebookChat(notebookBufferId)
+      if (existing) return openChatWindow(existing.id)
+
+      const created = await createConversation({ notebookBufferId })
+      await openChatWindow(created.id, { loadMessages: false })
     },
-    [findOrCreateNotebookChat, openChatWindow],
+    [findNotebookChat, createConversation, openChatWindow],
   )
 
   const openHistoryView = useCallback(() => {
