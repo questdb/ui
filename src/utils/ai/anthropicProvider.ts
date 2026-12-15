@@ -565,9 +565,11 @@ export function createAnthropicProvider(
         } as AiAssistantAPIError
       }
 
-      const textBlock = responseMessage.content.find(
-        (block) => block.type === "text",
-      )
+      // Match the streamed text exactly: history slices use its offsets.
+      const explanation = responseMessage.content
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("")
 
       const tokenUsage = {
         inputTokens: totalInputTokens,
@@ -575,7 +577,6 @@ export function createAnthropicProvider(
       }
 
       setStatus(null)
-      const explanation = textBlock && "text" in textBlock ? textBlock.text : ""
       return {
         explanation,
         sql: toolContext.suggestedSQL ?? null,

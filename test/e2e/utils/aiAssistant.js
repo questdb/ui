@@ -521,9 +521,8 @@ function createChatCompletionsSSEResponse(responseData, delay = 0) {
 function createAnthropicSSEResponse(responseData, delay = 0) {
   const events = []
 
-  // Extract text content from response
-  const textContent =
-    responseData.content?.find((c) => c.type === "text")?.text || ""
+  const textBlocks =
+    responseData.content?.filter((c) => c.type === "text" && c.text) ?? []
   const thinkingContent =
     responseData.content?.find((c) => c.type === "thinking")?.thinking || ""
   const toolUseContent = responseData.content?.find(
@@ -584,8 +583,7 @@ function createAnthropicSSEResponse(responseData, delay = 0) {
     contentIndex++
   }
 
-  // Handle text content
-  if (textContent) {
+  for (const { text: textContent } of textBlocks) {
     // content_block_start for text
     events.push(
       `event: content_block_start\ndata: ${JSON.stringify({

@@ -188,18 +188,14 @@ const thinkingTool = (
         },
   )
 
-const pauseAfterReasoning = (
-  provider: ProviderName,
+const pauseBeforeEvent = (
+  event: string,
   response: ReturnType<typeof fixtures.createResponse>,
 ) => {
   const pause = gate()
   const body = String(response.body)
-  const boundary = body.indexOf(
-    provider === "anthropic"
-      ? "event: content_block_stop"
-      : "event: response.completed",
-  )
-  if (boundary < 0) throw new Error("Missing reasoning stream boundary")
+  const boundary = body.indexOf(`event: ${event}`)
+  if (boundary < 0) throw new Error(`Missing stream event: ${event}`)
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -212,13 +208,46 @@ const pauseAfterReasoning = (
   return { response: { ...response, body: stream }, release: pause.release }
 }
 
+it("keeps every Anthropic text block in the completed and saved reply", async () => {
+  // Given a response split across two text blocks
+  const reply = pauseBeforeEvent(
+    "message_delta",
+    fixtures.createResponse("anthropic", {
+      id: "msg_blocks",
+      model: "claude-sonnet-4-5",
+      content: [
+        { type: "text", text: "Count the rows." },
+        { type: "text", text: " Then group by day." },
+      ],
+    }),
+  )
+  chatServer("anthropic", [reply.response])
+  renderChat("anthropic")
+  await openChat()
+
+  // When the whole answer renders before the final event arrives
+  const answer = "Count the rows. Then group by day."
+  await sendMessage("How do I summarize sales?")
+  await waitFor(() =>
+    expect(getByHook("chat-message-assistant")).toHaveTextContent(answer),
+  )
+  await reply.release()
+
+  // Then completion keeps the same text on screen and in storage
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  expect(getByHook("chat-message-assistant")).toHaveTextContent(answer)
+  const [chat] = await aiConversationStore.getAllMetas()
+  const messages = await aiConversationStore.getMessages(chat.id)
+  expect(messages.find((m) => m.role === "assistant")?.content).toBe(answer)
+})
+
 describe.each(["openai", "anthropic"] as const)("%s reasoning", (provider) => {
   it("shows live reasoning, collapses it after completion, and lets the user read it again", async () => {
     // Given
     const thinking = "I should validate the query before explaining it."
     const final = gate()
-    const reasoning = pauseAfterReasoning(
-      provider,
+    const reasoning = pauseBeforeEvent(
+      provider === "anthropic" ? "content_block_stop" : "response.completed",
       thinkingTool(provider, thinking),
     )
     const server = chatServer(provider, [
@@ -283,8 +312,8 @@ describe("interleaved tool conversation", () => {
     // Given
     const sql = "SELECT symbol, avg(price) FROM btc_trades"
     const gates = Array.from({ length: 4 }, gate)
-    const firstReasoning = pauseAfterReasoning(
-      "openai",
+    const firstReasoning = pauseBeforeEvent(
+      "response.completed",
       thinkingTool(
         "openai",
         "Let me check the available tables.",
@@ -292,8 +321,8 @@ describe("interleaved tool conversation", () => {
         {},
       ),
     )
-    const secondReasoning = pauseAfterReasoning(
-      "openai",
+    const secondReasoning = pauseBeforeEvent(
+      "response.completed",
       thinkingTool(
         "openai",
         "The symbol and price columns need GROUP BY.",
