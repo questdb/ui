@@ -99,7 +99,7 @@ const ComposerField = styled.div`
   width: 100%;
 `
 
-const UnavailableReason = styled.p`
+const ComposerNote = styled.p`
   margin: 0;
   font-size: 1.3rem;
   line-height: 1.5;
@@ -785,11 +785,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       textareaRef.current?.focus()
     }
 
+    const trimmed = input.trim()
+    const hasDraft = trimmed !== "" || attachments.length > 0
     const handleSend = () => {
       if (readingAttachment.current || sendingImmediately) return false
-      const trimmed = input.trim()
-      if ((!trimmed && attachments.length === 0) || disabled || !conversationId)
-        return false
+      if (!hasDraft || disabled || !conversationId) return false
       if (
         draftCommand &&
         runConsoleCommand(draftCommand.command, draftCommand.args)
@@ -810,11 +810,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       textareaRef.current?.focus()
     }
 
-    // Cmd/Ctrl+Enter replaces the running answer with what the user wrote,
-    // or else with the queued message. With no answer running, it sends.
+    // Cmd/Ctrl+Enter submits the draft before steering, so it sends both
+    // messages when one is already queued. The row sends only the queue.
     const steer = () => {
       if (readingAttachment.current) return
-      const hasDraft = input.trim() !== "" || attachments.length > 0
       const submitted = handleSend()
       if ((submitted || (!hasDraft && queued)) && isAIInProgress) {
         sendQueuedNow()
@@ -895,7 +894,30 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         steerOperation()
     }
 
-    const hasDraft = input.trim() !== "" || attachments.length > 0
+    const onSendNow = isAIInProgress && !queueHeld ? sendQueuedNow : undefined
+    const sendNowDisabled =
+      !queued ||
+      disabled ||
+      queueMismatch ||
+      waitingForBridge ||
+      isReadingAttachment ||
+      wasQueueCancelled(queued)
+    const combinedSendHintId = useId()
+    const combinedSendHint =
+      hasDraft &&
+      onSendNow &&
+      !sendNowDisabled &&
+      !sendingImmediately &&
+      !queueEditHint &&
+      !draftCommand &&
+      (attachments.length === 0 || acceptsImages)
+        ? `${ctrlCmd}+Enter stops the answer and sends the queued message and this draft together.`
+        : undefined
+    const queueTitle = !queued
+      ? `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
+      : combinedSendHint
+        ? `Queue (Enter) • ${combinedSendHint}`
+        : "Queue (Enter)"
     const showSend = !isAIInProgress || hasDraft
     const showBoth = isAIInProgress && showSend
     const question = localAgent?.questions.find(
@@ -968,16 +990,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
               <QueuedMessage
                 text={queued.text}
                 imageCount={queued.images.length}
-                onSendNow={
-                  isAIInProgress && !queueHeld ? sendQueuedNow : undefined
-                }
-                sendNowDisabled={
-                  disabled ||
-                  queueMismatch ||
-                  waitingForBridge ||
-                  isReadingAttachment ||
-                  wasQueueCancelled(queued)
-                }
+                onSendNow={onSendNow}
+                sendNowDisabled={sendNowDisabled}
+                showShortcut={!hasDraft && !sendNowDisabled}
                 blockedReason={
                   queueEditHint ??
                   (queueHeld
@@ -996,10 +1011,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
               />
             )}
             {unavailableReason && (
-              <UnavailableReason role="status">
+              <ComposerNote role="status">
                 {unavailableReason}. Open Assistant settings to connect an agent
                 or configure an API model.
-              </UnavailableReason>
+              </ComposerNote>
             )}
             <ComposerField
               onDragOver={(event) => {
@@ -1100,6 +1115,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       : placeholder
                   }
                   aria-label="Chat with AI assistant"
+                  aria-describedby={
+                    combinedSendHint ? combinedSendHintId : undefined
+                  }
                   aria-keyshortcuts="Enter"
                   aria-autocomplete="list"
                   aria-expanded={menuOpen}
@@ -1178,7 +1196,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       sendingImmediately
                         ? "Sending message…"
                         : isAIInProgress
-                          ? `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
+                          ? queueTitle
                           : "Send (Enter) • New line (Shift+Enter)"
                     }
                     data-hook="chat-send-button"
@@ -1192,6 +1210,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 )}
               </InputWrapper>
             </ComposerField>
+            {combinedSendHint && (
+              <ComposerNote id={combinedSendHintId}>
+                {combinedSendHint}
+              </ComposerNote>
+            )}
             {attachError && (
               <AttachError role="alert" data-hook="chat-attach-error">
                 {attachError}

@@ -87,7 +87,13 @@ describe("messages written while the assistant answers", () => {
     )
   })
 
-  it("replaces the answer with the queued message on Send now, without an error and with the new answer's status", async () => {
+  it.each([
+    ["Send now", ""],
+    ["Control", ""],
+    ["Send now", "Another draft"],
+    ["Control", "Another draft"],
+    ["Meta", "Another draft"],
+  ])("steers with %s and draft %j", async (action, draft) => {
     // Given a first answer that streams until it is aborted, as the
     // provider's does
     const second = gate()
@@ -104,10 +110,28 @@ describe("messages written while the assistant answers", () => {
     await sendMessage("Show the latest trades.")
     await waitFor(() => expect(server.requests).toHaveLength(1))
     await sendMessage("Only for BTC-USD.")
+    const sendNow = screen.getByRole("button", { name: "Send now" })
+    const input = screen.getByRole("textbox", {
+      name: "Chat with AI assistant",
+    })
+    expect(sendNow).toHaveTextContent("↵")
+    if (draft) {
+      await userEvent.type(input, draft)
+      expect(sendNow).not.toHaveTextContent("↵")
+      expect(sendNow).not.toHaveAccessibleDescription(/Enter/)
+      expect(input).toHaveAccessibleDescription(
+        /(?:Ctrl|⌘)\+Enter.*queued message and this draft/,
+      )
+    }
 
-    // When
+    // When the user sends just the queue or uses the composer's shortcut
     vi.setSystemTime(Date.now() + 3000)
-    await userEvent.click(getByHook("chat-queued-send-now"))
+    if (action === "Send now") {
+      await userEvent.click(sendNow)
+    } else {
+      await userEvent.click(input)
+      await userEvent.keyboard(`{${action}>}{Enter}{/${action}}`)
+    }
     await waitFor(() => expect(server.requests).toHaveLength(2))
 
     // Then the stopped answer winds down without touching the new one
@@ -115,6 +139,15 @@ describe("messages written while the assistant answers", () => {
       "Stopped to send your next message",
     )
     expect(lastRequestText(server)).toContain("Only for BTC-USD.")
+    if (draft) {
+      if (action === "Send now")
+        expect(lastRequestText(server)).not.toContain(draft)
+      else
+        expect(lastRequestText(server)).toContain(
+          `Only for BTC-USD.\\n\\n${draft}`,
+        )
+    }
+    expect(input).toHaveValue(action === "Send now" ? draft : "")
     expect(lastRequestText(server)).not.toContain("Stopped to send")
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     expect(getByHook("chat-stop-button")).toBeVisible()

@@ -61,6 +61,7 @@ type QueuedMessageProps = {
   imageCount?: number
   onSendNow?: () => void
   sendNowDisabled: boolean
+  showShortcut: boolean
   blockedReason?: string
   editDisabled?: boolean
   onEdit: () => void
@@ -74,6 +75,7 @@ export const QueuedMessage = ({
   imageCount = 0,
   onSendNow,
   sendNowDisabled,
+  showShortcut,
   blockedReason,
   editDisabled,
   onEdit,
@@ -96,11 +98,15 @@ export const QueuedMessage = ({
       <TextButton
         onClick={onSendNow}
         disabled={sendNowDisabled}
-        title={`Stop the answer and send this now (${ctrlCmd}+Enter)`}
+        title={
+          showShortcut
+            ? `Stop the answer and send this now (${ctrlCmd}+Enter)`
+            : "Stop the answer and send only the queued message"
+        }
         data-hook="chat-queued-send-now"
       >
         Send now
-        <Shortcut aria-hidden="true">{ctrlCmd} ↵</Shortcut>
+        {showShortcut && <Shortcut aria-hidden="true">{ctrlCmd} ↵</Shortcut>}
       </TextButton>
     )}
     <TextButton onClick={onEdit} disabled={editDisabled}>
