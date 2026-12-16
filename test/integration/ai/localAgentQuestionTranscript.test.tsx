@@ -543,7 +543,10 @@ it.each(["Control", "Meta"])(
       )
       await userEvent.click(getByHook("diff-editor-container"))
       await userEvent.keyboard(shortcut)
-      expect(addBuffer).toHaveBeenCalledWith({ value: sql })
+      expect(addBuffer).toHaveBeenCalledWith(
+        { value: sql },
+        { activate: false },
+      )
       await waitFor(() => expect(queryByHook("diff-accept-button")).toBeNull())
     } finally {
       dispose()
