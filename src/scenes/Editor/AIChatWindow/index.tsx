@@ -217,6 +217,13 @@ const ChatPanel = styled(Box)`
   background: ${({ theme }) => theme.color.surfaceRaised};
 `
 
+const lastVisibleMessageId = (messages: ConversationMessage[]) => {
+  const entry = projectConversationTurns(messages).visibleEntries.at(-1)
+  return entry?.type === "user"
+    ? entry.message.id
+    : (entry?.anchorMessage.id ?? null)
+}
+
 const AIChatWindow: React.FC = () => {
   const dispatch = useDispatch()
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
@@ -368,11 +375,7 @@ const AIChatWindow: React.FC = () => {
   }) => {
     const conversationId = chatWindowState.activeConversationId
     if (!conversationId) return
-    const lastEntry = projectConversationTurns(messages).visibleEntries.at(-1)
-    const afterMessageId =
-      lastEntry?.type === "user"
-        ? lastEntry.message.id
-        : (lastEntry?.anchorMessage.id ?? null)
+    const afterMessageId = lastVisibleMessageId(messages)
     setCommandNotes((current) => ({
       ...current,
       [conversationId]: [
@@ -1140,6 +1143,23 @@ const AIChatWindow: React.FC = () => {
             message,
             message.role === "user" ? replacedIds : undefined,
           ),
+        onUserMessageAccepted: () => {
+          // Commands after the failure now precede the replacement request.
+          setCommandNotes((current) => {
+            const notes = current[conversationId]
+            if (!notes) return current
+            const afterMessageId = lastVisibleMessageId(historyUpToFailed)
+            return {
+              ...current,
+              [conversationId]: notes.map((note) =>
+                note.afterMessageId !== null &&
+                replacedIds.includes(note.afterMessageId)
+                  ? { ...note, afterMessageId }
+                  : note,
+              ),
+            }
+          })
+        },
         updateMessage,
         markHistorySeen,
         removeMessages,

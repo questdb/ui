@@ -2,12 +2,14 @@
 import {
   renderChat,
   openChat,
+  chatServer,
+  fixtures,
   getByHook,
   getAllByHook,
   queryByHook,
   settingsWithRead,
 } from "./support/chatHarness"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
@@ -241,6 +243,55 @@ describe("slash commands", () => {
     // Then
     expect(localStorage.getItem(StoreKey.AI_ASSISTANT_SETTINGS)).toBeNull()
   })
+
+  it.each(["first", "later"])(
+    "keeps effort changes in order when retrying a failed %s turn",
+    async (turn) => {
+      // Given a failed question, with or without a previous answer
+      const server = chatServer("openai", [
+        ...(turn === "later"
+          ? [fixtures.createFinalResponse("openai", "Earlier answer.")]
+          : []),
+        { statusCode: 400, body: { error: { message: "Model unavailable" } } },
+        fixtures.createFinalResponse("openai", "Recovered answer."),
+      ])
+      renderChat()
+      await openChat()
+      await typeInChat("/effort default{Enter}")
+      if (turn === "later") {
+        await typeInChat("Earlier question{Enter}")
+        await screen.findByText("Earlier answer.")
+        vi.setSystemTime(Date.now() + 3000)
+      }
+      await typeInChat("List tables{Enter}")
+      const retry = await screen.findByRole("button", { name: "Retry" })
+
+      // When the user retries with High and then restores Default
+      await typeInChat("/effort high{Enter}")
+      expect(screen.getByText("Effort set to High")).toAppearAfter(retry)
+      vi.setSystemTime(Date.now() + 3000)
+      await userEvent.click(retry)
+      await screen.findByText("Recovered answer.")
+      await typeInChat("/effort default{Enter}")
+
+      // Then the note precedes the replacement, not an earlier turn or the new answer
+      const request = server.requests.at(-1)!.body
+      expect(request.reasoning).toMatchObject({ effort: "high" })
+      const input = JSON.stringify(request.input)
+      expect(input).toContain("List tables")
+      expect(input).not.toContain("/effort")
+      expect(getAllByHook("chat-command-done")).toHaveLength(3)
+      const high = screen.getByText("Effort set to High")
+      const defaults = screen.getAllByText("Effort set to Default")
+      expect(defaults[0]).toAppearBefore(high)
+      if (turn === "later") {
+        expect(defaults[0]).toAppearBefore(screen.getByText("Earlier question"))
+        expect(screen.getByText("Earlier answer.")).toAppearBefore(high)
+      }
+      expect(high).toAppearBefore(screen.getByText("List tables"))
+      expect(screen.getByText("Recovered answer.")).toAppearBefore(defaults[1])
+    },
+  )
 
   it("sets the effort a /effort names, and lists the levels for a wrong one", async () => {
     // Given
