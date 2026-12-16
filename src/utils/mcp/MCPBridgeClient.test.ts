@@ -215,7 +215,7 @@ describe("MCPBridgeClient", () => {
     handshake(client, socket(), "session-A")
     socket().dropFromServer()
     expect(client.status).toBe("reconnecting")
-    client.sendToolResult({
+    void client.sendToolResult({
       v: EXPECTED_MCP_VERSION,
       type: "tool_result",
       requestId: "r1",

@@ -246,6 +246,11 @@ const connectLocalAgent = async () => {
     screen.getByRole("button", { name: "Connect fake bridge" }),
   )
   const [socket] = sockets
+  openBridge(socket)
+  return socket
+}
+
+const openBridge = (socket: MemorySocket) =>
   act(() => {
     socket.open()
     socket.receive({
@@ -264,8 +269,6 @@ const connectLocalAgent = async () => {
       error: null,
     })
   })
-  return socket
-}
 
 it("keeps notebook tool calls of a stopped local-agent turn from changing the notebook", async () => {
   // Given a local-agent turn that edits a live notebook
@@ -565,9 +568,9 @@ const startStoppableTurn = (
     onToolStatus: () => undefined,
   })
   const prompt = socket.frames.filter((f) => f.type === "agent_prompt").at(-1)
-  const end = () =>
+  const end = (activeSocket = socket) =>
     act(() => {
-      socket.receive({
+      activeSocket.receive({
         v,
         type: "agent_turn_end",
         conversationId: "conv-1",
@@ -693,6 +696,77 @@ it("keeps a read in flight at Stop from vouching for the next turn's edit", asyn
     live.release()
   }
 })
+
+it.each(["Stop while reading", "Stop while queued", "replayed result"])(
+  "requires a new read after interrupted delivery (%s)",
+  async (delivery) => {
+    // Given an unbound chat that read a notebook before the user's saved edit
+    const save = (value: string) =>
+      db.buffers.put({
+        id: BUFFER,
+        label: "Sample notebook",
+        value: "",
+        position: 0,
+        notebookViewState: { cells: [{ id: "c", position: 0, value }] },
+      })
+    const savedCell = async () =>
+      (await db.buffers.get(BUFFER))?.notebookViewState?.cells[0].value
+    await save("ORIGINAL")
+    const socket = await connectLocalAgent()
+    const turn = startStoppableTurn(socket)
+    act(() => socket.receive(callOf("get_notebook_state", "original")))
+    await waitFor(() =>
+      expect(resultOf(socket, "original")?.isError).toBe(false),
+    )
+    signalUserEdit(BUFFER)
+    await save("USER-EDIT")
+
+    // When a refresh completes offline and the same bridge reconnects
+    act(() => {
+      socket.receive(callOf("get_notebook_state", "refresh"))
+      socket.close(1006)
+      if (delivery === "Stop while reading") turn.stop()
+    })
+    const refresh = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+      ?.value as ReturnType<typeof dispatchMCPTool>
+    await act(() => refresh)
+    act(() => {
+      if (delivery === "Stop while queued") turn.stop()
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    const resumed = sockets[1]
+    openBridge(resumed)
+    await act(flush)
+    if (delivery !== "replayed result") {
+      expect(resumed.frames.some((f) => f.type === "agent_cancel")).toBe(true)
+      turn.end(resumed)
+      startStoppableTurn(resumed)
+    }
+    act(() => resumed.receive(toolCall("edit", "AGENT-FROM-ORIGINAL")))
+    await waitFor(() => expect(resultOf(resumed, "edit")).toBeDefined())
+
+    // Then neither a cancelled read nor an unacknowledged replay vouches for it
+    expect(resultOf(resumed, "edit")?.isError).toBe(true)
+    expect(resultOf(resumed, "edit")?.content[0].text).toContain(
+      STATE_STALE_MESSAGE,
+    )
+    expect(await savedCell()).toBe("USER-EDIT")
+    if (delivery === "replayed result") {
+      expect(resultOf(resumed, "refresh")?.content[0].text).toContain(
+        "USER-EDIT",
+      )
+    } else {
+      expect(resultOf(resumed, "refresh")).toBeUndefined()
+    }
+
+    // An uninterrupted fetch on the resumed connection permits the edit
+    act(() => resumed.receive(callOf("get_notebook_state", "fresh")))
+    await waitFor(() => expect(resultOf(resumed, "fresh")?.isError).toBe(false))
+    act(() => resumed.receive(toolCall("retry", "UPDATED")))
+    await waitFor(() => expect(resultOf(resumed, "retry")?.isError).toBe(false))
+    expect(await savedCell()).toBe("UPDATED")
+  },
+)
 
 const PERMISSIONS_NOTICE =
   /^\[Permissions updated since last call: read=true, write=true\./

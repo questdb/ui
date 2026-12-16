@@ -293,7 +293,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setVersionMismatch(m),
     )
     let editAuthor: string | undefined
+    let connection = 0
     const offHelloAck = client.on("helloAck", (ack) => {
+      connection += 1
       // Promote pending → consented so a same-tab refresh silently restores.
       markPendingPairConsented()
       setLastError(null)
@@ -315,6 +317,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         })
       }
       const startedAt = Date.now()
+      const requestConnection = connection
       const { conversationId } = call
       const turn =
         conversationId === undefined
@@ -323,7 +326,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       // A stopped turn's call never runs: a tool that ignores the aborted
       // signal would still act, and what it reads would count as told.
       if (turn?.stopped) {
-        client.sendToolResult({
+        void client.sendToolResult({
           v: EXPECTED_MCP_VERSION,
           type: "tool_result",
           requestId: call.requestId,
@@ -354,7 +357,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const sendRevokedErrorIfNeeded = (): boolean => {
         if (!aborter.signal.aborted) return false
         if (aborter.signal.reason === PERMISSIONS_REVOKED_REASON) {
-          client.sendToolResult({
+          void client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
@@ -401,6 +404,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         {
           permissionsNotice: permissionsNoticeRef.current,
           userActions: digestRef.current,
+          isOriginalConnection: () => connection === requestConnection,
         },
       )
       void (async () => {
@@ -428,15 +432,22 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           const readRevoked =
             readAtStart && !dispatchCtxRef.current.getPermissions().read
-          client.sendToolResult({
-            v: EXPECTED_MCP_VERSION,
-            type: "tool_result",
-            requestId: call.requestId,
-            content: readRevoked
-              ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
-              : result.content,
-            isError: readRevoked || (result.isError ?? false),
-          })
+          const sent = await client.sendToolResult(
+            {
+              v: EXPECTED_MCP_VERSION,
+              type: "tool_result",
+              requestId: call.requestId,
+              content: readRevoked
+                ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
+                : result.content,
+              isError: readRevoked || (result.isError ?? false),
+            },
+            aborter.signal,
+          )
+          if (!sent) {
+            sendRevokedErrorIfNeeded()
+            return
+          }
           toldOnSend.settle(!readRevoked)
         } catch (err) {
           if (sendRevokedErrorIfNeeded()) {
@@ -458,7 +469,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           const message =
             err instanceof Error ? err.message : "tool dispatch failed"
-          client.sendToolResult({
+          void client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,

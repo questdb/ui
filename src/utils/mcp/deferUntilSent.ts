@@ -44,6 +44,9 @@ export const deferUntilSent = (
   sources: {
     permissionsNotice: PermissionsNoticeState
     userActions: UserActionDigestState
+    // After reconnect the bridge can have cancelled the request while offline.
+    // A successful replay write alone cannot vouch for a notebook revision.
+    isOriginalConnection: () => boolean
   },
 ): { ctx: DispatchContext; settle: (sent: boolean) => void } => {
   const { getPermissions, onSuggestedQuery, ...dispatch } = ctx
@@ -62,7 +65,9 @@ export const deferUntilSent = (
         ...ctx.freshness,
         recordRead: (bufferId, seq, readAtGeneration) => {
           pending.push((sent) => {
-            if (sent) ctx.freshness.recordRead(bufferId, seq, readAtGeneration)
+            if (sent && sources.isOriginalConnection()) {
+              ctx.freshness.recordRead(bufferId, seq, readAtGeneration)
+            }
           })
         },
       },

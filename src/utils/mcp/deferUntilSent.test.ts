@@ -76,7 +76,7 @@ const prepareCall = (name: string) => {
       validateSql: () =>
         Promise.resolve({ query: "", columns: [], timestamp: 0 }),
     },
-    { permissionsNotice, userActions },
+    { permissionsNotice, userActions, isOriginalConnection: () => true },
   )
   const dispatch = async () => {
     const result = await dispatchMCPTool(
@@ -198,6 +198,7 @@ const deferSuggestion = (onSuggestedQuery?: (sql: string) => void) =>
     {
       permissionsNotice: createPermissionsNoticeState(),
       userActions: createUserActionDigestState(),
+      isOriginalConnection: () => true,
     },
   )
 

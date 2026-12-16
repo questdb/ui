@@ -120,7 +120,7 @@ export class MCPBridgeClient {
     keyof EventMap,
     Set<Listener<EventMap[keyof EventMap]>>
   >()
-  private pendingResults: ToolResultMessage[] = []
+  private pendingResults = new Set<(connected: boolean) => void>()
   private helloTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
@@ -189,6 +189,9 @@ export class MCPBridgeClient {
   private setStatus(next: MCPBridgeClientStatus): void {
     if (this._status === next) return
     this._status = next
+    if (next === "disconnected") {
+      for (const finish of this.pendingResults) finish(false)
+    }
     this.emit("status", next)
   }
 
@@ -214,16 +217,27 @@ export class MCPBridgeClient {
         // Some envs throw on double-close.
       }
     }
-    this.pendingResults = []
     this.setStatus("disconnected")
   }
 
-  sendToolResult(msg: ToolResultMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.send(msg)
-      return
-    }
-    this.pendingResults.push(msg)
+  // Queueing is not a write. Keep the request cancellable until hello_ack
+  // resumes its turn, or the connection is abandoned.
+  async sendToolResult(
+    msg: ToolResultMessage,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted || this._status === "disconnected") return false
+    if (this.canSendAgentMessage()) return this.send(msg)
+    return new Promise((resolve) => {
+      const cancel = () => finish(false)
+      const finish = (connected: boolean) => {
+        this.pendingResults.delete(finish)
+        signal?.removeEventListener("abort", cancel)
+        resolve(connected && this.send(msg))
+      }
+      this.pendingResults.add(finish)
+      signal?.addEventListener("abort", cancel, { once: true })
+    })
   }
 
   canSendAgentMessage(): boolean {
@@ -436,11 +450,7 @@ export class MCPBridgeClient {
     )
     this.setStatus("connected")
     this.emit("helloAck", msg)
-    if (this.pendingResults.length > 0) {
-      const flushing = this.pendingResults
-      this.pendingResults = []
-      for (const m of flushing) this.send(m)
-    }
+    for (const finish of this.pendingResults) finish(true)
     if (this.ws === socket) {
       this.startHeartbeat(msg.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
     }
