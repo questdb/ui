@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from "react"
 import { act, fireEvent, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
 import { NEVER_SAID, wordingOf } from "../../test/wording"
@@ -229,6 +230,37 @@ describe("the coding agent promo", () => {
       "aria-pressed",
       "false",
     )
+  })
+
+  it("copies the keyboard choice while the pointer rests over another agent", async () => {
+    // Given a stationary pointer previewing a different agent
+    vi.stubGlobal("isSecureContext", true)
+    const user = userEvent.setup()
+    renderComponent(<AgentPromoModal />)
+    const row = getHook("agent-promo-agents")
+    await user.hover(row)
+    const preview = connectCommand().textContent
+    expect(preview).toContain("--agent ")
+    expect(preview).not.toContain("--agent codex")
+
+    // When the keyboard selects Codex and copies the command
+    const codex = screen.getByRole("button", { name: "Codex" })
+    act(() => codex.focus())
+    await user.keyboard("{Enter}")
+    const copy = within(connectCommand()).getByRole("button")
+    act(() => copy.focus())
+    await user.keyboard("{Enter}")
+
+    // Then the pressed badge, preview and clipboard agree
+    expect(codex).toHaveAttribute("aria-pressed", "true")
+    expect(connectCommand()).toHaveTextContent("--agent codex")
+    expect(await navigator.clipboard.readText()).toBe(
+      `${command} connect http://localhost:3000 --agent codex`,
+    )
+
+    // Moving the pointer again restores the hover preview
+    fireEvent.pointerMove(row)
+    expect(connectCommand().textContent).toBe(preview)
   })
 
   it("lists all eight agents in the gallery order", () => {

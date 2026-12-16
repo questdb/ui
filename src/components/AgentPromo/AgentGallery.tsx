@@ -232,7 +232,10 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
         )
       })
     }
-    const slotAt = (x: number) => {
+    const slotAt = (event: MouseEvent) => {
+      const rect = row.getBoundingClientRect()
+      const scale = rect.width / row.offsetWidth || 1
+      const x = (event.clientX - rect.left) / scale + row.offsetLeft
       const bs = borders()
       const found = bs.findIndex((b) => x < b)
       const k = found < 0 ? PROMO_AGENT_IDS.length - 1 : found
@@ -243,16 +246,17 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
     }
     const onMove = (event: PointerEvent) => {
       clearTimeout(leaving)
-      const rect = row.getBoundingClientRect()
-      const scale = rect.width / row.offsetWidth || 1
-      setHovered(slotAt((event.clientX - rect.left) / scale + row.offsetLeft))
+      setHovered(slotAt(event))
     }
     const onLeave = () => {
       clearTimeout(leaving)
       leaving = setTimeout(() => setHovered(-1), LEAVE_MS)
     }
-    const onClick = () => {
-      if (hoveredRef.current >= 0) keep(hoveredRef.current)
+    const onClick = (event: MouseEvent) => {
+      if (event.detail === 0) return
+      // A pointer can click without moving after a keyboard choice.
+      const current = hoveredRef.current
+      keep(current >= 0 ? current : slotAt(event))
     }
     row.addEventListener("pointermove", onMove)
     row.addEventListener("pointerleave", onLeave)
@@ -290,7 +294,10 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
             style={{ animationDelay: `${i * 50}ms` }}
             // The mouse is handled by the row; this is the keyboard's way in.
             onClick={(event: React.MouseEvent) => {
-              if (event.detail === 0) keep(i)
+              if (event.detail === 0) {
+                setHovered(-1)
+                keep(i)
+              }
             }}
           >
             <AgentLogo id={id} active={shown === i} />
