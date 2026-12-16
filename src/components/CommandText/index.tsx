@@ -15,9 +15,9 @@ export type CommandToken = { text: string; role: CommandTokenRole }
 // (`npx @questdb/mcp-server-questdb@1.0.0`), what it does (`connect <url>`),
 // and each option with its value (`--agent codex`).
 export const commandSegmentsOf = (command: string): CommandToken[][] => {
-  const words = command.trim().split(/\s+/)
+  // The console quotes workspace paths as one value, spaces included.
+  let rest: string[] = command.match(/"[^"]*"|\S+/g) ?? []
   const segments: CommandToken[][] = []
-  let rest = words
   if (rest.length >= 2) {
     segments.push([
       { text: rest[0], role: "launcher" },
@@ -70,12 +70,12 @@ const Segment = styled.span<{ $prompt: boolean }>`
   `}
 `
 
-// Words never break, even at a hyphen (`mcp-server`, `--agent`), except a
-// URL too long for any line.
+// Only URLs and values such as a quoted workspace can outgrow a line.
 const Token = styled.span<{ $role: CommandTokenRole }>`
-  white-space: ${({ $role }) => ($role === "argument" ? "normal" : "nowrap")};
+  white-space: ${({ $role }) =>
+    $role === "argument" || $role === "value" ? "pre-wrap" : "nowrap"};
   overflow-wrap: ${({ $role }) =>
-    $role === "argument" ? "anywhere" : "normal"};
+    $role === "argument" || $role === "value" ? "anywhere" : "normal"};
   color: ${({ theme, $role }) =>
     $role === "launcher"
       ? theme.color.contentSecondary
@@ -96,10 +96,7 @@ export const CommandText = ({ command }: { command: string }) => {
     const selected = window.getSelection()?.toString()
     if (!selected) return
     event.preventDefault()
-    event.clipboardData.setData(
-      "text/plain",
-      selected.replace(/\s+/g, " ").trim(),
-    )
+    event.clipboardData.setData("text/plain", selected.replace(/[\r\n]+/g, " "))
   }
 
   return (

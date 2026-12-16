@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { screen } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
@@ -191,6 +191,48 @@ describe("ChatAgentPopover", () => {
       `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} ${args}`,
     )
   })
+
+  it.each([
+    `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`,
+    `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs`,
+  ])(
+    "keeps quoted workspace spaces in both copies of the %s restart command",
+    async (launcher) => {
+      // Given a disconnected preset with consecutive spaces in its directory name
+      const user = userEvent.setup()
+      vi.stubGlobal("isSecureContext", true)
+      bridge.status = "disconnected"
+      bridge.versionMismatch = null
+      const cwd = "/tmp/agent  workspace"
+      renderPopover("Claude Code", "claude", cwd)
+      if (launcher.startsWith("node ")) {
+        await user.click(
+          screen.getByRole("button", { name: "Show the node command" }),
+        )
+      }
+
+      // When the user copies the selection and then uses the copy button
+      const root = screen
+        .getByRole("code")
+        .querySelector<HTMLElement>("[data-command]")!
+      const selection = window.getSelection()
+      selection?.selectAllChildren(root)
+      const selected = selection?.toString()
+      const setData = vi.fn()
+      fireEvent.copy(root, { clipboardData: { setData } })
+      await user.click(
+        screen.getByRole("button", { name: "Copy to clipboard" }),
+      )
+
+      // Then neither copy changes the workspace
+      const expected = `${launcher} connect http://localhost:3000 --agent claude --workspace "${cwd}"`
+      expect(selected).toBe(expected)
+      expect(setData).toHaveBeenCalledWith("text/plain", expected)
+      await waitFor(async () =>
+        expect(await navigator.clipboard.readText()).toBe(expected),
+      )
+    },
+  )
 
   it("does not offer a command that would start another agent than a custom one", () => {
     // Given an agent started with --agent-command
