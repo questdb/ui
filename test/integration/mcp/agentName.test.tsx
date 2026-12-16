@@ -12,7 +12,9 @@ import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
+import { CHAT_AGENTS } from "../../../src/utils/localAgent/chatAgents"
 import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
+import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import {
   registerWorkspace,
   unregisterWorkspace,
@@ -99,6 +101,56 @@ describe("naming the coding agent that works from the terminal", () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([
+    ...CHAT_AGENTS.map(({ id, label }) => ({
+      id,
+      label,
+      flag: id === "antigravity" ? "agy" : id,
+    })),
+    { id: "custom", label: "Codex", flag: null },
+    { id: "unknown", label: "Codex", flag: null },
+    { id: null, label: "Codex", flag: null },
+  ])(
+    "only offers a preset restart for a confirmed launcher ($id named $label)",
+    async ({ id, label, flag }) => {
+      // Given a link that names the agent but not its launcher
+      const cwd = "/tmp/work"
+      await openLink(
+        `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=${cwd}`,
+      )
+      await acceptWith(id ? { agent: { id, label, cwd } } : {})
+      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+
+      // When the transport drops and the console releases the agent
+      vi.useFakeTimers()
+      try {
+        act(() => win.__mcpFakeWS.close())
+        for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+          await act(() => vi.advanceTimersByTimeAsync(4000))
+          act(() => win.__mcpFakeWS.close())
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+      await userEvent.click(
+        screen.getByRole("button", { name: `${label} disconnected` }),
+      )
+
+      // Then a display name alone never selects a different launcher
+      const reconnect = await findHook("agent-popover-reconnect")
+      if (!flag) {
+        expect(reconnect).toHaveTextContent(
+          "run the connect command you started it with",
+        )
+        expect(screen.queryByRole("code")).not.toBeInTheDocument()
+        return
+      }
+      expect(screen.getByRole("code").textContent).toBe(
+        `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent ${flag} --workspace "${cwd}"`,
+      )
+    },
+  )
 
   it("attributes the notebook change to the client that made the edit", async () => {
     // Given a paired terminal client and a background notebook

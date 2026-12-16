@@ -27,6 +27,7 @@ import { AgentUpgradeNotice } from "./AgentUpgradeNotice"
 import { CopyableCommand } from "./CopyableCommand"
 import { PermissionsSection } from "./PermissionsSection"
 import { chatAgentOf } from "../../../utils/localAgent/chatAgents"
+import type { PendingPairAgent } from "../../../utils/mcp/mcpBridgeStorage"
 import {
   AgentChangesNotice,
   Body,
@@ -55,11 +56,11 @@ type Props = {
   open: boolean
   onClose: () => void
   agentChanges: AgentChanges
-  agentLabel: string
+  agentInfo: PendingPairAgent & { id?: string }
 }
 
 export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
-  ({ open, onClose, agentChanges, agentLabel, ...rest }, ref) => {
+  ({ open, onClose, agentChanges, agentInfo, ...rest }, ref) => {
     const {
       status,
       versionMismatch,
@@ -70,8 +71,8 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       disconnect,
       permissions,
       setPermissions,
-      pairedAgent,
     } = useMCPBridge()
+    const { label: agentLabel, cwd: workspace, id } = agentInfo
     const agent = useLocalAgent()
     const channel = useLocalAgentChannel()
     const [draftPermissions, setDraftPermissions] = useState(permissions)
@@ -85,13 +86,12 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       bridgeTone,
       versionMismatch,
     })
-    const workspace = agent?.info.cwd ?? pairedAgent?.cwd ?? null
     const names = chatAgentNames(agentLabel)
-    // A custom agent (--agent-command) has no preset: no command runs it.
-    const preset = chatAgentOf({ id: agent?.info.id, label: agentLabel })
+    // A label is enough for a logo, but only a confirmed id selects a launcher.
+    const preset = chatAgentOf(agentInfo)
     const restart = restartCommandOf(
       consoleUrlOf(window.location),
-      preset,
+      id ? preset : null,
       workspace,
       restartChannel,
     )
@@ -168,7 +168,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
             <AgentUpgradeNotice
               severity={versionMismatch}
               agentLabel={agentLabel}
-              agentId={agent?.info.id ?? null}
+              agentId={id ?? null}
               workspace={workspace}
             />
           </StatusRow>

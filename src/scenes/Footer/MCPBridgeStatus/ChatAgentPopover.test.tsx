@@ -27,7 +27,6 @@ vi.mock("../../../providers/MCPBridgeProvider", () => ({
     disconnect: vi.fn(),
     permissions: bridge.permissions,
     setPermissions: bridge.setPermissions,
-    pairedAgent: { label: "Claude Code", cwd: "/tmp/agent workspace" },
   }),
 }))
 
@@ -43,13 +42,17 @@ const noAgentChanges: AgentChanges = {
   setAutoHidePaused: vi.fn(),
 }
 
-const renderPopover = (agentLabel = "Claude Code") =>
+const renderPopover = (
+  label: string,
+  id?: string,
+  cwd = "/tmp/agent workspace",
+) =>
   renderComponent(
     <ChatAgentPopover
       open
       onClose={vi.fn()}
       agentChanges={noAgentChanges}
-      agentLabel={agentLabel}
+      agentInfo={{ label, id, cwd }}
     />,
   )
 
@@ -85,7 +88,7 @@ describe("ChatAgentPopover", () => {
         acceptsImages: false,
       })
       try {
-        renderPopover("Gemini CLI")
+        renderPopover("Gemini CLI", "gemini", "~/work")
         expect(screen.getAllByText(error)).toHaveLength(1)
         const warning = getHook("agent-popover-warning")
         expect(warning).toHaveTextContent(error)
@@ -106,7 +109,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = null
 
     // When
-    renderPopover()
+    renderPopover("Claude Code")
 
     // Then the title follows the pill, while the agent starts
     expect(screen.getByText("Claude Code connecting…")).toBeVisible()
@@ -122,7 +125,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = "minor"
 
     // When
-    renderPopover()
+    renderPopover("Claude Code", "claude")
 
     // Then
     const notice = getHook("agent-popover-version-mismatch")
@@ -141,7 +144,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = null
 
     // When
-    renderPopover()
+    renderPopover("Claude Code", "claude")
 
     // Then
     expect(getHook("agent-popover-reconnect")).toHaveTextContent(
@@ -156,7 +159,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = null
 
     // When
-    renderPopover("Codex")
+    renderPopover("Codex", "codex")
 
     // Then
     expect(getHook("agent-popover-reconnect")).toHaveTextContent(
@@ -168,7 +171,7 @@ describe("ChatAgentPopover", () => {
     // Given a disconnected agent whose launcher is unknown
     bridge.status = "disconnected"
     bridge.versionMismatch = null
-    renderPopover("OpenCode")
+    renderPopover("OpenCode", "opencode")
     const args =
       'connect http://localhost:3000 --agent opencode --workspace "/tmp/agent workspace"'
 
@@ -195,7 +198,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = null
 
     // When
-    renderPopover("My agent")
+    renderPopover("My agent", "custom")
 
     // Then
     const reconnect = getHook("agent-popover-reconnect")
@@ -211,7 +214,7 @@ describe("ChatAgentPopover", () => {
     bridge.versionMismatch = "minor"
 
     // When
-    renderPopover("Codex")
+    renderPopover("Codex", "codex")
 
     // Then
     const notice = getHook("agent-popover-version-mismatch")
@@ -233,7 +236,7 @@ describe("ChatAgentPopover", () => {
         open
         onClose={onClose}
         agentChanges={noAgentChanges}
-        agentLabel="Claude Code"
+        agentInfo={{ label: "Claude Code", cwd: "/tmp/agent workspace" }}
       />,
     )
 

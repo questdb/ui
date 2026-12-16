@@ -28,9 +28,9 @@ export const chatAgentFlagOf = (id: string | null): string | null =>
 export const chatAgentOf = (
   info: { id?: string; label?: string } | null | undefined,
 ): ChatAgent | null =>
-  (info?.id ? chatAgentById(info.id) : null) ??
-  CHAT_AGENTS.find((agent) => agent.label === info?.label) ??
-  null
+  info?.id !== undefined
+    ? chatAgentById(info.id)
+    : (CHAT_AGENTS.find((agent) => agent.label === info?.label) ?? null)
 
 // How a screen names the agent of the AI Assistant way. A pairing link
 // without a name gives "Agent", which reads as "your coding agent" in a
