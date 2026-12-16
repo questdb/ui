@@ -136,6 +136,7 @@ describe("QuestionCard", () => {
     // Given a question replaces the message box while the user types in it
     const { onAnswer } = renderCard(question([database]), true)
     expect(screen.getByRole("heading", { name: /Claude Code/ })).toHaveFocus()
+    expect(screen.getByText("Tab, then 1–3 to pick")).toBeVisible()
 
     // When the user types on
     await userEvent.keyboard("top 2")
@@ -143,6 +144,7 @@ describe("QuestionCard", () => {
     // Then no option is picked until the user moves into the card
     expect(onAnswer).not.toHaveBeenCalled()
     await userEvent.tab()
+    expect(screen.getByText("1–3 to pick")).toBeVisible()
     await userEvent.keyboard("2")
     expect(onAnswer).toHaveBeenCalledWith({ question_0: "Postgres" })
   })
@@ -303,7 +305,7 @@ describe("QuestionCard", () => {
   it("keeps focus in the question form across keyboard navigation", async () => {
     const { onAnswer } = renderCard(question([database, features]))
     const option = screen.getByRole("radio", { name: /Postgres/ })
-    option.focus()
+    act(() => option.focus())
     await userEvent.keyboard("{ArrowRight}")
     expect(option).not.toBeInTheDocument()
     expect(screen.getByText(/Which features do you need/)).toHaveFocus()
@@ -365,7 +367,7 @@ describe("QuestionCard", () => {
         question([database, { ...features, multiple: false }]),
       )
       const firstOption = screen.getByRole("radio", { name: /QuestDB/ })
-      firstOption.focus()
+      act(() => firstOption.focus())
       expect(firstOption).toHaveFocus()
 
       await userEvent.keyboard(key)

@@ -346,6 +346,7 @@ const QuestionForm = ({
   const [answered, setAnswered] = useState(false)
   const [sendFailed, setSendFailed] = useState(false)
   const [ignoresDigitsOnHeading] = useState(interruptsTyping)
+  const [digitHint, setDigitHint] = useState<"tab" | "pick" | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const questionTextRef = useRef<HTMLParagraphElement>(null)
   const textAnswerRef = useRef<HTMLInputElement>(null)
@@ -486,13 +487,16 @@ const QuestionForm = ({
     }
   }
 
+  const digitShortcutAt = (target: EventTarget) => {
+    if (target instanceof HTMLInputElement) return null
+    return ignoresDigitsOnHeading && target === headingRef.current
+      ? "tab"
+      : "pick"
+  }
+
   const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (
-      answered ||
-      isImeKeyEvent(event) ||
-      event.target instanceof HTMLInputElement
-    )
-      return
+    const shortcut = digitShortcutAt(event.target)
+    if (answered || isImeKeyEvent(event) || !shortcut) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === "ArrowLeft" && !single) {
       event.preventDefault()
@@ -504,7 +508,7 @@ const QuestionForm = ({
       goTo(tab + 1, true)
       return
     }
-    if (ignoresDigitsOnHeading && event.target === headingRef.current) return
+    if (shortcut === "tab") return
     if (!field || field.kind !== "choice" || !/^[1-9]$/.test(event.key)) return
     const index = Number.parseInt(event.key, 10) - 1
     if (index < field.options.length) {
@@ -621,6 +625,8 @@ const QuestionForm = ({
       role="alertdialog"
       aria-labelledby={`question-${question.requestId}`}
       aria-describedby={instructionsId}
+      onFocus={(event) => setDigitHint(digitShortcutAt(event.target))}
+      onBlur={() => setDigitHint(null)}
       onKeyDown={handleKeyDown}
       data-hook="chat-question-card"
     >
@@ -777,9 +783,13 @@ const QuestionForm = ({
         >
           Skip
         </Button>
-        {field?.kind === "choice" && !onReview && (
+        {field?.kind === "choice" && !onReview && !answered && digitHint && (
           <KeyHint aria-hidden="true">
-            1–{Math.min(9, field.options.length + (field.otherFieldId ? 1 : 0))}{" "}
+            {digitHint === "tab" && "Tab, then "}
+            1–{Math.min(
+              9,
+              field.options.length + (field.otherFieldId ? 1 : 0),
+            )}{" "}
             to pick{single ? "" : " · ←/→ questions"}
           </KeyHint>
         )}

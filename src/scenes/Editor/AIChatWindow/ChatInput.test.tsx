@@ -597,14 +597,16 @@ it.each(["answer", "skip"])(
   async (action) => {
     const { answer } = renderQuestions("first", "last")
     const user = userEvent.setup()
-    getHook("chat-question-option").focus()
+    act(() => getHook("chat-question-option").focus())
     await user.keyboard("{Enter}")
     expect(answer).toHaveBeenLastCalledWith("first", { style: "compact" })
     expect(document.getElementById("question-last")).toHaveFocus()
     expect(queryHook("chat-input-textarea")).not.toBeInTheDocument()
 
     const skip = action === "skip"
-    getHook(skip ? "chat-question-skip" : "chat-question-option").focus()
+    act(() =>
+      getHook(skip ? "chat-question-skip" : "chat-question-option").focus(),
+    )
     await user.keyboard("{Enter}")
     expect(answer).toHaveBeenLastCalledWith(
       "last",
@@ -635,7 +637,7 @@ it("does not answer a question with a number typed into the composer", async () 
 it("does not steal focus from outside the chat when the last question is dismissed", () => {
   renderQuestions("last")
   const outside = screen.getByRole("button", { name: "Outside chat" })
-  outside.focus()
+  act(() => outside.focus())
   // Dispatch a click without moving focus off the external control.
   fireEvent.click(getHook("chat-question-skip"))
   expect(getHook("chat-input-textarea")).toBeEnabled()
@@ -645,7 +647,7 @@ it("does not steal focus from outside the chat when the last question is dismiss
 it("returns focus to the composer when Stop removes a question", async () => {
   renderQuestions("last")
   const user = userEvent.setup()
-  getHook("chat-question-stop").focus()
+  act(() => getHook("chat-question-stop").focus())
   await user.keyboard("{Enter}")
   expect(queryHook("chat-question-option")).not.toBeInTheDocument()
   expect(getHook("chat-input-textarea")).toHaveFocus()
