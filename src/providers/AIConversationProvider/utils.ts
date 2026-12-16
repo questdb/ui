@@ -1,3 +1,8 @@
+import type { ConversationMessage } from "./types"
+
+export const startsConversationTurn = (message: ConversationMessage) =>
+  message.role === "user" && !message.hideFromUI
+
 /**
  * Trims trailing semicolon from SQL for display purposes.
  * Also ensures the result ends with a newline for Monaco diff editor compatibility.

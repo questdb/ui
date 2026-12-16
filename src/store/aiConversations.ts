@@ -6,6 +6,7 @@ import {
   splitMessagePayloads,
   type SplitMessage,
 } from "./messagePayloads"
+import { startsConversationTurn } from "../providers/AIConversationProvider/utils"
 import type {
   AIConversation,
   ConversationMessage,
@@ -67,7 +68,33 @@ export const mergeMessages = (
     if (message) latest.set(id, message)
     else latest.delete(id)
   }
-  return Array.from(latest.values())
+
+  // Keep saved turn order, then append new local turns. A continuation of an
+  // existing question belongs at the end of its turn, not the end of the chat.
+  const leading: ConversationMessage[] = []
+  const turns = new Map<string, ConversationMessage[]>()
+  for (const transcript of [saved, local]) {
+    let turn = leading
+    let questionRemoved = false
+    for (const message of transcript) {
+      const merged = latest.get(message.id)
+      if (startsConversationTurn(message)) {
+        if (merged) turns.set(message.id, [])
+        const owner = turns.get(message.id)
+        questionRemoved = !owner
+        turn = owner ?? turn
+      }
+      if (!merged) continue // Deleted or already placed from the saved copy.
+      // Retry can remove a failed turn before a decision on an earlier
+      // suggestion. Keep that note, but never reassign an orphaned reply.
+      if (questionRemoved && merged.role !== "user") {
+        throw new Error("The question was removed in another tab.")
+      }
+      turn.push(merged)
+      latest.delete(message.id)
+    }
+  }
+  return [leading, ...turns.values()].flat()
 }
 
 const splitOf = (message: ConversationMessage) => {

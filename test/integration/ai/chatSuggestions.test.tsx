@@ -129,6 +129,7 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
   await waitFor(async () =>
     expect((await messages()).at(-1)?.content).toBe("Suggestion."),
   )
+  const decisionIndex = (await messages()).length
 
   // When a second tab continues the chat without touching the suggestion
   vi.setSystemTime(Date.now() + 3000)
@@ -152,11 +153,17 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
       message.sql ? { ...message, [decision]: true } : message,
     )
   await waitFor(async () =>
-    expect((await messages()).at(-1)?.content).toContain("User rejected"),
+    expect((await messages())[decisionIndex]?.content).toContain(
+      "User rejected",
+    ),
   )
   const rejected = await messages()
-  expect(rejected.at(-1)?.hideFromUI).toBe(true)
-  expect(rejected.slice(0, -1)).toEqual(decided("isRejected"))
+  const expected = decided("isRejected")
+  expect(rejected).toEqual([
+    ...expected.slice(0, decisionIndex),
+    expect.objectContaining({ role: "user", hideFromUI: true }),
+    ...expected.slice(decisionIndex),
+  ])
   await expect(
     aiConversationStore.saveMessages(chat.id, decided("isAccepted"), {
       basedOn: before,

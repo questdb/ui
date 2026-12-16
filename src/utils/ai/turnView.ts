@@ -1,4 +1,5 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { startsConversationTurn } from "../../providers/AIConversationProvider/utils"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import type {
   ContentSlice,
@@ -50,15 +51,14 @@ export function projectConversationTurns(
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]
 
-    if (message.role === "user") {
-      if (!message.hideFromUI) {
-        visibleEntries.push({ type: "user", message, index: i })
-        lastVisibleUser = message
-        lastVisibleUserIndex = i
-        currentTurn = null
-      }
+    if (startsConversationTurn(message)) {
+      visibleEntries.push({ type: "user", message, index: i })
+      lastVisibleUser = message
+      lastVisibleUserIndex = i
+      currentTurn = null
       continue
     }
+    if (message.role === "user") continue
 
     if (message.role === "assistant" && currentTurn === null) {
       currentTurn = {
