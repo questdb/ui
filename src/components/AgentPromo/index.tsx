@@ -45,9 +45,11 @@ import type { Flow, Scene } from "./demo/scene"
 // The coding agent promo: what an agent does in the console (dashboards,
 // analysis, monitoring), the agents it works with, and the two ways to start
 // one. The demo on the right plays the three flows; the features on the left
-// follow it and jump it to a flow.
+// follow it and jump it to a flow, or just list the examples without a demo.
 
 export const AGENT_PROMO_TITLE = "Bring your agent to QuestDB"
+
+const NARROW_PROMO = "(max-width: 960px)"
 
 const FEATURES: { flow: Flow; label: string; icon: React.ReactNode }[] = [
   { flow: "dashboards", label: "Build dashboards", icon: <ChartBarIcon /> },
@@ -89,7 +91,7 @@ const Content = styled(RadixDialog.Content)`
   }
 
   /* Too narrow for the demo: the left panel alone. */
-  @media (max-width: 960px) {
+  @media ${NARROW_PROMO} {
     grid-template-columns: minmax(0, 1fr);
     width: min(44rem, calc(100vw - 4rem));
   }
@@ -126,7 +128,7 @@ const Features = styled.div`
   gap: 0.2rem;
 `
 
-const Feature = styled(ButtonBase)<{ $active: boolean }>`
+const featureStyles = css`
   && {
     display: flex;
     align-items: center;
@@ -149,6 +151,14 @@ const Feature = styled(ButtonBase)<{ $active: boolean }>`
     height: 1.7rem;
     color: ${color("contentMuted")};
   }
+`
+
+const FeatureLabel = styled.span`
+  ${featureStyles}
+`
+
+const Feature = styled(ButtonBase)<{ $active: boolean }>`
+  ${featureStyles}
 
   &&:hover {
     background: ${color("interactionHover")};
@@ -255,7 +265,7 @@ const RightColumn = styled.div`
   min-width: 0;
   min-height: 0;
 
-  @media (max-width: 960px) {
+  @media ${NARROW_PROMO} {
     display: none;
   }
 `
@@ -312,6 +322,9 @@ export const AgentPromoModal = () => {
       !hasPendingPair() &&
       !hasExampleDashboards(consoleConfig),
   )
+  const [narrow, setNarrow] = useState(
+    () => open && !!window.matchMedia?.(NARROW_PROMO).matches,
+  )
   const [flow, setFlow] = useState<Flow>("dashboards")
   const [selectedAgent, setSelectedAgent] = useState<PromoAgentId | null>(null)
   // The pointer or focus is at the commands: the gallery holds still.
@@ -319,6 +332,16 @@ export const AgentPromoModal = () => {
   const sceneRef = useRef<Scene | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const { status } = useMCPBridge()
+
+  useEffect(() => {
+    if (!open) return
+    const query = window.matchMedia?.(NARROW_PROMO)
+    if (!query) return
+    const update = () => setNarrow(query.matches)
+    update()
+    query.addEventListener("change", update)
+    return () => query.removeEventListener("change", update)
+  }, [open])
 
   // Seen once it opens: it does not come back on the next load.
   useEffect(() => {
@@ -373,19 +396,26 @@ export const AgentPromoModal = () => {
               <Lede>{AGENT_VALUE}</Lede>
             </div>
             <Features>
-              {FEATURES.map((feature) => (
-                <Feature
-                  key={feature.flow}
-                  type="button"
-                  aria-pressed={flow === feature.flow}
-                  data-hook={`agent-promo-feature-${feature.flow}`}
-                  $active={flow === feature.flow}
-                  onClick={() => jump(feature.flow)}
-                >
-                  {feature.icon}
-                  {feature.label}
-                </Feature>
-              ))}
+              {FEATURES.map((feature) =>
+                narrow ? (
+                  <FeatureLabel key={feature.flow}>
+                    {feature.icon}
+                    {feature.label}
+                  </FeatureLabel>
+                ) : (
+                  <Feature
+                    key={feature.flow}
+                    type="button"
+                    aria-pressed={flow === feature.flow}
+                    data-hook={`agent-promo-feature-${feature.flow}`}
+                    $active={flow === feature.flow}
+                    onClick={() => jump(feature.flow)}
+                  >
+                    {feature.icon}
+                    {feature.label}
+                  </Feature>
+                ),
+              )}
             </Features>
             <Spacer />
             <AgentGallery

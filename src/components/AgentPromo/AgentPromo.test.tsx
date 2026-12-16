@@ -44,6 +44,11 @@ vi.mock("./demo/scene", () => ({
   },
 }))
 
+const featureNames = [
+  "Build dashboards",
+  "Analyze data",
+  "Monitor your instance",
+]
 const command = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`
 const genericCommand = `${command} connect http://localhost:3000`
 const connectCommand = () => getHook("agent-promo-connect-command")
@@ -105,11 +110,7 @@ describe("the coding agent promo", () => {
     expect(dialog).toHaveTextContent(
       "Analyze your data, monitor your instance and build dashboards with the coding agent you already have.",
     )
-    for (const feature of [
-      "Build dashboards",
-      "Analyze data",
-      "Monitor your instance",
-    ])
+    for (const feature of featureNames)
       expect(dialog).toHaveTextContent(feature)
     // The AI Assistant way first; neither names an agent yet
     const assistant = getHook("agent-promo-ai-assistant-option")
@@ -408,6 +409,38 @@ describe("the coding agent promo", () => {
     act(() => copy.blur())
     advance(2000)
     expectPreviewOnly("Codex")
+  })
+
+  it("offers the examples as buttons only when the demo fits", async () => {
+    // Given a narrow screen and reduced motion
+    const narrow = Object.assign(new EventTarget(), { matches: true })
+    const reducedMotion = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(max-width: 960px)" ? narrow : reducedMotion,
+    )
+    const user = userEvent.setup()
+
+    // When the promo opens without room for the demo
+    renderComponent(<AgentPromoModal />)
+
+    // Then all examples remain readable without adding buttons to tab through
+    for (const name of featureNames) {
+      expect(screen.getByText(name)).toBeVisible()
+      expect(screen.queryByRole("button", { name })).toBeNull()
+    }
+
+    // When the demo fits, the keyboard can choose a flow again
+    act(() => {
+      narrow.matches = false
+      narrow.dispatchEvent(new Event("change"))
+    })
+    const analysis = screen.getByRole("button", { name: "Analyze data" })
+    act(() => analysis.focus())
+    await user.keyboard("{Enter}")
+
+    // Then the demo responds even with reduced motion
+    expect(scene.jumps).toEqual(["analysis"])
+    expect(analysis).toHaveAttribute("aria-pressed", "true")
   })
 
   it("jumps the demo to a feature, and follows the demo when it moves on", () => {
