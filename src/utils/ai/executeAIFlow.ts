@@ -76,13 +76,6 @@ export type NotebookFlowContext = {
   readSeq?: number
 }
 
-const notebookReadOf = (
-  ctx: NotebookFlowContext | undefined,
-): NotebookRead | null =>
-  ctx?.snapshot?.status === "ok" && ctx.readSeq !== undefined
-    ? { bufferId: ctx.snapshot.buffer_id, readSeq: ctx.readSeq }
-    : null
-
 const localAgentDisplayNameFor = (
   channel: LocalAgentChannel | null,
   settings: AiAssistantSettings | undefined,
@@ -103,13 +96,11 @@ const localAgentDisplayNameFor = (
 // tracker would strand the gate at STATE_NOT_FETCHED forever: recordRead would
 // have nowhere to write, so the prescribed recovery could never take effect.
 export const buildNotebookFreshness = (
-  ctx: NotebookFlowContext | undefined,
-): NotebookFreshness => {
-  const read = notebookReadOf(ctx)
-  return createNotebookFreshness(
+  read: NotebookRead | null,
+): NotebookFreshness =>
+  createNotebookFreshness(
     read ? [[read.bufferId, read.readSeq] as const] : undefined,
   )
-}
 
 import type { WorkspaceInfo } from "./workspaceInfo"
 
@@ -327,26 +318,36 @@ export function buildUserMessage(
     config.aiAssistantSettings,
     config.settings.model,
   ),
-): AIFlowUserMessage {
+): AIFlowUserMessage & { notebookRead: NotebookRead | null } {
   if (isAgentCommandFlow(config)) {
     return {
       content: config.userMessage,
       displayUserMessage: config.userMessage,
+      notebookRead: null,
     }
   }
-  const snapshot = config.notebookContext?.snapshot
-  const prefix = formatNotebookContextPrefix(
+  // Read may have changed during preparation. Only the snapshot in this
+  // prompt can vouch for an edit, even when the workspace or digest remains.
+  const { snapshot, readSeq, digest, workspace } = config.notebookContext ?? {}
+  const included =
     snapshot?.status === "ok" && !canRead && !snapshot.read_withheld
       ? null
-      : (snapshot ?? null),
-    config.notebookContext?.digest,
-    config.notebookContext?.workspace,
+      : (snapshot ?? null)
+  const prefix = formatNotebookContextPrefix(
+    included,
+    digest,
+    workspace,
     canRead,
   )
-
   const msg = buildFlowSpecificUserMessage(config, canRead)
-  if (!prefix) return msg
-  return { ...msg, content: `${prefix}${msg.content}` }
+  return {
+    ...msg,
+    content: `${prefix}${msg.content}`,
+    notebookRead:
+      included?.status === "ok" && readSeq !== undefined
+        ? { bufferId: included.buffer_id, readSeq }
+        : null,
+  }
 }
 
 function buildFlowSpecificUserMessage(
@@ -1268,7 +1269,7 @@ export async function executeAIFlow(
             setStatus: setStatusWithHistoryAndResetFlags,
             abortSignal,
             streaming: streamingCallback,
-            notebookFreshness: buildNotebookFreshness(config.notebookContext),
+            notebookFreshness: buildNotebookFreshness(userMsg.notebookRead),
           })
         : await runLocalAgentTurn({
             channel: localAgentChannel,
@@ -1287,9 +1288,7 @@ export async function executeAIFlow(
                 model,
               }),
             images: config.type === "chat" ? config.images : undefined,
-            notebookRead: isAgentCommand
-              ? null
-              : notebookReadOf(config.notebookContext),
+            notebookRead: userMsg.notebookRead,
             setStatus: setStatusWithHistoryAndResetFlags,
             streaming: streamingCallback,
             onPromptAccepted: () => {

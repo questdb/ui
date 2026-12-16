@@ -15,6 +15,7 @@ import {
   createChatFlowConfig,
   executeAIFlow,
   type AIFlowCallbacks,
+  type NotebookFlowContext,
 } from "./executeAIFlow"
 
 vi.mock("../../modules/ConsoleEventTracker", () => ({
@@ -31,8 +32,10 @@ afterEach(() => {
   channel = null
 })
 
-const connectAgent = () => {
+const connectAgent = (canRead = false) => {
   const prompts: string[] = []
+  const promptTexts: string[] = []
+  const onNotebookRead = vi.fn()
   let deliver: (msg: AgentOutboundMessage) => void = () => undefined
   const turns = new Map<string, string>()
   const client = {
@@ -44,6 +47,8 @@ const connectAgent = () => {
     sendAgentMessage: (msg: AgentInboundMessage) => {
       if (msg.type === "agent_prompt") {
         prompts.push(msg.conversationId)
+        const [block] = msg.prompt
+        if (block.type === "text") promptTexts.push(block.text)
         turns.set(msg.conversationId, msg.turnId)
       }
       return true
@@ -51,7 +56,8 @@ const connectAgent = () => {
   } as unknown as MCPBridgeClient
   channel = new LocalAgentChannel(client, {
     info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
-    onNotebookRead: vi.fn(),
+    canRead: () => canRead,
+    onNotebookRead,
   })
   registerLocalAgentChannel(channel)
   const endTurn = (conversationId: string) =>
@@ -62,13 +68,14 @@ const connectAgent = () => {
       turnId: turns.get(conversationId) ?? "none",
       result: { outcome: "completed", stopReason: "end_turn", usage: null },
     })
-  return { prompts, endTurn }
+  return { prompts, promptTexts, onNotebookRead, endTurn }
 }
 
 // A chat's first message, and what the flow does with it, in order.
 const firstMessage = (
   conversationId: string,
   saves: "saved" | "refused" | "not a notebook chat",
+  notebookContext?: NotebookFlowContext,
 ) => {
   const events: string[] = []
   const finishDigest = vi.fn<[boolean], void>()
@@ -96,6 +103,7 @@ const firstMessage = (
   const flow = executeAIFlow(
     createChatFlowConfig({
       conversationId,
+      notebookContext,
       userMessage: "Chart trades by hour",
       conversationHistory: [],
       isFirstMessage: true,
@@ -127,6 +135,45 @@ it("adds a notebook chat's first message once it is saved, then acknowledges it 
   expect(added).toBe(saved.replace("saved", "added"))
   expect(accepted).toBe("accepted")
 })
+
+it.each([
+  { preparedWithRead: true, canRead: true, included: true },
+  { preparedWithRead: true, canRead: false, included: false },
+  { preparedWithRead: false, canRead: false, included: true },
+])(
+  "only credits the snapshot sent to the agent (prepared with Read: $preparedWithRead, live Read: $canRead)",
+  async ({ preparedWithRead, canRead, included }) => {
+    // Given a snapshot prepared before the live permission check
+    const snapshot: NotebookFlowContext["snapshot"] = {
+      status: "ok",
+      buffer_id: 7,
+      label: "Trades",
+      layout_mode: "list",
+      maximized_cell_id: null,
+      notebook_mode: "edit",
+      fullscreen: false,
+      cells: [],
+      ...(!preparedWithRead && { read_withheld: "Read required" }),
+    }
+    const agent = connectAgent(canRead)
+
+    // When the prepared message is dispatched with a pending digest
+    const { flow } = firstMessage("notebook-chat", "saved", {
+      snapshot,
+      readSeq: 1,
+    })
+    await vi.waitFor(() => expect(agent.prompts).toEqual(["notebook-chat"]))
+    agent.endTurn("notebook-chat")
+    await flow
+
+    // Then a digest alone never counts as reading the new revision
+    expect(agent.promptTexts[0]).toContain("edited: [cell-1]")
+    expect(agent.promptTexts[0].includes("<notebook_context>")).toBe(included)
+    expect(agent.onNotebookRead.mock.calls).toEqual(
+      included ? [["notebook-chat", { bufferId: 7, readSeq: 1 }]] : [],
+    )
+  },
+)
 
 it("adds and sends nothing when a notebook chat's first message cannot be saved, and keeps the user's actions for the next message", async () => {
   // Given

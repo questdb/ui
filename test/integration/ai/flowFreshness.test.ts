@@ -4,8 +4,29 @@ import {
   getBufferActionSeq,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
-import { buildNotebookFreshness } from "../../../src/utils/ai/executeAIFlow"
+import {
+  buildNotebookFreshness,
+  buildUserMessage,
+  type NotebookFlowContext,
+} from "../../../src/utils/ai/executeAIFlow"
 import type { NotebookContextSnapshot } from "../../../src/utils/ai/notebookSnapshot"
+import { questClient } from "../../../src/utils/questdb/queryClient"
+
+const freshnessForPrompt = (notebookContext?: NotebookFlowContext) => {
+  const message = buildUserMessage(
+    {
+      type: "explain",
+      queryText: "SELECT 1",
+      conversationId: "chat",
+      settings: { model: "openai:gpt-5-mini", apiKey: "" },
+      questClient,
+      hasSchemaAccess: true,
+      notebookContext,
+    },
+    true,
+  )
+  return buildNotebookFreshness(message.notebookRead)
+}
 
 describe("buildNotebookFreshness — per-turn flow freshness tracker", () => {
   beforeEach(() => {
@@ -15,7 +36,7 @@ describe("buildNotebookFreshness — per-turn flow freshness tracker", () => {
   it("returns a recordable tracker even with no notebook context (no deadlock)", () => {
     // Given a flow with no notebook context (a Fix/Explain quick action, or a
     // chat before any notebook is open)
-    const freshness = buildNotebookFreshness(undefined)
+    const freshness = freshnessForPrompt()
 
     // Then the gate gets a real tracker, not undefined: an un-read buffer is
     // NOT_FETCHED up front...
@@ -44,7 +65,7 @@ describe("buildNotebookFreshness — per-turn flow freshness tracker", () => {
       fullscreen: false,
       cells: [],
     }
-    const freshness = buildNotebookFreshness({
+    const freshness = freshnessForPrompt({
       snapshot,
       readSeq: getBufferActionSeq(3),
     })
