@@ -770,7 +770,11 @@ const dispatchToolInner = async (
       case "delete_tab": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.DeletingTab)
-        return routeNotebookTool(() => modelToolsClient.deleteTab(buffer_id))
+        return routeNotebookTool(() =>
+          signal
+            ? modelToolsClient.deleteTab(buffer_id, signal)
+            : modelToolsClient.deleteTab(buffer_id),
+        )
       }
       case "list_cells": {
         const { buffer_id } = (input as { buffer_id: number }) || {}

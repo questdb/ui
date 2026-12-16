@@ -6,7 +6,10 @@ import { describe, expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
-import { fixtures } from "../ai/support/chatHarness"
+import { editorAdapter, fixtures, gate } from "../ai/support/chatHarness"
+import { EditorProvider } from "../../../src/providers/EditorProvider"
+import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
+import { bufferStore } from "../../../src/store/buffers"
 import { darkTheme } from "../../../src/theme"
 import { Button } from "../../../src/components/Button"
 import { TooltipProvider } from "../../../src/components/Tooltip"
@@ -195,7 +198,8 @@ const fakeTimeouts = () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 }
 
-const connectLocalAgent = async () => {
+const connectLocalAgent = async (withWorkspace = false) => {
+  const Workspace = withWorkspace ? EditorProvider : React.Fragment
   sockets.length = 0
   vi.stubGlobal("WebSocket", MemorySocket)
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
@@ -230,20 +234,23 @@ const connectLocalAgent = async () => {
       <TooltipProvider>
         <Provider store={createStore(rootReducer)}>
           <LocalStorageProvider>
-            <AIConversationProvider>
-              <MCPBridgeProvider>
-                <AIStatusProvider>
-                  <Probe />
-                </AIStatusProvider>
-              </MCPBridgeProvider>
-            </AIConversationProvider>
+            <Workspace>
+              {withWorkspace && <NotebookWorkspaceBridge />}
+              <AIConversationProvider>
+                <MCPBridgeProvider>
+                  <AIStatusProvider>
+                    <Probe />
+                  </AIStatusProvider>
+                </MCPBridgeProvider>
+              </AIConversationProvider>
+            </Workspace>
           </LocalStorageProvider>
         </Provider>
       </TooltipProvider>
     </ThemeProvider>,
   )
   await userEvent.click(
-    screen.getByRole("button", { name: "Connect fake bridge" }),
+    await screen.findByRole("button", { name: "Connect fake bridge" }),
   )
   const [socket] = sockets
   openBridge(socket)
@@ -651,6 +658,74 @@ it.each([
     }
   },
 )
+
+it("keeps tabs whose deletion is queued or still looking up the target at Stop", async () => {
+  // Given a local turn deleting three saved tabs beside the active script
+  const tabs = ["Script", "Queued", "Looking up", "Committed"].map(
+    (label, position) => ({
+      id: position + 1,
+      label,
+      position,
+      value: `SELECT ${position + 1}`,
+    }),
+  )
+  await db.buffers.clear()
+  await db.buffers.bulkAdd(tabs)
+  await bufferStore.setActiveId(1)
+  const enqueued: number[] = []
+  editorAdapter.wrap = ({ deleteBuffer }) => ({
+    deleteBuffer(id, options) {
+      const pending = deleteBuffer(id, options)
+      enqueued.push(id)
+      return pending
+    },
+  })
+  const socket = await connectLocalAgent(true)
+  const turn = startStoppableTurn(socket)
+  const remove = (id: number, requestId: string) => {
+    act(() =>
+      socket.receive(callOf("delete_tab", requestId, { buffer_id: id })),
+    )
+    const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+    if (call?.type !== "return") throw new Error("delete_tab did not dispatch")
+    return call.value
+  }
+  act(() => socket.receive(callOf("get_workspace_state", "tabs", {})))
+  await waitFor(() =>
+    expect(resultOf(socket, "tabs")?.content[0].text).toContain("Queued"),
+  )
+
+  // When the first deletion has committed but still holds the removal queue,
+  // the second is queued and the third has just started its IndexedDB lookup
+  const hold = gate()
+  const removeStored = bufferStore.delete
+  vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
+    removeStored(id).then(() => hold.promise),
+  )
+  const pending = [remove(4, "committed")]
+  try {
+    await waitFor(async () => expect(await db.buffers.get(4)).toBeUndefined())
+    pending.push(remove(2, "queued"))
+    await waitFor(() => expect(enqueued).toEqual([4, 2]))
+    const lookup = vi.spyOn(bufferStore, "getById")
+    pending.push(remove(3, "reading"))
+    expect(lookup).toHaveBeenCalledWith(3)
+    act(() => turn.stop())
+  } finally {
+    await hold.release()
+  }
+  await act(() => Promise.all(pending))
+  turn.end()
+
+  // Then only the committed delete lands, and a later turn can still delete
+  expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(true)
+  expect(await db.buffers.toArray()).toEqual(tabs.slice(0, 3))
+  expect(enqueued).toEqual([4, 2])
+  startStoppableTurn(socket)
+  await act(() => remove(2, "retry"))
+  expect(resultOf(socket, "retry")?.isError).toBe(false)
+  expect(await db.buffers.get(2)).toBeUndefined()
+})
 
 it("keeps a read in flight at Stop from vouching for the next turn's edit", async () => {
   // Given the agent read a notebook its chat is not bound to, and the user

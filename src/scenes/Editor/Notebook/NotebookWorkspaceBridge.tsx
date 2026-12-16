@@ -233,9 +233,11 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         }
         await updateBuffer(bufferId, { label: trimmed })
       },
-      async deleteTab(bufferId) {
+      async deleteTab(bufferId, signal) {
         const target = await findTab(bufferId)
+        signal?.throwIfAborted()
         const remaining = await remainingOpenTabs(bufferId)
+        signal?.throwIfAborted()
         if (!target.archived && remaining.length === 0) {
           throw new NotebookToolError(
             "last_tab",
@@ -243,7 +245,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         assertNotRunningScript(bufferId, "delete")
-        await deleteBuffer(bufferId, AGENT_REMOVAL)
+        await deleteBuffer(bufferId, { ...AGENT_REMOVAL, signal })
       },
       async activateNotebook(bufferId, cellToFocus, initiator) {
         // The buffer is claimed by the live side (it is, or is becoming, the

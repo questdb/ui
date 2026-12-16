@@ -171,6 +171,7 @@ export type RemoveBufferOptions = {
 }
 
 export type DeleteBufferOptions = RemoveBufferOptions & {
+  signal?: AbortSignal
   // Whether another tab is activated when the deleted tab was the active one.
   activateNext?: boolean
 }
@@ -1545,8 +1546,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
   }
 
   const deleteBuffer: EditorContext["deleteBuffer"] = (id, options = {}) =>
-    enqueueBufferRemoval(id, options.initiator ?? "user", (target, snapshot) =>
-      deleteBufferNow(target, snapshot, options),
+    enqueueBufferRemoval(
+      id,
+      options.initiator ?? "user",
+      (target, snapshot) => {
+        // Stop can arrive while queued or while loading the stored tabs. Once
+        // deletion starts, finish the switch and cleanup even if the turn stops.
+        options.signal?.throwIfAborted()
+        return deleteBufferNow(target, snapshot, options)
+      },
     )
 
   // The one way an AI preview tab closes: the chat's Accept, Reject and Send,

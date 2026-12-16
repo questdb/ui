@@ -97,7 +97,7 @@ export interface ModelToolsClient {
   restoreTab: (bufferId: number) => Promise<void>
   activateTab: (bufferId: number) => Promise<void>
   renameTab: (bufferId: number, label: string) => Promise<void>
-  deleteTab: (bufferId: number) => Promise<void>
+  deleteTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
@@ -335,8 +335,8 @@ export function createModelToolsClient(
       await requireWorkspace().renameTab(bufferId, label)
     },
 
-    async deleteTab(bufferId) {
-      await requireWorkspace().deleteTab(bufferId)
+    async deleteTab(bufferId, signal) {
+      await requireWorkspace().deleteTab(bufferId, signal ?? abortSignal)
     },
   }
 }
