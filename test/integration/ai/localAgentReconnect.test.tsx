@@ -49,7 +49,12 @@ import {
   MAX_RECONNECT_ATTEMPTS,
 } from "../../../src/utils/mcp/MCPBridgeClient"
 import * as notebookSnapshot from "../../../src/utils/ai/notebookSnapshot"
-import { emitUserAction } from "../../../src/utils/notebooks/notebookAIBridge"
+import {
+  emitUserAction,
+  signalUserEdit,
+} from "../../../src/utils/notebooks/notebookAIBridge"
+import { STATE_STALE_MESSAGE } from "../../../src/utils/notebooks/notebookToolMessages"
+import { textOf, type ToolResultMessage } from "../../../src/utils/mcp/types"
 import type {
   AgentCommand,
   AgentConfigSetting,
@@ -1563,6 +1568,129 @@ it.each(["Retry", "a new message"])(
     act(() => answer(first, "Sample explanation."))
     expect(await screen.findByText("Sample explanation.")).toBeVisible()
     expect(fetch).not.toHaveBeenCalled()
+  },
+)
+
+it.each(["a command", "a snapshot", "a later edit", "a newer tool read"])(
+  "credits only delivered notebook revisions after a refused follow-up: %s",
+  async (next) => {
+    // Given a notebook chat whose agent has the original note
+    const { bufferId, first } = await openNotebookChat()
+    const save = (value: string) =>
+      act(async () => {
+        signalUserEdit(bufferId)
+        await db.buffers.update(bufferId, {
+          notebookViewState: {
+            cells: [{ id: "note", type: "markdown", position: 0, value }],
+          },
+        })
+      })
+    const savedNote = async () =>
+      (await db.buffers.get(bufferId))?.notebookViewState?.cells[0].value
+    await save("Original note")
+    act(() =>
+      reportReady(first, {
+        commands: [{ name: "review", description: "Review", hint: null }],
+      }),
+    )
+    await sendMessage("Inspect the note.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const [stopped] = first.prompts()
+    expect(promptText(stopped)).toContain("Original note")
+
+    // When the user stops the answer and edits the note, the agent takes
+    // longer than the local grace to stop and the bridge refuses a follow-up.
+    const grace = fakeStopGrace()
+    try {
+      act(() => getByHook("chat-stop-button").click())
+      await save("Revised note")
+      await grace.endGrace()
+    } finally {
+      vi.useRealTimers()
+    }
+    await sendMessage("Check my edit.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(2))
+    const refused = first.prompts()[1]
+    expect(promptText(refused)).toContain("Revised note")
+    act(() =>
+      first.receive({
+        v,
+        type: "agent_turn_end",
+        conversationId: refused.conversationId,
+        turnId: refused.turnId,
+        result: { outcome: "failed", error: "Still answering" },
+      }),
+    )
+    await screen.findByText(/still stopping the previous answer/)
+    await endCancelled(first, stopped)
+    await sendMessage(next === "a command" ? "/review" : "Review the note.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(3))
+    const review = first.prompts()[2]
+    expect(review.conversationId).toBe(stopped.conversationId)
+    if (next === "a command") expect(promptText(review)).toBe("/review")
+    else expect(promptText(review)).toContain("Revised note")
+
+    const call = async (requestId: string, value?: string) => {
+      act(() =>
+        first.receive({
+          v,
+          type: "tool_call",
+          conversationId: review.conversationId,
+          requestId,
+          name: value ? "update_cell" : "get_notebook_state",
+          arguments: {
+            buffer_id: bufferId,
+            ...(value && { cell_id: "note", value }),
+          },
+          deadlineMs: null,
+        }),
+      )
+      return waitFor(() => {
+        const result = first.frames.find(
+          (frame): frame is ToolResultMessage =>
+            frame.type === "tool_result" &&
+            "requestId" in frame &&
+            frame.requestId === requestId,
+        )
+        if (!result) throw new Error(`Waiting for ${requestId}`)
+        return result
+      })
+    }
+    if (next === "a later edit" || next === "a newer tool read") {
+      await save("Later edit")
+    }
+    if (next === "a newer tool read") {
+      const read = await call("read")
+      expect(read.isError).toBe(false)
+      expect(textOf(read.content[0])).toContain("Later edit")
+    }
+    if (next !== "a command") {
+      act(() =>
+        first.receive({
+          v,
+          type: "agent_update",
+          conversationId: review.conversationId,
+          turnId: review.turnId,
+          update: { kind: "thought_chunk", text: "Reviewing" },
+        }),
+      )
+    }
+
+    // Then a delivered snapshot or fresh tool result permits the edit.
+    // A command alone cannot replace the revision from the refused prompt.
+    const edit = await call("edit", "Suggested note")
+    act(() => answer(first, "Review complete."))
+    await screen.findByText("Review complete.")
+    if (next === "a command" || next === "a later edit") {
+      expect(await savedNote()).toBe(
+        next === "a command" ? "Revised note" : "Later edit",
+      )
+      expect(edit.isError).toBe(true)
+      expect(textOf(edit.content[0])).toContain(STATE_STALE_MESSAGE)
+    } else {
+      expect(edit.isError).toBe(false)
+      expect(await savedNote()).toBe("Suggested note")
+    }
   },
 )
 

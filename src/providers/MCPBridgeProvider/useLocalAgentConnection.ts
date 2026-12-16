@@ -75,11 +75,14 @@ export const useLocalAgentConnection = ({
           canRead: () => getPermissions().read,
           canAccessSchema: () => getPermissions().grantSchemaAccess,
           hasSavedHistory,
-          onNotebookRead: (conversationId, read) =>
-            freshnessFor(conversationId).recordRead(
-              read.bufferId,
-              read.readSeq,
-            ),
+          onNotebookRead: (conversationId, { bufferId, readSeq }) => {
+            // A tool can deliver a newer revision before the first turn update.
+            const freshness = freshnessFor(conversationId)
+            const previous = freshness.getReadSeq(bufferId)
+            if (previous === undefined || previous < readSeq) {
+              freshness.recordRead(bufferId, readSeq)
+            }
+          },
         })
         if (left?.agentId === ack.agent.id) current.stopTurnsLeftBy(left.turns)
         left = null

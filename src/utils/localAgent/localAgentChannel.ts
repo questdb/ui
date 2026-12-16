@@ -305,7 +305,6 @@ export class LocalAgentChannel {
     if (!sent) return Promise.resolve(connectionLost(this.options.info.label))
     if (canRead) this.history.readAccess.add(conversationId)
     if (canAccessSchema) this.history.schemaAccess.add(conversationId)
-    if (notebookRead) this.options.onNotebookRead(conversationId, notebookRead)
     // Once the new prompt is written, no subsequent reconnect may send its
     // predecessor's cancel. Messages without a turn ID stay the stopped
     // predecessor's until the agent ends it.
@@ -316,6 +315,10 @@ export class LocalAgentChannel {
     const accept = () => {
       if (accepted) return
       accepted = true
+      // Only a reply for this turn confirms delivery of its snapshot. A
+      // tool call names the conversation alone and can arrive before that.
+      if (notebookRead)
+        this.options.onNotebookRead(conversationId, notebookRead)
       onAccepted?.()
     }
 
