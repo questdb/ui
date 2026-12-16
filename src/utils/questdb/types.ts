@@ -382,6 +382,11 @@ export type Options = {
   count?: boolean
   cols?: string
   src?: string
+  /**
+   * Asks `/exec` to open the cookie session, or to extend the open one. QWP
+   * cannot, so the request goes over HTTP.
+   */
+  session?: true
   cancellable?: boolean
   /** Background work must not extend an idle login; never sent on the wire. */
   refreshAuth?: boolean

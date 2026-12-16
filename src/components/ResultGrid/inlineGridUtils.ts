@@ -437,7 +437,18 @@ export const formatCellValue = (
     return value.toFixed(1)
   }
 
-  return String(value)
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "bigint" ||
+    value === undefined
+  ) {
+    return String(value)
+  }
+  // A cell holds JSON, so what is left is an array outside an ARRAY column,
+  // joined as String() joins it. An object, which no result holds, shows its
+  // JSON rather than "[object Object]".
+  return Array.isArray(value) ? value.join(",") : (JSON.stringify(value) ?? "")
 }
 
 export const formatCellValueForCopy = (

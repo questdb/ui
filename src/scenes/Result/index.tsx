@@ -403,7 +403,7 @@ const Result = ({ canRerun }: { canRerun: boolean }) => {
       return
     }
 
-    downloadQueryResult(sql, format)
+    void downloadQueryResult(sql, format)
   }
 
   return (

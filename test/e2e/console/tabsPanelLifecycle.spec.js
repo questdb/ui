@@ -23,6 +23,7 @@ const buffers = [
 
 describe("Tabs panel lifecycle", () => {
   it("keeps a script running when a delayed example finishes loading", () => {
+    cy.useSqlOverHttp()
     // Given an example starts loading while a SQL script tab is active
     let releaseExample
     let releaseQuery
@@ -107,6 +108,7 @@ describe("Tabs panel lifecycle", () => {
   })
 
   it("keeps panel activation and row actions locked until a script finishes", () => {
+    cy.useSqlOverHttp()
     // Given open and closed tabs, an example, and a pending script request
     let release
     let requestPending = false
