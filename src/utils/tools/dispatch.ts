@@ -743,10 +743,21 @@ const dispatchToolInner = async (
           }
         })
       }
-      case "archive_tab": {
+      case "archive_tab":
+      case "delete_tab": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.ClosingTab)
-        return routeNotebookTool(() => modelToolsClient.archiveTab(buffer_id))
+        const archive = toolName === "archive_tab"
+        const method = archive ? "archiveTab" : "deleteTab"
+        setStatus(
+          archive
+            ? AIOperationStatus.ClosingTab
+            : AIOperationStatus.DeletingTab,
+        )
+        return routeNotebookTool(() =>
+          signal
+            ? modelToolsClient[method](buffer_id, signal)
+            : modelToolsClient[method](buffer_id),
+        )
       }
       case "restore_tab": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
@@ -766,15 +777,6 @@ const dispatchToolInner = async (
           await modelToolsClient.renameTab(buffer_id, label)
           return { buffer_id, label: label.trim() }
         })
-      }
-      case "delete_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.DeletingTab)
-        return routeNotebookTool(() =>
-          signal
-            ? modelToolsClient.deleteTab(buffer_id, signal)
-            : modelToolsClient.deleteTab(buffer_id),
-        )
       }
       case "list_cells": {
         const { buffer_id } = (input as { buffer_id: number }) || {}

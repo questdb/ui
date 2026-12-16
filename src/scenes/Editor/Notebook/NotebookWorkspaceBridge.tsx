@@ -1,9 +1,5 @@
 import React, { useContext, useEffect, useRef } from "react"
-import {
-  MAX_TABS,
-  useEditor,
-  type RemoveBufferOptions,
-} from "../../../providers/EditorProvider"
+import { MAX_TABS, useEditor } from "../../../providers/EditorProvider"
 import { QuestContext } from "../../../providers/QuestProvider"
 import {
   registerNotebookAgentDeps,
@@ -38,10 +34,6 @@ const FIRST_LINE_RANGE = {
   endLineNumber: 1,
   endColumn: 1,
 }
-
-// An agent's removal leaves keyboard focus where the user has it: they may be
-// typing in another field while the agent works.
-const AGENT_REMOVAL: RemoveBufferOptions = { initiator: "agent", focus: false }
 
 const SWITCH_LOCKED_MESSAGE =
   "Cannot switch tabs while a script is running. Wait for it to finish, then retry."
@@ -88,9 +80,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     return target
   }
 
-  const remainingOpenTabs = async (bufferId: number) =>
-    pinnedBuffersWithout(await bufferStore.getAll(), bufferId)
-
   // The one lock check of the workspace's tab operations. While a script runs,
   // the tab on screen is the one running it: its markers and remaining
   // statements belong to it, so no agent tool, and no View on an agent's
@@ -101,13 +90,34 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
   }
 
-  // Removing the active tab switches to another one.
-  const assertNotRunningScript = (bufferId: number, action: string) => {
+  const removeTab = async (
+    bufferId: number,
+    action: "close" | "delete",
+    signal?: AbortSignal,
+  ) => {
+    const target = await findTab(bufferId)
+    signal?.throwIfAborted()
+    if (target.archived && action === "close") return
+    const stored = await bufferStore.getAll()
+    signal?.throwIfAborted()
+    if (
+      !target.archived &&
+      pinnedBuffersWithout(stored, bufferId).length === 0
+    ) {
+      throw new NotebookToolError(
+        "last_tab",
+        `Cannot ${action} the only open tab. Create another tab first, then ${action} this one.`,
+      )
+    }
+    // Removing the active tab switches to another one.
     if (getActiveBufferId() === bufferId) {
       refuseWhileScriptRuns(
         `Cannot ${action} the tab while its script is running. Wait for it to finish, then retry.`,
       )
     }
+    // The user may be typing in another field while the agent works.
+    const remove = action === "close" ? archiveBuffer : deleteBuffer
+    await remove(bufferId, { initiator: "agent", focus: false, signal })
   }
 
   // Every switch to another tab through the workspace is refused the same way
@@ -181,19 +191,8 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         emitAgentEdit({ bufferId: created.id }, signal)
         return { bufferId: created.id, label: created.label }
       },
-      async archiveTab(bufferId) {
-        const target = await findTab(bufferId)
-        if (target.archived) return
-        const remaining = await remainingOpenTabs(bufferId)
-        if (remaining.length === 0) {
-          throw new NotebookToolError(
-            "last_tab",
-            "Cannot close the only open tab. Create another tab first, then close this one.",
-          )
-        }
-        assertNotRunningScript(bufferId, "close")
-        await archiveBuffer(bufferId, AGENT_REMOVAL)
-      },
+      archiveTab: (bufferId, signal) => removeTab(bufferId, "close", signal),
+      deleteTab: (bufferId, signal) => removeTab(bufferId, "delete", signal),
       async restoreTab(bufferId) {
         const target = await findTab(bufferId)
         if (!target.archived) return
@@ -232,20 +231,6 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         await updateBuffer(bufferId, { label: trimmed })
-      },
-      async deleteTab(bufferId, signal) {
-        const target = await findTab(bufferId)
-        signal?.throwIfAborted()
-        const remaining = await remainingOpenTabs(bufferId)
-        signal?.throwIfAborted()
-        if (!target.archived && remaining.length === 0) {
-          throw new NotebookToolError(
-            "last_tab",
-            "Cannot delete the only open tab. Create another tab first, then delete this one.",
-          )
-        }
-        assertNotRunningScript(bufferId, "delete")
-        await deleteBuffer(bufferId, { ...AGENT_REMOVAL, signal })
       },
       async activateNotebook(bufferId, cellToFocus, initiator) {
         // The buffer is claimed by the live side (it is, or is becoming, the

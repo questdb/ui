@@ -659,73 +659,123 @@ it.each([
   },
 )
 
-it("keeps tabs whose deletion is queued or still looking up the target at Stop", async () => {
-  // Given a local turn deleting three saved tabs beside the active script
-  const tabs = ["Script", "Queued", "Looking up", "Committed"].map(
-    (label, position) => ({
-      id: position + 1,
-      label,
-      position,
-      value: `SELECT ${position + 1}`,
-    }),
-  )
-  await db.buffers.clear()
-  await db.buffers.bulkAdd(tabs)
-  await bufferStore.setActiveId(1)
-  const enqueued: number[] = []
-  editorAdapter.wrap = ({ deleteBuffer }) => ({
-    deleteBuffer(id, options) {
-      const pending = deleteBuffer(id, options)
-      enqueued.push(id)
-      return pending
-    },
-  })
-  const socket = await connectLocalAgent(true)
-  const turn = startStoppableTurn(socket)
-  const remove = (id: number, requestId: string) => {
-    act(() =>
-      socket.receive(callOf("delete_tab", requestId, { buffer_id: id })),
+it.each([
+  ["archive_tab", "archiveBuffer"],
+  ["delete_tab", "deleteBuffer"],
+] as const)(
+  "keeps tabs when %s is queued or still looking up the target at Stop",
+  async (tool, method) => {
+    // Given a turn removing the active tab and two other saved tabs
+    const archivedAt = Date.UTC(2026, 0, 1)
+    vi.setSystemTime(archivedAt)
+    const tabs = ["Script", "Queued", "Looking up", "Committed"].map(
+      (label, position) => ({
+        id: position + 1,
+        label,
+        position,
+        value: `SELECT ${position + 1}`,
+      }),
     )
-    const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
-    if (call?.type !== "return") throw new Error("delete_tab did not dispatch")
-    return call.value
-  }
-  act(() => socket.receive(callOf("get_workspace_state", "tabs", {})))
-  await waitFor(() =>
-    expect(resultOf(socket, "tabs")?.content[0].text).toContain("Queued"),
-  )
+    await db.buffers.clear()
+    await db.buffers.bulkAdd(tabs)
+    await bufferStore.setActiveId(4)
+    const enqueued: number[] = []
+    editorAdapter.wrap = (editor) => {
+      const enqueue: typeof editor.archiveBuffer = (id, options) => {
+        const pending = editor[method](id, options)
+        enqueued.push(id)
+        return pending
+      }
+      return { [method]: enqueue }
+    }
+    const socket = await connectLocalAgent(true)
+    const turn = startStoppableTurn(socket)
+    const remove = (id: number, requestId: string) => {
+      act(() => socket.receive(callOf(tool, requestId, { buffer_id: id })))
+      const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+      if (call?.type !== "return") throw new Error(`${tool} did not dispatch`)
+      return call.value
+    }
+    act(() => socket.receive(callOf("get_workspace_state", "tabs", {})))
+    await waitFor(() =>
+      expect(resultOf(socket, "tabs")?.content[0].text).toContain("Queued"),
+    )
 
-  // When the first deletion has committed but still holds the removal queue,
-  // the second is queued and the third has just started its IndexedDB lookup
-  const hold = gate()
-  const removeStored = bufferStore.delete
-  vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
-    removeStored(id).then(() => hold.promise),
-  )
-  const pending = [remove(4, "committed")]
-  try {
-    await waitFor(async () => expect(await db.buffers.get(4)).toBeUndefined())
-    pending.push(remove(2, "queued"))
-    await waitFor(() => expect(enqueued).toEqual([4, 2]))
-    const lookup = vi.spyOn(bufferStore, "getById")
-    pending.push(remove(3, "reading"))
-    expect(lookup).toHaveBeenCalledWith(3)
-    act(() => turn.stop())
-  } finally {
-    await hold.release()
-  }
-  await act(() => Promise.all(pending))
-  turn.end()
+    // When the first write has committed but still holds the removal queue,
+    // the second is queued and the third has just started its IndexedDB lookup
+    const hold = gate()
+    const afterRemoval = (id: number) =>
+      tool === "delete_tab"
+        ? undefined
+        : {
+            ...tabs[id - 1],
+            archived: true,
+            archivedAt,
+            position: -1,
+          }
+    const update = bufferStore.update
+    if (tool === "archive_tab") {
+      vi.spyOn(bufferStore, "update").mockImplementationOnce(
+        async (...args) => {
+          const result = await update(...args)
+          await hold.promise
+          return result
+        },
+      )
+    } else {
+      const removeStored = bufferStore.delete
+      vi.spyOn(bufferStore, "delete").mockImplementationOnce((id) =>
+        removeStored(id).then(() => hold.promise),
+      )
+    }
+    const committed = afterRemoval(4)
+    const pending = [remove(4, "committed")]
+    try {
+      await waitFor(async () =>
+        expect(await db.buffers.get(4)).toEqual(committed),
+      )
+      pending.push(remove(2, "queued"))
+      await waitFor(() => expect(enqueued).toEqual([4, 2]))
+      const lookup = vi.spyOn(bufferStore, "getById")
+      pending.push(remove(3, "reading"))
+      expect(lookup).toHaveBeenCalledWith(3)
+      act(() => turn.stop())
+    } finally {
+      await hold.release()
+    }
+    await act(() => Promise.all(pending))
+    turn.end()
 
-  // Then only the committed delete lands, and a later turn can still delete
-  expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(true)
-  expect(await db.buffers.toArray()).toEqual(tabs.slice(0, 3))
-  expect(enqueued).toEqual([4, 2])
-  startStoppableTurn(socket)
-  await act(() => remove(2, "retry"))
-  expect(resultOf(socket, "retry")?.isError).toBe(false)
-  expect(await db.buffers.get(2)).toBeUndefined()
-})
+    // Then only the committed removal lands and finishes switching tabs
+    expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(true)
+    expect(await db.buffers.toArray()).toEqual([
+      ...tabs.slice(0, 3),
+      ...(committed ? [committed] : []),
+    ])
+    expect((await bufferStore.getActiveId())?.value).toBe(3)
+    expect(enqueued).toEqual([4, 2])
+
+    // An archive still has to read the row inside its write transaction.
+    if (tool === "archive_tab") {
+      const preparing = startStoppableTurn(socket)
+      vi.mocked(bufferStore.update).mockImplementationOnce((...args) => {
+        const pending = update(...args)
+        preparing.stop()
+        return pending
+      })
+      await act(() => remove(2, "preparing"))
+      preparing.end()
+      expect(enqueued).toEqual([4, 2, 2])
+      expect(await db.buffers.get(2)).toEqual(tabs[1])
+    }
+
+    // A later turn can still remove a tab
+    startStoppableTurn(socket)
+    await act(() => remove(2, "retry"))
+    expect(resultOf(socket, "retry")?.isError).toBe(false)
+    expect(await db.buffers.get(2)).toEqual(afterRemoval(2))
+  },
+)
 
 it("keeps a read in flight at Stop from vouching for the next turn's edit", async () => {
   // Given the agent read a notebook its chat is not bound to, and the user

@@ -38,7 +38,7 @@ export type NotebookWorkspaceController = {
   duplicateNotebook: (
     options: DuplicateNotebookOptions,
   ) => Promise<{ bufferId: number; label: string }>
-  archiveTab: (bufferId: number) => Promise<void>
+  archiveTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
   restoreTab: (bufferId: number) => Promise<void>
   activateTab: (bufferId: number) => Promise<void>
   renameTab: (bufferId: number, label: string) => Promise<void>
