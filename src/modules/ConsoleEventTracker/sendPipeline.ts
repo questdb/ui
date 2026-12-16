@@ -145,7 +145,12 @@ const run = async (): Promise<void> => {
     if (stopped) break
 
     const entries = await telemetryDb.getEntriesAfter(cursor, MAX_BATCH_SIZE)
-    if (entries.length === 0 || stopped) break
+    if (stopped) break
+    if (entries.length === 0) {
+      // Events up to the cursor were delivered already, or would never be sent.
+      await telemetryDb.deleteEntriesUpTo(cursor)
+      break
+    }
 
     try {
       const { ok, status } = await sendEntries(entries, clientId)

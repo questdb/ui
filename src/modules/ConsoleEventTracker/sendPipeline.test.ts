@@ -406,6 +406,21 @@ describe("run — IDB cleanup failure", () => {
 
     deleteSpy.mockRestore()
   })
+
+  it("drops events the collector already has, so the interval stops retrying them", async () => {
+    // Given events left behind by a cleanup that failed after their upload
+    await db.events.add({ created: 100, name: "a" })
+    await db.events.add({ created: 200, name: "b" })
+    fetchSpy.mockResolvedValueOnce(mockCheckLatestResponse(200))
+    _internals.setConfig(mockConfig)
+
+    // When the pipeline runs
+    await _internals.run()
+
+    // Then it sends nothing again and leaves no event for the next run
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(await db.events.count()).toBe(0)
+  })
 })
 
 describe("run — stopPipeline", () => {
