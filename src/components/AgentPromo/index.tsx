@@ -207,7 +207,7 @@ const WayTitle = styled.span`
 `
 
 // The connect command keeps a line free under it for `--agent <id>`, so the
-// panel does not move when an agent is shown.
+// panel does not move when an agent is selected.
 const FLAG_LINE = "1.8rem"
 
 const CommandBox = styled.div<{ $reserve?: boolean }>`
@@ -271,7 +271,7 @@ const CloseButton = styled(IconButton).attrs({
   z-index: 2;
 `
 
-// The way that works in the AI Assistant: `connect`, naming the agent shown.
+// Without a selection, let `connect` offer the installed agents.
 const ConnectCommand = ({ agent }: { agent: PromoAgentId | null }) => {
   const consoleUrl = consoleUrlOf(window.location)
   const base = connectCommandOf(consoleUrl, "npx")
@@ -313,7 +313,7 @@ export const AgentPromoModal = () => {
       !hasExampleDashboards(consoleConfig),
   )
   const [flow, setFlow] = useState<Flow>("dashboards")
-  const [agent, setAgent] = useState<PromoAgentId | null>(null)
+  const [selectedAgent, setSelectedAgent] = useState<PromoAgentId | null>(null)
   // The pointer or focus is at the commands: the gallery holds still.
   const [atCommands, setAtCommands] = useState({ pointer: false, focus: false })
   const sceneRef = useRef<Scene | null>(null)
@@ -389,13 +389,12 @@ export const AgentPromoModal = () => {
             </Features>
             <Spacer />
             <AgentGallery
-              onShow={setAgent}
+              selected={selectedAgent}
               paused={atCommands.pointer || atCommands.focus}
-              onKeep={(kept) =>
-                void trackEvent(ConsoleEvent.AGENT_PROMO_AGENT, {
-                  agent: kept,
-                })
-              }
+              onChange={(agent) => {
+                setSelectedAgent(agent)
+                void trackEvent(ConsoleEvent.AGENT_PROMO_AGENT, { agent })
+              }}
             />
             <Spacer />
             <Ways
@@ -417,7 +416,7 @@ export const AgentPromoModal = () => {
                   <ChatsCircleIcon size={16} weight="duotone" />
                   {IN_AI_ASSISTANT.title}
                 </WayTitle>
-                <ConnectCommand agent={agent} />
+                <ConnectCommand agent={selectedAgent} />
               </Way>
               <Separator label="or" />
               <Way data-hook="agent-promo-terminal-option">

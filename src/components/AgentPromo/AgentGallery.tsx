@@ -15,11 +15,10 @@ const PROMO_AGENT_IDS = CHAT_AGENTS.map((agent) => agent.id)
 // - Hover: the row splits into one rectangle per agent at the midpoints
 //   between badges, so overlaps and the lifted badge do not flicker. A
 //   neighbour takes HYSTERESIS px past the border; leaving waits LEAVE_MS.
-// - Click keeps an agent; clicking it again lets go.
+// - Only activating a badge selects an agent for the command. Activating it
+//   again releases it. Hover and rotation only change the preview.
 // - Gallery: while nobody points at the row and none is kept, the agents take
-//   turns every GALLERY_MS. Not with reduced motion, and not while `paused`:
-//   the caller pauses it while the user is at the command it names, so what
-//   they copy is what they read.
+//   turns every GALLERY_MS. Not with reduced motion, and not while `paused`.
 
 const HYSTERESIS = 8
 const LEAVE_MS = 140
@@ -143,34 +142,22 @@ const Badge = styled(ButtonBase)<{
 `
 
 type Props = {
-  // The agent shown, or null for none: the caller puts it in the command.
-  onShow: (id: PromoAgentId | null) => void
-  // Holds the gallery on the agent it shows.
+  selected: PromoAgentId | null
+  onChange: (id: PromoAgentId | null) => void
   paused?: boolean
-  // A click kept an agent (or let it go).
-  onKeep?: (id: PromoAgentId | null) => void
 }
 
-export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
-  const rowRef = useRef<HTMLDivElement>(null)
+export const AgentGallery = ({ selected, onChange, paused = false }: Props) => {
   const badgeRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [hovered, setHovered] = useState<number>(-1)
-  const [kept, setKept] = useState<number>(-1)
   const [turn, setTurn] = useState<number>(-1)
   const [motionAllowed, setMotionAllowed] = useState(false)
-  const hoveredRef = useRef(-1)
-  const keptRef = useRef(-1)
-  const onKeepRef = useRef(onKeep)
-  hoveredRef.current = hovered
-  keptRef.current = kept
-  onKeepRef.current = onKeep
-
+  const kept = selected === null ? -1 : PROMO_AGENT_IDS.indexOf(selected)
   const shown = hovered >= 0 ? hovered : kept >= 0 ? kept : turn
   const shownId = shown >= 0 ? PROMO_AGENT_IDS[shown] : null
 
-  useEffect(() => {
-    onShow(shownId)
-  }, [shownId])
+  useEffect(() => () => clearTimeout(leaving.current), [])
 
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-reduced-motion: reduce)")
@@ -197,69 +184,33 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
     return () => clearInterval(id)
   }, [canRotate, started])
 
-  const keep = (index: number) => {
-    const next = keptRef.current === index ? -1 : index
-    setKept(next)
+  const toggle = (index: number) => {
     // Keep the released agent on display until the next turn, if any.
-    if (next < 0) setTurn(index)
-    onKeepRef.current?.(next >= 0 ? PROMO_AGENT_IDS[next] : null)
+    if (index === kept) setTurn(index)
+    onChange(index === kept ? null : PROMO_AGENT_IDS[index])
   }
 
   // Pointer: rectangles at the midpoints between badges, with hysteresis.
-  useEffect(() => {
-    const row = rowRef.current
-    if (!row) return
-    let leaving: ReturnType<typeof setTimeout> | undefined
-    const borders = () => {
-      const badges = badgeRefs.current
-      return badges.slice(1).map((b, i) => {
-        const a = badges[i]
-        if (!a || !b) return 0
-        return (
-          (a.offsetLeft +
-            a.offsetWidth / 2 +
-            b.offsetLeft +
-            b.offsetWidth / 2) /
-          2
-        )
-      })
-    }
-    const slotAt = (event: MouseEvent) => {
-      const rect = row.getBoundingClientRect()
-      const scale = rect.width / row.offsetWidth || 1
-      const x = (event.clientX - rect.left) / scale + row.offsetLeft
-      const bs = borders()
-      const found = bs.findIndex((b) => x < b)
-      const k = found < 0 ? PROMO_AGENT_IDS.length - 1 : found
-      const current = hoveredRef.current
-      if (current < 0 || k === current) return k
-      const edge = k > current ? bs[current] : bs[current - 1]
-      return Math.abs(x - edge) < HYSTERESIS ? current : k
-    }
-    const onMove = (event: PointerEvent) => {
-      clearTimeout(leaving)
-      setHovered(slotAt(event))
-    }
-    const onLeave = () => {
-      clearTimeout(leaving)
-      leaving = setTimeout(() => setHovered(-1), LEAVE_MS)
-    }
-    const onClick = (event: MouseEvent) => {
-      if (event.detail === 0) return
-      // A pointer can click without moving after a keyboard choice.
-      const current = hoveredRef.current
-      keep(current >= 0 ? current : slotAt(event))
-    }
-    row.addEventListener("pointermove", onMove)
-    row.addEventListener("pointerleave", onLeave)
-    row.addEventListener("click", onClick)
-    return () => {
-      clearTimeout(leaving)
-      row.removeEventListener("pointermove", onMove)
-      row.removeEventListener("pointerleave", onLeave)
-      row.removeEventListener("click", onClick)
-    }
-  }, [])
+  const slotAt = (event: React.MouseEvent<HTMLDivElement>) => {
+    const row = event.currentTarget
+    const rect = row.getBoundingClientRect()
+    const scale = rect.width / row.offsetWidth || 1
+    const x = (event.clientX - rect.left) / scale + row.offsetLeft
+    const badges = badgeRefs.current
+    const borders = badges.slice(1).map((b, i) => {
+      const a = badges[i]
+      if (!a || !b) return 0
+      return (
+        (a.offsetLeft + a.offsetWidth / 2 + b.offsetLeft + b.offsetWidth / 2) /
+        2
+      )
+    })
+    const found = borders.findIndex((b) => x < b)
+    const index = found < 0 ? PROMO_AGENT_IDS.length - 1 : found
+    if (hovered < 0 || index === hovered) return index
+    const edge = index > hovered ? borders[hovered] : borders[hovered - 1]
+    return Math.abs(x - edge) < HYSTERESIS ? hovered : index
+  }
 
   return (
     <Root>
@@ -269,7 +220,22 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
           {shownId ? agentLabelOf(shownId) : DEFAULT_WHO}
         </WhoName>
       </Who>
-      <Row ref={rowRef} data-hook="agent-promo-agents">
+      <Row
+        data-hook="agent-promo-agents"
+        onPointerMove={(event: React.PointerEvent<HTMLDivElement>) => {
+          clearTimeout(leaving.current)
+          setHovered(slotAt(event))
+        }}
+        onPointerLeave={() => {
+          clearTimeout(leaving.current)
+          leaving.current = setTimeout(() => setHovered(-1), LEAVE_MS)
+        }}
+        onClick={(event: React.MouseEvent<HTMLDivElement>) => {
+          if (event.detail === 0) return
+          // A pointer can click without moving after a keyboard choice.
+          toggle(hovered >= 0 ? hovered : slotAt(event))
+        }}
+      >
         {PROMO_AGENT_IDS.map((id, i) => (
           <Badge
             key={id}
@@ -288,7 +254,7 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
             onClick={(event: React.MouseEvent) => {
               if (event.detail === 0) {
                 setHovered(-1)
-                keep(i)
+                toggle(i)
               }
             }}
           >

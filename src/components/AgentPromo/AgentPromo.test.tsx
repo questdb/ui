@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
 import { NEVER_SAID, wordingOf } from "../../test/wording"
+import { CHAT_AGENTS } from "../../utils/localAgent/chatAgents"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import { StoreKey } from "../../utils/localStorage/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
@@ -44,8 +45,18 @@ vi.mock("./demo/scene", () => ({
 }))
 
 const command = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION}`
+const genericCommand = `${command} connect http://localhost:3000`
 const connectCommand = () => getHook("agent-promo-connect-command")
 const terminalOption = () => getHook("agent-promo-terminal-option")
+const preview = () => getHook("agent-promo-works-with").textContent
+const expectPreviewOnly = (label: string) => {
+  expect(preview()).toBe(label)
+  expect(connectCommand().textContent).toBe(genericCommand)
+}
+const advance = (ms: number) =>
+  act(() => {
+    vi.advanceTimersByTime(ms)
+  })
 
 const renderFirstVisit = (consoleConfig: ConsoleConfig = {}) =>
   renderComponent(
@@ -198,39 +209,36 @@ describe("the coding agent promo", () => {
     expect(queryHook("agent-promo")).toBeNull()
   })
 
-  it.each([
-    ["codex", "Codex", "codex"],
-    ["antigravity", "Antigravity", "agy"],
-  ])("offers %s in the AI Assistant connect command", (id, label, flag) => {
-    // Given
-    renderComponent(<AgentPromoModal />)
+  it.each(CHAT_AGENTS)(
+    "offers $id in the AI Assistant connect command only while selected",
+    ({ id, label }) => {
+      // Given
+      renderComponent(<AgentPromoModal />)
+      const badge = screen.getByRole("button", { name: label })
+      const flag = id === "antigravity" ? "agy" : id
 
-    // When an agent is chosen from the keyboard
-    fireEvent.click(getHook(`agent-promo-agent-${id}`))
+      // When an agent is chosen from the keyboard
+      fireEvent.click(badge)
 
-    // Then
-    expect(getHook(`agent-promo-agent-${id}`)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    )
-    expect(getHook("agent-promo-works-with")).toHaveTextContent(label)
-    expect(connectCommand()).toHaveTextContent(
-      `${command} connect http://localhost:3000--agent ${flag}`,
-    )
-    expect(terminalOption()).not.toHaveTextContent("--agent")
-    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.AGENT_PROMO_AGENT, {
-      agent: id,
-    })
+      // Then
+      expect(badge).toHaveAttribute("aria-pressed", "true")
+      expect(preview()).toBe(label)
+      expect(connectCommand().textContent).toBe(
+        `${genericCommand}--agent ${flag}`,
+      )
+      expect(terminalOption()).not.toHaveTextContent("--agent")
+      expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.AGENT_PROMO_AGENT, {
+        agent: id,
+      })
 
-    // When it is chosen again, it lets go
-    fireEvent.click(getHook(`agent-promo-agent-${id}`))
+      // When it is chosen again, it lets go
+      fireEvent.click(badge)
 
-    // Then
-    expect(getHook(`agent-promo-agent-${id}`)).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    )
-  })
+      // Then
+      expect(badge).toHaveAttribute("aria-pressed", "false")
+      expectPreviewOnly(label)
+    },
+  )
 
   it("copies the keyboard choice while the pointer rests over another agent", async () => {
     // Given a stationary pointer previewing a different agent
@@ -239,9 +247,7 @@ describe("the coding agent promo", () => {
     renderComponent(<AgentPromoModal />)
     const row = getHook("agent-promo-agents")
     await user.hover(row)
-    const preview = connectCommand().textContent
-    expect(preview).toContain("--agent ")
-    expect(preview).not.toContain("--agent codex")
+    expectPreviewOnly("Gemini CLI")
 
     // When the keyboard selects Codex and copies the command
     const codex = screen.getByRole("button", { name: "Codex" })
@@ -253,14 +259,32 @@ describe("the coding agent promo", () => {
 
     // Then the pressed badge, preview and clipboard agree
     expect(codex).toHaveAttribute("aria-pressed", "true")
+    expect(preview()).toBe("Codex")
     expect(connectCommand()).toHaveTextContent("--agent codex")
     expect(await navigator.clipboard.readText()).toBe(
-      `${command} connect http://localhost:3000 --agent codex`,
+      `${genericCommand} --agent codex`,
     )
 
-    // Moving the pointer again restores the hover preview
+    // Clicking without moving still selects the agent under the pointer
+    await user.pointer({ keys: "[MouseLeft]" })
+    expect(codex).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByRole("button", { name: "Gemini CLI" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(connectCommand()).toHaveTextContent("--agent gemini")
+    act(() => copy.focus())
+    await user.keyboard("{Enter}")
+    expect(await navigator.clipboard.readText()).toBe(
+      `${genericCommand} --agent gemini`,
+    )
+
+    // Moving again after a keyboard choice restores only the hover preview
+    act(() => codex.focus())
+    await user.keyboard("{Enter}")
     fireEvent.pointerMove(row)
-    expect(connectCommand().textContent).toBe(preview)
+    expect(preview()).toBe("Gemini CLI")
+    expect(connectCommand()).toHaveTextContent("--agent codex")
   })
 
   it("lists all eight agents in the gallery order", () => {
@@ -282,23 +306,15 @@ describe("the coding agent promo", () => {
     // Given
     vi.useFakeTimers()
     renderComponent(<AgentPromoModal />)
-    expect(getHook("agent-promo-works-with")).toHaveTextContent(
-      "Claude Code, Codex and more",
-    )
+    expectPreviewOnly("Claude Code, Codex and more")
 
-    // When the gallery starts, then takes a turn
-    act(() => {
-      vi.advanceTimersByTime(1200)
-    })
-    const first = connectCommand().textContent
-    act(() => {
-      vi.advanceTimersByTime(2000)
-    })
+    // When the gallery starts
+    advance(1200)
 
-    // Then it shows Claude Code, then Codex
-    expect(first).toContain("--agent claude")
-    expect(getHook("agent-promo-works-with")).toHaveTextContent("Codex")
-    expect(connectCommand()).toHaveTextContent("--agent codex")
+    // Then it shows Claude Code, then Codex, without selecting either
+    expectPreviewOnly("Claude Code")
+    advance(2000)
+    expectPreviewOnly("Codex")
   })
 
   it("starts rotating after a pause interrupts the first turn", () => {
@@ -306,23 +322,19 @@ describe("the coding agent promo", () => {
     vi.useFakeTimers()
     renderComponent(<AgentPromoModal />)
     const ways = getHook("agent-promo-ways")
-    const advance = (ms: number) =>
-      act(() => {
-        vi.advanceTimersByTime(ms)
-      })
     advance(600)
     fireEvent.pointerEnter(ways)
     advance(1200)
-    expect(connectCommand()).not.toHaveTextContent("--agent")
+    expectPreviewOnly("Claude Code, Codex and more")
 
     // When the pointer leaves
     fireEvent.pointerLeave(ways)
 
     // Then the gallery starts and takes its next turn
     advance(1200)
-    expect(connectCommand()).toHaveTextContent("--agent claude")
+    expectPreviewOnly("Claude Code")
     advance(2000)
-    expect(connectCommand()).toHaveTextContent("--agent codex")
+    expectPreviewOnly("Codex")
   })
 
   it("keeps the command still after a badge is released with reduced motion", () => {
@@ -339,14 +351,11 @@ describe("the coding agent promo", () => {
 
     // When they release the badge without leaving it
     fireEvent.click(badge)
-    act(() => {
-      vi.advanceTimersByTime(6000)
-    })
+    advance(6000)
 
-    // Then neither the badge label nor the command rotated
+    // Then the preview stays on Codex but the command is generic again
     expect(badge).toHaveAttribute("aria-pressed", "false")
-    expect(getHook("agent-promo-works-with")).toHaveTextContent("Codex")
-    expect(connectCommand()).toHaveTextContent("--agent codex")
+    expectPreviewOnly("Codex")
 
     // When the system preference changes, it starts and stops the interval
     for (const matches of [false, true]) {
@@ -354,59 +363,51 @@ describe("the coding agent promo", () => {
         preference.matches = matches
         preference.dispatchEvent(new Event("change"))
       })
-      act(() => {
-        vi.advanceTimersByTime(2000)
-      })
-      expect(connectCommand()).toHaveTextContent("--agent cursor")
+      advance(2000)
+      expectPreviewOnly("Cursor")
     }
   })
 
-  it("holds the gallery while the user is at the commands, so the command they copy stays put", () => {
+  it("holds the gallery while the pointer is at the commands", () => {
     // Given the gallery shows Claude Code
     vi.useFakeTimers()
     renderComponent(<AgentPromoModal />)
-    act(() => {
-      vi.advanceTimersByTime(1200)
-    })
-    expect(connectCommand()).toHaveTextContent("--agent claude")
+    advance(1200)
+    expectPreviewOnly("Claude Code")
 
     // When the pointer is at the commands for a while
     fireEvent.pointerEnter(getHook("agent-promo-ways"))
-    act(() => {
-      vi.advanceTimersByTime(6000)
-    })
+    advance(6000)
 
-    // Then the command still names Claude Code
-    expect(connectCommand()).toHaveTextContent("--agent claude")
-
-    // When it leaves, the gallery goes on
+    // Then the gallery holds until the pointer leaves
+    expectPreviewOnly("Claude Code")
     fireEvent.pointerLeave(getHook("agent-promo-ways"))
-    act(() => {
-      vi.advanceTimersByTime(2000)
-    })
-
-    // Then
-    expect(connectCommand()).toHaveTextContent("--agent codex")
+    advance(2000)
+    expectPreviewOnly("Codex")
   })
 
-  it("holds the gallery while focus is on a command's copy button", () => {
-    // Given the gallery shows Claude Code
+  it("pauses the preview on copy focus and copies no preset without a choice", () => {
+    // Given the gallery shows Claude Code without a selection
     vi.useFakeTimers()
+    vi.stubGlobal("isSecureContext", true)
+    userEvent.setup() // Install the clipboard stub.
+    const writeText = vi.spyOn(navigator.clipboard, "writeText")
     renderComponent(<AgentPromoModal />)
-    act(() => {
-      vi.advanceTimersByTime(1200)
-    })
+    advance(1450)
+    expect(preview()).toBe("Claude Code")
 
-    // When the copy button takes focus, as from the keyboard
-    const copy = connectCommand().querySelector("button")
-    expect(copy).not.toBeNull()
-    act(() => copy?.focus())
-    act(() => {
-      vi.advanceTimersByTime(6000)
-    })
+    // When the user copies during that turn and stays on the button
+    const copy = within(connectCommand()).getByRole("button")
+    act(() => copy.focus())
+    fireEvent.click(copy)
+    advance(6000)
 
-    // Then the command still names Claude Code
-    expect(connectCommand()).toHaveTextContent("--agent claude")
+    // Then the turn is paused, but only the generic command is copied
+    expect(writeText.mock.calls).toEqual([[genericCommand]])
+    expectPreviewOnly("Claude Code")
+    act(() => copy.blur())
+    advance(2000)
+    expectPreviewOnly("Codex")
   })
 
   it("jumps the demo to a feature, and follows the demo when it moves on", () => {
