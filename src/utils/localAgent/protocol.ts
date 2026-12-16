@@ -222,6 +222,22 @@ export type AgentQuestionField =
       required: boolean
     }
 
+// Compare the input and JSON decimals without rounding either one. Keep the
+// significant digits and the power of ten of the last digit: 1.20 and 12e-1
+// are the same answer.
+const decimalKey = (text: string): string | null => {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text)
+  if (!match) return null
+  const [, sign, whole, fraction = "", exponent = "0"] = match
+  const digits = whole + fraction
+  const first = digits.search(/[1-9]/)
+  if (first === -1) return "0"
+  let end = digits.length
+  while (digits[end - 1] === "0") end--
+  const power = Number(exponent) + whole.length - end
+  return `${sign === "-" ? "-" : ""}${digits.slice(first, end)}e${power}`
+}
+
 // The console and bridge must agree on what can be sent as a JSON number.
 export const numericAnswer = (
   type: "integer" | "number",
@@ -235,7 +251,10 @@ export const numericAnswer = (
       ? number
       : null
   }
-  return Number.isFinite(number) ? number : null
+  if (!Number.isFinite(number)) return null
+  return decimalKey(value) === decimalKey(JSON.stringify(number))
+    ? number
+    : null
 }
 
 // Field IDs come from the agent and may be names like "constructor".
@@ -270,7 +289,7 @@ export const questionAnswerError = (
   ) {
     return field.numericType === "integer"
       ? "Enter a whole number between -9007199254740991 and 9007199254740991."
-      : "Enter a valid number."
+      : "Enter a decimal number that can be sent without rounding, or skip and ask the agent to accept text."
   }
   return null
 }
