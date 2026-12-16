@@ -384,6 +384,47 @@ it("shows Send as busy until the submitted notebook message appears and preserve
   }
 })
 
+it("closes the effort menu and ignores a late selection when the reply starts", async () => {
+  // Given a choice started while the notebook snapshot is being prepared
+  const { bufferId, snapshot, reads } = await holdNotebookSnapshot()
+  await seedChat("Sample chat", { notebookBufferId: bufferId })
+  const { first, server } = slowFirstAnswer()
+  const user = userEvent.setup()
+  renderChat()
+  await openChat()
+  try {
+    await sendMessage("Summarize the notebook.")
+    await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
+    const effort = screen.getByRole("button", { name: "Effort: Default" })
+    await user.click(effort)
+    const high = await screen.findByRole("menuitemradio", { name: "High" })
+    await user.pointer({ target: high, keys: "[MouseLeft>]" })
+
+    // When the reply locks the picker before the mouse is released
+    await snapshot.release()
+    await waitFor(() => expect(server.requests).toHaveLength(1))
+    expect(effort).toBeDisabled()
+    expect.soft(high).not.toBeInTheDocument()
+    await user.pointer("[/MouseLeft]")
+
+    // Then neither this request nor the next one uses High
+    expect(effort).toHaveAccessibleName("Effort: Default")
+    await first.release()
+    await waitFor(() => expect(effort).toBeEnabled())
+    expect(effort).toHaveAttribute("aria-expanded", "false")
+    vi.setSystemTime(Date.now() + 3000)
+    await sendMessage("Show the latest trades.")
+    await screen.findByText("The second answer.")
+    expect(server.requests.map(({ body }) => body.reasoning)).toEqual([
+      undefined,
+      undefined,
+    ])
+  } finally {
+    await snapshot.release()
+    await first.release()
+  }
+})
+
 it("lets the user recover an idle submission when preparing it fails", async () => {
   // Given a notebook chat whose context cannot be prepared
   const bufferId = await db.buffers.add({

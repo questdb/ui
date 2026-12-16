@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import styled from "styled-components"
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu"
 import { SelectMenu } from "../../../../components/SelectMenu"
@@ -30,9 +30,16 @@ export const EffortPicker = ({
   // Whether closing hands focus to onDone rather than back to the trigger.
   const handsOff = useRef(false)
   const changeOpen = (next: boolean) => {
+    if (next && disabled) return
     if (next) handsOff.current = false
     setOpen(next)
   }
+  useLayoutEffect(() => {
+    if (!disabled) return
+    // A reply closing the menu must not redirect focus back to the composer.
+    handsOff.current = false
+    setOpen(false)
+  }, [disabled])
   useEffect(() => {
     if (openSignal === null || disabled) return
     changeOpen(true)
@@ -43,7 +50,7 @@ export const EffortPicker = ({
     control.choices.find((choice) => choice.value === control.current) ??
     control.choices[0]
   return (
-    <SelectMenu.Root open={open} onOpenChange={changeOpen}>
+    <SelectMenu.Root open={open && !disabled} onOpenChange={changeOpen}>
       <RadixDropdownMenu.Trigger asChild>
         <ComposerTrigger
           label={
@@ -72,6 +79,7 @@ export const EffortPicker = ({
           <SelectMenu.RadioGroup
             value={current.value}
             onValueChange={(value) => {
+              if (disabled) return
               handsOff.current = true
               onChange(value)
             }}
