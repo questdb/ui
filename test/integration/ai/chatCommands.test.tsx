@@ -5,6 +5,7 @@ import {
   getByHook,
   getAllByHook,
   queryByHook,
+  settingsWithRead,
 } from "./support/chatHarness"
 import { describe, expect, it } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
@@ -111,6 +112,35 @@ describe("slash commands", () => {
     await userEvent.keyboard("{Enter}")
     expect(await findMenuItem("High")).toBeVisible()
     expect(queryByHook("chat-message-user")).toBeNull()
+  })
+
+  it("does not replay a dismissed /effort when the picker returns", async () => {
+    // Given two models, only one of which offers effort
+    const settings = settingsWithRead()
+    settings.providers.anthropic =
+      settingsWithRead("anthropic").providers.anthropic
+    renderChat("openai", undefined, settings)
+    await openChat()
+    await typeInChat("/effort{Enter}")
+    expect(await findMenuItem("High")).toBeVisible()
+    await userEvent.keyboard("{Escape}")
+    const input = screen.getByRole("textbox", {
+      name: "Chat with AI assistant",
+    })
+    await waitFor(() => expect(input).toHaveFocus())
+
+    // When the user switches away and back by name
+    await typeInChat("/model claude-sonnet-4-5{Enter}")
+    expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull()
+    await typeInChat("/model gpt-5-mini{Enter}")
+
+    // Then only a fresh request opens the menu
+    expect(
+      screen.getByRole("button", { name: "Effort: Default" }),
+    ).toHaveAttribute("aria-expanded", "false")
+    expect(input).toHaveFocus()
+    await typeInChat("/effort{Enter}")
+    expect(await findMenuItem("High")).toBeVisible()
   })
 
   it("reopens the full list when the draft returns to a slash after dismissal", async () => {

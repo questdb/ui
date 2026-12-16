@@ -552,6 +552,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [pickerRequest, setPickerRequest] = useState<PickerRequest | null>(
       null,
     )
+    // A slash command opens the mounted picker once, not a later remount.
+    useEffect(() => {
+      if (pickerRequest) setPickerRequest(null)
+    }, [pickerRequest])
     const commands = useMemo(
       () =>
         availableCommands(
