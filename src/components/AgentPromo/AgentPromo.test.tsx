@@ -301,6 +301,30 @@ describe("the coding agent promo", () => {
     expect(connectCommand()).toHaveTextContent("--agent codex")
   })
 
+  it("starts rotating after a pause interrupts the first turn", () => {
+    // Given the pointer stays at the commands through the startup delay
+    vi.useFakeTimers()
+    renderComponent(<AgentPromoModal />)
+    const ways = getHook("agent-promo-ways")
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms)
+      })
+    advance(600)
+    fireEvent.pointerEnter(ways)
+    advance(1200)
+    expect(connectCommand()).not.toHaveTextContent("--agent")
+
+    // When the pointer leaves
+    fireEvent.pointerLeave(ways)
+
+    // Then the gallery starts and takes its next turn
+    advance(1200)
+    expect(connectCommand()).toHaveTextContent("--agent claude")
+    advance(2000)
+    expect(connectCommand()).toHaveTextContent("--agent codex")
+  })
+
   it("keeps the command still after a badge is released with reduced motion", () => {
     // Given the gallery is still and the user picks Codex by keyboard
     vi.useFakeTimers()

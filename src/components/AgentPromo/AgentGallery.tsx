@@ -158,7 +158,6 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
   const [kept, setKept] = useState<number>(-1)
   const [turn, setTurn] = useState<number>(-1)
   const [motionAllowed, setMotionAllowed] = useState(false)
-  const galleryOn = motionAllowed && turn >= 0
   const hoveredRef = useRef(-1)
   const keptRef = useRef(-1)
   const onKeepRef = useRef(onKeep)
@@ -181,29 +180,22 @@ export const AgentGallery = ({ onShow, onKeep, paused = false }: Props) => {
     return () => query?.removeEventListener?.("change", update)
   }, [])
 
-  // The gallery starts once the badges are in, and runs while nobody points
-  // at the row and none is kept.
-  const pausedRef = useRef(paused)
-  pausedRef.current = paused
+  // A pause cancels the first turn's delay just like the interval, so
+  // resuming schedules whichever one is due.
+  const canRotate = motionAllowed && !paused && hovered < 0 && kept < 0
+  const started = turn >= 0
   useEffect(() => {
-    if (!motionAllowed || galleryOn) return
-    const start = setTimeout(() => {
-      // Not over a command the user is reading: it would change under them.
-      if (pausedRef.current) return
-      if (hoveredRef.current < 0 && keptRef.current < 0) {
-        setTurn(0)
-      }
-    }, GALLERY_START_MS)
-    return () => clearTimeout(start)
-  }, [motionAllowed, galleryOn])
-  useEffect(() => {
-    if (!galleryOn || paused || hovered >= 0 || kept >= 0) return
+    if (!canRotate) return
+    if (!started) {
+      const start = setTimeout(() => setTurn(0), GALLERY_START_MS)
+      return () => clearTimeout(start)
+    }
     const id = setInterval(
       () => setTurn((t) => (t + 1) % PROMO_AGENT_IDS.length),
       GALLERY_MS,
     )
     return () => clearInterval(id)
-  }, [galleryOn, paused, hovered, kept])
+  }, [canRotate, started])
 
   const keep = (index: number) => {
     const next = keptRef.current === index ? -1 : index
