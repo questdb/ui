@@ -19,7 +19,9 @@ import {
   type SuggestionSQL,
 } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
+import { withoutCompaction } from "./utils"
 import type {
+  ConversationCompaction,
   ConversationMessage,
   ChatWindowState,
   ConversationId,
@@ -161,9 +163,7 @@ type AIConversationContextType = {
     anchorMessageId: string,
     localAgentSessionId: string,
   ) => Promise<void>
-  updateMessagesWithCompaction: (
-    newMessages: Array<ConversationMessage>,
-  ) => void
+  updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
     conversationId: ConversationId,
     name: string,
@@ -383,7 +383,7 @@ export const AIConversationProvider: React.FC<{
           return false
         const local = activeConversationMessagesRef.current
         const basedOn = savedMessagesRef.current
-        if (local === basedOn && !local.length) return false
+        if (local === basedOn && !local.length) return !decision
 
         // Stage the decision inside the save queue. Neither a concurrent flush
         // nor a failed save can publish the note without its SQL, or vice versa.
@@ -395,6 +395,7 @@ export const AIConversationProvider: React.FC<{
           messages = local.map((m) =>
             m === target ? { ...m, [field]: true } : m,
           )
+          if (target.isCompacted) messages = withoutCompaction(messages)
           messages.push({
             id: crypto.randomUUID(),
             role: "user",
@@ -444,7 +445,10 @@ export const AIConversationProvider: React.FC<{
             toast.error("Failed to show the new SQL tab")
           }
         }
-        if (!saved || savedMessagesRef.current !== basedOn) return false
+        // The store skips an unchanged snapshot. Only a clean drawer can
+        // leave without a committed result (e.g. the chat was deleted).
+        if (!saved) return messages === basedOn
+        if (savedMessagesRef.current !== basedOn) return false
         const base = conflict ? basedOn : local
         if (saved !== base) {
           const current = activeConversationMessagesRef.current
@@ -465,8 +469,8 @@ export const AIConversationProvider: React.FC<{
     [setActiveConversationMessages],
   )
   const persistMessages = useCallback(
-    async (conversationId: ConversationId, updateTimestamp = true) => {
-      await saveTranscript(conversationId, updateTimestamp)
+    async (conversationId: ConversationId) => {
+      await saveTranscript(conversationId, true)
     },
     [saveTranscript],
   )
@@ -795,28 +799,20 @@ export const AIConversationProvider: React.FC<{
   )
 
   const updateMessagesWithCompaction = useCallback(
-    (newMessages: Array<ConversationMessage>) => {
+    ({ sources, summary }: ConversationCompaction) => {
       setActiveConversationMessages((prev) => {
-        const conversationMessages = [...prev]
-        let lastReplaceIndex = -1
-        for (const message of newMessages) {
-          const index = conversationMessages.findIndex(
-            (m) => m.id === message.id,
-          )
-          if (index !== -1) {
-            lastReplaceIndex = Math.max(lastReplaceIndex, index)
-            conversationMessages[index] = message
-          }
-        }
-        // Insert the compaction summary message
-        const lastNewMessage = newMessages[newMessages.length - 1]
-        if (
-          lastNewMessage &&
-          !conversationMessages.some((m) => m.id === lastNewMessage.id)
-        ) {
-          conversationMessages.splice(lastReplaceIndex + 1, 0, lastNewMessage)
-        }
-        return conversationMessages
+        // Only the exact messages the model read can be summarized. A save
+        // may have replaced a source while the request was running.
+        const remaining = new Set(sources)
+        let insertAt = 0
+        const next = prev.map((message, index) => {
+          if (!remaining.delete(message)) return message
+          insertAt = index + 1
+          return { ...message, isCompacted: true }
+        })
+        if (remaining.size) return prev
+        next.splice(insertAt, 0, summary)
+        return next
       })
     },
     [],
@@ -867,13 +863,14 @@ export const AIConversationProvider: React.FC<{
         let outgoing = activeConversationMessagesRef.current
         if (prevId && prevId !== conversationId) {
           const prevMeta = conversationMetas.get(prevId)
-          const empty = outgoing.length === 0
+          const empty =
+            outgoing.length === 0 && outgoing === savedMessagesRef.current
           if (prevMeta && empty && !pendingSubmissions.current.has(prevId)) {
             await aiConversationStore.deleteConversation(prevId, {
               onlyIfEmpty: true,
             })
-          } else {
-            await persistMessages(prevId, false)
+          } else if (!(await saveTranscript(prevId, false))) {
+            return
           }
         }
 
@@ -898,7 +895,7 @@ export const AIConversationProvider: React.FC<{
             outgoing !== activeConversationMessagesRef.current
           ) {
             outgoing = activeConversationMessagesRef.current
-            await persistMessages(prevId, false)
+            if (!(await saveTranscript(prevId, false))) return
           }
           if (
             !reopening ||
@@ -926,7 +923,7 @@ export const AIConversationProvider: React.FC<{
       activeSidebar,
       chatWindowState,
       conversationMetas,
-      persistMessages,
+      saveTranscript,
       showConversationMessages,
     ],
   )

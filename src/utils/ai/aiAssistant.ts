@@ -17,6 +17,7 @@ import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/t
 import { normalizeSql } from "../formatSql"
 import { AIOperationStatus, StatusArgs } from "../../providers/AIStatusProvider"
 import type {
+  ConversationCompaction,
   ConversationId,
   ConversationMessage,
 } from "../../providers/AIConversationProvider/types"
@@ -72,6 +73,7 @@ export type ContextUsage = {
 export interface GeneratedSQL {
   sql: string | null
   explanation?: string
+  compaction?: ConversationCompaction
   tokenUsage?: TokenUsage
   contextUsage?: ContextUsage
 }
@@ -472,11 +474,7 @@ export const continueConversation = async ({
   conversationId?: ConversationId
   streaming?: StreamingCallback
   notebookFreshness?: NotebookFreshness
-}): Promise<
-  (GeneratedSQL | AiAssistantAPIError) & {
-    compactedConversationHistory?: Array<ConversationMessage>
-  }
-> => {
+}): Promise<GeneratedSQL | AiAssistantAPIError> => {
   const isCustom = !BUILTIN_PROVIDERS[settings.provider]
   if ((!isCustom && !settings.apiKey) || !settings.model) {
     return {
@@ -578,7 +576,7 @@ export const continueConversation = async ({
           ? `${withheld}\n\n${userMessage}`
           : userMessage
         let workingConversationHistory = replayable
-        let compactedConversationHistory: ConversationMessage[] | undefined
+        let compaction: ConversationCompaction | undefined
 
         if (replayable.length > 0) {
           const compactionResult = await compactConversationIfNeeded(
@@ -621,10 +619,7 @@ export const continueConversation = async ({
               hideFromUI: true,
               timestamp: Date.now(),
             }
-            compactedConversationHistory = [
-              ...replayable.map((m) => ({ ...m, isCompacted: true })),
-              summary,
-            ]
+            compaction = { sources: replayable, summary }
             workingConversationHistory = [summary]
             setStatus(AIOperationStatus.Processing)
           }
@@ -671,7 +666,7 @@ export const continueConversation = async ({
           sql,
           explanation: result.explanation,
           tokenUsage: result.tokenUsage,
-          compactedConversationHistory,
+          compaction,
         }
       },
       provider,

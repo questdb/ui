@@ -3,10 +3,10 @@ import { hasLiveAiRead } from "./settings"
 import { canReplayMessage } from "./historyAccess"
 import type { UserActionDigestCapture } from "../../providers/AIConversationProvider/userActionDigest"
 import type { AgentPromptImage } from "../localAgent/protocol"
-import { hasInlineImages, withoutInlineImages } from "./inlineImages"
 import type { Client } from "../questdb/client"
 import type { Table } from "../questdb/types"
 import type {
+  ConversationCompaction,
   ConversationId,
   ConversationMessage,
   UserMessageDisplayType,
@@ -227,7 +227,7 @@ export type AIFlowCallbacks = {
     name: string,
     isGeneratedByAI?: boolean,
   ) => Promise<void>
-  updateMessagesWithCompaction?: (messages: ConversationMessage[]) => void
+  updateMessagesWithCompaction?: (compaction: ConversationCompaction) => void
   getLastRoundMessages?: (conversationId: ConversationId) => Promise<{
     lastUserMessage?: ConversationMessage
     lastAssistantMessage?: ConversationMessage
@@ -447,7 +447,6 @@ type ProcessResultConfig = {
   anchorMessageId: string
   streamingAssistantMessageId: string
   callbacks: AIFlowCallbacks
-  compactedHistory?: ConversationMessage[]
   // The user replaced this answer with a new message.
   steered?: boolean
 }
@@ -460,7 +459,6 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     anchorMessageId,
     streamingAssistantMessageId,
     callbacks,
-    compactedHistory,
     steered,
   } = config
 
@@ -479,8 +477,8 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     return { success: false, error: errorMessage }
   }
 
-  if (compactedHistory && callbacks.updateMessagesWithCompaction) {
-    callbacks.updateMessagesWithCompaction(compactedHistory)
+  if (response.compaction) {
+    callbacks.updateMessagesWithCompaction?.(response.compaction)
   }
 
   const hasSQLInResult = response.sql && response.sql.trim() !== ""
@@ -1285,14 +1283,7 @@ export async function executeAIFlow(
       providerSettings
         ? await continueConversation({
             userMessage: userMsg.content,
-            // An agent's images stay in the chat, not in what the model reads.
-            conversationHistory: conversationHistory.map((m) =>
-              m.role === "assistant" &&
-              typeof m.content === "string" &&
-              hasInlineImages(m.content)
-                ? { ...m, content: withoutInlineImages(m.content) }
-                : m,
-            ),
+            conversationHistory,
             ...access,
             settings: providerSettings,
             modelToolsClient,
@@ -1338,15 +1329,6 @@ export async function executeAIFlow(
             abortSignal,
           })
 
-    const originalContent = new Map(
-      conversationHistory.map((message) => [message.id, message.content]),
-    )
-    const compactedHistory = result.compactedConversationHistory?.map(
-      (message) =>
-        originalContent.has(message.id)
-          ? { ...message, content: originalContent.get(message.id)! }
-          : message,
-    )
     const flowResult =
       cancellationResult ??
       processResult({
@@ -1356,7 +1338,6 @@ export async function executeAIFlow(
         anchorMessageId,
         streamingAssistantMessageId,
         callbacks,
-        compactedHistory,
         steered: abortSignal?.reason === STEERED_ABORT_REASON,
       })
 

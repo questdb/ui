@@ -11,10 +11,14 @@ import {
   sendMessage,
   settingsWithRead,
 } from "./support/chatHarness"
-import { describe, expect, it } from "vitest"
-import { fireEvent, waitFor, screen } from "@testing-library/react"
+import React from "react"
+import { Dexie } from "dexie"
+import { describe, expect, it, vi } from "vitest"
+import { act, fireEvent, waitFor, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { db } from "../../../src/store/db"
+import { compressMessages } from "../../../src/store/compression"
+import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import {
@@ -235,15 +239,20 @@ describe("chat history", () => {
     },
   )
 
-  it("keeps the saved chart when an API follow-up compacts agent history", async () => {
-    // Given a saved chart and enough history to trigger the 50k token threshold
-    const provider = "openai-chat-completions"
+  const provider = "openai-chat-completions"
+  const compactionSettings = () => {
     const settings = JSON.parse(
       fixtures.getCustomProviderConfiguredSettings({ contextWindow: 100_000 })[
         "ai.assistant.settings"
       ],
     ) as AiAssistantSettings
     settings.providers["test-provider"]!.read = true
+    return settings
+  }
+
+  it("keeps the saved chart when an API follow-up compacts agent history", async () => {
+    // Given a saved chart and enough history to trigger the 50k token threshold
+    const settings = compactionSettings()
     const src = "data:image/png;base64,iVBORw0KGgo="
     const chart = `![Hourly trades](${src})`
     const { id } = await seedChat("Trades", {
@@ -300,6 +309,155 @@ describe("chat history", () => {
       await screen.findByRole("img", { name: "Hourly trades" }),
     ).toHaveAttribute("src", src)
   })
+
+  it.each(["short", "long", "v9 upgrade"])(
+    "keeps both follow-ups and the other drawer's SQL rejection across switches (%s)",
+    async (seed) => {
+      // Given two drawers looking at the same pending suggestion
+      const long = seed !== "short"
+      const chart = "![Trades](data:image/png;base64,iVBORw0KGgo=)"
+      const { messages, ...meta } = await seedChat("Trades", {
+        currentSQL: sql,
+        messages: [
+          {
+            id: "question",
+            role: "user",
+            content: "12:00,100 ".repeat(long ? 18_000 : 1),
+            displayUserMessage: "Chart the trades",
+            timestamp: 1,
+          },
+          {
+            id: "draft",
+            role: "assistant",
+            content: chart,
+            sql,
+            previousSQL: "SELECT 1",
+            timestamp: 2,
+          },
+        ],
+      })
+      if (seed === "v9 upgrade") {
+        // Before the payload table and transcript revisions existed.
+        await db.delete()
+        const legacy = new Dexie(db.name)
+        legacy.version(9).stores({
+          buffers: "++id, label, position, archived, archivedAt",
+          editor_settings: "++id, key",
+          read_notifications: "++id, newsId",
+          ai_conversations:
+            "id, bufferId, tableId, updatedAt, queryKey, notebookBufferId",
+          ai_conversation_messages: "conversationId",
+          events: "++id, created",
+          notebook_results: "[bufferId+cellId], bufferId, savedAt",
+        })
+        await legacy
+          .table("ai_conversations")
+          .put({ ...meta, hasMessages: true })
+        await legacy.table("ai_conversation_messages").put({
+          conversationId: meta.id,
+          data: compressMessages(messages),
+        })
+        legacy.close()
+        await db.open()
+      }
+      const other = await seedChat("Other", { updatedAt: 1 })
+      const server = chatServer(
+        provider,
+        (long
+          ? ["Stale summary", "Noon.", "Fresh summary", "UTC."]
+          : ["Noon.", "UTC."]
+        ).map((text) => fixtures.createFinalResponse(provider, text)),
+      )
+      let actions!: ReturnType<typeof useAIConversationActions>
+      const Capture = () => {
+        actions = useAIConversationActions()
+        return null
+      }
+      const drawer = renderChat(provider, <Capture />, compactionSettings())
+      await openChat()
+      const deciding = renderChat(provider, undefined, compactionSettings())
+      await openChat()
+      await waitFor(() =>
+        expect(getAllByHook("message-action-reject")).toHaveLength(2),
+      )
+      await userEvent.click(getAllByHook("message-action-reject")[1])
+      const saved = () => aiConversationStore.getMessages(meta.id)
+      await waitFor(async () =>
+        expect((await saved()).at(-1)?.content).toContain("User rejected"),
+      )
+      await userEvent.click(getAllByHook("chat-window-close")[1])
+
+      // When the stale drawer continues, its summary cannot stand for the rejection.
+      await sendMessage("Which hour is busiest?")
+      await screen.findByText("Noon.")
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+      const first = await saved()
+      expect(first.map((m) => m.displayUserMessage ?? m.content)).toEqual([
+        "Chart the trades",
+        chart,
+        expect.stringContaining("User rejected"),
+        "Which hour is busiest?",
+        "Noon.",
+      ])
+      expect(first.some((m) => m.isCompacted)).toBe(false)
+      vi.setSystemTime(Date.now() + 3000)
+      await sendMessage("What time zone?")
+      await screen.findByText("UTC.")
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+      const replay = JSON.stringify(server.requests[long ? 2 : 1].body.messages)
+      expect(replay).toContain("User rejected")
+      expect(replay).not.toContain("Stale summary")
+      await act(() => actions.openChatWindow(other.id))
+      expect(screen.getByText("Question about Other")).toBeVisible()
+      await act(() => actions.openChatWindow(meta.id))
+      expect(screen.getByText("UTC.")).toBeVisible()
+
+      // A real conflict on the same reply must leave the unsaved version accessible.
+      if (!long) {
+        const before = await aiConversationStore.openMessages(meta.id)
+        const reply = before.at(-1)!
+        await aiConversationStore.saveMessages(
+          meta.id,
+          [...before.slice(0, -1), { ...reply, content: "GMT." }],
+          { basedOn: before },
+        )
+        act(() => actions.updateMessage(meta.id, reply.id, { content: "EST." }))
+        await act(() => actions.openChatWindow(other.id))
+        expect(screen.getByText("EST.")).toBeVisible()
+        expect(
+          await screen.findByText("Failed to save conversation"),
+        ).toBeVisible()
+      }
+      deciding.unmount()
+      drawer.unmount()
+      db.close()
+      await db.open()
+
+      // Then the decision, payload and both turns survive a storage reopen.
+      const reopened = await saved()
+      expect(reopened[1]).toMatchObject({ content: chart, isRejected: true })
+      expect((await aiConversationStore.getMeta(meta.id))?.currentSQL).toBe(
+        "SELECT 1",
+      )
+      expect(reopened.slice(0, first.length)).toEqual(
+        long ? first.map((m) => ({ ...m, isCompacted: true })) : first,
+      )
+      const tail = reopened.slice(first.length)
+      expect(tail.map((m) => m.displayUserMessage ?? m.content)).toEqual(
+        long
+          ? [
+              expect.stringContaining("Fresh summary"),
+              "What time zone?",
+              "UTC.",
+            ]
+          : ["What time zone?", "GMT."],
+      )
+    },
+  )
 
   it("filters stored conversations and handles clear and Escape without closing too early", async () => {
     // Given

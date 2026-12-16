@@ -3,6 +3,28 @@ import type { ConversationMessage } from "./types"
 export const startsConversationTurn = (message: ConversationMessage) =>
   message.role === "user" && !message.hideFromUI
 
+// Saved summaries, including those from older builds, have this envelope.
+const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
+const SUMMARY_SUFFIX =
+  "\n\n\n**Continue helping the user from where we left off.**"
+
+export const buildContinuationPrompt = (summary: string) =>
+  SUMMARY_PREFIX + summary + SUMMARY_SUFFIX
+
+export const withoutCompaction = (messages: ConversationMessage[]) =>
+  messages.flatMap((message) => {
+    if (
+      message.role === "user" &&
+      message.hideFromUI &&
+      message.content?.startsWith(SUMMARY_PREFIX) &&
+      message.content.endsWith(SUMMARY_SUFFIX)
+    )
+      return []
+    if (!message.isCompacted) return message
+    const { isCompacted: _, ...original } = message
+    return original
+  })
+
 /**
  * Trims trailing semicolon from SQL for display purposes.
  * Also ensures the result ends with a newline for Monaco diff editor compatibility.

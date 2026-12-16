@@ -6,7 +6,10 @@ import {
   splitMessagePayloads,
   type SplitMessage,
 } from "./messagePayloads"
-import { startsConversationTurn } from "../providers/AIConversationProvider/utils"
+import {
+  startsConversationTurn,
+  withoutCompaction,
+} from "../providers/AIConversationProvider/utils"
 import type { QueryKey } from "../scenes/Editor/Monaco/utils"
 import type {
   AIConversation,
@@ -41,8 +44,11 @@ const persistedForm = (message?: ConversationMessage) => {
   }
 }
 
+// A summary and its marks are one cache of a particular transcript, not
+// edits to its messages. Rebase only the originals; a later request can
+// summarize the merged history, including any changed decisions or removals.
 const byId = (messages: ConversationMessage[]) =>
-  new Map(messages.map((message) => [message.id, message]))
+  new Map(withoutCompaction(messages).map((message) => [message.id, message]))
 
 export class MessageConflictError extends Error {}
 export class SuggestionNotApplied extends Error {}

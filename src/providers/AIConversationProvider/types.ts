@@ -77,6 +77,11 @@ export type ConversationMessage = Message & {
   displayHealthIssueData?: HealthIssueDisplayData
 }
 
+export type ConversationCompaction = {
+  sources: ConversationMessage[]
+  summary: ConversationMessage
+}
+
 export type AIConversation = {
   id: ConversationId
   conversationName: string
