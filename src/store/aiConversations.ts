@@ -43,6 +43,12 @@ const persistedForm = (message?: ConversationMessage) => {
 const byId = (messages: ConversationMessage[]) =>
   new Map(messages.map((message) => [message.id, message]))
 
+export class MessageConflictError extends Error {}
+
+export type SuggestionSQL = {
+  currentSQL: string
+} & Pick<ConversationMeta, "bufferId" | "queryKey" | "tableId">
+
 // Apply the local changes to the latest save. A missing message is a deletion
 // only if it was in our base, never if another tab just appended it.
 export const mergeMessages = (
@@ -63,7 +69,9 @@ export const mergeMessages = (
     const current = persistedForm(latest.get(id))
     if (isEqual(current, change)) continue
     if (!isEqual(current, initial)) {
-      throw new Error("The message was also changed in another tab.")
+      throw new MessageConflictError(
+        "The message was also changed in another tab.",
+      )
     }
     if (message) latest.set(id, message)
     else latest.delete(id)
@@ -242,7 +250,11 @@ export const aiConversationStore = {
   async saveMessages(
     conversationId: ConversationId,
     messages: ConversationMessage[],
-    options?: { basedOn?: ConversationMessage[]; updatedAt?: number },
+    options?: {
+      basedOn?: ConversationMessage[]
+      updatedAt?: number
+      suggestionSQL?: SuggestionSQL
+    },
   ): Promise<ConversationMessage[] | void> {
     if (savedTranscripts.get(messages)?.conversationId === conversationId)
       return
@@ -266,6 +278,7 @@ export const aiConversationStore = {
               )
             : messages
         await db.ai_conversations.update(conversationId, {
+          ...options?.suggestionSQL,
           hasMessages: next.length > 0,
           messagesRevision: revision,
           ...(options?.updatedAt !== undefined && {

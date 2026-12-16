@@ -10,7 +10,12 @@ import React, {
 } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
-import { aiConversationStore, mergeMessages } from "../../store/aiConversations"
+import {
+  aiConversationStore,
+  mergeMessages,
+  MessageConflictError,
+  type SuggestionSQL,
+} from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
 import type {
   ConversationMessage,
@@ -49,6 +54,13 @@ export type AcceptSuggestionParams = {
   conversationId: ConversationId
   messageId: string
   reapply?: boolean
+}
+
+type SuggestionDecision = {
+  suggestion: ConversationMessage
+  field: "isAccepted" | "isRejected"
+  note: string
+  sql: SuggestionSQL
 }
 
 type AIConversationContextType = {
@@ -330,41 +342,94 @@ export const AIConversationProvider: React.FC<{
 
   // Stop can be followed by another send or a switch before its save finishes.
   // Each save from this drawer must use the previous one's committed revision.
-  const savingMessages = useRef(Promise.resolve())
-  const persistMessages = useCallback(
-    (conversationId: ConversationId, updateTimestamp = true) => {
-      savingMessages.current = savingMessages.current.then(async () => {
-        if (conversationId !== activeMessagesConversationIdRef.current) return
-        const messages = activeConversationMessagesRef.current
+  const savingMessages = useRef(Promise.resolve(false))
+  const saveTranscript = useCallback(
+    (
+      conversationId: ConversationId,
+      updateTimestamp: boolean,
+      decision?: SuggestionDecision,
+    ) => {
+      const save = async () => {
+        if (conversationId !== activeMessagesConversationIdRef.current)
+          return false
+        const local = activeConversationMessagesRef.current
         const basedOn = savedMessagesRef.current
-        if (messages === basedOn && !messages.length) return
+        if (local === basedOn && !local.length) return false
+
+        // Stage the decision inside the save queue. Neither a concurrent flush
+        // nor a failed save can publish the note without its SQL, or vice versa.
+        let messages = local
+        if (decision) {
+          const { suggestion, field, note } = decision
+          const target = local.find((m) => m.id === suggestion.id)
+          if (
+            !target ||
+            target.sql !== suggestion.sql ||
+            target.isAccepted !== suggestion.isAccepted ||
+            target.isRejected !== suggestion.isRejected
+          )
+            return false
+          messages = local.map((m) =>
+            m === target ? { ...m, [field]: true } : m,
+          )
+          messages.push({
+            id: crypto.randomUUID(),
+            role: "user",
+            readAccess: target.readAccess,
+            schemaAccess: target.schemaAccess,
+            content: note,
+            timestamp: Date.now(),
+            hideFromUI: true,
+          })
+        }
+
+        let saved: ConversationMessage[] | void
+        let conflict = false
         try {
-          const saved = await aiConversationStore.saveMessages(
+          saved = await aiConversationStore.saveMessages(
             conversationId,
             messages,
             messages === basedOn
               ? undefined
-              : { basedOn, ...(updateTimestamp && { updatedAt: Date.now() }) },
+              : {
+                  basedOn,
+                  ...(updateTimestamp && { updatedAt: Date.now() }),
+                  ...(decision && { suggestionSQL: decision.sql }),
+                },
           )
-          if (!saved || savedMessagesRef.current !== basedOn) return
-          if (saved !== messages) {
-            // Include edits that arrived while merging another tab's work.
-            const current = activeConversationMessagesRef.current
-            setActiveConversationMessages(
-              current === messages
-                ? saved
-                : mergeMessages(messages, current, saved),
-            )
-          }
-          savedMessagesRef.current = saved
         } catch (e) {
-          console.error("Failed to persist messages:", e)
-          toast.error("Failed to save conversation")
+          if (!decision || !(e instanceof MessageConflictError)) throw e
+          // Metadata is live. Refresh the matching transcript too, without
+          // replaying the losing decision or dropping unrelated local edits.
+          saved = await aiConversationStore.openMessages(conversationId)
+          conflict = true
+          toast.error(e.message)
         }
+        if (!saved || savedMessagesRef.current !== basedOn) return false
+        const base = conflict ? basedOn : local
+        if (saved !== base) {
+          const current = activeConversationMessagesRef.current
+          setActiveConversationMessages(
+            current === base ? saved : mergeMessages(base, current, saved),
+          )
+        }
+        savedMessagesRef.current = saved
+        return !conflict
+      }
+      savingMessages.current = savingMessages.current.then(save).catch((e) => {
+        console.error("Failed to persist messages:", e)
+        toast.error("Failed to save conversation")
+        return false
       })
       return savingMessages.current
     },
     [setActiveConversationMessages],
+  )
+  const persistMessages = useCallback(
+    async (conversationId: ConversationId, updateTimestamp = true) => {
+      await saveTranscript(conversationId, updateTimestamp)
+    },
+    [saveTranscript],
   )
 
   const persistFirstNotebookMessage = useCallback(
@@ -541,30 +606,6 @@ export const AIConversationProvider: React.FC<{
   const captureUserActionDigest = useCallback(
     (conversationId: ConversationId) =>
       userActionDigestsRef.current.get(conversationId)?.capture(),
-    [],
-  )
-
-  const acceptSuggestionChanges = useCallback(
-    async (
-      conversationId: ConversationId,
-      messageId: string,
-      updates: {
-        bufferId?: number
-        queryKey: QueryKey
-        currentSQL: string
-      },
-    ): Promise<void> => {
-      await aiConversationStore.updateMeta(conversationId, {
-        ...updates,
-        updatedAt: Date.now(),
-      })
-
-      setActiveConversationMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === messageId ? { ...msg, isAccepted: true } : msg,
-        ),
-      )
-    },
     [],
   )
 
@@ -757,52 +798,6 @@ export const AIConversationProvider: React.FC<{
       })
     },
     [],
-  )
-
-  const rejectLatestChange = useCallback(
-    async (conversationId: ConversationId, messageId: string) => {
-      if (activeConversationId !== conversationId) return
-
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return
-
-      const latestMessage = activeConversationMessagesRef.current.find(
-        (m) => m.id === messageId,
-      )
-      if (!latestMessage || !latestMessage.sql) return
-
-      const { queryText: acceptedSQL } = getQueryInfoFromKey(meta.queryKey)
-      const revertedSQL =
-        typeof latestMessage.previousSQL === "string"
-          ? latestMessage.previousSQL
-          : acceptedSQL
-
-      await aiConversationStore.updateMeta(conversationId, {
-        currentSQL: revertedSQL,
-        updatedAt: Date.now(),
-      })
-
-      const rejectionMessage: ConversationMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        readAccess: latestMessage.readAccess,
-        schemaAccess: latestMessage.schemaAccess,
-        content: `User rejected your latest change. Please use the previous version as the base for future modifications.`,
-        timestamp: Date.now(),
-        hideFromUI: true,
-      }
-
-      setActiveConversationMessages((prev) => {
-        const updatedMessages = prev.map((msg) => {
-          if (msg.id === messageId) {
-            return { ...msg, isRejected: true }
-          }
-          return msg
-        })
-        return [...updatedMessages, rejectionMessage]
-      })
-    },
-    [activeConversationId, conversationMetas],
   )
 
   const openChatWindow = useCallback(
@@ -1060,64 +1055,13 @@ export const AIConversationProvider: React.FC<{
     applyAISQLChange,
   } = useEditor()
 
-  // Resolves whether the suggestion is now in the tab on screen.
-  const applyChangesToActiveTab = useCallback(
-    async (
-      conversationId: ConversationId,
-      normalizedSQL: string,
-      messageId: string,
-    ): Promise<boolean> => {
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return false
-
-      const result = applyAISQLChange({
-        newSQL: normalizedSQL,
-        queryKey: meta.queryKey ?? undefined,
-      })
-
-      if (!result.success || !result.finalQueryKey) return false
-
-      await acceptSuggestionChanges(conversationId, messageId, {
-        queryKey: result.finalQueryKey,
-        currentSQL: normalizedSQL,
-      })
-
-      const detachedQueryKey = createDetachedQueryKey(normalizedSQL)
-      dispatch(
-        actions.query.updateNotificationKey(
-          detachedQueryKey,
-          result.finalQueryKey,
-          meta.bufferId,
-          true,
-        ),
-      )
-
-      if (meta.tableId != null) {
-        await aiConversationStore.updateMeta(conversationId, {
-          tableId: undefined,
-          updatedAt: Date.now(),
-        })
-      }
-      return true
-    },
-    [conversationMetas, acceptSuggestionChanges],
-  )
-
-  // Resolves whether the suggestion is now in a new tab.
   const applyChangesToNewTab = useCallback(
-    async (
-      conversationId: ConversationId,
-      normalizedSQL: string,
-      messageId: string,
-    ): Promise<boolean> => {
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return false
-
+    async (normalizedSQL: string) => {
       const sqlWithSemicolon = normalizeSql(normalizedSQL)
       const newBuffer = await addBuffer({
         value: sqlWithSemicolon,
       })
-      if (!newBuffer) return false
+      if (!newBuffer) return null
 
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
@@ -1125,12 +1069,9 @@ export const AIConversationProvider: React.FC<{
       // While a script runs, addBuffer opens the tab in the background and
       // the editor keeps showing the script, which must not be highlighted,
       // also when the script starts while the new tab settles.
-      if (await showBufferForAI(newBuffer.id as number, 200)) {
-        if (!editorRef.current) return true
-
-        const model = editorRef.current.getModel()
-        if (!model) return true
-
+      const shown = await showBufferForAI(newBuffer.id as number, 200)
+      const model = shown && editorRef.current?.getModel()
+      if (model && editorRef.current) {
         const queryEndOffset = normalizedQuery.length
 
         const startPosition = model.getPositionAt(queryStartOffset)
@@ -1165,32 +1106,12 @@ export const AIConversationProvider: React.FC<{
         }, 2000)
       }
 
-      const newQueryKey = createQueryKey(normalizedQuery, queryStartOffset)
-      await acceptSuggestionChanges(conversationId, messageId, {
+      return {
         bufferId: newBuffer.id,
-        queryKey: newQueryKey,
-        currentSQL: normalizedSQL,
-      })
-
-      if (newBuffer.id) {
-        dispatch(
-          actions.query.moveNotificationNamespace(
-            meta.bufferId ?? conversationId,
-            newBuffer.id,
-            newQueryKey,
-          ),
-        )
+        queryKey: createQueryKey(normalizedQuery, queryStartOffset),
       }
-
-      if (meta.tableId != null) {
-        await aiConversationStore.updateMeta(conversationId, {
-          tableId: undefined,
-          updatedAt: Date.now(),
-        })
-      }
-      return true
     },
-    [conversationMetas, addBuffer, showBufferForAI, acceptSuggestionChanges],
+    [addBuffer, showBufferForAI, editorRef],
   )
 
   const acceptSuggestion = useCallback(
@@ -1226,49 +1147,59 @@ export const AIConversationProvider: React.FC<{
       await closePreviewBuffer()
 
       try {
-        let applied = false
-        if (plan === "edit_active_tab") {
-          applied = await applyChangesToActiveTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
+        let target: { queryKey: QueryKey; bufferId?: number }
+        if (plan === "new_tab") {
+          const created = await applyChangesToNewTab(normalizedSQL)
+          if (!created) return false
+          target = created
+        } else {
+          if (
+            plan === "switch_then_edit" &&
+            (conversationBufferId == null ||
+              !(await showBufferForAI(conversationBufferId)))
           )
-        } else if (plan === "new_tab") {
-          applied = await applyChangesToNewTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
-          )
-        } else if (
-          conversationBufferId != null &&
-          (await showBufferForAI(conversationBufferId))
-        ) {
-          applied = await applyChangesToActiveTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
-          )
-        }
-        if (!applied) {
-          // A script started before the chat's tab could be edited.
-          const editsOpenTab = plan !== "new_tab"
-          return editsOpenTab && getTabsDisabled() ? waitForScript() : false
+            return getTabsDisabled() ? waitForScript() : false
+          const result = applyAISQLChange({
+            newSQL: normalizedSQL,
+            queryKey: meta.queryKey ?? undefined,
+          })
+          if (!result.success || !result.finalQueryKey)
+            return getTabsDisabled() ? waitForScript() : false
+          target = { queryKey: result.finalQueryKey }
         }
 
         const decision = reapply
           ? "User replaced query with one of your previous suggestions."
           : "User accepted your SQL change."
-        addMessage({
-          id: crypto.randomUUID(),
-          role: "user",
-          readAccess: message.readAccess,
-          schemaAccess: message.schemaAccess,
-          content: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
+        const saved = await saveTranscript(conversationId, true, {
+          suggestion: message,
+          field: "isAccepted",
+          note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
+          sql: {
+            ...target,
+            currentSQL: normalizedSQL,
+            ...(meta.tableId != null && { tableId: undefined }),
+          },
         })
-
-        await persistMessages(conversationId)
+        if (!saved) return false
+        if (target.bufferId != null) {
+          dispatch(
+            actions.query.moveNotificationNamespace(
+              meta.bufferId ?? conversationId,
+              target.bufferId,
+              target.queryKey,
+            ),
+          )
+        } else {
+          dispatch(
+            actions.query.updateNotificationKey(
+              createDetachedQueryKey(normalizedSQL),
+              target.queryKey,
+              meta.bufferId,
+              true,
+            ),
+          )
+        }
         return true
       } catch (error) {
         console.error("Error applying changes:", error)
@@ -1283,10 +1214,10 @@ export const AIConversationProvider: React.FC<{
       getTabsDisabled,
       showBufferForAI,
       closePreviewBuffer,
-      applyChangesToActiveTab,
+      applyAISQLChange,
       applyChangesToNewTab,
-      addMessage,
-      persistMessages,
+      saveTranscript,
+      dispatch,
     ],
   )
 
@@ -1300,7 +1231,20 @@ export const AIConversationProvider: React.FC<{
       const meta = conversationMetas.get(conversationId)
       if (!meta) return
 
-      await rejectLatestChange(conversationId, messageId)
+      const suggestion = activeConversationMessagesRef.current.find(
+        (m) => m.id === messageId,
+      )
+      if (!suggestion?.sql) return
+      await saveTranscript(conversationId, true, {
+        suggestion,
+        field: "isRejected",
+        note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
+        sql: {
+          currentSQL:
+            suggestion.previousSQL ??
+            getQueryInfoFromKey(meta.queryKey).queryText,
+        },
+      })
       await closePreviewBuffer()
 
       if (activeBuffer.isPreviewBuffer) {
@@ -1311,18 +1255,15 @@ export const AIConversationProvider: React.FC<{
           await showBufferForAI(originalBuffer.id as number)
         }
       }
-
-      await persistMessages(conversationId)
     },
     [
       activeConversationId,
       conversationMetas,
-      rejectLatestChange,
+      saveTranscript,
       closePreviewBuffer,
       activeBuffer,
       buffers,
       showBufferForAI,
-      persistMessages,
     ],
   )
 

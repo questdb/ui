@@ -6,14 +6,19 @@ import { decompressSync, strFromU8 } from "fflate"
 import { expect, it, vi } from "vitest"
 import {
   chatServer,
+  editorAdapter,
   fixtures,
+  getAllByHook,
   getByHook,
   openChat,
   renderChat,
+  seedChat,
   sendMessage,
 } from "./support/chatHarness"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
 import { LocalAgentChatLauncher } from "../../../src/scenes/Layout/LocalAgentChatLauncher"
+import Editor from "../../../src/scenes/Editor"
+import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { emitLocalAgentPairedViaLink } from "../../../src/utils/localAgent/localAgentPairing"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
@@ -32,6 +37,14 @@ import type {
 } from "../../../src/utils/localAgent/protocol"
 import type { MCPBridgeClient } from "../../../src/utils/mcp/MCPBridgeClient"
 
+// The editor's chart library reads the pixel ratio at import time.
+vi.hoisted(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+})
 const bridge = vi.hoisted(() => ({ channel: null as LocalAgentChannel | null }))
 vi.mock("../../../src/utils/localAgent/LocalAgentContext", async (load) => ({
   ...(await load<
@@ -199,6 +212,125 @@ it.each(["clean", "dirty"])(
     )
     if (state === "clean")
       expect(await aiConversationStore.getMeta(chat.id)).toEqual(meta)
+  },
+)
+
+it.each([
+  ["accept", "reject", "Accepted", "SELECT 42"],
+  ["accept", "Escape", "Accepted", "SELECT 42"],
+  ["reject", "accept", "Rejected", "SELECT 10"],
+] as const)(
+  "keeps the first %s over a stale %s in the drawer and the next agent prompt",
+  async (first, stale, status, currentSQL) => {
+    // Given two drawers with the same pending SQL suggestion
+    const buffer = { id: 42, label: "Query", value: "SELECT 10", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      applyAISQLChange: ({ newSQL }) => ({
+        success: true,
+        finalQueryKey: createQueryKey(newSQL, 0),
+      }),
+    }
+    const chat = await seedChat("SQL refinement", {
+      bufferId: buffer.id,
+      queryKey: createQueryKey(buffer.value, 0),
+      currentSQL: buffer.value,
+      messages: [],
+    })
+    chatServer("openai", [
+      fixtures.createToolCallResponse("openai", "suggest_query", {
+        query: "SELECT 42",
+      }),
+      fixtures.createFinalResponse("openai", "Try this."),
+    ])
+    const original = renderChat()
+    await openChat()
+    await sendMessage("Select 42")
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
+      ).toBe("Try this."),
+    )
+    if (stale === "Escape") {
+      editorAdapter.overrides.activeBuffer = {
+        ...buffer,
+        id: 43,
+        isPreviewBuffer: true,
+        previewContent: {
+          type: "diff",
+          original: buffer.value,
+          modified: "SELECT 42;",
+          conversationId: chat.id,
+        },
+      }
+    }
+    const other = renderChat("openai", stale === "Escape" && <Editor />)
+    await openChat()
+    await waitFor(() =>
+      expect(getAllByHook("message-action-reject")).toHaveLength(2),
+    )
+
+    // When the other drawer makes the opposite decision after the first save
+    await userEvent.click(getAllByHook(`message-action-${first}`)[0])
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
+      ).toContain(`User ${first}ed`),
+    )
+    const winner = await aiConversationStore.getMeta(chat.id)
+    const messages = await aiConversationStore.getMessages(chat.id)
+    if (stale === "Escape") {
+      act(() => getByHook("diff-reject-button").focus())
+      await userEvent.keyboard("{Escape}")
+    } else {
+      await userEvent.click(getByHook(`message-action-${stale}`))
+    }
+
+    // Then the stale drawer refreshes and a fresh session sees the same SQL
+    await waitFor(async () => {
+      expect(await aiConversationStore.getMeta(chat.id)).toEqual(winner)
+      expect(getAllByHook("inline-diff-container")[1]).toHaveTextContent(status)
+    })
+    other.unmount()
+    original.unmount()
+    db.close()
+    await db.open()
+    expect(await aiConversationStore.getMeta(chat.id)).toEqual(winner)
+    expect(winner).toMatchObject({
+      currentSQL,
+      queryKey: createQueryKey(currentSQL, 0),
+    })
+    expect(await aiConversationStore.getMessages(chat.id)).toEqual(messages)
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      expect(getByHook("inline-diff-container")).toHaveTextContent(status)
+      await sendMessage("Which query should I use?")
+      const prompt = agent.sent.find(
+        (message) => message.type === "agent_prompt",
+      )
+      if (!prompt) throw new Error("Expected a local agent prompt")
+      const [block] = prompt.prompt
+      expect(block.type === "text" && block.text).toMatch(
+        new RegExp(`Current canonical SQL.*\n${currentSQL}\n`),
+      )
+      act(() =>
+        agent.deliver({
+          v: prompt.v,
+          conversationId: chat.id,
+          turnId: prompt.turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await waitFor(() =>
+        expect(getByHook("chat-window-history")).toBeEnabled(),
+      )
+    } finally {
+      agent.dispose()
+    }
   },
 )
 
