@@ -41,7 +41,7 @@ export const AIChatWindowLazy = () => {
   if (!isOpen && !hasOpened) return null
 
   return (
-    <AIChatErrorBoundary>
+    <AIChatErrorBoundary isOpen={isOpen} onDismiss={() => setHasOpened(false)}>
       <Suspense fallback={isOpen ? <LoaderFallback /> : null}>
         <AIChatWindow />
       </Suspense>
