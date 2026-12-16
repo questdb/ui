@@ -238,18 +238,19 @@ export const NotebookWorkspaceBridge: React.FC = () => {
         }
         await updateBuffer(bufferId, { label: trimmed }, false, signal)
       },
-      async activateNotebook(bufferId, cellToFocus, initiator) {
+      async activateNotebook(bufferId, cellToFocus, initiator, signal) {
         // The buffer is claimed by the live side (it is, or is becoming, the
         // active tab): a Dexie write here would land beneath the mounted
         // provider and be clobbered by its next persist. Route the focus
         // through the reveal path the mounted notebook already drains.
         if (getBufferMode(bufferId) !== undefined) {
           const target = await bufferStore.getById(bufferId)
+          signal?.throwIfAborted()
           if (!target || target.archived || !target.notebookViewState) {
             return false
           }
           if (getActiveBufferId() !== bufferId) {
-            await switchTo(target, initiator)
+            await switchTo(target, initiator, signal)
           }
           const cells =
             (await getController(bufferId)?.readView())?.cells ??
@@ -258,6 +259,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             ? cells?.find((c) => c.id === cellToFocus)
             : undefined
           if (cell) {
+            signal?.throwIfAborted()
             requestCellReveal({
               bufferId,
               cellId: cell.id,
@@ -273,6 +275,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
 
         const target = await enqueueBufferTask(bufferId, async () => {
           const buffer = await bufferStore.getById(bufferId)
+          signal?.throwIfAborted()
           if (!buffer || buffer.archived || !buffer.notebookViewState) {
             return null
           }
@@ -294,13 +297,17 @@ export const NotebookWorkspaceBridge: React.FC = () => {
                 ? { maximizedCellId: undefined }
                 : {}),
             }
-            await bufferStore.update(bufferId, { notebookViewState: nextView })
+            await bufferStore.update(
+              bufferId,
+              { notebookViewState: nextView },
+              signal,
+            )
             return { ...buffer, notebookViewState: nextView }
           }
           return buffer
         })
         if (!target) return false
-        await switchTo(target, initiator)
+        await switchTo(target, initiator, signal)
         return true
       },
     })

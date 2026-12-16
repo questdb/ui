@@ -57,6 +57,7 @@ export type NotebookWorkspaceController = WorkspaceTabActions & {
     bufferId: number,
     cellToFocus: string | null | undefined,
     initiator: "user" | "agent",
+    signal?: AbortSignal,
   ) => Promise<boolean>
 }
 

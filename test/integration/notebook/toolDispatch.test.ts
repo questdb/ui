@@ -3103,6 +3103,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       }
       registerWorkspace({
         ...makeClient(),
+        activateNotebook: () => Promise.resolve(true),
         createNotebook: () => Promise.resolve(book),
         duplicateNotebook: async () => {
           await finish()

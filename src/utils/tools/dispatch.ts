@@ -705,24 +705,6 @@ const dispatchToolInner = async (
           }
         })
       }
-      case "activate_notebook": {
-        const { buffer_id, cell_to_focus } =
-          (input as { buffer_id: number; cell_to_focus?: string | null }) || {}
-        setStatus(AIOperationStatus.InspectingNotebook)
-        return routeNotebookTool(async () => {
-          const ok = await modelToolsClient.activateNotebook(
-            buffer_id,
-            cell_to_focus,
-          )
-          if (!ok) {
-            throw new NotebookToolError(
-              "activation_failed",
-              `Could not activate notebook ${buffer_id}.`,
-            )
-          }
-          return { activated: true, buffer_id }
-        })
-      }
       case "duplicate_notebook": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.DuplicatingNotebook)
@@ -742,10 +724,28 @@ const dispatchToolInner = async (
       case "delete_tab":
       case "restore_tab":
       case "activate_tab":
+      case "activate_notebook":
       case "rename_tab": {
         const { buffer_id } = input as { buffer_id: number }
         const signalArgs = signal ? [signal] : []
         setStatus(toolStatusOf(toolName))
+        if (toolName === "activate_notebook") {
+          const { cell_to_focus } = input as { cell_to_focus?: string | null }
+          return routeNotebookTool(async () => {
+            const ok = await modelToolsClient.activateNotebook(
+              buffer_id,
+              cell_to_focus,
+              ...signalArgs,
+            )
+            if (!ok) {
+              throw new NotebookToolError(
+                "activation_failed",
+                `Could not activate notebook ${buffer_id}.`,
+              )
+            }
+            return { activated: true, buffer_id }
+          })
+        }
         if (toolName === "rename_tab") {
           const { label } = input as { label: string }
           return routeNotebookTool(async () => {

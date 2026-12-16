@@ -100,6 +100,7 @@ export interface ModelToolsClient extends WorkspaceTabActions {
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
+    signal?: AbortSignal,
   ) => Promise<boolean>
 }
 
@@ -307,15 +308,13 @@ export function createModelToolsClient(
       })
     },
 
-    async activateNotebook(bufferId, cellToFocus) {
-      const ws = getWorkspace()
-      if (!ws) {
-        throw new NotebookToolError(
-          "workspace_unavailable",
-          "Notebook workspace is not mounted.",
-        )
-      }
-      return ws.activateNotebook(bufferId, cellToFocus, "agent")
+    async activateNotebook(bufferId, cellToFocus, signal) {
+      return requireWorkspace().activateNotebook(
+        bufferId,
+        cellToFocus,
+        "agent",
+        signal ?? abortSignal,
+      )
     },
 
     async archiveTab(bufferId, signal) {

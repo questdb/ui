@@ -887,26 +887,35 @@ it.each([
 
 it.each(
   bridgeTools
-    .map(({ name }) => name)
     .filter(
-      (name) =>
-        name.endsWith("_tab") && !tabRemovals.some(([tool]) => name === tool),
+      ({ name, mutatesWorkspace }) =>
+        mutatesWorkspace && !tabRemovals.some(([tool]) => name === tool),
+    )
+    .flatMap(({ name }) =>
+      (name === "activate_notebook" ? [null, "note"] : [null]).map((focus) => ({
+        tool: name,
+        focus,
+      })),
     ),
 )(
-  "stops %s during lookup and write preparation but finishes a committed change",
-  async (tool) => {
+  "stops $tool (focus: $focus) during lookup and write preparation but finishes a committed change",
+  async ({ tool, focus }) => {
     // Given another saved tab that the agent can switch to, reopen or rename
-    const target = {
-      id: 2,
-      label: "Disposable",
-      value: "SELECT 2",
-      position: 1,
-      ...(tool === "restore_tab" && {
-        archived: true,
-        archivedAt: 123,
-        position: -1,
-      }),
-    }
+    const activates = tool === "activate_tab" || tool === "activate_notebook"
+    const target =
+      tool === "activate_notebook"
+        ? backgroundNotebook
+        : {
+            id: 2,
+            label: "Disposable",
+            value: "SELECT 2",
+            position: 1,
+            ...(tool === "restore_tab" && {
+              archived: true,
+              archivedAt: 123,
+              position: -1,
+            }),
+          }
     let activeId: () => number | undefined = () => undefined
     editorAdapter.wrap = (editor) => {
       activeId = editor.getActiveBufferId
@@ -917,12 +926,23 @@ it.each(
     const args = {
       buffer_id: 2,
       ...(tool === "rename_tab" && { label: "New label" }),
+      ...(tool === "activate_notebook" && { cell_to_focus: focus }),
     }
 
-    // When Stop beats the target lookup, then the transaction's read, and
-    // finally arrives after the write but before the editor sees its return
-    for (const stage of ["lookup", "preparing", "committed"]) {
+    // When Stop beats the target lookup, the optional focus write or the
+    // final transaction's read, then arrives after the final write commits
+    const stages = [
+      "lookup",
+      ...(focus ? ["focus"] : []),
+      "preparing",
+      "committed",
+    ]
+    for (const stage of stages) {
       const turn = startStoppableTurn(socket)
+      if (tool === "activate_notebook" && stage === "lookup") {
+        await turn.run("get_notebook_state", "read", { buffer_id: 2 })
+        expect(resultOf(socket, "read")?.isError).toBe(false)
+      }
       const afterWrite = (count: number) => {
         if (stage === "committed") turn.stop()
         return count
@@ -934,7 +954,7 @@ it.each(
             return row
           }),
         )
-      } else if (tool === "activate_tab") {
+      } else if (activates && stage !== "focus") {
         vi.spyOn(bufferStore, "setActiveId").mockImplementationOnce(
           (...args) => {
             const pending = setActiveId(...args)
@@ -945,7 +965,7 @@ it.each(
       } else {
         vi.spyOn(bufferStore, "update").mockImplementationOnce((...args) => {
           const pending = update(...args)
-          if (stage === "preparing") turn.stop()
+          if (stage !== "committed") turn.stop()
           return pending.then(afterWrite)
         })
       }
@@ -955,7 +975,7 @@ it.each(
       // Then only the committed change lands, both on screen and in storage
       expect(resultOf(socket, stage)).toBeUndefined()
       const committed = stage === "committed"
-      const active = committed && tool === "activate_tab" ? 2 : 1
+      const active = committed && activates ? 2 : 1
       const [storedId, storedTarget] = await act(() =>
         Promise.all([bufferStore.getActiveId(), db.buffers.get(2)]),
       )
@@ -963,6 +983,14 @@ it.each(
       expect(activeId()).toBe(active)
       expect(storedTarget).toEqual({
         ...target,
+        // Focusing is a separate write that can commit before the switch.
+        ...(focus &&
+          (stage === "preparing" || committed) && {
+            notebookViewState: {
+              ...backgroundNotebook.notebookViewState,
+              focusedCellId: focus,
+            },
+          }),
         ...(committed && tool === "rename_tab" && { label: "New label" }),
         ...(committed &&
           tool === "restore_tab" && {
@@ -974,7 +1002,7 @@ it.each(
     }
     expect(
       socket.frames.filter((frame) => frame.type === "agent_cancel"),
-    ).toHaveLength(3)
+    ).toHaveLength(focus ? 4 : 3)
   },
 )
 
