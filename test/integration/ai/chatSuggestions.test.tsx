@@ -115,6 +115,56 @@ describe.each(["openai", "anthropic"] as const)(
   },
 )
 
+it("saves Reject after another tab appends a turn but refuses a competing Accept", async () => {
+  // Given a generated suggestion still open in the tab that created it
+  const chat = await seedChat("SQL refinement", { messages: [] })
+  chatServer("anthropic", [
+    ...suggestion("anthropic", "SELECT 1", "Suggestion."),
+    fixtures.createFinalResponse("anthropic", "Nothing else."),
+  ])
+  renderChat("anthropic")
+  await openChat()
+  await sendMessage("Select 1")
+  const messages = () => aiConversationStore.getMessages(chat.id)
+  await waitFor(async () =>
+    expect((await messages()).at(-1)?.content).toBe("Suggestion."),
+  )
+
+  // When a second tab continues the chat without touching the suggestion
+  vi.setSystemTime(Date.now() + 3000)
+  const other = renderChat("anthropic")
+  await openChat()
+  await waitFor(() =>
+    expect(getAllByHook("message-action-reject")).toHaveLength(2),
+  )
+  await userEvent.type(getAllByHook("chat-input-textarea")[1], "Anything else?")
+  await userEvent.click(getAllByHook("chat-send-button")[1])
+  await waitFor(async () =>
+    expect((await messages()).at(-1)?.content).toBe("Nothing else."),
+  )
+  const before = await aiConversationStore.openMessages(chat.id)
+  other.unmount()
+  await userEvent.click(getByHook("message-action-reject"))
+
+  // Then the original tab's decision and the other tab's follow-up both persist
+  const decided = (decision: "isAccepted" | "isRejected") =>
+    before.map((message) =>
+      message.sql ? { ...message, [decision]: true } : message,
+    )
+  await waitFor(async () =>
+    expect((await messages()).at(-1)?.content).toContain("User rejected"),
+  )
+  const rejected = await messages()
+  expect(rejected.at(-1)?.hideFromUI).toBe(true)
+  expect(rejected.slice(0, -1)).toEqual(decided("isRejected"))
+  await expect(
+    aiConversationStore.saveMessages(chat.id, decided("isAccepted"), {
+      basedOn: before,
+    }),
+  ).rejects.toThrow("also changed in another tab")
+  expect(await messages()).toEqual(rejected)
+})
+
 it("sends decisions created by Accept and Reject in later requests and persists those decisions", async () => {
   // Given
   const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }

@@ -28,6 +28,17 @@ const savedTranscripts = new WeakMap<
   { conversationId: ConversationId; revision?: string }
 >()
 
+// Only the transcript goes through JSON, which drops undefined properties.
+// IndexedDB stores the payloads separately, without that normalization.
+const persistedForm = (message?: ConversationMessage) => {
+  if (!message) return
+  const { transcript, payloads } = splitOf(message)
+  return {
+    transcript: JSON.parse(JSON.stringify(transcript)) as ConversationMessage,
+    payloads,
+  }
+}
+
 // Another tab saved first. Keep its transcript and append our new messages.
 // Only apply edits to a message if the other tab hasn't changed it too.
 export const mergeMessages = (
@@ -40,9 +51,12 @@ export const mergeMessages = (
   for (const message of local) {
     const before = original.get(message.id)
     if (message === before) continue
-    const current = latest.get(message.id)
-    if (isEqual(current, message)) continue
-    if (!isEqual(current, before)) {
+    const initial = persistedForm(before)
+    const change = persistedForm(message)
+    if (isEqual(change, initial)) continue
+    const current = persistedForm(latest.get(message.id))
+    if (isEqual(current, change)) continue
+    if (!isEqual(current, initial)) {
       throw new Error("The message was also changed in another tab.")
     }
     latest.set(message.id, message)
