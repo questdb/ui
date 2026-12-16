@@ -736,6 +736,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       }
       readingAttachment.current = true
       setIsReadingAttachment(true)
+      // Focus now, before the user can move elsewhere during the read.
+      textareaRef.current?.focus()
       try {
         const { images, error } = await readImages(
           files,
@@ -744,7 +746,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         if (!mounted.current) return
         setAttachments((current) => [...current, ...images])
         setAttachError(error)
-        textareaRef.current?.focus()
       } catch {
         if (mounted.current)
           setAttachError("Could not read the image attachments.")

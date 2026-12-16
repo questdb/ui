@@ -745,18 +745,28 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const holdAttachment = () => {
+const holdAttachment = (source: "picker" | "paste" | "drop" = "picker") => {
   const readers: FileReader[] = []
   vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
     this: FileReader,
   ) {
     readers.push(this)
   })
-  fireEvent.change(getHook("chat-attach-image-input"), {
-    target: {
-      files: [new File(["sample"], "reading.png", { type: "image/png" })],
-    },
-  })
+  if (source === "picker") {
+    fireEvent.change(getHook("chat-attach-image-input"), {
+      target: {
+        files: [new File(["sample"], "reading.png", { type: "image/png" })],
+      },
+    })
+  } else if (source === "paste") {
+    fireEvent.paste(getHook("chat-input-textarea"), {
+      clipboardData: mixedClipboard(),
+    })
+  } else {
+    fireEvent.drop(getHook("chat-input-textarea"), {
+      dataTransfer: mixedClipboard(),
+    })
+  }
   return () =>
     act(async () => {
       await Promise.resolve()
@@ -767,6 +777,30 @@ const holdAttachment = () => {
       reader.dispatchEvent(new Event("load"))
     })
 }
+
+it.each(["picker", "paste", "drop"] as const)(
+  "keeps focus outside chat when an image from %s finishes loading",
+  async (source) => {
+    // Given an image is still being read in the same conversation
+    configure(null, LOCAL_AGENT_MODEL)
+    renderInput(fakeChannel("agent"))
+    const input = screen.getByRole("textbox", {
+      name: "Chat with AI assistant",
+    })
+    if (source === "paste") await userEvent.click(input)
+    const finish = holdAttachment(source)
+    expect(input).toHaveFocus()
+
+    // When the user moves to another control before the read completes
+    const outside = screen.getByRole("button", { name: "Outside chat" })
+    await userEvent.click(outside)
+    await finish()
+
+    // Then the image appears without redirecting keyboard input
+    expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
+    expect(outside).toHaveFocus()
+  },
+)
 
 it("blocks Send and both Enter shortcuts until the attachment is ready", async () => {
   configure(null, LOCAL_AGENT_MODEL)
