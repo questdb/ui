@@ -1,3 +1,4 @@
+import isEqual from "lodash.isequal"
 import { db, ConversationMeta, PersistedMessagePayloads } from "./db"
 import { compressMessages, decompressMessages } from "./compression"
 import {
@@ -19,6 +20,35 @@ const conversationPayloads = (conversationId: ConversationId) =>
 // they are needs no write until it is replaced.
 const splitMessages = new WeakMap<ConversationMessage, SplitMessage>()
 const storedPayloads = new WeakMap<ConversationMessage, ConversationId>()
+
+// Like messages, the drawer's arrays are immutable. Keep the revision with
+// the exact array we opened or committed, not with the live metadata.
+const savedTranscripts = new WeakMap<
+  ConversationMessage[],
+  { conversationId: ConversationId; revision?: string }
+>()
+
+// Another tab saved first. Keep its transcript and append our new messages.
+// Only apply edits to a message if the other tab hasn't changed it too.
+export const mergeMessages = (
+  base: ConversationMessage[],
+  local: ConversationMessage[],
+  saved: ConversationMessage[],
+) => {
+  const original = new Map(base.map((message) => [message.id, message]))
+  const latest = new Map(saved.map((message) => [message.id, message]))
+  for (const message of local) {
+    const before = original.get(message.id)
+    if (message === before) continue
+    const current = latest.get(message.id)
+    if (isEqual(current, message)) continue
+    if (!isEqual(current, before)) {
+      throw new Error("The message was also changed in another tab.")
+    }
+    latest.set(message.id, message)
+  }
+  return Array.from(latest.values())
+}
 
 const splitOf = (message: ConversationMessage) => {
   let split = splitMessages.get(message)
@@ -87,6 +117,35 @@ export const aiConversationStore = {
   getMeta: (conversationId: ConversationId) =>
     db.ai_conversations.get(conversationId),
 
+  // Read the revision and its messages together. Reopening an unchanged chat
+  // need not reload its attachments.
+  openMessages(
+    conversationId: ConversationId,
+    current?: ConversationMessage[],
+  ): Promise<ConversationMessage[]> {
+    return db.transaction(
+      "r",
+      db.ai_conversations,
+      db.ai_conversation_messages,
+      db.ai_message_images,
+      async () => {
+        const revision = (await db.ai_conversations.get(conversationId))
+          ?.messagesRevision
+        if (current) {
+          const snapshot = savedTranscripts.get(current)
+          if (
+            snapshot?.conversationId === conversationId &&
+            snapshot.revision === revision
+          )
+            return current
+        }
+        const messages = await aiConversationStore.getMessages(conversationId)
+        savedTranscripts.set(messages, { conversationId, revision })
+        return messages
+      },
+    )
+  },
+
   getMessages(conversationId: ConversationId): Promise<ConversationMessage[]> {
     return db.transaction(
       "r",
@@ -136,30 +195,48 @@ export const aiConversationStore = {
   async saveMessages(
     conversationId: ConversationId,
     messages: ConversationMessage[],
-    extraMetaUpdates?: Partial<ConversationMeta>,
-  ) {
-    const hasMessages = messages.length > 0
-    const written = await db.transaction(
+    options?: { basedOn?: ConversationMessage[]; updatedAt?: number },
+  ): Promise<ConversationMessage[] | void> {
+    if (savedTranscripts.get(messages)?.conversationId === conversationId)
+      return
+    const revision = crypto.randomUUID()
+    const base = options?.basedOn
+    const result = await db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
       db.ai_message_images,
       async () => {
-        const updated = await db.ai_conversations.update(conversationId, {
-          hasMessages,
-          ...extraMetaUpdates,
+        // Check before replacing either the transcript or any of its side rows.
+        const meta = await db.ai_conversations.get(conversationId)
+        if (!meta) return
+        const next =
+          base && savedTranscripts.get(base)?.revision !== meta.messagesRevision
+            ? mergeMessages(
+                base,
+                messages,
+                await aiConversationStore.getMessages(conversationId),
+              )
+            : messages
+        await db.ai_conversations.update(conversationId, {
+          hasMessages: next.length > 0,
+          messagesRevision: revision,
+          ...(options?.updatedAt !== undefined && {
+            updatedAt: options.updatedAt,
+          }),
         })
-        // A late save must not recreate a deleted conversation's transcript.
-        if (!updated) return []
-        return putMessages(conversationId, messages)
+        return { next, written: await putMessages(conversationId, next) }
       },
     )
-    markPayloadsStored(conversationId, written)
+    if (!result) return
+    markPayloadsStored(conversationId, result.written)
+    savedTranscripts.set(result.next, { conversationId, revision })
+    return result.next
   },
 
   saveFirstNotebookMessage(
     conversationId: ConversationId,
-    message: ConversationMessage,
+    first: [ConversationMessage],
   ): Promise<boolean> {
     // Share both tables with template close: if close won, do not save a
     // message attached to a deleted notebook. If Send won, close archives it.
@@ -178,8 +255,8 @@ export const aiConversationStore = {
           throw new Error("The notebook or conversation no longer exists.")
         }
         if (meta.hasMessages) return false
-        await aiConversationStore.saveMessages(conversationId, [message], {
-          updatedAt: message.timestamp,
+        await aiConversationStore.saveMessages(conversationId, first, {
+          updatedAt: first[0].timestamp,
         })
         return true
       },
@@ -188,7 +265,11 @@ export const aiConversationStore = {
 
   async saveConversation(conversation: AIConversation) {
     const { messages, ...rest } = conversation
-    const meta: ConversationMeta = { ...rest, hasMessages: messages.length > 0 }
+    const meta: ConversationMeta = {
+      ...rest,
+      messagesRevision: crypto.randomUUID(),
+      hasMessages: messages.length > 0,
+    }
     const written = await db.transaction(
       "rw",
       db.ai_conversations,

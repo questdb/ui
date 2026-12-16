@@ -15,7 +15,7 @@ const store = vi.hoisted(() => ({
 
 vi.mock("../../store/aiConversations", () => ({
   aiConversationStore: {
-    getMessages: (id: string) => Promise.resolve(store.messages.get(id) ?? []),
+    openMessages: (id: string) => Promise.resolve(store.messages.get(id) ?? []),
     saveMessages: store.saveMessages,
     deleteConversation: vi.fn(),
   },
@@ -108,7 +108,7 @@ describe("markHistorySeen", () => {
 
     // Then
     expect(store.saveMessages.mock.calls).toEqual([
-      ["A", [message("a1"), marked]],
+      ["A", [message("a1"), marked], { basedOn: [message("a1"), anchor] }],
     ])
   })
 
@@ -124,7 +124,7 @@ describe("markHistorySeen", () => {
       if (stage === "saving A") {
         store.saveMessages.mockImplementationOnce(accept)
       } else {
-        vi.spyOn(aiConversationStore, "getMessages").mockImplementationOnce(
+        vi.spyOn(aiConversationStore, "openMessages").mockImplementationOnce(
           async () => {
             await accept()
             return [message("b1")]

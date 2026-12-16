@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
+import React from "react"
 import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { decompressSync, strFromU8 } from "fflate"
 import { expect, it, vi } from "vitest"
 import {
+  chatServer,
   fixtures,
   getByHook,
   openChat,
   renderChat,
   sendMessage,
 } from "./support/chatHarness"
+import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
+import { LocalAgentChatLauncher } from "../../../src/scenes/Layout/LocalAgentChatLauncher"
+import { aiConversationStore } from "../../../src/store/aiConversations"
+import { emitLocalAgentPairedViaLink } from "../../../src/utils/localAgent/localAgentPairing"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import type { ConversationMessage } from "../../../src/providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
@@ -99,6 +105,102 @@ const savedTranscript = async (conversationId: string) => {
 }
 const occurrences = (text: string, part: string) =>
   text.split(JSON.stringify(part).slice(1, -1)).length - 1
+
+it.each(["clean", "dirty"])(
+  "keeps a paired tab's saved turn when the original %s chat reopens and switches away",
+  async (state) => {
+    // Given the original tab keeps the latest chat selected behind its closed drawer
+    chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Three trades."),
+    ])
+    let original!: ReturnType<typeof useAIConversationActions>
+    const Capture = () => {
+      original = useAIConversationActions()
+      return null
+    }
+    const first = renderChat("openai", <Capture />)
+    await openChat()
+    const [chat] = await aiConversationStore.getAllMetas()
+    await sendMessage("Count the trades")
+    await waitFor(async () =>
+      expect(await savedTranscript(chat.id)).toContain("Three trades."),
+    )
+    await userEvent.click(getByHook("chat-window-close"))
+    const local: ConversationMessage = {
+      id: "local",
+      role: "user",
+      content: "Another question",
+      timestamp: Date.now(),
+      images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
+    }
+    if (state === "dirty") act(() => original.addMessage(local))
+
+    // When a link automatically opens that chat in another tab and the agent answers
+    const agent = mockAgent()
+    const second = renderChat("openai", <LocalAgentChatLauncher />)
+    try {
+      act(emitLocalAgentPairedViaLink)
+      await screen.findByText("Three trades.")
+      await sendMessage("Plot the trades")
+      const prompt = agent.sent.find(
+        (message) => message.type === "agent_prompt",
+      )
+      if (!prompt) throw new Error("Expected a local agent prompt")
+      const { v, conversationId, turnId } = prompt
+      expect(conversationId).toBe(chat.id)
+      act(() => {
+        agent.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_update",
+          update: { kind: "message_chunk", messageId: "reply", text: REPLY },
+        })
+        agent.deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        })
+      })
+      await waitFor(async () =>
+        expect(
+          (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
+        ).toBe(REPLY),
+      )
+    } finally {
+      second.unmount()
+      agent.dispose()
+    }
+
+    // Then reopening refreshes only a clean view, and leaving keeps both tabs' work
+    const saved = await aiConversationStore.getMessages(chat.id)
+    expect(
+      saved.map((message) => message.displayUserMessage ?? message.content),
+    ).toEqual(["Count the trades", "Three trades.", "Plot the trades", REPLY])
+    const meta = await aiConversationStore.getMeta(chat.id)
+    await openChat()
+    if (state === "clean") {
+      expect(await screen.findByRole("img", { name: "chart" })).toHaveAttribute(
+        "src",
+        `data:image/png;base64,${IMAGE}`,
+      )
+    } else {
+      expect(screen.getByText("Another question")).toBeVisible()
+    }
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }))
+    await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+    first.unmount()
+    db.close()
+    await db.open()
+    expect(await aiConversationStore.getMessages(chat.id)).toEqual(
+      state === "clean" ? saved : [...saved, local],
+    )
+    if (state === "clean")
+      expect(await aiConversationStore.getMeta(chat.id)).toEqual(meta)
+  },
+)
 
 it("keeps Retry and marks only the unfinished query as interrupted after Stop and reload", async () => {
   // Given two queries in one activity group, only the first completed

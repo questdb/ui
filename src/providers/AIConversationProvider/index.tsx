@@ -10,7 +10,7 @@ import React, {
 } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
-import { aiConversationStore } from "../../store/aiConversations"
+import { aiConversationStore, mergeMessages } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
 import type {
   ConversationMessage,
@@ -259,6 +259,7 @@ export const AIConversationProvider: React.FC<{
   // Flows persist the messages right after updating them, before React has
   // rendered the update, so the ref advances with every update itself.
   const activeConversationMessagesRef = useRef<ConversationMessage[]>([])
+  const savedMessagesRef = useRef<ConversationMessage[]>([])
   const setActiveConversationMessages = useCallback(
     (update: SetStateAction<ConversationMessage[]>) => {
       const next =
@@ -280,6 +281,7 @@ export const AIConversationProvider: React.FC<{
       messages: ConversationMessage[],
     ) => {
       activeMessagesConversationIdRef.current = conversationId
+      savedMessagesRef.current = messages
       setActiveConversationMessages(messages)
     },
     [setActiveConversationMessages],
@@ -326,23 +328,43 @@ export const AIConversationProvider: React.FC<{
     [],
   )
 
+  // Stop can be followed by another send or a switch before its save finishes.
+  // Each save from this drawer must use the previous one's committed revision.
+  const savingMessages = useRef(Promise.resolve())
   const persistMessages = useCallback(
-    async (conversationId: ConversationId, updateTimestamp: boolean = true) => {
-      if (conversationId !== activeMessagesConversationIdRef.current) {
-        return
-      }
-      try {
-        await aiConversationStore.saveMessages(
-          conversationId,
-          activeConversationMessagesRef.current,
-          updateTimestamp ? { updatedAt: Date.now() } : undefined,
-        )
-      } catch (e) {
-        console.error("Failed to persist messages:", e)
-        toast.error("Failed to save conversation")
-      }
+    (conversationId: ConversationId, updateTimestamp = true) => {
+      savingMessages.current = savingMessages.current.then(async () => {
+        if (conversationId !== activeMessagesConversationIdRef.current) return
+        const messages = activeConversationMessagesRef.current
+        const basedOn = savedMessagesRef.current
+        if (messages === basedOn && !messages.length) return
+        try {
+          const saved = await aiConversationStore.saveMessages(
+            conversationId,
+            messages,
+            messages === basedOn
+              ? undefined
+              : { basedOn, ...(updateTimestamp && { updatedAt: Date.now() }) },
+          )
+          if (!saved || savedMessagesRef.current !== basedOn) return
+          if (saved !== messages) {
+            // Include edits that arrived while merging another tab's work.
+            const current = activeConversationMessagesRef.current
+            setActiveConversationMessages(
+              current === messages
+                ? saved
+                : mergeMessages(messages, current, saved),
+            )
+          }
+          savedMessagesRef.current = saved
+        } catch (e) {
+          console.error("Failed to persist messages:", e)
+          toast.error("Failed to save conversation")
+        }
+      })
+      return savingMessages.current
     },
-    [],
+    [setActiveConversationMessages],
   )
 
   const persistFirstNotebookMessage = useCallback(
@@ -350,13 +372,18 @@ export const AIConversationProvider: React.FC<{
       if (conversationId !== activeMessagesConversationIdRef.current)
         return false
       try {
+        const first: [ConversationMessage] = [message]
         const saved = await aiConversationStore.saveFirstNotebookMessage(
           conversationId,
-          message,
+          first,
         )
-        return (
-          saved && conversationId === activeMessagesConversationIdRef.current
+        if (
+          !saved ||
+          conversationId !== activeMessagesConversationIdRef.current
         )
+          return false
+        savedMessagesRef.current = first
+        return true
       } catch {
         toast.error("Failed to save conversation")
         return false
@@ -674,10 +701,12 @@ export const AIConversationProvider: React.FC<{
         return
       }
       try {
-        const saved = await aiConversationStore.getMessages(conversationId)
+        const saved = await aiConversationStore.openMessages(conversationId)
         // The chat was deleted, or Retry replaced the turn.
         if (!saved.some((message) => message.id === anchorMessageId)) return
-        await aiConversationStore.saveMessages(conversationId, mark(saved))
+        await aiConversationStore.saveMessages(conversationId, mark(saved), {
+          basedOn: saved,
+        })
       } catch (e) {
         console.error("Failed to save the agent's history mark:", e)
       }
@@ -813,9 +842,15 @@ export const AIConversationProvider: React.FC<{
           }
         }
 
-        if (!loadMessages || conversationId !== prevId) {
+        // A closed drawer can still own a turn. Refresh only a clean snapshot
+        // and only if it stays clean while we check storage.
+        const reopening = loadMessages && prevId === conversationId
+        if (!reopening || outgoing === savedMessagesRef.current) {
           const messages = loadMessages
-            ? await aiConversationStore.getMessages(conversationId)
+            ? await aiConversationStore.openMessages(
+                conversationId,
+                reopening ? outgoing : undefined,
+              )
             : []
           // The bridge can acknowledge a stopped prompt during either await.
           // Save its history mark before replacing the outgoing transcript.
@@ -827,7 +862,12 @@ export const AIConversationProvider: React.FC<{
             outgoing = activeConversationMessagesRef.current
             await persistMessages(prevId, false)
           }
-          showConversationMessages(conversationId, messages)
+          if (
+            !reopening ||
+            (outgoing === activeConversationMessagesRef.current &&
+              outgoing === savedMessagesRef.current)
+          )
+            showConversationMessages(conversationId, messages)
         }
 
         activeConversationIdRef.current = conversationId
@@ -986,7 +1026,7 @@ export const AIConversationProvider: React.FC<{
 
       if (activeConversationId === conversationId) {
         if (fallbackId) {
-          const msgs = await aiConversationStore.getMessages(fallbackId)
+          const msgs = await aiConversationStore.openMessages(fallbackId)
           showConversationMessages(fallbackId, msgs)
         } else {
           showConversationMessages(null, [])

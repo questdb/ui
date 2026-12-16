@@ -81,6 +81,8 @@ export type AIConversation = {
   id: ConversationId
   conversationName: string
   messages: ConversationMessage[]
+  // Changes only when a transcript (including its payloads) is saved.
+  messagesRevision?: string
   updatedAt: number
   tableId?: number
   bufferId?: number
