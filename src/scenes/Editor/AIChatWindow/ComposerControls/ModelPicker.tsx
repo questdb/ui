@@ -432,8 +432,6 @@ export const ModelPicker = ({
       moveHighlight(event.key === "ArrowDown" ? 1 : -1)
     } else if (event.key === "Enter") {
       event.preventDefault()
-      // The editor accepts a pending SQL diff on Ctrl/Cmd+Enter.
-      event.stopPropagation()
       const item =
         navItems.find((candidate) => candidate.key === highlighted) ??
         navItems.find((candidate) => candidate.kind === "option")

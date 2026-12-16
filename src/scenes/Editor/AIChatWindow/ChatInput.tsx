@@ -828,8 +828,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        // The editor accepts a pending diff with the same keys.
-        e.stopPropagation()
         steer()
       } else if (e.key === "Enter" && !e.shiftKey) {
         // Enter without Shift -> send message
@@ -915,7 +913,17 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     }, [question?.requestId])
 
     return (
-      <InputContainer ref={inputContainerRef} $hasQuestion={Boolean(question)}>
+      <InputContainer
+        ref={inputContainerRef}
+        $hasQuestion={Boolean(question)}
+        onKeyDown={(event) => {
+          // Keep Enter handled by the composer, its questions or a portalled
+          // picker out of the editor's window shortcuts.
+          if (event.key === "Enter" && event.defaultPrevented) {
+            event.stopPropagation()
+          }
+        }}
+      >
         {question?.url != null && localAgent ? (
           <LinkRequestCard
             key={question.requestId}

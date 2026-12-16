@@ -4,13 +4,17 @@ import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
+  editorAdapter,
   fixtures,
   getByHook,
   openChat,
   queryByHook,
   renderChat,
+  seedChat,
   sendMessage,
 } from "./support/chatHarness"
+import Editor from "../../../src/scenes/Editor"
+import { fallbackBuffer } from "../../../src/store/buffers"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { AIStatusIndicator } from "../../../src/components/AIStatusIndicator"
@@ -25,6 +29,15 @@ import type {
   AgentQuestionField,
 } from "../../../src/utils/localAgent/protocol"
 import type { MCPBridgeClient } from "../../../src/utils/mcp/MCPBridgeClient"
+
+// The editor's chart library reads the pixel ratio at import time.
+vi.hoisted(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+})
 
 const bridge = vi.hoisted(() => ({ channel: null as LocalAgentChannel | null }))
 vi.mock("../../../src/utils/localAgent/LocalAgentContext", async (load) => {
@@ -226,6 +239,122 @@ it.each([
       await openChat()
       await waitFor(() => expectVisibleTranscript(true))
       expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+    }
+  },
+)
+
+it.each(["Control", "Meta"])(
+  "advances text and custom answers with %s+Enter without accepting pending SQL",
+  async (modifier) => {
+    // Given a follow-up question alongside the earlier suggestion's diff
+    const sql = "SELECT 42;"
+    const chat = await seedChat("Query", {
+      currentSQL: sql,
+      messages: [
+        {
+          id: "suggestion",
+          role: "assistant",
+          content: "Try this.",
+          sql,
+          previousSQL: "",
+          timestamp: Date.now(),
+        },
+      ],
+    })
+    const addBuffer = vi.fn(() => Promise.resolve(fallbackBuffer))
+    editorAdapter.overrides = {
+      addBuffer,
+      activeBuffer: {
+        id: 42,
+        label: "AI Suggestion",
+        position: 0,
+        value: "",
+        isPreviewBuffer: true,
+        previewContent: {
+          type: "diff",
+          original: "",
+          modified: sql,
+          conversationId: chat.id,
+        },
+      },
+    }
+    const { sent, deliver, dispose } = mockAgent()
+    try {
+      renderChat("openai", <Editor />, localAgentSettings)
+      await openChat()
+      await sendMessage("Choose a display style")
+      const prompt = sent.find((message) => message.type === "agent_prompt")
+      if (!prompt) throw new Error("Expected a local agent prompt")
+      const { v, conversationId, turnId } = prompt
+      act(() =>
+        deliver({
+          v,
+          conversationId,
+          type: "agent_question",
+          requestId: "request-1",
+          message: "Display preferences",
+          fields: [
+            {
+              id: "label",
+              kind: "text",
+              title: null,
+              prompt: "What label?",
+              required: true,
+            },
+            { ...choice, otherFieldId: "custom" },
+          ],
+        }),
+      )
+      expect(getByHook("diff-accept-button")).toBeEnabled()
+
+      // When the same shortcut advances both kinds of question input
+      const shortcut = `{${modifier}>}{Enter}{/${modifier}}`
+      await userEvent.type(
+        screen.getByRole("textbox", { name: "What label?" }),
+        "Trades",
+      )
+      await userEvent.keyboard(shortcut)
+      expect(addBuffer).not.toHaveBeenCalled()
+      await userEvent.click(
+        screen.getByRole("radio", { name: "Type your own answer" }),
+      )
+      await userEvent.type(
+        screen.getByRole("textbox", { name: "Your own answer" }),
+        "Wide",
+      )
+      await userEvent.keyboard(shortcut)
+
+      // Then both drafts reach review, leaving the diff undecided
+      expect(
+        screen.getByRole("button", { name: "What label? Trades" }),
+      ).toBeVisible()
+      expect(
+        screen.getByRole("button", { name: "Which display style? Wide" }),
+      ).toBeVisible()
+      expect(getByHook("chat-question-send")).toBeEnabled()
+      expect(
+        sent.some((message) => message.type === "agent_question_answer"),
+      ).toBe(false)
+      expect(addBuffer).not.toHaveBeenCalled()
+      expect(getByHook("diff-accept-button")).toBeEnabled()
+      expect(getByHook("diff-reject-button")).toBeEnabled()
+
+      // The editor still accepts an unclaimed press of the same shortcut.
+      act(() =>
+        deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await userEvent.click(getByHook("diff-editor-container"))
+      await userEvent.keyboard(shortcut)
+      expect(addBuffer).toHaveBeenCalledWith({ value: sql })
+      await waitFor(() => expect(queryByHook("diff-accept-button")).toBeNull())
     } finally {
       dispose()
     }
