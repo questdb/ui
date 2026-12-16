@@ -3,6 +3,7 @@ import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { bridgeTools } from "../../../src/utils/tools/tools"
 import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
 import {
   createModelToolsClient,
@@ -13,6 +14,7 @@ import {
   __resetNotebookAIBridgeForTests,
   emitUserAction,
   getBufferActionSeq,
+  registerWorkspace,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
@@ -47,6 +49,7 @@ import {
 import { Client } from "../../../src/utils/questdb/client"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
+import { textOf } from "../../../src/utils/mcp/types"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
@@ -54,6 +57,7 @@ import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellS
 import { cancelledBeforeLaunchSummary } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -3069,6 +3073,116 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(res.is_error).toBeUndefined()
     expect(cellById(live.state, "c")?.value).toBe("SELECT 2")
   })
+
+  it.each(
+    bridgeTools
+      .filter((tool) => tool.createsNotebook)
+      .flatMap(({ name }) =>
+        ["agent", "API"].flatMap((surface) =>
+          ["during", "after"].map((when) => ({ name, surface, when })),
+        ),
+      ),
+  )(
+    "$surface protects a cell saved $when $name until an explicit read",
+    async ({ name, surface, when }) => {
+      // Given a published tab whose creation still has to finish (chat binding
+      // for a new notebook, or the workspace returning a duplicate)
+      const book = { bufferId: 2, label: "Notebook" }
+      await seedNotebookBuffer(2, { cells: [] })
+      const keep = cell("user", "Keep me", { type: "markdown" })
+      const edit = async () => {
+        emitUserAction({
+          kind: "user_added_cell",
+          bufferId: 2,
+          cellId: keep.id,
+        })
+        await seedNotebookBuffer(2, { cells: [keep] })
+      }
+      const finish = async () => {
+        if (when === "during") await edit()
+      }
+      registerWorkspace({
+        ...makeClient(),
+        createNotebook: () => Promise.resolve(book),
+        duplicateNotebook: async () => {
+          await finish()
+          return book
+        },
+      })
+      const client = createModelToolsClient(new Client(), [], {
+        conversationId: "chat",
+        bindNotebook: finish,
+      })
+      const freshness = createNotebookFreshness([[1, getBufferActionSeq(1)]])
+      const call = async (tool: string, args: Record<string, unknown>) => {
+        if (surface === "API") {
+          const result = await dispatchTool(
+            tool,
+            args,
+            client,
+            noopStatus,
+            ALL_GRANTED,
+            dqlValidator,
+            undefined,
+            { notebookFreshness: freshness },
+          )
+          return result.content
+        }
+        const result = await dispatchMCPTool(
+          {
+            v: EXPECTED_MCP_VERSION,
+            type: "tool_call",
+            requestId: tool,
+            name: tool,
+            arguments: args,
+            deadlineMs: null,
+          },
+          {
+            modelToolsClient: client,
+            freshness,
+            validateSql: dqlValidator,
+            permissions: { get: () => ALL_GRANTED, consumeDirty: () => false },
+            metaToolContext: {
+              getActiveBufferId: () => null,
+              getWorkspace: () => null,
+              getDigest: () => null,
+            },
+          },
+        )
+        return textOf(result.content[0])
+      }
+
+      // When the agent tries to populate the notebook without seeing the edit
+      const created = await call(
+        name,
+        name === "create_notebook" ? { label: book.label } : { buffer_id: 1 },
+      )
+      expect(JSON.parse(created)).toMatchObject(book)
+      if (when === "after") await edit()
+      const replacement = { type: "markdown", value: "New" }
+      const apply = await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [replacement],
+      })
+      const saved = async () =>
+        (await db.buffers.get(2))?.notebookViewState?.cells
+
+      // Then the saved cell survives; a full read lets the agent edit again
+      expect(apply).toContain("STATE_STALE")
+      expect(await saved()).toEqual([keep])
+      expect(await call("get_notebook_state", { buffer_id: 2 })).toContain(
+        "Keep me",
+      )
+      await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [{ id: keep.id, preserve_value: true }, replacement],
+      })
+      expect((await saved())?.map(({ value }) => value)).toEqual([
+        "Keep me",
+        "New",
+      ])
+    },
+  )
 
   it("get_notebook_state records the PRE-read baseline: an edit during the read keeps the buffer stale", async () => {
     // Given a read that races a user edit (the snapshot may predate the edit)

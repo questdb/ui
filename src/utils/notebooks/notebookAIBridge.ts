@@ -112,8 +112,10 @@ const bumpBufferSeq = (bufferId: number): void => {
   bufferActionSeq.set(bufferId, seqTick)
 }
 
+export const INITIAL_BUFFER_ACTION_SEQ = 0
+
 export const getBufferActionSeq = (bufferId: number): number =>
-  bufferActionSeq.get(bufferId) ?? 0
+  bufferActionSeq.get(bufferId) ?? INITIAL_BUFFER_ACTION_SEQ
 
 // bufferId is the mounted notebook's buffer (always the active tab).
 export const signalUserEdit = (bufferId: number): void => {

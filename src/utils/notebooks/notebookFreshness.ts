@@ -1,4 +1,7 @@
-import { getBufferActionSeq } from "./notebookAIBridge"
+import {
+  getBufferActionSeq,
+  INITIAL_BUFFER_ACTION_SEQ,
+} from "./notebookAIBridge"
 
 // One home for the "has the user edited this buffer since the agent last read
 // it?" gate. A buffer's action seq advances only on user edits (see
@@ -20,6 +23,17 @@ export type NotebookFreshness = {
 
 export const captureReadSeq = (bufferId: number): number =>
   getBufferActionSeq(bufferId)
+
+// Create and duplicate describe only the initial tab. The user can edit it
+// before chat binding finishes, and a separate read can already have arrived.
+export const recordNotebookCreation = (
+  freshness: NotebookFreshness | undefined,
+  bufferId: number,
+  readAtGeneration?: number,
+): void => {
+  if (!freshness || freshness.getReadSeq(bufferId) !== undefined) return
+  freshness.recordRead(bufferId, INITIAL_BUFFER_ACTION_SEQ, readAtGeneration)
+}
 
 export const createNotebookFreshness = (
   seed?: Iterable<readonly [number, number]>,

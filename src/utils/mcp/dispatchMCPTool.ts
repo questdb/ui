@@ -31,9 +31,9 @@ import {
   isMcpMetaToolName,
   requiresFreshNotebookRead,
 } from "../tools/tools"
-import { getBufferActionSeq } from "../notebooks/notebookAIBridge"
 import {
   captureReadSeq,
+  recordNotebookCreation,
   type NotebookFreshness,
 } from "../notebooks/notebookFreshness"
 
@@ -289,11 +289,7 @@ const dispatchInner = async (
     } else if (createsNotebook(call.name)) {
       const created = createdBufferIdOf(out.content)
       if (created !== null) {
-        ctx.freshness.recordRead(
-          created,
-          getBufferActionSeq(created),
-          readGeneration,
-        )
+        recordNotebookCreation(ctx.freshness, created, readGeneration)
       }
     }
   }

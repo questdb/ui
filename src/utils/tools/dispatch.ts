@@ -144,6 +144,7 @@ import { toolArgumentsError } from "./toolArguments"
 import {
   captureReadSeq,
   NotebookStateChangedError,
+  recordNotebookCreation,
 } from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
@@ -697,10 +698,7 @@ const dispatchToolInner = async (
         setStatus(AIOperationStatus.BuildingNotebook, { label })
         return routeNotebookTool(async () => {
           const res = await modelToolsClient.createNotebook(label, signal)
-          toolContext?.notebookFreshness?.recordRead(
-            res.bufferId,
-            getBufferActionSeq(res.bufferId),
-          )
+          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
           return {
             ...res,
             hint: "Created in the background — the tab was not switched. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
@@ -733,10 +731,7 @@ const dispatchToolInner = async (
             buffer_id,
             signal,
           )
-          toolContext?.notebookFreshness?.recordRead(
-            res.bufferId,
-            getBufferActionSeq(res.bufferId),
-          )
+          recordNotebookCreation(toolContext?.notebookFreshness, res.bufferId)
           return {
             ...res,
             hint: "Duplicated in the background — the tab was not switched. Run history is preserved; matching saved result snapshots copy best-effort in the background and hydrate when opened. The user is notified and can open it. Only call activate_notebook if they explicitly ask to be taken there.",
