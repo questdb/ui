@@ -10,12 +10,18 @@ import {
   fixtures,
   getAllByHook,
   getByHook,
+  installFakeSqlEditor,
   openChat,
   renderChat,
   seedChat,
   sendMessage,
 } from "./support/chatHarness"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
+import {
+  useEditor,
+  type EditorContext,
+} from "../../../src/providers/EditorProvider"
+import { bufferStore } from "../../../src/store/buffers"
 import { LocalAgentChatLauncher } from "../../../src/scenes/Layout/LocalAgentChatLauncher"
 import Editor from "../../../src/scenes/Editor"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
@@ -219,18 +225,39 @@ it.each([
   ["accept", "reject", "Accepted", "SELECT 42"],
   ["accept", "Escape", "Accepted", "SELECT 42"],
   ["reject", "accept", "Rejected", "SELECT 10"],
+  ["accept", "concurrent accept", "Accepted", "SELECT 42"],
 ] as const)(
-  "keeps the first %s over a stale %s in the drawer and the next agent prompt",
+  "keeps the first %s over a competing %s in the editor, drawer and next agent prompt",
   async (first, stale, status, currentSQL) => {
     // Given two drawers with the same pending SQL suggestion
     const buffer = { id: 42, label: "Query", value: "SELECT 10", position: 0 }
-    editorAdapter.overrides = {
-      buffers: [buffer],
-      activeBuffer: buffer,
-      applyAISQLChange: ({ newSQL }) => ({
-        success: true,
-        finalQueryKey: createQueryKey(newSQL, 0),
-      }),
+    await db.buffers.put(buffer)
+    await bufferStore.setActiveId(buffer.id)
+    const mount = async (preview = false) => {
+      let editor!: EditorContext
+      let actions!: ReturnType<typeof useAIConversationActions>
+      const Capture = () => {
+        editor = useEditor()
+        actions = useAIConversationActions()
+        return preview ? <Editor /> : null
+      }
+      const drawer = renderChat("openai", <Capture />, undefined, {
+        withEditor: true,
+      })
+      await waitFor(() =>
+        expect(editor?.activeBuffer.id).toBe(preview ? 43 : buffer.id),
+      )
+      const model = installFakeSqlEditor(editor, {
+        shownText: buffer.value,
+        tabOf: () => buffer.label,
+      })
+      await openChat()
+      return {
+        ...drawer,
+        ...model,
+        actions: () => actions,
+        editorRef: editor.editorRef,
+      }
     }
     const chat = await seedChat("SQL refinement", {
       bufferId: buffer.id,
@@ -244,8 +271,7 @@ it.each([
       }),
       fixtures.createFinalResponse("openai", "Try this."),
     ])
-    const original = renderChat()
-    await openChat()
+    const original = await mount()
     await sendMessage("Select 42")
     await waitFor(async () =>
       expect(
@@ -253,26 +279,75 @@ it.each([
       ).toBe("Try this."),
     )
     if (stale === "Escape") {
-      editorAdapter.overrides.activeBuffer = {
-        ...buffer,
-        id: 43,
-        isPreviewBuffer: true,
-        previewContent: {
-          type: "diff",
-          original: buffer.value,
-          modified: "SELECT 42;",
-          conversationId: chat.id,
-        },
-      }
+      editorAdapter.wrap = ({ editorRef }) =>
+        editorRef === original.editorRef
+          ? {}
+          : {
+              activeBuffer: {
+                ...buffer,
+                id: 43,
+                isPreviewBuffer: true,
+                previewContent: {
+                  type: "diff",
+                  original: buffer.value,
+                  modified: "SELECT 42;",
+                  conversationId: chat.id,
+                },
+              },
+            }
     }
-    const other = renderChat("openai", stale === "Escape" && <Editor />)
-    await openChat()
-    await waitFor(() =>
-      expect(getAllByHook("message-action-reject")).toHaveLength(2),
-    )
+    const other = await mount(stale === "Escape")
+    await waitFor(() => {
+      expect(getAllByHook("message-action-reject")).toHaveLength(2)
+      expect(other.actions().getConversationMeta(chat.id)?.bufferId).toBe(
+        buffer.id,
+      )
+    })
 
-    // When the other drawer makes the opposite decision after the first save
-    await userEvent.click(getAllByHook(`message-action-${first}`)[0])
+    const pending = await aiConversationStore.getMessages(chat.id)
+    const params = {
+      conversationId: chat.id,
+      messageId: pending.find(
+        (message) => message.role === "assistant" && message.sql,
+      )!.id,
+    }
+    // Both a missing editor and a newer edit must leave the decision available.
+    if (stale === "reject") {
+      const editor = other.editorRef.current!
+      other.editorRef.current = null
+      await act(async () => {
+        expect(await other.actions().acceptSuggestion(params)).toBe(false)
+        other.editorRef.current = editor
+        const accepting = other.actions().acceptSuggestion(params)
+        editor.executeEdits("typing", [
+          {
+            range: {
+              startLineNumber: 1,
+              startColumn: 10,
+              endLineNumber: 1,
+              endColumn: 10,
+            },
+            text: "0",
+          },
+        ])
+        expect(await accepting).toBe(false)
+      })
+      expect(await aiConversationStore.getMessages(chat.id)).toEqual(pending)
+    }
+
+    // When another drawer tries the same suggestion during or after the first save
+    if (stale === "concurrent accept") {
+      await act(async () => {
+        expect(
+          await Promise.all([
+            original.actions().acceptSuggestion(params),
+            other.actions().acceptSuggestion(params),
+          ]),
+        ).toEqual([true, false])
+      })
+    } else {
+      await userEvent.click(getAllByHook(`message-action-${first}`)[0])
+    }
     await waitFor(async () =>
       expect(
         (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
@@ -283,7 +358,7 @@ it.each([
     if (stale === "Escape") {
       act(() => getByHook("diff-reject-button").focus())
       await userEvent.keyboard("{Escape}")
-    } else {
+    } else if (stale !== "concurrent accept") {
       await userEvent.click(getByHook(`message-action-${stale}`))
     }
 
@@ -292,6 +367,14 @@ it.each([
       expect(await aiConversationStore.getMeta(chat.id)).toEqual(winner)
       expect(getAllByHook("inline-diff-container")[1]).toHaveTextContent(status)
     })
+    expect(original.shownText()).toBe(
+      first === "accept" ? "SELECT 42;" : buffer.value,
+    )
+    expect(messages).toHaveLength(pending.length + 1)
+    expect(other.shownText()).toBe(
+      stale === "reject" ? "SELECT 100" : buffer.value,
+    )
+    expect(other.changes).toEqual(stale === "reject" ? ["edit Query"] : [])
     other.unmount()
     original.unmount()
     db.close()

@@ -7,6 +7,7 @@ import {
   type SplitMessage,
 } from "./messagePayloads"
 import { startsConversationTurn } from "../providers/AIConversationProvider/utils"
+import type { QueryKey } from "../scenes/Editor/Monaco/utils"
 import type {
   AIConversation,
   ConversationMessage,
@@ -44,10 +45,17 @@ const byId = (messages: ConversationMessage[]) =>
   new Map(messages.map((message) => [message.id, message]))
 
 export class MessageConflictError extends Error {}
+export class SuggestionNotApplied extends Error {}
+
+export type AppliedSuggestion = { queryKey: QueryKey; bufferId?: number }
 
 export type SuggestionSQL = {
   currentSQL: string
-} & Pick<ConversationMeta, "bufferId" | "queryKey" | "tableId">
+  tableId?: undefined
+  // Within the write transaction: a synchronous editor change or an IndexedDB
+  // tab insert. Switching tabs and waiting for the editor happen outside it.
+  apply?: () => Promise<AppliedSuggestion | null>
+}
 
 // Apply the local changes to the latest save. A missing message is a deletion
 // only if it was in our base, never if another tab just appended it.
@@ -55,6 +63,7 @@ export const mergeMessages = (
   base: ConversationMessage[],
   local: ConversationMessage[],
   saved: ConversationMessage[],
+  decidingId?: string,
 ) => {
   const original = byId(base)
   const proposed = byId(local)
@@ -65,9 +74,13 @@ export const mergeMessages = (
     if (message === before) continue
     const initial = persistedForm(before)
     const change = persistedForm(message)
-    if (isEqual(change, initial)) continue
     const current = persistedForm(latest.get(id))
-    if (isEqual(current, change)) continue
+    // Even identical decisions would apply the edit and add the note twice.
+    if (
+      id !== decidingId &&
+      (isEqual(change, initial) || isEqual(current, change))
+    )
+      continue
     if (!isEqual(current, initial)) {
       throw new MessageConflictError(
         "The message was also changed in another tab.",
@@ -253,18 +266,23 @@ export const aiConversationStore = {
     options?: {
       basedOn?: ConversationMessage[]
       updatedAt?: number
-      suggestionSQL?: SuggestionSQL
+      suggestionSQL?: SuggestionSQL & { messageId: string }
     },
   ): Promise<ConversationMessage[] | void> {
     if (savedTranscripts.get(messages)?.conversationId === conversationId)
       return
     const revision = crypto.randomUUID()
     const base = options?.basedOn
+    const { messageId, apply, ...sql } = options?.suggestionSQL ?? {}
     const result = await db.transaction(
       "rw",
-      db.ai_conversations,
-      db.ai_conversation_messages,
-      db.ai_message_images,
+      [
+        db.ai_conversations,
+        db.ai_conversation_messages,
+        db.ai_message_images,
+        // An Accept can save the editor buffer or add a tab and its event.
+        ...(apply ? [db.buffers, db.events] : []),
+      ],
       async () => {
         // Check before replacing either the transcript or any of its side rows.
         const meta = await db.ai_conversations.get(conversationId)
@@ -275,17 +293,24 @@ export const aiConversationStore = {
                 base,
                 messages,
                 await aiConversationStore.getMessages(conversationId),
+                messageId,
               )
             : messages
+        // Stage the transcript first. Only its winning writer may edit; a
+        // refused edit aborts the transaction, leaving the suggestion pending.
+        const written = await putMessages(conversationId, next)
+        const target = await apply?.()
+        if (target === null) throw new SuggestionNotApplied()
         await db.ai_conversations.update(conversationId, {
-          ...options?.suggestionSQL,
+          ...sql,
+          ...target,
           hasMessages: next.length > 0,
           messagesRevision: revision,
           ...(options?.updatedAt !== undefined && {
             updatedAt: options.updatedAt,
           }),
         })
-        return { next, written: await putMessages(conversationId, next) }
+        return { next, written }
       },
     )
     if (!result) return

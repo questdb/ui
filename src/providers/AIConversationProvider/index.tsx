@@ -14,6 +14,8 @@ import {
   aiConversationStore,
   mergeMessages,
   MessageConflictError,
+  SuggestionNotApplied,
+  type AppliedSuggestion,
   type SuggestionSQL,
 } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
@@ -61,7 +63,20 @@ type SuggestionDecision = {
   field: "isAccepted" | "isRejected"
   note: string
   sql: SuggestionSQL
+  showNewTab?: () => Promise<void>
 }
+
+const findUnchangedSuggestion = (
+  messages: ConversationMessage[],
+  suggestion: ConversationMessage,
+) =>
+  messages.find(
+    (m) =>
+      m.id === suggestion.id &&
+      m.sql === suggestion.sql &&
+      m.isAccepted === suggestion.isAccepted &&
+      m.isRejected === suggestion.isRejected,
+  )
 
 type AIConversationContextType = {
   conversationMetas: Map<ConversationId, ConversationMeta>
@@ -375,14 +390,8 @@ export const AIConversationProvider: React.FC<{
         let messages = local
         if (decision) {
           const { suggestion, field, note } = decision
-          const target = local.find((m) => m.id === suggestion.id)
-          if (
-            !target ||
-            target.sql !== suggestion.sql ||
-            target.isAccepted !== suggestion.isAccepted ||
-            target.isRejected !== suggestion.isRejected
-          )
-            return false
+          const target = findUnchangedSuggestion(local, suggestion)
+          if (!target) return false
           messages = local.map((m) =>
             m === target ? { ...m, [field]: true } : m,
           )
@@ -408,16 +417,32 @@ export const AIConversationProvider: React.FC<{
               : {
                   basedOn,
                   ...(updateTimestamp && { updatedAt: Date.now() }),
-                  ...(decision && { suggestionSQL: decision.sql }),
+                  ...(decision && {
+                    suggestionSQL: {
+                      messageId: decision.suggestion.id,
+                      ...decision.sql,
+                    },
+                  }),
                 },
           )
         } catch (e) {
+          if (decision && e instanceof SuggestionNotApplied) return false
           if (!decision || !(e instanceof MessageConflictError)) throw e
           // Metadata is live. Refresh the matching transcript too, without
           // replaying the losing decision or dropping unrelated local edits.
           saved = await aiConversationStore.openMessages(conversationId)
           conflict = true
           toast.error(e.message)
+        }
+        // Activate only a committed tab, before announcing Accepted. A display
+        // failure cannot undo the saved edit or leave the drawer on its old base.
+        if (saved && !conflict && decision?.showNewTab) {
+          try {
+            await decision.showNewTab()
+          } catch (error) {
+            console.error("Failed to show the new SQL tab:", error)
+            toast.error("Failed to show the new SQL tab")
+          }
         }
         if (!saved || savedMessagesRef.current !== basedOn) return false
         const base = conflict ? basedOn : local
@@ -1073,21 +1098,14 @@ export const AIConversationProvider: React.FC<{
     applyAISQLChange,
   } = useEditor()
 
-  const applyChangesToNewTab = useCallback(
-    async (normalizedSQL: string) => {
-      const sqlWithSemicolon = normalizeSql(normalizedSQL)
-      const newBuffer = await addBuffer({
-        value: sqlWithSemicolon,
-      })
-      if (!newBuffer) return null
-
+  const showNewTab = useCallback(
+    async (bufferId: number, normalizedSQL: string) => {
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
 
-      // While a script runs, addBuffer opens the tab in the background and
-      // the editor keeps showing the script, which must not be highlighted,
-      // also when the script starts while the new tab settles.
-      const shown = await showBufferForAI(newBuffer.id as number, 200)
+      // While a script runs the new tab stays in the background. Never
+      // highlight the script, even if it starts while the new tab settles.
+      const shown = await showBufferForAI(bufferId, 200)
       const model = shown && editorRef.current?.getModel()
       if (model && editorRef.current) {
         const queryEndOffset = normalizedQuery.length
@@ -1123,13 +1141,8 @@ export const AIConversationProvider: React.FC<{
           }
         }, 2000)
       }
-
-      return {
-        bufferId: newBuffer.id,
-        queryKey: createQueryKey(normalizedQuery, queryStartOffset),
-      }
     },
-    [addBuffer, showBufferForAI, editorRef],
+    [showBufferForAI, editorRef],
   )
 
   const acceptSuggestion = useCallback(
@@ -1144,7 +1157,11 @@ export const AIConversationProvider: React.FC<{
       const message = activeConversationMessagesRef.current.find(
         (m) => m.id === messageId,
       )
-      if (!message || !message.sql) return false
+      if (
+        !message?.sql ||
+        (!reapply && (message.isAccepted || message.isRejected))
+      )
+        return false
 
       const normalizedSQL = normalizeSql(message.sql, false)
 
@@ -1162,28 +1179,60 @@ export const AIConversationProvider: React.FC<{
       )
       if (plan === "wait_for_script") return waitForScript()
 
-      await closePreviewBuffer()
-
       try {
-        let target: { queryKey: QueryKey; bufferId?: number }
-        if (plan === "new_tab") {
-          const created = await applyChangesToNewTab(normalizedSQL)
-          if (!created) return false
-          target = created
-        } else {
+        // The shared editor can switch models or receive a newer local edit
+        // while this drawer waits for the preview, save queue or transaction.
+        let model = editorRef.current?.getModel()
+        let text = model?.getValue()
+        await closePreviewBuffer()
+        if (plan === "switch_then_edit") {
           if (
-            plan === "switch_then_edit" &&
-            (conversationBufferId == null ||
-              !(await showBufferForAI(conversationBufferId)))
+            conversationBufferId == null ||
+            !(await showBufferForAI(conversationBufferId))
           )
             return getTabsDisabled() ? waitForScript() : false
-          const result = applyAISQLChange({
-            newSQL: normalizedSQL,
-            queryKey: meta.queryKey ?? undefined,
-          })
-          if (!result.success || !result.finalQueryKey)
-            return getTabsDisabled() ? waitForScript() : false
-          target = { queryKey: result.finalQueryKey }
+          model = editorRef.current?.getModel()
+          text = model?.getValue()
+        }
+
+        let target: AppliedSuggestion | undefined
+        const apply = async () => {
+          // Retry can replace the suggestion during the write, while a send
+          // that merely appended another turn must not cancel this edit.
+          if (
+            !findUnchangedSuggestion(
+              activeConversationMessagesRef.current,
+              message,
+            )
+          )
+            return null
+          if (plan === "new_tab") {
+            const created = await addBuffer(
+              { value: normalizeSql(normalizedSQL) },
+              { activate: false },
+            )
+            if (created?.id == null) return null
+            target = {
+              bufferId: created.id,
+              queryKey: createQueryKey(normalizedSQL, 0),
+            }
+          } else {
+            if (
+              editorRef.current?.getModel() !== model ||
+              model?.getValue() !== text
+            )
+              return null
+            const result = applyAISQLChange({
+              newSQL: normalizedSQL,
+              queryKey: meta.queryKey,
+            })
+            if (!result.success || !result.finalQueryKey) {
+              if (getTabsDisabled()) waitForScript()
+              return null
+            }
+            target = { queryKey: result.finalQueryKey }
+          }
+          return target
         }
 
         const decision = reapply
@@ -1194,12 +1243,16 @@ export const AIConversationProvider: React.FC<{
           field: "isAccepted",
           note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
           sql: {
-            ...target,
+            apply,
             currentSQL: normalizedSQL,
             ...(meta.tableId != null && { tableId: undefined }),
           },
+          showNewTab: async () => {
+            if (target?.bufferId != null)
+              await showNewTab(target.bufferId, normalizedSQL)
+          },
         })
-        if (!saved) return false
+        if (!saved || !target) return false
         if (target.bufferId != null) {
           dispatch(
             actions.query.moveNotificationNamespace(
@@ -1233,7 +1286,9 @@ export const AIConversationProvider: React.FC<{
       showBufferForAI,
       closePreviewBuffer,
       applyAISQLChange,
-      applyChangesToNewTab,
+      addBuffer,
+      editorRef,
+      showNewTab,
       saveTranscript,
       dispatch,
     ],
@@ -1252,7 +1307,8 @@ export const AIConversationProvider: React.FC<{
       const suggestion = activeConversationMessagesRef.current.find(
         (m) => m.id === messageId,
       )
-      if (!suggestion?.sql) return
+      if (!suggestion?.sql || suggestion.isAccepted || suggestion.isRejected)
+        return
       await saveTranscript(conversationId, true, {
         suggestion,
         field: "isRejected",
