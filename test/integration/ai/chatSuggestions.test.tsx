@@ -10,21 +10,36 @@ import {
   queryByHook,
   gate,
   seedChat,
+  settingsWithRead,
   editorAdapter,
 } from "./support/chatHarness"
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { act, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import Editor from "../../../src/scenes/Editor"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { createQueryKey } from "../../../src/scenes/Editor/Monaco/utils"
 import { db } from "../../../src/store/db"
-import { bufferStore, makeBuffer } from "../../../src/store/buffers"
+import {
+  bufferStore,
+  fallbackBuffer,
+  makeBuffer,
+} from "../../../src/store/buffers"
 import { READ_CONTEXT_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import {
   useEditor,
   type EditorContext,
 } from "../../../src/providers/EditorProvider"
+
+// The editor's chart library reads the pixel ratio at import time.
+vi.hoisted(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+})
 
 const suggestion = (
   provider: "openai" | "anthropic",
@@ -348,6 +363,64 @@ it.each(["restricted", "granted"] as const)(
       expect(input).not.toContain(note)
       expect(input).toContain(READ_CONTEXT_WITHHELD)
     }
+  },
+)
+
+it.each(["Control", "Meta"])(
+  "chooses a model with %s+Enter without accepting the pending SQL preview",
+  async (modifier) => {
+    // Given the editor showing a pending diff from a chat bound to no tab
+    const sql = "SELECT 42;"
+    const chat = await seedChat("Query", {
+      currentSQL: sql,
+      messages: [
+        {
+          id: "suggestion",
+          role: "assistant",
+          content: "Here it is.",
+          sql,
+          previousSQL: "",
+          timestamp: Date.now(),
+        },
+      ],
+    })
+    const addBuffer = vi.fn(() => Promise.resolve(fallbackBuffer))
+    editorAdapter.overrides = {
+      addBuffer,
+      activeBuffer: {
+        id: 42,
+        label: "AI Suggestion",
+        position: 0,
+        value: "",
+        isPreviewBuffer: true,
+        previewContent: {
+          type: "diff",
+          original: "",
+          modified: sql,
+          conversationId: chat.id,
+        },
+      },
+    }
+    const settings = settingsWithRead()
+    Object.assign(settings.providers, settingsWithRead("anthropic").providers)
+    renderChat("openai", <Editor />, settings)
+    await openChat()
+    await waitFor(() => expect(getByHook("diff-accept-button")).toBeEnabled())
+
+    // When the user confirms a model in the focused search field
+    await userEvent.click(getByHook("chat-model-picker"))
+    const search = screen.getByRole("combobox", { name: "Search models" })
+    await userEvent.type(search, "Claude Sonnet 4.5")
+    expect(search).toHaveFocus()
+    await userEvent.keyboard(`{${modifier}>}{Enter}{/${modifier}}`)
+
+    // Then only the model changes; the editor still awaits a decision
+    expect(getByHook("chat-model-picker")).toHaveTextContent(
+      "Claude Sonnet 4.5",
+    )
+    expect(addBuffer).not.toHaveBeenCalled()
+    expect(getByHook("diff-accept-button")).toBeEnabled()
+    expect(getByHook("diff-reject-button")).toBeEnabled()
   },
 )
 
