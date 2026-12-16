@@ -56,6 +56,7 @@ import {
   StoreShape,
   TelemetryAction,
   TelemetryAT,
+  TelemetryConfigShape,
 } from "../../types"
 import { fromFetch } from "../../utils/fromFetch"
 import * as QuestDB from "../../utils/questdb"
@@ -80,6 +81,7 @@ const MAX_RETRIES = 5
 const RETRY_BASE_DELAY_MS = 1000
 const RETRY_MAX_DELAY_MS = 30000
 const TELEMETRY_INTERVAL_MS = 36e5
+const METADATA_INTERVAL_MS = 24 * TELEMETRY_INTERVAL_MS
 
 export const getServerInfo: Epic<StoreAction, TelemetryAction, StoreShape> = (
   action$,
@@ -151,20 +153,40 @@ const sendUsage = (
     }),
   )
 
+const sendMetadata = (config: TelemetryConfigShape) =>
+  defer(() => sendServerInfoTelemetry(config)).pipe(
+    tap((sent) => {
+      if (sent) reportTelemetryDelivered(quest)
+    }),
+    catchError(() => EMPTY),
+    ignoreElements(),
+  )
+
 const usageLoop = () => {
   // Reuse the name only within this enabled session. Failed lookups retry next hour.
   const walTable$ = defer(() => readWalTable(quest)).pipe(shareReplay(1))
+  // The server skips its daily metadata upload while this page reports
+  // deliveries. metadata$ uploads metadata when this loop starts.
+  let metadataSentAt = Date.now()
+  const dailyMetadata = (config: TelemetryConfigShape) => {
+    if (Date.now() - metadataSentAt < METADATA_INTERVAL_MS) return EMPTY
+    metadataSentAt = Date.now()
+    return sendMetadata(config)
+  }
   return defer(() => readTelemetryConfig(quest)).pipe(
     switchMap((config) => {
       if (!config) return EMPTY
       if (!config.enabled) return of(false)
-      return forkJoin([getTelemetryTimestamp(config), walTable$]).pipe(
-        switchMap(([since, walTable]) => readBatch(quest, walTable, since)),
-        switchMap((batch) => {
-          // Only a verified empty check or a successful upload reports delivery.
-          if (!batch) return EMPTY
-          return batch.dataset.length ? sendUsage(config.id, batch) : of(true)
-        }),
+      return merge(
+        dailyMetadata(config),
+        forkJoin([getTelemetryTimestamp(config), walTable$]).pipe(
+          switchMap(([since, walTable]) => readBatch(quest, walTable, since)),
+          switchMap((batch) => {
+            // Only a verified empty check or a successful upload reports delivery.
+            if (!batch) return EMPTY
+            return batch.dataset.length ? sendUsage(config.id, batch) : of(true)
+          }),
+        ),
       )
     }),
     catchError((error: unknown) =>
@@ -193,13 +215,9 @@ export const startTelemetry: Epic<StoreAction, TelemetryAction, StoreShape> = (
   // still in flight. Report both successes, but keep only one usage loop.
   const metadata$ = config$.pipe(
     mergeMap((config) =>
-      from(sendServerInfoTelemetry(config)).pipe(
+      sendMetadata(config).pipe(
         takeUntil(sessionEnded$),
         takeUntil(config$.pipe(filter((next) => next.id !== config.id))),
-        tap((sent) => {
-          if (sent) reportTelemetryDelivered(quest)
-        }),
-        catchError(() => EMPTY),
       ),
     ),
   )

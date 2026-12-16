@@ -322,6 +322,21 @@ describe("startTelemetry", () => {
     expect(mockReport).toHaveBeenCalledOnce()
   })
 
+  it("uploads metadata once a day while its hourly reports pause the server's uploads", async () => {
+    // Given
+    const metadataUploads = () =>
+      requests.filter((path) => path === "/add-ent").length
+    // When
+    start()
+    await advance(24 * HOUR - 1)
+    const beforeOneDay = metadataUploads()
+    await advance(1)
+    const afterOneDay = metadataUploads()
+    await advance(24 * HOUR - 1)
+    // Then
+    expect([beforeOneDay, afterOneDay, metadataUploads()]).toEqual([1, 2, 2])
+  })
+
   it("skips an invalid WAL prefix and retries its lookup on the next check", async () => {
     // Given
     mockQuery
