@@ -190,17 +190,21 @@ export type CommitOutcome = "committed" | "archived" | "deleted"
 export const commitView = async (
   bufferId: number,
   parts: ViewParts,
+  signal?: AbortSignal,
 ): Promise<CommitOutcome> => {
   const outcome = await db.transaction(
     "rw",
     db.buffers,
     async (): Promise<CommitOutcome> => {
       const buffer = await bufferStore.getById(bufferId)
+      signal?.throwIfAborted()
       if (!buffer) return "deleted"
       if (buffer.archived) return "archived"
-      const updated = await bufferStore.update(bufferId, {
-        notebookViewState: buildPersistPayload(parts),
-      })
+      const updated = await bufferStore.update(
+        bufferId,
+        { notebookViewState: buildPersistPayload(parts) },
+        signal,
+      )
       return updated === 0 ? "deleted" : "committed"
     },
   )

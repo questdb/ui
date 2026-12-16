@@ -485,7 +485,7 @@ export const createDexieNotebookController = (
         const out = await produce(parts)
         requireActive()
         if (out.parts === parts) return { result: out.result, changed: false }
-        const commit = await commitView(bufferId, out.parts)
+        const commit = await commitView(bufferId, out.parts, signal)
         if (commit === "deleted") {
           throw notebookGone(bufferId)
         }

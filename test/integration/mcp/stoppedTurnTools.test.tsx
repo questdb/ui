@@ -7,9 +7,10 @@ import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
 import { editorAdapter, fixtures, gate } from "../ai/support/chatHarness"
+import Dexie from "dexie"
 import { EditorProvider } from "../../../src/providers/EditorProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
-import { bufferStore } from "../../../src/store/buffers"
+import { bufferStore, type Buffer } from "../../../src/store/buffers"
 import { darkTheme } from "../../../src/theme"
 import { Button } from "../../../src/components/Button"
 import { TooltipProvider } from "../../../src/components/Tooltip"
@@ -31,6 +32,7 @@ import {
   type NotebookController,
 } from "../../../src/utils/notebooks/notebookController"
 import type { ViewParts } from "../../../src/utils/notebooks/notebookDexieView"
+import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import {
   emitUserAction,
   getBufferActionSeq,
@@ -585,7 +587,21 @@ const startStoppableTurn = (
         result: { outcome: "completed", stopReason: "cancelled", usage: null },
       })
     })
-  return { stop: () => stop.abort(), end }
+  // A stopped call sends no result. Wait for the dispatch itself to settle.
+  const run = (
+    name: string,
+    requestId: string,
+    args: Record<string, unknown>,
+  ) =>
+    act(async () => {
+      const dispatch = vi.mocked(dispatchMCPTool)
+      const next = dispatch.mock.calls.length
+      socket.receive(callOf(name, requestId, args))
+      const call = dispatch.mock.results[next]
+      if (call?.type !== "return") throw new Error(`${name} did not dispatch`)
+      await call.value
+    })
+  return { stop: () => stop.abort(), end, run }
 }
 
 describe.each(bridgeTools.map(({ name }) => name))(
@@ -779,6 +795,96 @@ it.each(tabRemovals)(
   },
 )
 
+const backgroundNotebook = {
+  id: 2,
+  label: "Background",
+  value: "",
+  position: 1,
+  notebookViewState: {
+    cells: [
+      { id: "note", position: 0, type: "markdown" as const, value: "Keep" },
+    ],
+  },
+}
+
+const connectWithTab = async (target: Buffer) => {
+  await db.buffers.clear()
+  await db.buffers.bulkAdd([
+    { id: 1, label: "Script", value: "SELECT 1", position: 0 },
+    target,
+  ])
+  await bufferStore.setActiveId(1)
+  return connectLocalAgent(true)
+}
+
+it.each([
+  ["lookup", false],
+  ["transaction", false],
+  ["preparing", false],
+  ["committed", true],
+  ["uninterrupted", true],
+] as const)(
+  "only saves and announces a background add_cell that beats Stop (%s)",
+  async (stage, saved) => {
+    // Given an agent that has read a background notebook
+    const socket = await connectWithTab(backgroundNotebook)
+    const turn = startStoppableTurn(socket)
+    const target = { buffer_id: backgroundNotebook.id }
+    await turn.run("get_notebook_state", "read", target)
+    expect(resultOf(socket, "read")?.isError).toBe(false)
+
+    // When Stop precedes release of the initial or transaction lookup,
+    // interrupts update's own read, or lands when the transaction commits
+    const { getById, update } = bufferStore
+    vi.spyOn(bufferStore, "getById").mockImplementation((id) => {
+      const tx = Dexie.currentTransaction
+      const pending = getById(id)
+      if (id !== target.buffer_id) return pending
+      if (stage === "committed") tx?.on("complete", turn.stop)
+      if (stage !== (tx ? "transaction" : "lookup")) return pending
+      return pending.then((row) => {
+        turn.stop()
+        return row
+      })
+    })
+    const write = vi.spyOn(bufferStore, "update")
+    if (stage === "preparing") {
+      write.mockImplementationOnce((...args) => {
+        const pending = update(...args)
+        turn.stop()
+        return pending
+      })
+    }
+    const edit = vi.fn()
+    const off = onAgentEdit(edit)
+    try {
+      await turn.run("add_cell", "add", {
+        ...target,
+        sql: "Added",
+        type: "markdown",
+        run: false,
+      })
+    } finally {
+      off()
+    }
+
+    // Then even a stopped call finishes bookkeeping once its write commits
+    const interrupted = stage !== "uninterrupted"
+    expect(socket.frames.some((f) => f.type === "agent_cancel")).toBe(
+      interrupted,
+    )
+    if (interrupted) expect(resultOf(socket, "add")).toBeUndefined()
+    else expect(resultOf(socket, "add")?.isError).toBe(false)
+    if (stage === "lookup" || stage === "transaction")
+      expect(write).not.toHaveBeenCalled()
+    const row = await db.buffers.get(target.buffer_id)
+    expect(row?.notebookViewState?.cells.map((c) => c.value)).toEqual(
+      saved ? ["Keep", "Added"] : ["Keep"],
+    )
+    expect(edit).toHaveBeenCalledTimes(saved ? 1 : 0)
+  },
+)
+
 it.each(
   bridgeTools
     .map(({ name }) => name)
@@ -801,18 +907,12 @@ it.each(
         position: -1,
       }),
     }
-    await db.buffers.clear()
-    await db.buffers.bulkAdd([
-      { id: 1, label: "Script", value: "SELECT 1", position: 0 },
-      target,
-    ])
-    await bufferStore.setActiveId(1)
     let activeId: () => number | undefined = () => undefined
     editorAdapter.wrap = (editor) => {
       activeId = editor.getActiveBufferId
       return {}
     }
-    const socket = await connectLocalAgent(true)
+    const socket = await connectWithTab(target)
     const { getById, setActiveId, update } = bufferStore
     const args = {
       buffer_id: 2,
@@ -849,12 +949,7 @@ it.each(
           return pending.then(afterWrite)
         })
       }
-      await act(async () => {
-        socket.receive(callOf(tool, stage, args))
-        const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
-        if (call?.type !== "return") throw new Error(`${tool} did not dispatch`)
-        await call.value
-      })
+      await turn.run(tool, stage, args)
       turn.end()
 
       // Then only the committed change lands, both on screen and in storage
