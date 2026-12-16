@@ -11,7 +11,7 @@ import type {
 } from "./protocol"
 import type { ContextUsage } from "../ai/aiAssistant"
 import { stopReasonNotice } from "./noticeTranscript"
-import { questionRecordText } from "./questionTranscript"
+import { questionRecordText, type QuestionRecord } from "./questionTranscript"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { classifyAgentToolCall, questdbToolName } from "./agentToolCalls"
 import { toolStatusOf } from "../tools/toolStatus"
@@ -108,16 +108,24 @@ const withToolContent = (
   }
 }
 
+const SECTION_BREAK = "\n\n"
+
 const createUpdateHandler = (
   setStatus: StatusCallback,
   streaming: StreamingCallback,
   abortSignal: AbortSignal | undefined,
   sessionId: string,
 ) => {
-  let reply = ""
-  const questionRecords: string[] = []
-  const transcript = () =>
-    [reply, ...questionRecords].filter(Boolean).join("\n\n")
+  // Keep answers separate even after another message starts. The bridge
+  // can still repeat a pending question, including after a reconnect.
+  let markdown = { text: "" }
+  const parts: { text: string; record?: QuestionRecord }[] = [markdown]
+  const transcript = (end = parts.length) =>
+    parts
+      .slice(0, end)
+      .map((part) => part.text)
+      .filter(Boolean)
+      .join(SECTION_BREAK)
   let lastMessageId: string | null = null
   let isThinking = false
   const reportedToolCalls = new Set<string>()
@@ -147,20 +155,23 @@ const createUpdateHandler = (
 
   const handleMessageChunk = (messageId: string | null, text: string) => {
     const newMessage = messageId !== lastMessageId
-    const followsRecord = newMessage && questionRecords.length > 0
-    // Keep records after their whole ACP message, even when it resumes after
-    // an answer. A different ACP message can start a separate Markdown block.
-    if (followsRecord) {
-      reply = transcript()
-      questionRecords.length = 0
-    }
-    const chunk = newMessage && reply ? `\n\n${text}` : text
     isThinking = false
     lastMessageId = messageId
-    const at = reply.length
-    reply += chunk
-    if (followsRecord) streaming.onTextChunk(chunk, { startSection: true, at })
-    else streaming.onTextChunk(chunk)
+    // Keep records after their whole ACP message, even when it resumes after
+    // an answer. A different ACP message can start a separate Markdown block.
+    if (newMessage && parts.at(-1)?.record) {
+      const before = transcript().length
+      markdown = { text }
+      parts.push(markdown)
+      streaming.onTextChunk(text, {
+        startSection: true,
+        at: before ? before + SECTION_BREAK.length : 0,
+      })
+      return
+    }
+    const chunk = newMessage && markdown.text ? SECTION_BREAK + text : text
+    markdown.text += chunk
+    streaming.onTextChunk(chunk)
   }
 
   const handleThoughtChunk = (text: string) => {
@@ -252,9 +263,27 @@ const createUpdateHandler = (
         handleMessageChunk(update.messageId, update.text)
         return
       case "question_record":
-        questionRecords.push(questionRecordText(update.record))
+        parts.push({
+          record: update.record,
+          text: questionRecordText(update.record),
+        })
         streaming.onQuestionRecord?.(update.record, transcript)
         return
+      case "question_retracted": {
+        const index = parts.findIndex((part) => part.record === update.record)
+        if (index < 0) return
+        // Only later Markdown moves: one answer and its blank line disappear.
+        const removed =
+          parts[index].text && index < parts.indexOf(markdown)
+            ? {
+                start: transcript(index).length,
+                length: parts[index].text.length + SECTION_BREAK.length,
+              }
+            : undefined
+        parts.splice(index, 1)
+        streaming.onQuestionRetracted?.(update.record, removed)
+        return
+      }
       case "thought_chunk":
         handleThoughtChunk(update.text)
         return

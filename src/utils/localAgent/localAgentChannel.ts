@@ -52,6 +52,7 @@ export type NotebookRead = {
 export type LocalAgentUpdate =
   | AgentUpdate
   | { kind: "question_record"; record: QuestionRecord }
+  | { kind: "question_retracted"; record: QuestionRecord }
 
 export type LocalAgentPrompt = {
   conversationId: string
@@ -144,6 +145,8 @@ type PendingTurn = {
   canAccessSchema: boolean
   accept: () => void
   onUpdate: LocalAgentPrompt["onUpdate"]
+  // Keep request IDs only for this turn, never in the saved records.
+  sentAnswers: Map<string, QuestionRecord>
   onToolStatus: StatusCallback
   onSuggestedQuery: LocalAgentPrompt["onSuggestedQuery"]
   toolSignal: AbortSignal
@@ -339,6 +342,7 @@ export class LocalAgentChannel {
         canAccessSchema,
         accept,
         onUpdate,
+        sentAnswers: new Map(),
         onToolStatus,
         onSuggestedQuery,
         toolSignal: toolAborter.signal,
@@ -477,11 +481,12 @@ export class LocalAgentChannel {
       agent: this.options.info.id,
       outcome: answers ? "answered" : "skipped",
     })
-    // The chat keeps the question and the answer in the agent's reply.
-    this.turns.get(question.conversationId)?.onUpdate({
-      kind: "question_record",
-      record: buildQuestionRecord(question, answers),
-    })
+    const turn = this.turns.get(question.conversationId)
+    if (turn) {
+      const record = buildQuestionRecord(question, answers)
+      turn.sentAnswers.set(requestId, record)
+      turn.onUpdate({ kind: "question_record", record })
+    }
     this.removeQuestion(requestId)
     return true
   }
@@ -620,7 +625,15 @@ export class LocalAgentChannel {
       }
       case "agent_question": {
         // Questions have no wire turn ID. A stopped turn can no longer ask.
-        if (!this.liveTurnOf(msg.conversationId)) return
+        const turn = this.liveTurnOf(msg.conversationId)
+        if (!turn) return
+        // A reissued request is still pending at the bridge. Retract the
+        // attempted answer now, even if the user stops instead of retrying.
+        const record = turn.sentAnswers.get(msg.requestId)
+        if (record) {
+          turn.sentAnswers.delete(msg.requestId)
+          turn.onUpdate({ kind: "question_retracted", record })
+        }
         // The drawer keys unsent drafts by the live object. An identical
         // reconnect replay must not replace it or reorder pending questions.
         if (this.snapshot.questions.some((question) => isEqual(question, msg)))

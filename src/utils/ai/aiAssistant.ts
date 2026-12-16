@@ -1,6 +1,7 @@
 import { projectHistory } from "./historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { onAiAssistantSettingsChanged } from "../localStorage"
+import type { QuestionRecord } from "../localAgent/questionTranscript"
 import { readLiveAiAssistantSettings } from "./settings"
 import { Client } from "../questdb/client"
 import {
@@ -130,8 +131,13 @@ export type StreamingCallback = {
     },
   ) => void
   onQuestionRecord?: (
-    record: import("../localAgent/questionTranscript").QuestionRecord,
+    record: QuestionRecord,
     getTranscript: () => string,
+  ) => void
+  onQuestionRetracted?: (
+    record: QuestionRecord,
+    // When more Markdown followed the record, its slices shift by this span.
+    removed?: { start: number; length: number },
   ) => void
   onNotice?: (
     notice: import("../localAgent/noticeTranscript").NoticeRecord,

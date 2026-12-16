@@ -852,8 +852,9 @@ export async function executeAIFlow(
       if (accumulatedToolCalls.length > 0)
         updates.tool_calls = [...accumulatedToolCalls]
       const content = getQuestionTranscript?.() ?? accumulatedText
-      if (content) {
-        updates.content = content
+      // A retracted answer may have been the entire reply.
+      if (content || getQuestionTranscript) {
+        updates.content = content || null
         if (contentTimestamp) updates.contentTimestamp = contentTimestamp
       }
       callbacks.updateMessage(
@@ -997,6 +998,35 @@ export async function executeAIFlow(
       getQuestionTranscript = getTranscript
       appendTranscriptBlock({ kind: "question", record })
       hasPendingStreamingUpdate = true
+      scheduleUpdate()
+    },
+    onQuestionRetracted: (record, removed) => {
+      if (!ownsLiveFlow()) return
+      const index = transcriptBlocks.findIndex(
+        ({ entry }) =>
+          entry.transcriptBlock?.kind === "question" &&
+          entry.transcriptBlock.record === record,
+      )
+      if (index < 0) return
+      transcriptBlocks.splice(index, 1)
+      if (removed) {
+        streamedTextEnd -= removed.length
+        for (const entry of latestOperationHistory) {
+          if (!entry.contentSlices) continue
+          entry.contentSlices = entry.contentSlices.map((slice) =>
+            slice.messageId === streamingAssistantMessageId &&
+            slice.start >= removed.start + removed.length
+              ? {
+                  ...slice,
+                  start: slice.start - removed.length,
+                  end: slice.end - removed.length,
+                }
+              : slice,
+          )
+        }
+      }
+      hasPendingStreamingUpdate = true
+      hasPendingOperationHistoryUpdate = true
       scheduleUpdate()
     },
     onTextChunk: (chunk, { startSection = false, at } = {}) => {

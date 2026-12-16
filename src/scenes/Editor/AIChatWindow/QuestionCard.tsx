@@ -27,6 +27,10 @@ import {
   useDrawerEscape,
 } from "../../../components/Drawer/escapeClaim"
 
+// The bridge's inboundMessages.ts limits each array, not the number of
+// offered options or a separate custom answer.
+const MAX_ANSWER_CHOICES = 50
+
 type Answers = Record<string, string | string[]>
 
 type QuestionDraft = {
@@ -415,11 +419,11 @@ const QuestionForm = ({
     if (target.kind !== "choice") return
     if (target.multiple) {
       const picked = answerValues(answers, target.id)
+      const checked = picked.includes(value)
+      if (!checked && picked.length >= MAX_ANSWER_CHOICES) return
       setAnswer(
         target.id,
-        picked.includes(value)
-          ? picked.filter((item) => item !== value)
-          : [...picked, value],
+        checked ? picked.filter((item) => item !== value) : [...picked, value],
       )
       return
     }
@@ -503,7 +507,9 @@ const QuestionForm = ({
               type="button"
               role={target.multiple ? "checkbox" : "radio"}
               aria-checked={checked}
-              disabled={answered}
+              disabled={
+                answered || (!checked && picked.length >= MAX_ANSWER_CHOICES)
+              }
               onClick={() => pick(target, option.value)}
               data-hook="chat-question-option"
             >
@@ -681,7 +687,11 @@ const QuestionForm = ({
               >
                 {views[tab].text}
                 {field.kind === "choice" && field.multiple && (
-                  <Hint> Select all that apply</Hint>
+                  <Hint>
+                    {field.options.length > MAX_ANSWER_CHOICES
+                      ? ` Select up to ${MAX_ANSWER_CHOICES}`
+                      : " Select all that apply"}
+                  </Hint>
                 )}
               </QuestionText>
               {field.kind === "choice" ? (

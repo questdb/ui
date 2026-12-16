@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
@@ -27,6 +27,7 @@ import type {
   AgentInboundMessage,
   AgentOutboundMessage,
   AgentQuestionField,
+  AgentUpdate,
 } from "../../../src/utils/localAgent/protocol"
 import type { MCPBridgeClient } from "../../../src/utils/mcp/MCPBridgeClient"
 
@@ -239,6 +240,105 @@ it.each([
       await openChat()
       await waitFor(() => expectVisibleTranscript(true))
       expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+    }
+  },
+)
+
+it.each(["correct", "stop"])(
+  "retracts a rejected selection from the reply before the user can %s",
+  async (action) => {
+    // Given a question with more choices than one answer can carry
+    const { sent, deliver, dispose } = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await sendMessage("Select tables")
+      const prompt = sent.find((message) => message.type === "agent_prompt")
+      if (!prompt) throw new Error("Expected a local agent prompt")
+      const { v, conversationId, turnId } = prompt
+      const ids = { v, conversationId, turnId }
+      const stream = (update: AgentUpdate) =>
+        deliver({ ...ids, type: "agent_update", update })
+      const options = Array.from({ length: 51 }, (_, i) => ({
+        value: String(i + 1),
+        label: `Table${String(i + 1).padStart(2, "0")}`,
+        description: null,
+      }))
+      const ask = () =>
+        deliver({
+          v,
+          conversationId,
+          type: "agent_question",
+          requestId: "tables",
+          message: "Which tables?",
+          fields: [{ ...choice, prompt: null, multiple: true, options }],
+        })
+      act(ask)
+      const correct = action === "correct"
+      const boxes = screen.getAllByRole("checkbox")
+      for (const box of boxes.slice(1, correct ? 51 : 2)) fireEvent.click(box)
+      if (correct) {
+        expect(boxes[0]).toBeDisabled()
+        fireEvent.keyDown(boxes[1], { key: "1" })
+      }
+      await userEvent.click(getByHook("chat-question-next"))
+      expect(getByHook("chat-question-record")).toHaveTextContent("Table02")
+
+      // When the bridge asks again, possibly after more Markdown arrived
+      const title = "The answer did not reach the agent"
+      const text = "Checking tables."
+      act(() => {
+        if (correct) stream({ kind: "message_chunk", messageId: "next", text })
+        stream({ kind: "notice", severity: "error", title, description: null })
+        ask()
+      })
+
+      // Then the notice survives, not the answer the bridge rejected
+      await waitFor(() =>
+        expect(queryByHook("chat-question-record")).toBeNull(),
+      )
+      expect(getByHook("chat-notice")).toHaveTextContent(title)
+      if (correct) {
+        expect(sent.at(-1)).toMatchObject({
+          answers: { style: options.slice(1).map(({ value }) => value) },
+        })
+        expect(screen.getByText(text)).toBeVisible()
+        await userEvent.click(screen.getByRole("checkbox", { name: "Table01" }))
+        await userEvent.click(getByHook("chat-question-next"))
+      } else {
+        await userEvent.click(getByHook("chat-question-stop"))
+      }
+      const stopReason = correct ? "end_turn" : "cancelled"
+      act(() =>
+        deliver({
+          ...ids,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason, usage: null },
+        }),
+      )
+      const expected = correct
+        ? "Checking tables.\n\nQuestion: Which tables?\nAnswer: Table01"
+        : null
+      await waitFor(async () => {
+        const saved = (
+          await aiConversationStore.getMessages(conversationId)
+        ).find((message) => message.role === "assistant")
+        expect(saved?.content).toBe(expected)
+        expect(
+          saved?.operationHistory?.filter(
+            (entry) => entry.transcriptBlock?.kind === "question",
+          ),
+        ).toHaveLength(correct ? 1 : 0)
+      })
+      if (correct) {
+        vi.stubGlobal("isSecureContext", true)
+        await userEvent.setup().click(getByHook("chat-response-copy"))
+        await waitFor(async () =>
+          expect(await navigator.clipboard.readText()).toBe(expected),
+        )
+      }
     } finally {
       dispose()
     }
