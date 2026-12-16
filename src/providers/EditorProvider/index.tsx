@@ -201,6 +201,7 @@ export type EditorContext = {
       focus?: boolean
       fromSearch?: boolean
       canActivate?: () => boolean
+      signal?: AbortSignal
       notebookBatch?: NotebookBatch
       // An agent's switch (activate_tab, activate_notebook, or the next tab
       // after its archive_tab or delete_tab of the tab on screen) is named to
@@ -238,6 +239,7 @@ export type EditorContext = {
     id: number,
     buffer?: Partial<Buffer>,
     setNewActiveBuffer?: boolean,
+    signal?: AbortSignal,
   ) => Promise<void>
   closeBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
   restoreBuffer: (id: number, options?: { focus?: boolean }) => Promise<void>
@@ -754,6 +756,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         try {
           const currentActiveBufferId = (await bufferStore.getActiveId())?.value
+          options?.signal?.throwIfAborted()
           if (canActivate && !canActivate()) return false
 
           // Already active only if it is also the tab on screen: the stored id
@@ -787,8 +790,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
               ? await bufferStore.getById(previousBufferId)
               : undefined
 
+          options?.signal?.throwIfAborted()
           if (canActivate && !canActivate()) return false
-          await bufferStore.setActiveId(buffer.id as number)
+          // Stop can still cancel the transaction's read. Once its write
+          // commits, finish the switch rather than rolling the active id back.
+          await bufferStore.setActiveId(
+            buffer.id as number,
+            undefined,
+            options?.signal,
+          )
           if (canActivate && !canActivate()) {
             // The editor or drawer changed while IndexedDB was writing. Keep
             // the visible tab and restore its id if this write still owns it.
@@ -872,7 +882,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           return ready ? { ready } : true
         } catch (e) {
-          if (canActivate) throw e
+          if (canActivate || options?.signal) throw e
           console.warn("Error setting active buffer:", e)
           return false
         }
@@ -1244,7 +1254,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         ? editorRef.current?.saveViewState()
         : undefined
     const bufferType = await bufferStore.getBufferTypeById(id)
+    signal?.throwIfAborted()
     let newPosition = null
+    let clearPreview = false
 
     if (payload && "isTemporary" in payload) {
       if (payload.isTemporary) {
@@ -1255,7 +1267,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         } else if (payload.position === undefined) {
           newPosition = nextOpenPosition(buffers)
         }
-        setTemporaryBufferId(null)
+        clearPreview = true
       }
     }
 
@@ -1284,6 +1296,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({
         },
         signal,
       )
+    }
+    // A cancelled restore must leave a closed tab's preview in place.
+    if (clearPreview && temporaryBufferIdRef.current === id) {
+      setTemporaryBufferId(null)
     }
     const promotedActive = promoteActivePreview(activeBufferRef.current, id, {
       ...payload,

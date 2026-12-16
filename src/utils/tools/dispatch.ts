@@ -739,39 +739,29 @@ const dispatchToolInner = async (
         })
       }
       case "archive_tab":
-      case "delete_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        const archive = toolName === "archive_tab"
-        const method = archive ? "archiveTab" : "deleteTab"
-        setStatus(
-          archive
-            ? AIOperationStatus.ClosingTab
-            : AIOperationStatus.DeletingTab,
-        )
-        return routeNotebookTool(() =>
-          signal
-            ? modelToolsClient[method](buffer_id, signal)
-            : modelToolsClient[method](buffer_id),
-        )
-      }
-      case "restore_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.RestoringTab)
-        return routeNotebookTool(() => modelToolsClient.restoreTab(buffer_id))
-      }
-      case "activate_tab": {
-        const { buffer_id } = (input as { buffer_id: number }) || {}
-        setStatus(AIOperationStatus.ActivatingTab)
-        return routeNotebookTool(() => modelToolsClient.activateTab(buffer_id))
-      }
+      case "delete_tab":
+      case "restore_tab":
+      case "activate_tab":
       case "rename_tab": {
-        const { buffer_id, label } =
-          (input as { buffer_id: number; label: string }) || {}
-        setStatus(AIOperationStatus.RenamingTab)
-        return routeNotebookTool(async () => {
-          await modelToolsClient.renameTab(buffer_id, label)
-          return { buffer_id, label: label.trim() }
-        })
+        const { buffer_id } = input as { buffer_id: number }
+        const signalArgs = signal ? [signal] : []
+        setStatus(toolStatusOf(toolName))
+        if (toolName === "rename_tab") {
+          const { label } = input as { label: string }
+          return routeNotebookTool(async () => {
+            await modelToolsClient.renameTab(buffer_id, label, ...signalArgs)
+            return { buffer_id, label: label.trim() }
+          })
+        }
+        const method = {
+          archive_tab: "archiveTab",
+          delete_tab: "deleteTab",
+          restore_tab: "restoreTab",
+          activate_tab: "activateTab",
+        } as const
+        return routeNotebookTool(() =>
+          modelToolsClient[method[toolName]](buffer_id, ...signalArgs),
+        )
       }
       case "list_cells": {
         const { buffer_id } = (input as { buffer_id: number }) || {}

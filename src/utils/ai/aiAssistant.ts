@@ -32,7 +32,11 @@ import {
 import type { AIProvider } from "./index"
 import type { ToolExecutionContext } from "./shared"
 import type { NotebookFreshness } from "../notebooks/notebookFreshness"
-import { getWorkspace, requireWorkspace } from "../notebooks/notebookAIBridge"
+import {
+  getWorkspace,
+  requireWorkspace,
+  type WorkspaceTabActions,
+} from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 
 export type ActiveProviderSettings = {
@@ -72,7 +76,7 @@ export interface GeneratedSQL {
   contextUsage?: ContextUsage
 }
 
-export interface ModelToolsClient {
+export interface ModelToolsClient extends WorkspaceTabActions {
   validateQuery: (query: string) => Promise<AiAssistantValidateQueryResult>
   // The AI-flavored `validateQuery` above lacks queryType needed to classify DDL/DML.
   validateSqlRaw: (query: string) => Promise<ValidateQueryResult>
@@ -93,11 +97,6 @@ export interface ModelToolsClient {
     bufferId: number,
     signal?: AbortSignal,
   ) => Promise<{ bufferId: number; label: string }>
-  archiveTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
-  restoreTab: (bufferId: number) => Promise<void>
-  activateTab: (bufferId: number) => Promise<void>
-  renameTab: (bufferId: number, label: string) => Promise<void>
-  deleteTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
@@ -323,16 +322,16 @@ export function createModelToolsClient(
       await requireWorkspace().archiveTab(bufferId, signal ?? abortSignal)
     },
 
-    async restoreTab(bufferId) {
-      await requireWorkspace().restoreTab(bufferId)
+    async restoreTab(bufferId, signal) {
+      await requireWorkspace().restoreTab(bufferId, signal ?? abortSignal)
     },
 
-    async activateTab(bufferId) {
-      await requireWorkspace().activateTab(bufferId)
+    async activateTab(bufferId, signal) {
+      await requireWorkspace().activateTab(bufferId, signal ?? abortSignal)
     },
 
-    async renameTab(bufferId, label) {
-      await requireWorkspace().renameTab(bufferId, label)
+    async renameTab(bufferId, label, signal) {
+      await requireWorkspace().renameTab(bufferId, label, signal ?? abortSignal)
     },
 
     async deleteTab(bufferId, signal) {

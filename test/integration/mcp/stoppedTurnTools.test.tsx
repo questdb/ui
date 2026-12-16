@@ -659,10 +659,12 @@ it.each([
   },
 )
 
-it.each([
+const tabRemovals = [
   ["archive_tab", "archiveBuffer"],
   ["delete_tab", "deleteBuffer"],
-] as const)(
+] as const
+
+it.each(tabRemovals)(
   "keeps tabs when %s is queued or still looking up the target at Stop",
   async (tool, method) => {
     // Given a turn removing the active tab and two other saved tabs
@@ -774,6 +776,110 @@ it.each([
     await act(() => remove(2, "retry"))
     expect(resultOf(socket, "retry")?.isError).toBe(false)
     expect(await db.buffers.get(2)).toEqual(afterRemoval(2))
+  },
+)
+
+it.each(
+  bridgeTools
+    .map(({ name }) => name)
+    .filter(
+      (name) =>
+        name.endsWith("_tab") && !tabRemovals.some(([tool]) => name === tool),
+    ),
+)(
+  "stops %s during lookup and write preparation but finishes a committed change",
+  async (tool) => {
+    // Given another saved tab that the agent can switch to, reopen or rename
+    const target = {
+      id: 2,
+      label: "Disposable",
+      value: "SELECT 2",
+      position: 1,
+      ...(tool === "restore_tab" && {
+        archived: true,
+        archivedAt: 123,
+        position: -1,
+      }),
+    }
+    await db.buffers.clear()
+    await db.buffers.bulkAdd([
+      { id: 1, label: "Script", value: "SELECT 1", position: 0 },
+      target,
+    ])
+    await bufferStore.setActiveId(1)
+    let activeId: () => number | undefined = () => undefined
+    editorAdapter.wrap = (editor) => {
+      activeId = editor.getActiveBufferId
+      return {}
+    }
+    const socket = await connectLocalAgent(true)
+    const { getById, setActiveId, update } = bufferStore
+    const args = {
+      buffer_id: 2,
+      ...(tool === "rename_tab" && { label: "New label" }),
+    }
+
+    // When Stop beats the target lookup, then the transaction's read, and
+    // finally arrives after the write but before the editor sees its return
+    for (const stage of ["lookup", "preparing", "committed"]) {
+      const turn = startStoppableTurn(socket)
+      const afterWrite = (count: number) => {
+        if (stage === "committed") turn.stop()
+        return count
+      }
+      if (stage === "lookup") {
+        vi.spyOn(bufferStore, "getById").mockImplementationOnce((id) =>
+          getById(id).then((row) => {
+            turn.stop()
+            return row
+          }),
+        )
+      } else if (tool === "activate_tab") {
+        vi.spyOn(bufferStore, "setActiveId").mockImplementationOnce(
+          (...args) => {
+            const pending = setActiveId(...args)
+            if (stage === "preparing") turn.stop()
+            return pending.then(afterWrite)
+          },
+        )
+      } else {
+        vi.spyOn(bufferStore, "update").mockImplementationOnce((...args) => {
+          const pending = update(...args)
+          if (stage === "preparing") turn.stop()
+          return pending.then(afterWrite)
+        })
+      }
+      await act(async () => {
+        socket.receive(callOf(tool, stage, args))
+        const call = vi.mocked(dispatchMCPTool).mock.results.at(-1)
+        if (call?.type !== "return") throw new Error(`${tool} did not dispatch`)
+        await call.value
+      })
+      turn.end()
+
+      // Then only the committed change lands, both on screen and in storage
+      expect(resultOf(socket, stage)).toBeUndefined()
+      const committed = stage === "committed"
+      const active = committed && tool === "activate_tab" ? 2 : 1
+      const [storedId, storedTarget] = await act(() =>
+        Promise.all([bufferStore.getActiveId(), db.buffers.get(2)]),
+      )
+      expect(storedId?.value).toBe(active)
+      expect(activeId()).toBe(active)
+      expect(storedTarget).toEqual({
+        ...target,
+        ...(committed && tool === "rename_tab" && { label: "New label" }),
+        ...(committed &&
+          tool === "restore_tab" && {
+            archived: false,
+            archivedAt: undefined,
+            position: 1,
+          }),
+      })
+    }
+    expect(
+      socket.frames.filter((frame) => frame.type === "agent_cancel"),
+    ).toHaveLength(3)
   },
 )
 

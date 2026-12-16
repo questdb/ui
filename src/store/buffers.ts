@@ -249,11 +249,12 @@ export const bufferStore = {
   getActiveId: () =>
     db.editor_settings.where("key").equals("activeBufferId").first(),
 
-  setActiveId: (id: number, expectedId?: number) =>
+  setActiveId: (id: number, expectedId?: number, signal?: AbortSignal) =>
     db.editor_settings
       .where("key")
       .equals("activeBufferId")
       .modify((setting) => {
+        signal?.throwIfAborted()
         if (expectedId === undefined || setting.value === expectedId)
           setting.value = id
       }),

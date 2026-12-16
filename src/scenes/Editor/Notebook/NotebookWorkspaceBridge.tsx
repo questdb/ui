@@ -69,8 +69,9 @@ export const NotebookWorkspaceBridge: React.FC = () => {
   // Every lookup reads the stored tabs, never the render-time list: an earlier
   // call of the same tool batch may have changed them before the next render.
   // The AI suggestion tab is not in <workspace>: tab tools cannot target it.
-  const findTab = async (bufferId: number) => {
+  const findTab = async (bufferId: number, signal?: AbortSignal) => {
     const target = await bufferStore.getById(bufferId)
+    signal?.throwIfAborted()
     if (!target || target.isPreviewBuffer) {
       throw new NotebookToolError(
         "deleted",
@@ -95,8 +96,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     action: "close" | "delete",
     signal?: AbortSignal,
   ) => {
-    const target = await findTab(bufferId)
-    signal?.throwIfAborted()
+    const target = await findTab(bufferId, signal)
     if (target.archived && action === "close") return
     const stored = await bufferStore.getAll()
     signal?.throwIfAborted()
@@ -129,9 +129,14 @@ export const NotebookWorkspaceBridge: React.FC = () => {
     }
   }
 
-  const switchTo = async (target: Buffer, initiator: "user" | "agent") => {
+  const switchTo = async (
+    target: Buffer,
+    initiator: "user" | "agent",
+    signal?: AbortSignal,
+  ) => {
+    signal?.throwIfAborted()
     assertCanSwitchTo(target.id as number)
-    await setActiveBuffer(target, { initiator })
+    await setActiveBuffer(target, { initiator, signal })
   }
 
   useEffect(() => {
@@ -193,24 +198,25 @@ export const NotebookWorkspaceBridge: React.FC = () => {
       },
       archiveTab: (bufferId, signal) => removeTab(bufferId, "close", signal),
       deleteTab: (bufferId, signal) => removeTab(bufferId, "delete", signal),
-      async restoreTab(bufferId) {
-        const target = await findTab(bufferId)
+      async restoreTab(bufferId, signal) {
+        const target = await findTab(bufferId, signal)
         if (!target.archived) return
-        await updateBuffer(bufferId, {
-          archived: false,
-          archivedAt: undefined,
-          isTemporary: false,
-          position: nextOpenPosition(await bufferStore.getAll()),
-        })
+        const stored = await bufferStore.getAll()
+        signal?.throwIfAborted()
+        await updateBuffer(
+          bufferId,
+          {
+            archived: false,
+            archivedAt: undefined,
+            isTemporary: false,
+            position: nextOpenPosition(stored),
+          },
+          false,
+          signal,
+        )
       },
-      async activateTab(bufferId) {
-        const target = await bufferStore.getById(bufferId)
-        if (!target || target.isPreviewBuffer) {
-          throw new NotebookToolError(
-            "deleted",
-            `Tab ${bufferId} is not in the workspace.`,
-          )
-        }
+      async activateTab(bufferId, signal) {
+        const target = await findTab(bufferId, signal)
         if (target.archived) {
           throw new NotebookToolError(
             "archived",
@@ -218,11 +224,11 @@ export const NotebookWorkspaceBridge: React.FC = () => {
           )
         }
         if (getActiveBufferId() !== bufferId) {
-          await switchTo(target, "agent")
+          await switchTo(target, "agent", signal)
         }
       },
-      async renameTab(bufferId, label) {
-        await findTab(bufferId)
+      async renameTab(bufferId, label, signal) {
+        await findTab(bufferId, signal)
         const trimmed = label.trim()
         if (trimmed === "" || exceedsBufferNameLimit(trimmed)) {
           throw new NotebookToolError(
@@ -230,7 +236,7 @@ export const NotebookWorkspaceBridge: React.FC = () => {
             `label must be 1–${MAX_BUFFER_NAME_LENGTH} characters after trimming.`,
           )
         }
-        await updateBuffer(bufferId, { label: trimmed })
+        await updateBuffer(bufferId, { label: trimmed }, false, signal)
       },
       async activateNotebook(bufferId, cellToFocus, initiator) {
         // The buffer is claimed by the live side (it is, or is becoming, the
