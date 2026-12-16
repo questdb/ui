@@ -29,6 +29,7 @@ import { ModelIcon } from "./ModelIcon"
 import { chatAgentOf } from "../../../../utils/localAgent/chatAgents"
 import {
   filterModelGroups,
+  modelOptionLabel,
   type ModelGroup,
   type ModelOption,
   type ModelSelection,
@@ -546,8 +547,11 @@ export const ModelPicker = ({
                           data-hook="chat-model-picker-option"
                         >
                           <RowCopy>
-                            <RowLabel data-hook="chat-model-picker-option-label">
-                              {option.label}
+                            <RowLabel
+                              title={option.qualifier}
+                              data-hook="chat-model-picker-option-label"
+                            >
+                              {modelOptionLabel(option)}
                             </RowLabel>
                             {option.detail && (
                               <RowDetail title={option.detail}>

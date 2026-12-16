@@ -70,6 +70,7 @@ import {
   typedCommandQuery,
   type SlashCommand,
 } from "./slashCommands"
+import { modelOptionLabel } from "./ComposerControls/modelOptions"
 import { useComposerModel } from "./ComposerControls/useComposerModel"
 import type { PickerRequest } from "./ComposerControls"
 import { ComposerControls } from "./ComposerControls"
@@ -609,7 +610,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         )
         clearInput()
         noteDone(
-          `Model set to ${found.value.label}${
+          `Model set to ${modelOptionLabel(found.value)}${
             group && group.provider === null ? ` · ${group.label}` : ""
           }`,
         )

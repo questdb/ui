@@ -20,10 +20,15 @@ export type ModelSelection =
 
 export type ModelOption = {
   key: string
+  // Keep the original name for exact /model matches.
   label: string
+  qualifier?: string
   detail: string | null
   selection: ModelSelection
 }
+
+export const modelOptionLabel = ({ label, qualifier }: ModelOption) =>
+  qualifier ? `${label} (${qualifier})` : label
 
 export type ModelGroup = {
   key: string
@@ -103,8 +108,32 @@ const agentDefaultOption = (agent: LocalAgentSnapshot): ModelOption => ({
   selection: { kind: "agent", agentId: agent.info.id, model: null },
 })
 
+// Qualify names before filtering so the same model always has the same
+// caption. Use groups only when they distinguish all models sharing a name.
+const agentModelQualifiers = (choices: AgentConfigChoice[]) => {
+  const byName = new Map<string, AgentConfigChoice[]>()
+  for (const choice of choices) {
+    const name = choice.name.trim().toLowerCase()
+    const matches = byName.get(name) ?? []
+    matches.push(choice)
+    byName.set(name, matches)
+  }
+  const qualifiers = new Map<string, string>()
+  for (const matches of byName.values()) {
+    if (matches.length < 2) continue
+    const groups = matches.map(({ group }) => group?.trim().toLowerCase())
+    const useGroups =
+      groups.every(Boolean) && new Set(groups).size === matches.length
+    for (const { value, group } of matches) {
+      qualifiers.set(value, useGroups && group ? group.trim() : value)
+    }
+  }
+  return qualifiers
+}
+
 const agentModelGroup = (agent: LocalAgentSnapshot): ModelGroup => {
   const choices = agent.config?.model?.choices ?? []
+  const qualifiers = agentModelQualifiers(choices)
   const showFixedEffort =
     agent.info.id === "cursor" && !agent.config?.effort?.choices.length
   return {
@@ -118,6 +147,7 @@ const agentModelGroup = (agent: LocalAgentSnapshot): ModelGroup => {
         : choices.map((choice) => ({
             key: agentOptionKey(agent.info.id, choice.value),
             label: choice.name,
+            qualifier: qualifiers.get(choice.value),
             detail:
               [
                 showFixedEffort ? cursorReasoningDetail(choice.value) : null,
@@ -183,7 +213,7 @@ export const filterModelGroups = (
       ...group,
       options: group.options.filter((option) => {
         const haystack = [
-          option.label,
+          modelOptionLabel(option),
           option.detail ?? "",
           option.selection.model,
           group.label,

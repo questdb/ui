@@ -216,6 +216,68 @@ it.each([
   },
 )
 
+it.each([
+  ["Recommended", "Models", "Auto (Recommended)", "Auto (Models)"],
+  ["Models", "Models", "Auto (auto)", "Auto (agent-auto)"],
+  [null, null, "Auto (auto)", "Auto (agent-auto)"],
+] as const)(
+  "distinguishes models named Auto in groups %s and %s across /model and the picker",
+  async (firstGroup, secondGroup, first, second) => {
+    // Given two models with the same name and one with a longer name
+    await openChatWithAgent({
+      model: {
+        id: "model",
+        current: "agent-auto",
+        choices: [
+          { ...choice("auto", "Auto"), group: firstGroup },
+          { ...choice("agent-auto", "Auto"), group: secondGroup },
+          choice("auto-plus", "Auto Plus"),
+        ],
+      },
+      effort: null,
+    })
+
+    // When a full ID also matches the shared name
+    await runCommand("/model auto")
+
+    // Then that ID wins, and the caption and both rows identify the model
+    const trigger = getByHook("chat-model-picker")
+    expect(sentPreferences().at(-1)).toEqual({ model: "auto", effort: null })
+    expect(trigger).toHaveAccessibleName(`Model: ${first} · Claude Code`)
+    expect(trigger).toHaveTextContent(`${first} · Claude Code`)
+    expect(getByHook("chat-command-done")).toHaveTextContent(first)
+    await userEvent.click(trigger)
+    expect(
+      screen.getByRole("option", { name: first, selected: true }),
+    ).toHaveTextContent(first)
+    expect(
+      screen.getByRole("option", { name: second, selected: false }),
+    ).toHaveTextContent(second)
+    expect(screen.getByRole("option", { name: "Auto Plus" })).toBeVisible()
+
+    // When the user searches by the other ID and chooses it
+    await userEvent.type(
+      screen.getByRole("combobox", { name: "Search models" }),
+      "agent-auto",
+    )
+    expect(screen.getAllByRole("option")).toHaveLength(1)
+    await userEvent.click(screen.getByRole("option", { name: second }))
+
+    // Then the selection changes but a genuinely ambiguous command cannot change it
+    expect(sentPreferences().at(-1)).toEqual({
+      model: "agent-auto",
+      effort: null,
+    })
+    expect(trigger).toHaveAccessibleName(`Model: ${second} · Claude Code`)
+    expect(trigger).toHaveTextContent(`${second} · Claude Code`)
+    await runCommand("/model Claude Code Auto")
+    expect(getByHook("chat-command-error")).toHaveTextContent(
+      "auto (Claude Code) and agent-auto (Claude Code). Be more specific.",
+    )
+    expect(trigger).toHaveAccessibleName(`Model: ${second} · Claude Code`)
+  },
+)
+
 // An agent like Pi: its thinking level is the option the bridge reads as
 // the effort, and its own /thinking command sets it.
 const PI_CONFIG: AgentConfig = {

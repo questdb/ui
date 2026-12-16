@@ -18,6 +18,7 @@ import {
   buildModelGroups,
   effortControlFor,
   findOption,
+  modelOptionLabel,
   selectedOptionKey,
   type ModelSelection,
 } from "./modelOptions"
@@ -48,16 +49,17 @@ export const useComposerModel = () => {
     agentPreferences,
   )
 
+  const selectedLabel = selected?.option && modelOptionLabel(selected.option)
   const agentModelSelected =
     selected?.option?.selection.kind === "agent" &&
     selected.option.selection.model !== null
   const triggerLabel = !selected
     ? "Select model"
     : agentModelSelected
-      ? `${selected.option?.label} · ${selected.group.label}`
+      ? `${selectedLabel} · ${selected.group.label}`
       : selected.group.provider === null
         ? selected.group.label
-        : (selected.option?.label ?? selected.group.label)
+        : (selectedLabel ?? selected.group.label)
 
   const selectModel = (selection: ModelSelection) => {
     void trackEvent(ConsoleEvent.AI_MODEL_CHANGE)
