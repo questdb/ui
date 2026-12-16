@@ -760,7 +760,7 @@ it.each(["View chat", "Back to chat"])(
     await userEvent.click(other)
     expect(screen.getByRole("button", { name: "New chat" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Back to chat" })).toBeVisible()
-    expect(screen.getByText("Waiting for your answer")).toBeVisible()
+    expect(screen.getByText("Input requested")).toBeVisible()
     const back = screen.getByRole("button", { name: action })
     expect(back).toBeEnabled()
     await userEvent.click(back)

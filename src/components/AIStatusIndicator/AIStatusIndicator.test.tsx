@@ -175,9 +175,7 @@ describe("the AI status indicator in notebook Fullscreen", () => {
       )
 
       // Then the indicator says so
-      expect(getHook("ai-status-text")).toHaveTextContent(
-        "Waiting for your answer",
-      )
+      expect(getHook("ai-status-text")).toHaveTextContent("Input requested")
 
       // When the user asks for the chat
       await userEvent.click(screen.getByRole("button", { name: /View chat/ }))

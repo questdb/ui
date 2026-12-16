@@ -1,8 +1,4 @@
-import {
-  answerSummary,
-  questionInstructions,
-  questionViews,
-} from "./questionDisplay"
+import { answerSummary, questionDisplay } from "./questionDisplay"
 import type { AgentQuestionMessage } from "./protocol"
 
 export type QuestionRecord = {
@@ -29,8 +25,7 @@ export const buildQuestionRecord = (
   question: AgentQuestionMessage,
   answers: Record<string, string | string[]> | null,
 ): QuestionRecord => {
-  const instructions = questionInstructions(question)
-  const views = questionViews(question)
+  const { views, instructions } = questionDisplay(question)
   const host = question.url ? hostOf(question.url) : null
   return question.url && host
     ? {

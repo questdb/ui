@@ -690,18 +690,103 @@ it.each([
         } as AgentOutboundMessage)
       })
       // Then a dismissed progress indicator must not hide the question
-      expect(getByHook("ai-status-text")).toHaveTextContent(
-        "Waiting for your answer",
-      )
+      expect(getByHook("ai-status-text")).toHaveTextContent("Input requested")
 
       await userEvent.click(getByHook("ai-status-view-chat"))
       const cardHook = link ? "chat-link-request" : "chat-question-card"
       await waitFor(() => expect(queryByHook(cardHook)).toBeVisible())
+      if (!link) expect(screen.getByText("Please answer.")).toBeVisible()
     } finally {
       dispose()
     }
   },
 )
+
+it("keeps the delivery note visible while an asynchronous question is pending", async () => {
+  // Given a single question whose message explains how the agent will proceed
+  const { sent, deliver, dispose } = mockAgent()
+  try {
+    renderChat("openai", <AIStatusIndicator />, localAgentSettings)
+    await openChat()
+    await sendMessage("Analyze a table")
+    const prompt = sent.find((m) => m.type === "agent_prompt")
+    if (!prompt) throw new Error("Expected a local agent prompt")
+    const { v, conversationId, turnId } = prompt
+    const title = "Which table should I analyze?"
+    const message = "Codex keeps working while you answer."
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        type: "agent_question",
+        requestId: "req-1",
+        message,
+        fields: [
+          {
+            id: "question_0",
+            kind: "choice",
+            title,
+            prompt: null,
+            options: [{ value: "trades", label: "trades", description: null }],
+            multiple: false,
+            required: false,
+            otherFieldId: "question_0_note",
+          },
+        ],
+      }),
+    )
+    expect(screen.getByText(title)).toBeVisible()
+    expect(screen.getByText(message)).toBeVisible()
+
+    // When the agent keeps working while the drawer is closed
+    await userEvent.click(getByHook("chat-window-close"))
+    expect(getByHook("ai-status-text")).toHaveTextContent("Input requested")
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_update",
+        update: {
+          kind: "message_chunk",
+          messageId: null,
+          text: "Still working.",
+        },
+      }),
+    )
+    expect(getByHook("ai-status-text")).toHaveTextContent("Input requested")
+    await userEvent.click(screen.getByRole("button", { name: "View chat" }))
+
+    // Then the update and question coexist, and the answer keeps its context
+    expect(await screen.findByText("Still working.")).toBeVisible()
+    expect(screen.getByText(title)).toBeVisible()
+    expect(screen.getByText(message)).toBeVisible()
+    await userEvent.click(screen.getByRole("radio", { name: "trades" }))
+    expect(sent.at(-1)).toEqual({
+      v,
+      type: "agent_question_answer",
+      requestId: "req-1",
+      answers: { question_0: "trades" },
+    })
+    act(() =>
+      deliver({
+        v,
+        conversationId,
+        turnId,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(async () => {
+      const saved = await aiConversationStore.getMessages(conversationId)
+      expect(saved.at(-1)?.content).toBe(
+        `Still working.\n\n${message}\n\nQuestion: ${title}\nAnswer: trades`,
+      )
+    })
+  } finally {
+    dispose()
+  }
+})
 
 it.each([
   ["choice", null],

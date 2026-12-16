@@ -246,7 +246,7 @@ export const AIStatusIndicator: React.FC = () => {
   const viewChatId =
     pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
   // Fullscreen hides the indicator with the console chrome, and the chat with
-  // it. Only a question that waits for the user still shows.
+  // it. Only a pending request for input still shows.
   const fullscreen = useFullscreen()
   const revealSelectedPanel = useRevealSelectedPanel()
   const chatSelected = activeSidebar?.type === "aiChat"
@@ -354,7 +354,7 @@ export const AIStatusIndicator: React.FC = () => {
               : isCompleted
                 ? "Completed"
                 : pendingQuestion
-                  ? "Waiting for your answer"
+                  ? "Input requested"
                   : "Working..."}
           </WorkingText>
           {isBlockingAIStatus(status) && (

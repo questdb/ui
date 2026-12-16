@@ -18,8 +18,7 @@ import {
 } from "../../../utils/localAgent/protocol"
 import {
   answerSummary,
-  questionInstructions,
-  questionViews,
+  questionDisplay,
 } from "../../../utils/localAgent/questionDisplay"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
 import { focusWithinChat } from "./focusWithinChat"
@@ -297,8 +296,8 @@ type QuestionCardProps = {
   onStop: () => void
 }
 
-// Shown in place of the message box while the agent waits for the user to
-// answer, like the question prompts of Codex, Claude Code and OpenCode: one
+// Shown in place of the message box while a question is pending, like
+// the question prompts of Codex, Claude Code and OpenCode: one
 // question at a time with tabs between them, a pick moves on by itself, the
 // user's own answer is the last option, and several questions end in a
 // review. Escape in the chat skips the question; inside the user's own
@@ -322,11 +321,13 @@ const QuestionForm = ({
   onStop,
 }: QuestionCardProps) => {
   const fields = question.fields
-  const instructions = questionInstructions(question)
+  const { views, instructions } = useMemo(
+    () => questionDisplay(question),
+    [question],
+  )
   const instructionsId = instructions
     ? `instructions-${question.requestId}`
     : undefined
-  const views = useMemo(() => questionViews(question), [question])
   const single = fields.length === 1
   const reviewTab = fields.length
   const [tab, setTab] = useState(() => drafts?.get(question)?.tab ?? 0)
