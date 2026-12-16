@@ -695,7 +695,11 @@ it.each(["chat", "history"])(
       ).toBe(question),
     )
     act(() => answer(socket, reply))
-    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+    await waitFor(() => {
+      // Back to chat alone no longer signals that switches are unlocked.
+      expect(getByHook("chat-window-new")).toBeEnabled()
+      expect(getByHook("chat-window-history")).toBeEnabled()
+    })
 
     // Then the completed turn is durable, and ordinary switches work both ways
     expect(
@@ -719,40 +723,62 @@ it.each(["chat", "history"])(
   },
 )
 
-it("offers a return from chat history when the agent needs an answer", async () => {
-  // Given a queued follow-up that starts while history is open
-  const { second, conversationId } = await openHistoryWithQueuedFollowUp()
-  act(() => ack(second, true))
-  await waitFor(() => expect(second.prompts()).toHaveLength(1))
-  expect(queryByHook("ai-status-indicator")).toBeNull()
+it.each(["View chat", "Back to chat"])(
+  "%s returns from chat history when the agent needs an answer",
+  async (action) => {
+    // Given a queued follow-up that starts while history is open
+    await seedChat("Other sample chat")
+    const { second, conversationId } = await openHistoryWithQueuedFollowUp()
+    act(() => ack(second, true))
+    await waitFor(() => expect(second.prompts()).toHaveLength(1))
+    expect(second.prompts()[0].conversationId).toBe(conversationId)
+    expect(queryByHook("ai-status-indicator")).toBeNull()
 
-  // When the agent asks for input
-  act(() =>
-    second.receive({
+    // When the agent asks for input
+    act(() =>
+      second.receive({
+        v,
+        type: "agent_question",
+        conversationId,
+        requestId: "sample-question",
+        message: "Which table?",
+        fields: [
+          {
+            id: "table",
+            kind: "text",
+            title: null,
+            prompt: "Which table?",
+            required: true,
+          },
+        ],
+      }),
+    )
+
+    // Then switching chats stays locked, but either return leads to the question
+    const other = screen.getByRole("button", { name: /Other sample chat/ })
+    expect(other).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(other)
+    expect(screen.getByRole("button", { name: "New chat" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Back to chat" })).toBeVisible()
+    expect(screen.getByText("Waiting for your answer")).toBeVisible()
+    const back = screen.getByRole("button", { name: action })
+    expect(back).toBeEnabled()
+    await userEvent.click(back)
+    const table = screen.getByRole("textbox", { name: "Which table?" })
+    expect(table).toBeVisible()
+    expect(queryByHook("ai-status-indicator")).toBeNull()
+    expect(screen.getByRole("button", { name: "Chat history" })).toBeDisabled()
+    await userEvent.type(table, "trades{Enter}")
+    expect(second.frames.at(-1)).toEqual({
       v,
-      type: "agent_question",
-      conversationId,
+      type: "agent_question_answer",
       requestId: "sample-question",
-      message: "Which table?",
-      fields: [
-        {
-          id: "table",
-          kind: "text",
-          title: null,
-          prompt: "Which table?",
-          required: true,
-        },
-      ],
-    }),
-  )
-
-  // Then the indicator leads back to the question and disappears
-  expect(screen.getByRole("button", { name: "Back to chat" })).toBeVisible()
-  expect(screen.getByText("Waiting for your answer")).toBeVisible()
-  await userEvent.click(screen.getByRole("button", { name: "View chat" }))
-  expect(screen.getByRole("textbox", { name: "Which table?" })).toBeVisible()
-  expect(queryByHook("ai-status-indicator")).toBeNull()
-})
+      answers: { table: "trades" },
+    })
+    act(() => answer(second, "Using trades."))
+    expect(await screen.findByText("Using trades.")).toBeVisible()
+  },
+)
 
 it.each(["cancel", "delete"] as const)(
   "pauses a reconnecting queue during delete confirmation (%s)",

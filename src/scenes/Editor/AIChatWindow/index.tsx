@@ -417,6 +417,13 @@ const AIChatWindow: React.FC = () => {
   const queued = conversationId ? chatQueue[conversationId] : undefined
   const conversationLocked =
     queued?.saving === true || isBlockingAIStatus(aiStatus)
+  // A queued turn can start behind History. Returning to its composer does
+  // not switch the conversation that owns the turn.
+  const returningToActiveChat =
+    isHistoryOpen &&
+    conversationId !== null &&
+    (chatWindowState.previousConversationId ?? conversationId) ===
+      conversationId
 
   const addButtonDisabled = useMemo(() => {
     if (conversationLocked) return true
@@ -1271,7 +1278,10 @@ const AIChatWindow: React.FC = () => {
               title={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-label={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-pressed={isHistoryOpen}
-              disabled={!hasConversations || conversationLocked}
+              disabled={
+                !hasConversations ||
+                (conversationLocked && !returningToActiveChat)
+              }
               data-hook="chat-window-history"
             >
               <ClockCounterClockwiseIcon size={16} weight="bold" />
