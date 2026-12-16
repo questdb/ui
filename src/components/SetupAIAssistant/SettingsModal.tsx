@@ -64,6 +64,7 @@ import { LocalAgentSettingsPanel } from "./LocalAgentSettingsPanel"
 import {
   useLocalAgent,
   useLocalAgentChannel,
+  useLocalAgentTransportReady,
 } from "../../utils/localAgent/LocalAgentContext"
 import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { chatAgentOf } from "../../utils/localAgent/chatAgents"
@@ -523,6 +524,7 @@ const getProvidersWithApiKeys = (
 }
 
 const LOCAL_AGENT_STATE_LABELS = {
+  connecting: "Connecting",
   ready: "Connected",
   starting: "Starting",
   error: "Unavailable",
@@ -582,6 +584,14 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const localAgent = useLocalAgent()
   const logoAgent = chatAgentOf(localAgent?.info)
   const localAgentChannel = useLocalAgentChannel()
+  const agentTransportReady = useLocalAgentTransportReady()
+  // The snapshot survives a retry, but the new connection still needs hello.
+  const agentState =
+    localAgent && (agentTransportReady ? localAgent.state : "connecting")
+  const agentStatus = agentState
+    ? LOCAL_AGENT_STATE_LABELS[agentState]
+    : "Not connected"
+  const agentError = agentState === "error" ? localAgent?.error : null
   const [isAgentTabActive, setIsAgentTabActive] = useState(
     () => aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL,
   )
@@ -1258,12 +1268,8 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                         </ProviderTabName>
                       </ProviderTabTitle>
                       <ProviderStatusChip
-                        enabled={localAgent?.state === "ready"}
-                        label={
-                          localAgent
-                            ? LOCAL_AGENT_STATE_LABELS[localAgent.state]
-                            : "Not connected"
-                        }
+                        enabled={agentState === "ready"}
+                        label={agentStatus}
                       />
                     </ProviderTab>
                   </ProviderTabList>
@@ -1284,13 +1290,19 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                   ) : showAgentPanel && localAgent ? (
                     <>
                       <LocalAgentSettingsPanel
-                        agent={localAgent}
-                        onRestart={() => localAgentChannel?.restart()}
+                        info={localAgent.info}
+                        status={agentError ?? agentStatus}
+                        onRestart={
+                          agentState === "error"
+                            ? () => localAgentChannel?.restart()
+                            : undefined
+                        }
                       />
                       <ContentSection>
                         <PermissionsSection
                           value={draftAgentPermissions ?? agentPermissions}
                           onChange={setDraftAgentPermissions}
+                          disabled={!agentTransportReady}
                           variant="rich"
                         />
                       </ContentSection>
@@ -1299,6 +1311,7 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
                           prefixIcon={<PlugsIcon size={16} />}
                           type="button"
                           data-hook="ai-settings-disconnect-agent"
+                          disabled={!agentTransportReady}
                           onClick={handleDisconnectAgent}
                         >
                           Disconnect agent

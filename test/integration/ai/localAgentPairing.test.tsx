@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -20,11 +20,13 @@ import { AIConversationProvider } from "../../../src/providers/AIConversationPro
 import { AIStatusProvider } from "../../../src/providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
 import { AIChatWindowLazy } from "../../../src/scenes/Editor/AIChatWindow/AIChatWindowLazy"
+import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import { LocalAgentChatLauncher } from "../../../src/scenes/Layout/LocalAgentChatLauncher"
 import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import {
   installFakeWebSocket,
+  PROTOCOL_VERSION,
   TEST_BRIDGE_TOKEN,
   TEST_BRIDGE_URL,
   type BridgeTestWindow,
@@ -35,6 +37,10 @@ const win = window as unknown as BridgeTestWindow
 const API_MODEL = "openai:gpt-5-mini"
 const API_MODEL_LABEL = "GPT 5 Mini"
 const AGENT = { id: "mock-local", label: "Mock local agent", cwd: "/tmp/mock" }
+const AGENT_LINK = new URLSearchParams({
+  "mcp-agent": AGENT.label,
+  "mcp-agent-cwd": AGENT.cwd,
+}).toString()
 
 const selectedModel = () =>
   (
@@ -76,6 +82,7 @@ const openPairingLink = async (linkParams: string, apiModel = API_MODEL) => {
                   <div id="side-panel-right" />
                   <AIChatWindowLazy />
                   <LocalAgentChatLauncher />
+                  <MCPBridgeStatus />
                 </AIStatusProvider>
               </MCPBridgeProvider>
             </AIConversationProvider>
@@ -99,12 +106,7 @@ const acceptWith = async (ack: Record<string, unknown>) => {
 
 it("opens a blank chat with the agent selected once the agent of an accepted link says hello", async () => {
   // Given a link from the connect command, with an API model selected
-  await openPairingLink(
-    new URLSearchParams({
-      "mcp-agent": AGENT.label,
-      "mcp-agent-cwd": AGENT.cwd,
-    }).toString(),
-  )
+  await openPairingLink(AGENT_LINK)
   expect(selectedModel()).toBe(API_MODEL)
   expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
 
@@ -143,16 +145,56 @@ it("opens a blank chat with the agent selected once the agent of an accepted lin
   expect(getByHook("chat-model-picker")).toHaveTextContent(API_MODEL_LABEL)
 })
 
+it("waits for the reconnect handshake before showing a retained agent as connected in settings", async () => {
+  // Given a ready agent whose session can resume
+  await openPairingLink(AGENT_LINK)
+  await acceptWith({ agent: AGENT })
+  const channel = getLocalAgentChannel()
+  act(() =>
+    win.__mcpFakeWS.receive({
+      v: PROTOCOL_VERSION,
+      type: "agent_status",
+      state: "ready",
+      config: null,
+      error: null,
+    }),
+  )
+  await userEvent.click(getByHook("mcp-pair-consent-cancel"))
+
+  // When the replacement socket opens but has not acknowledged hello
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+  act(() => {
+    win.__mcpFakeWS.close()
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  const retry = win.__mcpFakeSockets[1]
+  await waitFor(() => expect(retry.framesOfType("hello")).toHaveLength(1))
+  await userEvent.click(
+    screen.getByRole("button", { name: "Assistant settings" }),
+  )
+  const tab = screen.getByRole("tab", { name: /Mock local agent/ })
+  const panel = within(getByHook("ai-settings-local-agent"))
+  const pill = getByHook("mcp-status-pill")
+  expect(pill).toHaveTextContent("Mock local agent connecting…")
+  expect(tab).toHaveAccessibleName("Mock local agent Connecting")
+  expect(panel.getByText("Connecting")).toBeVisible()
+  expect(getByHook("permissions-trigger")).toBeDisabled()
+  expect(getByHook("ai-settings-disconnect-agent")).toBeDisabled()
+
+  // Then the acknowledgement alone restores the retained ready state
+  act(() => retry.helloAck({ agent: AGENT, resumed: true }))
+  expect(getLocalAgentChannel()).toBe(channel)
+  expect(pill).toHaveTextContent("Mock local agent connected")
+  expect(tab).toHaveAccessibleName("Mock local agent Connected")
+  expect(panel.getByText("Connected")).toBeVisible()
+  expect(getByHook("permissions-trigger")).toBeEnabled()
+  expect(getByHook("ai-settings-disconnect-agent")).toBeEnabled()
+})
+
 it("answers on the API model selected before an accepted link once the link's agent is offline", async () => {
   // Given a link from the connect command, with GPT 5, the second enabled
   // API model, selected
-  await openPairingLink(
-    new URLSearchParams({
-      "mcp-agent": AGENT.label,
-      "mcp-agent-cwd": AGENT.cwd,
-    }).toString(),
-    "openai:gpt-5",
-  )
+  await openPairingLink(AGENT_LINK, "openai:gpt-5")
 
   // When the user accepts, the agent says hello, and the bridge then says
   // hello without it, as after the agent stopped

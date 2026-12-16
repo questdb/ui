@@ -1,7 +1,7 @@
 import React from "react"
 import styled from "styled-components"
 import { TextButton } from "../TextButton"
-import type { LocalAgentSnapshot } from "../../utils/localAgent/localAgentChannel"
+import type { AgentInfo } from "../../utils/localAgent/protocol"
 import { PathText } from "../PathText"
 
 const Panel = styled.div`
@@ -47,40 +47,31 @@ const FactValue = styled.dd`
   overflow-wrap: anywhere;
 `
 
-const stateLabel = (agent: LocalAgentSnapshot): string => {
-  switch (agent.state) {
-    case "ready":
-      return "Connected"
-    case "starting":
-      return "Starting"
-    case "error":
-      return agent.error ?? "Unavailable"
-  }
-}
-
 type LocalAgentSettingsPanelProps = {
-  agent: LocalAgentSnapshot
-  onRestart: () => void
+  info: AgentInfo
+  status: string
+  onRestart?: () => void
 }
 
 export const LocalAgentSettingsPanel = ({
-  agent,
+  info,
+  status,
   onRestart,
 }: LocalAgentSettingsPanelProps) => (
   <Panel data-hook="ai-settings-local-agent">
     <Section>
-      <Title>{agent.info.label}</Title>
+      <Title>{info.label}</Title>
       <Facts>
         <FactName>Status</FactName>
         <FactValue>
-          {stateLabel(agent)}
-          {agent.state === "error" && (
+          {status}
+          {onRestart && (
             <TextButton onClick={onRestart}>Start again</TextButton>
           )}
         </FactValue>
         <FactName>Workspace</FactName>
         <FactValue>
-          <PathText path={agent.info.cwd} />
+          <PathText path={info.cwd} />
         </FactValue>
       </Facts>
     </Section>
