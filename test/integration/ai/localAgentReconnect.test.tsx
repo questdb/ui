@@ -1191,6 +1191,66 @@ const promptText = (prompt: AgentPromptMessage | undefined) => {
   return block?.type === "text" ? block.text : ""
 }
 
+it.each(["Control", "Meta"])(
+  "offers only queueing while reconnecting, even with %s+Enter",
+  async (modifier) => {
+    // Given a draft that could interrupt the current answer while connected
+    const { first, reconnect } = await openNotebookChat()
+    await sendMessage("Describe the notebook.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const { conversationId, turnId } = first.prompts()[0]
+    const input = getByHook("chat-input-textarea")
+    await userEvent.type(input, "Correction")
+    const queue = screen.getByRole("button", { name: "Queue message" })
+    expect(queue).toHaveAttribute(
+      "title",
+      expect.stringMatching(/Send now.*\+Enter/),
+    )
+
+    // When the bridge drops, the shortcut can only queue the draft
+    const second = reconnect()
+    expect(queue).toHaveAttribute("title", "Queue (Enter)")
+    await userEvent.keyboard(`{${modifier}>}{Enter}{/${modifier}}`)
+    expect(getByHook("chat-queued-message-text")).toHaveTextContent(
+      "Correction",
+    )
+    const sendNow = screen.getByRole("button", { name: "Send now" })
+    expect(sendNow).toBeDisabled()
+    expect(sendNow).not.toHaveTextContent("↵")
+    await userEvent.type(input, "Unsent draft")
+    expect(getByHook("chat-send-button")).toHaveAttribute(
+      "title",
+      "Queue (Enter)",
+    )
+    expect(input).not.toHaveAccessibleDescription(/Enter/)
+
+    // Then steering is offered again, but no interruption is replayed
+    act(() => ack(second, true))
+    expect(sendNow).toBeEnabled()
+    expect(input).toHaveAccessibleDescription(
+      /\+Enter.*queued message and this draft/,
+    )
+    expect(second.frames.map(({ type }) => type)).toEqual([
+      "hello",
+      "agent_settings",
+    ])
+    act(() =>
+      second.receive({
+        v,
+        type: "agent_turn_end",
+        conversationId,
+        turnId,
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(() => expect(second.prompts()).toHaveLength(1))
+    expect(promptText(second.prompts()[0])).toContain("Correction")
+    expect(input).toHaveValue("Unsent draft")
+    act(() => answer(second, "Corrected."))
+    expect(await screen.findByText("Corrected.")).toBeVisible()
+  },
+)
+
 const endCancelled = (
   socket: MemorySocket,
   prompt: AgentPromptMessage,

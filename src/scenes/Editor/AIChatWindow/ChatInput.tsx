@@ -881,43 +881,47 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       abortOperation()
     }
 
-    // Stops the answer; the queued message goes out once it has stopped.
+    // The shortcut can create the queue. Use the same readiness checks for
+    // both controls, sampling the live transport and image read on activation.
+    const canSteer = (reading: boolean, transportReady: boolean) =>
+      !disabled &&
+      !queueMismatch &&
+      !reading &&
+      (!queued || (!queued.heldByStop && !wasQueueCancelled(queued))) &&
+      (currentModel !== LOCAL_AGENT_MODEL || transportReady)
     const sendQueuedNow = () => {
       if (
-        !disabled &&
-        !queueMismatch &&
-        !readingAttachment.current &&
-        (!queued || (!queued.heldByStop && !wasQueueCancelled(queued))) &&
-        (currentModel !== LOCAL_AGENT_MODEL ||
-          destination.channel?.isTransportReady())
+        canSteer(
+          readingAttachment.current,
+          destination.channel?.isTransportReady() ?? false,
+        )
       )
         steerOperation()
     }
 
     const onSendNow = isAIInProgress && !queueHeld ? sendQueuedNow : undefined
-    const sendNowDisabled =
-      !queued ||
-      disabled ||
-      queueMismatch ||
-      waitingForBridge ||
-      isReadingAttachment ||
-      wasQueueCancelled(queued)
-    const combinedSendHintId = useId()
-    const combinedSendHint =
+    const sendNowDisabled = !canSteer(
+      isReadingAttachment,
+      localAgentTransportReady,
+    )
+    const showDraftShortcut =
       hasDraft &&
       onSendNow &&
       !sendNowDisabled &&
       !sendingImmediately &&
       !queueEditHint &&
-      !draftCommand &&
+      draftCommand?.command.source !== "console" &&
       (attachments.length === 0 || acceptsImages)
+    const combinedSendHintId = useId()
+    const combinedSendHint =
+      queued && showDraftShortcut
         ? `${ctrlCmd}+Enter stops the answer and sends the queued message and this draft together.`
         : undefined
-    const queueTitle = !queued
-      ? `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
+    const queueTitle = !showDraftShortcut
+      ? "Queue (Enter)"
       : combinedSendHint
         ? `Queue (Enter) • ${combinedSendHint}`
-        : "Queue (Enter)"
+        : `Queue (Enter) • Send now, stopping the answer (${ctrlCmd}+Enter)`
     const showSend = !isAIInProgress || hasDraft
     const showBoth = isAIInProgress && showSend
     const question = localAgent?.questions.find(
