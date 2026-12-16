@@ -2,7 +2,11 @@ import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNoteb
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
 import type { ToolExecutionContext } from "../ai/shared"
-import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import {
+  AIOperationStatus,
+  type StatusArgs,
+} from "../../providers/AIStatusProvider"
+import { generateId } from "../../scenes/Editor/Notebook/notebookUtils"
 import {
   dispatchTool,
   reportToolRefusal,
@@ -216,34 +220,46 @@ const dispatchInner = async (
   const readGeneration = ctx.freshness.generation()
   const setStatus = ctx.setStatus ?? noopSetStatus
   if (isMcpMetaToolName(call.name)) {
-    // dispatchTool checks every other tool's arguments; these never reach it.
-    const argumentsError = toolArgumentsError(call.name, call.arguments)
-    if (argumentsError) {
-      return errorPayload(notebookToolErrorResult(argumentsError).content)
-    }
-    setStatus(AIOperationStatus.InspectingNotebook)
-    if (call.name === "get_workspace_state") {
-      const activeId = ctx.metaToolContext.getActiveBufferId()
-      const seqBeforeRead = activeId !== null ? captureReadSeq(activeId) : null
-      const content = await resolveGetWorkspaceState(
-        call.arguments as { include_user_events?: boolean } | undefined,
-        ctx.metaToolContext,
-        ctx.permissions.get().read,
-      )
-      if (activeId !== null && seqBeforeRead !== null) {
-        ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
+    // These reads bypass dispatchTool, so their resolver owns the whole step.
+    const status = AIOperationStatus.InspectingNotebook
+    const callId = generateId()
+    setStatus(status, { callId })
+    // Let a thrown resolver error propagate to the bridge without recording
+    // potentially Read-gated diagnostics in activity.
+    let outcome: StatusArgs = { failed: "Notebook inspection failed." }
+    try {
+      const argumentsError = toolArgumentsError(call.name, call.arguments)
+      if (argumentsError) {
+        outcome = { failed: argumentsError.message }
+        return errorPayload(notebookToolErrorResult(argumentsError).content)
       }
+      const canRead = ctx.permissions.get().read
+      let content: ToolContent[]
+      if (call.name === "get_workspace_state") {
+        const activeId = ctx.metaToolContext.getActiveBufferId()
+        const seqBeforeRead =
+          activeId !== null ? captureReadSeq(activeId) : null
+        content = await resolveGetWorkspaceState(
+          call.arguments as { include_user_events?: boolean } | undefined,
+          ctx.metaToolContext,
+          canRead,
+        )
+        if (activeId !== null && seqBeforeRead !== null) {
+          ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
+        }
+      } else {
+        // The digest has IDs but no cell values, so it cannot clear staleness.
+        content = resolveGetRecentUserActions(ctx.metaToolContext, canRead)
+      }
+      outcome =
+        canRead && !ctx.permissions.get().read
+          ? { failed: READ_DETAILS_WITHHELD }
+          : { ended: true }
       return { content, isError: false }
-    }
-    // get_recent_user_actions returns only a digest of action IDs (no cell
-    // values), so it is NOT a full re-sync and must not clear "stale" — else a
-    // later apply_notebook_state could overwrite the unseen edit it just named.
-    return {
-      content: resolveGetRecentUserActions(
-        ctx.metaToolContext,
-        ctx.permissions.get().read,
-      ),
-      isError: false,
+    } finally {
+      if (ctx.signal?.aborted)
+        outcome = { cancelled: "Notebook inspection cancelled." }
+      setStatus(status, { callId, ...outcome })
     }
   }
 

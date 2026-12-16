@@ -6,6 +6,13 @@ import {
   buildOperationSections,
   getSectionDuration,
 } from "../../components/AIStatusIndicator/AssistantModes"
+import { createModelToolsClient } from "../../utils/ai/aiAssistant"
+import { dispatchMCPTool } from "../../utils/mcp/dispatchMCPTool"
+import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
+import { questClient } from "../../utils/questdb/queryClient"
+import { DEFAULT_GRANTED } from "../../utils/tools/permissions"
+import { MCP_META_TOOL_NAMES } from "../../utils/tools/tools"
 import { LocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
 import { LocalAgentContext } from "../../utils/localAgent/LocalAgentContext"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
@@ -294,6 +301,93 @@ describe("AIStatusProvider", () => {
       await turn
     }
   })
+
+  it.each(
+    MCP_META_TOOL_NAMES.flatMap((name) =>
+      ["completed", "failed", "cancelled"].map((outcome) => ({
+        name,
+        outcome,
+      })),
+    ),
+  )(
+    "ends a $outcome $name step before the model's next reply",
+    async ({ name, outcome }) => {
+      // Given a metadata read that takes six milliseconds
+      const status = renderStatus()
+      const client = createModelToolsClient(questClient)
+      const report = vi.fn(status().setStatus)
+      const aborter = new AbortController()
+      const error = new Error("Workspace unavailable")
+      vi.useFakeTimers({ toFake: ["Date"], now: 100_000 })
+      const read = () => {
+        vi.setSystemTime(100_006)
+        if (outcome === "failed") throw error
+        if (outcome === "cancelled") aborter.abort()
+        return null
+      }
+
+      // When the console resolves the call and the agent takes nine seconds
+      // to start its answer
+      await act(async () => {
+        const result = dispatchMCPTool(
+          {
+            v: EXPECTED_MCP_VERSION,
+            type: "tool_call",
+            requestId: "request",
+            name,
+            arguments: {},
+            deadlineMs: null,
+          },
+          {
+            modelToolsClient: client,
+            validateSql: client.validateSqlRaw,
+            permissions: {
+              get: () => DEFAULT_GRANTED,
+              consumeDirty: () => false,
+            },
+            metaToolContext: {
+              getActiveBufferId: () => null,
+              getWorkspace: read,
+              getDigest: read,
+            },
+            freshness: createNotebookFreshness(),
+            signal: aborter.signal,
+            setStatus: report,
+          },
+        )
+        if (outcome === "failed") await expect(result).rejects.toBe(error)
+        else await result
+      })
+      const [step] = status().currentOperation
+      vi.setSystemTime(109_006)
+      act(() => status().setStatus(AIOperationStatus.GeneratingResponse))
+
+      // Then the same step keeps its own outcome and duration
+      const callId = report.mock.calls[0][1]?.callId
+      expect(callId).toBeTypeOf("string")
+      expect(report).toHaveBeenCalledTimes(2)
+      expect(report.mock.calls[1][1]?.callId).toBe(callId)
+      expect(step).toEqual({
+        type: AIOperationStatus.InspectingNotebook,
+        timestamp: 100_000,
+        endedAt: 100_006,
+        args: {
+          callId,
+          ...(outcome === "failed" && {
+            failed: "Notebook inspection failed.",
+          }),
+          ...(outcome === "cancelled" && {
+            cancelled: "Notebook inspection cancelled.",
+          }),
+        },
+      })
+      expect(status().currentOperation).toHaveLength(2)
+      const [inspection, reply] = buildOperationSections(
+        status().currentOperation,
+      )
+      expect(getSectionDuration(inspection, reply)).toBe("6ms")
+    },
+  )
 
   it("records when a step's tool finished, without adding a step", () => {
     // Given
