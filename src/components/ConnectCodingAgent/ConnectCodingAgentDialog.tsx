@@ -4,7 +4,6 @@ import { ChatsCircleIcon } from "@phosphor-icons/react"
 import { AlertDialog } from "../AlertDialog"
 import { Overlay } from "../Overlay"
 import { Button } from "../Button"
-import { TextButton } from "../TextButton"
 import {
   Actions,
   Body,
@@ -26,6 +25,7 @@ import type { ChatAgent } from "../../utils/localAgent/chatAgents"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { AGENT_VALUE } from "./copy"
+import { CommandChannelSwitch } from "./parts"
 
 const Field = styled.div`
   display: flex;
@@ -60,14 +60,6 @@ const Troubles = styled.ul`
     color: ${({ theme }) => theme.color.contentAccent};
   }
 `
-
-const CHANNEL_SWITCH: Record<
-  CommandChannel,
-  { to: CommandChannel; label: string }
-> = {
-  npx: { to: "standalone", label: "Show the node command" },
-  standalone: { to: "npx", label: "Show the npx command" },
-}
 
 type Props = {
   open: boolean
@@ -151,13 +143,10 @@ export const ConnectCodingAgentDialog = ({
                   </a>{" "}
                   and run it with Node.js. Claude Code, Codex and Pi still need
                   npm to install their adapters on first use.{" "}
-                  <TextButton
-                    type="button"
-                    onClick={() => setChannel(CHANNEL_SWITCH[channel].to)}
-                    data-hook="connect-agent-channel-switch"
-                  >
-                    {CHANNEL_SWITCH[channel].label}
-                  </TextButton>
+                  <CommandChannelSwitch
+                    channel={channel}
+                    onChange={setChannel}
+                  />
                 </li>
               </Troubles>
             )}

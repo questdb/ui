@@ -2,8 +2,34 @@ import React, { ReactNode } from "react"
 import styled from "styled-components"
 import { color } from "../../utils"
 import { Badge as StatusBadge } from "../Badge"
+import { TextButton } from "../TextButton"
+import type { CommandChannel } from "./connectCommand"
 
 // Small parts the surfaces that offer to connect a coding agent share.
+
+const CHANNEL_SWITCH: Record<
+  CommandChannel,
+  { to: CommandChannel; label: string }
+> = {
+  npx: { to: "standalone", label: "Show the node command" },
+  standalone: { to: "npx", label: "Show the npx command" },
+}
+
+export const CommandChannelSwitch = ({
+  channel,
+  onChange,
+}: {
+  channel: CommandChannel
+  onChange: (channel: CommandChannel) => void
+}) => (
+  <TextButton
+    type="button"
+    onClick={() => onChange(CHANNEL_SWITCH[channel].to)}
+    data-hook="connect-agent-channel-switch"
+  >
+    {CHANNEL_SWITCH[channel].label}
+  </TextButton>
+)
 
 export const TitleRow = styled.div`
   display: flex;

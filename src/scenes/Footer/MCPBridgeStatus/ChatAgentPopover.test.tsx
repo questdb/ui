@@ -164,6 +164,31 @@ describe("ChatAgentPopover", () => {
     )
   })
 
+  it("can restart from the standalone file or npx in the same workspace", async () => {
+    // Given a disconnected agent whose launcher is unknown
+    bridge.status = "disconnected"
+    bridge.versionMismatch = null
+    renderPopover("OpenCode")
+    const args =
+      'connect http://localhost:3000 --agent opencode --workspace "/tmp/agent workspace"'
+
+    // When the user chooses the downloaded file
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show the node command" }),
+    )
+
+    // Then only the launcher changes, in both directions
+    expect(screen.getByRole("code")).toHaveTextContent(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs ${args}`,
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show the npx command" }),
+    )
+    expect(screen.getByRole("code")).toHaveTextContent(
+      `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} ${args}`,
+    )
+  })
+
   it("does not offer a command that would start another agent than a custom one", () => {
     // Given an agent started with --agent-command
     bridge.status = "disconnected"

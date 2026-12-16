@@ -61,6 +61,7 @@ export const restartCommandOf = (
   consoleUrl: string,
   preset: ChatAgent | null,
   workspace: string | null,
+  channel: CommandChannel = "npx",
 ): string | null => {
   if (
     !preset ||
@@ -71,5 +72,5 @@ export const restartCommandOf = (
     workspace.endsWith("\\")
   )
     return null
-  return `${connectCommandOf(consoleUrl, "npx", preset.id)} --workspace "${workspace}"`
+  return `${connectCommandOf(consoleUrl, channel, preset.id)} --workspace "${workspace}"`
 }

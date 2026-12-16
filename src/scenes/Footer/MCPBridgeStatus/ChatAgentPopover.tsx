@@ -17,7 +17,9 @@ import { permissionLevelOf } from "../../../modules/ConsoleEventTracker/mcpToolE
 import {
   restartCommandOf,
   consoleUrlOf,
+  type CommandChannel,
 } from "../../../components/ConnectCodingAgent/connectCommand"
+import { CommandChannelSwitch } from "../../../components/ConnectCodingAgent/parts"
 import type { AgentChanges } from "./useAgentChanges"
 import { deriveTone } from "./tone"
 import { chatAgentNames, chatAgentStatusOf } from "./agentStatus"
@@ -37,6 +39,7 @@ import {
   Lede,
   RightActions,
   Root,
+  StatusDetail,
   StatusRow,
   StatusText,
   Title,
@@ -72,6 +75,8 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const agent = useLocalAgent()
     const channel = useLocalAgentChannel()
     const [draftPermissions, setDraftPermissions] = useState(permissions)
+    // Pairing identifies the agent and workspace, not how it was launched.
+    const [restartChannel, setRestartChannel] = useState<CommandChannel>("npx")
 
     const bridgeTone = deriveTone(!!(url && token), status, versionMismatch)
     const agentStatus = chatAgentStatusOf({
@@ -88,6 +93,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       consoleUrlOf(window.location),
       preset,
       workspace,
+      restartChannel,
     )
     const isConnected = status === "connected"
     const agentWarning = isConnected && agent?.state === "error" && agent.error
@@ -206,7 +212,16 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
               {restart ? (
                 <>
                   <span>Start {names.inline} again</span>
-                  <CopyableCommand command={restart} />
+                  <CopyableCommand key={restartChannel} command={restart} />
+                  <StatusDetail>
+                    {restartChannel === "npx"
+                      ? "Using the standalone file?"
+                      : "Run this from the folder containing the .mjs file."}{" "}
+                    <CommandChannelSwitch
+                      channel={restartChannel}
+                      onChange={setRestartChannel}
+                    />
+                  </StatusDetail>
                 </>
               ) : (
                 <span>
