@@ -384,7 +384,8 @@ const QuestionForm = ({
 
   // Escape in the chat skips the question, as Skip does; the chat stays open.
   const cardRef = useRef<HTMLElement>(null)
-  useDrawerEscape(cardRef, () => finish(null))
+  const skip = () => finish(null)
+  useDrawerEscape(cardRef, skip)
 
   const goTo = (next: number, focus = false) => {
     const destination = Math.max(0, Math.min(single ? 0 : reviewTab, next))
@@ -457,6 +458,26 @@ const QuestionForm = ({
   const next = () => {
     if (inputError) return
     moveOn(editing && field ? commitOwnAnswer(field) : answers)
+  }
+
+  const handleAnswerKeyDown = (event: React.KeyboardEvent) => {
+    if (!field) return
+    if (event.key === "Escape") {
+      // Populated inputs own Escape. Keep even an empty input's IME Escape
+      // from reaching the drawer, without cancelling the IME's own action.
+      event.stopPropagation()
+      if (isImeKeyEvent(event)) return
+      event.preventDefault()
+      if (field.kind === "text") return skip()
+      clearCustomDraft(field.id)
+      setEditing(false)
+      questionTextRef.current?.focus()
+    } else if (event.key === "Enter" && !isImeKeyEvent(event)) {
+      event.preventDefault()
+      if (field.kind === "text") return next()
+      const committed = commitOwnAnswer(field)
+      if (draft.trim() && !field.multiple) moveOn(committed)
+    }
   }
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
@@ -539,20 +560,7 @@ const QuestionForm = ({
                     new Map(current).set(target.id, value),
                   )
                 }}
-                onKeyDown={(event) => {
-                  if (isImeKeyEvent(event)) return
-                  if (event.key === "Enter") {
-                    event.preventDefault()
-                    const next = commitOwnAnswer(target)
-                    if (draft.trim() && !target.multiple) moveOn(next)
-                  } else if (event.key === "Escape") {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    clearCustomDraft(target.id)
-                    setEditing(false)
-                    questionTextRef.current?.focus()
-                  }
-                }}
+                onKeyDown={handleAnswerKeyDown}
                 disabled={answered}
                 data-drawer-owns-escape=""
                 placeholder="Type your own answer"
@@ -703,12 +711,8 @@ const QuestionForm = ({
                   onChange={(event) =>
                     setAnswer(field.id, event.target.value || null)
                   }
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !isImeKeyEvent(event)) {
-                      event.preventDefault()
-                      next()
-                    }
-                  }}
+                  onKeyDown={handleAnswerKeyDown}
+                  data-drawer-owns-escape=""
                   placeholder="Type your answer"
                   aria-invalid={!!inputError}
                   aria-label={views[tab].text}
@@ -758,7 +762,7 @@ const QuestionForm = ({
           size="sm"
           variant="ghost"
           disabled={answered}
-          onClick={() => finish(null)}
+          onClick={skip}
           data-hook="chat-question-skip"
         >
           Skip

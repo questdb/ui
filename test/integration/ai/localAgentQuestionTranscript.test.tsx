@@ -610,7 +610,12 @@ it.each([
   },
 )
 
-it("Escape in the chat skips the agent's question and keeps the chat open, and the next Escape closes the chat", async () => {
+it.each([
+  ["choice", null],
+  ["empty", ""],
+  ["text", "SELECT price"],
+  ["number", "42"],
+] as const)("Escape skips %s before closing chat", async (kind, draft) => {
   const { sent, deliver, dispose } = mockAgent()
   try {
     // Given an agent's question waiting in the open chat, which takes the
@@ -628,13 +633,32 @@ it("Escape in the chat skips the agent's question and keeps the chat open, and t
         type: "agent_question",
         requestId: "request-1",
         message: "Display preferences",
-        fields: [choice],
+        fields: [
+          draft === null
+            ? choice
+            : {
+                id: "value",
+                kind: "text",
+                prompt: "Which value?",
+                title: null,
+                required: true,
+                numericType: kind === "number" ? "number" : undefined,
+              },
+        ],
       }),
     )
     await waitFor(() => expect(getByHook("chat-question-card")).toBeVisible())
     expect(getByHook("ai-chat-window")).toContainElement(
       document.activeElement as HTMLElement,
     )
+    if (draft !== null) {
+      const input = screen.getByRole("textbox", { name: "Which value?" })
+      await userEvent.click(input)
+      if (draft) await userEvent.keyboard(draft)
+      fireEvent.keyDown(input, { key: "Escape", isComposing: true })
+      expect(input).toHaveFocus()
+      expect(input).toHaveValue(draft)
+    }
 
     // When the user presses Escape
     await userEvent.keyboard("{Escape}")
