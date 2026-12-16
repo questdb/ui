@@ -374,6 +374,61 @@ describe("aiConversationStore", () => {
     expect(await aiConversationStore.getMessages("chat")).toEqual([first])
   })
 
+  it.each(["unchanged", "edited"])(
+    "merges Retry after another tab accepts a suggestion with the failed turn's image %s",
+    async (imageState) => {
+      // Given a failed turn still open in its original tab
+      const suggestion = { ...assistantMessage("suggestion"), sql: "SELECT 1" }
+      const question = userMessage("question", [image("a")])
+      const failed = {
+        ...assistantMessage("failure"),
+        error: "Stopped",
+        reasoning: undefined,
+      }
+      const base = [suggestion, question, failed]
+      await aiConversationStore.saveConversation(conversation("chat", []))
+      await aiConversationStore.saveMessages("chat", base)
+      const other = await aiConversationStore.openMessages("chat")
+      const accepted = { ...other[0], isAccepted: true }
+      const edited = { ...other[1], images: [image("b")] }
+      const remote = [
+        accepted,
+        imageState === "edited" ? edited : other[1],
+        other[2],
+      ]
+      await aiConversationStore.saveMessages("chat", remote, { basedOn: other })
+
+      // When Retry replaces both the question and its failed answer
+      const retry = { ...question, id: "retry" }
+      const answer = assistantMessage("recovered")
+      const save = aiConversationStore.saveMessages(
+        "chat",
+        [suggestion, retry, answer],
+        { basedOn: base },
+      )
+
+      // Then a payload-only edit conflicts with deletion in either direction
+      if (imageState === "edited") {
+        await expect(save).rejects.toThrow("also changed in another tab")
+        expect(await aiConversationStore.getMessages("chat")).toEqual(remote)
+        expect(await storedImageKeys("chat")).toEqual([["chat", "question"]])
+        return
+      }
+      await save
+      expect(await aiConversationStore.getMessages("chat")).toEqual([
+        accepted,
+        retry,
+        answer,
+      ])
+      await expect(
+        aiConversationStore.saveMessages("chat", [accepted, edited, other[2]], {
+          basedOn: remote,
+        }),
+      ).rejects.toThrow("also changed in another tab")
+      expect(await storedImageKeys("chat")).toEqual([["chat", "retry"]])
+    },
+  )
+
   it("drops the images of a removed message, and all of a deleted chat's images", async () => {
     // Given
     const kept = userMessage("kept", [image("a")])

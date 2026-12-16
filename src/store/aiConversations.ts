@@ -39,27 +39,33 @@ const persistedForm = (message?: ConversationMessage) => {
   }
 }
 
-// Another tab saved first. Keep its transcript and append our new messages.
-// Only apply edits to a message if the other tab hasn't changed it too.
+const byId = (messages: ConversationMessage[]) =>
+  new Map(messages.map((message) => [message.id, message]))
+
+// Apply the local changes to the latest save. A missing message is a deletion
+// only if it was in our base, never if another tab just appended it.
 export const mergeMessages = (
   base: ConversationMessage[],
   local: ConversationMessage[],
   saved: ConversationMessage[],
 ) => {
-  const original = new Map(base.map((message) => [message.id, message]))
-  const latest = new Map(saved.map((message) => [message.id, message]))
-  for (const message of local) {
-    const before = original.get(message.id)
+  const original = byId(base)
+  const proposed = byId(local)
+  const latest = byId(saved)
+  for (const id of new Set([...original.keys(), ...proposed.keys()])) {
+    const before = original.get(id)
+    const message = proposed.get(id)
     if (message === before) continue
     const initial = persistedForm(before)
     const change = persistedForm(message)
     if (isEqual(change, initial)) continue
-    const current = persistedForm(latest.get(message.id))
+    const current = persistedForm(latest.get(id))
     if (isEqual(current, change)) continue
     if (!isEqual(current, initial)) {
       throw new Error("The message was also changed in another tab.")
     }
-    latest.set(message.id, message)
+    if (message) latest.set(id, message)
+    else latest.delete(id)
   }
   return Array.from(latest.values())
 }
