@@ -355,6 +355,45 @@ it("keeps a native slash command as a draft while an earlier message is queued",
   )
 })
 
+it("keeps a draft agent command separate from an ordinary queue on Edit and Stop", async () => {
+  // Given an agent command that cannot join an earlier message
+  const reply = new AbortController()
+  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL, {
+    getOperationSignal: () => reply.signal,
+    abortOperation: () => reply.abort(),
+  })
+  const view = renderInput(fakeChannel("agent"))
+  const input = getHook("chat-input-textarea")
+  await userEvent.type(
+    input,
+    "Explain the sample{Enter}/summary formatting{Enter}",
+  )
+
+  // When the user tries Edit and then stops the answer
+  const edit = screen.getByRole("button", { name: "Edit" })
+  await userEvent.click(edit)
+  expect(input).toHaveValue("/summary formatting")
+  expect(edit).toBeDisabled()
+  await userEvent.click(getHook("chat-stop-button"))
+  configure(null, LOCAL_AGENT_MODEL)
+  view.rerender()
+
+  // Then neither recovery path merges the text, and the command can still be sent alone
+  expect(view.submitted()).toMatchObject({
+    text: "Explain the sample",
+    heldByStop: true,
+  })
+  expect(input).toHaveValue("/summary formatting")
+  await userEvent.click(
+    screen.getByRole("button", { name: "Remove queued message" }),
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }))
+  expect(view.submitted()).toMatchObject({
+    text: "/summary formatting",
+    agentCommand: true,
+  })
+})
+
 it("does not append ordinary text to a native slash command in the queue", async () => {
   configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
   const view = renderInput(fakeChannel("agent"))

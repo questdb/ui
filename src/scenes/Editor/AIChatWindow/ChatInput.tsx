@@ -472,16 +472,31 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const queueHeld =
       queued?.heldByStop ||
       (queued?.agentCommand === true && wasQueueCancelled(queued))
-    const draftOccupiesComposer = input !== "" || attachments.length > 0
-    const queueEditHint = !queued
-      ? undefined
-      : isReadingAttachment
-        ? "Wait for the draft images to finish loading before choosing Edit."
-        : queued.agentCommand && draftOccupiesComposer
-          ? "Clear the draft text and remove any draft images, then choose Edit again to restore the queued command."
-          : exceedsImageLimit(queued.images.length + attachments.length)
-            ? `Remove draft images before editing; a message can contain up to ${MAX_IMAGES} images.`
-            : undefined
+    const agentCommands = composerModel.usesAgent
+      ? (localAgent?.commands ?? [])
+      : null
+    const agentConfig = composerModel.usesAgent
+      ? (localAgent?.config ?? null)
+      : null
+    // /effort runs in the console even for a model without effort, which the
+    // menu leaves it out for: it says so rather than reaching the model.
+    const runnableCommands = useMemo(
+      () => availableCommands(agentCommands ?? [], true, agentConfig),
+      [agentCommands, agentConfig],
+    )
+    const draftCommand = parseCommand(input, runnableCommands)
+    const draftIsAgentCommand = draftCommand?.command.source === "agent"
+    const queueEditHint = (() => {
+      if (!queued) return
+      if (isReadingAttachment)
+        return "Wait for the draft images to finish loading before choosing Edit."
+      if (queued.agentCommand && (input !== "" || attachments.length > 0))
+        return "Clear the draft text and remove any draft images, then choose Edit again to restore the queued command."
+      if (draftIsAgentCommand)
+        return "Clear the draft command, then choose Edit to restore the queued message."
+      if (exceedsImageLimit(queued.images.length + attachments.length))
+        return `Remove draft images before editing; a message can contain up to ${MAX_IMAGES} images.`
+    })()
 
     useEffect(() => {
       // Preserve the existing recovery for a cancelled turn. A mismatched
@@ -537,12 +552,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [pickerRequest, setPickerRequest] = useState<PickerRequest | null>(
       null,
     )
-    const agentCommands = composerModel.usesAgent
-      ? (localAgent?.commands ?? [])
-      : null
-    const agentConfig = composerModel.usesAgent
-      ? (localAgent?.config ?? null)
-      : null
     const commands = useMemo(
       () =>
         availableCommands(
@@ -551,12 +560,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           agentConfig,
         ),
       [agentCommands, composerModel.effort, agentConfig],
-    )
-    // /effort runs in the console even for a model without effort, which the
-    // menu leaves it out for: it says so rather than reaching the model.
-    const runnableCommands = useMemo(
-      () => availableCommands(agentCommands ?? [], true, agentConfig),
-      [agentCommands, agentConfig],
     )
     const commandQuery = typedCommandQuery(input)
     // The argument a command just added takes, until the user types it.
@@ -666,7 +669,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
             previous.agentCommand &&
             (previous.heldByStop || wasQueueCancelled(previous))
               ? "Agent commands must send separately. Edit or remove the held command first."
-              : "Agent commands must send separately. Wait for the queued message to send, or edit it first."
+              : "Agent commands must send separately."
           return current
         }
         if (exceedsImageLimit((previous?.images.length ?? 0) + images.length)) {
@@ -782,9 +785,12 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const trimmed = input.trim()
       if ((!trimmed && attachments.length === 0) || disabled || !conversationId)
         return false
-      const parsed = parseCommand(trimmed, runnableCommands)
-      if (parsed && runConsoleCommand(parsed.command, parsed.args)) return false
-      return sendText(trimmed, attachments, parsed?.command.source === "agent")
+      if (
+        draftCommand &&
+        runConsoleCommand(draftCommand.command, draftCommand.args)
+      )
+        return false
+      return sendText(trimmed, attachments, draftIsAgentCommand)
     }
 
     // Takes the queued message back into the input for editing.
