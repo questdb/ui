@@ -55,6 +55,7 @@ describe("buildQuestionRecord", () => {
 
     // Then
     expect(record).toEqual({
+      instructions: "Which database should we use?",
       questions: [
         { question: "Database", answer: "SQLite" },
         { question: "Features", answer: "SQL, ILP" },

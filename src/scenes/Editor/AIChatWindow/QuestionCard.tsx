@@ -18,6 +18,7 @@ import {
 } from "../../../utils/localAgent/protocol"
 import {
   answerSummary,
+  questionInstructions,
   questionViews,
 } from "../../../utils/localAgent/questionDisplay"
 import { isImeKeyEvent } from "../../../utils/isImeKeyEvent"
@@ -321,6 +322,10 @@ const QuestionForm = ({
   onStop,
 }: QuestionCardProps) => {
   const fields = question.fields
+  const instructions = questionInstructions(question)
+  const instructionsId = instructions
+    ? `instructions-${question.requestId}`
+    : undefined
   const views = useMemo(() => questionViews(question), [question])
   const single = fields.length === 1
   const reviewTab = fields.length
@@ -614,6 +619,7 @@ const QuestionForm = ({
       {...escapeClaimOf(!answered)}
       role="alertdialog"
       aria-labelledby={`question-${question.requestId}`}
+      aria-describedby={instructionsId}
       onKeyDown={handleKeyDown}
       data-hook="chat-question-card"
     >
@@ -635,6 +641,9 @@ const QuestionForm = ({
       </Header>
 
       <QuestionBody ref={bodyRef}>
+        {instructions && (
+          <QuestionText id={instructionsId}>{instructions}</QuestionText>
+        )}
         {!single && (
           <Tabs role="tablist" aria-label="Questions">
             {fields.map((candidate, index) => (

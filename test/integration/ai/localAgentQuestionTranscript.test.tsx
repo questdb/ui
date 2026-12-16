@@ -246,6 +246,96 @@ it.each([
   },
 )
 
+it.each([
+  [
+    "How should negative amounts be displayed? Include currency symbols.",
+    "Prefix",
+    "Suffix",
+  ],
+  ["Format", null, null],
+] as const)(
+  "keeps the shared prompt and distinct fields for %s",
+  async (message, prefix, suffix) => {
+    // Given a multi-field question with or without field titles
+    const { sent, deliver, dispose } = mockAgent()
+    try {
+      const mounted = renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await sendMessage("Set the amount format")
+      const prompt = sent.find((m) => m.type === "agent_prompt")
+      if (!prompt) throw new Error("Expected a local agent prompt")
+      const { v, conversationId, turnId } = prompt
+      const requestId = "format"
+      const text = { kind: "text", prompt: null, required: true } as const
+      act(() =>
+        deliver({
+          v,
+          conversationId,
+          type: "agent_question",
+          requestId,
+          message,
+          fields: [
+            { ...text, id: "prefix", title: prefix },
+            { ...text, id: "suffix", title: suffix },
+          ],
+        }),
+      )
+      expect(screen.getByText(message)).toBeVisible()
+
+      // When the user answers each tab and checks the review
+      const first = prefix ?? "prefix"
+      const second = suffix ?? "suffix"
+      for (const [name, answer] of [
+        [first, "($ "],
+        [second, ")"],
+      ]) {
+        expect(screen.getByRole("tab", { name, selected: true })).toBeVisible()
+        await userEvent.type(
+          screen.getByRole("textbox", { name }),
+          `${answer}{Enter}`,
+        )
+      }
+      expect(screen.getByText(message)).toBeVisible()
+      expect(screen.getByRole("button", { name: `${first} ($` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `${second} )` })).toBeVisible()
+      await userEvent.click(screen.getByRole("button", { name: "Send" }))
+
+      // Then the wire values stay exact and the saved reply keeps the context once
+      expect(sent.at(-1)).toEqual({
+        v,
+        type: "agent_question_answer",
+        requestId,
+        answers: { prefix: "($ ", suffix: ")" },
+      })
+      act(() =>
+        deliver({
+          v,
+          conversationId,
+          turnId,
+          type: "agent_turn_end",
+          result: { outcome: "completed", stopReason: "end_turn", usage: null },
+        }),
+      )
+      await waitFor(async () => {
+        const saved = (
+          await aiConversationStore.getMessages(conversationId)
+        ).find((m) => m.role === "assistant")
+        expect(saved?.content).toBe(
+          `${message}\n\nQuestion: ${first}\nAnswer: ($ \n\nQuestion: ${second}\nAnswer: )`,
+        )
+      })
+      mounted.unmount()
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      expect(await screen.findByText(message)).toBeVisible()
+      expect(screen.getByText(first)).toBeVisible()
+      expect(screen.getByText(second)).toBeVisible()
+    } finally {
+      dispose()
+    }
+  },
+)
+
 it.each(["correct", "stop"])(
   "retracts a rejected selection from the reply before the user can %s",
   async (action) => {

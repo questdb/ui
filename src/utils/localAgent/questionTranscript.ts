@@ -1,7 +1,12 @@
-import { answerSummary, questionViews } from "./questionDisplay"
+import {
+  answerSummary,
+  questionInstructions,
+  questionViews,
+} from "./questionDisplay"
 import type { AgentQuestionMessage } from "./protocol"
 
 export type QuestionRecord = {
+  instructions?: string
   questions: { question: string; answer: string | null }[]
   skipped: boolean
   // A page the agent asked the user to open, not a question.
@@ -24,6 +29,7 @@ export const buildQuestionRecord = (
   question: AgentQuestionMessage,
   answers: Record<string, string | string[]> | null,
 ): QuestionRecord => {
+  const instructions = questionInstructions(question)
   const views = questionViews(question)
   const host = question.url ? hostOf(question.url) : null
   return question.url && host
@@ -41,6 +47,7 @@ export const buildQuestionRecord = (
         link: true,
       }
     : {
+        ...(instructions && { instructions }),
         questions: question.fields.map((field, index) => ({
           question: views[index].text,
           answer: answers ? answerSummary(field, answers) : null,
@@ -51,10 +58,14 @@ export const buildQuestionRecord = (
 
 // Plain text for copy and future turns. Card rendering uses the saved record,
 // not this text.
-export const questionRecordText = (record: QuestionRecord): string =>
-  record.questions
+export const questionRecordText = (record: QuestionRecord): string => {
+  const questions = record.questions
     .map(({ question, answer }) => {
       if (record.link) return `${question}\n${answer ?? "Not opened"}`
       return `Question: ${question}\nAnswer: ${answer ?? (record.skipped ? "Skipped" : "No answer")}`
     })
     .join("\n\n")
+  return record.instructions
+    ? `${record.instructions}\n\n${questions}`
+    : questions
+}

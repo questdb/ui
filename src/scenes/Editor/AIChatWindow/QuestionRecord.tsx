@@ -28,6 +28,7 @@ const Question = styled.span`
   font-size: 1.4rem;
   line-height: 2rem;
   color: ${({ theme }) => theme.color.contentSecondary};
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 `
 
@@ -48,6 +49,7 @@ const Answer = styled.span<{ $missing: boolean }>`
 // A question the agent asked during its reply, and what the user answered.
 export const QuestionRecord = ({ record }: { record: Record }) => (
   <Root data-hook="chat-question-record">
+    {record.instructions && <Question>{record.instructions}</Question>}
     {record.questions.map((entry, index) => (
       // eslint-disable-next-line react/no-array-index-key -- questions have no id and never reorder
       <Entry key={index}>
