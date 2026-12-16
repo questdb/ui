@@ -6,12 +6,16 @@ import { expect, it, vi } from "vitest"
 import {
   chatServer,
   fixtures,
+  gate,
   getAllByHook,
   getByHook,
   openChat,
   renderChat,
+  seedChat,
   sendMessage,
 } from "./support/chatHarness"
+import Dexie from "dexie"
+import { db } from "../../../src/store/db"
 import { Button } from "../../../src/components/Button"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
 import { useMCPBridge } from "../../../src/providers/MCPBridgeProvider"
@@ -498,6 +502,51 @@ const completeAgentTurn = async (reply: string) => {
   await waitFor(() => expect(getByHook("chat-model-picker")).toBeEnabled())
   return prompt
 }
+
+it("keeps the submitted agent model and effort through the first notebook save", async () => {
+  // Given a new notebook chat with explicit agent preferences
+  const notebookBufferId = await db.buffers.add({
+    label: "Sample notebook",
+    position: 0,
+    value: "",
+    notebookViewState: { cells: [] },
+  })
+  await seedChat("Sample chat", { notebookBufferId, messages: [] })
+  await openChatWithAgent(AGENT_CONFIG)
+  await runCommand("/model sonnet")
+  await runCommand("/effort low")
+  const model = screen.getByRole("button", {
+    name: "Model: Sonnet · Claude Code",
+  })
+  const effort = screen.getByRole("button", { name: "Effort: Low" })
+  const write = gate()
+  const messages = db.ai_conversation_messages
+  const put = messages.put.bind(messages)
+  const save = vi
+    .spyOn(messages, "put")
+    .mockImplementationOnce((...args) =>
+      Dexie.Promise.resolve(Dexie.waitFor(write.promise)).then(() =>
+        put(...args),
+      ),
+    )
+  try {
+    // When the first write is pending, neither picker can change the turn
+    await sendMessage("Which model is answering?")
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(0)
+    expect(model).toBeDisabled()
+    expect(effort).toBeDisabled()
+  } finally {
+    await write.release()
+  }
+
+  // Then the prompt follows the submitted preferences, and the next turn can change them
+  const prompt = await completeAgentTurn("Sonnet answered.")
+  expect(JSON.stringify(prompt)).toContain("Which model is answering?")
+  expect(sentPreferences().at(-1)).toEqual({ model: "sonnet", effort: "low" })
+  await pickFromModelPicker("Opus")
+  expect(sentPreferences().at(-1)).toEqual({ model: "opus", effort: "low" })
+})
 
 const ExplainSchema = () => {
   const { handleExplainSchema } = useAIQuickActions()

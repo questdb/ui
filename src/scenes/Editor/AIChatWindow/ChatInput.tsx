@@ -444,6 +444,15 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       aiAssistantSettings,
     )
     const { acceptsImages } = destination
+    // Unlike API requests, agent prompts use the channel's live preferences.
+    // A claimed first write still owns them if the user switches chats.
+    const selectionLocked =
+      isAIInProgress ||
+      (preparing && submission?.model === LOCAL_AGENT_MODEL) ||
+      (localAgentChannel !== null &&
+        Object.values(queue).some(
+          (entry) => entry.saving && entry.channel === localAgentChannel,
+        ))
 
     const unqueue = useCallback(
       (id: string, entry: QueuedEntry) =>
@@ -582,7 +591,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         onCommandNote?.({ command: typed, text, error: true })
       const noteDone = (text: string) =>
         onCommandNote?.({ command: typed, text, error: false })
-      if (isAIInProgress) {
+      if (selectionLocked) {
         noteError(
           `Wait for the answer to finish to change the ${command.name}.`,
         )
@@ -1180,7 +1189,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           </>
         )}
         <ComposerControls
-          disabled={isAIInProgress}
+          disabled={selectionLocked}
           contextUsage={contextUsage}
           chatTokens={chatTokens}
           pickerRequest={pickerRequest}
