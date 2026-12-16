@@ -779,7 +779,7 @@ const holdAttachment = (source: "picker" | "paste" | "drop" = "picker") => {
 }
 
 it.each(["picker", "paste", "drop"] as const)(
-  "keeps focus outside chat when an image from %s finishes loading",
+  "resizes the draft without taking focus when an image from %s finishes loading",
   async (source) => {
     // Given an image is still being read in the same conversation
     configure(null, LOCAL_AGENT_MODEL)
@@ -787,6 +787,12 @@ it.each(["picker", "paste", "drop"] as const)(
     const input = screen.getByRole("textbox", {
       name: "Chat with AI assistant",
     })
+    // jsdom has no layout. Supply the two-line draft's heights with and without the strip.
+    Object.defineProperty(input, "scrollHeight", {
+      get: () => (queryHook("chat-image-attachments") ? 116 : 80),
+    })
+    fireEvent.change(input, { target: { value: "First\nSecond" } })
+    expect(input.style.height).toBe("80px")
     if (source === "paste") await userEvent.click(input)
     const finish = holdAttachment(source)
     expect(input).toHaveFocus()
@@ -796,9 +802,15 @@ it.each(["picker", "paste", "drop"] as const)(
     await userEvent.click(outside)
     await finish()
 
-    // Then the image appears without redirecting keyboard input
+    // Then the unchanged draft grows and shrinks without redirecting keyboard input
     expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
     expect(outside).toHaveFocus()
+    expect(input.style.height).toBe("116px")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove image 1" }),
+    )
+    expect(input.style.height).toBe("80px")
+    expect(input).toHaveValue("First\nSecond")
   },
 )
 

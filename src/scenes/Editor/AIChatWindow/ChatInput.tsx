@@ -528,14 +528,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       unqueue,
     ])
 
-    useEffect(() => {
-      // Auto-resize textarea
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto"
-        textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`
-      }
-    }, [input, isAIInProgress])
-
     const clearInput = () => {
       setInput("")
       if (textareaRef.current) {
@@ -928,6 +920,17 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       (pending) => pending.conversationId === conversationId,
     )
 
+    const attachmentTop = hasContext ? 4.4 : 1.2
+    const paddingTop = `${attachmentTop + (attachments.length > 0 ? ATTACHMENT_SIZE + 0.8 : 0)}rem`
+    const paddingRight = `${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`
+    useLayoutEffect(() => {
+      // The same draft can need more room after an attachment or a context change.
+      const textarea = textareaRef.current
+      if (!textarea) return
+      textarea.style.height = "auto"
+      textarea.style.height = `${textarea.scrollHeight}px`
+    }, [input, isAIInProgress, paddingTop, paddingRight, question])
+
     const handleQuestionAnswer = (
       answers: Record<string, string | string[]> | null,
     ) => {
@@ -1082,7 +1085,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   </ContextBadgeContainer>
                 )}
                 {attachments.length > 0 && (
-                  <ComposerAttachments $top={hasContext ? "4.4rem" : "1.2rem"}>
+                  <ComposerAttachments $top={`${attachmentTop}rem`}>
                     <ImageAttachments
                       images={attachments}
                       size={ATTACHMENT_SIZE}
@@ -1133,8 +1136,8 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   }
                   disabled={disabled}
                   rows={1}
-                  $paddingTop={`${(hasContext ? 4.4 : 1.2) + (attachments.length > 0 ? ATTACHMENT_SIZE + 0.8 : 0)}rem`}
-                  $paddingRight={`${4.5 + (acceptsImages ? 4 : 0) + (showBoth ? 4 : 0)}rem`}
+                  $paddingTop={paddingTop}
+                  $paddingRight={paddingRight}
                   data-hook="chat-input-textarea"
                 />
                 {acceptsImages && (
