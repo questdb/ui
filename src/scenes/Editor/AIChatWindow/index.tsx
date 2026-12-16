@@ -413,16 +413,20 @@ const AIChatWindow: React.FC = () => {
 
   const isHistoryOpen = chatWindowState.isHistoryOpen ?? false
   const hasConversations = conversationMetas.size > 0
+  const conversationId = chatWindowState.activeConversationId
+  const queued = conversationId ? chatQueue[conversationId] : undefined
+  const conversationLocked =
+    queued?.saving === true || isBlockingAIStatus(aiStatus)
 
   const addButtonDisabled = useMemo(() => {
-    if (isBlockingAIStatus(aiStatus)) return true
+    if (conversationLocked) return true
     if (!conversation) return false
     return (
       conversation.messages.length === 0 &&
       !conversation.queryKey &&
       !conversation.tableId
     )
-  }, [conversation, aiStatus])
+  }, [conversation, conversationLocked])
 
   const headerTitle = useMemo(() => {
     if (isHistoryOpen) {
@@ -508,8 +512,6 @@ const AIChatWindow: React.FC = () => {
     ],
   )
 
-  const conversationId = chatWindowState.activeConversationId
-  const queued = conversationId ? chatQueue[conversationId] : undefined
   const hasReadyLocalAgent = (channel: typeof localAgentChannel) =>
     isCurrentLocalAgentChannel(channel) && channel.isTransportReady()
   const deleteTargetRef = useRef<string | null>(null)
@@ -607,6 +609,9 @@ const AIChatWindow: React.FC = () => {
       const submission = firstNotebookMessage
         ? { ...entry, saving: true }
         : entry
+      const release = firstNotebookMessage
+        ? active.claimFirstNotebookTurn()
+        : undefined
       if (firstNotebookMessage) {
         setChatQueue((current) => ({ ...current, [id]: submission }))
       }
@@ -654,7 +659,13 @@ const AIChatWindow: React.FC = () => {
           markHistorySeen,
           setStatus,
           setIsStreaming,
-          persistMessages,
+          persistMessages: (id) => {
+            // Stop also enqueues its final transcript here. A switch now
+            // flushes behind that save, without waiting for the bridge to end.
+            const saving = persistMessages(id)
+            release?.()
+            return saving
+          },
           persistFirstNotebookMessage: firstNotebookMessage
             ? persistFirstNotebookMessage
             : undefined,
@@ -669,6 +680,7 @@ const AIChatWindow: React.FC = () => {
           toast.error("Could not complete the AI request.")
         })
         .finally(() => {
+          release?.()
           if (accepted) return
           preparingQueued.current.delete(id)
           // A refused message keeps Edit and Remove, and is not sent again.
@@ -1259,7 +1271,7 @@ const AIChatWindow: React.FC = () => {
               title={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-label={isHistoryOpen ? "Back to chat" : "Chat history"}
               aria-pressed={isHistoryOpen}
-              disabled={!hasConversations || isBlockingAIStatus(aiStatus)}
+              disabled={!hasConversations || conversationLocked}
               data-hook="chat-window-history"
             >
               <ClockCounterClockwiseIcon size={16} weight="bold" />
@@ -1282,6 +1294,7 @@ const AIChatWindow: React.FC = () => {
             </ChatPanel>
           ) : isHistoryOpen ? (
             <ChatHistoryView
+              conversationLocked={conversationLocked}
               currentConversationId={
                 chatWindowState.previousConversationId ?? null
               }

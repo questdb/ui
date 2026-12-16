@@ -11,10 +11,6 @@ import { MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react"
 import { useSelector } from "react-redux"
 import { color } from "../../../utils"
 import { useAIConversation } from "../../../providers/AIConversationProvider"
-import {
-  useAIStatus,
-  isBlockingAIStatus,
-} from "../../../providers/AIStatusProvider"
 import { useEditor } from "../../../providers"
 import { selectors } from "../../../store"
 import {
@@ -131,12 +127,14 @@ const CancelButton = styled(Button).attrs({ variant: "secondary" })``
 const DeleteButton = styled(Button).attrs({ variant: "danger" })``
 
 type ChatHistoryViewProps = {
+  conversationLocked: boolean
   currentConversationId: ConversationId | null
   onDeleteTargetChange: (id: ConversationId | null) => void
   onConfirmDelete: (id: ConversationId) => Promise<boolean>
 }
 
 export const ChatHistoryView: React.FC<ChatHistoryViewProps> = ({
+  conversationLocked,
   currentConversationId,
   onDeleteTargetChange,
   onConfirmDelete,
@@ -154,7 +152,6 @@ export const ChatHistoryView: React.FC<ChatHistoryViewProps> = ({
     updateConversationName,
   } = useAIConversation()
 
-  const { status } = useAIStatus()
   const { buffers } = useEditor()
   const tables = useSelector(selectors.query.getTables)
 
@@ -208,7 +205,7 @@ export const ChatHistoryView: React.FC<ChatHistoryViewProps> = ({
 
   const deleteBlocked =
     conversationToDelete === chatWindowState.activeConversationId &&
-    isBlockingAIStatus(status)
+    conversationLocked
 
   const handleConfirmDelete = async () => {
     if (!conversationToDelete || deleteBlocked || deleting) return
@@ -293,10 +290,10 @@ export const ChatHistoryView: React.FC<ChatHistoryViewProps> = ({
                     isCurrent={isCurrent}
                     hasOngoingProcess={
                       conv.id === chatWindowState.activeConversationId &&
-                      isBlockingAIStatus(status)
+                      conversationLocked
                     }
                     disabled={
-                      isBlockingAIStatus(status) &&
+                      conversationLocked &&
                       conv.id !== chatWindowState.activeConversationId
                     }
                     onSelect={handleSelect}

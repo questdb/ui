@@ -71,6 +71,7 @@ type AIConversationContextType = {
   getChatDispatchState: (id: ConversationId) => {
     owner: symbol
     messages: ConversationMessage[]
+    claimFirstNotebookTurn: () => () => void
   } | null
   setHasPendingSubmission: (id: ConversationId, pending: boolean) => void
   setIsStreaming: (streaming: boolean) => void
@@ -329,15 +330,28 @@ export const AIConversationProvider: React.FC<{
     },
     [],
   )
+  // A switch revokes dispatch before its first await. Conversely, once the
+  // first notebook write starts, a switch cannot replace the flow's transcript.
+  const firstNotebookTurn = useRef<symbol | null>(null)
+  const claimFirstNotebookTurn = useCallback(() => {
+    const claim = Symbol()
+    firstNotebookTurn.current = claim
+    return () => {
+      if (firstNotebookTurn.current === claim) firstNotebookTurn.current = null
+    }
+  }, [])
   const getChatDispatchState = useCallback(
     (id: ConversationId) =>
-      !isOpeningChatWindowRef.current && activeConversationIdRef.current === id
+      !isOpeningChatWindowRef.current &&
+      !firstNotebookTurn.current &&
+      activeConversationIdRef.current === id
         ? {
             owner: chatDispatchOwner.current,
             messages: activeConversationMessagesRef.current,
+            claimFirstNotebookTurn,
           }
         : null,
-    [],
+    [claimFirstNotebookTurn],
   )
 
   // Stop can be followed by another send or a switch before its save finishes.
@@ -809,6 +823,7 @@ export const AIConversationProvider: React.FC<{
 
       if (isOpeningChatWindowRef.current) return
       const prevId = activeConversationIdRef.current
+      if (firstNotebookTurn.current && prevId !== conversationId) return
       if (
         prevId === conversationId &&
         !chatWindowState.isHistoryOpen &&
@@ -840,7 +855,10 @@ export const AIConversationProvider: React.FC<{
         // A closed drawer can still own a turn. Refresh only a clean snapshot
         // and only if it stays clean while we check storage.
         const reopening = loadMessages && prevId === conversationId
-        if (!reopening || outgoing === savedMessagesRef.current) {
+        if (
+          !firstNotebookTurn.current &&
+          (!reopening || outgoing === savedMessagesRef.current)
+        ) {
           const messages = loadMessages
             ? await aiConversationStore.openMessages(
                 conversationId,

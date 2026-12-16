@@ -17,6 +17,7 @@ import {
   failQuery,
   editorAdapter,
 } from "./support/chatHarness"
+import Dexie from "dexie"
 import { darkTheme } from "../../../src/theme"
 import { AIStatusIndicator } from "../../../src/components/AIStatusIndicator"
 import { Button } from "../../../src/components/Button"
@@ -643,6 +644,80 @@ const openHistoryWithQueuedFollowUp = async () => {
   await userEvent.click(getByHook("chat-window-history"))
   return { second, conversationId }
 }
+
+it.each(["chat", "history"])(
+  "keeps the first notebook reply with its prompt when switching from %s during the first save",
+  async (view) => {
+    // Given a queued first prompt and another saved chat
+    const other = await seedChat("Other sample chat")
+    const otherMessages = await aiConversationStore.getMessages(other.id)
+    const { bufferId, reconnect } = await openNotebookChat()
+    const notebook = (await aiConversationStore.getAllMetas()).find(
+      (chat) => chat.notebookBufferId === bufferId,
+    )
+    if (!notebook) throw new Error("Expected a notebook chat")
+    const socket = reconnect()
+    const question = "Describe the sample notebook."
+    const reply = "It contains a chart."
+    await sendMessage(question)
+    const history = () => userEvent.click(getByHook("chat-window-history"))
+    if (view === "history") await history()
+    const write = gate()
+    const table = db.ai_conversation_messages
+    const put = table.put.bind(table)
+    const save = vi
+      .spyOn(table, "put")
+      .mockImplementationOnce((...args) =>
+        Dexie.Promise.resolve(Dexie.waitFor(write.promise)).then(() =>
+          put(...args),
+        ),
+      )
+    try {
+      // When the agent reconnects and the user tries to switch during the write
+      act(() => ack(socket, true))
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      expect(socket.prompts()).toHaveLength(0)
+      if (view === "chat") {
+        expect(getByHook("chat-window-history")).toBeDisabled()
+        await history()
+        expect(queryByHook("chat-history-list")).not.toBeInTheDocument()
+      } else {
+        await userEvent.click(await screen.findByText(other.conversationName))
+      }
+    } finally {
+      await write.release()
+    }
+    await waitFor(() => expect(socket.prompts()).toHaveLength(1))
+    expect(socket.prompts()[0].conversationId).toBe(notebook.id)
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMeta(notebook.id))?.conversationName,
+      ).toBe(question),
+    )
+    act(() => answer(socket, reply))
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+    // Then the completed turn is durable, and ordinary switches work both ways
+    expect(
+      (await aiConversationStore.getMessages(notebook.id)).map(
+        (m) => m.displayUserMessage ?? m.content,
+      ),
+    ).toEqual([question, reply])
+    expect(
+      (await aiConversationStore.getMeta(notebook.id))?.notebookBufferId,
+    ).toBe(bufferId)
+    if (view === "chat") await history()
+    await userEvent.click(await screen.findByText(other.conversationName))
+    await screen.findByText("Question about Other sample chat")
+    expect(await aiConversationStore.getMessages(other.id)).toEqual(
+      otherMessages,
+    )
+    await history()
+    await userEvent.click(await screen.findByText(question))
+    await waitFor(() => expect(screen.getByText(reply)).toBeVisible())
+    expect(socket.prompts()).toHaveLength(1)
+  },
+)
 
 it("offers a return from chat history when the agent needs an answer", async () => {
   // Given a queued follow-up that starts while history is open
