@@ -1,5 +1,6 @@
 import { TelemetryTable } from "../consts"
 import type { TelemetryConfigShape } from "../store/Telemetry/types"
+import { Type } from "./questdb"
 import type { Client } from "./questdb/client"
 import type { Options } from "./questdb/types"
 
@@ -18,6 +19,17 @@ export const TELEMETRY_STARTUP_QUERY_OPTIONS = {
   background: true,
 } as const satisfies Options
 
+// Report each successful delivery independently. A lost report must not
+// retry an accepted upload or prevent the next check.
+export const reportTelemetryDelivered = (quest: Pick<Client, "queryRaw">) => {
+  void quest
+    .queryRaw("select 1", {
+      ...TELEMETRY_QUERY_OPTIONS,
+      telemetry: "delivered",
+    })
+    .catch(() => {})
+}
+
 // Shared by startup telemetry and the instance-settings save path.
 export const queryTelemetryConfig = (
   quest: Pick<Client, "query">,
@@ -27,3 +39,9 @@ export const queryTelemetryConfig = (
     `${TelemetryTable.CONFIG} limit -1`,
     options,
   )
+
+// Recheck before uploading: the server may have restarted with telemetry off.
+export const readTelemetryConfig = async (quest: Pick<Client, "query">) => {
+  const result = await queryTelemetryConfig(quest)
+  return result.type === Type.DQL ? result.data[0] : undefined
+}

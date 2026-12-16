@@ -382,6 +382,7 @@ export type Options = {
   count?: boolean
   cols?: string
   src?: string
+  telemetry?: "delivered"
   cancellable?: boolean
   /** Background work must not extend an idle login; never sent on the wire. */
   refreshAuth?: boolean

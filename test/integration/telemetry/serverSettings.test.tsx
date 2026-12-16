@@ -71,6 +71,7 @@ describe("Authenticated telemetry startup", () => {
         path: string
         body: Record<string, unknown>
         sql: string | null
+        delivery: string | null
       }> = []
       let authenticate!: () => void
       const authentication = new Promise<void>((resolve) => {
@@ -86,6 +87,7 @@ describe("Authenticated telemetry startup", () => {
               ? (JSON.parse(init.body as string) as Record<string, unknown>)
               : {},
             sql: url.searchParams.get("query"),
+            delivery: url.searchParams.get("telemetry"),
           })
           if (url.pathname === "/settings")
             return Response.json({
@@ -103,6 +105,12 @@ describe("Authenticated telemetry startup", () => {
           if (url.pathname === "/exec") {
             const sql = url.searchParams.get("query")
             if (sql === "SELECT 1") await authentication
+            if (sql?.includes("SHOW PARAMETERS"))
+              return Response.json({
+                columns: [{ name: "value", type: "STRING" }],
+                dataset: [["sys."]],
+                count: 1,
+              })
             if (sql === "telemetry_config limit -1")
               return Response.json({
                 columns: ["id", "enabled", "version", "os", "package"].map(
@@ -193,7 +201,21 @@ describe("Authenticated telemetry startup", () => {
       })
       expect(byPath("/add")).toHaveLength(0)
       expect(
-        requests.filter((request) => request.sql?.includes("with tel as")),
+        requests.filter((request) => request.sql?.includes("SHOW PARAMETERS")),
+      ).toHaveLength(enabled ? 1 : 0)
+      for (const { body } of byPath("/add-ent"))
+        expect(body.sender).toBe("console")
+      for (const { body } of byPath("/config"))
+        expect(body).not.toHaveProperty("sender")
+      // /config returns an invalid cursor, but a successful metadata upload
+      // still reports delivery independently of usage.
+      expect(requests.filter((r) => r.delivery === "delivered")).toHaveLength(
+        enabled || release === "EE" ? 1 : 0,
+      )
+      expect(
+        requests.filter((request) =>
+          request.sql?.includes("FROM telemetry WHERE"),
+        ),
       ).toHaveLength(0)
       if (!enabled) {
         expect(byPath("/config")).toHaveLength(0)

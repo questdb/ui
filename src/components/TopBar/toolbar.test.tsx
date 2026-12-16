@@ -53,8 +53,20 @@ const mountToolbar = async (
       return Promise.reject(
         new Error("Image preload is outside this settings fixture"),
       )
+    if (url.pathname === "/add-ent") return Promise.resolve(Response.json({}))
     if (url.pathname === "/exec") {
       const query = url.searchParams.get("query") ?? ""
+      if (query === "telemetry_config limit -1")
+        return Promise.resolve(
+          Response.json({
+            columns: [
+              { name: "id", type: "STRING" },
+              { name: "enabled", type: "BOOLEAN" },
+            ],
+            dataset: [["instance-id", true]],
+            count: 1,
+          }),
+        )
       if (query.toLowerCase().startsWith("show permissions")) {
         // The server rejects a dotted user name unless it is quoted.
         return Promise.resolve(
@@ -141,9 +153,9 @@ describe("Instance settings", () => {
     expect(writes).toEqual([])
   })
 
-  it("saves an empty description and omits its tooltip", async () => {
+  it("saves an empty description, omits its tooltip and reports metadata delivery", async () => {
     // Given
-    const { writes } = await mountToolbar()
+    const { writes, fetch } = await mountToolbar()
     await openSettings()
 
     // When
@@ -167,6 +179,15 @@ describe("Instance settings", () => {
     expect(hook("name")).toHaveTextContent("Testing")
     await userEvent.hover(hook("icon"))
     expect(queryHook("topbar-instance-tooltip")).not.toBeInTheDocument()
+    await waitFor(() => {
+      const calls = fetch.mock.calls.map(([input]) => requestUrl(input))
+      expect(calls.filter((url) => url.pathname === "/add-ent")).toHaveLength(1)
+      expect(
+        calls.filter(
+          (url) => url.searchParams.get("telemetry") === "delivered",
+        ),
+      ).toHaveLength(1)
+    })
   })
 
   it("offers the saved description when the instance icon is hovered", async () => {

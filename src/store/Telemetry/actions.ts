@@ -22,12 +22,7 @@
  *
  ******************************************************************************/
 
-import {
-  TelemetryAction,
-  TelemetryAT,
-  TelemetryConfigShape,
-  TelemetryRemoteConfigShape,
-} from "../../types"
+import { TelemetryAction, TelemetryAT, TelemetryConfigShape } from "../../types"
 
 const start = (): TelemetryAction => ({
   type: TelemetryAT.START,
@@ -38,15 +33,7 @@ const setConfig = (payload: TelemetryConfigShape): TelemetryAction => ({
   type: TelemetryAT.SET_CONFIG,
 })
 
-const setRemoteConfig = (
-  payload: Partial<TelemetryRemoteConfigShape>,
-): TelemetryAction => ({
-  payload,
-  type: TelemetryAT.SET_REMOTE_CONFIG,
-})
-
 export default {
   start,
   setConfig,
-  setRemoteConfig,
 }

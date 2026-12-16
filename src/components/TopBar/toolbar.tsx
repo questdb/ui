@@ -19,7 +19,10 @@ import { InstanceSettingsPopper } from "./InstanceSettingsPopper"
 import { pickReadableTextColor, Preferences } from "../../utils"
 import { PopperHover, Placement } from "../"
 import { useTheme } from "styled-components"
-import { queryTelemetryConfig } from "../../utils/telemetryQueries"
+import {
+  queryTelemetryConfig,
+  reportTelemetryDelivered,
+} from "../../utils/telemetryQueries"
 import { sendServerInfoTelemetry } from "../../utils/telemetry"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { isSessionEnded } from "../../modules/OAuth2/session"
@@ -449,13 +452,14 @@ export const Toolbar = () => {
         // Telemetry is best-effort and cannot turn an accepted save into a
         // failure notification (or renew an otherwise idle SSO session).
         void queryTelemetryConfig(quest)
-          .then((response) => {
+          .then(async (response) => {
             if (
               session.isCurrent() &&
               response.type === QuestDB.Type.DQL &&
               response.count === 1
             ) {
-              void sendServerInfoTelemetry(response.data[0])
+              const sent = await sendServerInfoTelemetry(response.data[0])
+              if (sent && session.isCurrent()) reportTelemetryDelivered(quest)
             }
           })
           .catch(() => {})

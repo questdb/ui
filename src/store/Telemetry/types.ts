@@ -33,20 +33,13 @@ export type TelemetryConfigShape = Readonly<{
   instance_desc: string
 }>
 
-export type TelemetryRemoteConfigShape = Readonly<{
-  cta: boolean
-  lastUpdated?: string
-}>
-
 export type TelemetryStateShape = Readonly<{
   config?: TelemetryConfigShape
-  remoteConfig?: TelemetryRemoteConfigShape
 }>
 
 export enum TelemetryAT {
   START = "TELEMETRY/START",
   SET_CONFIG = "TELEMETRY/SET_CONFIG",
-  SET_REMOTE_CONFIG = "TELEMETRY/SET_REMOTE_CONFIG",
 }
 
 export type StartAction = Readonly<{
@@ -58,12 +51,4 @@ export type SetTelemetryConfigAction = Readonly<{
   type: TelemetryAT.SET_CONFIG
 }>
 
-export type SetTelemetryRemoteConfigAction = Readonly<{
-  payload: Partial<TelemetryRemoteConfigShape>
-  type: TelemetryAT.SET_REMOTE_CONFIG
-}>
-
-export type TelemetryAction =
-  | StartAction
-  | SetTelemetryConfigAction
-  | SetTelemetryRemoteConfigAction
+export type TelemetryAction = StartAction | SetTelemetryConfigAction

@@ -22,22 +22,12 @@
  *
  ******************************************************************************/
 
-import {
-  TelemetryConfigShape,
-  TelemetryRemoteConfigShape,
-  StoreShape,
-} from "types"
+import { TelemetryConfigShape, StoreShape } from "types"
 
 const getConfig: (store: StoreShape) => TelemetryConfigShape | undefined = (
   store,
 ) => store.telemetry.config
 
-const getRemoteConfig: (
-  store: StoreShape,
-) => TelemetryRemoteConfigShape | undefined = (store) =>
-  store.telemetry.remoteConfig
-
 export default {
   getConfig,
-  getRemoteConfig,
 }

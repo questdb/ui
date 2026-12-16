@@ -1,128 +1,136 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { of, Subject } from "rxjs"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { Subject } from "rxjs"
+import { StateObservable } from "redux-observable"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
 import { AuthRefreshUnavailableError } from "../../modules/OAuth2/session"
-import { StateObservable } from "redux-observable"
 import {
   TelemetryAT,
-  TelemetryRemoteConfigShape,
   TelemetryConfigShape,
   StoreAction,
   StoreShape,
 } from "../../types"
+import * as QuestDB from "../../utils/questdb"
+import { getServerInfo, startTelemetry } from "./epics"
 
-// Hoist mock functions so they're available when vi.mock runs
-const {
-  mockQueryRaw,
-  mockQuery,
-  mockFromFetch,
-  mockGetRemoteConfig,
-  mockGetConfig,
-  mockSetRemoteConfig,
-} = vi.hoisted(() => ({
-  mockQueryRaw: vi.fn(),
+const { mockQueryRaw, mockReport, mockQuery } = vi.hoisted(() => ({
+  mockQueryRaw: vi.fn<[string, unknown], Promise<unknown>>(),
+  mockReport: vi.fn<[string, unknown], Promise<unknown>>(),
   mockQuery: vi.fn(),
-  mockFromFetch: vi.fn(),
-  mockGetRemoteConfig: vi.fn(),
-  mockGetConfig: vi.fn(),
-  mockSetRemoteConfig: vi.fn((config: TelemetryRemoteConfigShape) => ({
-    type: "telemetry/SET_REMOTE_CONFIG",
-    payload: config,
-  })),
 }))
 
 vi.mock("../../utils/questdb/queryClient", () => ({
-  questClient: { queryRaw: mockQueryRaw, query: mockQuery },
-}))
-
-vi.mock("../../utils/questdb", () => ({
-  Client: vi.fn().mockImplementation(() => ({
-    queryRaw: mockQueryRaw,
-    query: vi.fn(),
-    setCommonHeaders: vi.fn(),
-  })),
-  Type: {
-    DQL: "DQL",
+  questClient: {
+    queryRaw: (sql: string, options: unknown) =>
+      sql === "select 1"
+        ? mockReport(sql, options)
+        : mockQueryRaw(sql, options),
+    query: mockQuery,
   },
 }))
+vi.mock("../../utils/localStorage", () => ({ getValue: () => "EE" }))
 
-vi.mock("../../utils", () => ({
-  fromFetch: mockFromFetch,
-}))
+const config: TelemetryConfigShape = {
+  enabled: true,
+  id: "test-id",
+  os: "os",
+  package: "pkg",
+  version: "1",
+  instance_name: "",
+  instance_type: "",
+  instance_desc: "",
+}
+const HOUR = 3_600_000
+const created = Date.parse("2026-12-10T10:00:00Z") * 1000
+const dql = (dataset: unknown[][], count = dataset.length) => ({
+  type: QuestDB.Type.DQL,
+  dataset,
+  count,
+  columns: [
+    { name: "created", type: "LONG" },
+    { name: "event", type: "SHORT" },
+    { name: "origin", type: "SHORT" },
+  ],
+})
+const marker = { background: true, refreshAuth: false, telemetry: "delivered" }
+const requests: string[] = []
+const uploads: unknown[][] = []
+const respond = (fail?: string, remote: unknown = {}) => {
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname
+    requests.push(path)
+    if (path === fail)
+      return Promise.resolve(new Response(null, { status: 503 }))
+    if (path === "/add")
+      uploads.push(
+        (JSON.parse(init.body as string) as { dataset: unknown[] }).dataset,
+      )
+    return Promise.resolve(Response.json(path === "/config" ? remote : {}))
+  })
+}
 
-vi.mock("../../consts", () => ({
-  API: "https://test.questdb.io",
-  TelemetryTable: {
-    MAIN: "telemetry",
-    WAL: "sys.telemetry_wal",
-    CONFIG: "telemetry_config",
-  },
-}))
-
-vi.mock("../actions", () => ({
-  default: {
-    telemetry: {
-      setConfig: (config: TelemetryConfigShape) => ({
-        type: TelemetryAT.SET_CONFIG,
-        payload: config,
-      }),
-      setRemoteConfig: (config: TelemetryRemoteConfigShape) =>
-        mockSetRemoteConfig(config),
-    },
-  },
-}))
-vi.mock("../selectors", () => ({
-  default: {
-    telemetry: {
-      getRemoteConfig: (): TelemetryRemoteConfigShape | undefined =>
-        mockGetRemoteConfig() as TelemetryRemoteConfigShape | undefined,
-      getConfig: (): TelemetryConfigShape | undefined =>
-        mockGetConfig() as TelemetryConfigShape | undefined,
-    },
-  },
-}))
-
-vi.mock("../../utils/telemetry", () => ({
-  sendServerInfoTelemetry: vi.fn(),
-  getTelemetryTimestamp: vi.fn(() => of({ error: false, data: {} })),
-}))
-
-// Import after mocks are set up
-import { getServerInfo, startTelemetry } from "./epics"
-import * as QuestDB from "../../utils/questdb"
-
-describe("startTelemetry epic", () => {
-  it("cancels a scheduled poll at logout but accepts the next login's config", async () => {
+describe("startTelemetry", () => {
+  let actions$: Subject<StoreAction>
+  const next = vi.fn()
+  const error = vi.fn()
+  const start = (enabled = true) =>
+    actions$.next({
+      type: TelemetryAT.SET_CONFIG,
+      payload: { ...config, enabled },
+    })
+  const advance = async (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+  beforeEach(() => {
     vi.useFakeTimers()
+    vi.clearAllMocks()
     authSessionState.markNonSSOAuthenticated()
-    mockGetRemoteConfig.mockReturnValue({})
-    const actions$ = new Subject<StoreAction>()
-    const state$ = new StateObservable(new Subject(), {})
-    const next = vi.fn()
-    const sub = startTelemetry(
-      actions$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    ).subscribe(next)
+    requests.length = 0
+    uploads.length = 0
+    respond()
+    mockQuery.mockReset().mockImplementation((sql: string) =>
+      Promise.resolve({
+        type: QuestDB.Type.DQL,
+        data: sql.includes("SHOW PARAMETERS") ? [{ value: "sys." }] : [config],
+      }),
+    )
+    mockQueryRaw.mockReset().mockResolvedValue(dql([]))
+    mockReport.mockReset().mockResolvedValue(dql([[1]]))
+    actions$ = new Subject<StoreAction>()
+    const state$ = new StateObservable<StoreShape>(new Subject<StoreShape>(), {
+      telemetry: { config },
+    } as StoreShape)
+    const sub = startTelemetry(actions$, state$, undefined).subscribe({
+      next,
+      error,
+    })
+    return () => sub.unsubscribe()
+  })
+  afterEach(() => {
+    authSessionState.endSession()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
     try {
-      actions$.next({ type: TelemetryAT.SET_REMOTE_CONFIG, payload: {} })
-      await vi.advanceTimersByTimeAsync(1000)
-      authSessionState.endSession()
-      await vi.advanceTimersByTimeAsync(3_600_000)
-      expect(next).not.toHaveBeenCalled()
-      authSessionState.markNonSSOAuthenticated()
-      actions$.next({ type: TelemetryAT.SET_REMOTE_CONFIG, payload: {} })
-      await vi.advanceTimersByTimeAsync(3_600_000)
-      expect(next).toHaveBeenCalledOnce()
+      for (const call of mockReport.mock.calls)
+        expect(call).toEqual(["select 1", marker])
+      expect(error).not.toHaveBeenCalled()
     } finally {
-      sub.unsubscribe()
-      authSessionState.endSession()
-      vi.useRealTimers()
+      vi.restoreAllMocks()
     }
   })
 
-  beforeEach(() => {
-    vi.clearAllMocks()
+  it("reports a verified empty first cycle and polls again even if the report failed", async () => {
+    // Given
+    mockReport.mockRejectedValue(new Error("report failed"))
+    // When
+    start()
+    await advance(HOUR)
+    // Then
+    expect(requests).toEqual(["/add-ent", "/config", "/config"])
+    expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+    expect(mockQueryRaw).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining("FROM telemetry"),
+      { refreshAuth: false, background: true },
+    )
+    expect(mockReport).toHaveBeenCalledTimes(3)
   })
 
   it.each([
@@ -137,41 +145,19 @@ describe("startTelemetry epic", () => {
       position: -1,
     },
   ])(
-    "preserves its cursor and schedules another check after SQL rejection: %j",
+    "does not report a rejected query and retries next hour: %j",
     async (failure) => {
-      vi.useFakeTimers()
-      try {
-        const remoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-        mockGetRemoteConfig.mockReturnValue(remoteConfig)
-        mockQueryRaw.mockRejectedValueOnce(failure)
-        const action$ = of<StoreAction>({
-          type: TelemetryAT.SET_REMOTE_CONFIG,
-          payload: remoteConfig,
-        })
-        const state$ = new StateObservable(new Subject(), {})
-        const next = vi.fn()
-        const error = vi.fn()
-        const sub = startTelemetry(
-          action$,
-          state$ as StateObservable<StoreShape>,
-          undefined,
-        ).subscribe({ next, error })
-        await vi.advanceTimersByTimeAsync(3_600_000)
-        expect(mockQueryRaw).toHaveBeenCalledWith(
-          expect.stringContaining("FROM telemetry"),
-          {
-            refreshAuth: false,
-            background: true,
-          },
-        )
-        expect(error).not.toHaveBeenCalled()
-        expect(next).toHaveBeenCalledWith(
-          expect.objectContaining({ payload: remoteConfig }),
-        )
-        sub.unsubscribe()
-      } finally {
-        vi.useRealTimers()
-      }
+      // Given
+      mockQueryRaw.mockRejectedValueOnce(failure)
+      // When
+      start()
+      await advance()
+      expect(mockReport).toHaveBeenCalledOnce() // metadata only
+      await advance(HOUR)
+      // Then
+      expect(requests).toEqual(["/add-ent", "/config", "/config"])
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+      expect(mockReport).toHaveBeenCalledTimes(2)
     },
   )
 
@@ -182,84 +168,316 @@ describe("startTelemetry epic", () => {
       error: "Your session has ended. Please sign in again.",
     },
   ])(
-    "stops authentication-failure retries but accepts a fresh config: %j",
+    "stops the previous poll on authentication failure and accepts a fresh login: %j",
     async (failure) => {
-      vi.useFakeTimers()
-      const actions$ = new Subject<StoreAction>()
-      const state$ = new StateObservable(new Subject(), {})
-      const remoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-      mockGetRemoteConfig.mockReturnValue(remoteConfig)
-      mockQueryRaw
-        .mockRejectedValueOnce(failure)
-        .mockResolvedValueOnce({ type: QuestDB.Type.DQL, count: 0 })
-      const next = vi.fn((action: StoreAction) => actions$.next(action))
-      const error = vi.fn()
-      const sub = startTelemetry(
-        actions$,
-        state$ as StateObservable<StoreShape>,
-        undefined,
-      ).subscribe({ next, error })
-      try {
-        actions$.next({
-          type: TelemetryAT.SET_REMOTE_CONFIG,
-          payload: remoteConfig,
-        })
-        await vi.advanceTimersByTimeAsync(3 * 3_600_000)
-
-        expect(mockQueryRaw).toHaveBeenCalledTimes(1)
-        expect(next).not.toHaveBeenCalled()
-        expect(error).not.toHaveBeenCalled()
-
-        // A later login can restart the loop without recreating the root epic.
-        actions$.next({
-          type: TelemetryAT.SET_REMOTE_CONFIG,
-          payload: remoteConfig,
-        })
-        await vi.advanceTimersByTimeAsync(0)
-        expect(mockQueryRaw).toHaveBeenCalledTimes(2)
-        expect(error).not.toHaveBeenCalled()
-      } finally {
-        sub.unsubscribe()
-        vi.useRealTimers()
-      }
+      // Given
+      start()
+      await advance()
+      mockQueryRaw.mockRejectedValueOnce(failure)
+      // When
+      start()
+      await advance(3 * HOUR)
+      // Then
+      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
+      expect(mockReport).toHaveBeenCalledTimes(3)
+      expect(next).not.toHaveBeenCalled()
+      start()
+      await advance()
+      expect(mockQueryRaw).toHaveBeenCalledTimes(3)
+      expect(mockReport).toHaveBeenCalledTimes(5)
     },
   )
 
-  it("cancels an existing hourly continuation on authentication rejection", async () => {
-    vi.useFakeTimers()
-    const actions$ = new Subject<StoreAction>()
-    const state$ = new StateObservable(new Subject(), {})
-    const remoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    mockGetRemoteConfig.mockReturnValue(remoteConfig)
-    mockQueryRaw
-      .mockResolvedValueOnce({ type: QuestDB.Type.DQL, count: 0 })
-      .mockRejectedValueOnce({ status: 401, error: "Unauthorized" })
-    const next = vi.fn((action: StoreAction) => actions$.next(action))
-    const error = vi.fn()
-    const sub = startTelemetry(
-      actions$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    ).subscribe({ next, error })
-    const action: StoreAction = {
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: remoteConfig,
-    }
-    try {
-      actions$.next(action)
-      await vi.advanceTimersByTimeAsync(0)
-      actions$.next(action)
-      await vi.advanceTimersByTimeAsync(3 * 3_600_000)
-
-      expect(mockQueryRaw).toHaveBeenCalledTimes(2)
-      expect(next).not.toHaveBeenCalled()
-      expect(error).not.toHaveBeenCalled()
-    } finally {
-      sub.unsubscribe()
-      vi.useRealTimers()
-    }
+  it("cancels a scheduled poll at logout but accepts the next login's config", async () => {
+    // Given
+    start()
+    await advance(1000)
+    // When
+    authSessionState.endSession()
+    await advance(HOUR)
+    // Then
+    expect(requests).toEqual(["/add-ent", "/config"])
+    authSessionState.markNonSSOAuthenticated()
+    start()
+    await advance(HOUR)
+    expect(requests).toEqual([
+      "/add-ent",
+      "/config",
+      "/add-ent",
+      "/config",
+      "/config",
+    ])
   })
 
+  it.each([
+    ["/config", {}],
+    [undefined, { lastUpdated: "not a timestamp" }],
+    [undefined, []],
+  ])(
+    "reports only metadata on a failed or malformed lookup: %s %j",
+    async (path, remote) => {
+      // Given
+      respond(path, remote)
+      // When
+      start()
+      await advance(HOUR)
+      // Then
+      expect(requests).toEqual(["/add-ent", "/config", "/config"])
+      expect(mockQueryRaw).not.toHaveBeenCalled()
+      expect(mockReport).toHaveBeenCalledOnce()
+    },
+  )
+
+  it("reports metadata immediately and does not report failed usage retries", async () => {
+    // Given
+    respond("/add")
+    mockQueryRaw.mockResolvedValueOnce(dql([[created, 1, 2]]))
+    // When
+    start()
+    await advance()
+    expect(mockReport).toHaveBeenCalledOnce()
+    await advance(31_000)
+    // Then
+    expect(requests.filter((x) => x === "/add")).toHaveLength(6)
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
+    await advance(HOUR)
+    expect(requests.filter((x) => x === "/config")).toHaveLength(2)
+    expect(mockReport).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not retry an upload after the server restarts with usage disabled", async () => {
+    // Given
+    respond("/add")
+    mockQueryRaw.mockResolvedValueOnce(dql([[created, 1, 2]]))
+    start()
+    await advance()
+    expect(requests).toEqual(["/add-ent", "/config", "/add"])
+
+    // When
+    mockQuery.mockResolvedValue({
+      type: QuestDB.Type.DQL,
+      data: [{ ...config, enabled: false }],
+    })
+    await advance(2 * HOUR)
+
+    // Then
+    expect(requests).toEqual(["/add-ent", "/config", "/add"])
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ["same instance", 2],
+    ["different instance", 1],
+    ["new login", 1],
+  ] as const)(
+    "handles a late metadata response after Retry: %s",
+    async (scenario, reports) => {
+      // Given a pending metadata upload and no successful usage checks
+      const first = Promise.withResolvers<Response>()
+      vi.stubGlobal("fetch", () => first.promise)
+      start()
+      respond("/config")
+      await advance()
+
+      // When Retry loads the config again before the first upload completes
+      if (scenario === "new login") {
+        authSessionState.endSession()
+        authSessionState.markNonSSOAuthenticated()
+      }
+      actions$.next({
+        type: TelemetryAT.SET_CONFIG,
+        payload:
+          scenario === "different instance"
+            ? { ...config, id: "other" }
+            : config,
+      })
+      await advance()
+      expect(mockReport).toHaveBeenCalledOnce()
+      first.resolve(new Response(null, { status: 200 }))
+      await advance(HOUR)
+
+      // Then only the same login and instance can report the late success
+      expect(mockReport).toHaveBeenCalledTimes(reports)
+      expect(requests.filter((path) => path === "/config")).toHaveLength(3)
+    },
+  )
+
+  it("reports only successful metadata when usage is off", async () => {
+    // Given
+    respond("/add-ent")
+    // When
+    start(false)
+    await advance(HOUR)
+    // Then
+    expect(requests).toEqual(Array(4).fill("/add-ent"))
+    expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).not.toHaveBeenCalled()
+    respond()
+    start(false)
+    await advance(HOUR)
+    expect(requests).toEqual(Array(5).fill("/add-ent"))
+    expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).toHaveBeenCalledOnce()
+  })
+
+  it("uploads metadata once a day while its hourly reports pause the server's uploads", async () => {
+    // Given
+    const metadataUploads = () =>
+      requests.filter((path) => path === "/add-ent").length
+    // When
+    start()
+    await advance(24 * HOUR - 1)
+    const beforeOneDay = metadataUploads()
+    await advance(1)
+    const afterOneDay = metadataUploads()
+    await advance(24 * HOUR - 1)
+    // Then
+    expect([beforeOneDay, afterOneDay, metadataUploads()]).toEqual([1, 2, 2])
+  })
+
+  it("skips an invalid WAL prefix and retries its lookup on the next check", async () => {
+    // Given
+    mockQuery
+      .mockResolvedValueOnce({ type: QuestDB.Type.DQL, data: [config] })
+      .mockResolvedValueOnce({
+        type: QuestDB.Type.DQL,
+        data: [{ value: 'bad"' }],
+      })
+    // When
+    start()
+    await advance()
+    // Then
+    expect(mockQueryRaw).not.toHaveBeenCalled()
+    expect(mockReport).toHaveBeenCalledOnce() // metadata only
+    await advance(HOUR)
+    expect(mockQuery).toHaveBeenCalledWith(
+      "SELECT value FROM (SHOW PARAMETERS) WHERE property_path = 'cairo.system.table.prefix'",
+      { background: true, refreshAuth: false },
+    )
+    expect(mockQueryRaw).toHaveBeenCalledOnce()
+    expect(mockQueryRaw.mock.calls[0][0]).toContain('FROM "sys.telemetry_wal"')
+    expect(mockReport).toHaveBeenCalledTimes(2)
+  })
+
+  it("requests chronological order across raw and WAL rows and sends them together", async () => {
+    // Given the rows returned by QuestDB for three completed hours
+    const hours = [0, 1, 2].map((i) => created + i * HOUR * 1000)
+    const raw = hours.flatMap((t) =>
+      Array.from({ length: 1000 }, (_, i) => [String(t + i + 1), 7, 1]),
+    )
+    const wal = hours.flatMap((t) =>
+      [1000, 2000, 3000].map((event) => [String(t), event, 2]),
+    )
+    const rows = hours.flatMap((_, i) => [
+      ...wal.slice(3 * i, 3 * (i + 1)),
+      ...raw.slice(1000 * i, 1000 * (i + 1)),
+    ])
+    mockQueryRaw.mockResolvedValueOnce(dql(rows))
+    // When
+    start()
+    await advance()
+    // Then
+    expect(mockQueryRaw.mock.calls[0][0]).toMatch(
+      /^SELECT \* FROM \( .* UNION ALL SELECT created::long, event, origin FROM \( .* \) \) ORDER BY 1 ASC$/,
+    )
+    expect(uploads).toEqual([rows])
+    expect(mockReport).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([0, 1, 168])(
+    "uploads 10,000 raw events plus %i hours of WAL in one request",
+    async (walHours) => {
+      // Given the raw limit is already applied by SQL, not by the uploader.
+      const raw = Array.from({ length: 10_000 }, (_, i) => [
+        String(created + i + 1),
+        7,
+        1,
+      ])
+      const wal = Array.from({ length: walHours }, (_, i) =>
+        [1000, 2000, 3000].map((code) => [
+          String(created + i * HOUR * 1000),
+          code,
+          5,
+        ]),
+      ).flat()
+      mockQueryRaw.mockResolvedValueOnce(
+        dql([...wal.slice(0, 3), ...raw, ...wal.slice(3)]),
+      )
+
+      // When
+      start()
+      await advance()
+
+      // Then a later WAL-only hour must come after the last raw event.
+      expect(mockQueryRaw).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining(
+          "FROM telemetry WHERE created >= -9223372036854775807 AND created < timestamp_floor('h', now()) LIMIT -10_000 ) ) ORDER BY 1 ASC",
+        ),
+        { background: true, refreshAuth: false },
+      )
+      expect(requests).toEqual(["/add-ent", "/config", "/add"])
+      expect(uploads).toEqual([[...wal.slice(0, 3), ...raw, ...wal.slice(3)]])
+      expect(mockQueryRaw).toHaveBeenCalledOnce()
+      expect(mockReport).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it("skips a truncated result and resumes from the collector next hour", async () => {
+    // Given a response limit cut off the last WAL-only hour.
+    const raw = Array.from({ length: 10_000 }, (_, i) => [created + i, 7, 1])
+    const wal = [1000, 2000, 3000].map((code) => [
+      created + HOUR * 1000,
+      code,
+      1,
+    ])
+    mockQueryRaw
+      .mockResolvedValueOnce(dql(raw, raw.length + wal.length))
+      .mockResolvedValueOnce(dql(wal))
+
+    // When another sender delivers the raw events before the next cycle
+    start()
+    await advance()
+    expect(requests).toEqual(["/add-ent", "/config"])
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
+    respond(undefined, { lastUpdated: "2026-12-10T10:00:00.009Z" })
+    await advance(HOUR)
+
+    // Then
+    expect(requests).toEqual(["/add-ent", "/config", "/config", "/add"])
+    expect(uploads).toEqual([wal])
+    expect(mockQueryRaw).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("created >= '2026-12-10T11:00:00.000Z'"),
+      { background: true, refreshAuth: false },
+    )
+    expect(mockReport).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["truncated", dql([[created, 1, 2]], 2)],
+    ["invalid", dql([[null, 1, 2]])],
+    ["failed", { type: QuestDB.Type.ERROR }],
+  ] as const)("never marks a %s hour as complete", async (_, result) => {
+    // Given
+    mockQueryRaw.mockResolvedValueOnce(result)
+    // When
+    start()
+    await advance()
+    // Then
+    expect(requests).toEqual(["/add-ent", "/config"])
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1)
+    expect(mockReport).toHaveBeenCalledOnce()
+  })
+})
+
+describe("getServerInfo", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
   it.each([new Error("session ended"), new AuthRefreshUnavailableError()])(
     "keeps getServerInfo alive for the next START after a rejected query: %j",
     async (failure) => {
@@ -299,289 +517,4 @@ describe("startTelemetry epic", () => {
       sub.unsubscribe()
     },
   )
-
-  it("should schedule next check when lastUpdated is missing (skip path)", async () => {
-    mockGetRemoteConfig.mockReturnValue(undefined)
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: {},
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    // The epic should not error when lastUpdated is missing
-    let errored = false
-    const sub = epic$.subscribe({
-      error: () => {
-        errored = true
-      },
-    })
-
-    // Give it a moment to process
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    sub.unsubscribe()
-    expect(errored).toBe(false)
-  })
-
-  it("should handle empty query result and schedule next check", async () => {
-    const mockRemoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    mockGetRemoteConfig.mockReturnValue(mockRemoteConfig)
-    mockGetConfig.mockReturnValue({
-      id: "test-id",
-      version: "1.0.0",
-      os: "linux",
-      package: "test",
-      enabled: true,
-    })
-
-    // Return empty result from query
-    mockQueryRaw.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      count: 0,
-      columns: [],
-      dataset: [],
-    })
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: mockRemoteConfig,
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    let errored = false
-    const sub = epic$.subscribe({
-      error: () => {
-        errored = true
-      },
-    })
-
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    sub.unsubscribe()
-    expect(errored).toBe(false)
-    // fromFetch should NOT be called when there's no data
-    expect(mockFromFetch).not.toHaveBeenCalled()
-  })
-
-  it("should send telemetry data when query returns results", async () => {
-    const mockRemoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    mockGetRemoteConfig.mockReturnValue(mockRemoteConfig)
-    mockGetConfig.mockReturnValue({
-      id: "test-id",
-      version: "1.0.0",
-      os: "linux",
-      package: "test",
-      enabled: true,
-    })
-
-    // Return data from query
-    mockQueryRaw.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      count: 2,
-      columns: [
-        { name: "created", type: "LONG" },
-        { name: "event", type: "SHORT" },
-        { name: "origin", type: "SHORT" },
-      ],
-      dataset: [
-        ["1704067200000", 1, 0],
-        ["1704153600000", 2, 0],
-      ],
-    })
-
-    // Mock successful fetch
-    mockFromFetch.mockReturnValue(of({ error: false, data: {} }))
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: mockRemoteConfig,
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    let errored = false
-    const sub = epic$.subscribe({
-      error: () => {
-        errored = true
-      },
-    })
-
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    sub.unsubscribe()
-    expect(errored).toBe(false)
-    // fromFetch SHOULD be called when there's data
-    expect(mockFromFetch).toHaveBeenCalledTimes(1)
-    expect(mockFromFetch).toHaveBeenCalledWith(
-      "https://test.questdb.io/add",
-      expect.objectContaining({
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      }),
-      false,
-    )
-  })
-
-  it("should retry on fetch failure", async () => {
-    const mockRemoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    mockGetRemoteConfig.mockReturnValue(mockRemoteConfig)
-    mockGetConfig.mockReturnValue({
-      id: "test-id",
-      version: "1.0.0",
-      os: "linux",
-      package: "test",
-      enabled: true,
-    })
-
-    mockQueryRaw.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      count: 1,
-      columns: [],
-      dataset: [["1704067200000", 1, 0]],
-    })
-
-    // Track fetch attempts - always return error
-    let fetchAttempts = 0
-    mockFromFetch.mockImplementation(() => {
-      fetchAttempts++
-      return of({ error: true, data: null })
-    })
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: mockRemoteConfig,
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    let errored = false
-    const sub = epic$.subscribe({
-      error: () => {
-        errored = true
-      },
-    })
-
-    // Wait for retries (first attempt + retries with delays 1s, 2s, 4s...)
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    sub.unsubscribe()
-    // Should have attempted at least 1 fetch (initial attempt)
-    expect(fetchAttempts).toBeGreaterThanOrEqual(1)
-  })
-
-  it("should not propagate errors after max retries - continues loop via catchError", async () => {
-    const mockRemoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    mockGetRemoteConfig.mockReturnValue(mockRemoteConfig)
-    mockGetConfig.mockReturnValue({
-      id: "test-id",
-      version: "1.0.0",
-      os: "linux",
-      package: "test",
-      enabled: true,
-    })
-
-    mockQueryRaw.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      count: 1,
-      columns: [],
-      dataset: [["1704067200000", 1, 0]],
-    })
-
-    // Always return error
-    mockFromFetch.mockReturnValue(of({ error: true, data: null }))
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: mockRemoteConfig,
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    // The epic should catch errors and not propagate them
-    let errorReceived = false
-    const sub = epic$.subscribe({
-      error: () => {
-        errorReceived = true
-      },
-    })
-
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    sub.unsubscribe()
-    // catchError in the epic should prevent error propagation
-    expect(errorReceived).toBe(false)
-  })
-
-  it("should call fetch on successful send", async () => {
-    const mockRemoteConfig = { lastUpdated: "2024-01-01T00:00:00.000Z" }
-    const newTimestamp = "1704153600000"
-
-    mockGetRemoteConfig.mockReturnValue(mockRemoteConfig)
-    mockGetConfig.mockReturnValue({
-      id: "test-id",
-      version: "1.0.0",
-      os: "linux",
-      package: "test",
-      enabled: true,
-    })
-
-    mockQueryRaw.mockResolvedValue({
-      type: QuestDB.Type.DQL,
-      count: 1,
-      columns: [],
-      dataset: [[newTimestamp, 1, 0]],
-    })
-
-    // Successful fetch
-    mockFromFetch.mockReturnValue(of({ error: false, data: {} }))
-
-    const action$ = of<StoreAction>({
-      type: TelemetryAT.SET_REMOTE_CONFIG,
-      payload: mockRemoteConfig,
-    })
-
-    const state$ = new StateObservable(new Subject(), {})
-
-    const epic$ = startTelemetry(
-      action$,
-      state$ as StateObservable<StoreShape>,
-      undefined,
-    )
-
-    const sub = epic$.subscribe()
-
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    sub.unsubscribe()
-    // Verify the fetch was called
-    expect(mockFromFetch).toHaveBeenCalled()
-  })
 })
