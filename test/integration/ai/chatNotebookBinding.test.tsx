@@ -13,6 +13,7 @@ import {
 import { Button } from "../../../src/components/Button"
 import { useMCPBridge } from "../../../src/providers/MCPBridgeProvider"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
+import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
 import { db } from "../../../src/store/db"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
@@ -60,7 +61,7 @@ const ConnectBridge = () => {
   )
 }
 
-const createWithChatAgent = async () => {
+const promptChatAgent = async ({ withEditor = false } = {}) => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -69,17 +70,20 @@ const createWithChatAgent = async () => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   renderChat(
     "openai",
-    <ConnectBridge />,
+    <>
+      <ConnectBridge />
+      {withEditor && <NotebookWorkspaceBridge />}
+    </>,
     {
       ...(JSON.parse(
         fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
       ) as AiAssistantSettings),
       selectedModel: LOCAL_AGENT_MODEL,
     },
-    { bridge: true },
+    { bridge: true, withEditor },
   )
   await userEvent.click(
-    screen.getByRole("button", { name: "Connect fake bridge" }),
+    await screen.findByRole("button", { name: "Connect fake bridge" }),
   )
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
@@ -105,17 +109,22 @@ const createWithChatAgent = async () => {
   )
   const conversationId = bridge.framesOfType("agent_prompt")[0]
     .conversationId as string
-  act(() =>
+  const createNotebook = (requestId: string, label: string) =>
     bridge.receive({
       v,
       type: "tool_call",
-      requestId: "create-trades",
+      requestId,
       name: "create_notebook",
-      arguments: { label: created.label },
+      arguments: { label },
       deadlineMs: null,
       conversationId,
-    }),
-  )
+    })
+  return { bridge, conversationId, createNotebook }
+}
+
+const createWithChatAgent = async () => {
+  const { bridge, conversationId, createNotebook } = await promptChatAgent()
+  act(() => createNotebook("create-trades", created.label))
   await waitFor(() =>
     expect(bridge.framesOfType("tool_result")).toEqual([
       expect.objectContaining({ requestId: "create-trades", isError: false }),
@@ -155,3 +164,32 @@ it.each([
     )
   },
 )
+
+it("keeps the first notebook as chat context when agent creations overlap", async () => {
+  // Given an unbound chat with the notebook workspace mounted
+  const { bridge, conversationId, createNotebook } = await promptChatAgent({
+    withEditor: true,
+  })
+
+  // When the agent creates two notebooks without waiting for the first result
+  act(() => {
+    createNotebook("create-trades", "Trades")
+    createNotebook("create-quotes", "Quotes")
+  })
+  await waitFor(() =>
+    expect(bridge.framesOfType("tool_result")).toEqual([
+      expect.objectContaining({ requestId: "create-trades", isError: false }),
+      expect.objectContaining({ requestId: "create-quotes", isError: false }),
+    ]),
+  )
+
+  // Then the saved binding and the badge still point at the first notebook
+  const trades = await db.buffers.get({ label: "Trades" })
+  expect(trades?.id).toBeDefined()
+  expect(
+    (await aiConversationStore.getMeta(conversationId))?.notebookBufferId,
+  ).toBe(trades?.id)
+  expect(
+    await screen.findByRole("button", { name: "Chat context: Trades" }),
+  ).toBeVisible()
+})

@@ -121,6 +121,18 @@ export const aiConversationStore = {
 
   saveMeta: (meta: ConversationMeta) => db.ai_conversations.put(meta),
 
+  // Overlapping notebook creations can both see an unbound chat in React.
+  // Check the saved binding in the same transaction that sets it.
+  bindConversationToNotebook: (
+    conversationId: ConversationId,
+    notebookBufferId: number,
+  ) =>
+    db.transaction("rw", db.ai_conversations, async () => {
+      const meta = await db.ai_conversations.get(conversationId)
+      if (!meta || meta.notebookBufferId !== undefined) return
+      await db.ai_conversations.update(conversationId, { notebookBufferId })
+    }),
+
   async saveMessages(
     conversationId: ConversationId,
     messages: ConversationMessage[],

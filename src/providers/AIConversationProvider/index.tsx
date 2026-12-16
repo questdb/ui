@@ -509,23 +509,7 @@ export const AIConversationProvider: React.FC<{
     [findNotebookChat, createConversation],
   )
 
-  const bindConversationToNotebook = useCallback(
-    async (
-      conversationId: ConversationId,
-      notebookBufferId: number,
-    ): Promise<void> => {
-      // Fall back to Dexie when ref hasn't picked up a freshly-created meta yet — otherwise bind silently no-ops.
-      const meta =
-        conversationMetasRef.current.get(conversationId) ??
-        (await aiConversationStore.getMeta(conversationId))
-      if (!meta) return
-      if (meta.notebookBufferId !== undefined) return
-      await aiConversationStore.updateMeta(conversationId, {
-        notebookBufferId,
-      })
-    },
-    [],
-  )
+  const { bindConversationToNotebook } = aiConversationStore
 
   const captureUserActionDigest = useCallback(
     (conversationId: ConversationId) =>
