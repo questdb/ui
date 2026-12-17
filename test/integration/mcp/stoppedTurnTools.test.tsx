@@ -259,7 +259,7 @@ const connectLocalAgent = async (withWorkspace = false) => {
   return socket
 }
 
-const openBridge = (socket: MemorySocket) =>
+const openBridge = (socket: MemorySocket, { resumed = false } = {}) =>
   act(() => {
     socket.open()
     socket.receive({
@@ -267,7 +267,7 @@ const openBridge = (socket: MemorySocket) =>
       type: "hello_ack",
       sessionId: "memory-session",
       seenToolCount: 0,
-      resumed: false,
+      resumed,
       agent: { id: "mock-local", label: "Mock local agent", cwd: "/tmp/mock" },
     })
     socket.receive({
@@ -1089,7 +1089,7 @@ it.each(["Stop while reading", "Stop while queued", "replayed result"])(
       document.dispatchEvent(new Event("visibilitychange"))
     })
     const resumed = sockets[1]
-    openBridge(resumed)
+    openBridge(resumed, { resumed: true })
     await act(flush)
     if (delivery !== "replayed result") {
       expect(resumed.frames.some((f) => f.type === "agent_cancel")).toBe(true)
