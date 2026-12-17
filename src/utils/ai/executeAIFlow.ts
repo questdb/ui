@@ -499,6 +499,7 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     // Single assistant message — anchor IS the current message
     callbacks.updateMessage(conversationId, anchorMessageId, {
       ...(response.explanation && { content: response.explanation }),
+      ...(response.incomplete && { incomplete: true }),
       ...(hasSQLInResult && { sql: response.sql as string }),
       tokenUsage: response.tokenUsage,
       ...(response.contextUsage && { contextUsage: response.contextUsage }),
@@ -664,6 +665,7 @@ export async function executeAIFlow(
       lastAssistantMessage &&
       !lastAssistantMessage.error &&
       !lastAssistantMessage.interrupted &&
+      !lastAssistantMessage.incomplete &&
       canReplayMessage(lastUserMessage, localAgentChannel ?? access) &&
       canReplayMessage(lastAssistantMessage, localAgentChannel ?? access)
     ) {

@@ -73,6 +73,7 @@ export type ContextUsage = {
 export interface GeneratedSQL {
   sql: string | null
   explanation?: string
+  incomplete?: boolean
   compaction?: ConversationCompaction
   tokenUsage?: TokenUsage
   contextUsage?: ContextUsage

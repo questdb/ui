@@ -428,6 +428,7 @@ export const runLocalAgentTurn = async ({
   return {
     sql: suggestedSql,
     explanation: reply(),
+    ...(result.stopReason !== "end_turn" && { incomplete: true }),
     ...(usage && { contextUsage: usage }),
   }
 }

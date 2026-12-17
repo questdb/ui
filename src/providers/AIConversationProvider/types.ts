@@ -40,6 +40,8 @@ export type ConversationMessage = Message & {
   timestamp: number
   error?: string
   interrupted?: "replaced" | "cancelled"
+  // An agent stopped before finishing; keep its text but never reuse it as a completed answer.
+  incomplete?: boolean
   sql?: string
   tokenUsage?: TokenUsage
   // How full the model's context was after this answer.

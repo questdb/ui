@@ -475,7 +475,7 @@ it("selects the agent from the chat button when no API model can answer, keeping
   })
 })
 
-const completeAgentTurn = async (reply: string) => {
+const completeAgentTurn = async (reply: string, stopReason = "end_turn") => {
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
   )
@@ -495,7 +495,7 @@ const completeAgentTurn = async (reply: string) => {
       conversationId,
       turnId,
       type: "agent_turn_end",
-      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      result: { outcome: "completed", stopReason, usage: null },
     })
   })
   await screen.findByText(reply)
@@ -556,6 +556,38 @@ const ExplainSchema = () => {
     </Button>
   )
 }
+
+it("asks again for an unchanged schema after the agent hits its output limit", async () => {
+  // Given a partial explanation with a visible stop notice
+  writePermissions({ grantSchemaAccess: true, read: false, write: false })
+  const server = chatServer("openai", [])
+  server.other = () =>
+    Response.json({
+      columns: [{ name: "ddl", type: "STRING" }],
+      dataset: [["CREATE TABLE test_trades (price DOUBLE)"]],
+      count: 1,
+    })
+  await openChatWithAgent(
+    { model: null, effort: null },
+    { ...gpt5Selected(), selectedModel: LOCAL_AGENT_MODEL },
+    <ExplainSchema />,
+  )
+  const explain = screen.getByRole("button", { name: "Explain schema" })
+  await userEvent.click(explain)
+  const prompt = await completeAgentTurn("This table has", "max_tokens")
+  expect(getByHook("chat-notice")).toHaveTextContent("output limit")
+
+  // When the user repeats the action
+  await userEvent.click(explain)
+
+  // Then the same question reaches the agent again
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toMatchObject([
+      { prompt },
+      { prompt },
+    ]),
+  )
+})
 
 it("withholds a schema-only agent's request and answer from an API model without schema access", async () => {
   // Given a schema-only agent, and a provider with no database permissions
