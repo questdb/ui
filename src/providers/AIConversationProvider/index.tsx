@@ -1112,7 +1112,7 @@ export const AIConversationProvider: React.FC<{
         const saved = await saveTranscript(conversationId, true, {
           suggestion: message,
           field: "isAccepted",
-          note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
+          note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL}\n\`\`\``,
           sql: {
             apply,
             currentSQL: normalizedSQL,
