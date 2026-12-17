@@ -88,6 +88,26 @@ export const mergeMessages = (
     )
       continue
     if (!isEqual(current, initial)) {
+      // Retry removes a stopped turn. A late delivery mark only describes
+      // that turn, so its removal wins in either save order. Still conflict
+      // on any other change, including edits to the separate payloads.
+      const remaining = message ?? latest.get(id)
+      if (
+        id !== decidingId &&
+        before &&
+        remaining?.localAgentSessionId &&
+        (!current || !change) &&
+        isEqual(
+          persistedForm({
+            ...before,
+            localAgentSessionId: remaining.localAgentSessionId,
+          }),
+          change ?? current,
+        )
+      ) {
+        latest.delete(id)
+        continue
+      }
       throw new MessageConflictError(
         "The message was also changed in another tab.",
       )

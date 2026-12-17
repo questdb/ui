@@ -372,6 +372,44 @@ describe("aiConversationStore", () => {
     expect(await aiConversationStore.getMessages("chat")).toEqual([first])
   })
 
+  it.each(["retry", "delivery"])(
+    "keeps a replacement answer when %s saves before the other tab",
+    async (first) => {
+      // Given two drawers with the same stopped turn
+      const stopped = {
+        ...assistantMessage("stopped"),
+        interrupted: "cancelled" as const,
+      }
+      const base = [userMessage("question"), stopped]
+      await aiConversationStore.saveConversation(conversation("chat", base))
+      const local = await aiConversationStore.openMessages("chat")
+      const other = await aiConversationStore.openMessages("chat")
+      const replacement = [userMessage("retry"), assistantMessage("answer")]
+      const retry = () =>
+        aiConversationStore.saveMessages("chat", replacement, {
+          basedOn: other,
+        })
+      const delivery = () =>
+        aiConversationStore.saveMessages(
+          "chat",
+          [local[0], { ...local[1], localAgentSessionId: "session" }],
+          { basedOn: local },
+        )
+
+      // When the late history mark races Retry
+      if (first === "retry") {
+        await retry()
+        await delivery()
+      } else {
+        await delivery()
+        await retry()
+      }
+
+      // Then neither drawer conflicts or restores the removed turn
+      expect(await aiConversationStore.getMessages("chat")).toEqual(replacement)
+    },
+  )
+
   it.each(["unchanged", "edited"])(
     "merges Retry after another tab accepts a suggestion with the failed turn's image %s",
     async (imageState) => {
