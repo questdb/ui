@@ -1118,18 +1118,20 @@ export const AIConversationProvider: React.FC<{
           },
         })
         if (!saved || !target) return false
+        // Chat ran the original suggestion, not the SQL formatted for the editor.
+        const detachedKey = createDetachedQueryKey(message.sql)
         if (target.bufferId != null) {
           dispatch(
             actions.query.moveNotificationNamespace(
               meta.bufferId ?? conversationId,
               target.bufferId,
-              target.queryKey,
+              { oldKey: detachedKey, newKey: target.queryKey },
             ),
           )
         } else {
           dispatch(
             actions.query.updateNotificationKey(
-              createDetachedQueryKey(normalizedSQL),
+              detachedKey,
               target.queryKey,
               meta.bufferId,
               true,

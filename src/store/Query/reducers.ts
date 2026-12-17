@@ -22,10 +22,6 @@
  *
  ******************************************************************************/
 
-import {
-  createDetachedQueryKey,
-  parseQueryKey,
-} from "../../scenes/Editor/Monaco/utils"
 import { QueryAction, QueryAT, QueryStateShape, RunningType } from "../../types"
 import type { InformationSchemaColumn } from "utils/questdb"
 import { MAX_TRACKED_QUERY_EXECUTIONS } from "../../utils/queryExecutionKey"
@@ -288,7 +284,7 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
     }
 
     case QueryAT.MOVE_NOTIFICATION_NAMESPACE: {
-      const { fromBufferId, toBufferId, newQueryKey } = action.payload
+      const { fromBufferId, toBufferId, keyUpdate } = action.payload
       if (fromBufferId === toBufferId) {
         return state
       }
@@ -303,11 +299,10 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
         ...toNotifications,
         ...fromNotifications,
       }
-      const { queryText } = parseQueryKey(newQueryKey)
-      const detachedQueryKey = createDetachedQueryKey(queryText)
-      // Keeping the original query key to separate chat window vs. editor notifications from now on
-      if (fromNotifications[detachedQueryKey]) {
-        mergedNotifications[newQueryKey] = fromNotifications[detachedQueryKey]
+      // Keep the chat key too: subsequent runs in chat and the editor are independent.
+      const { oldKey, newKey } = keyUpdate
+      if (fromNotifications[oldKey]) {
+        mergedNotifications[newKey] = fromNotifications[oldKey]
       }
       const updatedQueryNotifications = { ...state.queryNotifications }
       updatedQueryNotifications[toBufferId] = mergedNotifications

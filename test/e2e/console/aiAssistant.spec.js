@@ -1166,6 +1166,28 @@ describe("ai assistant", () => {
     })
   })
 
+  it("keeps a successful chat run when Accept formats the SQL in a new tab", () => {
+    // Given a saved one-line suggestion that the editor splits across lines
+    const sql = "select x from long_sequence(1)"
+    loadConsoleWithChats([createChat({ sql })], {
+      buffers: [{ value: "select 7;" }],
+    })
+    openSavedChat()
+    cy.getByDataHook("message-action-run-sql").click()
+    cy.getByDataHook("success-notification").should("contain", sql)
+
+    // When the suggestion opens in its own tab
+    cy.getByDataHook("message-action-accept").click()
+    cy.getByDataHook("diff-status-accepted").should("contain", "Accepted")
+    cy.getByDataHook("chat-context-badge").click()
+
+    // Then the formatted query already has its success check without a rerun
+    cy.getEditorContent().should(($editor) => {
+      expect($editor.val().trim()).to.equal("select x\nfrom long_sequence(1);")
+    })
+    cy.getRunIconInLine(1).should("have.class", "success")
+  })
+
   describe("run query from chat", () => {
     const testTables = ["btc_trades"]
 
