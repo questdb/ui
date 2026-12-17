@@ -783,6 +783,27 @@ const QuestionForm = ({
             {primaryLabel}
           </Button>
         )}
+        {!single &&
+          field?.kind === "choice" &&
+          !field.required &&
+          !field.multiple &&
+          !editing &&
+          isAnswered(field, answers) && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={answered}
+              onClick={() => {
+                const next = withAnswer(answers, field.id, null)
+                if (field.otherFieldId) delete next[field.otherFieldId]
+                clearCustomDraft(field.id)
+                setAnswers(next)
+                questionTextRef.current?.focus()
+              }}
+            >
+              Clear answer
+            </Button>
+          )}
         <Button
           size="sm"
           variant="ghost"

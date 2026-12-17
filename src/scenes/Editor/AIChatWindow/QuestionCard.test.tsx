@@ -205,6 +205,25 @@ describe("QuestionCard", () => {
     })
   })
 
+  it("clears an optional single choice without discarding the other answers", async () => {
+    // Given an optional selection and a second answer
+    const { onAnswer } = renderCard(
+      question([{ ...database, otherFieldId: null }, features]),
+    )
+    await userEvent.click(screen.getByRole("radio", { name: /Postgres/ }))
+    await userEvent.click(screen.getByRole("checkbox", { name: /ILP/ }))
+
+    // When the user changes their mind and leaves it unanswered
+    await userEvent.click(screen.getByRole("tab", { name: /Database/ }))
+    await userEvent.click(screen.getByRole("button", { name: "Clear answer" }))
+    await userEvent.click(screen.getByRole("tab", { name: "Review" }))
+
+    // Then Send omits only that answer, unlike Skip
+    expect(screen.getByText("Not answered")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Send" }))
+    expect(onAnswer).toHaveBeenCalledWith({ question_1: ["ILP"] })
+  })
+
   it("takes the user's own answer in place of the options", async () => {
     // Given
     const { onAnswer } = renderCard(question([database]))
