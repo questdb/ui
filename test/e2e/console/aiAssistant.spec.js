@@ -663,6 +663,54 @@ describe("ai assistant", () => {
       cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
     })
 
+    it("uses the model selected in another tab while the schema menu is open", () => {
+      // Given an open menu and a second same-origin storage writer
+      const key = "ai.assistant.settings"
+      interceptAIRequestWithResponse(
+        "openai",
+        createFinalResponseData("openai", "Updated model"),
+        "explainWithCurrentModel",
+      )
+      cy.refreshSchema()
+      cy.getByDataHook("schema-table-title")
+        .contains("test_trades")
+        .should("be.visible")
+      cy.openChat()
+      cy.getByDataHook("chat-model-picker").should(
+        "have.attr",
+        "aria-label",
+        "Model: GPT 5 Mini",
+      )
+      cy.getByDataHook("schema-table-title")
+        .contains("test_trades")
+        .rightclick()
+      cy.getByDataHook("table-context-menu-explain-schema").should("be.visible")
+
+      // When the model changes before the user clicks Explain
+      cy.window().then((win) => {
+        const frame = win.document.createElement("iframe")
+        frame.hidden = true
+        win.document.body.appendChild(frame)
+        const storage = frame.contentWindow.localStorage
+        const settings = JSON.parse(storage.getItem(key))
+        storage.setItem(
+          key,
+          JSON.stringify({ ...settings, selectedModel: "openai:gpt-5" }),
+        )
+      })
+      cy.getByDataHook("chat-model-picker").should(
+        "have.attr",
+        "aria-label",
+        "Model: GPT 5",
+      )
+      cy.getByDataHook("table-context-menu-explain-schema").click()
+
+      // Then the request matches the selection shown in the picker
+      cy.wait("@explainWithCurrentModel")
+        .its("request.body.model")
+        .should("equal", "gpt-5")
+    })
+
     it("should show processing status and display valid schema explanation", () => {
       // Given - Set up intercept with valid schema response
       const schemaExplanation =
