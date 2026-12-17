@@ -697,7 +697,7 @@ it.each([
   },
 )
 
-it("keeps the delivery note visible while an asynchronous question is pending", async () => {
+it("keeps the delivery note visible and the queue removable during an asynchronous question", async () => {
   // Given a single question whose message explains how the agent will proceed
   const { sent, deliver, dispose } = mockAgent()
   try {
@@ -706,6 +706,11 @@ it("keeps the delivery note visible while an asynchronous question is pending", 
     await sendMessage("Analyze a table")
     const prompt = await waitForAgentPrompt(sent)
     const { v, conversationId, turnId } = prompt
+    const followUp = "Continue with daily totals."
+    await sendMessage(followUp)
+    const remove = () =>
+      screen.getByRole("button", { name: "Remove queued message" })
+    expect(remove()).toBeEnabled()
     const title = "Which table should I analyze?"
     const message = "Codex keeps working while you answer."
     act(() =>
@@ -755,6 +760,17 @@ it("keeps the delivery note visible while an asynchronous question is pending", 
     expect(await screen.findByText("Still working.")).toBeVisible()
     expect(screen.getByText(title)).toBeVisible()
     expect(screen.getByText(message)).toBeVisible()
+    expect(remove()).toBeVisible()
+    expect(screen.getByText(followUp)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Edit" }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Send now" }),
+    ).not.toBeInTheDocument()
+    expect(queryByHook("chat-input-textarea")).not.toBeInTheDocument()
+    await userEvent.click(remove())
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole("radio", { name: "trades" }))
     expect(sent.at(-1)).toEqual({
       v,
@@ -777,6 +793,8 @@ it("keeps the delivery note visible while an asynchronous question is pending", 
         `Still working.\n\n${message}\n\nQuestion: ${title}\nAnswer: trades`,
       )
     })
+    await waitFor(() => expect(getByHook("chat-window-new")).toBeEnabled())
+    expect(sent.filter(({ type }) => type === "agent_prompt")).toEqual([prompt])
   } finally {
     dispose()
   }

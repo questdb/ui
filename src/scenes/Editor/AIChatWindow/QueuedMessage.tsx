@@ -59,6 +59,7 @@ const BlockedReason = styled(Label)`
 type QueuedMessageProps = {
   text: string
   imageCount?: number
+  removeOnly: boolean
   onSendNow?: () => void
   sendNowDisabled: boolean
   showShortcut: boolean
@@ -73,6 +74,7 @@ type QueuedMessageProps = {
 export const QueuedMessage = ({
   text,
   imageCount = 0,
+  removeOnly,
   onSendNow,
   sendNowDisabled,
   showShortcut,
@@ -94,7 +96,7 @@ export const QueuedMessage = ({
           .join(" · ")}
       </Text>
     </Copy>
-    {onSendNow && (
+    {!removeOnly && onSendNow && (
       <TextButton
         onClick={onSendNow}
         disabled={sendNowDisabled}
@@ -109,9 +111,11 @@ export const QueuedMessage = ({
         {showShortcut && <Shortcut aria-hidden="true">{ctrlCmd} ↵</Shortcut>}
       </TextButton>
     )}
-    <TextButton onClick={onEdit} disabled={editDisabled}>
-      Edit
-    </TextButton>
+    {!removeOnly && (
+      <TextButton onClick={onEdit} disabled={editDisabled}>
+        Edit
+      </TextButton>
+    )}
     <IconButton
       label="Remove queued message"
       size="sm"
@@ -120,6 +124,8 @@ export const QueuedMessage = ({
     >
       <XIcon size={14} />
     </IconButton>
-    {blockedReason && <BlockedReason>{blockedReason}</BlockedReason>}
+    {!removeOnly && blockedReason && (
+      <BlockedReason>{blockedReason}</BlockedReason>
+    )}
   </Root>
 )

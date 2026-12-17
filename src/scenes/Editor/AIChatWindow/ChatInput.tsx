@@ -979,6 +979,29 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           }
         }}
       >
+        {queued && (!sendingImmediately || attachError) && (
+          <QueuedMessage
+            text={queued.text}
+            imageCount={queued.images.length}
+            removeOnly={Boolean(question)}
+            onSendNow={onSendNow}
+            sendNowDisabled={sendNowDisabled}
+            showShortcut={!hasDraft && !sendNowDisabled}
+            blockedReason={
+              queueEditHint ??
+              (queueHeld
+                ? `${queued.agentCommand ? "Command" : "Queued message"} held. Choose Edit to restore it, or remove it.`
+                : queueMismatch
+                  ? "Restore the original destination or edit the queued message."
+                  : waitingForBridge
+                    ? `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
+                    : undefined)
+            }
+            editDisabled={Boolean(queueEditHint)}
+            onEdit={editQueued}
+            onRemove={() => conversationId && unqueue(conversationId, queued)}
+          />
+        )}
         {question?.url != null && localAgent ? (
           <LinkRequestCard
             key={question.requestId}
@@ -999,30 +1022,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           />
         ) : (
           <>
-            {queued && (!sendingImmediately || attachError) && (
-              <QueuedMessage
-                text={queued.text}
-                imageCount={queued.images.length}
-                onSendNow={onSendNow}
-                sendNowDisabled={sendNowDisabled}
-                showShortcut={!hasDraft && !sendNowDisabled}
-                blockedReason={
-                  queueEditHint ??
-                  (queueHeld
-                    ? `${queued.agentCommand ? "Command" : "Queued message"} held. Choose Edit to restore it, or remove it.`
-                    : queueMismatch
-                      ? "Restore the original destination or edit the queued message."
-                      : waitingForBridge
-                        ? `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
-                        : undefined)
-                }
-                editDisabled={Boolean(queueEditHint)}
-                onEdit={editQueued}
-                onRemove={() =>
-                  conversationId && unqueue(conversationId, queued)
-                }
-              />
-            )}
             {unavailableReason && (
               <ComposerNote role="status">
                 {unavailableReason}. Open Assistant settings to connect an agent
