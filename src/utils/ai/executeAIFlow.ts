@@ -218,7 +218,7 @@ export type AIFlowCallbacks = {
   ) => void
   setIsStreaming: (streaming: boolean) => void
   persistMessages: (conversationId: string) => Promise<void>
-  persistFirstNotebookMessage?: (
+  persistFirstMessage?: (
     conversationId: ConversationId,
     message: ConversationMessage,
   ) => Promise<boolean>
@@ -558,11 +558,6 @@ async function generateChatTitleIfNeeded(
   }
 }
 
-// The status and the streaming state are global, and one answer runs at a
-// time. A flow that was stopped can still wind down after the next one has
-// started; only the latest flow may end them.
-let latestFlow = 0
-
 export const localAgentDispatchError = (
   model: string | null,
   channel: LocalAgentChannel | null,
@@ -712,14 +707,15 @@ export async function executeAIFlow(
     }),
   }
   if (
-    callbacks.persistFirstNotebookMessage &&
-    !(await callbacks.persistFirstNotebookMessage(conversationId, message))
+    callbacks.persistFirstMessage &&
+    !(await callbacks.persistFirstMessage(conversationId, message))
   ) {
     capturedDigest?.finish(false)
     return { success: false }
   }
-  const flow = ++latestFlow
-  const ownsLiveFlow = () => flow === latestFlow && !abortSignal?.aborted
+  // Each provider has its own operation signal; another drawer's activity
+  // must not cancel this turn or keep this drawer locked.
+  const ownsLiveFlow = () => !abortSignal?.aborted
   callbacks.addMessage(message)
   callbacks.onUserMessageAccepted?.()
 
@@ -1250,7 +1246,7 @@ export async function executeAIFlow(
     })
     closeOpenToolCalls()
     stoppedTranscript = finishTranscript()
-    if (flow === latestFlow) callbacks.setIsStreaming(false)
+    callbacks.setIsStreaming(false)
   }
 
   setStatusWithHistory(AIOperationStatus.Processing)
@@ -1276,6 +1272,7 @@ export async function executeAIFlow(
         access,
         !config.isFirstMessage ? config.currentSQL : undefined,
         restoreSession,
+        localAgentChannel?.deliveredHistory(conversationId),
       )
       return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
     }
@@ -1319,6 +1316,13 @@ export async function executeAIFlow(
               // bridge refuses a prompt while a stopped turn still runs, and
               // may run a stopped turn after the user left the chat.
               if (marksHistorySeen) {
+                localAgentChannel?.recordHistory(
+                  conversationId,
+                  conversationHistory.filter(
+                    (prior) =>
+                      canReplayMessage(prior, access) && !prior.isCompacted,
+                  ),
+                )
                 callbacks.markHistorySeen?.(
                   conversationId,
                   anchorMessageId,
@@ -1355,7 +1359,7 @@ export async function executeAIFlow(
       if (stoppedTranscript !== undefined) await stoppedTranscript
       else await finishTranscript()
     } finally {
-      if (stoppedTranscript === undefined && flow === latestFlow) {
+      if (stoppedTranscript === undefined) {
         callbacks.setIsStreaming(false)
         // A stopped flow leaves status and cancellation ownership to Stop.
         if (!abortSignal?.aborted) callbacks.setStatus(null)

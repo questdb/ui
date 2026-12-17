@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
+import type { AgentInboundMessage } from "../../../../src/utils/localAgent/protocol"
 import { darkTheme } from "../../../../src/theme"
 import { TooltipProvider } from "../../../../src/components/Tooltip"
 import { ToastContainer, toast } from "../../../../src/components/Toast"
@@ -499,6 +500,14 @@ export const chatServer = (
   )
   return server
 }
+// First send waits for IndexedDB to commit the question before dispatch.
+export const waitForAgentPrompt = (sent: AgentInboundMessage[]) =>
+  waitFor(() => {
+    const prompt = sent.find((message) => message.type === "agent_prompt")
+    if (!prompt) throw new Error("Expected a local agent prompt")
+    return prompt
+  })
+
 export const sendMessage = async (text: string) => {
   await userEvent.type(getByHook("chat-input-textarea"), text)
   await userEvent.click(getByHook("chat-send-button"))

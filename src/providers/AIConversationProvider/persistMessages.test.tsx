@@ -10,7 +10,9 @@ import { aiConversationStore } from "../../store/aiConversations"
 
 const store = vi.hoisted(() => ({
   messages: new Map<string, unknown[]>(),
-  saveMessages: vi.fn<[string, unknown[], unknown?], Promise<void>>(),
+  saveMessages: vi.fn<[string, unknown[], unknown?], Promise<unknown[]>>(
+    (_id, messages) => Promise.resolve(messages),
+  ),
 }))
 
 vi.mock("../../store/aiConversations", () => ({
@@ -44,6 +46,9 @@ afterEach(() => {
   store.messages.clear()
   vi.restoreAllMocks()
   vi.resetAllMocks()
+  store.saveMessages.mockImplementation((_id, messages) =>
+    Promise.resolve(messages),
+  )
 })
 
 describe("persistMessages", () => {
@@ -122,7 +127,10 @@ describe("markHistorySeen", () => {
       // The outgoing save already has its snapshot when the bridge responds.
       const accept = () => actions.markHistorySeen("A", "a2", "session-a")
       if (stage === "saving A") {
-        store.saveMessages.mockImplementationOnce(accept)
+        store.saveMessages.mockImplementationOnce(async (_id, messages) => {
+          await accept()
+          return messages
+        })
       } else {
         vi.spyOn(aiConversationStore, "openMessages").mockImplementationOnce(
           async () => {

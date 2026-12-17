@@ -6,20 +6,19 @@ import React, {
   useMemo,
   useEffect,
   useRef,
-  type SetStateAction,
 } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
-  mergeMessages,
-  MessageConflictError,
-  SuggestionNotApplied,
   type AppliedSuggestion,
-  type SuggestionSQL,
 } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
-import { withoutCompaction } from "./utils"
+import {
+  ConversationSession,
+  findUnchangedSuggestion,
+  type SuggestionDecision,
+} from "./conversationSession"
 import type {
   ConversationCompaction,
   ConversationMessage,
@@ -49,8 +48,6 @@ import { normalizeSql } from "../../utils/formatSql"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import { projectConversationTurns } from "../../utils/ai/turnView"
-import { toast } from "../../components/Toast"
 import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
 import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
 
@@ -60,26 +57,6 @@ export type AcceptSuggestionParams = {
   reapply?: boolean
 }
 
-type SuggestionDecision = {
-  suggestion: ConversationMessage
-  field: "isAccepted" | "isRejected"
-  note: string
-  sql: SuggestionSQL
-  showNewTab?: () => Promise<void>
-}
-
-const findUnchangedSuggestion = (
-  messages: ConversationMessage[],
-  suggestion: ConversationMessage,
-) =>
-  messages.find(
-    (m) =>
-      m.id === suggestion.id &&
-      m.sql === suggestion.sql &&
-      m.isAccepted === suggestion.isAccepted &&
-      m.isRejected === suggestion.isRejected,
-  )
-
 type AIConversationContextType = {
   conversationMetas: Map<ConversationId, ConversationMeta>
   chatWindowState: ChatWindowState
@@ -88,7 +65,8 @@ type AIConversationContextType = {
   getChatDispatchState: (id: ConversationId) => {
     owner: symbol
     messages: ConversationMessage[]
-    claimFirstNotebookTurn: () => () => void
+    session: ConversationSession
+    draft?: ConversationMeta
   } | null
   setHasPendingSubmission: (id: ConversationId, pending: boolean) => void
   setIsStreaming: (streaming: boolean) => void
@@ -111,7 +89,7 @@ type AIConversationContextType = {
     queryKey?: QueryKey
     tableId?: number
     notebookBufferId?: number
-  }) => Promise<AIConversation>
+  }) => AIConversation
   findNotebookChat: (notebookBufferId: number) => ConversationMeta | undefined
   findOrCreateNotebookChat: (
     notebookBufferId: number,
@@ -178,14 +156,10 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
-  persistFirstNotebookMessage: (
+  persistFirstMessage: (
     conversationId: ConversationId,
     message: ConversationMessage,
   ) => Promise<boolean>
-  getLastRoundMessages: (conversationId: ConversationId) => Promise<{
-    lastUserMessage?: ConversationMessage
-    lastAssistantMessage?: ConversationMessage
-  }>
 }
 
 const AIConversationContext = createContext<
@@ -250,18 +224,32 @@ export const AIConversationProvider: React.FC<{
     null,
   )
 
-  const conversationMetas = useMemo(
-    () => new Map(conversationMetasArray?.map((m) => [m.id, m]) ?? []),
-    [conversationMetasArray],
+  // Empty drafts belong only to this drawer. Keep a just-published draft
+  // visible until the live query takes over, without ever publishing it twice.
+  const [drafts, setDrafts] = useState(
+    new Map<ConversationId, ConversationMeta>(),
   )
+  const draftsRef = useRef(drafts)
+  const setDraft = useCallback(
+    (id: ConversationId, meta?: ConversationMeta) => {
+      const next = new Map(draftsRef.current)
+      if (meta) next.set(id, meta)
+      else next.delete(id)
+      draftsRef.current = next
+      setDrafts(next)
+    },
+    [],
+  )
+  const conversationMetas = useMemo(() => {
+    const all = new Map(drafts)
+    for (const meta of conversationMetasArray ?? []) all.set(meta.id, meta)
+    return all
+  }, [conversationMetasArray, drafts])
 
   const userActionDigestsRef = useRef(
     new Map<ConversationId, ReturnType<typeof createUserActionDigestState>>(),
   )
   const conversationMetasRef = useRef(conversationMetas)
-  useEffect(() => {
-    conversationMetasRef.current = conversationMetas
-  }, [conversationMetas])
 
   useEffect(() => {
     const cleanupUserActionListener = onUserAction(
@@ -284,36 +272,32 @@ export const AIConversationProvider: React.FC<{
   const [activeConversationMessages, setActiveConversationMessagesState] =
     useState<ConversationMessage[]>([])
 
-  // Flows persist the messages right after updating them, before React has
-  // rendered the update, so the ref advances with every update itself.
-  const activeConversationMessagesRef = useRef<ConversationMessage[]>([])
-  const savedMessagesRef = useRef<ConversationMessage[]>([])
+  const sessionRef = useRef<ConversationSession | null>(null)
   const setActiveConversationMessages = useCallback(
-    (update: SetStateAction<ConversationMessage[]>) => {
-      const next =
-        typeof update === "function"
-          ? update(activeConversationMessagesRef.current)
-          : update
-      activeConversationMessagesRef.current = next
-      setActiveConversationMessagesState(next)
+    (update: (messages: ConversationMessage[]) => ConversationMessage[]) =>
+      sessionRef.current?.edit(update),
+    [],
+  )
+  const showConversationMessages = useCallback(
+    (id: ConversationId | null, messages: ConversationMessage[]) => {
+      const session: ConversationSession | null = id
+        ? new ConversationSession(id, messages, (next) => {
+            if (sessionRef.current === session)
+              setActiveConversationMessagesState(next)
+          })
+        : null
+      sessionRef.current = session
+      setActiveConversationMessagesState(messages)
     },
     [],
   )
-  // The conversation the messages belong to. It changes together with the
-  // messages, so a flow still finishing in another chat never saves the
-  // messages of the chat the user has switched to.
-  const activeMessagesConversationIdRef = useRef<ConversationId | null>(null)
-  const showConversationMessages = useCallback(
-    (
-      conversationId: ConversationId | null,
-      messages: ConversationMessage[],
-    ) => {
-      activeMessagesConversationIdRef.current = conversationId
-      savedMessagesRef.current = messages
-      setActiveConversationMessages(messages)
-    },
-    [setActiveConversationMessages],
-  )
+  useEffect(() => {
+    if (!conversationMetasArray) return
+    const stored = new Set(conversationMetasArray.map((meta) => meta.id))
+    for (const id of draftsRef.current.keys()) {
+      if (stored.has(id)) setDraft(id)
+    }
+  }, [conversationMetasArray, setDraft])
   const renamedChatsRef = useRef<Set<ConversationId>>(new Set())
 
   const [isLoadingMessages, setIsLoadingMessages] = useState(false)
@@ -330,13 +314,33 @@ export const AIConversationProvider: React.FC<{
 
   const activeConversationId = chatWindowState.activeConversationId
 
-  const activeConversationIdRef = useRef(activeConversationId)
   useEffect(() => {
-    activeConversationIdRef.current = activeConversationId
-  }, [activeConversationId])
+    const previous = conversationMetasRef.current
+    conversationMetasRef.current = conversationMetas
+    const session = sessionRef.current
+    if (
+      !session ||
+      !previous.has(session.id) ||
+      conversationMetas.has(session.id)
+    )
+      return
+
+    // An explicit deletion in another tab must also release Stop and the
+    // toolbar. Never interpret a stale drawer's local edits as a new chat.
+    session.invalidate()
+    userActionDigestsRef.current.delete(session.id)
+    renamedChatsRef.current.delete(session.id)
+    if (activeSidebar?.type === "aiChat" && !chatWindowState.isHistoryOpen) {
+      dispatch(actions.console.closeSidebar())
+    }
+  }, [
+    conversationMetas,
+    activeSidebar,
+    chatWindowState.isHistoryOpen,
+    dispatch,
+  ])
 
   const isOpeningChatWindowRef = useRef(false)
-  const chatDispatchOwner = useRef(Symbol())
   const pendingSubmissions = useRef(new Set<ConversationId>())
   const setHasPendingSubmission = useCallback(
     (id: ConversationId, pending: boolean) => {
@@ -345,192 +349,53 @@ export const AIConversationProvider: React.FC<{
     },
     [],
   )
-  // A switch revokes dispatch before its first await. Conversely, once the
-  // first notebook write starts, a switch cannot replace the flow's transcript.
-  const firstNotebookTurn = useRef<symbol | null>(null)
-  const claimFirstNotebookTurn = useCallback(() => {
-    const claim = Symbol()
-    firstNotebookTurn.current = claim
-    return () => {
-      if (firstNotebookTurn.current === claim) firstNotebookTurn.current = null
+  const getChatDispatchState = useCallback((id: ConversationId) => {
+    const session = sessionRef.current
+    if (isOpeningChatWindowRef.current || session?.id !== id) return null
+    const draft = draftsRef.current.get(id)
+    return {
+      owner: session.owner,
+      session,
+      messages: session.messages,
+      draft: draft?.hasMessages ? undefined : draft,
     }
   }, [])
-  const getChatDispatchState = useCallback(
-    (id: ConversationId) =>
-      !isOpeningChatWindowRef.current &&
-      !firstNotebookTurn.current &&
-      activeConversationIdRef.current === id
-        ? {
-            owner: chatDispatchOwner.current,
-            messages: activeConversationMessagesRef.current,
-            claimFirstNotebookTurn,
-          }
-        : null,
-    [claimFirstNotebookTurn],
-  )
 
-  // Stop can be followed by another send or a switch before its save finishes.
-  // Each save from this drawer must use the previous one's committed revision.
-  const savingMessages = useRef(Promise.resolve(false))
   const saveTranscript = useCallback(
-    (
-      conversationId: ConversationId,
+    async (
+      id: ConversationId,
       updateTimestamp: boolean,
       decision?: SuggestionDecision,
     ) => {
-      const save = async () => {
-        if (conversationId !== activeMessagesConversationIdRef.current)
-          return false
-        const local = activeConversationMessagesRef.current
-        const basedOn = savedMessagesRef.current
-        if (local === basedOn && !local.length) return !decision
-
-        // Stage the decision inside the save queue. Neither a concurrent flush
-        // nor a failed save can publish the note without its SQL, or vice versa.
-        let messages = local
-        if (decision) {
-          const { suggestion, field, note } = decision
-          const target = findUnchangedSuggestion(local, suggestion)
-          if (!target) return false
-          messages = local.map((m) =>
-            m === target ? { ...m, [field]: true } : m,
-          )
-          if (target.isCompacted) messages = withoutCompaction(messages)
-          messages.push({
-            id: crypto.randomUUID(),
-            role: "user",
-            readAccess: target.readAccess,
-            schemaAccess: target.schemaAccess,
-            content: note,
-            timestamp: Date.now(),
-            hideFromUI: true,
-          })
-        }
-
-        let saved: ConversationMessage[] | void
-        let conflict = false
-        try {
-          saved = await aiConversationStore.saveMessages(
-            conversationId,
-            messages,
-            messages === basedOn
-              ? undefined
-              : {
-                  basedOn,
-                  ...(updateTimestamp && { updatedAt: Date.now() }),
-                  ...(decision && {
-                    suggestionSQL: {
-                      messageId: decision.suggestion.id,
-                      ...decision.sql,
-                    },
-                  }),
-                },
-          )
-        } catch (e) {
-          if (decision && e instanceof SuggestionNotApplied) return false
-          if (!decision || !(e instanceof MessageConflictError)) throw e
-          // Metadata is live. Refresh the matching transcript too, without
-          // replaying the losing decision or dropping unrelated local edits.
-          saved = await aiConversationStore.openMessages(conversationId)
-          conflict = true
-          toast.error(e.message)
-        }
-        // Activate only a committed tab, before announcing Accepted. A display
-        // failure cannot undo the saved edit or leave the drawer on its old base.
-        if (saved && !conflict && decision?.showNewTab) {
-          try {
-            await decision.showNewTab()
-          } catch (error) {
-            console.error("Failed to show the new SQL tab:", error)
-            toast.error("Failed to show the new SQL tab")
-          }
-        }
-        // The store skips an unchanged snapshot. Only a clean drawer can
-        // leave without a committed result (e.g. the chat was deleted).
-        if (!saved) return messages === basedOn
-        if (savedMessagesRef.current !== basedOn) return false
-        const base = conflict ? basedOn : local
-        if (saved !== base) {
-          const current = activeConversationMessagesRef.current
-          setActiveConversationMessages(
-            current === base ? saved : mergeMessages(base, current, saved),
-          )
-        }
-        savedMessagesRef.current = saved
-        return !conflict
-      }
-      savingMessages.current = savingMessages.current.then(save).catch((e) => {
-        console.error("Failed to persist messages:", e)
-        toast.error("Failed to save conversation")
-        return false
-      })
-      return savingMessages.current
+      const session = sessionRef.current
+      if (session?.id !== id) return false
+      const result = await session.commit(updateTimestamp, decision)
+      // A deleted chat can be left, but it cannot accept a SQL decision.
+      return (
+        result === "saved" ||
+        (!decision && (result === "unchanged" || result === "deleted"))
+      )
     },
-    [setActiveConversationMessages],
+    [],
   )
   const persistMessages = useCallback(
-    async (conversationId: ConversationId) => {
-      await saveTranscript(conversationId, true)
+    async (id: ConversationId) => {
+      await saveTranscript(id, true)
     },
     [saveTranscript],
   )
-
-  const persistFirstNotebookMessage = useCallback(
-    async (conversationId: ConversationId, message: ConversationMessage) => {
-      if (conversationId !== activeMessagesConversationIdRef.current)
+  const persistFirstMessage = useCallback(
+    async (id: ConversationId, message: ConversationMessage) => {
+      const session = sessionRef.current
+      if (session?.id !== id) return false
+      const draft = draftsRef.current.get(id)
+      if (draft?.hasMessages || !(await session.saveFirst(message, draft)))
         return false
-      try {
-        const first: [ConversationMessage] = [message]
-        const saved = await aiConversationStore.saveFirstNotebookMessage(
-          conversationId,
-          first,
-        )
-        if (
-          !saved ||
-          conversationId !== activeMessagesConversationIdRef.current
-        )
-          return false
-        savedMessagesRef.current = first
-        return true
-      } catch {
-        toast.error("Failed to save conversation")
-        return false
-      }
+      if (draft && draftsRef.current.has(id))
+        setDraft(id, { ...draft, hasMessages: true })
+      return session === sessionRef.current
     },
-    [],
-  )
-
-  const getLastRoundMessages = useCallback(
-    async (
-      conversationId: ConversationId,
-    ): Promise<{
-      lastUserMessage?: ConversationMessage
-      lastAssistantMessage?: ConversationMessage
-    }> => {
-      const messages = await aiConversationStore.getMessages(conversationId)
-      const { visibleEntries, previousVisibleUserByAnchorIndex } =
-        projectConversationTurns(messages)
-      const lastEntry = visibleEntries[visibleEntries.length - 1]
-      const lastAssistantMessage =
-        lastEntry?.type === "assistantTurn"
-          ? lastEntry.anchorMessage
-          : undefined
-
-      let lastUserMessage: ConversationMessage | undefined
-      if (lastEntry?.type === "assistantTurn") {
-        lastUserMessage = previousVisibleUserByAnchorIndex.get(
-          lastEntry.anchorIndex,
-        )
-      } else if (lastEntry?.type === "user") {
-        lastUserMessage = lastEntry.message
-      }
-
-      return {
-        lastUserMessage,
-        lastAssistantMessage,
-      }
-    },
-    [],
+    [setDraft],
   )
 
   const getConversationMeta = useCallback(
@@ -586,19 +451,19 @@ export const AIConversationProvider: React.FC<{
       return (
         meta.hasMessages ||
         (chatWindowState.activeConversationId === meta.id &&
-          activeConversationMessagesRef.current.length > 0)
+          (sessionRef.current?.messages.length ?? 0) > 0)
       )
     },
     [findConversationByQuery, activeConversationId],
   )
 
   const createConversation = useCallback(
-    async (options: {
+    (options: {
       bufferId?: number
       queryKey?: QueryKey
       tableId?: number
       notebookBufferId?: number
-    }): Promise<AIConversation> => {
+    }): AIConversation => {
       const id = crypto.randomUUID()
       const { queryText } = getQueryInfoFromKey(options.queryKey)
       const meta: ConversationMeta = {
@@ -613,11 +478,10 @@ export const AIConversationProvider: React.FC<{
         hasMessages: false,
       }
 
-      await aiConversationStore.saveMeta(meta)
-
+      setDraft(id, meta)
       return { ...meta, messages: [] }
     },
-    [],
+    [setDraft],
   )
 
   const findNotebookChat = useCallback(
@@ -678,14 +542,17 @@ export const AIConversationProvider: React.FC<{
       if (shiftedQueryKeys) {
         await db.transaction("rw", db.ai_conversations, async () => {
           for (const [id, queryKey] of Object.entries(conversationsToShift)) {
-            await db.ai_conversations.update(id, { queryKey })
+            const draft = draftsRef.current.get(id)
+            if (draft && !draft.hasMessages)
+              setDraft(id, { ...draft, queryKey })
+            else await db.ai_conversations.update(id, { queryKey })
           }
         })
       }
 
       return shiftedQueryKeys
     },
-    [conversationMetas],
+    [conversationMetas, setDraft],
   )
 
   const addMessage = useCallback(
@@ -697,7 +564,7 @@ export const AIConversationProvider: React.FC<{
             (msg) => !messageIdsToRemove.includes(msg.id),
           )
         }
-        // The store recognizes the first notebook message's saved payloads by identity.
+        // Keep the original message object so stored payloads can be reused.
         newMessages.push(message)
         return newMessages
       })
@@ -718,6 +585,7 @@ export const AIConversationProvider: React.FC<{
       messageId: string,
       updates: Partial<ConversationMessage>,
     ) => {
+      if (sessionRef.current?.id !== conversationId) return
       const meta = conversationMetas.get(conversationId)
 
       setActiveConversationMessages((prev) => {
@@ -780,7 +648,7 @@ export const AIConversationProvider: React.FC<{
             ? { ...message, localAgentSessionId }
             : message,
         )
-      if (conversationId === activeMessagesConversationIdRef.current) {
+      if (conversationId === sessionRef.current?.id) {
         setActiveConversationMessages(mark)
         return
       }
@@ -828,11 +696,32 @@ export const AIConversationProvider: React.FC<{
         return
       }
       renamedChatsRef.current.add(conversationId)
+      const draft = draftsRef.current.get(conversationId)
+      if (draft && !draft.hasMessages) {
+        setDraft(conversationId, { ...draft, conversationName: name })
+        return
+      }
       await aiConversationStore.updateMeta(conversationId, {
         conversationName: name,
       })
     },
-    [],
+    [setDraft],
+  )
+
+  const discardEmptyDraft = useCallback(
+    (session: ConversationSession) => {
+      if (
+        session.busy ||
+        session.messages.length ||
+        pendingSubmissions.current.has(session.id)
+      )
+        return
+      if (draftsRef.current.has(session.id)) {
+        setDraft(session.id)
+        userActionDigestsRef.current.delete(session.id)
+      }
+    },
+    [setDraft],
   )
 
   const openChatWindow = useCallback(
@@ -843,8 +732,9 @@ export const AIConversationProvider: React.FC<{
       const loadMessages = options?.loadMessages ?? true
 
       if (isOpeningChatWindowRef.current) return
-      const prevId = activeConversationIdRef.current
-      if (firstNotebookTurn.current && prevId !== conversationId) return
+      const previous = sessionRef.current
+      const prevId = previous?.id
+      if (previous?.busy && prevId !== conversationId) return
       if (
         prevId === conversationId &&
         !chatWindowState.isHistoryOpen &&
@@ -855,57 +745,41 @@ export const AIConversationProvider: React.FC<{
       isOpeningChatWindowRef.current = true
       if (prevId !== conversationId) {
         // Revoke dispatch ownership before the outgoing transcript is saved.
-        chatDispatchOwner.current = Symbol()
+        previous?.revokeDispatch()
         setIsLoadingMessages(true)
       }
 
       try {
-        let outgoing = activeConversationMessagesRef.current
-        if (prevId && prevId !== conversationId) {
-          const prevMeta = conversationMetas.get(prevId)
-          const empty =
-            outgoing.length === 0 && outgoing === savedMessagesRef.current
-          if (prevMeta && empty && !pendingSubmissions.current.has(prevId)) {
-            await aiConversationStore.deleteConversation(prevId, {
-              onlyIfEmpty: true,
-            })
-          } else if (!(await saveTranscript(prevId, false))) {
-            return
-          }
-        }
+        const switching = previous && prevId !== conversationId
+        if (switching && !(await saveTranscript(previous.id, false))) return
 
-        // A closed drawer can still own a turn. Refresh only a clean snapshot
-        // and only if it stays clean while we check storage.
-        const reopening = loadMessages && prevId === conversationId
-        if (
-          !firstNotebookTurn.current &&
-          (!reopening || outgoing === savedMessagesRef.current)
-        ) {
-          const messages = loadMessages
-            ? await aiConversationStore.openMessages(
-                conversationId,
-                reopening ? outgoing : undefined,
-              )
-            : []
-          // The bridge can acknowledge a stopped prompt during either await.
-          // Save its history mark before replacing the outgoing transcript.
-          while (
-            prevId &&
-            prevId !== conversationId &&
-            outgoing !== activeConversationMessagesRef.current
-          ) {
-            outgoing = activeConversationMessagesRef.current
-            if (!(await saveTranscript(prevId, false))) return
+        // A closed drawer still owns its turn. Do not replace a dirty snapshot
+        // or a session whose answer or late acknowledgement arrived mid-read.
+        const reopening = previous?.id === conversationId
+        const outgoing = previous?.messages
+        if (!reopening || (!previous.dirty && !previous.busy)) {
+          const messages =
+            loadMessages &&
+            draftsRef.current.get(conversationId)?.hasMessages !== false
+              ? await aiConversationStore.openMessages(
+                  conversationId,
+                  reopening ? outgoing : undefined,
+                )
+              : []
+          if (switching) {
+            while (previous.dirty) {
+              if (!(await saveTranscript(previous.id, false))) return
+            }
+            discardEmptyDraft(previous)
           }
           if (
             !reopening ||
-            (outgoing === activeConversationMessagesRef.current &&
-              outgoing === savedMessagesRef.current)
-          )
+            (previous.messages === outgoing && !previous.dirty)
+          ) {
             showConversationMessages(conversationId, messages)
+          }
         }
 
-        activeConversationIdRef.current = conversationId
         setChatWindowState((prev) => ({
           ...prev,
           isHistoryOpen: false,
@@ -922,7 +796,7 @@ export const AIConversationProvider: React.FC<{
     [
       activeSidebar,
       chatWindowState,
-      conversationMetas,
+      discardEmptyDraft,
       saveTranscript,
       showConversationMessages,
     ],
@@ -931,18 +805,8 @@ export const AIConversationProvider: React.FC<{
   const closeChatWindow = useCallback(() => {
     void trackEvent(ConsoleEvent.AI_CHAT_CLOSE)
     dispatch(actions.console.closeSidebar())
-    if (chatWindowState.activeConversationId) {
-      if (
-        activeConversationMessagesRef.current.length === 0 &&
-        !pendingSubmissions.current.has(chatWindowState.activeConversationId)
-      ) {
-        void aiConversationStore.deleteConversation(
-          chatWindowState.activeConversationId,
-          { onlyIfEmpty: true },
-        )
-      }
-    }
-  }, [chatWindowState.activeConversationId])
+    if (sessionRef.current) discardEmptyDraft(sessionRef.current)
+  }, [discardEmptyDraft, dispatch])
 
   const handleGlyphClick = useCallback(
     async (options: {
@@ -963,7 +827,7 @@ export const AIConversationProvider: React.FC<{
         await openChatWindow(existing.id)
         return
       }
-      const newConversation = await createConversation({
+      const newConversation = createConversation({
         bufferId: options.bufferId,
         queryKey: options.queryKey,
       })
@@ -1001,7 +865,7 @@ export const AIConversationProvider: React.FC<{
       return
     }
 
-    const blankConversation = await createConversation({})
+    const blankConversation = createConversation({})
     await openChatWindow(blankConversation.id)
   }, [
     chatWindowState.activeConversationId,
@@ -1012,7 +876,7 @@ export const AIConversationProvider: React.FC<{
   ])
 
   const openBlankChatWindow = useCallback(async () => {
-    const blankConversation = await createConversation({})
+    const blankConversation = createConversation({})
     await openChatWindow(blankConversation.id, { loadMessages: false })
   }, [createConversation, openChatWindow])
 
@@ -1021,7 +885,7 @@ export const AIConversationProvider: React.FC<{
       const existing = findNotebookChat(notebookBufferId)
       if (existing) return openChatWindow(existing.id)
 
-      const created = await createConversation({ notebookBufferId })
+      const created = createConversation({ notebookBufferId })
       await openChatWindow(created.id, { loadMessages: false })
     },
     [findNotebookChat, createConversation, openChatWindow],
@@ -1049,6 +913,9 @@ export const AIConversationProvider: React.FC<{
     async (conversationId: ConversationId) => {
       void trackEvent(ConsoleEvent.AI_CHAT_DELETE)
       await aiConversationStore.deleteConversation(conversationId)
+      if (draftsRef.current.has(conversationId)) setDraft(conversationId)
+      if (sessionRef.current?.id === conversationId)
+        sessionRef.current.invalidate()
 
       let fallbackId: ConversationId | null = null
       let latestUpdatedAt = 0
@@ -1059,10 +926,11 @@ export const AIConversationProvider: React.FC<{
         }
       }
 
-      if (activeConversationId === conversationId) {
+      if (sessionRef.current?.id === conversationId) {
         if (fallbackId) {
           const msgs = await aiConversationStore.openMessages(fallbackId)
-          showConversationMessages(fallbackId, msgs)
+          if (sessionRef.current?.id === conversationId)
+            showConversationMessages(fallbackId, msgs)
         } else {
           showConversationMessages(null, [])
         }
@@ -1079,7 +947,7 @@ export const AIConversationProvider: React.FC<{
         return Object.keys(updates).length > 0 ? { ...prev, ...updates } : prev
       })
     },
-    [activeConversationId, conversationMetas, showConversationMessages],
+    [conversationMetas, showConversationMessages, setDraft],
   )
 
   const {
@@ -1151,7 +1019,7 @@ export const AIConversationProvider: React.FC<{
       const meta = conversationMetas.get(conversationId)
       if (!meta) return false
 
-      const message = activeConversationMessagesRef.current.find(
+      const message = sessionRef.current?.messages.find(
         (m) => m.id === messageId,
       )
       if (
@@ -1198,7 +1066,7 @@ export const AIConversationProvider: React.FC<{
           // that merely appended another turn must not cancel this edit.
           if (
             !findUnchangedSuggestion(
-              activeConversationMessagesRef.current,
+              sessionRef.current?.messages ?? [],
               message,
             )
           )
@@ -1301,7 +1169,7 @@ export const AIConversationProvider: React.FC<{
       const meta = conversationMetas.get(conversationId)
       if (!meta) return
 
-      const suggestion = activeConversationMessagesRef.current.find(
+      const suggestion = sessionRef.current?.messages.find(
         (m) => m.id === messageId,
       )
       if (!suggestion?.sql || suggestion.isAccepted || suggestion.isRejected)
@@ -1373,8 +1241,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
+      persistFirstMessage,
     }),
     [
       setIsStreaming,
@@ -1410,95 +1277,26 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
+      persistFirstMessage,
     ],
   )
 
   const value = useMemo<AIConversationContextType>(
     () => ({
+      ...actionsValue,
       conversationMetas,
       chatWindowState,
       isLoadingMessages,
       isStreaming,
-      setIsStreaming,
-      getChatDispatchState,
-      setHasPendingSubmission,
       scrollToMessageId,
-      setScrollToMessageId,
-      getConversationMeta,
-      findConversationByQuery,
-      findConversationByTableId,
-      hasConversationForQuery,
-      findQueryByConversationId,
-      createConversation,
-      handleGlyphClick,
-      shiftQueryKeysForBuffer,
-      openChatWindow,
-      openOrCreateBlankChatWindow,
-      openBlankChatWindow,
-      openNotebookChat,
-      findNotebookChat,
-      findOrCreateNotebookChat,
-      bindConversationToNotebook,
-      captureUserActionDigest,
-      closeChatWindow,
-      openHistoryView,
-      closeHistoryView,
-      deleteConversation,
-      addMessage,
-      removeMessages,
-      updateMessage,
-      markHistorySeen,
-      updateMessagesWithCompaction,
-      updateConversationName,
-      acceptSuggestion,
-      rejectSuggestion,
-      persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
     }),
     [
+      actionsValue,
       conversationMetas,
       chatWindowState,
       isLoadingMessages,
       isStreaming,
-      setIsStreaming,
-      getChatDispatchState,
-      setHasPendingSubmission,
       scrollToMessageId,
-      setScrollToMessageId,
-      getConversationMeta,
-      findConversationByQuery,
-      findConversationByTableId,
-      hasConversationForQuery,
-      findQueryByConversationId,
-      createConversation,
-      handleGlyphClick,
-      shiftQueryKeysForBuffer,
-      openChatWindow,
-      openOrCreateBlankChatWindow,
-      openBlankChatWindow,
-      openNotebookChat,
-      findNotebookChat,
-      findOrCreateNotebookChat,
-      bindConversationToNotebook,
-      captureUserActionDigest,
-      closeChatWindow,
-      openHistoryView,
-      closeHistoryView,
-      deleteConversation,
-      addMessage,
-      removeMessages,
-      updateMessage,
-      markHistorySeen,
-      updateMessagesWithCompaction,
-      updateConversationName,
-      acceptSuggestion,
-      rejectSuggestion,
-      persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
     ],
   )
 

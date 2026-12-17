@@ -15,6 +15,7 @@ import {
   renderChat,
   seedChat,
   sendMessage,
+  waitForAgentPrompt,
 } from "./support/chatHarness"
 import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
 import {
@@ -125,6 +126,88 @@ const savedTranscript = async (conversationId: string) => {
 const occurrences = (text: string, part: string) =>
   text.split(JSON.stringify(part).slice(1, -1)).length - 1
 
+it.each(["before dispatch", "during the reply"])(
+  "delivers a paired tab's earlier turn once when saved %s",
+  async (timing) => {
+    // Given a chat open in both tabs and a pending API exchange in the other tab
+    const chat = await seedChat("Trees")
+    const base = await aiConversationStore.openMessages(chat.id)
+    const saveExchange = () =>
+      aiConversationStore.saveMessages(
+        chat.id,
+        [
+          ...base,
+          {
+            id: "q",
+            role: "user",
+            content: "Name the tree.",
+            timestamp: 2,
+            readAccess: "restricted",
+            schemaAccess: "restricted",
+          },
+          {
+            id: "a",
+            role: "assistant",
+            content: "Juniper 723",
+            timestamp: 3,
+            readAccess: "restricted",
+            schemaAccess: "restricted",
+          },
+        ],
+        { basedOn: base },
+      )
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await screen.findByText("Question about Trees")
+      if (timing === "before dispatch")
+        await act(async () => {
+          await saveExchange()
+        })
+
+      // When the agent answers, the paired exchange may be merged ahead of its reply
+      const prompts = () => agent.sent.filter((m) => m.type === "agent_prompt")
+      for (let i = 0; i < 3; i++) {
+        await sendMessage("Continue " + i)
+        await waitFor(() => expect(prompts()).toHaveLength(i + 1))
+        if (i === 0 && timing === "during the reply")
+          await act(async () => {
+            await saveExchange()
+          })
+        const { v, turnId, conversationId } = prompts()[i]
+        act(() =>
+          agent.deliver({
+            v,
+            turnId,
+            conversationId,
+            type: "agent_turn_end",
+            result: {
+              outcome: "completed",
+              stopReason: "end_turn",
+              usage: null,
+            },
+          }),
+        )
+        await waitFor(() =>
+          expect(getByHook("chat-window-history")).toBeEnabled(),
+        )
+      }
+
+      // Then the next eligible prompt includes the new exchange, without replaying it
+      expect(
+        prompts().map((m) => JSON.stringify(m.prompt).includes("Juniper 723")),
+      ).toEqual(
+        timing === "before dispatch"
+          ? [true, false, false]
+          : [false, true, false],
+      )
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
 it.each(["clean", "dirty"])(
   "keeps a paired tab's saved turn when the original %s chat reopens and switches away",
   async (state) => {
@@ -139,8 +222,11 @@ it.each(["clean", "dirty"])(
     }
     const first = renderChat("openai", <Capture />)
     await openChat()
-    const [chat] = await aiConversationStore.getAllMetas()
     await sendMessage("Count the trades")
+    await waitFor(async () =>
+      expect(await aiConversationStore.getAllMetas()).toHaveLength(1),
+    )
+    const [chat] = await aiConversationStore.getAllMetas()
     await waitFor(async () =>
       expect(await savedTranscript(chat.id)).toContain("Three trades."),
     )
@@ -161,10 +247,7 @@ it.each(["clean", "dirty"])(
       act(emitLocalAgentPairedViaLink)
       await screen.findByText("Three trades.")
       await sendMessage("Plot the trades")
-      const prompt = agent.sent.find(
-        (message) => message.type === "agent_prompt",
-      )
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(agent.sent)
       const { v, conversationId, turnId } = prompt
       expect(conversationId).toBe(chat.id)
       act(() => {
@@ -391,10 +474,7 @@ it.each([
       await openChat()
       expect(getByHook("inline-diff-container")).toHaveTextContent(status)
       await sendMessage("Which query should I use?")
-      const prompt = agent.sent.find(
-        (message) => message.type === "agent_prompt",
-      )
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(agent.sent)
       const [block] = prompt.prompt
       expect(block.type === "text" && block.text).toMatch(
         new RegExp(`Current canonical SQL.*\n${currentSQL}\n`),
@@ -424,8 +504,7 @@ it("keeps Retry and marks only the unfinished query as interrupted after Stop an
     const mounted = renderChat("openai", undefined, localAgentSettings)
     await openChat()
     await sendMessage("Run two queries")
-    const prompt = agent.sent.find((message) => message.type === "agent_prompt")
-    if (!prompt) throw new Error("Expected a local agent prompt")
+    const prompt = await waitForAgentPrompt(agent.sent)
     const { v, conversationId, turnId } = prompt
     const first = agent.tool(conversationId)
     const second = agent.tool(conversationId)
@@ -493,8 +572,7 @@ it("keeps an agent turn's image, tool output and diff out of the saved transcrip
     const mounted = renderChat("openai", undefined, localAgentSettings)
     await openChat()
     await sendMessage("Chart the trades")
-    const prompt = sent.find((message) => message.type === "agent_prompt")
-    if (!prompt) throw new Error("Expected a local agent prompt")
+    const prompt = await waitForAgentPrompt(sent)
     const { v, conversationId, turnId } = prompt
     const update = (agentUpdate: AgentUpdate) =>
       deliver({

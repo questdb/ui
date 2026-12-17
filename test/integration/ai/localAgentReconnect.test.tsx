@@ -189,9 +189,11 @@ const openLocalChat = async ({
       position: 7,
     })
   }
+  let chat!: ReturnType<typeof useAIConversationActions>
   const Probe = () => {
     const { connect, status } = useMCPBridge()
-    const { openNotebookChat, handleGlyphClick } = useAIConversationActions()
+    chat = useAIConversationActions()
+    const { openNotebookChat, handleGlyphClick } = chat
     const { canUse } = useAIStatus()
     return (
       <>
@@ -295,7 +297,7 @@ const openLocalChat = async ({
     })
     return replacement
   }
-  return { bufferId, first, channel, reconnect, replace }
+  return { bufferId, first, channel, reconnect, replace, chat }
 }
 
 const openNotebookChat = () => openLocalChat()
@@ -651,10 +653,8 @@ it.each(["chat", "history"])(
     // Given a queued first prompt and another saved chat
     const other = await seedChat("Other sample chat")
     const otherMessages = await aiConversationStore.getMessages(other.id)
-    const { bufferId, reconnect } = await openNotebookChat()
-    const notebook = (await aiConversationStore.getAllMetas()).find(
-      (chat) => chat.notebookBufferId === bufferId,
-    )
+    const { bufferId, reconnect, chat } = await openNotebookChat()
+    const notebook = chat.findNotebookChat(bufferId)
     if (!notebook) throw new Error("Expected a notebook chat")
     const socket = reconnect()
     const question = "Describe the sample notebook."
@@ -1568,8 +1568,13 @@ it.each(["written", "stopped", "failed write"])(
     emitDeletion("first-sample-cell")
     await sendMessage("Explain the result.")
     await userEvent.click(getByHook("chat-queued-send-now"))
-    await screen.findByText("Explain the result.")
-    expect(queryByHook("chat-queued-message-text")).not.toBeInTheDocument()
+    // The queued label can still be present while the session is reading
+    // the latest revision. Wait for the follow-up to own Stop.
+    await waitFor(() => {
+      expect(screen.getByText("Explain the result.")).toBeVisible()
+      expect(queryByHook("chat-queued-message-text")).not.toBeInTheDocument()
+      expect(getByHook("chat-stop-button")).toBeEnabled()
+    })
     expect(first.prompts()).toHaveLength(1)
     emitDeletion("second-sample-cell")
 

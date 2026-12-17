@@ -9,6 +9,7 @@ import {
   queryByHook,
   renderChat,
   sendMessage,
+  waitForAgentPrompt,
 } from "./support/chatHarness"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import {
@@ -98,8 +99,7 @@ it.each([
       const mounted = renderChat("openai", undefined, settings)
       await openChat()
       await sendMessage("Show a sample query")
-      const prompt = sent.find((message) => message.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId, turnId } = prompt
       const ids = { v, conversationId, turnId }
       act(() => {
@@ -109,7 +109,9 @@ it.each([
           update: { kind: "thought_chunk", text: "Preparing a sample." },
         })
       })
-      expect(getByHook("assistant-mode-thinking")).toBeVisible()
+      await waitFor(() =>
+        expect(getByHook("assistant-mode-thinking")).toBeVisible(),
+      )
       await act(async () => {
         await Promise.resolve()
         if (suffix && !midstreamNotice) {

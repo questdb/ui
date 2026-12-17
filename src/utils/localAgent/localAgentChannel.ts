@@ -162,6 +162,23 @@ export class LocalAgentChannel {
   // An opaque history marker for this channel's lifetime, including reconnects.
   readonly sessionId = crypto.randomUUID()
   private turns = new Map<string, PendingTurn>()
+  // A merge can insert an unseen turn before an accepted answer. The
+  // channel, not a transcript position, knows which history it received.
+  private delivered = new Map<string, Set<string>>()
+
+  deliveredHistory(conversationId: string): ReadonlySet<string> | undefined {
+    return this.delivered.get(conversationId)
+  }
+
+  recordHistory(conversationId: string, messages: readonly { id: string }[]) {
+    let ids = this.delivered.get(conversationId)
+    if (!ids) {
+      ids = new Set()
+      this.delivered.set(conversationId, ids)
+    }
+    for (const message of messages) ids.add(message.id)
+  }
+
   // Revoking a grant does not erase the agent's existing context.
   private history = {
     readAccess: new Set<string>(),

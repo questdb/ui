@@ -94,7 +94,7 @@ const firstMessage = (
       finish: finishDigest,
     }),
     ...(saves !== "not a notebook chat" && {
-      persistFirstNotebookMessage: (_, message) => {
+      persistFirstMessage: (_, message) => {
         events.push(`saved ${message.id}`)
         return Promise.resolve(saves === "saved")
       },

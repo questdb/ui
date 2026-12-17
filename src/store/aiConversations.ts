@@ -193,29 +193,43 @@ export const aiConversationStore = {
 
   // Read the revision and its messages together. Reopening an unchanged chat
   // need not reload its attachments.
-  openMessages(
+  async openMessages(
     conversationId: ConversationId,
     current?: ConversationMessage[],
   ): Promise<ConversationMessage[]> {
+    return (
+      (await aiConversationStore.openSnapshot(conversationId, current))
+        ?.messages ?? []
+    )
+  },
+
+  openSnapshot(
+    conversationId: ConversationId,
+    current?: ConversationMessage[],
+  ): Promise<{
+    meta: ConversationMeta
+    messages: ConversationMessage[]
+  } | null> {
     return db.transaction(
       "r",
       db.ai_conversations,
       db.ai_conversation_messages,
       db.ai_message_images,
       async () => {
-        const revision = (await db.ai_conversations.get(conversationId))
-          ?.messagesRevision
+        const meta = await db.ai_conversations.get(conversationId)
+        if (!meta) return null
+        const revision = meta.messagesRevision
         if (current) {
           const snapshot = savedTranscripts.get(current)
           if (
             snapshot?.conversationId === conversationId &&
             snapshot.revision === revision
           )
-            return current
+            return { meta, messages: current }
         }
         const messages = await aiConversationStore.getMessages(conversationId)
         savedTranscripts.set(messages, { conversationId, revision })
-        return messages
+        return { meta, messages }
       },
     )
   },
@@ -274,9 +288,9 @@ export const aiConversationStore = {
       updatedAt?: number
       suggestionSQL?: SuggestionSQL & { messageId: string }
     },
-  ): Promise<ConversationMessage[] | void> {
+  ): Promise<ConversationMessage[] | "unchanged" | "deleted"> {
     if (savedTranscripts.get(messages)?.conversationId === conversationId)
-      return
+      return "unchanged"
     const revision = crypto.randomUUID()
     const base = options?.basedOn
     const { messageId, apply, ...sql } = options?.suggestionSQL ?? {}
@@ -319,39 +333,50 @@ export const aiConversationStore = {
         return { next, written }
       },
     )
-    if (!result) return
+    if (!result) return "deleted"
     markPayloadsStored(conversationId, result.written)
     savedTranscripts.set(result.next, { conversationId, revision })
     return result.next
   },
 
-  saveFirstNotebookMessage(
+  // Publish a draft and its first question together. Template close shares
+  // this transaction's tables: either the notebook exists, or nothing is sent.
+  async saveFirstMessage(
     conversationId: ConversationId,
     first: [ConversationMessage],
+    draft?: ConversationMeta,
   ): Promise<boolean> {
-    // Share both tables with template close: if close won, do not save a
-    // message attached to a deleted notebook. If Send won, close archives it.
-    return db.transaction(
+    const revision = crypto.randomUUID()
+    const written = await db.transaction(
       "rw",
       db.buffers,
       db.ai_conversations,
       db.ai_conversation_messages,
       db.ai_message_images,
       async () => {
-        const meta = await db.ai_conversations.get(conversationId)
+        const meta = draft ?? (await db.ai_conversations.get(conversationId))
+        if (!meta || meta.id !== conversationId || meta.hasMessages) return null
         if (
-          meta?.notebookBufferId === undefined ||
+          meta.notebookBufferId !== undefined &&
           !(await db.buffers.get(meta.notebookBufferId))
         ) {
-          throw new Error("The notebook or conversation no longer exists.")
+          throw new Error("The notebook no longer exists.")
         }
-        if (meta.hasMessages) return false
-        await aiConversationStore.saveMessages(conversationId, first, {
+        const published = {
+          ...meta,
           updatedAt: first[0].timestamp,
-        })
-        return true
+          hasMessages: true,
+          messagesRevision: revision,
+        }
+        if (draft) await db.ai_conversations.add(published)
+        else await db.ai_conversations.put(published)
+        return putMessages(conversationId, first)
       },
     )
+    if (!written) return false
+    markPayloadsStored(conversationId, written)
+    savedTranscripts.set(first, { conversationId, revision })
+    return true
   },
 
   async saveConversation(conversation: AIConversation) {
@@ -374,21 +399,13 @@ export const aiConversationStore = {
     markPayloadsStored(conversation.id, written)
   },
 
-  deleteConversation: (
-    conversationId: ConversationId,
-    { onlyIfEmpty = false } = {},
-  ) =>
+  deleteConversation: (conversationId: ConversationId) =>
     db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
       db.ai_message_images,
       async () => {
-        if (
-          onlyIfEmpty &&
-          (await db.ai_conversations.get(conversationId))?.hasMessages
-        )
-          return
         await db.ai_conversations.delete(conversationId)
         await db.ai_conversation_messages.delete(conversationId)
         await conversationPayloads(conversationId).delete()

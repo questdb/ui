@@ -10,9 +10,9 @@ import { selectors } from "../../store"
 import { useLocalAgentChannel } from "../../utils/localAgent/LocalAgentContext"
 import { useAIStatus } from "../../providers/AIStatusProvider"
 import { useAIConversationActions } from "../../providers/AIConversationProvider"
+import { useConversationTurn } from "../../providers/AIConversationProvider/useConversationTurn"
 import type { ConversationId } from "../../providers/AIConversationProvider/types"
 import {
-  executeAIFlow,
   createExplainFlowConfig,
   localAgentDispatchError,
 } from "../../utils/ai/executeAIFlow"
@@ -43,7 +43,6 @@ export const ExplainQueryButton = ({
   const localAgentChannel = useLocalAgentChannel()
   const {
     canUse,
-    setStatus,
     getOperationSignal,
     isOperationBlocking,
     hasSchemaAccess,
@@ -51,14 +50,8 @@ export const ExplainQueryButton = ({
     apiKey,
     aiAssistantSettings,
   } = useAIStatus()
-  const {
-    getChatDispatchState,
-    addMessage,
-    updateMessage,
-    updateConversationName,
-    persistMessages,
-    setIsStreaming,
-  } = useAIConversationActions()
+  const { getChatDispatchState } = useAIConversationActions()
+  const runTurn = useConversationTurn()
 
   const handleExplainQuery = () => {
     if (
@@ -75,7 +68,7 @@ export const ExplainQueryButton = ({
     }
     void trackEvent(ConsoleEvent.AI_EXPLAIN_QUERY)
 
-    void executeAIFlow(
+    void runTurn(
       createExplainFlowConfig({
         conversationId,
         queryText,
@@ -87,14 +80,6 @@ export const ExplainQueryButton = ({
         hasSchemaAccess,
         abortSignal: getOperationSignal(),
       }),
-      {
-        addMessage,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        updateConversationName,
-      },
     )
   }
 

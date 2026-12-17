@@ -365,9 +365,7 @@ describe("aiConversationStore", () => {
     const first = userMessage("first", [image("a")])
 
     // When
-    const saved = await aiConversationStore.saveFirstNotebookMessage("chat", [
-      first,
-    ])
+    const saved = await aiConversationStore.saveFirstMessage("chat", [first])
 
     // Then
     expect(saved).toBe(true)

@@ -103,15 +103,20 @@ export const priorConversationFor = (
   access: HistoryAccess,
   currentSQL?: string,
   restoreSession = false,
+  delivered?: ReadonlySet<string>,
 ): string | null => {
   const lastSeenTurn = history.findLastIndex(
     (message) =>
       message.role === "assistant" && message.localAgentSessionId === sessionId,
   )
   const notSeen = history
-    .slice(restoreSession ? 0 : lastSeenTurn + 1)
+    .slice(restoreSession || delivered ? 0 : lastSeenTurn + 1)
     .filter((message, index) => {
-      if (message.isCompacted) return false
+      if (
+        message.isCompacted ||
+        (!restoreSession && delivered?.has(message.id))
+      )
+        return false
       if (message.addressedToLocalAgentSessionId !== sessionId) return true
       // Rebuild only delivered turns. A refused user prompt and its
       // assistant anchor must not become instructions after a restart.

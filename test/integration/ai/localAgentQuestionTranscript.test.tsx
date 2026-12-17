@@ -12,6 +12,7 @@ import {
   renderChat,
   seedChat,
   sendMessage,
+  waitForAgentPrompt,
 } from "./support/chatHarness"
 import Editor from "../../../src/scenes/Editor"
 import { fallbackBuffer } from "../../../src/store/buffers"
@@ -127,8 +128,7 @@ it.each([
       const mounted = renderChat("openai", undefined, settings)
       await openChat()
       await sendMessage("Show a sample query")
-      const prompt = sent.find((message) => message.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId, turnId } = prompt
       const sameMessage = resume === "same message"
       const prefix = sameMessage ? "```sql\nSELECT 42" : "```sql\nSELECT 42;"
@@ -262,8 +262,7 @@ it.each([
       const mounted = renderChat("openai", undefined, localAgentSettings)
       await openChat()
       await sendMessage("Set the amount format")
-      const prompt = sent.find((m) => m.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId, turnId } = prompt
       const requestId = "format"
       const text = { kind: "text", prompt: null, required: true } as const
@@ -345,8 +344,7 @@ it.each(["correct", "stop"])(
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
       await sendMessage("Select tables")
-      const prompt = sent.find((message) => message.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId, turnId } = prompt
       const ids = { v, conversationId, turnId }
       const stream = (update: AgentUpdate) =>
@@ -475,8 +473,7 @@ it.each(["Control", "Meta"])(
       renderChat("openai", <Editor />, localAgentSettings)
       await openChat()
       await sendMessage("Choose a display style")
-      const prompt = sent.find((message) => message.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId, turnId } = prompt
       act(() =>
         deliver({
@@ -561,8 +558,7 @@ it("restores only the active question draft after the drawer temporarily closes"
     renderChat("openai", undefined, localAgentSettings)
     await openChat()
     await sendMessage("Choose a display style")
-    const prompt = sent.find((message) => message.type === "agent_prompt")
-    if (!prompt) throw new Error("Expected a local agent prompt")
+    const prompt = await waitForAgentPrompt(sent)
     const { v, conversationId, turnId } = prompt
     const fields: AgentQuestionField[] = [
       choice,
@@ -658,8 +654,7 @@ it.each([
       renderChat("openai", <AIStatusIndicator />, localAgentSettings)
       await openChat()
       await sendMessage("Show a sample query")
-      const prompt = sent.find((m) => m.type === "agent_prompt")
-      if (!prompt) throw new Error("Expected a local agent prompt")
+      const prompt = await waitForAgentPrompt(sent)
       const { v, conversationId } = prompt
 
       // The user closes the drawer while the turn runs.
@@ -709,8 +704,7 @@ it("keeps the delivery note visible while an asynchronous question is pending", 
     renderChat("openai", <AIStatusIndicator />, localAgentSettings)
     await openChat()
     await sendMessage("Analyze a table")
-    const prompt = sent.find((m) => m.type === "agent_prompt")
-    if (!prompt) throw new Error("Expected a local agent prompt")
+    const prompt = await waitForAgentPrompt(sent)
     const { v, conversationId, turnId } = prompt
     const title = "Which table should I analyze?"
     const message = "Codex keeps working while you answer."
@@ -801,8 +795,7 @@ it.each([
     renderChat("openai", undefined, localAgentSettings)
     await openChat()
     await sendMessage("Choose a display style")
-    const prompt = sent.find((message) => message.type === "agent_prompt")
-    if (!prompt) throw new Error("Expected a local agent prompt")
+    const prompt = await waitForAgentPrompt(sent)
     const { v, conversationId, turnId } = prompt
     act(() =>
       deliver({

@@ -66,8 +66,10 @@ import {
 } from "../../../utils/ai/tokenCount"
 import { ChatHistoryView } from "./ChatHistoryView"
 import {
-  executeAIFlow,
-  createChatFlowConfig,
+  useConversationTurn,
+  type TurnRequest,
+} from "../../../providers/AIConversationProvider/useConversationTurn"
+import {
   createExplainFlowConfig,
   createFixFlowConfig,
   createSchemaExplainFlowConfig,
@@ -89,10 +91,7 @@ import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
 import { getAllModelOptions } from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
-import type {
-  AIFlowConfig,
-  NotebookFlowContext,
-} from "../../../utils/ai/executeAIFlow"
+import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
 import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
@@ -247,7 +246,6 @@ const AIChatWindow: React.FC = () => {
     getChatDispatchState,
     setHasPendingSubmission,
     isStreaming,
-    setIsStreaming,
     scrollToMessageId,
     setScrollToMessageId,
     closeChatWindow,
@@ -256,23 +254,12 @@ const AIChatWindow: React.FC = () => {
     closeHistoryView,
     deleteConversation,
     getConversationMeta,
-    addMessage,
-    removeMessages,
-    updateMessage,
-    markHistorySeen,
-    updateMessagesWithCompaction,
-    updateConversationName,
     acceptSuggestion,
     rejectSuggestion,
-    persistMessages,
-    persistFirstNotebookMessage,
-    bindConversationToNotebook,
-    captureUserActionDigest,
   } = useAIConversation()
   const {
     status: aiStatus,
     isOperationBlocking,
-    setStatus,
     getOperationSignal,
     canUse,
     unavailableReason,
@@ -282,6 +269,7 @@ const AIChatWindow: React.FC = () => {
     aiAssistantSettings,
   } = useAIStatus()
   const localAgentChannel = useLocalAgentChannel()
+  const runTurn = useConversationTurn()
   const questionDrafts = useRef<QuestionDrafts>(new WeakMap())
   const localAgentTransportReady = useLocalAgentTransportReady()
   const tables = useSelector(selectors.query.getTables)
@@ -613,35 +601,21 @@ const AIChatWindow: React.FC = () => {
 
       // The snapshot is revocable. Once storage starts, claim the exact entry
       // so stale composer actions cannot withdraw or replace it during the write.
-      const firstNotebookMessage =
-        conversation.notebookBufferId !== undefined &&
-        conversation.messages.length === 0
-      const submission = firstNotebookMessage
-        ? { ...entry, saving: true }
-        : entry
-      const release = firstNotebookMessage
-        ? active.claimFirstNotebookTurn()
-        : undefined
-      if (firstNotebookMessage) {
-        setChatQueue((current) => ({ ...current, [id]: submission }))
-      }
+      const submission = { ...entry, saving: true }
+      setChatQueue((current) => ({ ...current, [id]: submission }))
 
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
       if (hasUnactionedDiff) void closePreviewBuffer()
 
       let accepted = false
       preparingQueued.current.add(id)
-      void executeAIFlow(
-        createChatFlowConfig({
+      void runTurn(
+        {
+          type: "chat",
           conversationId: id,
           userMessage: entry.text,
           ...(entry.images.length > 0 && { images: entry.images }),
           ...(entry.agentCommand && { agentCommand: true }),
-          currentSQL,
-          conversationHistory: conversation.messages,
-          isFirstMessage: !conversation.messages.some(
-            (msg) => msg.role === "assistant",
-          ),
           settings: { model: currentModel, apiKey },
           localAgentChannel: entry.channel,
           aiAssistantSettings,
@@ -650,9 +624,8 @@ const AIChatWindow: React.FC = () => {
           hasSchemaAccess,
           abortSignal: getOperationSignal(),
           notebookContext,
-        }),
+        },
         {
-          addMessage,
           onUserMessageAccepted: () => {
             accepted = true
             preparingQueued.current.delete(id)
@@ -664,25 +637,6 @@ const AIChatWindow: React.FC = () => {
               return rest
             })
           },
-          removeMessages,
-          updateMessage,
-          markHistorySeen,
-          setStatus,
-          setIsStreaming,
-          persistMessages: (id) => {
-            // Stop also enqueues its final transcript here. A switch now
-            // flushes behind that save, without waiting for the bridge to end.
-            const saving = persistMessages(id)
-            release?.()
-            return saving
-          },
-          persistFirstNotebookMessage: firstNotebookMessage
-            ? persistFirstNotebookMessage
-            : undefined,
-          updateConversationName,
-          bindConversationToNotebook,
-          captureUserActionDigest,
-          updateMessagesWithCompaction,
         },
       )
         .catch((error) => {
@@ -690,7 +644,6 @@ const AIChatWindow: React.FC = () => {
           toast.error("Could not complete the AI request.")
         })
         .finally(() => {
-          release?.()
           if (accepted) return
           preparingQueued.current.delete(id)
           // A refused message keeps Edit and Remove, and is not sent again.
@@ -1068,7 +1021,7 @@ const AIChatWindow: React.FC = () => {
         notebookContext,
       }
       const historyUpToFailed = messages.slice(0, userMessageIndex)
-      let config: AIFlowConfig
+      let config: TurnRequest
       switch (userMessage.displayType) {
         case "explain_request":
           if (!userMessage.sql) return
@@ -1114,7 +1067,8 @@ const AIChatWindow: React.FC = () => {
             canRead: hasLiveReadForModel(aiAssistantSettings, currentModel),
             canAccessSchema: channel?.canAccessSchema ?? hasSchemaAccess,
           })
-          config = createChatFlowConfig({
+          config = {
+            type: "chat",
             ...commonConfig,
             userMessage:
               userMessage.displayUserMessage ??
@@ -1123,12 +1077,8 @@ const AIChatWindow: React.FC = () => {
                 : READ_CONTEXT_WITHHELD),
             ...(userMessage.images?.length && { images: userMessage.images }),
             ...(userMessage.agentCommand && { agentCommand: true }),
-            currentSQL: userMessage.sql || currentSQL,
-            conversationHistory: historyUpToFailed,
-            isFirstMessage: !historyUpToFailed.some(
-              (msg) => msg.role === "assistant",
-            ),
-          })
+            currentSQL: userMessage.sql,
+          }
         }
       }
       if (!stillOwnsRetry()) return
@@ -1137,40 +1087,29 @@ const AIChatWindow: React.FC = () => {
       const replacedIds = messages
         .slice(userMessageIndex)
         .map((message) => message.id)
-      void executeAIFlow(config, {
-        addMessage: (message) =>
-          addMessage(
-            message,
-            message.role === "user" ? replacedIds : undefined,
-          ),
-        onUserMessageAccepted: () => {
-          // Commands after the failure now precede the replacement request.
-          setCommandNotes((current) => {
-            const notes = current[conversationId]
-            if (!notes) return current
-            const afterMessageId = lastVisibleMessageId(historyUpToFailed)
-            return {
-              ...current,
-              [conversationId]: notes.map((note) =>
-                note.afterMessageId !== null &&
-                replacedIds.includes(note.afterMessageId)
-                  ? { ...note, afterMessageId }
-                  : note,
-              ),
-            }
-          })
+      void runTurn(
+        { ...config, canDispatch: () => !!stillOwnsRetry() },
+        {
+          replaceOnRetry: replacedIds,
+          onUserMessageAccepted: () => {
+            // Commands after the failure now precede the replacement request.
+            setCommandNotes((current) => {
+              const notes = current[conversationId]
+              if (!notes) return current
+              const afterMessageId = lastVisibleMessageId(historyUpToFailed)
+              return {
+                ...current,
+                [conversationId]: notes.map((note) =>
+                  note.afterMessageId !== null &&
+                  replacedIds.includes(note.afterMessageId)
+                    ? { ...note, afterMessageId }
+                    : note,
+                ),
+              }
+            })
+          },
         },
-        updateMessage,
-        markHistorySeen,
-        removeMessages,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        updateConversationName,
-        updateMessagesWithCompaction,
-        bindConversationToNotebook,
-        captureUserActionDigest,
-      })
+      )
     } catch (error) {
       if (!stillOwnsRetry()) return
       console.error("Could not prepare retry:", error)

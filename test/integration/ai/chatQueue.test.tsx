@@ -340,8 +340,10 @@ it("keeps a submitted first message when an empty notebook chat is closed", asyn
   const server = chatServer("openai", [
     fixtures.createFinalResponse("openai", "Here is the sample notebook."),
   ])
+  let notebook!: ReturnType<typeof useAIConversationActions>
   const OpenNotebook = () => {
-    const { openNotebookChat } = useAIConversationActions()
+    notebook = useAIConversationActions()
+    const { openNotebookChat } = notebook
     return (
       <Button onClick={() => void openNotebookChat(bufferId)}>
         Open notebook chat
@@ -356,14 +358,15 @@ it("keeps a submitted first message when an empty notebook chat is closed", asyn
     await screen.findByPlaceholderText(
       "Ask AI about your tables, or generate a query...",
     )
-    const [original] = await aiConversationStore.getAllMetas()
+    const original = notebook.findNotebookChat(bufferId)!
     await sendMessage("Summarize the sample notebook.")
     await waitFor(() => expect(reads).toHaveBeenCalledWith(bufferId))
     // Preparing an idle submission must not display the follow-up controls.
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     await userEvent.click(getByHook("chat-window-close"))
     expect(queryByHook("ai-chat-window")).not.toBeInTheDocument()
-    expect(await aiConversationStore.getMeta(original.id)).toBeDefined()
+    expect(notebook.findNotebookChat(bufferId)?.id).toBe(original.id)
+    expect(await aiConversationStore.getMeta(original.id)).toBeUndefined()
     await snapshot.release()
     await waitFor(() => expect(server.requests).toHaveLength(1))
     expect(lastRequestText(server)).toContain("Summarize the sample notebook.")
@@ -503,7 +506,7 @@ it("revokes the outgoing queue owner before waiting for the chat save", async ()
     .spyOn(aiConversationStore, "saveMessages")
     .mockImplementation(async (...args) => {
       if (args[0] === original.id && args[2] === undefined) await save.promise
-      await saveMessages(...args)
+      return saveMessages(...args)
     })
   renderChat()
   await openChat()

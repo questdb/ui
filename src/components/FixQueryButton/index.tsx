@@ -9,10 +9,10 @@ import { selectors } from "../../store"
 import { useLocalAgentChannel } from "../../utils/localAgent/LocalAgentContext"
 import { useAIStatus } from "../../providers/AIStatusProvider"
 import { useAIConversationActions } from "../../providers/AIConversationProvider"
+import { useConversationTurn } from "../../providers/AIConversationProvider/useConversationTurn"
 import type { ConversationId } from "../../providers/AIConversationProvider/types"
 import { extractErrorByQueryKey } from "../../scenes/Editor/utils"
 import {
-  executeAIFlow,
   createFixFlowConfig,
   localAgentDispatchError,
 } from "../../utils/ai/executeAIFlow"
@@ -34,7 +34,6 @@ export const FixQueryButton = ({
   const localAgentChannel = useLocalAgentChannel()
   const {
     canUse,
-    setStatus,
     getOperationSignal,
     isOperationBlocking,
     hasSchemaAccess,
@@ -42,15 +41,9 @@ export const FixQueryButton = ({
     apiKey,
     aiAssistantSettings,
   } = useAIStatus()
-  const {
-    getChatDispatchState,
-    getConversationMeta,
-    addMessage,
-    updateMessage,
-    updateConversationName,
-    persistMessages,
-    setIsStreaming,
-  } = useAIConversationActions()
+  const { getChatDispatchState, getConversationMeta } =
+    useAIConversationActions()
+  const runTurn = useConversationTurn()
 
   const handleFixQuery = () => {
     if (
@@ -82,7 +75,7 @@ export const FixQueryButton = ({
 
     const { errorMessage, queryText, word } = errorInfo
 
-    void executeAIFlow(
+    void runTurn(
       createFixFlowConfig({
         conversationId,
         queryText,
@@ -96,14 +89,6 @@ export const FixQueryButton = ({
         hasSchemaAccess,
         abortSignal: getOperationSignal(),
       }),
-      {
-        addMessage,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        updateConversationName,
-      },
     )
   }
 

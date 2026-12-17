@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest"
 import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Button } from "../../../src/components/Button"
+import { aiConversationStore } from "../../../src/store/aiConversations"
 import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 
@@ -102,6 +103,55 @@ const finishScroll = async () => {
 }
 
 describe("chat recovery", () => {
+  it("does not resend a failed request already retried in another tab", async () => {
+    // Given a failed request still visible in this drawer
+    const { id } = await seedChat("Trades", {
+      messages: [
+        { id: "q", role: "user", content: "Count trades", timestamp: 1 },
+        {
+          id: "a",
+          role: "assistant",
+          content: null,
+          error: "Connection lost",
+          timestamp: 2,
+        },
+      ],
+    })
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Duplicate answer"),
+    ])
+    renderChat()
+    await openChat()
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+
+    // When another tab has already saved its replacement before this Retry
+    const before = await aiConversationStore.openMessages(id)
+    await act(async () => {
+      await aiConversationStore.saveMessages(
+        id,
+        [
+          { ...before[0], id: "retry" },
+          {
+            id: "answer",
+            role: "assistant",
+            content: "Three trades.",
+            timestamp: 3,
+          },
+        ],
+        { basedOn: before },
+      )
+    })
+    await userEvent.click(getByHook("retry-button"))
+
+    // Then reveal the saved answer instead of running the same request again
+    expect(await screen.findByText("Three trades.")).toBeVisible()
+    expect(queryByHook("retry-button")).not.toBeInTheDocument()
+    expect(server.requests).toHaveLength(0)
+    expect(
+      (await aiConversationStore.getMessages(id)).map((m) => m.id),
+    ).toEqual(["retry", "answer"])
+  })
+
   it("preserves a failed table diagnosis when the selected model lacks schema access", async () => {
     await seedChat("Table diagnosis", {
       tableId: 1,

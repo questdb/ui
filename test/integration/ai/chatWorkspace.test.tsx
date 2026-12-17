@@ -54,10 +54,11 @@ const mountDashboardChat = async () => {
     makeBuffer({ label: "SQL", value: "select 2", position: 1 }),
   )
   await bufferStore.setActiveId(dashboard)
+  let chat!: ReturnType<typeof useAIConversation>
   let open: (() => Promise<void>) | undefined
   const OpenNotebookChat = () => {
-    const { openNotebookChat } = useAIConversation()
-    open = () => openNotebookChat(dashboard)
+    chat = useAIConversation()
+    open = () => chat.openNotebookChat(dashboard)
     return null
   }
   renderChat(
@@ -72,7 +73,8 @@ const mountDashboardChat = async () => {
   await waitFor(() => expect(editor?.activeBuffer.id).toBe(dashboard))
   await act(async () => open!())
   await waitFor(() => expect(getByHook("ai-chat-window")).toBeVisible())
-  const [meta] = await aiConversationStore.getAllMetas()
+  const meta = chat.findNotebookChat(dashboard)!
+  expect(await aiConversationStore.getAllMetas()).toEqual([])
   expect(meta).toMatchObject({
     notebookBufferId: dashboard,
     hasMessages: false,
@@ -188,7 +190,7 @@ describe("the first prompt in a monitoring dashboard chat", () => {
         put(...args),
       ),
     )
-    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstNotebookMessage")
+    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstMessage")
     // The snapshot reads IndexedDB, which the held write locks. Without it
     // the queue is free to pick the waiting prompt up again.
     vi.spyOn(notebookSnapshot, "buildSnapshot").mockResolvedValue(null)
@@ -304,7 +306,7 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     vi.spyOn(db.ai_conversation_messages, "put").mockRejectedValueOnce(
       new Error("Could not save message"),
     )
-    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstNotebookMessage")
+    const firstSaves = vi.spyOn(aiConversationStore, "saveFirstMessage")
 
     // When the user tries to send
     const prompt = "What does this dashboard show?"
@@ -323,9 +325,7 @@ describe("the first prompt in a monitoring dashboard chat", () => {
     expect(firstSaves).toHaveBeenCalledTimes(1)
     expect(server.requests).toHaveLength(0)
     expect(await aiConversationStore.getMessages(conversationId)).toEqual([])
-    expect(
-      (await aiConversationStore.getMeta(conversationId))?.hasMessages,
-    ).toBe(false)
+    expect(await aiConversationStore.getMeta(conversationId)).toBeUndefined()
 
     // When the user takes the prompt back
     fireEvent.click(screen.getByRole("button", { name: "Edit" }))

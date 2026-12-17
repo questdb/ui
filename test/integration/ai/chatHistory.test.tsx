@@ -10,6 +10,7 @@ import {
   fixtures,
   sendMessage,
   settingsWithRead,
+  gate,
 } from "./support/chatHarness"
 import React from "react"
 import { Dexie } from "dexie"
@@ -18,7 +19,10 @@ import { act, fireEvent, waitFor, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { db } from "../../../src/store/db"
 import { compressMessages } from "../../../src/store/compression"
-import { useAIConversationActions } from "../../../src/providers/AIConversationProvider"
+import {
+  useAIConversation,
+  useAIConversationActions,
+} from "../../../src/providers/AIConversationProvider"
 import { aiConversationStore } from "../../../src/store/aiConversations"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import {
@@ -27,12 +31,96 @@ import {
 } from "../../../src/providers/AIStatusProvider"
 
 describe("chat history", () => {
-  it("deletes an unsent conversation on close and opens a fresh conversation", async () => {
+  it.each(["close", "delete"])(
+    "keeps navigation usable after another tab chooses %s during the first reply",
+    async (action) => {
+      // Given an ordinary first question awaiting its answer
+      const other = await seedChat("Other", { updatedAt: 1 })
+      const reply = gate()
+      const server = chatServer("openai", [
+        async () => {
+          await reply.promise
+          return fixtures.createFinalResponse("openai", "At noon.")
+        },
+      ])
+      let first!: ReturnType<typeof useAIConversation>
+      let second!: ReturnType<typeof useAIConversation>
+      const Capture = ({ tab }: { tab: number }) => {
+        const chat = useAIConversation()
+        if (tab === 1) first = chat
+        else second = chat
+        return null
+      }
+      renderChat("openai", <Capture tab={1} />)
+      await openChat()
+      await screen.findByText("Question about Other")
+      await userEvent.click(getByHook("chat-window-new"))
+      await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+      const id = first.chatWindowState.activeConversationId!
+      try {
+        await sendMessage("What time?")
+        await waitFor(() => expect(server.requests).toHaveLength(1))
+        // When a second drawer opens that same chat and closes or deletes it
+        const view = renderChat("openai", <Capture tab={2} />)
+        await openChat()
+        await waitFor(() =>
+          expect(second.chatWindowState.activeConversationId).toBe(id),
+        )
+        if (action === "close") {
+          expect(getAllByHook("chat-message-user")[1]).toHaveTextContent(
+            "What time?",
+          )
+          act(() => second.closeChatWindow())
+        } else {
+          await act(() => second.deleteConversation(id))
+          await waitFor(() =>
+            expect(first.conversationMetas.has(id)).toBe(false),
+          )
+        }
+        view.unmount()
+        if (action === "delete") {
+          // Do not wait for the deleted chat's provider to finish.
+          await openChat()
+          await screen.findByText("Question about Other")
+        }
+      } finally {
+        await reply.release()
+      }
+
+      // Then no delayed save resurrects a deletion or strands the first drawer
+      if (action === "close") {
+        await waitFor(async () =>
+          expect(
+            (await aiConversationStore.getMessages(id)).map(
+              (m) => m.displayUserMessage ?? m.content,
+            ),
+          ).toEqual(["What time?", "At noon."]),
+        )
+      }
+      if (action === "close") await act(() => first.openChatWindow(other.id))
+      expect(screen.getByText("Question about Other")).toBeVisible()
+      if (action === "delete") {
+        expect(await aiConversationStore.getMeta(id)).toBeUndefined()
+        expect(await aiConversationStore.getMessages(id)).toEqual([])
+      }
+    },
+  )
+
+  it("keeps unsent drafts private to their drawer until the first send", async () => {
     // Given
     renderChat()
     await openChat()
     expect(getByHook("chat-blank-state")).toBeVisible()
-    await waitFor(async () => expect(await db.ai_conversations.count()).toBe(1))
+    await userEvent.type(getByHook("chat-input-textarea"), "Draft")
+    const second = renderChat()
+    await openChat()
+    await waitFor(() =>
+      expect(getAllByHook("chat-blank-state")).toHaveLength(2),
+    )
+    await userEvent.click(getAllByHook("chat-window-close")[1])
+    second.unmount()
+    expect(await db.ai_conversations.count()).toBe(0)
+    expect(getByHook("chat-input-textarea")).toHaveValue("Draft")
 
     // When
     await userEvent.click(getByHook("chat-window-close"))
@@ -45,6 +133,7 @@ describe("chat history", () => {
     })
     await openChat()
     expect(getByHook("chat-blank-state")).toBeVisible()
+    expect(getByHook("chat-input-textarea")).toHaveValue("")
   })
 
   it("reopens the latest stored conversation when opened before the stored list loads", async () => {
@@ -361,13 +450,22 @@ describe("chat history", () => {
         await db.open()
       }
       const other = await seedChat("Other", { updatedAt: 1 })
-      const server = chatServer(
-        provider,
-        (long
-          ? ["Stale summary", "Noon.", "Fresh summary", "UTC."]
-          : ["Noon.", "UTC."]
-        ).map((text) => fixtures.createFinalResponse(provider, text)),
-      )
+      const compacting = gate()
+      const server = chatServer(provider, [
+        ...(long
+          ? [
+              async () => {
+                await compacting.promise
+                return fixtures.createFinalResponse(provider, "Stale summary")
+              },
+            ]
+          : []),
+        fixtures.createFinalResponse(provider, "Noon."),
+        ...(long
+          ? [fixtures.createFinalResponse(provider, "Fresh summary")]
+          : []),
+        fixtures.createFinalResponse(provider, "UTC."),
+      ])
       let actions!: ReturnType<typeof useAIConversationActions>
       const Capture = () => {
         actions = useAIConversationActions()
@@ -375,20 +473,35 @@ describe("chat history", () => {
       }
       const drawer = renderChat(provider, <Capture />, compactionSettings())
       await openChat()
-      const deciding = renderChat(provider, undefined, compactionSettings())
-      await openChat()
-      await waitFor(() =>
-        expect(getAllByHook("message-action-reject")).toHaveLength(2),
-      )
-      await userEvent.click(getAllByHook("message-action-reject")[1])
+      // When the other drawer rejects the suggestion either before the send
+      // or while the model is summarizing the old revision
+      if (long) {
+        await sendMessage("Which hour is busiest?")
+        await waitFor(() => expect(server.requests).toHaveLength(1))
+      }
       const saved = () => aiConversationStore.getMessages(meta.id)
-      await waitFor(async () =>
-        expect((await saved()).at(-1)?.content).toContain("User rejected"),
-      )
-      await userEvent.click(getAllByHook("chat-window-close")[1])
-
-      // When the stale drawer continues, its summary cannot stand for the rejection.
-      await sendMessage("Which hour is busiest?")
+      const deciding = renderChat(provider, undefined, compactionSettings())
+      try {
+        await openChat()
+        await waitFor(() =>
+          expect(getAllByHook("ai-chat-window")).toHaveLength(2),
+        )
+        await userEvent.click(getAllByHook("message-action-reject").at(-1)!)
+        await waitFor(async () =>
+          expect((await saved()).at(-1)?.content).toContain("User rejected"),
+        )
+        await userEvent.click(getAllByHook("chat-window-close")[1])
+      } finally {
+        await compacting.release()
+      }
+      if (!long) {
+        await sendMessage("Which hour is busiest?")
+        await waitFor(() =>
+          expect(JSON.stringify(server.requests[0].body.messages)).toContain(
+            "User rejected",
+          ),
+        )
+      }
       await screen.findByText("Noon.")
       await waitFor(() =>
         expect(getByHook("chat-window-history")).toBeEnabled(),
