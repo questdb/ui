@@ -9,7 +9,7 @@ import styled from "styled-components"
 import { CheckIcon, PencilSimpleIcon } from "@phosphor-icons/react"
 import { Button, ButtonBase } from "../../../components"
 import { AIStopButton } from "../../../components/AIStopButton"
-import { Input } from "../../../components/Input"
+import { TextArea } from "../../../components/TextArea"
 import {
   answerValues,
   questionAnswerError,
@@ -349,7 +349,7 @@ const QuestionForm = ({
   const [digitHint, setDigitHint] = useState<"tab" | "pick" | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const questionTextRef = useRef<HTMLParagraphElement>(null)
-  const textAnswerRef = useRef<HTMLInputElement>(null)
+  const textAnswerRef = useRef<HTMLTextAreaElement>(null)
   const reviewTabRef = useRef<HTMLButtonElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const focusAfterAdvance = useRef(false)
@@ -479,7 +479,11 @@ const QuestionForm = ({
       clearCustomDraft(field.id)
       setEditing(false)
       questionTextRef.current?.focus()
-    } else if (event.key === "Enter" && !isImeKeyEvent(event)) {
+    } else if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !isImeKeyEvent(event)
+    ) {
       event.preventDefault()
       if (field.kind === "text") return next()
       const committed = commitOwnAnswer(field)
@@ -488,7 +492,7 @@ const QuestionForm = ({
   }
 
   const digitShortcutAt = (target: EventTarget) => {
-    if (target instanceof HTMLInputElement) return null
+    if (target instanceof HTMLTextAreaElement) return null
     return ignoresDigitsOnHeading && target === headingRef.current
       ? "tab"
       : "pick"
@@ -561,7 +565,9 @@ const QuestionForm = ({
               <OptionNumber aria-hidden="true">
                 {target.options.length + 1}
               </OptionNumber>
-              <Input
+              <TextArea
+                rows={2}
+                resize="vertical"
                 autoFocus
                 value={draft}
                 onChange={(event) => {
@@ -721,7 +727,9 @@ const QuestionForm = ({
               {field.kind === "choice" ? (
                 renderChoice(field)
               ) : (
-                <Input
+                <TextArea
+                  rows={2}
+                  resize="vertical"
                   ref={textAnswerRef}
                   value={answerValues(answers, field.id)[0] ?? ""}
                   onChange={(event) =>

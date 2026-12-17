@@ -320,6 +320,32 @@ describe("QuestionCard", () => {
   })
 
   it.each(["text", "custom"])(
+    "inserts a newline on Shift+Enter in a %s answer and submits on Enter",
+    async (kind) => {
+      // Given a single question that normally sends on Enter
+      const { onAnswer } = renderCard(
+        question(kind === "custom" ? [database] : [label]),
+      )
+      if (kind === "custom")
+        await userEvent.click(
+          screen.getByRole("radio", { name: /Type your own answer/ }),
+        )
+      const input = screen.getByRole("textbox")
+
+      // When composing two lines
+      await userEvent.type(input, "First{Shift>}{Enter}{/Shift}Second")
+
+      // Then only a plain Enter commits the complete response
+      expect(onAnswer).not.toHaveBeenCalled()
+      expect(input).toHaveValue("First\nSecond")
+      await userEvent.keyboard("{Enter}")
+      expect(onAnswer).toHaveBeenCalledWith({
+        [kind === "custom" ? "question_0_custom" : "label"]: "First\nSecond",
+      })
+    },
+  )
+
+  it.each(["text", "custom"])(
     "ignores WebKit's IME Enter in a %s answer",
     async (kind) => {
       const { onAnswer } = renderCard(
