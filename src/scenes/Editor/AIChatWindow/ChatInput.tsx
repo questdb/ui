@@ -779,6 +779,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const trimmed = input.trim()
     const hasDraft = trimmed !== "" || attachments.length > 0
+    const hasAttachmentDraft = attachments.length > 0 || isReadingAttachment
     const handleSend = () => {
       if (readingAttachment.current || sendingImmediately) return false
       if (!hasDraft || disabled || !conversationId) return false
@@ -836,6 +837,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           e.stopPropagation()
           return setDismissedAt(input)
         }
+      }
+      if (e.key === "Escape" && hasAttachmentDraft) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
       }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
@@ -1138,6 +1144,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   rows={1}
                   $paddingTop={paddingTop}
                   $paddingRight={paddingRight}
+                  data-drawer-owns-escape={hasAttachmentDraft ? "" : undefined}
                   data-hook="chat-input-textarea"
                 />
                 {acceptsImages && (

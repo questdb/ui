@@ -302,6 +302,30 @@ const openLocalChat = async ({
 
 const openNotebookChat = () => openLocalChat()
 
+it("keeps a focused image-only draft on Escape until the attachment is removed", async () => {
+  // Given an attachment without any typed text
+  const { first } = await openNotebookChat()
+  act(() => reportReady(first, { acceptsImages: true }))
+  await userEvent.upload(
+    getByHook("chat-attach-image-input"),
+    new File(["chart"], "chart.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+  await userEvent.click(getByHook("chat-input-textarea"))
+
+  // When pressing Escape
+  await userEvent.keyboard("{Escape}")
+
+  // Then the image can still be sent or removed; empty drafts still dismiss
+  expect(screen.getByRole("img", { name: "Attachment 1" })).toBeVisible()
+  expect(getByHook("chat-send-button")).toBeEnabled()
+  expect(first.prompts()).toHaveLength(0)
+  await userEvent.click(screen.getByRole("button", { name: "Remove image 1" }))
+  await userEvent.click(getByHook("chat-input-textarea"))
+  await userEvent.keyboard("{Escape}")
+  await waitFor(() => expect(queryByHook("ai-chat-window")).toBeNull())
+})
+
 it("writes the first notebook attachment only once across both saves", async () => {
   // Given an empty notebook chat with an image-capable agent
   const { first } = await openNotebookChat()
