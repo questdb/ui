@@ -821,6 +821,7 @@ export async function executeAIFlow(
   // Where the streamed text ends in the message's content, which also holds
   // the agent's answered questions.
   let streamedTextEnd = 0
+  let markdownBlockIndex = 0
   let contentTimestamp = 0
   let getQuestionTranscript: (() => string) | undefined
 
@@ -1023,8 +1024,21 @@ export async function executeAIFlow(
       hasPendingOperationHistoryUpdate = true
       scheduleUpdate()
     },
-    onTextChunk: (chunk, { startSection = false, at } = {}) => {
+    onTextChunk: (chunk, { startSection = false, interrupted, at } = {}) => {
       if (!ownsLiveFlow()) return
+      if (interrupted !== undefined) {
+        // Local replies use one message. Keep the old attempt in its timeline
+        // steps before reusing that message for Copy and future prompts.
+        for (const step of latestOperationHistory) {
+          if (!step.contentSlices) continue
+          step.content = step.contentSlices
+            .map(({ start, end }) => interrupted.slice(start, end))
+            .join("")
+          delete step.contentSlices
+        }
+        accumulatedText = ""
+        streamedTextEnd = 0
+      }
       if (contentTimestamp === 0) contentTimestamp = Date.now()
       if (startSection || !generatingResponseEmitted) {
         generatingResponseEmitted = true
@@ -1032,7 +1046,7 @@ export async function executeAIFlow(
         setStatusWithHistory(
           AIOperationStatus.GeneratingResponse,
           startSection
-            ? { markdownBlockOffset: accumulatedText.length }
+            ? { markdownBlockIndex: ++markdownBlockIndex }
             : undefined,
         )
       }

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import {
   fixtures,
+  getAllByHook,
   getByHook,
   openChat,
   queryByHook,
@@ -41,7 +42,18 @@ it.each([
     name: "inside an ongoing SQL reply",
     partial: "```sql\nSELECT 42 AS",
     suffix: " answer;\n```",
-    midstreamNotice: true,
+    midstreamNotice: { title: "Sample warning", description: null },
+    stopReason: "end_turn",
+  },
+  {
+    name: "when Gemini restarts an interrupted SQL reply",
+    partial: partialSQL,
+    suffix: "New response",
+    midstreamNotice: {
+      title: "Gemini CLI is retrying the response",
+      description: "The previous response was interrupted.",
+    },
+    retry: true,
     stopReason: "end_turn",
   },
   {
@@ -62,7 +74,8 @@ it.each([
   },
 ])(
   "renders persisted local-agent history $name",
-  async ({ partial, stopReason, suffix, midstreamNotice }) => {
+  async ({ partial, stopReason, suffix, midstreamNotice, retry }) => {
+    // Given a local agent streaming an answer
     const settings = {
       ...(JSON.parse(
         fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
@@ -83,7 +96,9 @@ it.each([
       },
     } as unknown as MCPBridgeClient
     const channel = new LocalAgentChannel(client, {
-      info: { id: "claude", label: "Mock local agent", cwd: "/tmp" },
+      info: retry
+        ? { id: "gemini", label: "Gemini CLI", cwd: "/tmp" }
+        : { id: "claude", label: "Mock local agent", cwd: "/tmp" },
       onNotebookRead: vi.fn(),
     })
     bridge.channel = channel
@@ -135,7 +150,7 @@ it.each([
             type: "agent_update",
             update: {
               kind: "message_chunk",
-              messageId: "reply",
+              messageId: retry ? null : "reply",
               text: partial,
             },
           })
@@ -147,8 +162,7 @@ it.each([
             update: {
               kind: "notice",
               severity: "warning",
-              title: "Sample warning",
-              description: null,
+              ...midstreamNotice,
             },
           })
         } else if (suffix) {
@@ -167,16 +181,22 @@ it.each([
         }
       })
       if (midstreamNotice) {
-        expect(getByHook("chat-notice")).toHaveTextContent("Sample warning")
+        expect(getByHook("chat-notice")).toHaveTextContent(
+          midstreamNotice.title,
+        )
         expect(queryByHook("chat-response-copy")).not.toBeInTheDocument()
       }
+      // When the bridge continues the same message or starts a new attempt
       await act(() => {
         if (suffix) {
-          deliver({
-            ...ids,
-            type: "agent_update",
-            update: { kind: "message_chunk", messageId: "reply", text: suffix },
-          })
+          const messageId = retry ? "gemini-retry-1" : "reply"
+          for (const text of retry ? ["New", " response"] : [suffix]) {
+            deliver({
+              ...ids,
+              type: "agent_update",
+              update: { kind: "message_chunk", messageId, text },
+            })
+          }
         }
         deliver({
           ...ids,
@@ -199,7 +219,9 @@ it.each([
       const saved = (
         await aiConversationStore.getMessages(conversationId)
       ).find((message) => message.role === "assistant")
-      expect(saved?.content).toBe(partial ? partial + (suffix ?? "") : null)
+      // Then only the current answer is saved as the reply and copied
+      const answer = retry ? suffix : partial + (suffix ?? "")
+      expect(saved?.content).toBe(answer || null)
       if (midstreamNotice || stopReason === "max_tokens") {
         expect(
           saved?.operationHistory?.filter(
@@ -215,16 +237,27 @@ it.each([
         )
 
       if (midstreamNotice) {
-        expect(getByHook("chat-notice")).toHaveTextContent("Sample warning")
+        expect(getByHook("chat-notice")).toHaveTextContent(
+          midstreamNotice.title,
+        )
         expect(
           getByHook("chat-message-code-block").querySelector("pre")
             ?.textContent,
-        ).toBe("SELECT 42 AS answer;")
+        ).toBe(retry ? "SELECT 42;" : "SELECT 42 AS answer;")
+        if (retry) {
+          const blocks = getAllByHook("chat-response-content")
+          expect(blocks).toHaveLength(3)
+          expect(blocks[0]).toHaveTextContent("SELECT 42;")
+          expect(blocks[1]).toHaveTextContent(
+            "The previous response was interrupted.",
+          )
+          expect(blocks[2]).toHaveTextContent("New response")
+        }
         vi.stubGlobal("isSecureContext", true)
         const user = userEvent.setup()
         await user.click(getByHook("chat-response-copy"))
         await waitFor(async () =>
-          expect(await navigator.clipboard.readText()).toBe(partial + suffix),
+          expect(await navigator.clipboard.readText()).toBe(answer),
         )
       } else if (stopReason === "max_tokens") {
         await waitFor(() => expect(getByHook("chat-notice")).toBeVisible())

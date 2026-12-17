@@ -114,12 +114,12 @@ const createUpdateHandler = (
   setStatus: StatusCallback,
   streaming: StreamingCallback,
   abortSignal: AbortSignal | undefined,
-  sessionId: string,
+  { info, sessionId }: LocalAgentChannel,
 ) => {
   // Keep answers separate even after another message starts. The bridge
   // can still repeat a pending question, including after a reconnect.
   let markdown = { text: "" }
-  const parts: { text: string; record?: QuestionRecord }[] = [markdown]
+  let parts: { text: string; record?: QuestionRecord }[] = [markdown]
   const transcript = (end = parts.length) =>
     parts
       .slice(0, end)
@@ -157,14 +157,22 @@ const createUpdateHandler = (
     const newMessage = messageId !== lastMessageId
     isThinking = false
     lastMessageId = messageId
-    // Keep records after their whole ACP message, even when it resumes after
-    // an answer. A different ACP message can start a separate Markdown block.
-    if (newMessage && parts.at(-1)?.record) {
+    // The bridge assigns one ID per Gemini reset. A notice alone doesn't
+    // interrupt Markdown: the same message may still finish an open fence.
+    const reset =
+      newMessage &&
+      info.id === "gemini" &&
+      /^gemini-retry-\d+$/.test(messageId ?? "")
+    if (reset || (newMessage && parts.at(-1)?.record)) {
+      const interrupted = reset ? transcript() : undefined
+      // A retry replaces the agent's prose, not the user's answers.
+      if (reset) parts = parts.filter((part) => part.record)
       const before = transcript().length
       markdown = { text }
       parts.push(markdown)
       streaming.onTextChunk(text, {
         startSection: true,
+        interrupted,
         at: before ? before + SECTION_BREAK.length : 0,
       })
       return
@@ -352,7 +360,7 @@ export const runLocalAgentTurn = async ({
 
   const startedAt = Date.now()
   const { handleUpdate, handleStatus, reply, contextUsage } =
-    createUpdateHandler(setStatus, streaming, abortSignal, channel.sessionId)
+    createUpdateHandler(setStatus, streaming, abortSignal, channel)
   // The answer shows the agent's last suggest_query as its suggested change.
   let suggestedSql: string | null = null
   const prompt: LocalAgentPrompt = {

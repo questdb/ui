@@ -126,9 +126,9 @@ export type StreamingCallback = {
     chunk: string,
     options?: {
       startSection?: boolean
-      // Where the chunk starts in the message's content, when that is not
-      // where the previous chunk ended: a new section after the agent's
-      // answered questions.
+      // The attempt this chunk replaces, for display only.
+      interrupted?: string
+      // Where the new section starts, accounting for any answered questions.
       at?: number
     },
   ) => void

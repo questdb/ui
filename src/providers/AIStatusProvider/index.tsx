@@ -95,8 +95,8 @@ export type StatusArgs = {
   label?: string
   cellId?: string
   content?: string
-  // Distinguishes separate Markdown sections at different reply offsets.
-  markdownBlockOffset?: number
+  // Separate sections can start at the same offset after a retry.
+  markdownBlockIndex?: number
   // The agent's tool kind (execute, read, edit, …) for its own tool calls.
   toolKind?: string
   // Identifies a tool invocation independently of its displayed details.
@@ -151,8 +151,8 @@ export type StatusEntry = {
   timestamp: number
   // When the step's tool finished, if the step reported it.
   endedAt?: number
-  // A thinking step's thoughts, a query step's SQL, and the text of a
-  // response step a chat saved before contentSlices.
+  // A thinking step's thoughts, a query step's SQL, or response text from
+  // an interrupted attempt or a chat saved before contentSlices.
   content?: string
   // The text a response step streamed, in its messages' content, so that
   // the reply is stored once.
