@@ -719,6 +719,12 @@ export const AIConversationProvider: React.FC<{
       if (draftsRef.current.has(session.id)) {
         setDraft(session.id)
         userActionDigestsRef.current.delete(session.id)
+      } else {
+        void aiConversationStore
+          .discardLegacyDraft(session.id)
+          .catch((error) => {
+            console.error("Failed to discard empty conversation:", error)
+          })
       }
     },
     [setDraft],

@@ -399,6 +399,23 @@ export const aiConversationStore = {
     markPayloadsStored(conversation.id, written)
   },
 
+  // Older consoles published the metadata before a first send. A different
+  // tab can still send from that draft while this drawer is closing.
+  discardLegacyDraft: (id: ConversationId) =>
+    db.transaction(
+      "rw",
+      db.ai_conversations,
+      db.ai_conversation_messages,
+      async () => {
+        const meta = await db.ai_conversations.get(id)
+        if (
+          meta?.hasMessages === false &&
+          !(await db.ai_conversation_messages.get(id))
+        )
+          await db.ai_conversations.delete(id)
+      },
+    ),
+
   deleteConversation: (conversationId: ConversationId) =>
     db.transaction(
       "rw",

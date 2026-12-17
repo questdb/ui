@@ -106,6 +106,37 @@ describe("chat history", () => {
     },
   )
 
+  it.each([false, true])(
+    "discards a legacy empty chat on close unless another tab saved it (sent: %s)",
+    async (sent) => {
+      // Given the metadata-only draft stored by the previous console
+      await seedChat("Earlier", { updatedAt: 1 })
+      await db.ai_conversations.add({
+        id: "draft",
+        conversationName: "AI Assistant",
+        updatedAt: Date.now(),
+        hasMessages: false,
+      })
+      renderChat()
+      await openChat()
+      await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+
+      // When the drawer closes, possibly after a first send elsewhere
+      if (sent)
+        await aiConversationStore.saveFirstMessage("draft", [
+          { id: "q", role: "user", content: "Keep me", timestamp: Date.now() },
+        ])
+      await userEvent.click(getByHook("chat-window-close"))
+
+      // Then only a still-empty draft disappears
+      await waitFor(async () =>
+        expect(await db.ai_conversations.count()).toBe(sent ? 2 : 1),
+      )
+      await openChat()
+      await screen.findByText(sent ? "Keep me" : "Question about Earlier")
+    },
+  )
+
   it("keeps unsent drafts private to their drawer until the first send", async () => {
     // Given
     renderChat()
