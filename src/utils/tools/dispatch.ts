@@ -1852,16 +1852,34 @@ export const dispatchTool = async (
     shown.current = { status, args: step }
     setStatus(status, step)
   }
-  const result = await dispatchToolInner(
-    toolName,
-    input,
-    client,
-    report,
-    effective,
-    validateSql,
-    signal,
-    toolContext,
-  )
+  // Validation may still be waiting for the server after the bridge stops
+  // waiting for us. Close the visible step before the agent ends the turn.
+  const stopValidation = () => {
+    if (shown.current?.status !== AIOperationStatus.ValidatingQuery) return
+    setStatus(shown.current.status, {
+      ...shown.current.args,
+      ...(signal?.reason === "deadline_exceeded"
+        ? { failed: "Query validation timed out." }
+        : { cancelled: "Query validation cancelled." }),
+    })
+  }
+  if (toolName === "validate_query")
+    signal?.addEventListener("abort", stopValidation, { once: true })
+  let result: DispatchOutput
+  try {
+    result = await dispatchToolInner(
+      toolName,
+      input,
+      client,
+      report,
+      effective,
+      validateSql,
+      signal,
+      toolContext,
+    )
+  } finally {
+    signal?.removeEventListener("abort", stopValidation)
+  }
   const out: DispatchOutput =
     initial.read && !effective().read ? readDenied() : result
   if (signal?.aborted) return out

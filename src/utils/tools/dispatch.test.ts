@@ -302,6 +302,53 @@ describe("dispatch — failed steps", () => {
 })
 
 describe("dispatch — validate_query", () => {
+  it.each(["deadline_exceeded", "cancelled"])(
+    "closes a pending validation immediately on %s and ignores a late result",
+    async (reason) => {
+      // Given a validation that cannot itself be aborted
+      const aborter = new AbortController()
+      const setStatus = vi.fn()
+      let resolve!: () => void
+      const pending = new Promise<void>((done) => {
+        resolve = done
+      })
+      const client = {
+        validateQuery: vi.fn(async () => {
+          await pending
+          return { valid: true }
+        }),
+      } as unknown as Parameters<typeof dispatchTool>[2]
+      const validating = dispatchTool(
+        "validate_query",
+        { query: "select 1" },
+        client,
+        setStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        aborter.signal,
+      )
+      await vi.waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1))
+
+      // When the bridge cancels the request before the query returns
+      aborter.abort(reason)
+
+      // Then the same step settles before the query returns, never as success
+      const [status, step] = setStatus.mock.calls[0] as [
+        AIOperationStatus,
+        { content: string; callId: string },
+      ]
+      expect(setStatus).toHaveBeenLastCalledWith(status, {
+        ...step,
+        ...(reason === "deadline_exceeded"
+          ? { failed: "Query validation timed out." }
+          : { cancelled: "Query validation cancelled." }),
+      })
+      resolve()
+      await validating
+      expect(setStatus).toHaveBeenCalledTimes(2)
+    },
+  )
+
   it("shows the query it validates, and why it is invalid", async () => {
     // Given a query the server rejects
     const setStatus = vi.fn()
