@@ -346,6 +346,38 @@ describe("QuestionCard", () => {
   )
 
   it.each(["text", "custom"])(
+    "preserves pasted SQL in a %s answer",
+    async (kind) => {
+      // Given a free-form answer in a form with a review step
+      const user = userEvent.setup()
+      const { onAnswer } = renderCard(
+        question([kind === "custom" ? database : label, features]),
+      )
+      if (kind === "custom")
+        await user.click(
+          screen.getByRole("radio", { name: /Type your own answer/ }),
+        )
+      const input = screen.getByRole("textbox")
+      const sql = "  SELECT symbol\nFROM trades"
+
+      // When pasting indentation and a line break between tokens
+      await user.click(input)
+      await user.paste(sql)
+      await user.keyboard("{Enter}")
+
+      // Then Review shows the same lines and Send submits the original text
+      await user.click(screen.getByRole("button", { name: "Review" }))
+      expect(
+        screen.getByText(sql, { normalizer: (value) => value }),
+      ).toBeVisible()
+      await user.click(screen.getByRole("button", { name: "Send" }))
+      expect(onAnswer).toHaveBeenCalledWith({
+        [kind === "custom" ? "question_0_custom" : "label"]: sql,
+      })
+    },
+  )
+
+  it.each(["text", "custom"])(
     "ignores WebKit's IME Enter in a %s answer",
     async (kind) => {
       const { onAnswer } = renderCard(

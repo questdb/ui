@@ -250,6 +250,7 @@ const ReviewQuestion = styled.span`
 `
 
 const ReviewAnswer = styled.span<{ $missing: boolean }>`
+  white-space: pre-wrap;
   font-size: 1.3rem;
   color: ${({ theme, $missing }) =>
     $missing ? theme.color.contentMuted : theme.color.contentPrimary};
@@ -452,8 +453,8 @@ const QuestionForm = ({
 
   const commitOwnAnswer = (target: AgentQuestionField): Answers => {
     if (target.kind !== "choice" || !target.otherFieldId) return answers
-    const text = draft.trim()
-    const next = withAnswer(answers, target.otherFieldId, text || null)
+    const text = draft.trim() ? draft : null
+    const next = withAnswer(answers, target.otherFieldId, text)
     // A single choice has one answer: the user's own replaces the pick.
     if (text && !target.multiple) delete next[target.id]
     setAnswers(next)

@@ -80,9 +80,6 @@ export const answerSummary = (
       (value) => !field.options.some((option) => option.value === value),
     ),
   ]
-  const parts = [
-    ...picked,
-    ...answerValues(answers, field.otherFieldId).map((s) => s.trim()),
-  ]
+  const parts = [...picked, ...answerValues(answers, field.otherFieldId)]
   return parts.length > 0 ? parts.join(", ") : null
 }
