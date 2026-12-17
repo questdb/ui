@@ -1074,6 +1074,25 @@ it("rebuilds eligible history once when the same bridge replaces an agent sessio
   })
 })
 
+it("offers retry when a reconnect cannot resume the interrupted agent turn", async () => {
+  // Given a prompt that left before a second console paired
+  const { first, reconnect } = await openNotebookChat()
+  await sendMessage("What is two plus two?")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+
+  // When the same agent reports a fresh attachment
+  const second = reconnect()
+  act(() => {
+    ack(second, false)
+    reportReady(second)
+  })
+
+  // Then the lost turn settles without cancelling work in the new attachment
+  await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+  expect(queryByHook("chat-stop-button")).toBeNull()
+  expect(second.frames.map((frame) => frame.type)).not.toContain("agent_cancel")
+})
+
 it("resends seen history to a new channel advertising the same agent ID, but not on reconnect", async () => {
   const { first, channel, reconnect, replace } = await openNotebookChat()
   const question = "What is in the sample notebook?"

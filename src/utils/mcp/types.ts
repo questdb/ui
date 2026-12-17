@@ -66,6 +66,8 @@ export type HelloAckMessage = {
   seenToolCount: number
   // Chat mode: the agent the user chats with in the AI Assistant.
   agent?: AgentInfo
+  // Whether this agent pairing retained the previous console's active turns.
+  resumed?: boolean
   // MCP mode: the coding agent that runs the bridge (its MCP clientInfo
   // name). Never sent together with `agent`. Unvalidated: check the type.
   mcpClient?: { name: string }

@@ -64,7 +64,12 @@ export const useLocalAgentConnection = ({
       // A reconnect to the same bridge keeps the channel and its running
       // turns: the bridge holds their updates and delivers them on reconnect.
       const offHelloAck = client.on("helloAck", (ack) => {
-        if (current && ack.agent && current.info.id === ack.agent.id) {
+        if (
+          current &&
+          ack.agent &&
+          current.info.id === ack.agent.id &&
+          ack.resumed !== false
+        ) {
           current.resume()
           return
         }
@@ -84,7 +89,8 @@ export const useLocalAgentConnection = ({
             }
           },
         })
-        if (left?.agentId === ack.agent.id) current.stopTurnsLeftBy(left.turns)
+        if (ack.resumed !== false && left?.agentId === ack.agent.id)
+          current.stopTurnsLeftBy(left.turns)
         left = null
         registerLocalAgentChannel(current)
         setChannel(current)
