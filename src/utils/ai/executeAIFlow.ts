@@ -1215,6 +1215,9 @@ export async function executeAIFlow(
     callbacks.updateMessage(conversationId, anchorMessageId, {
       turnDurationMs: Math.round(performance.now() - turnStartedAt),
     })
+    // Stop can replace the operation signal while the final save is pending.
+    // Release streaming while this flow still owns it, not after the await.
+    callbacks.setIsStreaming(false)
     return callbacks.persistMessages(conversationId)
   }
 
@@ -1262,7 +1265,6 @@ export async function executeAIFlow(
     })
     closeOpenToolCalls()
     stoppedTranscript = finishTranscript()
-    callbacks.setIsStreaming(false)
   }
 
   setStatusWithHistory(AIOperationStatus.Processing)
@@ -1375,11 +1377,9 @@ export async function executeAIFlow(
       if (stoppedTranscript !== undefined) await stoppedTranscript
       else await finishTranscript()
     } finally {
-      if (stoppedTranscript === undefined) {
-        callbacks.setIsStreaming(false)
-        // A stopped flow leaves status and cancellation ownership to Stop.
-        if (!abortSignal?.aborted) callbacks.setStatus(null)
-      }
+      // A stopped flow leaves status and cancellation ownership to Stop.
+      if (stoppedTranscript === undefined && !abortSignal?.aborted)
+        callbacks.setStatus(null)
     }
   }
 }

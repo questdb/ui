@@ -60,6 +60,62 @@ const finishTurn = async (explanation: string) => {
   )
 }
 
+it("keeps suggestion controls available after Stop during another chat's final save", async () => {
+  // Given an earlier suggestion and a completed reply waiting for storage
+  await seedChat("Earlier SQL", {
+    messages: [
+      {
+        id: "suggestion",
+        role: "assistant",
+        sql: "SELECT 1;",
+        content: "First answer.",
+        timestamp: Date.now(),
+      },
+    ],
+  })
+  const pending = gate()
+  const save = aiConversationStore.saveMessages.bind(aiConversationStore)
+  let waiting = false
+  vi.spyOn(aiConversationStore, "saveMessages").mockImplementation(
+    async (...args) => {
+      if (args[1].at(-1)?.content === "Second answer.") {
+        waiting = true
+        await pending.promise
+      }
+      return save(...args)
+    },
+  )
+  chatServer("openai", [
+    fixtures.createFinalResponse("openai", "Second answer."),
+  ])
+  renderChat()
+  await openChat()
+  await finishTurn("First answer.")
+  await userEvent.click(getByHook("chat-window-new"))
+  await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+
+  // When Stop races the final save and the first chat is reopened
+  try {
+    await sendMessage("Explain timestamps")
+    await waitFor(() => expect(waiting).toBe(true))
+    await userEvent.click(getByHook("chat-stop-button"))
+  } finally {
+    await pending.release()
+  }
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(
+    await screen.findByText("Earlier SQL", {
+      selector: '[data-hook="chat-history-item"] *',
+    }),
+  )
+
+  // Then its suggestion is no longer hidden by a stale streaming flag
+  await finishTurn("First answer.")
+  expect(getByHook("message-action-reject")).toBeEnabled()
+  expect(getByHook("inline-diff-container")).toBeVisible()
+})
+
 describe.each(["openai", "anthropic"] as const)(
   "%s follow-up suggestions",
   (provider) => {
