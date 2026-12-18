@@ -1248,12 +1248,18 @@ export async function executeAIFlow(
 
   let stoppedTranscript: Promise<void> | undefined
   let cancellationResult: AIFlowResult | undefined
+  // The agent can still run a stopped prompt, and the bridge then accepts it
+  // late (onPromptAccepted), so a stopped agent turn keeps its digest
+  // captured: the next prompt does not repeat what this one told.
+  const releaseDigest = () => {
+    if (!usesLocalAgent || !abortSignal?.aborted) capturedDigest?.finish(false)
+  }
   // Stop settles and saves the transcript at once, while this chat still owns
   // it: the next message can go out, or another chat open, while the stopped
   // provider call or bridge turn still winds down. Whatever that call still
   // reports is dropped (see ownsLiveFlow above).
   const stopTranscript = () => {
-    capturedDigest?.finish(false)
+    releaseDigest()
     cancellationResult = processResult({
       type: config.type,
       response: { type: "aborted", message: "" },
@@ -1372,7 +1378,7 @@ export async function executeAIFlow(
     return flowResult
   } finally {
     abortSignal?.removeEventListener("abort", stopTranscript)
-    capturedDigest?.finish(false)
+    releaseDigest()
     try {
       if (stoppedTranscript !== undefined) await stoppedTranscript
       else await finishTranscript()

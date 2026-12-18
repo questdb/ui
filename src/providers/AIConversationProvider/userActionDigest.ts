@@ -114,26 +114,34 @@ export const isEmptyDigest = (d: UserActionDigest): boolean =>
 
 export const createUserActionDigestState = () => {
   let pending = createEmptyDigest()
-  let sinceCapture: UserActionDigest | undefined
+  // The actions made since each open capture, oldest first. Several can be
+  // open: the tool results of one turn, or a stopped prompt the agent may
+  // still run while the next prompt captures the digest.
+  let open: UserActionDigest[] = []
 
   return {
     peek: (): UserActionDigest => pending,
     apply(event: UserActionEvent) {
       applyUserActionToDigest(pending, event)
-      if (sinceCapture) applyUserActionToDigest(sinceCapture, event)
+      for (const suffix of open) applyUserActionToDigest(suffix, event)
     },
     capture(): UserActionDigestCapture | undefined {
       if (isEmptyDigest(pending)) return undefined
       const suffix = createEmptyDigest()
-      sinceCapture = suffix
+      open.push(suffix)
       return {
         digest: copyDigest(pending),
         finish(sent) {
-          // Only the current submission owns the capture. A stopped submission
-          // can settle after its successor has already captured the digest.
-          if (sinceCapture !== suffix) return
-          if (sent) pending = suffix
-          sinceCapture = undefined
+          const at = open.indexOf(suffix)
+          // Settled already, or a later capture was told: it carried this
+          // capture's actions too.
+          if (at < 0) return
+          if (sent) {
+            pending = suffix
+            open = open.slice(at + 1)
+          } else {
+            open.splice(at, 1)
+          }
         },
       }
     },
