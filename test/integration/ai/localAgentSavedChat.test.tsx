@@ -304,6 +304,105 @@ it.each(["clean", "dirty"])(
   },
 )
 
+const checkCanonicalSQL = async (
+  agent: ReturnType<typeof mockAgent>,
+  conversationId: string,
+  currentSQL: string,
+) => {
+  await sendMessage("Which query should I use?")
+  const prompt = await waitForAgentPrompt(agent.sent)
+  const [block] = prompt.prompt
+  expect(block.type === "text" && block.text).toMatch(
+    new RegExp(`Current canonical SQL.*\n${currentSQL}\n`),
+  )
+  act(() =>
+    agent.deliver({
+      v: prompt.v,
+      conversationId,
+      turnId: prompt.turnId,
+      type: "agent_turn_end",
+      result: { outcome: "completed", stopReason: "end_turn", usage: null },
+    }),
+  )
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+}
+
+it.each(["bound", "unbound"])(
+  "rejects a later proposal without reverting the %s chat's canonical SQL",
+  async (binding) => {
+    // Given two alternatives based on the same original query
+    const bound = binding === "bound"
+    const buffer = { id: 42, label: "Query", value: "SELECT 1", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      applyAISQLChange: ({ newSQL }) => {
+        buffer.value = newSQL
+        return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
+      },
+    }
+    const chat = await seedChat("Alternatives", {
+      ...(bound && {
+        bufferId: buffer.id,
+        queryKey: createQueryKey(buffer.value, 0),
+      }),
+      currentSQL: "SELECT 3",
+      messages: [2, 3].flatMap((n) => [
+        {
+          id: `q${n}`,
+          role: "user" as const,
+          content: `Select ${n}`,
+          timestamp: n * 2,
+        },
+        {
+          id: `a${n}`,
+          role: "assistant" as const,
+          content: `Suggestion ${n}`,
+          timestamp: n * 2 + 1,
+          sql: `SELECT ${n}`,
+          previousSQL: buffer.value,
+        },
+      ]),
+    })
+    const agent = mockAgent()
+    try {
+      renderChat("openai", undefined, localAgentSettings)
+      await openChat()
+      await waitFor(() =>
+        expect(getByHook("message-action-reject")).toBeEnabled(),
+      )
+
+      // When the bound chat applies the first proposal before rejecting the second
+      if (bound) {
+        await userEvent.click(getByHook("message-action-apply"))
+        await waitFor(() =>
+          expect(getByHook("diff-status-accepted")).toBeVisible(),
+        )
+      }
+      await userEvent.click(getByHook("message-action-reject"))
+      await waitFor(() =>
+        expect(getByHook("diff-status-rejected")).toBeVisible(),
+      )
+
+      // Then the key, badge and next prompt agree, but the diff keeps its baseline
+      const currentSQL = bound ? "SELECT 2" : "SELECT 1"
+      const meta = await aiConversationStore.getMeta(chat.id)
+      expect(meta?.queryKey).toBe(
+        bound ? createQueryKey(currentSQL, 0) : undefined,
+      )
+      if (bound)
+        expect(getByHook("chat-context-badge")).toHaveTextContent(currentSQL)
+      expect((await aiConversationStore.getMessages(chat.id))[3]).toMatchObject(
+        { previousSQL: "SELECT 1", isRejected: true },
+      )
+      await checkCanonicalSQL(agent, chat.id, currentSQL)
+      expect(meta?.currentSQL).toBe(currentSQL)
+    } finally {
+      agent.dispose()
+    }
+  },
+)
+
 it.each([
   ["accept", "reject", "Accepted", "SELECT 42"],
   ["accept", "Escape", "Accepted", "SELECT 42"],
@@ -473,24 +572,7 @@ it.each([
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
       expect(getByHook("inline-diff-container")).toHaveTextContent(status)
-      await sendMessage("Which query should I use?")
-      const prompt = await waitForAgentPrompt(agent.sent)
-      const [block] = prompt.prompt
-      expect(block.type === "text" && block.text).toMatch(
-        new RegExp(`Current canonical SQL.*\n${currentSQL}\n`),
-      )
-      act(() =>
-        agent.deliver({
-          v: prompt.v,
-          conversationId: chat.id,
-          turnId: prompt.turnId,
-          type: "agent_turn_end",
-          result: { outcome: "completed", stopReason: "end_turn", usage: null },
-        }),
-      )
-      await waitFor(() =>
-        expect(getByHook("chat-window-history")).toBeEnabled(),
-      )
+      await checkCanonicalSQL(agent, chat.id, currentSQL)
     } finally {
       agent.dispose()
     }

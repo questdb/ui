@@ -1118,7 +1118,7 @@ export const AIConversationProvider: React.FC<{
           note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL}\n\`\`\``,
           sql: {
             apply,
-            currentSQL: normalizedSQL,
+            resolveCurrentSQL: () => normalizedSQL,
             ...(meta.tableId != null && { tableId: undefined }),
           },
           showNewTab: async () => {
@@ -1190,9 +1190,10 @@ export const AIConversationProvider: React.FC<{
         field: "isRejected",
         note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
         sql: {
-          currentSQL:
-            suggestion.previousSQL ??
-            getQueryInfoFromKey(meta.queryKey).queryText,
+          resolveCurrentSQL: (queryKey) =>
+            queryKey
+              ? getQueryInfoFromKey(queryKey).queryText
+              : (suggestion.previousSQL ?? ""),
         },
       })
       await closePreviewBuffer()
