@@ -22,9 +22,18 @@ import { hashString } from "../hashString"
 
 const CANCEL_GRACE_MS = 5_000
 
-const connectionLost = (agentLabel: string): AgentTurnResult => ({
+// A turn the channel ended because it lost the agent's connection, not one
+// the agent ended.
+type ConnectionLostResult = Extract<AgentTurnResult, { outcome: "failed" }> & {
+  connectionLost: true
+}
+
+export type LocalAgentTurnResult = AgentTurnResult | ConnectionLostResult
+
+const connectionLost = (agentLabel: string): ConnectionLostResult => ({
   outcome: "failed",
   error: `The connection to ${agentLabel} was lost.`,
+  connectionLost: true,
 })
 
 const TURN_IN_PROGRESS: AgentTurnResult = {
@@ -154,7 +163,7 @@ type PendingTurn = {
   onToolStatus: StatusCallback
   onSuggestedQuery: LocalAgentPrompt["onSuggestedQuery"]
   toolSignal: AbortSignal
-  settle: (result: AgentTurnResult) => void
+  settle: (result: LocalAgentTurnResult) => void
   // Set once the user stops the turn; resolves when the turn has ended.
   stopping: Promise<void> | null
   startCancelGrace: () => void
@@ -275,7 +284,7 @@ export class LocalAgentChannel {
     onUpdate,
     onToolStatus,
     onSuggestedQuery,
-  }: LocalAgentPrompt): Promise<AgentTurnResult> {
+  }: LocalAgentPrompt): Promise<LocalAgentTurnResult> {
     if (signal?.aborted) return Promise.resolve(CANCELLED)
     if (this.disposed) {
       return Promise.resolve(connectionLost(this.options.info.label))
@@ -701,7 +710,7 @@ export class LocalAgentChannel {
   private settleTurn(
     conversationId: string,
     turnId: string,
-    result: AgentTurnResult,
+    result: LocalAgentTurnResult,
   ): void {
     const turn = this.turnOf(conversationId, turnId)
     if (!turn) return

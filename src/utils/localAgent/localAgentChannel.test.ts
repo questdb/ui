@@ -846,6 +846,7 @@ describe("a follow-up waiting on a stopped turn while the bridge reconnects", ()
             : {
                 outcome: "failed",
                 error: "The connection to Claude Code was lost.",
+                connectionLost: true,
               },
         )
         expect(bridge.sent.map(({ type }) => type)).toEqual([

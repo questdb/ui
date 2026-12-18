@@ -27,6 +27,7 @@ import { chatAgentNames, chatAgentOf } from "./chatAgents"
 import type { AgentInfo } from "./protocol"
 import { DEFAULT_AGENT_LABEL } from "../mcp/pairValidation"
 import {
+  getLocalAgentChannel,
   isCurrentLocalAgentChannel,
   type LocalAgentChannel,
   type LocalAgentPrompt,
@@ -419,6 +420,11 @@ export const runLocalAgentTurn = async ({
   }
   if (result.outcome === "failed") {
     setStatus(null)
+    // Once no agent is connected, a turn the connection loss ended says how
+    // to start the agent again. A channel that replaced it is connected.
+    if ("connectionLost" in result && getLocalAgentChannel() === null) {
+      return notConnected(channel.info)
+    }
     return { type: "unknown", message: result.error }
   }
   setStatus(null)

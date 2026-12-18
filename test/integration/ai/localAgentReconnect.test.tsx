@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -386,7 +393,10 @@ it.each([true, false])(
     } finally {
       vi.useRealTimers()
     }
-    await screen.findByText("The connection to Mock local agent was lost.")
+    // A custom agent has no command the console could write.
+    await screen.findByText(
+      "Mock local agent is not connected. Run the connect command you started it with again, in your terminal.",
+    )
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Chat history" }),
@@ -407,10 +417,15 @@ it.each([true, false])(
       expect(retry).toBeDisabled()
       expect(retry).toHaveAttribute("title", "Your agent is not connected")
       expect(getByHook("chat-input-textarea")).toBeDisabled()
+      const note = screen.getByText(/Your agent is not connected\./)
+      expect(note).toHaveTextContent(
+        "Your agent is not connected. Open Assistant settings to connect an agent or configure an API model.",
+      )
+      await userEvent.click(
+        within(note).getByRole("button", { name: "Open Assistant settings" }),
+      )
       expect(
-        screen.getByText(
-          /Your agent is not connected\. Open Assistant settings/,
-        ),
+        await screen.findByRole("dialog", { name: "Assistant Settings" }),
       ).toBeVisible()
     }
   },
@@ -1240,7 +1255,9 @@ const queueThenReplace = async (agent: typeof mockAgent) => {
     "Keep this follow-up.",
   )
   const replacement = await replace(agent)
-  await screen.findByText("The connection to Mock local agent was lost.")
+  await screen.findByText(
+    "Mock local agent is not connected. Run the connect command you started it with again, in your terminal.",
+  )
   return { conversationId, replacement }
 }
 

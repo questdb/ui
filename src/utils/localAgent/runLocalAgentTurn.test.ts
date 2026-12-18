@@ -633,22 +633,47 @@ describe("runLocalAgentTurn", () => {
     await expect(next.turn).resolves.not.toMatchObject({ type: "aborted" })
   })
 
-  it("fails the running turn when the connection to the MCP server goes away", async () => {
-    // Given
-    const bridge = createFakeBridge()
-    const { channel } = connectChannel(bridge.client)
-    activeChannel = channel
+  it.each([
+    {
+      after: "no agent is connected",
+      replaced: false,
+      expected: {
+        type: "network",
+        message: `Claude Code is not connected. Start it again, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent claude --workspace "/tmp/workspace"\``,
+      },
+    },
+    {
+      after: "another agent connected",
+      replaced: true,
+      expected: {
+        type: "unknown",
+        message: "The connection to Claude Code was lost.",
+      },
+    },
+  ])(
+    "fails the running turn when its connection goes away and $after",
+    async ({ replaced, expected }) => {
+      // Given
+      vi.stubGlobal("window", {
+        location: { origin: "http://localhost:9000", pathname: "/" },
+      })
+      const bridge = createFakeBridge()
+      const { channel } = connectChannel(bridge.client)
+      activeChannel = channel
+      const { turn } = startTurn()
 
-    // When
-    const { turn } = startTurn()
-    channel.dispose()
+      // When the console releases the channel, as it does on disconnect
+      unregisterLocalAgentChannel(channel)
+      channel.dispose()
+      activeChannel = replaced
+        ? connectChannel(createFakeBridge().client).channel
+        : null
 
-    // Then
-    await expect(turn).resolves.toMatchObject({
-      type: "unknown",
-      message: "The connection to Claude Code was lost.",
-    })
-  })
+      // Then
+      await expect(turn).resolves.toEqual(expected)
+      vi.unstubAllGlobals()
+    },
+  )
 
   it("clears the status when a turn fails before anything streamed", async () => {
     // Given

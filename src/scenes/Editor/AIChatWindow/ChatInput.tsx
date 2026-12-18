@@ -19,6 +19,10 @@ import {
   LoadingSpinner,
   TextArea,
 } from "../../../components"
+import { TextButton } from "../../../components/TextButton"
+import { SettingsModal } from "../../../components/SetupAIAssistant/SettingsModal"
+import { trackEvent } from "../../../modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import { color } from "../../../utils"
 import {
   ArrowUpIcon,
@@ -426,6 +430,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const readingAttachment = useRef(false)
     const [isReadingAttachment, setIsReadingAttachment] = useState(false)
     const [isComposerFocused, setIsComposerFocused] = useState(false)
+    const [settingsOpen, setSettingsOpen] = useState(false)
     const mounted = useRef(false)
     useLayoutEffect(() => {
       mounted.current = true
@@ -1024,8 +1029,16 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           <>
             {unavailableReason && (
               <ComposerNote role="status">
-                {unavailableReason}. Open Assistant settings to connect an agent
-                or configure an API model.
+                {unavailableReason}.{" "}
+                <TextButton
+                  onClick={() => {
+                    void trackEvent(ConsoleEvent.AI_SETTINGS_OPEN)
+                    setSettingsOpen(true)
+                  }}
+                >
+                  Open Assistant settings
+                </TextButton>{" "}
+                to connect an agent or configure an API model.
               </ComposerNote>
             )}
             <ComposerField
@@ -1242,6 +1255,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           pickerRequest={pickerRequest}
           onPicked={() => textareaRef.current?.focus()}
         />
+        {settingsOpen && <SettingsModal open onOpenChange={setSettingsOpen} />}
       </InputContainer>
     )
   },
