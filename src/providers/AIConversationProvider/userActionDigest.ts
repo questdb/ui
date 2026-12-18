@@ -95,6 +95,20 @@ export type UserActionDigestCapture = {
   finish: (sent: boolean) => void
 }
 
+// The user's actions one agent has not been told of yet.
+export type UserActionDigestSource = {
+  capture: () => UserActionDigestCapture | undefined
+}
+
+// Reads the actions without counting them as told.
+export const peekUserActionDigest = (
+  source: UserActionDigestSource,
+): UserActionDigest | null => {
+  const capture = source.capture()
+  capture?.finish(false)
+  return capture?.digest ?? null
+}
+
 const copyDigest = (digest: UserActionDigest): UserActionDigest => ({
   ...digest,
   added: new Set(digest.added),

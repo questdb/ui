@@ -56,7 +56,11 @@ import { useLocalStorage } from "../LocalStorageProvider"
 import { on as onUserAction } from "../../utils/notebooks/notebookAIBridge"
 import type { ToolDefinition } from "../../utils/ai/types"
 import { useAIConversationActions } from "../AIConversationProvider"
-import { createUserActionDigestState } from "../AIConversationProvider/userActionDigest"
+import {
+  createUserActionDigestState,
+  peekUserActionDigest,
+  type UserActionDigestSource,
+} from "../AIConversationProvider/userActionDigest"
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 import { PairingConsentModal } from "./PairingConsentModal"
 import { useLocalAgentConnection } from "./useLocalAgentConnection"
@@ -195,7 +199,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [connectAttempt, setConnectAttempt] = useState(0)
 
   const freshnessRef = useRef(createNotebookFreshness())
-  const { getChatDispatchState } = useAIConversationActions()
+  const { getChatDispatchState, captureUserActionDigest } =
+    useAIConversationActions()
   // A new bridge can resume the agent's saved session by conversation id.
   // A fresh channel marker alone does not prove the agent forgot earlier results.
   const hasSavedHistory = useCallback(
@@ -227,7 +232,8 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const waitingForAgent =
     !!pendingConsent?.agent && pairingAgent?.state !== "ready"
 
-  // User actions reach the agent with tool results (see deferUntilSent).
+  // User actions reach an agent in MCP mode with its tool results (see
+  // deferUntilSent). A chat's agent hears only of its chat's actions.
   const digestRef = useRef(createUserActionDigestState())
   const getDigest = useCallback(() => digestRef.current.peek(), [])
 
@@ -395,6 +401,12 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       const callPermissions = () => limitToTurn(dispatchCtx.getPermissions())
       const readAtStart = callPermissions().read
+      // A chat's agent shares its chat's digest with the chat's prompts, so
+      // it hears of each of its chat's actions once.
+      const userActions: UserActionDigestSource =
+        conversationId === undefined
+          ? digestRef.current
+          : { capture: () => captureUserActionDigest(conversationId) }
       const toldOnSend = deferUntilSent(
         {
           ...dispatchCtx,
@@ -405,6 +417,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           modelToolsClient: modelToolsClientFor(conversationId),
           ...(conversationId !== undefined && {
             freshness: agentFreshnessFor(conversationId),
+            metaToolContext: {
+              ...dispatchCtx.metaToolContext,
+              getDigest: () => peekUserActionDigest(userActions),
+            },
             setStatus: turn?.setStatus,
             onSuggestedQuery: turn?.onSuggestedQuery,
           }),
@@ -412,7 +428,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         },
         {
           permissionsNotice: permissionsNotice.of(conversationId, limitToTurn),
-          userActions: digestRef.current,
+          userActions,
           isOriginalConnection: () => connection === requestConnection,
         },
       )
@@ -540,6 +556,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     attachLocalAgent,
     agentFreshnessFor,
     permissionsNotice,
+    captureUserActionDigest,
   ])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {

@@ -1,4 +1,4 @@
-import type { createUserActionDigestState } from "../../providers/AIConversationProvider/userActionDigest"
+import type { UserActionDigestSource } from "../../providers/AIConversationProvider/userActionDigest"
 import type { Permissions } from "../tools/permissions"
 import type { DispatchContext } from "./dispatchMCPTool"
 
@@ -41,8 +41,6 @@ export type PermissionsNoticeState = ReturnType<
   typeof createPermissionsNoticeState
 >
 
-type UserActionDigestState = ReturnType<typeof createUserActionDigestState>
-
 // One call's dispatch context. What the call's result tells the agent, its
 // notebook reads, the permission notice and the user's actions, counts only
 // once that result is sent: settle(true). A result that is dropped (Stop, a
@@ -56,7 +54,7 @@ export const deferUntilSent = (
   },
   sources: {
     permissionsNotice: ReturnType<PermissionsNoticeState["of"]>
-    userActions: UserActionDigestState
+    userActions: UserActionDigestSource
     // After reconnect the bridge can have cancelled the request while offline.
     // A successful replay write alone cannot vouch for a notebook revision.
     isOriginalConnection: () => boolean

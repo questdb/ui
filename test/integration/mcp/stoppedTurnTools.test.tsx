@@ -516,7 +516,8 @@ it.each([
 ])(
   "keeps the user's actions for the next result when a stopped turn's call %s",
   async (when, stoppedResult) => {
-    // Given the user added a cell while a local-agent turn runs
+    // Given the user added a cell to chat 1's notebook while chat 1's and
+    // chat 2's local-agent turns run
     vi.spyOn(questClient, "validateQuery").mockResolvedValue({
       query: "",
       columns: [],
@@ -531,6 +532,19 @@ it.each([
       }),
       queryId: 42,
     })) as unknown as typeof questClient.queryRaw)
+    await db.ai_conversations.bulkPut(
+      [
+        ["conv-1", BUFFER],
+        ["conv-2", BUFFER + 1],
+      ].map(([id, notebookBufferId]) => ({
+        id,
+        conversationName: "Notebook chat",
+        createdAt: 1,
+        updatedAt: 1,
+        notebookBufferId,
+        hasMessages: true,
+      })) as never,
+    )
     const socket = await connectLocalAgent()
     const stop = new AbortController()
     void getLocalAgentChannel()!.prompt({
@@ -541,7 +555,9 @@ it.each([
       onUpdate: () => undefined,
       onToolStatus: () => undefined,
     })
+    const other = startStoppableTurn(socket, null, "conv-2")
     emitUserAction({ kind: "user_added_cell", bufferId: BUFFER, cellId: "c2" })
+    await other.run("run_query", "other-chat", { sql: "SELECT 3", limit: null })
 
     // When the stopped turn's call gets no result with the actions, and the
     // agent then asks again
@@ -569,13 +585,20 @@ it.each([
     })
     await act(flush)
 
-    // Then the delivered result still tells the agent about the new cell
+    // Then the delivered result still tells chat 1's agent about the new
+    // cell, once, and chat 2's agent never hears of it
     expect(resultOf(socket, "stopped")).toEqual(
       stoppedResult && { ...stoppedResult, requestId: "stopped" },
     )
     expect(resultOf(socket, "delivered")?.content[0].text).toContain(
       "added: [c2]",
     )
+    act(() => socket.receive(runQueryCall("again", "SELECT 4")))
+    await act(flush)
+    for (const requestId of ["again", "other-chat"]) {
+      expect(resultOf(socket, requestId)?.isError).toBe(false)
+      expect(resultOf(socket, requestId)?.content[0].text).not.toContain("c2")
+    }
   },
 )
 
