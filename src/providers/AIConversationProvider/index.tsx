@@ -370,11 +370,9 @@ export const AIConversationProvider: React.FC<{
       const session = sessionRef.current
       if (session?.id !== id) return false
       const result = await session.commit(updateTimestamp, decision)
-      // A deleted chat can be left, but it cannot accept a SQL decision.
-      return (
-        result === "saved" ||
-        (!decision && (result === "unchanged" || result === "deleted"))
-      )
+      // A chat can always be left: a failed save has told the user and shows
+      // the saved copy. Only a saved SQL decision is applied.
+      return result === "saved" || !decision
     },
     [],
   )

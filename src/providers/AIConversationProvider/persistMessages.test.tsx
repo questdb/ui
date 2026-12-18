@@ -3,7 +3,9 @@ import React, { act } from "react"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { screen } from "@testing-library/react"
 import { renderComponent } from "../../test/component"
+import { ToastContainer } from "../../components/Toast"
 import rootReducer from "../../store/reducers"
 import type { ConversationMessage } from "./types"
 import { aiConversationStore } from "../../store/aiConversations"
@@ -15,9 +17,12 @@ const store = vi.hoisted(() => ({
   ),
 }))
 
-vi.mock("../../store/aiConversations", () => ({
+vi.mock("../../store/aiConversations", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../store/aiConversations")>()),
   aiConversationStore: {
     openMessages: (id: string) => Promise.resolve(store.messages.get(id) ?? []),
+    openSnapshot: (id: string) =>
+      Promise.resolve({ meta: { id }, messages: store.messages.get(id) ?? [] }),
     saveMessages: store.saveMessages,
     deleteConversation: vi.fn(),
   },
@@ -27,7 +32,12 @@ vi.mock("../EditorProvider", () => ({
   useEditor: () => ({ buffers: [], activeBuffer: { id: 1 } }),
 }))
 
-import { AIConversationProvider, useAIConversationActions } from "."
+import {
+  AIConversationProvider,
+  useActiveConversationMessages,
+  useAIConversation,
+  useAIConversationActions,
+} from "."
 
 const message = (id: string): ConversationMessage => ({
   id,
@@ -37,8 +47,13 @@ const message = (id: string): ConversationMessage => ({
 })
 
 let actions!: ReturnType<typeof useAIConversationActions>
+let activeConversationId: string | null = null
+let shownMessages: ConversationMessage[] = []
 const Probe = () => {
   actions = useAIConversationActions()
+  activeConversationId =
+    useAIConversation().chatWindowState.activeConversationId
+  shownMessages = useActiveConversationMessages()
   return null
 }
 
@@ -77,6 +92,53 @@ describe("persistMessages", () => {
       if (conversationId === "A") expect(messages).toEqual([message("a1")])
     }
   })
+
+  // The user's decision: a chat that cannot be saved must not trap the user.
+  it.each([
+    {
+      target: "another chat",
+      open: () => actions.openChatWindow("B"),
+      shown: [message("b1")],
+    },
+    {
+      target: "a new chat",
+      open: () => actions.openBlankChatWindow(),
+      shown: [],
+    },
+  ])(
+    "opens $target when browser storage is full and says the latest changes were not saved",
+    async ({ open, shown }) => {
+      // Given chat A with a reply that browser storage has no room for
+      store.messages.set("A", [message("a1")])
+      store.messages.set("B", [message("b1")])
+      renderComponent(
+        <Provider store={createStore(rootReducer, undefined)}>
+          <AIConversationProvider>
+            <Probe />
+            <ToastContainer />
+          </AIConversationProvider>
+        </Provider>,
+      )
+      await act(() => actions.openChatWindow("A"))
+      act(() => actions.addMessage(message("a2")))
+      store.saveMessages.mockRejectedValue(
+        new DOMException("Quota exceeded", "QuotaExceededError"),
+      )
+      vi.spyOn(console, "error").mockImplementation(() => {})
+
+      // When the user leaves chat A
+      await act(open)
+
+      // Then the other chat opens and the user knows the reply was lost
+      expect(activeConversationId).not.toBe("A")
+      expect(shownMessages).toEqual(shown)
+      expect(
+        await screen.findByText(
+          "Browser storage is full. The latest changes in this chat could not be saved.",
+        ),
+      ).toBeVisible()
+    },
+  )
 })
 
 describe("markHistorySeen", () => {

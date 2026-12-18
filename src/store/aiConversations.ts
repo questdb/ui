@@ -142,7 +142,9 @@ export const mergeMessages = (
       // Retry can remove a failed turn before a decision on an earlier
       // suggestion. Keep that note, but never reassign an orphaned reply.
       if (questionRemoved && merged.role !== "user") {
-        throw new Error("The question was removed in another tab.")
+        throw new MessageConflictError(
+          "The question was removed in another tab.",
+        )
       }
       turn.push(merged)
       latest.delete(message.id)

@@ -30,6 +30,18 @@ export const findUnchangedSuggestion = (
       m.isRejected === suggestion.isRejected,
   )
 
+const CHANGED_IN_ANOTHER_TAB =
+  "This chat was changed in another tab. Showing its latest saved version."
+
+// Dexie reports a quota abort as an AbortError around the DOMException.
+const isStorageFull = (error: unknown) => {
+  const { name, inner } = (error ?? {}) as {
+    name?: unknown
+    inner?: { name?: unknown }
+  }
+  return name === "QuotaExceededError" || inner?.name === "QuotaExceededError"
+}
+
 export type CommitResult =
   | "saved"
   | "unchanged"
@@ -101,6 +113,27 @@ export class ConversationSession {
     this.base = saved
   }
 
+  private showSaved(saved: ConversationMessage[]) {
+    this.edit(() => saved)
+    this.base = saved
+  }
+
+  // A failed save must not keep the chat dirty, or it could never be left or
+  // sent to again: show the saved copy instead. A running turn still holds
+  // its transcript; its final save reloads.
+  private async reloadSaved() {
+    if (this.busy) return
+    let saved = this.base
+    try {
+      const latest = await aiConversationStore.openSnapshot(this.id, this.base)
+      if (!latest) return this.invalidate()
+      saved = latest.messages
+    } catch (error) {
+      console.error("Failed to load conversation:", error)
+    }
+    this.showSaved(saved)
+  }
+
   // A live metadata update does not advance the snapshot used by the model.
   // Read both together, after earlier writes (including Stop), and rebase
   // unsaved edits before constructing a prompt or selecting a cached answer.
@@ -123,7 +156,16 @@ export class ConversationSession {
           this.invalidate()
           return null
         }
-        if (owns()) this.rebase(this.base, latest.messages)
+        if (owns()) {
+          try {
+            this.rebase(this.base, latest.messages)
+          } catch (error) {
+            if (!(error instanceof MessageConflictError)) throw error
+            // The other tab wins; the turn continues on its version.
+            this.showSaved(latest.messages)
+            toast.error(CHANGED_IN_ANOTHER_TAB)
+          }
+        }
         return latest.meta
       })
       if (!meta || !owns()) return null
@@ -131,11 +173,7 @@ export class ConversationSession {
     } catch (error) {
       release()
       console.error("Failed to refresh conversation:", error)
-      toast.error(
-        error instanceof MessageConflictError
-          ? error.message
-          : "Failed to load conversation",
-      )
+      toast.error("Failed to load conversation")
       return null
     }
   }
@@ -240,10 +278,16 @@ export class ConversationSession {
         return conflict ? "conflict" : "saved"
       } catch (error) {
         console.error("Failed to persist messages:", error)
-        toast.error("Failed to save conversation")
-        return error instanceof MessageConflictError
-          ? "conflict"
-          : "storageError"
+        const conflict = error instanceof MessageConflictError
+        toast.error(
+          conflict
+            ? CHANGED_IN_ANOTHER_TAB
+            : isStorageFull(error)
+              ? "Browser storage is full. The latest changes in this chat could not be saved."
+              : "The latest changes in this chat could not be saved.",
+        )
+        await this.reloadSaved()
+        return conflict ? "conflict" : "storageError"
       }
     })
   }

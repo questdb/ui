@@ -10,6 +10,8 @@ import type {
   ConversationMessage,
 } from "../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../providers/AIStatusProvider"
+import { ConversationSession } from "../providers/AIConversationProvider/conversationSession"
+import { toast } from "../components/Toast"
 
 // A distinct base64 payload per image, so a transcript that holds one shows it.
 const image = (seed: string) => ({
@@ -564,6 +566,38 @@ describe("aiConversationStore", () => {
     expect(await aiConversationStore.getMessages("chat")).toEqual([])
     expect(await aiConversationStore.getMessages("other")).toEqual(
       other.messages,
+    )
+  })
+})
+
+describe("ConversationSession", () => {
+  // The user's decision: the other tab wins, and the chat can be sent to again.
+  it("starts the next turn on the other tab's version of a message both tabs changed", async () => {
+    // Given an unsaved edit of a reply that another tab saved differently
+    await aiConversationStore.saveConversation(
+      conversation("chat", [
+        userMessage("question"),
+        assistantMessage("reply"),
+      ]),
+    )
+    const opened = await aiConversationStore.openMessages("chat")
+    const session = new ConversationSession("chat", opened, () => {})
+    session.edit(([question, reply]) => [
+      question,
+      { ...reply, content: "EST." },
+    ])
+    const remote = [opened[0], { ...opened[1], content: "GMT." }]
+    await aiConversationStore.saveMessages("chat", remote, { basedOn: opened })
+    const notify = vi.spyOn(toast, "error").mockImplementation(() => "")
+
+    // When the user sends the next question
+    const turn = await session.beginTurn(() => {})
+
+    // Then
+    expect(turn?.messages).toEqual(remote)
+    expect(session.dirty).toBe(false)
+    expect(notify).toHaveBeenCalledWith(
+      "This chat was changed in another tab. Showing its latest saved version.",
     )
   })
 })

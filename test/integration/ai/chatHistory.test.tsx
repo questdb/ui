@@ -560,7 +560,9 @@ describe("chat history", () => {
       await act(() => actions.openChatWindow(meta.id))
       expect(screen.getByText("UTC.")).toBeVisible()
 
-      // A real conflict on the same reply must leave the unsaved version accessible.
+      // A real conflict on the same reply: the other tab's saved version wins
+      // and the switch goes ahead (the user's decision), instead of keeping
+      // the chat unsaveable and refusing every switch.
       if (!long) {
         const before = await aiConversationStore.openMessages(meta.id)
         const reply = before.at(-1)!
@@ -571,10 +573,15 @@ describe("chat history", () => {
         )
         act(() => actions.updateMessage(meta.id, reply.id, { content: "EST." }))
         await act(() => actions.openChatWindow(other.id))
-        expect(screen.getByText("EST.")).toBeVisible()
+        expect(screen.getByText("Question about Other")).toBeVisible()
         expect(
-          await screen.findByText("Failed to save conversation"),
+          await screen.findByText(
+            "This chat was changed in another tab. Showing its latest saved version.",
+          ),
         ).toBeVisible()
+        await act(() => actions.openChatWindow(meta.id))
+        expect(screen.getByText("GMT.")).toBeVisible()
+        expect(screen.queryByText("EST.")).not.toBeInTheDocument()
       }
       deciding.unmount()
       drawer.unmount()
