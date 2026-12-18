@@ -7,6 +7,25 @@ import {
 // Each dispatcher owns its own read baselines. A local agent chat also loses
 // its baseline for a buffer when another chat writes to that buffer.
 
+// Only a local writer can keep a local chat's baseline. API models have
+// their own per-turn reads, even if the user switches models in one chat.
+type MutationListener = (bufferId: number, localWriter?: string) => void
+const mutationListeners = new Set<MutationListener>()
+
+export const onNotebookMutation = (listener: MutationListener) => {
+  mutationListeners.add(listener)
+  return () => {
+    mutationListeners.delete(listener)
+  }
+}
+
+export const signalNotebookMutation: MutationListener = (
+  bufferId,
+  localWriter,
+) => {
+  for (const listener of mutationListeners) listener(bufferId, localWriter)
+}
+
 export class NotebookStateChangedError extends Error {}
 
 type FreshnessVerdict = "fresh" | "not_fetched" | "stale"

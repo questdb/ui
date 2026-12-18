@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Permissions } from "../../utils/tools/permissions"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
-import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
+import {
+  createNotebookFreshness,
+  onNotebookMutation,
+} from "../../utils/notebooks/notebookFreshness"
 import {
   LocalAgentChannel,
   type HistoryPermission,
@@ -45,11 +48,15 @@ export const useLocalAgentConnection = ({
     return created
   }, [])
 
-  const onNotebookMutation = useCallback((writer: string, bufferId: number) => {
-    for (const [id, freshness] of freshnessByConversation.current) {
-      if (id !== writer) freshness.invalidate(bufferId)
-    }
-  }, [])
+  useEffect(
+    () =>
+      onNotebookMutation((bufferId, localWriter) => {
+        for (const [id, freshness] of freshnessByConversation.current) {
+          if (id !== localWriter) freshness.invalidate(bufferId)
+        }
+      }),
+    [],
+  )
 
   const attachClient = useCallback(
     (client: MCPBridgeClient) => {
@@ -130,5 +137,5 @@ export const useLocalAgentConnection = ({
     channel?.sendPreferences({ model, effort })
   }, [channel, model, effort])
 
-  return { channel, attachClient, freshnessFor, onNotebookMutation }
+  return { channel, attachClient, freshnessFor }
 }

@@ -77,6 +77,7 @@ import type { ValidateQueryResult } from "../questdb/types"
 import { stringifyWithBigInts } from "../questdb/serialize"
 import {
   categoryFor,
+  createsNotebook,
   mutatesNotebook,
   mutatesWorkspace,
   requiresFreshNotebookRead,
@@ -145,6 +146,7 @@ import {
   captureReadSeq,
   NotebookStateChangedError,
   recordNotebookCreation,
+  signalNotebookMutation,
 } from "../notebooks/notebookFreshness"
 import {
   withBoundNotebook,
@@ -1812,6 +1814,7 @@ export const dispatchTool = async (
   validateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
+  localConversationId?: string,
 ): Promise<DispatchOutput> => {
   const resolve =
     typeof permsOrResolver === "function"
@@ -1879,6 +1882,16 @@ export const dispatchTool = async (
     )
   } finally {
     signal?.removeEventListener("abort", stopValidation)
+  }
+  // A successful edit counts even if its reply is withheld or cancelled.
+  // Duplicate only reads its source; it doesn't change that buffer.
+  if (
+    !result.is_error &&
+    requiresFreshNotebookRead(toolName) &&
+    !createsNotebook(toolName)
+  ) {
+    const bufferId = notebookBufferIdOf(input)
+    if (bufferId !== null) signalNotebookMutation(bufferId, localConversationId)
   }
   const out: DispatchOutput =
     initial.read && !effective().read ? readDenied() : result

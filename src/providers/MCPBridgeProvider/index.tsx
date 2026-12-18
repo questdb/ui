@@ -211,7 +211,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     channel: localAgentChannel,
     attachClient: attachLocalAgent,
     freshnessFor: agentFreshnessFor,
-    onNotebookMutation,
   } = useLocalAgentConnection({
     aiAssistantSettings,
     getPermissions,
@@ -406,8 +405,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           modelToolsClient: modelToolsClientFor(conversationId),
           ...(conversationId !== undefined && {
             freshness: agentFreshnessFor(conversationId),
-            onNotebookMutation: (bufferId) =>
-              onNotebookMutation(conversationId, bufferId),
             setStatus: turn?.setStatus,
             onSuggestedQuery: turn?.onSuggestedQuery,
           }),
@@ -536,14 +533,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       client.disconnect()
       if (clientRef.current === client) clientRef.current = null
     }
-  }, [
-    url,
-    token,
-    connectAttempt,
-    attachLocalAgent,
-    agentFreshnessFor,
-    onNotebookMutation,
-  ])
+  }, [url, token, connectAttempt, attachLocalAgent, agentFreshnessFor])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {
     setRetryAttempt(0)

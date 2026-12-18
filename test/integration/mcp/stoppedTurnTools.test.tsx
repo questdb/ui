@@ -6,7 +6,14 @@ import { describe, expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
 import { createStore } from "redux"
 import { ThemeProvider } from "styled-components"
-import { editorAdapter, fixtures, gate } from "../ai/support/chatHarness"
+import {
+  chatServer,
+  editorAdapter,
+  fixtures,
+  gate,
+  settingsWithRead,
+} from "../ai/support/chatHarness"
+import { executeAIFlow } from "../../../src/utils/ai/executeAIFlow"
 import Dexie from "dexie"
 import { EditorProvider } from "../../../src/providers/EditorProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
@@ -1014,9 +1021,13 @@ it.each(
   },
 )
 
-it.each(["tool read", "late prompt acknowledgement"])(
-  "requires a fresh read before one chat can overwrite another chat's saved edit (%s)",
-  async (source) => {
+it.each(
+  ["tool read", "late prompt acknowledgement"].flatMap((source) =>
+    ["local", "API"].map((writer) => ({ source, writer })),
+  ),
+)(
+  "requires a fresh read before one chat can overwrite another chat's saved edit ($source, $writer writer)",
+  async ({ source, writer }) => {
     // Given chat A read a background notebook before chat B edited it
     const socket = await connectWithTab(backgroundNotebook)
     const target = { buffer_id: backgroundNotebook.id }
@@ -1038,11 +1049,46 @@ it.each(["tool read", "late prompt acknowledgement"])(
       expect(resultOf(socket, "read-a")?.content[0].text).toContain("Keep")
       first.end()
     }
-    const other = startStoppableTurn(socket, null, "conv-2")
-    await other.run("get_notebook_state", "read-b", target)
-    await other.run("update_cell", "edit-b", { ...cell, value: "From B" })
-    expect(resultOf(socket, "edit-b")?.isError).toBe(false)
-    other.end()
+    const edit = { ...cell, value: "From B" }
+    if (writer === "local") {
+      const other = startStoppableTurn(socket, null, "conv-2")
+      await other.run("get_notebook_state", "read-b", target)
+      await other.run("update_cell", "edit-b", edit)
+      expect(resultOf(socket, "edit-b")?.isError).toBe(false)
+      other.end()
+    } else {
+      const settings = settingsWithRead()
+      localStorage.setItem("ai.assistant.settings", JSON.stringify(settings))
+      chatServer("openai", [
+        fixtures.createToolCallResponse("openai", "get_notebook_state", target),
+        fixtures.createToolCallResponse("openai", "update_cell", edit),
+        fixtures.createFinalResponse("openai", "Notebook updated."),
+      ])
+      const result = await act(() =>
+        executeAIFlow(
+          {
+            type: "chat",
+            conversationId: "conv-2",
+            userMessage: "Update the background notebook",
+            conversationHistory: [],
+            isFirstMessage: true,
+            settings: { model: "openai:gpt-5-mini", apiKey: "test-openai-key" },
+            aiAssistantSettings: settings,
+            questClient,
+            hasSchemaAccess: true,
+          },
+          {
+            addMessage: vi.fn(),
+            updateMessage: vi.fn(),
+            setStatus: vi.fn(),
+            setIsStreaming: vi.fn(),
+            persistMessages: () => Promise.resolve(),
+          },
+        ),
+      )
+      expect(result).toMatchObject({ success: true })
+    }
+    expect(await saved()).toBe("From B")
     if (source === "late prompt acknowledgement") first.end()
 
     // When A resumes and tries to write from its earlier snapshot
