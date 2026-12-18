@@ -161,7 +161,9 @@ const mountHealthGrid = async () => {
   expect(
     screen.queryByRole("separator", { name: "Resize column Rows" }),
   ).not.toBeInTheDocument()
-  act(() => actions.setNotebookMode("edit"))
+  act(() => {
+    actions.setNotebookMode("edit")
+  })
   await enqueueBufferTask(DASHBOARD, () => Promise.resolve())
   expect((await stored())?.templateId).toBe(monitoringTemplateId("table"))
   const resizer = await screen.findByRole("separator", {

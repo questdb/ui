@@ -385,7 +385,7 @@ it("shows the selected restored grid's fetch time on the Preview clock", async (
     const prefix =
       i === 0 ? "Last refresh: Apr 2, 2020 " : "Last refresh: Apr 3, 2020 "
     expect(tooltip.textContent).toContain(prefix)
-    lastRefresh = tooltip.textContent!.slice(prefix.length)
+    lastRefresh = tooltip.textContent.slice(prefix.length)
     fireEvent.blur(clock)
   }
   // The same result in Edit uses the same time, timezone and locale format.

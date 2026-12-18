@@ -2234,7 +2234,9 @@ describe("editor browser interactions", () => {
       }
       cy.window().should((win) => {
         const [editor] = win.monaco.editor.getEditors()
-        expect(editor.getValue().trimEnd()).to.equal("CREATE TABLE IF NOT EXISTS")
+        expect(editor.getValue().trimEnd()).to.equal(
+          "CREATE TABLE IF NOT EXISTS",
+        )
       })
       cy.clearEditor()
     }
