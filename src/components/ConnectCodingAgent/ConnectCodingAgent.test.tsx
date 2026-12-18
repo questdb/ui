@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { screen, waitFor } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   configuredOpenAI,
   getByHook,
@@ -12,6 +12,34 @@ import {
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
 import { StoreKey } from "../../utils/localStorage/types"
 import { connectCommandOf, consoleUrlOf } from "./connectCommand"
+import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
+
+// A chat agent paired in this tab whose connection is gone; null leaves the
+// bridge as it is outside its provider: nothing paired.
+const offlineBridge = vi.hoisted(() => ({
+  pairedAgent: null as PendingPairAgent | null,
+}))
+vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../providers/MCPBridgeProvider")>()
+  return {
+    ...actual,
+    useMCPBridge: () => {
+      const outside = actual.useMCPBridge()
+      return offlineBridge.pairedAgent
+        ? {
+            ...outside,
+            status: "disconnected" as const,
+            pairedAgent: offlineBridge.pairedAgent,
+          }
+        : outside
+    },
+  }
+})
+
+beforeEach(() => {
+  offlineBridge.pairedAgent = null
+})
 
 const thisConsole = () => consoleUrlOf(window.location)
 
@@ -81,6 +109,51 @@ describe("connecting a coding agent", () => {
       connectCommandOf(thisConsole(), "standalone"),
     )
   })
+
+  it.each([
+    {
+      source: "ai_promo",
+      settings: undefined,
+      open: async () => {
+        await userEvent.click(getByHook("ai-assistant-settings-button"))
+        await waitFor(() => expect(getByHook("ai-promo-modal")).toBeVisible())
+        await userEvent.click(getByHook("ai-promo-connect-agent"))
+      },
+    },
+    {
+      source: "model_picker",
+      settings: configuredOpenAI,
+      open: async () => {
+        await userEvent.click(getByHook("chat-model-picker"))
+        await userEvent.click(getByHook("chat-model-picker-agent-connect"))
+      },
+    },
+  ])(
+    "starts an offline paired agent again in its workspace from the $source connect button",
+    async ({ settings, open }) => {
+      // Given a paired Claude Code that went offline, started in a workspace
+      offlineBridge.pairedAgent = {
+        id: "claude",
+        label: "Claude Code",
+        cwd: "/tmp/agent workspace",
+      }
+      modelServer()
+      renderAISettings(undefined, settings)
+
+      // When
+      await open()
+
+      // Then the dialog gives the command that restarts it where it was
+      await waitFor(() =>
+        expect(getByHook("connect-agent-dialog")).toBeVisible(),
+      )
+      expect(
+        within(getByHook("connect-agent-dialog")).getByRole("code").textContent,
+      ).toBe(
+        `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect ${thisConsole()} --agent claude --workspace "/tmp/agent workspace"`,
+      )
+    },
+  )
 
   it("closes the dialog on a click outside it", async () => {
     // Given
