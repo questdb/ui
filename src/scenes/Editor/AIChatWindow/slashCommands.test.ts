@@ -7,6 +7,7 @@ import type { ModelGroup } from "./ComposerControls/modelOptions"
 import {
   availableCommands,
   matchingCommands,
+  modelReference,
   parseCommand,
   resolveEffort,
   resolveModel,
@@ -252,7 +253,7 @@ describe("resolveModel", () => {
     expect(byName).toEqual({
       ok: false,
       error:
-        "“Pi Auto” matches several models: agent-auto (Pi) and auto (Pi). Be more specific.",
+        "“Pi Auto” matches several models: agent-auto and auto. Be more specific.",
     })
   })
 
@@ -278,6 +279,66 @@ describe("resolveModel", () => {
     expect(resolveModel(choices, "openai:gpt-5")).toMatchObject({
       ok: true,
       value: { selection: { model: "openai:gpt-5" } },
+    })
+  })
+
+  // Given names shared across providers and within an agent, a second
+  // provider shown as OpenAI, a name that is another model's ID, and an
+  // agent's default model, which has no ID
+  const catalog: ModelGroup[] = [
+    ...groups,
+    {
+      key: "other",
+      label: "Other",
+      caption: null,
+      provider: "other",
+      options: [option("GPT-5", "other:gpt-5"), option("auto", "other:auto")],
+    },
+    {
+      key: "openai-proxy",
+      label: "OpenAI",
+      caption: null,
+      provider: "openai-proxy",
+      options: [option("GPT-5", "openai-proxy:gpt-5")],
+    },
+    {
+      key: "agent:claude-code",
+      label: "Claude Code",
+      caption: "Agent",
+      provider: null,
+      options: [
+        option("Auto", "auto", "agent"),
+        option("Auto", "agent-auto", "agent"),
+        option("Opus", "opus", "agent"),
+      ],
+    },
+    {
+      key: "agent:codex",
+      label: "Codex",
+      caption: "Agent",
+      provider: null,
+      options: [
+        {
+          key: "agent:codex:",
+          label: "Default model",
+          detail: null,
+          selection: { kind: "agent", agentId: "codex", model: null },
+        },
+      ],
+    },
+  ]
+  it.each(
+    catalog.flatMap((group) =>
+      group.options.map((option) => [option.key, { group, option }] as const),
+    ),
+  )("names %s in hints the way /model picks it back", (_, entry) => {
+    // When
+    const hint = modelReference(catalog, entry)
+
+    // Then
+    expect(resolveModel(catalog, hint)).toEqual({
+      ok: true,
+      value: entry.option,
     })
   })
 

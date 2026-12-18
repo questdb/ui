@@ -135,18 +135,18 @@ const listOf = (names: string[], limit = 3, last = "and"): string =>
       ? `${names.slice(0, -1).join(", ")} ${last} ${names[names.length - 1]}`
       : names.join("")
 
-const modelOptions = (groups: ModelGroup[]) =>
+type ModelEntry = { group: ModelGroup; option: ModelOption }
+
+const modelOptions = (groups: ModelGroup[]): ModelEntry[] =>
   groups.flatMap((group) => group.options.map((option) => ({ group, option })))
 
 // A full model ID takes precedence over display names, which can repeat
 // even within the same agent. Try the original spelling before folding case.
-export const resolveModel = (
-  groups: ModelGroup[],
-  query: string,
-): Resolved<ModelOption> => {
-  const input = query.trim()
+const exactModelMatches = (
+  options: ModelEntry[],
+  input: string,
+): ModelEntry[] => {
   const typed = input.toLowerCase()
-  const options = modelOptions(groups)
   let found = options.filter(({ option }) => option.selection.model === input)
   if (!found.length) {
     found = options.filter(
@@ -166,6 +166,32 @@ export const resolveModel = (
         `${group.label} ${option.label}`.toLowerCase() === typed,
     )
   }
+  return found
+}
+
+// What to type after /model to pick this option and no other: its provider
+// or agent and its name, else its full ID when that name is shared. An
+// option that shares both, or has no ID, has no such name.
+export const modelReference = (
+  groups: ModelGroup[],
+  { group, option }: ModelEntry,
+): string => {
+  const options = modelOptions(groups)
+  const picksOption = (name: string) => {
+    const found = exactModelMatches(options, name.trim())
+    return found.length === 1 && found[0].option === option
+  }
+  const name = `${group.label} ${option.label}`
+  const id = option.selection.model
+  return !picksOption(name) && id && picksOption(id) ? id : name
+}
+
+export const resolveModel = (
+  groups: ModelGroup[],
+  query: string,
+): Resolved<ModelOption> => {
+  const input = query.trim()
+  let found = exactModelMatches(modelOptions(groups), input)
   if (!found.length) found = modelOptions(filterModelGroups(groups, input))
   if (found.length === 1) return { ok: true, value: found[0].option }
   if (found.length === 0)
@@ -173,16 +199,7 @@ export const resolveModel = (
       ok: false,
       error: `No model matches ${quoted(input)}. Type /model to pick one from the list.`,
     }
-  const names = found.map(
-    ({ group, option }) => `${group.label} ${option.label}`,
-  )
-  const alternatives =
-    new Set(names.map((name) => name.toLowerCase())).size === names.length
-      ? names
-      : found.map(
-          ({ group, option }) =>
-            `${option.selection.model ?? option.label} (${group.label})`,
-        )
+  const alternatives = found.map((entry) => modelReference(groups, entry))
   return {
     ok: false,
     error: `${quoted(input)} matches several models: ${listOf(alternatives)}. Be more specific.`,
