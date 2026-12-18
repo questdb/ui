@@ -273,7 +273,7 @@ describe("resolveModel", () => {
     expect(resolveModel(choices, "gpt-5")).toEqual({
       ok: false,
       error:
-        "“gpt-5” matches several models: GPT-5 (OpenAI) and GPT 5 (Other). Be more specific.",
+        "“gpt-5” matches several models: OpenAI GPT-5 and Other GPT 5. Be more specific.",
     })
     expect(resolveModel(choices, "openai:gpt-5")).toMatchObject({
       ok: true,
@@ -285,7 +285,7 @@ describe("resolveModel", () => {
     expect(resolveModel(groups, "claude")).toEqual({
       ok: false,
       error:
-        "“claude” matches several models: Claude Opus 5.5 (Pi) and Claude Sonnet 5 (Pi). Be more specific.",
+        "“claude” matches several models: Pi Claude Opus 5.5 and Pi Claude Sonnet 5. Be more specific.",
     })
     expect(resolveModel(groups, "llama")).toEqual({
       ok: false,

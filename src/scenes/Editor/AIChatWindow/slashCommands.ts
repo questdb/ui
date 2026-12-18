@@ -174,7 +174,7 @@ export const resolveModel = (
       error: `No model matches ${quoted(input)}. Type /model to pick one from the list.`,
     }
   const names = found.map(
-    ({ group, option }) => `${option.label} (${group.label})`,
+    ({ group, option }) => `${group.label} ${option.label}`,
   )
   const alternatives =
     new Set(names.map((name) => name.toLowerCase())).size === names.length
