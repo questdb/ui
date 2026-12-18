@@ -23,6 +23,13 @@
  ******************************************************************************/
 
 import { QueryAction, QueryAT, QueryStateShape, RunningType } from "../../types"
+import {
+  NotificationType,
+  type NotificationNamespaceKey,
+  type NotificationShape,
+  type QueryKey,
+  type QueryNotifications,
+} from "./types"
 import type { InformationSchemaColumn } from "utils/questdb"
 import { MAX_TRACKED_QUERY_EXECUTIONS } from "../../utils/queryExecutionKey"
 
@@ -34,6 +41,27 @@ export const initialState: QueryStateShape = {
   queryNotifications: {},
   activeNotification: null,
   queriesToRun: [],
+}
+
+// Moving a query's notifications to another key or namespace can copy them.
+// A copy of a running query's notification shows what that run shows next.
+const settleCopies = (
+  queryNotifications: Record<
+    NotificationNamespaceKey,
+    Record<QueryKey, QueryNotifications>
+  >,
+  running: NotificationShape,
+  settle: (group: QueryNotifications) => QueryNotifications,
+) => {
+  for (const [namespace, groups] of Object.entries(queryNotifications)) {
+    const copies = Object.entries(groups).filter(
+      ([, group]) => group.latest === running,
+    )
+    if (copies.length === 0) continue
+    const settled = { ...groups }
+    for (const [key, group] of copies) settled[key as QueryKey] = settle(group)
+    queryNotifications[namespace] = settled
+  }
 }
 
 const query = (state = initialState, action: QueryAction): QueryStateShape => {
@@ -66,22 +94,27 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
       if (bufferId !== undefined) {
         const bufferNotifications = state.queryNotifications[bufferId] || {}
         const existingQueryNotifications = bufferNotifications[queryText] || {}
-        const updatedQueryNotifications = {
-          ...existingQueryNotifications,
+        const settle = (group: Partial<QueryNotifications>) => ({
+          ...group,
           latest: cleanNotification,
           [isExplain ? "explain" : "regular"]: cleanNotification,
+        })
+        const queryNotifications = {
+          ...state.queryNotifications,
+          [bufferId]: {
+            ...bufferNotifications,
+            [queryText]: settle(existingQueryNotifications),
+          },
+        }
+        const replaced = existingQueryNotifications.latest
+        if (replaced?.type === NotificationType.LOADING) {
+          settleCopies(queryNotifications, replaced, settle)
         }
 
         return {
           ...state,
           notifications: [...state.notifications, cleanNotification],
-          queryNotifications: {
-            ...state.queryNotifications,
-            [bufferId]: {
-              ...bufferNotifications,
-              [queryText]: updatedQueryNotifications,
-            },
-          },
+          queryNotifications,
           ...(updateActiveNotification
             ? { activeNotification: cleanNotification }
             : {}),
@@ -306,7 +339,16 @@ const query = (state = initialState, action: QueryAction): QueryStateShape => {
       }
       const updatedQueryNotifications = { ...state.queryNotifications }
       updatedQueryNotifications[toBufferId] = mergedNotifications
-      delete updatedQueryNotifications[fromBufferId]
+      // A run still going settles where it started. Keep its entry there, so
+      // that its copies here settle with it.
+      const running = Object.entries(fromNotifications).filter(
+        ([, group]) => group.latest.type === NotificationType.LOADING,
+      )
+      if (running.length > 0) {
+        updatedQueryNotifications[fromBufferId] = Object.fromEntries(running)
+      } else {
+        delete updatedQueryNotifications[fromBufferId]
+      }
 
       return {
         ...state,
