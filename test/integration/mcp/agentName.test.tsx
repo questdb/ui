@@ -14,6 +14,7 @@ import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { CHAT_AGENTS } from "../../../src/utils/localAgent/chatAgents"
 import { MAX_RECONNECT_ATTEMPTS } from "../../../src/utils/mcp/MCPBridgeClient"
+import { readPendingPair } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import {
   registerWorkspace,
@@ -70,6 +71,19 @@ const acceptWith = async (
   act(() => win.__mcpFakeWS.helloAck(ack))
 }
 
+const pairManually = async (ack: Record<string, unknown>) => {
+  await userEvent.click(await findHook("mcp-status-pill"))
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Enter details manually" }),
+  )
+  const address = getHook("mcp-pair-url-input")
+  await userEvent.clear(address)
+  await userEvent.paste(TEST_BRIDGE_URL)
+  await userEvent.click(getHook("mcp-pair-token-input"))
+  await userEvent.paste(TEST_BRIDGE_TOKEN)
+  await acceptWith(ack, getHook("mcp-pair-submit"))
+}
+
 describe("naming the coding agent that works from the terminal", () => {
   it("waits for automatic reconnect before offering a manual retry", async () => {
     // Given an accepted link whose consent dialog is still open
@@ -120,23 +134,14 @@ describe("naming the coding agent that works from the terminal", () => {
     { pairing: "link", id: "unknown", label: "Codex", flag: null },
     { pairing: "link", id: null, label: "Codex", flag: null },
   ])(
-    "only offers a preset restart for a confirmed launcher ($pairing, $id named $label)",
+    "offers restart only for a confirmed launcher and lets the user replace an offline pairing ($pairing, $id named $label)",
     async ({ pairing, id, label, flag }) => {
       // Given a pairing where only the hello confirms the launcher
       const cwd = "/tmp/work"
       const ack = id ? { agent: { id, label, cwd } } : {}
       if (pairing === "manual") {
         openConsole("/")
-        await userEvent.click(await findHook("mcp-status-pill"))
-        await userEvent.click(
-          await screen.findByRole("button", { name: "Enter details manually" }),
-        )
-        const address = getHook("mcp-pair-url-input")
-        await userEvent.clear(address)
-        await userEvent.paste(TEST_BRIDGE_URL)
-        await userEvent.click(getHook("mcp-pair-token-input"))
-        await userEvent.paste(TEST_BRIDGE_TOKEN)
-        await acceptWith(ack, getHook("mcp-pair-submit"))
+        await pairManually(ack)
         await userEvent.click(await findHook("agent-popover-cancel"))
       } else {
         await openLink(
@@ -168,10 +173,26 @@ describe("naming the coding agent that works from the terminal", () => {
           "run the connect command you started it with",
         )
         expect(screen.queryByRole("code")).not.toBeInTheDocument()
-        return
+      } else {
+        expect(screen.getByRole("code").textContent).toBe(
+          `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent ${flag} --workspace "${cwd}"`,
+        )
       }
-      expect(screen.getByRole("code").textContent).toBe(
-        `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent ${flag} --workspace "${cwd}"`,
+
+      // When the user chooses to forget the pairing instead of restarting
+      await userEvent.click(
+        screen.getByRole("button", { name: "Forget pairing" }),
+      )
+      expect(readPendingPair()).toBeNull()
+
+      // Then a terminal agent can be paired manually in the same tab
+      await pairManually({ mcpClient: { name: "claude-code" } })
+      expect(getHook("mcp-status-pill")).toHaveTextContent(
+        "Claude Code connected",
+      )
+      expect(getHook("mcp-status-pill")).toHaveAttribute(
+        "title",
+        "Claude Code works from your terminal. Click to manage.",
       )
     },
   )
