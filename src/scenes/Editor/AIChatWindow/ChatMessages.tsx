@@ -521,7 +521,7 @@ export type ChatMessagesProps = {
   // Apply SQL to editor and mark that specific message as accepted
   onApplyToEditor?: (messageId: string, sql: string) => void
   onRetry?: (userMessageId: string) => void
-  retryDisabledReason?: string
+  getRetryDisabledReason?: (request: ConversationMessage) => string | undefined
   retryLabel?: (request: ConversationMessage) => string
   onCancelQuery?: (queryKey: QueryKey) => void
   // Query execution status
@@ -605,7 +605,7 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
   onOpenInEditor,
   onApplyToEditor,
   onRetry,
-  retryDisabledReason,
+  getRetryDisabledReason,
   retryLabel,
   onCancelQuery,
   runningQueryKey,
@@ -1167,6 +1167,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
       hasError && !isStreaming && !isOperationInProgress && isLastVisibleMessage
         ? messages[lastVisibleUserIndex]
         : undefined
+    const retryDisabledReason =
+      retryRequest && getRetryDisabledReason?.(retryRequest)
 
     const isLiveOperation =
       originalIndex === lastAssistantMessageIndex &&

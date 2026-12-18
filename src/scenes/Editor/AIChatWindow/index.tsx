@@ -929,11 +929,14 @@ const AIChatWindow: React.FC = () => {
     }
   })
 
-  const retryDisabledReason =
-    unavailableReason ??
-    (currentModel === LOCAL_AGENT_MODEL && !localAgentTransportReady
-      ? "Waiting for your agent"
-      : undefined)
+  const getRetryDisabledReason = (request: ConversationMessage) => {
+    if (unavailableReason) return unavailableReason
+    if (currentModel === LOCAL_AGENT_MODEL) {
+      return localAgentTransportReady ? undefined : "Waiting for your agent"
+    }
+    if (request.agentCommand)
+      return "Select your agent before retrying this command."
+  }
 
   // An offline agent can leave an API model selected. Name a different
   // destination on the button before the user sends the request there.
@@ -959,12 +962,13 @@ const AIChatWindow: React.FC = () => {
     const userMessageIndex = messages.findIndex((m) => m.id === userMessageId)
     if (userMessageIndex < 0) return
     const userMessage = messages[userMessageIndex]
-    const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
-    if (userMessage.agentCommand && !usesLocalAgent) {
-      toast.error("Select your agent before retrying this command.")
+    if (!canUse) return
+    const disabledReason = getRetryDisabledReason(userMessage)
+    if (disabledReason) {
+      toast.error(disabledReason)
       return
     }
-    if (!canUse) return
+    const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
     const channel = usesLocalAgent ? localAgentChannel : null
     if (usesLocalAgent && !hasReadyLocalAgent(channel)) return
     const agent = channel?.getSnapshot() ?? null
@@ -1311,7 +1315,7 @@ const AIChatWindow: React.FC = () => {
                   onOpenInEditor={handleOpenInEditor}
                   onApplyToEditor={handleApplyToEditor}
                   onRetry={handleRetry}
-                  retryDisabledReason={retryDisabledReason}
+                  getRetryDisabledReason={getRetryDisabledReason}
                   retryLabel={retryLabel}
                   onCancelQuery={handleCancelQuery}
                   runningQueryKey={runningQueryKey}

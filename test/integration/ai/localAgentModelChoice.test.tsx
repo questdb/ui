@@ -293,8 +293,7 @@ const PI_COMMANDS = [
   { name: "thinking", description: "Set the thinking level", hint: "[level]" },
 ]
 
-it("runs the agent's /thinking as /effort, which the console keeps, and offers only /effort", async () => {
-  // Given the chat on an agent that lists its own /thinking command
+const openChatWithAgentCommands = async () => {
   await openChatWithAgent(PI_CONFIG)
   act(() =>
     win.__mcpFakeWS.receive({
@@ -307,6 +306,50 @@ it("runs the agent's /thinking as /effort, which the console keeps, and offers o
     }),
   )
   await runCommand("/model sonnet")
+}
+
+it.each(["/compact", "Summarize this chat"])(
+  "offers API Retry only for ordinary text after stopping the agent on %s",
+  async (request) => {
+    // Given a stopped request that can be retried on the agent
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "API summary."),
+    ])
+    await openChatWithAgentCommands()
+    await sendMessage(request)
+    await waitFor(() =>
+      expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
+    )
+    await userEvent.click(getByHook("chat-stop-button"))
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled()
+
+    // When the user switches to an API model
+    await pickFromModelPicker("GPT 5 Mini")
+
+    // Then commands explain why Retry requires the agent, but text can be sent
+    if (request === "/compact") {
+      const retry = screen.getByRole("button", { name: "Retry" })
+      expect(retry).toBeDisabled()
+      expect(retry).toHaveAttribute(
+        "title",
+        "Select your agent before retrying this command.",
+      )
+      expect(server.requests).toHaveLength(0)
+    } else {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Retry with GPT 5 Mini via API" }),
+      )
+      expect(await screen.findByText("API summary.")).toBeVisible()
+      expect(server.requests.map(({ body }) => body.model)).toEqual([
+        "gpt-5-mini",
+      ])
+    }
+  },
+)
+
+it("runs the agent's /thinking as /effort, which the console keeps, and offers only /effort", async () => {
+  // Given the chat on an agent that lists its own /thinking command
+  await openChatWithAgentCommands()
   await waitFor(() =>
     expect(getByHook("chat-effort-picker")).toHaveAccessibleName(
       "Effort: Medium",
