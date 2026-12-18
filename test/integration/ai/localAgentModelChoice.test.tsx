@@ -21,6 +21,7 @@ import { useAIQuickActions } from "../../../src/hooks/useAIQuickActions"
 import { useMCPBridge } from "../../../src/providers/MCPBridgeProvider"
 import type { AiAssistantSettings } from "../../../src/providers/LocalStorageProvider/types"
 import type {
+  AgentCommand,
   AgentConfig,
   AgentConfigChoice,
   AgentPromptMessage,
@@ -308,9 +309,69 @@ const openChatWithAgentCommands = async () => {
   await runCommand("/model sonnet")
 }
 
-it.each(["/compact", "Summarize this chat"])(
-  "offers API Retry only for ordinary text after stopping the agent on %s",
-  async (request) => {
+// Another agent connects in place of the first, listing the given commands.
+const connectOtherAgent = async (commands: AgentCommand[]) => {
+  await userEvent.click(
+    screen.getByRole("button", { name: "Connect fake bridge" }),
+  )
+  await waitFor(() =>
+    expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+  )
+  act(() => {
+    win.__mcpFakeWS.helloAck({ agent: OTHER_AGENT })
+    win.__mcpFakeWS.receive({
+      v,
+      type: "agent_status",
+      state: "ready",
+      config: PI_CONFIG,
+      error: null,
+      commands,
+    })
+  })
+}
+
+const OTHER_AGENT = { id: "other-agent", label: "Other agent", cwd: "/tmp" }
+const COMPACT = PI_COMMANDS[0]
+
+// Where Retry sends a stopped request after the user changes the destination.
+// An agent's command goes only to an agent that lists it; text goes anywhere.
+it.each([
+  {
+    destination: "an API model",
+    request: "/compact",
+    retry: "Retry",
+    disabledReason: "Select your agent before retrying this command.",
+  },
+  {
+    destination: "an API model",
+    request: "Summarize this chat",
+    retry: "Retry with GPT 5 Mini via API",
+  },
+  {
+    destination: "an agent without the command",
+    request: "/compact",
+    retry: "Retry with Other agent",
+    disabledReason: "Other agent has no /compact command.",
+  },
+  {
+    destination: "an agent without the command",
+    request: "Summarize this chat",
+    retry: "Retry with Other agent",
+  },
+  {
+    destination: "an agent with the command",
+    request: "/compact",
+    retry: "Retry with Other agent",
+  },
+  { destination: "the same agent", request: "/compact", retry: "Retry" },
+  {
+    destination: "the same agent",
+    request: "Summarize this chat",
+    retry: "Retry",
+  },
+])(
+  "retries $request after stopping it and choosing $destination",
+  async ({ destination, request, retry, disabledReason }) => {
     // Given a stopped request that can be retried on the agent
     const server = chatServer("openai", [
       fixtures.createFinalResponse("openai", "API summary."),
@@ -321,28 +382,54 @@ it.each(["/compact", "Summarize this chat"])(
       expect(win.__mcpFakeWS.framesOfType("agent_prompt")).toHaveLength(1),
     )
     await userEvent.click(getByHook("chat-stop-button"))
+    const [{ conversationId, turnId }] =
+      win.__mcpFakeWS.framesOfType("agent_prompt")
+    act(() =>
+      win.__mcpFakeWS.receive({
+        v,
+        type: "agent_turn_end",
+        conversationId,
+        turnId,
+        result: { outcome: "completed", stopReason: "cancelled", usage: null },
+      }),
+    )
     expect(await screen.findByRole("button", { name: "Retry" })).toBeEnabled()
 
-    // When the user switches to an API model
-    await pickFromModelPicker("GPT 5 Mini")
+    // When the user chooses another destination
+    if (destination === "an API model") await pickFromModelPicker("GPT 5 Mini")
+    if (destination === "an agent without the command")
+      await connectOtherAgent([])
+    if (destination === "an agent with the command")
+      await connectOtherAgent([COMPACT])
+    const button = await screen.findByRole("button", { name: retry })
+    const agentSocket = win.__mcpFakeWS
+    const sentBefore = agentSocket.framesOfType("agent_prompt").length
 
-    // Then commands explain why Retry requires the agent, but text can be sent
-    if (request === "/compact") {
-      const retry = screen.getByRole("button", { name: "Retry" })
-      expect(retry).toBeDisabled()
-      expect(retry).toHaveAttribute(
-        "title",
-        "Select your agent before retrying this command.",
-      )
+    // Then a command explains why it cannot go there, and the rest retries
+    if (disabledReason) {
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("title", disabledReason)
+      await userEvent.click(button)
+      expect(agentSocket.framesOfType("agent_prompt")).toHaveLength(sentBefore)
       expect(server.requests).toHaveLength(0)
-    } else {
-      await userEvent.click(
-        screen.getByRole("button", { name: "Retry with GPT 5 Mini via API" }),
-      )
+    } else if (destination === "an API model") {
+      await userEvent.click(button)
       expect(await screen.findByText("API summary.")).toBeVisible()
       expect(server.requests.map(({ body }) => body.model)).toEqual([
         "gpt-5-mini",
       ])
+    } else {
+      await userEvent.click(button)
+      await waitFor(() =>
+        expect(agentSocket.framesOfType("agent_prompt")).toHaveLength(
+          sentBefore + 1,
+        ),
+      )
+      const sent = agentSocket.framesOfType("agent_prompt").at(-1)!.prompt
+      if (request === "/compact")
+        expect(sent).toEqual([{ type: "text", text: "/compact" }])
+      else expect(JSON.stringify(sent)).toContain(request)
+      expect(server.requests).toHaveLength(0)
     }
   },
 )

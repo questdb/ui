@@ -1,10 +1,15 @@
 import type { CommandNoteEntry } from "./CommandNote"
-import { isCurrentLocalAgentChannel } from "../../../utils/localAgent/localAgentChannel"
+import {
+  isCurrentLocalAgentChannel,
+  type LocalAgentSnapshot,
+} from "../../../utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../utils/localAgent/localAgentModel"
 import {
+  useLocalAgent,
   useLocalAgentChannel,
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
+import { availableCommands, parseCommand } from "./slashCommands"
 import { canReplayMessage } from "../../../utils/ai/historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
@@ -101,6 +106,26 @@ import {
   projectConversationTurns,
 } from "../../../utils/ai/turnView"
 import { runDetachedQuery } from "../../../utils/runDetachedQuery"
+
+// The command of an agent-command turn that the agent does not list, like
+// "/compact", or null. As in the composer, only a listed command reaches an
+// agent as one; an API model takes none.
+const unlistedAgentCommand = (
+  request: ConversationMessage,
+  agent: LocalAgentSnapshot | null,
+): string | null => {
+  if (!request.agentCommand) return null
+  const typed =
+    request.displayUserMessage ??
+    (typeof request.content === "string" ? request.content : "")
+  const commands = availableCommands(
+    agent?.commands ?? [],
+    true,
+    agent?.config ?? null,
+  )
+  if (parseCommand(typed, commands)?.command.source === "agent") return null
+  return typed.trim().split(/\s/)[0]
+}
 
 const CancelButton = styled(Button)`
   padding: 1.2rem 0.6rem;
@@ -270,6 +295,7 @@ const AIChatWindow: React.FC = () => {
     aiAssistantSettings,
   } = useAIStatus()
   const localAgentChannel = useLocalAgentChannel()
+  const localAgent = useLocalAgent()
   const runTurn = useConversationTurn()
   const questionDrafts = useRef<QuestionDrafts>(new WeakMap())
   const localAgentTransportReady = useLocalAgentTransportReady()
@@ -935,11 +961,17 @@ const AIChatWindow: React.FC = () => {
 
   const getRetryDisabledReason = (request: ConversationMessage) => {
     if (unavailableReason) return unavailableReason
-    if (currentModel === LOCAL_AGENT_MODEL) {
-      return localAgentTransportReady ? undefined : "Waiting for your agent"
-    }
-    if (request.agentCommand)
-      return "Select your agent before retrying this command."
+    const usesLocalAgent = currentModel === LOCAL_AGENT_MODEL
+    if (usesLocalAgent && !localAgentTransportReady)
+      return "Waiting for your agent"
+    const command = unlistedAgentCommand(
+      request,
+      usesLocalAgent ? localAgent : null,
+    )
+    if (!command) return
+    return usesLocalAgent
+      ? `${localAgent?.info.label ?? "Your agent"} has no ${command} command.`
+      : "Select your agent before retrying this command."
   }
 
   // An offline agent can leave an API model selected. Name a different
@@ -1010,7 +1042,8 @@ const AIChatWindow: React.FC = () => {
           (selection.channel === channel &&
             hasReadyLocalAgent(channel) &&
             queuedAgentModel(currentAgent, selection.settings) === agentModel &&
-            (!userMessage.images?.length || currentAgent?.acceptsImages)))
+            (!userMessage.images?.length || currentAgent?.acceptsImages) &&
+            !unlistedAgentCommand(userMessage, currentAgent)))
       )
     }
 
