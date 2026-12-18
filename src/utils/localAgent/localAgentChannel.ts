@@ -173,9 +173,10 @@ type PendingTurn = {
 // across reconnects, page reloads and bridge restarts. Its history marker
 // names that agent and workspace, not a channel: a prompt that skips history
 // the marker has seen continues the session, and a bridge whose session is
-// new asks for that history (needsHistory).
-const agentSessionMarkerOf = ({ id, label, cwd }: AgentInfo): string =>
-  `agent-session:${hashString(JSON.stringify([id, label, cwd]))}`
+// new asks for that history (needsHistory). The bridge keys the session by
+// agent ID, not its display name, so a renamed launcher keeps the marker.
+const agentSessionMarkerOf = ({ id, cwd }: AgentInfo): string =>
+  `agent-session:${hashString(JSON.stringify([id, cwd]))}`
 
 // The console side of one paired agent bridge. It runs turns, keeps the
 // agent's status and pending questions for the UI, and forwards preferences.

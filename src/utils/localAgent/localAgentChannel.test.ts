@@ -4,6 +4,7 @@ import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import type { ToolCallMessage } from "../mcp/types"
 import type {
   AgentInboundMessage,
+  AgentInfo,
   AgentOutboundMessage,
   AgentQuestionMessage,
 } from "./protocol"
@@ -19,7 +20,13 @@ vi.mock("../../modules/ConsoleEventTracker", () => ({
   trackEvent: () => Promise.resolve(),
 }))
 
-const connect = () => {
+const connect = (
+  info: AgentInfo = {
+    id: "claude",
+    label: "Claude Code",
+    cwd: "/tmp/workspace",
+  },
+) => {
   const sent: AgentInboundMessage[] = []
   let connected = true
   let deliver: (msg: AgentOutboundMessage) => void = () => undefined
@@ -43,7 +50,7 @@ const connect = () => {
   } as unknown as MCPBridgeClient
   const onNotebookRead = vi.fn()
   const channel = new LocalAgentChannel(client, {
-    info: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    info,
     onNotebookRead,
   })
   return {
@@ -89,6 +96,18 @@ it("identifies the registered channel by instance, not by agent name", () => {
     unregisterLocalAgentChannel(channel)
   }
   expect(isCurrentLocalAgentChannel(channel)).toBe(false)
+})
+
+it("keeps an agent's session across a renamed launcher, per agent and workspace", () => {
+  const launcher = { id: "custom-ab12cd34", label: "Analyst", cwd: "/work" }
+  const marker = (info: AgentInfo) => connect(info).channel.sessionId
+  // The bridge resumes the same session for a new --agent-name, so the
+  // console must not resend the history that session already has.
+  expect(marker({ ...launcher, label: "Reviewer" })).toBe(marker(launcher))
+  expect(marker({ ...launcher, cwd: "/other" })).not.toBe(marker(launcher))
+  expect(marker({ ...launcher, id: "custom-ef56ab78" })).not.toBe(
+    marker(launcher),
+  )
 })
 
 const question = (requestId: string): AgentQuestionMessage => ({
