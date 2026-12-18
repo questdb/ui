@@ -1117,54 +1117,116 @@ it("offers retry when a reconnect cannot resume the interrupted agent turn", asy
   expect(second.frames.map((frame) => frame.type)).not.toContain("agent_cancel")
 })
 
-it("resends seen history to a new channel advertising the same agent ID, but not on reconnect", async () => {
-  const { first, channel, reconnect, replace } = await openNotebookChat()
-  const question = "What is in the sample notebook?"
-  const reply = "There is a sample chart."
-  await sendMessage(question)
-  await waitFor(() => expect(first.prompts()).toHaveLength(1))
-  const [{ conversationId }] = first.prompts()
-  act(() => answer(first, reply))
-  await screen.findByText(reply)
-  await waitFor(async () => {
-    const messages = await aiConversationStore.getMessages(conversationId)
-    expect(
-      messages.find((message) => message.role === "assistant"),
-    ).toMatchObject({
-      localAgentSessionId: channel?.sessionId,
+// The bridge keeps a chat's agent session per agent and workspace, across a
+// reconnect and a page reload (a new channel, resumed: false). The agent
+// reads its earlier turns again only when its session is new, as its own;
+// an agent in another workspace gets them handed over.
+it.each([
+  {
+    pairing: "a reconnect",
+    agent: null,
+    continuesSession: true,
+    sessionLost: false,
+    header: null,
+  },
+  {
+    pairing: "a reload, with the agent session live",
+    agent: mockAgent,
+    continuesSession: true,
+    sessionLost: false,
+    header: null,
+  },
+  {
+    pairing: "a reload, after the bridge lost the agent session",
+    agent: mockAgent,
+    continuesSession: true,
+    sessionLost: true,
+    header: "Your earlier conversation in this chat, oldest first:",
+  },
+  {
+    pairing: "the same agent in another workspace",
+    agent: { ...mockAgent, cwd: "/tmp/other" },
+    continuesSession: undefined,
+    sessionLost: false,
+    header:
+      "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+  },
+])(
+  "sends the agent its earlier turns after $pairing only when its session lacks them",
+  async ({ agent, continuesSession, sessionLost, header }) => {
+    // Given a chat turn the agent answered
+    const { first, channel, reconnect, replace } = await openNotebookChat()
+    const question = "What is in the sample notebook?"
+    const reply = "There is a sample chart."
+    await sendMessage(question)
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const [{ conversationId }] = first.prompts()
+    act(() => answer(first, reply))
+    await screen.findByText(reply)
+    await waitFor(async () => {
+      const messages = await aiConversationStore.getMessages(conversationId)
+      expect(
+        messages.find((message) => message.role === "assistant"),
+      ).toMatchObject({ localAgentSessionId: channel?.sessionId })
     })
-  })
 
-  const reconnected = reconnect()
-  act(() => ack(reconnected, true))
-  expect(getLocalAgentChannel()).toBe(channel)
-  await sendMessage("Describe its axes.")
-  await waitFor(() => expect(reconnected.prompts()).toHaveLength(1))
-  expect(reconnected.prompts()[0].conversationId).toBe(conversationId)
-  const nextPrompt = reconnected.prompts()[0].prompt[0]
-  expect(nextPrompt?.type === "text" && nextPrompt.text).toContain(
-    "Describe its axes.",
-  )
-  expect(nextPrompt?.type === "text" && nextPrompt.text).not.toContain(
-    "<earlier_conversation>",
-  )
-  act(() => answer(reconnected, "It plots daily totals."))
-  await screen.findByText("It plots daily totals.")
+    // When the console pairs again and the user sends a follow-up
+    let socket: MemorySocket
+    if (agent) {
+      socket = await replace(agent)
+      expect(getLocalAgentChannel()).not.toBe(channel)
+    } else {
+      socket = reconnect()
+      act(() => ack(socket, true))
+      expect(getLocalAgentChannel()).toBe(channel)
+    }
+    await sendMessage("Describe its axes.")
+    await waitFor(() => expect(socket.prompts()).toHaveLength(1))
+    expect(socket.prompts()[0].conversationId).toBe(conversationId)
+    expect(socket.prompts()[0].continuesSession).toBe(continuesSession)
+    if (sessionLost) {
+      const { turnId } = socket.prompts()[0]
+      act(() =>
+        socket.receive({
+          v,
+          type: "agent_turn_end",
+          conversationId,
+          turnId,
+          result: {
+            outcome: "failed",
+            needsHistory: true,
+            error: "Session replaced.",
+          },
+        }),
+      )
+      await waitFor(() => expect(socket.prompts()).toHaveLength(2))
+      expect(socket.prompts()[1].continuesSession).toBeUndefined()
+    }
 
-  const replacement = await replace()
-  expect(getLocalAgentChannel()?.info.id).toBe(channel?.info.id)
-  expect(getLocalAgentChannel()?.sessionId).not.toBe(channel?.sessionId)
-  await sendMessage("Summarize the chart.")
-  await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
-  expect(replacement.prompts()[0].conversationId).toBe(conversationId)
-  const handoff = replacement.prompts()[0].prompt[0]
-  expect(handoff?.type === "text" && handoff.text).toContain(
-    `User: ${question}\nAssistant: ${reply}`,
-  )
-  act(() => answer(replacement, "The chart shows daily totals."))
-  await screen.findByText("The chart shows daily totals.")
-  expect(fetch).not.toHaveBeenCalled()
-})
+    // Then the prompt carries the earlier turns only for a session without
+    // them, under the header that names whose turns they were
+    const sent = promptText(socket.prompts().at(-1))
+    expect(sent).toMatch(/\n\nDescribe its axes\.$/)
+    expect(
+      sent.match(
+        /<earlier_conversation>[\s\S]*<\/earlier_conversation>/,
+      )?.[0] ?? null,
+    ).toBe(
+      header &&
+        [
+          "<earlier_conversation>",
+          header,
+          `User: ${question}`,
+          `Assistant: ${reply}`,
+          "There is no current canonical SQL query.",
+          "</earlier_conversation>",
+        ].join("\n"),
+    )
+    act(() => answer(socket, "It plots daily totals."))
+    await screen.findByText("It plots daily totals.")
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)
 
 // A message queued during an answer, then a full reconnect: the old channel
 // is gone for good, and the agent that answers is `agent`.

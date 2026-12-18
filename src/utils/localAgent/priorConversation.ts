@@ -93,9 +93,10 @@ const visibleText = (
 
 // A transcript covers everything since the session last saw the history,
 // except the turns addressed to the session: they are its own conversation,
-// and one the bridge refused is not sent again. A session is this channel's,
-// not another bridge's advertising the same agent ID. Legacy markers lack
-// that distinction and cannot suppress history.
+// and one the bridge refused is not sent again. A session is the agent's in
+// one workspace (LocalAgentChannel.sessionId); a bridge that lost it asks for
+// the restore transcript. Legacy markers never match and cannot suppress
+// history.
 // Apply the same permission filter as for a model, including summaries.
 export const priorConversationFor = (
   history: ConversationMessage[],
