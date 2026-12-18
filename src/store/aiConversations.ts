@@ -75,6 +75,7 @@ export const mergeMessages = (
   const original = byId(base)
   const proposed = byId(local)
   const latest = byId(saved)
+  let changed = false
   for (const id of new Set([...original.keys(), ...proposed.keys()])) {
     const before = original.get(id)
     const message = proposed.get(id)
@@ -106,16 +107,21 @@ export const mergeMessages = (
           change ?? current,
         )
       ) {
-        latest.delete(id)
+        if (latest.delete(id)) changed = true
         continue
       }
       throw new MessageConflictError(
         "The message was also changed in another tab.",
       )
     }
+    changed = true
     if (message) latest.set(id, message)
     else latest.delete(id)
   }
+
+  // A discarded delivery mark needs the saved transcript (including any
+  // compaction) for rebasing, but must not invalidate another drawer's Retry.
+  if (!changed) return saved
 
   // Keep saved turn order, then append new local turns. A continuation of an
   // existing question belongs at the end of its turn, not the end of the chat.
@@ -329,15 +335,16 @@ export const aiConversationStore = {
         // Check before replacing either the transcript or any of its side rows.
         const meta = await db.ai_conversations.get(conversationId)
         if (!meta) return
-        const next =
-          base && savedTranscripts.get(base)?.revision !== meta.messagesRevision
-            ? mergeMessages(
-                base,
-                messages,
-                await aiConversationStore.getMessages(conversationId),
-                messageId,
-              )
-            : messages
+        let next = messages
+        if (
+          base &&
+          savedTranscripts.get(base)?.revision !== meta.messagesRevision
+        ) {
+          const saved = await aiConversationStore.getMessages(conversationId)
+          next = mergeMessages(base, messages, saved, messageId)
+          if (next === saved && !options?.suggestionSQL)
+            return { next, written: [], revision: meta.messagesRevision }
+        }
         // Stage the transcript first. Only its winning writer may edit; a
         // refused edit aborts the transaction, leaving the suggestion pending.
         const written = await putMessages(conversationId, next)
@@ -355,12 +362,15 @@ export const aiConversationStore = {
             updatedAt: options.updatedAt,
           }),
         })
-        return { next, written }
+        return { next, written, revision }
       },
     )
     if (!result) return "deleted"
     markPayloadsStored(conversationId, result.written)
-    savedTranscripts.set(result.next, { conversationId, revision })
+    savedTranscripts.set(result.next, {
+      conversationId,
+      revision: result.revision,
+    })
     return result.next
   },
 

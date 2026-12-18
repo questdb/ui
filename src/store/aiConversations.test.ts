@@ -399,10 +399,21 @@ describe("aiConversationStore", () => {
       // When the late history mark races Retry
       if (first === "retry") {
         await retry()
-        await delivery()
+        const saved = await aiConversationStore.getMeta("chat")
+        const merged = await delivery()
+        expect(merged).toEqual(replacement)
+        expect(await aiConversationStore.getMeta("chat")).toEqual(saved)
+        // Retry checks the opened array's identity after refreshing the chat.
+        expect(
+          await aiConversationStore.openMessages("chat", replacement),
+        ).toBe(replacement)
       } else {
         await delivery()
+        const marked = await aiConversationStore.getMeta("chat")
         await retry()
+        expect(
+          (await aiConversationStore.getMeta("chat"))?.messagesRevision,
+        ).not.toBe(marked?.messagesRevision)
       }
 
       // Then neither drawer conflicts or restores the removed turn

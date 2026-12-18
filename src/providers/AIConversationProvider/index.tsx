@@ -645,21 +645,29 @@ export const AIConversationProvider: React.FC<{
       anchorMessageId: string,
       localAgentSessionId: string,
     ) => {
-      const mark = (messages: ConversationMessage[]) =>
-        messages.map((message) =>
-          message.id === anchorMessageId
-            ? { ...message, localAgentSessionId }
-            : message,
+      const mark = (messages: ConversationMessage[]) => {
+        const index = messages.findIndex(
+          (message) => message.id === anchorMessageId,
         )
+        // The chat was deleted, or Retry replaced the turn.
+        if (
+          index < 0 ||
+          messages[index].localAgentSessionId === localAgentSessionId
+        )
+          return messages
+        const marked = [...messages]
+        marked[index] = { ...messages[index], localAgentSessionId }
+        return marked
+      }
       if (conversationId === sessionRef.current?.id) {
         setActiveConversationMessages(mark)
         return
       }
       try {
         const saved = await aiConversationStore.openMessages(conversationId)
-        // The chat was deleted, or Retry replaced the turn.
-        if (!saved.some((message) => message.id === anchorMessageId)) return
-        await aiConversationStore.saveMessages(conversationId, mark(saved), {
+        const marked = mark(saved)
+        if (marked === saved) return
+        await aiConversationStore.saveMessages(conversationId, marked, {
           basedOn: saved,
         })
       } catch (e) {
