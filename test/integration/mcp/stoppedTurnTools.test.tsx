@@ -41,7 +41,10 @@ import { questClient } from "../../../src/utils/questdb/queryClient"
 import { db } from "../../../src/store/db"
 import { bridgeTools } from "../../../src/utils/tools/tools"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
-import { STATE_STALE_MESSAGE } from "../../../src/utils/notebooks/notebookToolMessages"
+import {
+  STATE_NOT_FETCHED_MESSAGE,
+  STATE_STALE_MESSAGE,
+} from "../../../src/utils/notebooks/notebookToolMessages"
 import {
   registerWorkspace,
   signalUserEdit,
@@ -562,14 +565,15 @@ it.each([
   },
 )
 
-// Starts a local-agent turn on conv-1 that the user can stop.
+// Starts a local-agent turn that the user can stop.
 const startStoppableTurn = (
   socket: MemorySocket,
   notebookRead: { bufferId: number; readSeq: number } | null = null,
+  conversationId = "conv-1",
 ) => {
   const stop = new AbortController()
   void getLocalAgentChannel()!.prompt({
-    conversationId: "conv-1",
+    conversationId,
     text: "work on the notebook",
     notebookRead,
     signal: stop.signal,
@@ -582,9 +586,13 @@ const startStoppableTurn = (
       activeSocket.receive({
         v,
         type: "agent_turn_end",
-        conversationId: "conv-1",
+        conversationId,
         turnId: prompt?.turnId,
-        result: { outcome: "completed", stopReason: "cancelled", usage: null },
+        result: {
+          outcome: "completed",
+          stopReason: stop.signal.aborted ? "cancelled" : "end_turn",
+          usage: null,
+        },
       })
     })
   // A stopped call sends no result. Wait for the dispatch itself to settle.
@@ -596,7 +604,7 @@ const startStoppableTurn = (
     act(async () => {
       const dispatch = vi.mocked(dispatchMCPTool)
       const next = dispatch.mock.calls.length
-      socket.receive(callOf(name, requestId, args))
+      socket.receive({ ...callOf(name, requestId, args), conversationId })
       const call = dispatch.mock.results[next]
       if (call?.type !== "return") throw new Error(`${name} did not dispatch`)
       await call.value
@@ -1003,6 +1011,58 @@ it.each(
     expect(
       socket.frames.filter((frame) => frame.type === "agent_cancel"),
     ).toHaveLength(focus ? 4 : 3)
+  },
+)
+
+it.each(["tool read", "late prompt acknowledgement"])(
+  "requires a fresh read before one chat can overwrite another chat's saved edit (%s)",
+  async (source) => {
+    // Given chat A read a background notebook before chat B edited it
+    const socket = await connectWithTab(backgroundNotebook)
+    const target = { buffer_id: backgroundNotebook.id }
+    const cell = { ...target, cell_id: "note" }
+    const saved = async () =>
+      (await db.buffers.get(target.buffer_id))?.notebookViewState?.cells[0]
+        .value
+    const first = startStoppableTurn(
+      socket,
+      source === "tool read"
+        ? null
+        : {
+            bufferId: target.buffer_id,
+            readSeq: getBufferActionSeq(target.buffer_id),
+          },
+    )
+    if (source === "tool read") {
+      await first.run("get_notebook_state", "read-a", target)
+      expect(resultOf(socket, "read-a")?.content[0].text).toContain("Keep")
+      first.end()
+    }
+    const other = startStoppableTurn(socket, null, "conv-2")
+    await other.run("get_notebook_state", "read-b", target)
+    await other.run("update_cell", "edit-b", { ...cell, value: "From B" })
+    expect(resultOf(socket, "edit-b")?.isError).toBe(false)
+    other.end()
+    if (source === "late prompt acknowledgement") first.end()
+
+    // When A resumes and tries to write from its earlier snapshot
+    const resumed = startStoppableTurn(socket)
+    await resumed.run("update_cell", "blind", { ...cell, value: "From A" })
+
+    // Then B's edit survives until A reads it, and A can keep editing this turn
+    expect(resultOf(socket, "blind")?.isError).toBe(true)
+    expect(resultOf(socket, "blind")?.content[0].text).toContain(
+      STATE_NOT_FETCHED_MESSAGE,
+    )
+    expect(await saved()).toBe("From B")
+    await resumed.run("get_notebook_state", "fresh", target)
+    expect(resultOf(socket, "fresh")?.content[0].text).toContain("From B")
+    for (const value of ["First change", "Second change"]) {
+      await resumed.run("update_cell", value, { ...cell, value })
+      expect(resultOf(socket, value)?.isError).toBe(false)
+      expect(await saved()).toBe(value)
+    }
+    resumed.end()
   },
 )
 

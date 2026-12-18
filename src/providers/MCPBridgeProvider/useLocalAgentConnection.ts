@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Permissions } from "../../utils/tools/permissions"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
-import {
-  createNotebookFreshness,
-  type NotebookFreshness,
-} from "../../utils/notebooks/notebookFreshness"
+import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
 import {
   LocalAgentChannel,
   type HistoryPermission,
@@ -36,7 +33,9 @@ export const useLocalAgentConnection = ({
   const [channel, setChannel] = useState<LocalAgentChannel | null>(null)
   // Each agent conversation reads and edits notebooks on its own, so each
   // gets its own freshness baseline.
-  const freshnessByConversation = useRef(new Map<string, NotebookFreshness>())
+  const freshnessByConversation = useRef(
+    new Map<string, ReturnType<typeof createNotebookFreshness>>(),
+  )
 
   const freshnessFor = useCallback((conversationId: string) => {
     const existing = freshnessByConversation.current.get(conversationId)
@@ -44,6 +43,12 @@ export const useLocalAgentConnection = ({
     const created = createNotebookFreshness()
     freshnessByConversation.current.set(conversationId, created)
     return created
+  }, [])
+
+  const onNotebookMutation = useCallback((writer: string, bufferId: number) => {
+    for (const [id, freshness] of freshnessByConversation.current) {
+      if (id !== writer) freshness.invalidate(bufferId)
+    }
   }, [])
 
   const attachClient = useCallback(
@@ -80,12 +85,16 @@ export const useLocalAgentConnection = ({
           canRead: () => getPermissions().read,
           canAccessSchema: () => getPermissions().grantSchemaAccess,
           hasSavedHistory,
-          onNotebookRead: (conversationId, { bufferId, readSeq }) => {
+          notebookGeneration: (id) => freshnessFor(id).generation(),
+          onNotebookRead: (
+            conversationId,
+            { bufferId, readSeq, generation },
+          ) => {
             // A tool can deliver a newer revision before the first turn update.
             const freshness = freshnessFor(conversationId)
             const previous = freshness.getReadSeq(bufferId)
             if (previous === undefined || previous < readSeq) {
-              freshness.recordRead(bufferId, readSeq)
+              freshness.recordRead(bufferId, readSeq, generation)
             }
           },
         })
@@ -121,5 +130,5 @@ export const useLocalAgentConnection = ({
     channel?.sendPreferences({ model, effort })
   }, [channel, model, effort])
 
-  return { channel, attachClient, freshnessFor }
+  return { channel, attachClient, freshnessFor, onNotebookMutation }
 }

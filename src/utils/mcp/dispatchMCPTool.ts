@@ -53,6 +53,7 @@ export type DispatchContext = {
   onNotebookTelemetry?: (payload: Record<string, unknown>) => void
   modelToolsClient: ModelToolsClient
   freshness: NotebookFreshness
+  onNotebookMutation?: (bufferId: number) => void
   metaToolContext: MetaToolContext
   permissions: PermissionsRefs
   validateSql: (sql: string) => Promise<ValidateQueryResult>
@@ -263,6 +264,7 @@ const dispatchInner = async (
     }
   }
 
+  let mutationTarget: number | null = null
   if (requiresFreshNotebookRead(call.name)) {
     const refuse = (message: string) => {
       if (ctx.setStatus && !ctx.signal?.aborted) {
@@ -270,9 +272,9 @@ const dispatchInner = async (
       }
       return errorPayload(message)
     }
-    const target = bufferIdOf(call.arguments)
-    if (target === null) return refuse(INVALID_BUFFER_ID_MESSAGE)
-    switch (ctx.freshness.assertFresh(target)) {
+    mutationTarget = bufferIdOf(call.arguments)
+    if (mutationTarget === null) return refuse(INVALID_BUFFER_ID_MESSAGE)
+    switch (ctx.freshness.assertFresh(mutationTarget)) {
       case "not_fetched":
         return refuse(STATE_NOT_FETCHED_MESSAGE)
       case "stale":
@@ -307,6 +309,10 @@ const dispatchInner = async (
       if (created !== null) {
         recordNotebookCreation(ctx.freshness, created, readGeneration)
       }
+    } else if (mutationTarget !== null) {
+      // A duplicate only reads its source. Other mutations change the target
+      // even if their result is never sent back to the agent.
+      ctx.onNotebookMutation?.(mutationTarget)
     }
   }
   return wrapDispatchToolOutput(out)
