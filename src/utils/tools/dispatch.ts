@@ -172,6 +172,7 @@ import {
   updateCellTransition,
   type ViewParts,
   type NotebookTransitionResult,
+  type RunCellSummary,
 } from "../notebooks/notebookController"
 import {
   loadNotebookResultStatusReader,
@@ -185,6 +186,18 @@ import {
   copyNotebookSnapshots,
   deleteCellSnapshot,
 } from "../../store/notebookResults"
+
+// A run whose result was not recorded because the notebook changed under it
+// was interrupted; it did not fail.
+const UNRECORDED_RUN_STEP: Record<
+  NonNullable<RunCellSummary["interruption"]>,
+  string
+> = {
+  cell_changed: "Result not recorded: the cell's SQL changed.",
+  user_changed: "Result not recorded: the notebook changed.",
+  mounted: "Result not recorded: the notebook was opened.",
+  agent_opened: "Result not recorded: the notebook was opened.",
+}
 
 // Runs a transition on the bound notebook (live or passive) — the one path
 // every mutation takes. The transition validates and throws typed errors
@@ -492,6 +505,11 @@ const dispatchToolInner = async (
             summary.queryCount === 0 && !summary.unverified
               ? "Cell run cancelled before it started."
               : "Cell run cancelled.",
+        })
+      } else if (!error && summary.interruption !== undefined) {
+        setStatus(AIOperationStatus.RunningCell, {
+          cellId,
+          cancelled: UNRECORDED_RUN_STEP[summary.interruption],
         })
       } else {
         setStatus(AIOperationStatus.RunningCell, {

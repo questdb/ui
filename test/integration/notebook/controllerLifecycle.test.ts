@@ -55,6 +55,12 @@ import {
   consoleRunVerdict,
   type ConsoleRunVerdict,
 } from "../../../src/utils/notebooks/runConsoleCells"
+import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
+import type {
+  ModelToolsClient,
+  StatusCallback,
+} from "../../../src/utils/ai/aiAssistant"
 
 const unrequested: CellResultStatusReader = () => "unrequested"
 
@@ -568,6 +574,8 @@ describe("createNotebookController — live runCell supersession", () => {
     reason: Partial<RunCellSummary>
     verdict: ConsoleRunVerdict
     executionOutcome?: NotebookExecutionOutcome
+    // How the agent's activity ends the run step of a run with a reason.
+    interrupted?: string
   }> = [
     {
       ending: "the gate denies it",
@@ -598,6 +606,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "cancelled" },
       verdict: "notRun",
       executionOutcome: "cancelled",
+      interrupted: "Cell run cancelled before it started.",
     },
     {
       ending: "a script the user started owns the cell",
@@ -610,6 +619,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "script_running" },
       verdict: "settled",
       executionOutcome: "cancelled",
+      interrupted: "Cell run cancelled before it started.",
     },
     {
       ending: "the user leaves the notebook while it runs",
@@ -617,6 +627,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_left" },
       verdict: "retry",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the agent switches to another tab while it runs",
@@ -624,6 +635,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "agent_switched" },
       verdict: "retry",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the notebook is closed while it runs",
@@ -631,6 +643,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_archived" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "the notebook is deleted while it runs",
@@ -638,6 +651,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "notebook_deleted" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "a newer run replaces it without naming a cause",
@@ -645,6 +659,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "superseded" },
       verdict: "settled",
       executionOutcome: "superseded",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "its result is cleared while it runs",
@@ -652,6 +667,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { cancelled: "result_cleared" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Cell run cancelled.",
     },
     {
       ending: "its SQL changes while it runs",
@@ -659,6 +675,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "its SQL changes before it starts",
@@ -671,6 +688,7 @@ describe("createNotebookController — live runCell supersession", () => {
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
       executionOutcome: "unverified",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "the SQL the agent read is no longer the cell's",
@@ -678,6 +696,7 @@ describe("createNotebookController — live runCell supersession", () => {
       sql: "SELECT stale",
       reason: { interruption: "cell_changed" },
       verdict: "notRun",
+      interrupted: "Result not recorded: the cell's SQL changed.",
     },
     {
       ending: "it records its result",
@@ -751,6 +770,50 @@ describe("createNotebookController — live runCell supersession", () => {
       // outcome
       expect(mcp.executionOutcome).toBe(executionOutcome)
       expect(notebookRunOutcome(outcome)).toBe(executionOutcome)
+    },
+  )
+
+  it.each(
+    LIVE_ENDINGS.filter(
+      ({ reason }) =>
+        reason.cancelled !== undefined || reason.interruption !== undefined,
+    ),
+  )(
+    "ends the agent's run step as interrupted, not failed, when $ending",
+    async ({ outcome, sql, interrupted }) => {
+      // Given the summary the open notebook's runner gives for a run ended
+      // this way
+      const snapshot = () => [cellWith(dmlResult(1))]
+      const summary = await createNotebookController(1, {
+        current: liveActions(snapshot, () => Promise.resolve(outcome)),
+      }).runCell(cellId, undefined, sql)
+      registerController(
+        makeController(1, {
+          readView: () => Promise.resolve({ cells: snapshot() }),
+          runCell: () => Promise.resolve(summary),
+        }),
+      )
+      const status = vi.fn<Parameters<StatusCallback>, void>()
+
+      // When the agent's run_cell reports it
+      await dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: cellId },
+        {} as ModelToolsClient,
+        status,
+        { grantSchemaAccess: true, read: true, write: true },
+        () => Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+      )
+
+      // Then the step names why the run was not recorded
+      expect(status.mock.calls.at(-1)).toEqual([
+        AIOperationStatus.RunningCell,
+        {
+          cellId,
+          callId: expect.any(String) as string,
+          cancelled: interrupted,
+        },
+      ])
     },
   )
 })
