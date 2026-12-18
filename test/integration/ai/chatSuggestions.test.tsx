@@ -228,54 +228,96 @@ it("saves Reject after another tab appends a turn but refuses a competing Accept
   expect(await messages()).toEqual(rejected)
 })
 
-it("preserves SQL literal whitespace in an accepted agent suggestion sent to an API model", async () => {
-  // Given a saved agent answer without an API tool-call transcript
-  const sql = "SELECT 'New  York' AS city"
-  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
-  editorAdapter.overrides = {
-    buffers: [buffer],
-    activeBuffer: buffer,
-    applyAISQLChange: ({ newSQL }) => {
-      buffer.value = newSQL
-      return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
-    },
-  }
-  const chat = await seedChat("Locations", {
-    bufferId: buffer.id,
-    queryKey: createQueryKey(buffer.value, 0),
-    currentSQL: buffer.value,
-    messages: [
-      {
-        id: "agent",
-        role: "assistant",
-        localAgentSessionId: "local",
-        content: "Here is the query.",
-        sql,
-        previousSQL: buffer.value,
-        timestamp: Date.now(),
+it.each(["send", "retry"])(
+  "preserves SQL literal whitespace in an accepted agent suggestion on API %s",
+  async (action) => {
+    // Given a saved agent answer without an API tool-call transcript
+    const sql = "SELECT 'New  York' AS city"
+    const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+    editorAdapter.overrides = {
+      buffers: [buffer],
+      activeBuffer: buffer,
+      applyAISQLChange: ({ newSQL }) => {
+        buffer.value = newSQL
+        return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
       },
-    ],
-  })
-  const server = chatServer("openai", [
-    fixtures.createFinalResponse("openai", "Noted."),
-  ])
-  renderChat("openai", undefined, settingsWithRead())
-  await openChat()
+    }
+    const question = "Use the same city"
+    const chat = await seedChat("Locations", {
+      bufferId: buffer.id,
+      queryKey: createQueryKey(buffer.value, 0),
+      currentSQL: buffer.value,
+      messages: [
+        {
+          id: "agent",
+          role: "assistant",
+          localAgentSessionId: "local",
+          content: "Here is the query.",
+          sql,
+          previousSQL: buffer.value,
+          timestamp: Date.now(),
+        },
+        ...(action === "retry"
+          ? [
+              {
+                id: "follow-up",
+                role: "user" as const,
+                content: question,
+                timestamp: Date.now(),
+              },
+              {
+                id: "failed",
+                role: "assistant" as const,
+                content: null,
+                error: "Agent unavailable",
+                timestamp: Date.now(),
+              },
+            ]
+          : []),
+      ],
+    })
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "Noted."),
+    ])
+    const view = renderChat("openai", undefined, settingsWithRead())
+    await openChat()
 
-  // When accepting and continuing with an API model
-  await finishTurn("Here is the query.")
-  await userEvent.click(getByHook("message-action-accept"))
-  await waitFor(() => expect(buffer.value).toContain("'New  York'"))
-  await sendMessage("Use the same city")
-  await waitFor(() => expect(server.requests).toHaveLength(1))
+    // When accepting and continuing with an API model
+    if (action === "retry") {
+      await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+      await userEvent.click(getByHook("message-action-apply"))
+    } else {
+      await finishTurn("Here is the query.")
+      await userEvent.click(getByHook("message-action-accept"))
+    }
+    await waitFor(() => expect(getByHook("diff-status-accepted")).toBeVisible())
+    expect(buffer.value).toContain("'New  York'")
+    const note = (await aiConversationStore.getMessages(chat.id)).find(
+      (m) => m.hideFromUI,
+    )
+    expect(note?.content).toContain("'New  York'")
+    if (action === "retry") await userEvent.click(getByHook("retry-button"))
+    else await sendMessage(question)
+    await waitFor(() => expect(server.requests).toHaveLength(1))
 
-  // Then both the decision note and the new prompt agree with the editor
-  const messages = await aiConversationStore.getMessages(chat.id)
-  expect(messages.find((m) => m.hideFromUI)?.content).toContain("'New  York'")
-  const input = JSON.stringify(server.requests[0].body)
-  expect(input).toContain("'New  York'")
-  expect(input).not.toContain("'New York'")
-})
+    // Then the decision precedes the request exactly once and survives reopening
+    const input = JSON.stringify(server.requests[0].body)
+    expect(input.split(sql)).toHaveLength(2)
+    expect(input.indexOf(sql)).toBeLessThan(input.indexOf(question))
+    expect(input).not.toContain("'New York'")
+    await waitFor(async () =>
+      expect(
+        (await aiConversationStore.getMessages(chat.id)).at(-1)?.content,
+      ).toBe("Noted."),
+    )
+    view.unmount()
+    db.close()
+    await db.open()
+    const messages = await aiConversationStore.openMessages(chat.id)
+    expect(messages.filter((m) => m.hideFromUI)).toEqual([note])
+    expect(messages.map((m) => m.id)).not.toContain("failed")
+  },
+)
 
 it("sends decisions created by Accept and Reject in later requests and persists those decisions", async () => {
   // Given

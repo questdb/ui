@@ -125,7 +125,7 @@ type AIConversationContextType = {
 
   addMessage: (
     message: ConversationMessage,
-    messageIdsToRemove?: string[],
+    messageIdsToRemove?: ReadonlySet<string>,
   ) => void
   removeMessages: (messageIdsToRemove: string[]) => void
   updateMessage: (
@@ -556,12 +556,15 @@ export const AIConversationProvider: React.FC<{
   )
 
   const addMessage = useCallback(
-    (message: ConversationMessage, messageIdsToRemove?: string[]) => {
+    (
+      message: ConversationMessage,
+      messageIdsToRemove?: ReadonlySet<string>,
+    ) => {
       setActiveConversationMessages((prev) => {
         let newMessages = [...prev]
         if (messageIdsToRemove) {
           newMessages = newMessages.filter(
-            (msg) => !messageIdsToRemove.includes(msg.id),
+            (msg) => !messageIdsToRemove.has(msg.id),
           )
         }
         // Keep the original message object so stored payloads can be reused.

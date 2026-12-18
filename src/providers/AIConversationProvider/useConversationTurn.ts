@@ -42,7 +42,7 @@ export type TurnRequest =
 
 type TurnOptions = {
   onUserMessageAccepted?: () => void
-  replaceOnRetry?: string[]
+  replaceOnRetry?: ReadonlySet<string>
 }
 
 // The composer, Retry and quick actions share one hand-off from a revocable
@@ -97,7 +97,7 @@ export const useConversationTurn = () => {
       if (!canDispatch()) return refused
 
       const history = replaceOnRetry
-        ? turn.messages.slice(0, -replaceOnRetry.length)
+        ? turn.messages.filter((message) => !replaceOnRetry.has(message.id))
         : turn.messages
       const prepared: AIFlowConfig =
         config.type === "chat"

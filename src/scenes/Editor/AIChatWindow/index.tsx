@@ -1088,9 +1088,12 @@ const AIChatWindow: React.FC = () => {
       if (!stillOwnsRetry()) return
       // Replace the failed turn only when its replacement is added. Until
       // then it may be the only record that a restored agent had Read.
-      const replacedIds = messages
-        .slice(userMessageIndex)
-        .map((message) => message.id)
+      // Hidden user notes can record decisions on earlier suggestions made
+      // after the failure. Only replace the question and its response records.
+      const replacedIds = new Set([userMessage.id])
+      for (const message of messages.slice(userMessageIndex + 1)) {
+        if (message.role !== "user") replacedIds.add(message.id)
+      }
       void runTurn(
         { ...config, canDispatch: () => !!stillOwnsRetry() },
         {
@@ -1105,7 +1108,7 @@ const AIChatWindow: React.FC = () => {
                 ...current,
                 [conversationId]: notes.map((note) =>
                   note.afterMessageId !== null &&
-                  replacedIds.includes(note.afterMessageId)
+                  replacedIds.has(note.afterMessageId)
                     ? { ...note, afterMessageId }
                     : note,
                 ),
