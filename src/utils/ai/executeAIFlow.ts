@@ -641,22 +641,26 @@ export async function executeAIFlow(
   } as const
 
   const isAgentCommand = isAgentCommandFlow(config)
-  const capturedDigest = isAgentCommand
-    ? undefined
-    : callbacks.captureUserActionDigest?.(conversationId)
-  const userMsg = buildUserMessage(
-    capturedDigest
-      ? {
-          ...config,
-          notebookContext: {
-            snapshot: null,
-            ...config.notebookContext,
-            digest: capturedDigest.digest,
-          },
-        }
-      : config,
-    canRead,
-  )
+  const captureDigest = () =>
+    isAgentCommand
+      ? undefined
+      : callbacks.captureUserActionDigest?.(conversationId)
+  const buildUserMessageWith = (digest: UserActionDigestCapture | undefined) =>
+    buildUserMessage(
+      digest
+        ? {
+            ...config,
+            notebookContext: {
+              snapshot: null,
+              ...config.notebookContext,
+              digest: digest.digest,
+            },
+          }
+        : config,
+      canRead,
+    )
+  let capturedDigest = captureDigest()
+  let userMsg = buildUserMessageWith(capturedDigest)
 
   if (useLastMessage && callbacks.getLastRoundMessages) {
     const { lastUserMessage, lastAssistantMessage } =
@@ -1258,18 +1262,15 @@ export async function executeAIFlow(
 
   let stoppedTranscript: Promise<void> | undefined
   let cancellationResult: AIFlowResult | undefined
-  // The agent can still run a stopped prompt, and the bridge then accepts it
-  // late (onPromptAccepted), so a stopped agent turn keeps its digest
-  // captured: the next prompt does not repeat what this one told.
-  const releaseDigest = () => {
-    if (!usesLocalAgent || !abortSignal?.aborted) capturedDigest?.finish(false)
-  }
   // Stop settles and saves the transcript at once, while this chat still owns
   // it: the next message can go out, or another chat open, while the stopped
   // provider call or bridge turn still winds down. Whatever that call still
   // reports is dropped (see ownsLiveFlow above).
   const stopTranscript = () => {
-    releaseDigest()
+    // The agent can still run a stopped prompt until it ends the turn, and
+    // the bridge then accepts it late (onPromptAccepted): its digest stays
+    // captured until the turn settles (finally below).
+    if (!usesLocalAgent) capturedDigest?.finish(false)
     cancellationResult = processResult({
       type: config.type,
       response: { type: "aborted", message: "" },
@@ -1289,6 +1290,25 @@ export async function executeAIFlow(
     if (abortSignal?.aborted) stopTranscript()
     else abortSignal?.addEventListener("abort", stopTranscript, { once: true })
     if (!usesLocalAgent) capturedDigest?.finish(true)
+    // An earlier prompt the user stopped may still tell the agent these
+    // actions. The channel sends this prompt only once the stopped turn
+    // settles, so this prompt tells what is left then: none of it if the
+    // agent ran the stopped prompt, all of it if it did not.
+    const earlierDigest = capturedDigest?.earlierFinished
+    if (usesLocalAgent && earlierDigest) {
+      await earlierDigest
+      if (!abortSignal?.aborted) {
+        capturedDigest?.finish(false)
+        capturedDigest = captureDigest()
+        const content = userMsg.content
+        userMsg = buildUserMessageWith(capturedDigest)
+        if (userMsg.content !== content) {
+          callbacks.updateMessage(conversationId, message.id, {
+            content: userMsg.content,
+          })
+        }
+      }
+    }
     const conversationHistory =
       config.type === "chat" ? config.conversationHistory : []
 
@@ -1388,7 +1408,7 @@ export async function executeAIFlow(
     return flowResult
   } finally {
     abortSignal?.removeEventListener("abort", stopTranscript)
-    releaseDigest()
+    capturedDigest?.finish(false)
     try {
       if (stoppedTranscript !== undefined) await stoppedTranscript
       else await finishTranscript()

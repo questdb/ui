@@ -206,58 +206,121 @@ describe("an agent prompt the user stops before the agent answers", () => {
       onNotebookRead: () => undefined,
     })
     registerLocalAgentChannel(channel)
-    // The agent ran the prompt to its end, or until it saw the cancel.
-    const end = (prompt: AgentPromptMessage, stopReason: string) =>
+    // The agent ran the prompt to its end, or until it saw the cancel. A
+    // prompt stopped during setup ends without being dispatched.
+    const end = (
+      prompt: AgentPromptMessage,
+      stopReason: string,
+      dispatched = true,
+    ) =>
       deliver({
         v: "0.6.0",
         type: "agent_turn_end",
         conversationId: prompt.conversationId,
         turnId: prompt.turnId,
-        result: { outcome: "completed", stopReason, usage: null },
+        result: {
+          outcome: "completed",
+          stopReason,
+          usage: null,
+          ...(!dispatched && { dispatched: false }),
+        },
       } as AgentOutboundMessage)
     const text = (prompt: AgentPromptMessage) =>
       prompt.prompt.map((block) => (block.type === "text" ? block.text : ""))
     return { prompts, end, text }
   }
 
-  it("does not repeat the actions it told once the agent runs it anyway", async () => {
-    // Given a cell edit the agent was not told about
-    const agent = connectAgent()
-    const actions = createUserActionDigestState()
-    actions.apply({ kind: "user_updated_cell", bufferId: 7, cellId: "cell-A" })
-    const { messages, callbacks } = conversation()
-    callbacks.captureUserActionDigest = () => actions.capture()
-    const send = (userMessage: string, abortSignal?: AbortSignal) =>
-      executeAIFlow(
-        createChatFlowConfig({
-          conversationId: "c1",
-          userMessage,
-          conversationHistory: [...messages],
-          isFirstMessage: false,
-          settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
-          localAgentChannel: channel,
-          questClient: {} as never,
-          hasSchemaAccess: true,
-          abortSignal,
-        }),
-        callbacks,
+  it.each([
+    {
+      agent: "ends it before the next prompt",
+      endsBeforeNext: true,
+      dispatched: true,
+      editAfterStop: false,
+      told: null,
+    },
+    {
+      agent: "ends it once the next prompt is written",
+      endsBeforeNext: false,
+      dispatched: true,
+      editAfterStop: false,
+      told: null,
+    },
+    {
+      agent: "ends it once the next prompt, written after an edit, is",
+      endsBeforeNext: false,
+      dispatched: true,
+      editAfterStop: true,
+      told: "cell-B",
+    },
+    {
+      agent: "never runs it, and ends it once the next prompt is written",
+      endsBeforeNext: false,
+      dispatched: false,
+      editAfterStop: false,
+      told: "cell-A",
+    },
+  ])(
+    "tells each action once when the agent $agent",
+    async ({ endsBeforeNext, dispatched, editAfterStop, told }) => {
+      // Given a cell edit the agent was not told about
+      const agent = connectAgent()
+      const actions = createUserActionDigestState()
+      actions.apply({
+        kind: "user_updated_cell",
+        bufferId: 7,
+        cellId: "cell-A",
+      })
+      const { messages, callbacks } = conversation()
+      callbacks.captureUserActionDigest = () => actions.capture()
+      const send = (userMessage: string, abortSignal?: AbortSignal) =>
+        executeAIFlow(
+          createChatFlowConfig({
+            conversationId: "c1",
+            userMessage,
+            conversationHistory: [...messages],
+            isFirstMessage: false,
+            settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+            localAgentChannel: channel,
+            questClient: {} as never,
+            hasSchemaAccess: true,
+            abortSignal,
+          }),
+          callbacks,
+        )
+      const abort = new AbortController()
+      const stopped = send("First", abort.signal)
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+
+      // When the user stops the prompt and sends the next one, and the agent
+      // ends the stopped prompt before or after that
+      abort.abort()
+      if (editAfterStop) {
+        actions.apply({
+          kind: "user_updated_cell",
+          bufferId: 7,
+          cellId: "cell-B",
+        })
+      }
+      if (endsBeforeNext) agent.end(agent.prompts[0], "cancelled", dispatched)
+      const next = send("Second")
+      if (!endsBeforeNext) agent.end(agent.prompts[0], "cancelled", dispatched)
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+      agent.end(agent.prompts[1], "end_turn")
+      await Promise.all([stopped, next])
+
+      // Then the next prompt tells only what the agent was not told, and the
+      // chat keeps the prompt the agent got
+      const nextPrompt = told
+        ? `<user_events since_last_turn="true">\n  edited: [${told}]\n</user_events>\n\nSecond`
+        : "Second"
+      expect(agent.text(agent.prompts[0]).join("")).toContain(
+        "edited: [cell-A]",
       )
-    const abort = new AbortController()
-    const stopped = send("First", abort.signal)
-    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
-
-    // When the user stops the prompt, the agent has run it and ends it
-    // cancelled, and the user sends the next one
-    abort.abort()
-    agent.end(agent.prompts[0], "cancelled")
-    await stopped
-    const next = send("Second")
-    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
-    agent.end(agent.prompts[1], "end_turn")
-    await next
-
-    // Then only the stopped prompt tells the agent about the edit
-    expect(agent.text(agent.prompts[0]).join("")).toContain("edited: [cell-A]")
-    expect(agent.text(agent.prompts[1])).toEqual(["Second"])
-  })
+      expect(agent.text(agent.prompts[1])).toEqual([nextPrompt])
+      expect(
+        messages.find((message) => message.displayUserMessage === "Second")
+          ?.content,
+      ).toBe(nextPrompt)
+    },
+  )
 })
