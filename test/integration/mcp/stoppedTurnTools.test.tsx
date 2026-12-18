@@ -13,7 +13,10 @@ import {
   gate,
   settingsWithRead,
 } from "../ai/support/chatHarness"
-import { executeAIFlow } from "../../../src/utils/ai/executeAIFlow"
+import {
+  buildUserMessage,
+  executeAIFlow,
+} from "../../../src/utils/ai/executeAIFlow"
 import Dexie from "dexie"
 import { EditorProvider } from "../../../src/providers/EditorProvider"
 import { NotebookWorkspaceBridge } from "../../../src/scenes/Editor/Notebook/NotebookWorkspaceBridge"
@@ -29,7 +32,10 @@ import {
   MCPBridgeProvider,
   useMCPBridge,
 } from "../../../src/providers/MCPBridgeProvider"
-import { getLocalAgentChannel } from "../../../src/utils/localAgent/localAgentChannel"
+import {
+  getLocalAgentChannel,
+  type NotebookRead,
+} from "../../../src/utils/localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../../../src/utils/localAgent/localAgentModel"
 import { writePermissions } from "../../../src/utils/mcp/mcpBridgeStorage"
 import { EXPECTED_MCP_VERSION as v } from "../../../src/utils/mcp/protocolVersion"
@@ -40,6 +46,7 @@ import {
 } from "../../../src/utils/notebooks/notebookController"
 import type { ViewParts } from "../../../src/utils/notebooks/notebookDexieView"
 import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
+import { notebookGeneration } from "../../../src/utils/notebooks/notebookFreshness"
 import {
   emitUserAction,
   getBufferActionSeq,
@@ -575,7 +582,7 @@ it.each([
 // Starts a local-agent turn that the user can stop.
 const startStoppableTurn = (
   socket: MemorySocket,
-  notebookRead: { bufferId: number; readSeq: number } | null = null,
+  notebookRead: NotebookRead | null = null,
   conversationId = "conv-1",
 ) => {
   const stop = new AbortController()
@@ -1021,9 +1028,47 @@ it.each(
   },
 )
 
+// What chat A saw of the notebook before chat B's edit, as AIChatWindow
+// prepares a prompt: the generation first, then the action seq and snapshot.
+const preparedNotebookRead = (notebook: typeof backgroundNotebook) =>
+  buildUserMessage(
+    {
+      type: "chat",
+      conversationId: "conv-1",
+      userMessage: "Tidy up the notebook",
+      conversationHistory: [],
+      isFirstMessage: false,
+      settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+      questClient,
+      hasSchemaAccess: true,
+      notebookContext: {
+        generation: notebookGeneration(),
+        readSeq: getBufferActionSeq(notebook.id),
+        snapshot: {
+          status: "ok",
+          buffer_id: notebook.id,
+          label: notebook.label,
+          layout_mode: "list",
+          maximized_cell_id: null,
+          notebook_mode: "edit",
+          fullscreen: false,
+          cells: [],
+        },
+      },
+    },
+    true,
+  ).notebookRead
+
 it.each(
-  ["tool read", "late prompt acknowledgement"].flatMap((source) =>
-    ["local", "API"].map((writer) => ({ source, writer })),
+  [
+    "tool read",
+    "late prompt acknowledgement",
+    "prompt prepared before the edit",
+  ].flatMap((source) =>
+    ["local", "API", "stopped local add_cell"].map((writer) => ({
+      source,
+      writer,
+    })),
   ),
 )(
   "requires a fresh read before one chat can overwrite another chat's saved edit ($source, $writer writer)",
@@ -1033,28 +1078,57 @@ it.each(
     const target = { buffer_id: backgroundNotebook.id }
     const cell = { ...target, cell_id: "note" }
     const saved = async () =>
-      (await db.buffers.get(target.buffer_id))?.notebookViewState?.cells[0]
-        .value
-    const first = startStoppableTurn(
-      socket,
-      source === "tool read"
+      (await db.buffers.get(target.buffer_id))?.notebookViewState?.cells.map(
+        (c) => c.value,
+      )
+    const prepared =
+      source === "prompt prepared before the edit"
+        ? preparedNotebookRead(backgroundNotebook)
+        : null
+    if (source === "prompt prepared before the edit")
+      expect(prepared).toMatchObject({ bufferId: target.buffer_id })
+    const first =
+      source === "prompt prepared before the edit"
         ? null
-        : {
-            bufferId: target.buffer_id,
-            readSeq: getBufferActionSeq(target.buffer_id),
-          },
-    )
-    if (source === "tool read") {
+        : startStoppableTurn(
+            socket,
+            source === "tool read"
+              ? null
+              : {
+                  bufferId: target.buffer_id,
+                  readSeq: getBufferActionSeq(target.buffer_id),
+                  generation: notebookGeneration(),
+                },
+          )
+    if (first && source === "tool read") {
       await first.run("get_notebook_state", "read-a", target)
       expect(resultOf(socket, "read-a")?.content[0].text).toContain("Keep")
       first.end()
     }
     const edit = { ...cell, value: "From B" }
+    const afterB =
+      writer === "stopped local add_cell" ? ["Keep", "From B"] : ["From B"]
     if (writer === "local") {
       const other = startStoppableTurn(socket, null, "conv-2")
       await other.run("get_notebook_state", "read-b", target)
       await other.run("update_cell", "edit-b", edit)
       expect(resultOf(socket, "edit-b")?.isError).toBe(false)
+      other.end()
+    } else if (writer === "stopped local add_cell") {
+      // The user stops B's turn once the added cell is saved, before its run.
+      const other = startStoppableTurn(socket, null, "conv-2")
+      await other.run("get_notebook_state", "read-b", target)
+      const off = onAgentEdit(other.stop)
+      try {
+        await other.run("add_cell", "add-b", {
+          ...target,
+          sql: "From B",
+          run: true,
+        })
+      } finally {
+        off()
+      }
+      expect(resultOf(socket, "add-b")).toBeUndefined()
       other.end()
     } else {
       const settings = settingsWithRead()
@@ -1088,25 +1162,29 @@ it.each(
       )
       expect(result).toMatchObject({ success: true })
     }
-    expect(await saved()).toBe("From B")
-    if (source === "late prompt acknowledgement") first.end()
+    expect(await saved()).toEqual(afterB)
+    if (source === "late prompt acknowledgement") first?.end()
+    if (prepared) startStoppableTurn(socket, prepared).end()
 
-    // When A resumes and tries to write from its earlier snapshot
+    // When A resumes and applies the notebook as it saw it
     const resumed = startStoppableTurn(socket)
-    await resumed.run("update_cell", "blind", { ...cell, value: "From A" })
+    await resumed.run("apply_notebook_state", "blind", {
+      ...target,
+      cells: [{ id: "note", value: "From A" }],
+    })
 
     // Then B's edit survives until A reads it, and A can keep editing this turn
     expect(resultOf(socket, "blind")?.isError).toBe(true)
     expect(resultOf(socket, "blind")?.content[0].text).toContain(
       STATE_NOT_FETCHED_MESSAGE,
     )
-    expect(await saved()).toBe("From B")
+    expect(await saved()).toEqual(afterB)
     await resumed.run("get_notebook_state", "fresh", target)
     expect(resultOf(socket, "fresh")?.content[0].text).toContain("From B")
     for (const value of ["First change", "Second change"]) {
       await resumed.run("update_cell", value, { ...cell, value })
       expect(resultOf(socket, value)?.isError).toBe(false)
-      expect(await saved()).toBe(value)
+      expect(await saved()).toEqual([value, ...afterB.slice(1)])
     }
     resumed.end()
   },

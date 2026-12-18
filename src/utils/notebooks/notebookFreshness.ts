@@ -4,26 +4,40 @@ import {
 } from "./notebookAIBridge"
 
 // A buffer's action seq advances only on user edits (see notebookAIBridge).
-// Each dispatcher owns its own read baselines. A local agent chat also loses
-// its baseline for a buffer when another chat writes to that buffer.
+// Agent edits and resets advance one generation clock shared by every
+// dispatcher. A read vouches for a buffer from the generation taken before
+// it began, until a writer other than the reader edits that buffer.
 
-// Only a local writer can keep a local chat's baseline. API models have
-// their own per-turn reads, even if the user switches models in one chat.
-type MutationListener = (bufferId: number, localWriter?: string) => void
-const mutationListeners = new Set<MutationListener>()
+// A writer is a local agent chat's conversation, or undefined for an API
+// model or an agent in MCP mode. Only a local writer keeps a local chat's
+// baseline: API models have their own per-turn reads, even if the user
+// switches models in one chat.
+let generation = 0
+const lastEditByWriter = new Map<number, Map<string | undefined, number>>()
 
-export const onNotebookMutation = (listener: MutationListener) => {
-  mutationListeners.add(listener)
-  return () => {
-    mutationListeners.delete(listener)
+export const notebookGeneration = (): number => generation
+
+export const signalNotebookMutation = (
+  bufferId: number,
+  localWriter?: string,
+): void => {
+  let writers = lastEditByWriter.get(bufferId)
+  if (!writers) {
+    writers = new Map()
+    lastEditByWriter.set(bufferId, writers)
   }
+  writers.set(localWriter, ++generation)
 }
 
-export const signalNotebookMutation: MutationListener = (
-  bufferId,
-  localWriter,
-) => {
-  for (const listener of mutationListeners) listener(bufferId, localWriter)
+const editedByOtherSince = (
+  bufferId: number,
+  reader: string | undefined,
+  since: number,
+): boolean => {
+  for (const [writer, at] of lastEditByWriter.get(bufferId) ?? []) {
+    if (writer !== reader && at > since) return true
+  }
+  return false
 }
 
 export class NotebookStateChangedError extends Error {}
@@ -52,38 +66,45 @@ export const recordNotebookCreation = (
   freshness.recordRead(bufferId, INITIAL_BUFFER_ACTION_SEQ, readAtGeneration)
 }
 
+// The read baselines of one reader: a local agent chat, an API model's turn,
+// or the agent in MCP mode. A read without a generation counts from now.
 export const createNotebookFreshness = (
   seed?: Iterable<readonly [number, number]>,
-): NotebookFreshness & { invalidate: (bufferId: number) => void } => {
-  const readSeq = new Map<number, number>(seed)
-  const invalidatedAt = new Map<number, number>()
-  let generation = 0
+  reader?: string,
+): NotebookFreshness => {
+  const reads = new Map<number, { seq: number; at: number }>()
+  for (const [bufferId, seq] of seed ?? []) {
+    reads.set(bufferId, { seq, at: generation })
+  }
   let resetAt = 0
+  const currentRead = (bufferId: number) => {
+    const read = reads.get(bufferId)
+    if (read && editedByOtherSince(bufferId, reader, read.at)) {
+      reads.delete(bufferId)
+      return undefined
+    }
+    return read
+  }
   return {
-    recordRead: (bufferId, seq, readAtGeneration) => {
+    recordRead: (bufferId, seq, readAtGeneration = generation) => {
+      // A read already in flight must not restore a dropped baseline.
       if (
-        readAtGeneration !== undefined &&
-        readAtGeneration < (invalidatedAt.get(bufferId) ?? resetAt)
+        readAtGeneration < resetAt ||
+        editedByOtherSince(bufferId, reader, readAtGeneration)
       ) {
         return
       }
-      readSeq.set(bufferId, seq)
+      reads.set(bufferId, { seq, at: readAtGeneration })
     },
-    getReadSeq: (bufferId) => readSeq.get(bufferId),
+    getReadSeq: (bufferId) => currentRead(bufferId)?.seq,
     assertFresh: (bufferId) => {
-      const baseline = readSeq.get(bufferId)
-      if (baseline === undefined) return "not_fetched"
-      return getBufferActionSeq(bufferId) === baseline ? "fresh" : "stale"
+      const read = currentRead(bufferId)
+      if (read === undefined) return "not_fetched"
+      return getBufferActionSeq(bufferId) === read.seq ? "fresh" : "stale"
     },
     generation: () => generation,
-    invalidate: (bufferId) => {
-      // A read already in flight must not restore the dropped baseline.
-      readSeq.delete(bufferId)
-      invalidatedAt.set(bufferId, ++generation)
-    },
     reset: () => {
-      readSeq.clear()
-      invalidatedAt.clear()
+      reads.clear()
       resetAt = ++generation
     },
   }

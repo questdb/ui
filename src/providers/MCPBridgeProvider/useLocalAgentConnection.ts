@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Permissions } from "../../utils/tools/permissions"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
-import {
-  createNotebookFreshness,
-  onNotebookMutation,
-} from "../../utils/notebooks/notebookFreshness"
+import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
 import {
   LocalAgentChannel,
   type HistoryPermission,
@@ -35,7 +32,7 @@ export const useLocalAgentConnection = ({
 }: LocalAgentConnectionOptions) => {
   const [channel, setChannel] = useState<LocalAgentChannel | null>(null)
   // Each agent conversation reads and edits notebooks on its own, so each
-  // gets its own freshness baseline.
+  // gets its own freshness baseline, which another writer's edit voids.
   const freshnessByConversation = useRef(
     new Map<string, ReturnType<typeof createNotebookFreshness>>(),
   )
@@ -43,20 +40,10 @@ export const useLocalAgentConnection = ({
   const freshnessFor = useCallback((conversationId: string) => {
     const existing = freshnessByConversation.current.get(conversationId)
     if (existing) return existing
-    const created = createNotebookFreshness()
+    const created = createNotebookFreshness(undefined, conversationId)
     freshnessByConversation.current.set(conversationId, created)
     return created
   }, [])
-
-  useEffect(
-    () =>
-      onNotebookMutation((bufferId, localWriter) => {
-        for (const [id, freshness] of freshnessByConversation.current) {
-          if (id !== localWriter) freshness.invalidate(bufferId)
-        }
-      }),
-    [],
-  )
 
   const attachClient = useCallback(
     (client: MCPBridgeClient) => {
@@ -92,7 +79,6 @@ export const useLocalAgentConnection = ({
           canRead: () => getPermissions().read,
           canAccessSchema: () => getPermissions().grantSchemaAccess,
           hasSavedHistory,
-          notebookGeneration: (id) => freshnessFor(id).generation(),
           onNotebookRead: (
             conversationId,
             { bufferId, readSeq, generation },

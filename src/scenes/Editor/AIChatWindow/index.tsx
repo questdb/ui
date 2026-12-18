@@ -89,6 +89,7 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import { notebookGeneration } from "../../../utils/notebooks/notebookFreshness"
 import { getAllModelOptions } from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
 import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
@@ -483,6 +484,9 @@ const AIChatWindow: React.FC = () => {
     ): Promise<NotebookFlowContext | undefined> => {
       const meta = getConversationMeta(conversationId)
       const bufferId = meta?.notebookBufferId
+      // Taken first, so an agent edit committed while the snapshot is read
+      // or the prompt waits keeps the snapshot from counting as a read.
+      const generation = notebookGeneration()
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
       const snapshot = bufferId
@@ -499,7 +503,7 @@ const AIChatWindow: React.FC = () => {
         : null
       const workspace = buildWorkspaceInfo(buffers, activeBuffer, bufferId)
       if (!snapshot && !workspace) return undefined
-      return { snapshot, workspace, readSeq }
+      return { snapshot, workspace, readSeq, generation }
     },
     [
       getConversationMeta,

@@ -144,6 +144,7 @@ import {
 import { toolArgumentsError } from "./toolArguments"
 import {
   captureReadSeq,
+  notebookGeneration,
   NotebookStateChangedError,
   recordNotebookCreation,
   signalNotebookMutation,
@@ -216,7 +217,7 @@ const requireUnchangedSince = (
   }
 }
 
-const runTransition = <T>(
+const commitTransition = <T>(
   bufferId: number,
   transition: (parts: ViewParts) => NotebookTransitionResult<T>,
   signal?: AbortSignal,
@@ -234,7 +235,7 @@ const runTransition = <T>(
     signal,
   )
 
-const runTransitionWithResultStatus = <T>(
+const commitTransitionWithResultStatus = <T>(
   bufferId: number,
   transition: (
     parts: ViewParts,
@@ -451,8 +452,42 @@ const dispatchToolInner = async (
   rawValidateSql: (sql: string) => Promise<ValidateQueryResult>,
   signal?: AbortSignal,
   toolContext?: ToolExecutionContext,
+  onCommitted: (bufferId: number) => void = () => undefined,
 ): Promise<DispatchOutput> => {
   const perms = resolvePermissions()
+  // A committed edit counts at once, even if the tool then fails, as
+  // add_cell does when its run is stopped after the cell is added.
+  const runTransition = async <T>(
+    bufferId: number,
+    transition: (parts: ViewParts) => NotebookTransitionResult<T>,
+    signal?: AbortSignal,
+    expectedActionSeq?: number,
+  ): Promise<T> => {
+    const result = await commitTransition(
+      bufferId,
+      transition,
+      signal,
+      expectedActionSeq,
+    )
+    onCommitted(bufferId)
+    return result
+  }
+  const runTransitionWithResultStatus = async <T>(
+    bufferId: number,
+    transition: (
+      parts: ViewParts,
+      resultStatusOf: CellResultStatusReader,
+    ) => NotebookTransitionResult<T>,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    const result = await commitTransitionWithResultStatus(
+      bufferId,
+      transition,
+      signal,
+    )
+    onCommitted(bufferId)
+    return result
+  }
   const requireCurrentRead = () => {
     if (perms.read && !resolvePermissions().read) {
       throw new NotebookToolError("validation", diagnosticForAgent(false, ""))
@@ -872,12 +907,17 @@ const dispatchToolInner = async (
       case "get_notebook_state": {
         const { buffer_id } = (input as { buffer_id: number }) || {}
         setStatus(AIOperationStatus.InspectingNotebook)
+        const generationBeforeRead = notebookGeneration()
         const seqBeforeRead = captureReadSeq(buffer_id)
         const res = await routeNotebookTool(() =>
           readNotebookState(buffer_id, perms.read),
         )
         if (!res.is_error) {
-          toolContext?.notebookFreshness?.recordRead(buffer_id, seqBeforeRead)
+          toolContext?.notebookFreshness?.recordRead(
+            buffer_id,
+            seqBeforeRead,
+            generationBeforeRead,
+          )
         }
         return res
       }
@@ -1886,6 +1926,16 @@ export const dispatchTool = async (
   }
   if (toolName === "validate_query")
     signal?.addEventListener("abort", stopValidation, { once: true })
+  // An edit counts even if its reply is withheld or cancelled. Duplicate
+  // only reads its source; it doesn't change that buffer.
+  const signalsEdit =
+    requiresFreshNotebookRead(toolName) && !createsNotebook(toolName)
+  let signaled = false
+  const onCommitted = (bufferId: number) => {
+    if (!signalsEdit) return
+    signaled = true
+    signalNotebookMutation(bufferId, localConversationId)
+  }
   let result: DispatchOutput
   try {
     result = await dispatchToolInner(
@@ -1897,17 +1947,13 @@ export const dispatchTool = async (
       validateSql,
       signal,
       toolContext,
+      onCommitted,
     )
   } finally {
     signal?.removeEventListener("abort", stopValidation)
   }
-  // A successful edit counts even if its reply is withheld or cancelled.
-  // Duplicate only reads its source; it doesn't change that buffer.
-  if (
-    !result.is_error &&
-    requiresFreshNotebookRead(toolName) &&
-    !createsNotebook(toolName)
-  ) {
+  // apply_notebook_state commits outside the transitions above.
+  if (signalsEdit && !signaled && !result.is_error) {
     const bufferId = notebookBufferIdOf(input)
     if (bufferId !== null) signalNotebookMutation(bufferId, localConversationId)
   }

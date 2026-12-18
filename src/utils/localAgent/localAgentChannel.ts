@@ -44,6 +44,8 @@ const CANCELLED: AgentTurnResult = {
   usage: null,
 }
 
+// A notebook snapshot in a prompt. Its generation, taken before the snapshot,
+// lets an edit another chat commits before the prompt is accepted void it.
 export type NotebookRead = {
   bufferId: number
   readSeq: number
@@ -115,7 +117,6 @@ export type LocalAgentChannelOptions = {
     conversationId: string,
     permission: HistoryPermission,
   ) => boolean
-  notebookGeneration?: (conversationId: string) => number
   onNotebookRead: (conversationId: string, read: NotebookRead) => void
 }
 
@@ -269,18 +270,6 @@ export class LocalAgentChannel {
     if (signal?.aborted) return Promise.resolve(CANCELLED)
     if (this.disposed) {
       return Promise.resolve(connectionLost(this.options.info.label))
-    }
-    // Another chat can edit the notebook before this snapshot is accepted,
-    // including while the prompt waits for a stopped turn.
-    if (
-      notebookRead &&
-      notebookRead.generation === undefined &&
-      this.options.notebookGeneration
-    ) {
-      notebookRead = {
-        ...notebookRead,
-        generation: this.options.notebookGeneration(conversationId),
-      }
     }
     const previous = this.turns.get(conversationId)
     if (previous) {

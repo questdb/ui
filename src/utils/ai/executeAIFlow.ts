@@ -74,6 +74,9 @@ export type NotebookFlowContext = {
   digest?: UserActionDigest
   workspace?: WorkspaceInfo
   readSeq?: number
+  // The notebook generation taken before readSeq and the snapshot: an agent
+  // edit committed after it voids the snapshot as a read.
+  generation?: number
 }
 
 const localAgentDisplayNameFor = (
@@ -89,7 +92,8 @@ const localAgentDisplayNameFor = (
 }
 
 // Per-turn freshness tracker for the flow. Seeded with the bound notebook's
-// action seq when the chat has an up-to-date snapshot; otherwise empty. Always
+// action seq when the chat has an up-to-date snapshot that no other writer
+// has edited since; otherwise empty. Always
 // a real tracker (never undefined) so a flow with no notebook context — a
 // Fix/Explain quick action, or a chat before any notebook is open — can still
 // record a read (get_notebook_state) and then mutate a notebook. An undefined
@@ -97,10 +101,11 @@ const localAgentDisplayNameFor = (
 // have nowhere to write, so the prescribed recovery could never take effect.
 export const buildNotebookFreshness = (
   read: NotebookRead | null,
-): NotebookFreshness =>
-  createNotebookFreshness(
-    read ? [[read.bufferId, read.readSeq] as const] : undefined,
-  )
+): NotebookFreshness => {
+  const freshness = createNotebookFreshness()
+  if (read) freshness.recordRead(read.bufferId, read.readSeq, read.generation)
+  return freshness
+}
 
 import type { WorkspaceInfo } from "./workspaceInfo"
 
@@ -328,7 +333,8 @@ export function buildUserMessage(
   }
   // Read may have changed during preparation. Only the snapshot in this
   // prompt can vouch for an edit, even when the workspace or digest remains.
-  const { snapshot, readSeq, digest, workspace } = config.notebookContext ?? {}
+  const { snapshot, readSeq, generation, digest, workspace } =
+    config.notebookContext ?? {}
   const included =
     snapshot?.status === "ok" && !canRead && !snapshot.read_withheld
       ? null
@@ -345,7 +351,11 @@ export function buildUserMessage(
     content: `${prefix}${msg.content}`,
     notebookRead:
       included?.status === "ok" && readSeq !== undefined
-        ? { bufferId: included.buffer_id, readSeq }
+        ? {
+            bufferId: included.buffer_id,
+            readSeq,
+            ...(generation !== undefined && { generation }),
+          }
         : null,
   }
 }
