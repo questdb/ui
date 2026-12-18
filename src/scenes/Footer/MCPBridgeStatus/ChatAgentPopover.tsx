@@ -188,7 +188,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
                 <strong>Could not connect to {agentLabel}</strong>
                 <span>
                   {lastError ??
-                    "It stopped responding. Try again, or run the connect command again in your terminal."}
+                    "It stopped responding. Run the connect command again in your terminal."}
                 </span>
               </StatusText>
             </StatusRow>
