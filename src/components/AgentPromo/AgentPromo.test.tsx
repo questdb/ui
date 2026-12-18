@@ -411,6 +411,31 @@ describe("the coding agent promo", () => {
     expectPreviewOnly("Codex")
   })
 
+  it("drops the copied check when another agent changes the command", () => {
+    // Given the Codex command was just copied
+    vi.useFakeTimers()
+    vi.stubGlobal("isSecureContext", true)
+    userEvent.setup() // Install the clipboard stub.
+    const writeText = vi.spyOn(navigator.clipboard, "writeText")
+    renderComponent(<AgentPromoModal />)
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }))
+    const copy = within(connectCommand()).getByRole("button")
+    fireEvent.click(copy)
+    expect(copy).toHaveAttribute("data-copied", "true")
+
+    // When Claude Code is chosen before the check would fade
+    advance(500)
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }))
+
+    // Then its command, which was not copied, shows no check
+    expect(connectCommand()).toHaveTextContent("--agent claude")
+    expect(writeText.mock.calls).toEqual([[`${genericCommand} --agent codex`]])
+    expect(copy).not.toHaveAttribute("data-copied")
+    expect(
+      connectCommand().querySelector("[data-copy-check]"),
+    ).not.toBeInTheDocument()
+  })
+
   it("offers the examples as buttons only when the demo fits", async () => {
     // Given a narrow screen and reduced motion
     const narrow = Object.assign(new EventTarget(), { matches: true })
