@@ -300,7 +300,7 @@ describe("priorConversationFor", () => {
     },
   )
 
-  it("carries bounded canonical SQL even when same-channel history has nothing to replay", () => {
+  it("carries the full canonical SQL even when same-channel history has nothing to replay", () => {
     const history = [
       message({
         role: "assistant",
@@ -317,7 +317,7 @@ describe("priorConversationFor", () => {
     const handoff = priorConversationFor(history, "session-a", fullAccess, sql)
     expect(handoff).not.toContain("<earlier_conversation>")
     expect(handoff).not.toContain("Applied a suggestion")
-    expect(handoff?.split("\n").at(-1)).toBe(`${sql.slice(0, 1_999)}…`)
+    expect(handoff?.split("\n").at(-1)).toBe(sql)
     expect(priorConversationFor(history, "session-a", fullAccess, "")).toBe(
       "There is no current canonical SQL query.",
     )

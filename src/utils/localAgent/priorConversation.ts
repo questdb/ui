@@ -149,8 +149,10 @@ export const priorConversationFor = (
       ? `Summary of older turns: ${truncate(withoutInlineImages(summary.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length)).trim(), MAX_TOTAL_CHARS / 2)}`
       : null
   const canonical = currentSQL?.trim()
+  // Never cut: the agent rewrites from this copy, and no tool returns the
+  // editor's text. A long query leaves less room for older messages.
   const current = canonical
-    ? `Current canonical SQL (use this version, not historical SQL above):\n${truncateWithin(canonical, MAX_MESSAGE_CHARS)}`
+    ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
     : canonical === ""
       ? "There is no current canonical SQL query."
       : null
