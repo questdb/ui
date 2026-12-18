@@ -9,7 +9,8 @@ import React, {
   useRef,
   useState,
 } from "react"
-import { useSettings } from "../../providers/SettingsProvider"
+import { useSettings } from "../../providers/SettingsProvider/context"
+import { hasPendingPair } from "../../utils/mcp/consumePendingPair"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
@@ -52,33 +53,38 @@ export const ReleaseIntroProvider = ({
   )
   const isAvailable = release !== null
 
-  const [isOpen, setIsOpen] = useState(false)
-  const [origin, setOrigin] = useState<LogoOrigin | undefined>(undefined)
-  const autoCheckedRef = useRef(false)
-
-  useEffect(() => {
-    if (autoCheckedRef.current) return
-    autoCheckedRef.current = true
-    if (!release) return
-    const seen = hasSeenReleaseIntro(release.storageKey)
+  // Decide before children mount so the agent promo sees the initial state.
+  const [autoIntro] = useState(() => {
     if (
-      shouldAutoShowReleaseIntro({
-        seen,
+      !release ||
+      !shouldAutoShowReleaseIntro({
+        seen: hasSeenReleaseIntro(release.storageKey),
         release,
         consoleConfig,
         previewOverride,
       })
     ) {
-      if (!previewOverride) {
-        markReleaseIntroSeen(release.storageKey)
-      }
-      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
-        release: release.storageKey,
-        trigger: previewOverride ? "preview" : "auto",
-      })
-      setIsOpen(true)
+      return null
     }
-  }, [consoleConfig, previewOverride, release])
+    return hasPendingPair() ? "skip" : "show"
+  })
+  const [isOpen, setIsOpen] = useState(autoIntro === "show")
+  const [origin, setOrigin] = useState<LogoOrigin | undefined>(undefined)
+  const autoCheckedRef = useRef(false)
+
+  useEffect(() => {
+    if (autoCheckedRef.current || !release || !autoIntro) return
+    autoCheckedRef.current = true
+    // Pairing uses up this release's first visit without recording an open.
+    if (!previewOverride) {
+      markReleaseIntroSeen(release.storageKey)
+    }
+    if (autoIntro === "skip") return
+    void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+      release: release.storageKey,
+      trigger: previewOverride ? "preview" : "auto",
+    })
+  }, [autoIntro, previewOverride, release])
 
   const openIntro = useCallback(
     (nextOrigin?: LogoOrigin) => {

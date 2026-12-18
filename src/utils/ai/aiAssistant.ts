@@ -1,5 +1,7 @@
+import { projectHistory } from "./historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { onAiAssistantSettingsChanged } from "../localStorage"
+import type { QuestionRecord } from "../localAgent/questionTranscript"
 import { readLiveAiAssistantSettings } from "./settings"
 import { Client } from "../questdb/client"
 import {
@@ -15,6 +17,7 @@ import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/t
 import { normalizeSql } from "../formatSql"
 import { AIOperationStatus, StatusArgs } from "../../providers/AIStatusProvider"
 import type {
+  ConversationCompaction,
   ConversationId,
   ConversationMessage,
 } from "../../providers/AIConversationProvider/types"
@@ -30,7 +33,11 @@ import {
 import type { AIProvider } from "./index"
 import type { ToolExecutionContext } from "./shared"
 import type { NotebookFreshness } from "../notebooks/notebookFreshness"
-import { getWorkspace, requireWorkspace } from "../notebooks/notebookAIBridge"
+import {
+  getWorkspace,
+  requireWorkspace,
+  type WorkspaceTabActions,
+} from "../notebooks/notebookAIBridge"
 import { NotebookToolError } from "../notebooks/notebookToolError"
 
 export type ActiveProviderSettings = {
@@ -55,13 +62,24 @@ export interface TokenUsage {
   outputTokens: number
 }
 
+// How full an agent's context is, in tokens, as the agent reports it.
+export type ContextUsage = {
+  used: number
+  size: number
+  // The agent session the counts belong to.
+  sessionId: string
+}
+
 export interface GeneratedSQL {
   sql: string | null
   explanation?: string
+  incomplete?: boolean
+  compaction?: ConversationCompaction
   tokenUsage?: TokenUsage
+  contextUsage?: ContextUsage
 }
 
-export interface ModelToolsClient {
+export interface ModelToolsClient extends WorkspaceTabActions {
   validateQuery: (query: string) => Promise<AiAssistantValidateQueryResult>
   // The AI-flavored `validateQuery` above lacks queryType needed to classify DDL/DML.
   validateSqlRaw: (query: string) => Promise<ValidateQueryResult>
@@ -82,14 +100,10 @@ export interface ModelToolsClient {
     bufferId: number,
     signal?: AbortSignal,
   ) => Promise<{ bufferId: number; label: string }>
-  archiveTab: (bufferId: number) => Promise<void>
-  restoreTab: (bufferId: number) => Promise<void>
-  activateTab: (bufferId: number) => Promise<void>
-  renameTab: (bufferId: number, label: string) => Promise<void>
-  deleteTab: (bufferId: number) => Promise<void>
   activateNotebook: (
     bufferId: number,
     cellToFocus: string | null | undefined,
+    signal?: AbortSignal,
   ) => Promise<boolean>
 }
 
@@ -109,9 +123,32 @@ export type StatusCallback = (
 ) => void
 
 export type StreamingCallback = {
-  onTextChunk: (chunk: string) => void
+  onTextChunk: (
+    chunk: string,
+    options?: {
+      startSection?: boolean
+      // The attempt this chunk replaces, for display only.
+      interrupted?: string
+      // Where the new section starts, accounting for any answered questions.
+      at?: number
+    },
+  ) => void
+  onQuestionRecord?: (
+    record: QuestionRecord,
+    getTranscript: () => string,
+  ) => void
+  onQuestionRetracted?: (
+    record: QuestionRecord,
+    // When more Markdown followed the record, its slices shift by this span.
+    removed?: { start: number; length: number },
+  ) => void
+  onNotice?: (
+    notice: import("../localAgent/noticeTranscript").NoticeRecord,
+  ) => void
   onThinkingChunk?: (chunk: string) => void
   onToolCall?: (call: { id: string; name: string; arguments: string }) => void
+  // The model has started a tool call; its arguments are still streaming.
+  onToolCallStart?: (name: string) => void
   onToolResult?: (result: {
     tool_call_id: string
     name: string
@@ -119,6 +156,8 @@ export type StreamingCallback = {
   }) => void
   onResponseStart?: () => void
   onBeforeStream?: () => void
+  // An agent reports how full its context is as it works.
+  onContextUsage?: (usage: ContextUsage) => void
 }
 
 export function isAiAssistantError(
@@ -272,35 +311,33 @@ export function createModelToolsClient(
       })
     },
 
-    async activateNotebook(bufferId, cellToFocus) {
-      const ws = getWorkspace()
-      if (!ws) {
-        throw new NotebookToolError(
-          "workspace_unavailable",
-          "Notebook workspace is not mounted.",
-        )
-      }
-      return ws.activateNotebook(bufferId, cellToFocus, "agent")
+    async activateNotebook(bufferId, cellToFocus, signal) {
+      return requireWorkspace().activateNotebook(
+        bufferId,
+        cellToFocus,
+        "agent",
+        signal ?? abortSignal,
+      )
     },
 
-    async archiveTab(bufferId) {
-      await requireWorkspace().archiveTab(bufferId)
+    async archiveTab(bufferId, signal) {
+      await requireWorkspace().archiveTab(bufferId, signal ?? abortSignal)
     },
 
-    async restoreTab(bufferId) {
-      await requireWorkspace().restoreTab(bufferId)
+    async restoreTab(bufferId, signal) {
+      await requireWorkspace().restoreTab(bufferId, signal ?? abortSignal)
     },
 
-    async activateTab(bufferId) {
-      await requireWorkspace().activateTab(bufferId)
+    async activateTab(bufferId, signal) {
+      await requireWorkspace().activateTab(bufferId, signal ?? abortSignal)
     },
 
-    async renameTab(bufferId, label) {
-      await requireWorkspace().renameTab(bufferId, label)
+    async renameTab(bufferId, label, signal) {
+      await requireWorkspace().renameTab(bufferId, label, signal ?? abortSignal)
     },
 
-    async deleteTab(bufferId) {
-      await requireWorkspace().deleteTab(bufferId)
+    async deleteTab(bufferId, signal) {
+      await requireWorkspace().deleteTab(bufferId, signal ?? abortSignal)
     },
   }
 }
@@ -423,6 +460,7 @@ export const continueConversation = async ({
   setStatus,
   abortSignal: callerSignal,
   canRead,
+  canAccessSchema,
   streaming,
   notebookFreshness,
 }: {
@@ -433,14 +471,11 @@ export const continueConversation = async ({
   setStatus: StatusCallback
   abortSignal?: AbortSignal
   canRead?: boolean
+  canAccessSchema?: boolean
   conversationId?: ConversationId
   streaming?: StreamingCallback
   notebookFreshness?: NotebookFreshness
-}): Promise<
-  (GeneratedSQL | AiAssistantAPIError) & {
-    compactedConversationHistory?: Array<ConversationMessage>
-  }
-> => {
+}): Promise<GeneratedSQL | AiAssistantAPIError> => {
   const isCustom = !BUILTIN_PROVIDERS[settings.provider]
   if ((!isCustom && !settings.apiKey) || !settings.model) {
     return {
@@ -454,10 +489,20 @@ export const continueConversation = async ({
     : { grantSchemaAccess: false, read: false, write: false }
   const initial = readLiveAiPermissions(configured, settings.provider)
   const turnRead = (canRead ?? configured.read) && initial.read
-  // If the caller built a privileged prompt and Read changed while it was
+  const turnSchema =
+    (canAccessSchema ?? true) &&
+    configured.grantSchemaAccess &&
+    initial.grantSchemaAccess
+  // If the caller built a privileged prompt and a grant changed while it was
   // preparing the turn, discard the prompt before any provider request.
   if (canRead === true && !turnRead) {
     return { type: "aborted", message: READ_CONTEXT_WITHHELD }
+  }
+  if (canAccessSchema && !turnSchema) {
+    return {
+      type: "aborted",
+      message: "Schema access changed. Retry the request.",
+    }
   }
   const aborter = new AbortController()
   const abortSignal = aborter.signal
@@ -467,18 +512,16 @@ export const continueConversation = async ({
   const resolvePermissions = () => {
     const live = readLiveAiPermissions(configured, settings.provider)
     if (turnRead && !live.read) aborter.abort(READ_CONTEXT_WITHHELD)
+    if (turnSchema && !live.grantSchemaAccess) aborter.abort()
     return {
-      grantSchemaAccess:
-        configured.grantSchemaAccess &&
-        initial.grantSchemaAccess &&
-        live.grantSchemaAccess,
+      grantSchemaAccess: turnSchema && live.grantSchemaAccess,
       read: turnRead && live.read,
       write: turnRead && configured.write && initial.write && live.write,
     }
   }
   const stopListening = onAiAssistantSettingsChanged(() => {
-    if (turnRead && !readLiveAiAssistantSettings())
-      aborter.abort(READ_CONTEXT_WITHHELD)
+    if ((turnRead || turnSchema) && !readLiveAiAssistantSettings())
+      aborter.abort()
     resolvePermissions()
   })
   try {
@@ -523,17 +566,18 @@ export const continueConversation = async ({
         })
 
         const visibleHistory = conversationHistory.filter((m) => !m.isCompacted)
-        const replayable = turnRead
-          ? visibleHistory
-          : visibleHistory.filter((m) => m.readAccess === "restricted")
-        const initialUserContent =
-          replayable.length !== visibleHistory.length
-            ? `${READ_CONTEXT_WITHHELD}
-
-${userMessage}`
-            : userMessage
+        const { messages: replayable, withheld } = projectHistory(
+          visibleHistory,
+          {
+            canRead: turnRead,
+            canAccessSchema: turnSchema,
+          },
+        )
+        const initialUserContent = withheld
+          ? `${withheld}\n\n${userMessage}`
+          : userMessage
         let workingConversationHistory = replayable
-        let compactedConversationHistory: ConversationMessage[] | undefined
+        let compaction: ConversationCompaction | undefined
 
         if (replayable.length > 0) {
           const compactionResult = await compactConversationIfNeeded(
@@ -572,13 +616,11 @@ ${userMessage}`
               role: "user",
               content: compactionResult.compactedMessage,
               readAccess: turnRead ? "granted" : "restricted",
+              schemaAccess: turnSchema ? "granted" : "restricted",
               hideFromUI: true,
               timestamp: Date.now(),
             }
-            compactedConversationHistory = [
-              ...replayable.map((m) => ({ ...m, isCompacted: true })),
-              summary,
-            ]
+            compaction = { sources: replayable, summary }
             workingConversationHistory = [summary]
             setStatus(AIOperationStatus.Processing)
           }
@@ -625,7 +667,7 @@ ${userMessage}`
           sql,
           explanation: result.explanation,
           tokenUsage: result.tokenUsage,
-          compactedConversationHistory,
+          compaction,
         }
       },
       provider,

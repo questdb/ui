@@ -646,7 +646,7 @@ export const runHeadlessCell = async (
       const startedByUser =
         gate?.kind === "autoRun" && gate.initiator === "user"
       if (!signal?.aborted && !startedByUser)
-        emitAgentEdit({ bufferId, cellId })
+        emitAgentEdit({ bufferId, cellId }, signal)
       return outcome.snapshotSaved
         ? summary
         : { ...summary, note: RESULT_NOT_SAVED_RUN_NOTE }

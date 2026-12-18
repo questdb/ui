@@ -1,4 +1,7 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
+import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
+import { withoutInlineImages } from "./inlineImages"
+import { INCOMPLETE_REPLY_NOTE } from "../localAgent/priorConversation"
 import { getSelectedModel } from "./index"
 import type { AIProvider, Message } from "./index"
 import { getMessageTextLength } from "./shared"
@@ -54,32 +57,44 @@ Format your response as:
 
 Keep total summary under 1000 words. Focus on SQL code (if any generated) and outcomes, not process details.`
 
-export function buildContinuationPrompt(summary: string): string {
-  return `## PREVIOUS CONVERSATION SUMMARY:
-
-${summary}
-
-
-**Continue helping the user from where we left off.**`
+// A local agent's suggestion lives on the reply, separate from its prose.
+// API turns already replay the query in their tool calls.
+const replyContent = (message: ConversationMessage): string | null => {
+  // The model sees placeholders; the summary's source is the actual reply.
+  const content = message.content && withoutInlineImages(message.content)
+  if (message.isAccepted || message.isRejected || message.tool_calls?.length) {
+    return content
+  }
+  const sql = message.sql?.trim()
+  if (!sql || content?.includes(sql.replace(/;$/, ""))) return content
+  return [content, `Suggested SQL:\n${sql}`].filter(Boolean).join("\n\n")
 }
 
-/** Convert ConversationMessage[] to Message[] for the provider (strip metadata). */
+const apiContent = (message: ConversationMessage): string | null => {
+  if (message.role !== "assistant") return message.content
+  const reply = replyContent(message)
+  return reply && message.incomplete
+    ? `${reply}\n\n${INCOMPLETE_REPLY_NOTE}`
+    : reply
+}
+
+/** Convert eligible history to provider messages without changing the saved transcript. */
 export function toApiMessages(messages: ConversationMessage[]): Message[] {
   return messages
+    .map((m): Message => {
+      const msg: Message = { role: m.role, content: apiContent(m) }
+      if (m.tool_calls) msg.tool_calls = m.tool_calls
+      if (m.reasoning?.content) msg.reasoning = m.reasoning
+      if (m.tool_call_id) msg.tool_call_id = m.tool_call_id
+      if (m.name) msg.name = m.name
+      return msg
+    })
     .filter((m) => {
       if (m.role === "tool") return true
       if (m.role === "assistant") {
         return m.content || m.tool_calls?.length || m.reasoning?.content
       }
       return typeof m.content === "string" && m.content.trim().length > 0
-    })
-    .map((m): Message => {
-      const msg: Message = { role: m.role, content: m.content }
-      if (m.tool_calls) msg.tool_calls = m.tool_calls
-      if (m.reasoning?.content) msg.reasoning = m.reasoning
-      if (m.tool_call_id) msg.tool_call_id = m.tool_call_id
-      if (m.name) msg.name = m.name
-      return msg
     })
 }
 
@@ -94,7 +109,7 @@ async function generateSummary(
     throw new Error("No model selected for summarization")
   }
 
-  const conversationText = middleMessages
+  const conversationText = toApiMessages(middleMessages)
     .map((m) => {
       if (m.role === "user") {
         return `USER: ${m.content ?? ""}`

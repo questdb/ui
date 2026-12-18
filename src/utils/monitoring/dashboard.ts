@@ -3,6 +3,7 @@ import { computeAgentCellGridH } from "../../scenes/Editor/Notebook/cellSizing"
 import { NOTEBOOK_ROW_CAP } from "../../scenes/Editor/Notebook/notebookUtils"
 import { tableTemplate } from "./tableTemplate"
 import { matviewTemplate } from "./matviewTemplate"
+import { maxOf } from "../values"
 import type {
   MonitoringKind,
   MonitoringRefreshSchedule,
@@ -109,7 +110,7 @@ export const buildMonitoringDashboard = ({
             ]
           : [],
       )
-      y += Math.max(...items.map((item) => item.h))
+      y += maxOf(items.map((item) => item.h))
       return items
     },
   )

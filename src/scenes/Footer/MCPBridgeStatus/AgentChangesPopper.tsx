@@ -57,6 +57,7 @@ const MODIFIERS = [{ name: "offset", options: { offset: [0, 8] } }]
 type Props = {
   open: boolean
   anchorEl: HTMLElement | null
+  messagePrefix: string
   label: string
   onView: () => void
   onDismiss: () => void
@@ -66,6 +67,7 @@ type Props = {
 export const AgentChangesPopper: React.FC<Props> = ({
   open,
   anchorEl,
+  messagePrefix,
   label,
   onView,
   onDismiss,
@@ -152,7 +154,7 @@ export const AgentChangesPopper: React.FC<Props> = ({
           >
             <InfoIcon size={18} weight="duotone" aria-hidden="true" />
             <Message>
-              New changes from the agent in <b>{label}</b>
+              {messagePrefix} <b>{label}</b>
             </Message>
             <ViewLink
               type="button"

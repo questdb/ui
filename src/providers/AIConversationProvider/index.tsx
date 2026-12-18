@@ -6,23 +6,30 @@ import React, {
   useMemo,
   useEffect,
   useRef,
-  type SetStateAction,
 } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
-import { aiConversationStore } from "../../store/aiConversations"
+import {
+  aiConversationStore,
+  type AppliedSuggestion,
+} from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
+import {
+  ConversationSession,
+  findUnchangedSuggestion,
+  type SuggestionDecision,
+} from "./conversationSession"
 import type {
+  ConversationCompaction,
   ConversationMessage,
   ChatWindowState,
   ConversationId,
   AIConversation,
-  UserActionDigest,
 } from "./types"
 import {
-  applyUserActionToDigest,
-  createEmptyDigest,
+  createUserActionDigestState,
   routesUserAction,
+  type UserActionDigestCapture,
 } from "./userActionDigest"
 import {
   on as onUserAction,
@@ -41,8 +48,6 @@ import { normalizeSql } from "../../utils/formatSql"
 import { useDispatch, useSelector } from "react-redux"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import { projectConversationTurns } from "../../utils/ai/turnView"
-import { toast } from "../../components/Toast"
 import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
 import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
 
@@ -57,6 +62,13 @@ type AIConversationContextType = {
   chatWindowState: ChatWindowState
   isLoadingMessages: boolean
   isStreaming: boolean
+  getChatDispatchState: (id: ConversationId) => {
+    owner: symbol
+    messages: ConversationMessage[]
+    session: ConversationSession
+    draft?: ConversationMeta
+  } | null
+  setHasPendingSubmission: (id: ConversationId, pending: boolean) => void
   setIsStreaming: (streaming: boolean) => void
   scrollToMessageId: string | null
   setScrollToMessageId: (messageId: string | null) => void
@@ -77,7 +89,7 @@ type AIConversationContextType = {
     queryKey?: QueryKey
     tableId?: number
     notebookBufferId?: number
-  }) => Promise<AIConversation>
+  }) => AIConversation
   findNotebookChat: (notebookBufferId: number) => ConversationMeta | undefined
   findOrCreateNotebookChat: (
     notebookBufferId: number,
@@ -87,12 +99,9 @@ type AIConversationContextType = {
     conversationId: ConversationId,
     notebookBufferId: number,
   ) => Promise<void>
-  readUserActionDigest: (
+  captureUserActionDigest: (
     conversationId: ConversationId,
-  ) => UserActionDigest | undefined
-  rotateUserActionDigest: (
-    conversationId: ConversationId,
-  ) => UserActionDigest | undefined
+  ) => UserActionDigestCapture | undefined
   handleGlyphClick: (options: {
     bufferId: number
     queryKey: QueryKey
@@ -115,8 +124,8 @@ type AIConversationContextType = {
   deleteConversation: (conversationId: ConversationId) => Promise<void>
 
   addMessage: (
-    message: Omit<ConversationMessage, "id"> & { id?: string },
-    messageIdsToRemove?: string[],
+    message: ConversationMessage,
+    messageIdsToRemove?: ReadonlySet<string>,
   ) => void
   removeMessages: (messageIdsToRemove: string[]) => void
   updateMessage: (
@@ -124,9 +133,15 @@ type AIConversationContextType = {
     messageId: string,
     updates: Partial<ConversationMessage>,
   ) => void
-  updateMessagesWithCompaction: (
-    newMessages: Array<ConversationMessage>,
-  ) => void
+  // The agent session has seen the history before this turn. The bridge may
+  // accept a stopped turn after the user left its chat: the mark then goes
+  // to the chat's saved transcript.
+  markHistorySeen: (
+    conversationId: ConversationId,
+    anchorMessageId: string,
+    localAgentSessionId: string,
+  ) => Promise<void>
+  updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
     conversationId: ConversationId,
     name: string,
@@ -141,14 +156,10 @@ type AIConversationContextType = {
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
-  persistFirstNotebookMessage: (
+  persistFirstMessage: (
     conversationId: ConversationId,
     message: ConversationMessage,
   ) => Promise<boolean>
-  getLastRoundMessages: (conversationId: ConversationId) => Promise<{
-    lastUserMessage?: ConversationMessage
-    lastAssistantMessage?: ConversationMessage
-  }>
 }
 
 const AIConversationContext = createContext<
@@ -213,18 +224,32 @@ export const AIConversationProvider: React.FC<{
     null,
   )
 
-  const conversationMetas = useMemo(
-    () => new Map(conversationMetasArray?.map((m) => [m.id, m]) ?? []),
-    [conversationMetasArray],
+  // Empty drafts belong only to this drawer. Keep a just-published draft
+  // visible until the live query takes over, without ever publishing it twice.
+  const [drafts, setDrafts] = useState(
+    new Map<ConversationId, ConversationMeta>(),
   )
+  const draftsRef = useRef(drafts)
+  const setDraft = useCallback(
+    (id: ConversationId, meta?: ConversationMeta) => {
+      const next = new Map(draftsRef.current)
+      if (meta) next.set(id, meta)
+      else next.delete(id)
+      draftsRef.current = next
+      setDrafts(next)
+    },
+    [],
+  )
+  const conversationMetas = useMemo(() => {
+    const all = new Map(drafts)
+    for (const meta of conversationMetasArray ?? []) all.set(meta.id, meta)
+    return all
+  }, [conversationMetasArray, drafts])
 
-  const userActionDigestsRef = useRef<Map<ConversationId, UserActionDigest>>(
-    new Map(),
+  const userActionDigestsRef = useRef(
+    new Map<ConversationId, ReturnType<typeof createUserActionDigestState>>(),
   )
   const conversationMetasRef = useRef(conversationMetas)
-  useEffect(() => {
-    conversationMetasRef.current = conversationMetas
-  }, [conversationMetas])
 
   useEffect(() => {
     const cleanupUserActionListener = onUserAction(
@@ -234,10 +259,10 @@ export const AIConversationProvider: React.FC<{
           if (!routesUserAction(meta, evt)) continue
           let digest = userActionDigestsRef.current.get(meta.id)
           if (!digest) {
-            digest = createEmptyDigest()
+            digest = createUserActionDigestState()
             userActionDigestsRef.current.set(meta.id, digest)
           }
-          applyUserActionToDigest(digest, evt)
+          digest.apply(evt)
         }
       },
     )
@@ -247,34 +272,32 @@ export const AIConversationProvider: React.FC<{
   const [activeConversationMessages, setActiveConversationMessagesState] =
     useState<ConversationMessage[]>([])
 
-  // Flows persist the messages right after updating them, before React has
-  // rendered the update, so the ref advances with every update itself.
-  const activeConversationMessagesRef = useRef<ConversationMessage[]>([])
+  const sessionRef = useRef<ConversationSession | null>(null)
   const setActiveConversationMessages = useCallback(
-    (update: SetStateAction<ConversationMessage[]>) => {
-      const next =
-        typeof update === "function"
-          ? update(activeConversationMessagesRef.current)
-          : update
-      activeConversationMessagesRef.current = next
-      setActiveConversationMessagesState(next)
+    (update: (messages: ConversationMessage[]) => ConversationMessage[]) =>
+      sessionRef.current?.edit(update),
+    [],
+  )
+  const showConversationMessages = useCallback(
+    (id: ConversationId | null, messages: ConversationMessage[]) => {
+      const session: ConversationSession | null = id
+        ? new ConversationSession(id, messages, (next) => {
+            if (sessionRef.current === session)
+              setActiveConversationMessagesState(next)
+          })
+        : null
+      sessionRef.current = session
+      setActiveConversationMessagesState(messages)
     },
     [],
   )
-  // The conversation the messages belong to. It changes together with the
-  // messages, so a flow still finishing in another chat never saves the
-  // messages of the chat the user has switched to.
-  const activeMessagesConversationIdRef = useRef<ConversationId | null>(null)
-  const showConversationMessages = useCallback(
-    (
-      conversationId: ConversationId | null,
-      messages: ConversationMessage[],
-    ) => {
-      activeMessagesConversationIdRef.current = conversationId
-      setActiveConversationMessages(messages)
-    },
-    [setActiveConversationMessages],
-  )
+  useEffect(() => {
+    if (!conversationMetasArray) return
+    const stored = new Set(conversationMetasArray.map((meta) => meta.id))
+    for (const id of draftsRef.current.keys()) {
+      if (stored.has(id)) setDraft(id)
+    }
+  }, [conversationMetasArray, setDraft])
   const renamedChatsRef = useRef<Set<ConversationId>>(new Set())
 
   const [isLoadingMessages, setIsLoadingMessages] = useState(false)
@@ -291,78 +314,86 @@ export const AIConversationProvider: React.FC<{
 
   const activeConversationId = chatWindowState.activeConversationId
 
+  useEffect(() => {
+    const previous = conversationMetasRef.current
+    conversationMetasRef.current = conversationMetas
+    const session = sessionRef.current
+    if (
+      !session ||
+      !previous.has(session.id) ||
+      conversationMetas.has(session.id)
+    )
+      return
+
+    // An explicit deletion in another tab must also release Stop and the
+    // toolbar. Never interpret a stale drawer's local edits as a new chat.
+    session.invalidate()
+    userActionDigestsRef.current.delete(session.id)
+    renamedChatsRef.current.delete(session.id)
+    if (activeSidebar?.type === "aiChat" && !chatWindowState.isHistoryOpen) {
+      dispatch(actions.console.closeSidebar())
+    }
+  }, [
+    conversationMetas,
+    activeSidebar,
+    chatWindowState.isHistoryOpen,
+    dispatch,
+  ])
+
   const isOpeningChatWindowRef = useRef(false)
-
-  const persistMessages = useCallback(
-    async (conversationId: ConversationId, updateTimestamp: boolean = true) => {
-      if (conversationId !== activeMessagesConversationIdRef.current) {
-        return
-      }
-      try {
-        await aiConversationStore.saveMessages(
-          conversationId,
-          activeConversationMessagesRef.current,
-          updateTimestamp ? { updatedAt: Date.now() } : undefined,
-        )
-      } catch (e) {
-        console.error("Failed to persist messages:", e)
-        toast.error("Failed to save conversation")
-      }
+  const pendingSubmissions = useRef(new Set<ConversationId>())
+  const setHasPendingSubmission = useCallback(
+    (id: ConversationId, pending: boolean) => {
+      if (pending) pendingSubmissions.current.add(id)
+      else pendingSubmissions.current.delete(id)
     },
     [],
   )
+  const getChatDispatchState = useCallback((id: ConversationId) => {
+    const session = sessionRef.current
+    if (isOpeningChatWindowRef.current || session?.id !== id) return null
+    const draft = draftsRef.current.get(id)
+    return {
+      owner: session.owner,
+      session,
+      messages: session.messages,
+      draft: draft?.hasMessages ? undefined : draft,
+    }
+  }, [])
 
-  const persistFirstNotebookMessage = useCallback(
-    async (conversationId: ConversationId, message: ConversationMessage) => {
-      if (conversationId !== activeMessagesConversationIdRef.current)
-        return false
-      try {
-        const saved = await aiConversationStore.saveFirstNotebookMessage(
-          conversationId,
-          message,
-        )
-        return (
-          saved && conversationId === activeMessagesConversationIdRef.current
-        )
-      } catch {
-        toast.error("Failed to save conversation")
-        return false
-      }
-    },
-    [],
-  )
-
-  const getLastRoundMessages = useCallback(
+  const saveTranscript = useCallback(
     async (
-      conversationId: ConversationId,
-    ): Promise<{
-      lastUserMessage?: ConversationMessage
-      lastAssistantMessage?: ConversationMessage
-    }> => {
-      const messages = await aiConversationStore.getMessages(conversationId)
-      const { visibleEntries, previousVisibleUserByAnchorIndex } =
-        projectConversationTurns(messages)
-      const lastEntry = visibleEntries[visibleEntries.length - 1]
-      const lastAssistantMessage =
-        lastEntry?.type === "assistantTurn"
-          ? lastEntry.anchorMessage
-          : undefined
-
-      let lastUserMessage: ConversationMessage | undefined
-      if (lastEntry?.type === "assistantTurn") {
-        lastUserMessage = previousVisibleUserByAnchorIndex.get(
-          lastEntry.anchorIndex,
-        )
-      } else if (lastEntry?.type === "user") {
-        lastUserMessage = lastEntry.message
-      }
-
-      return {
-        lastUserMessage,
-        lastAssistantMessage,
-      }
+      id: ConversationId,
+      updateTimestamp: boolean,
+      decision?: SuggestionDecision,
+    ) => {
+      const session = sessionRef.current
+      if (session?.id !== id) return false
+      const result = await session.commit(updateTimestamp, decision)
+      // A chat can always be left: a failed save has told the user and shows
+      // the saved copy. Only a saved SQL decision is applied.
+      return result === "saved" || !decision
     },
     [],
+  )
+  const persistMessages = useCallback(
+    async (id: ConversationId) => {
+      await saveTranscript(id, true)
+    },
+    [saveTranscript],
+  )
+  const persistFirstMessage = useCallback(
+    async (id: ConversationId, message: ConversationMessage) => {
+      const session = sessionRef.current
+      if (session?.id !== id) return false
+      const draft = draftsRef.current.get(id)
+      if (draft?.hasMessages || !(await session.saveFirst(message, draft)))
+        return false
+      if (draft && draftsRef.current.has(id))
+        setDraft(id, { ...draft, hasMessages: true })
+      return session === sessionRef.current
+    },
+    [setDraft],
   )
 
   const getConversationMeta = useCallback(
@@ -418,19 +449,19 @@ export const AIConversationProvider: React.FC<{
       return (
         meta.hasMessages ||
         (chatWindowState.activeConversationId === meta.id &&
-          activeConversationMessagesRef.current.length > 0)
+          (sessionRef.current?.messages.length ?? 0) > 0)
       )
     },
     [findConversationByQuery, activeConversationId],
   )
 
   const createConversation = useCallback(
-    async (options: {
+    (options: {
       bufferId?: number
       queryKey?: QueryKey
       tableId?: number
       notebookBufferId?: number
-    }): Promise<AIConversation> => {
+    }): AIConversation => {
       const id = crypto.randomUUID()
       const { queryText } = getQueryInfoFromKey(options.queryKey)
       const meta: ConversationMeta = {
@@ -445,11 +476,10 @@ export const AIConversationProvider: React.FC<{
         hasMessages: false,
       }
 
-      await aiConversationStore.saveMeta(meta)
-
+      setDraft(id, meta)
       return { ...meta, messages: [] }
     },
-    [],
+    [setDraft],
   )
 
   const findNotebookChat = useCallback(
@@ -476,61 +506,11 @@ export const AIConversationProvider: React.FC<{
     [findNotebookChat, createConversation],
   )
 
-  const bindConversationToNotebook = useCallback(
-    async (
-      conversationId: ConversationId,
-      notebookBufferId: number,
-    ): Promise<void> => {
-      // Fall back to Dexie when ref hasn't picked up a freshly-created meta yet — otherwise bind silently no-ops.
-      const meta =
-        conversationMetasRef.current.get(conversationId) ??
-        (await aiConversationStore.getMeta(conversationId))
-      if (!meta) return
-      if (meta.notebookBufferId !== undefined) return
-      await aiConversationStore.updateMeta(conversationId, {
-        notebookBufferId,
-      })
-    },
-    [],
-  )
+  const { bindConversationToNotebook } = aiConversationStore
 
-  const readUserActionDigest = useCallback(
-    (conversationId: ConversationId): UserActionDigest | undefined =>
-      userActionDigestsRef.current.get(conversationId),
-    [],
-  )
-
-  const rotateUserActionDigest = useCallback(
-    (conversationId: ConversationId): UserActionDigest | undefined => {
-      const current = userActionDigestsRef.current.get(conversationId)
-      if (!current) return undefined
-      userActionDigestsRef.current.set(conversationId, createEmptyDigest())
-      return current
-    },
-    [],
-  )
-
-  const acceptSuggestionChanges = useCallback(
-    async (
-      conversationId: ConversationId,
-      messageId: string,
-      updates: {
-        bufferId?: number
-        queryKey: QueryKey
-        currentSQL: string
-      },
-    ): Promise<void> => {
-      await aiConversationStore.updateMeta(conversationId, {
-        ...updates,
-        updatedAt: Date.now(),
-      })
-
-      setActiveConversationMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === messageId ? { ...msg, isAccepted: true } : msg,
-        ),
-      )
-    },
+  const captureUserActionDigest = useCallback(
+    (conversationId: ConversationId) =>
+      userActionDigestsRef.current.get(conversationId)?.capture(),
     [],
   )
 
@@ -560,33 +540,33 @@ export const AIConversationProvider: React.FC<{
       if (shiftedQueryKeys) {
         await db.transaction("rw", db.ai_conversations, async () => {
           for (const [id, queryKey] of Object.entries(conversationsToShift)) {
-            await db.ai_conversations.update(id, { queryKey })
+            const draft = draftsRef.current.get(id)
+            if (draft && !draft.hasMessages)
+              setDraft(id, { ...draft, queryKey })
+            else await db.ai_conversations.update(id, { queryKey })
           }
         })
       }
 
       return shiftedQueryKeys
     },
-    [conversationMetas],
+    [conversationMetas, setDraft],
   )
 
   const addMessage = useCallback(
     (
-      message: Omit<ConversationMessage, "id"> & { id?: string },
-      messageIdsToRemove?: string[],
+      message: ConversationMessage,
+      messageIdsToRemove?: ReadonlySet<string>,
     ) => {
-      const messageWithId: ConversationMessage = {
-        ...message,
-        id: message.id || crypto.randomUUID(),
-      }
       setActiveConversationMessages((prev) => {
         let newMessages = [...prev]
         if (messageIdsToRemove) {
           newMessages = newMessages.filter(
-            (msg) => !messageIdsToRemove.includes(msg.id),
+            (msg) => !messageIdsToRemove.has(msg.id),
           )
         }
-        newMessages.push(messageWithId)
+        // Keep the original message object so stored payloads can be reused.
+        newMessages.push(message)
         return newMessages
       })
     },
@@ -606,6 +586,7 @@ export const AIConversationProvider: React.FC<{
       messageId: string,
       updates: Partial<ConversationMessage>,
     ) => {
+      if (sessionRef.current?.id !== conversationId) return
       const meta = conversationMetas.get(conversationId)
 
       setActiveConversationMessages((prev) => {
@@ -656,29 +637,59 @@ export const AIConversationProvider: React.FC<{
     [conversationMetas],
   )
 
-  const updateMessagesWithCompaction = useCallback(
-    (newMessages: Array<ConversationMessage>) => {
-      setActiveConversationMessages((prev) => {
-        const conversationMessages = [...prev]
-        let lastReplaceIndex = -1
-        for (const message of newMessages) {
-          const index = conversationMessages.findIndex(
-            (m) => m.id === message.id,
-          )
-          if (index !== -1) {
-            lastReplaceIndex = Math.max(lastReplaceIndex, index)
-            conversationMessages[index] = message
-          }
-        }
-        // Insert the compaction summary message
-        const lastNewMessage = newMessages[newMessages.length - 1]
+  const markHistorySeen = useCallback(
+    async (
+      conversationId: ConversationId,
+      anchorMessageId: string,
+      localAgentSessionId: string,
+    ) => {
+      const mark = (messages: ConversationMessage[]) => {
+        const index = messages.findIndex(
+          (message) => message.id === anchorMessageId,
+        )
+        // The chat was deleted, or Retry replaced the turn.
         if (
-          lastNewMessage &&
-          !conversationMessages.some((m) => m.id === lastNewMessage.id)
-        ) {
-          conversationMessages.splice(lastReplaceIndex + 1, 0, lastNewMessage)
-        }
-        return conversationMessages
+          index < 0 ||
+          messages[index].localAgentSessionId === localAgentSessionId
+        )
+          return messages
+        const marked = [...messages]
+        marked[index] = { ...messages[index], localAgentSessionId }
+        return marked
+      }
+      if (conversationId === sessionRef.current?.id) {
+        setActiveConversationMessages(mark)
+        return
+      }
+      try {
+        const saved = await aiConversationStore.openMessages(conversationId)
+        const marked = mark(saved)
+        if (marked === saved) return
+        await aiConversationStore.saveMessages(conversationId, marked, {
+          basedOn: saved,
+        })
+      } catch (e) {
+        console.error("Failed to save the agent's history mark:", e)
+      }
+    },
+    [setActiveConversationMessages],
+  )
+
+  const updateMessagesWithCompaction = useCallback(
+    ({ sources, summary }: ConversationCompaction) => {
+      setActiveConversationMessages((prev) => {
+        // Only the exact messages the model read can be summarized. A save
+        // may have replaced a source while the request was running.
+        const remaining = new Set(sources)
+        let insertAt = 0
+        const next = prev.map((message, index) => {
+          if (!remaining.delete(message)) return message
+          insertAt = index + 1
+          return { ...message, isCompacted: true }
+        })
+        if (remaining.size) return prev
+        next.splice(insertAt, 0, summary)
+        return next
       })
     },
     [],
@@ -694,56 +705,38 @@ export const AIConversationProvider: React.FC<{
         return
       }
       renamedChatsRef.current.add(conversationId)
+      const draft = draftsRef.current.get(conversationId)
+      if (draft && !draft.hasMessages) {
+        setDraft(conversationId, { ...draft, conversationName: name })
+        return
+      }
       await aiConversationStore.updateMeta(conversationId, {
         conversationName: name,
       })
     },
-    [],
+    [setDraft],
   )
 
-  const rejectLatestChange = useCallback(
-    async (conversationId: ConversationId, messageId: string) => {
-      if (activeConversationId !== conversationId) return
-
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return
-
-      const latestMessage = activeConversationMessagesRef.current.find(
-        (m) => m.id === messageId,
+  const discardEmptyDraft = useCallback(
+    (session: ConversationSession) => {
+      if (
+        session.busy ||
+        session.messages.length ||
+        pendingSubmissions.current.has(session.id)
       )
-      if (!latestMessage || !latestMessage.sql) return
-
-      const { queryText: acceptedSQL } = getQueryInfoFromKey(meta.queryKey)
-      const revertedSQL =
-        typeof latestMessage.previousSQL === "string"
-          ? latestMessage.previousSQL
-          : acceptedSQL
-
-      await aiConversationStore.updateMeta(conversationId, {
-        currentSQL: revertedSQL,
-        updatedAt: Date.now(),
-      })
-
-      const rejectionMessage: ConversationMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        readAccess: latestMessage.readAccess,
-        content: `User rejected your latest change. Please use the previous version as the base for future modifications.`,
-        timestamp: Date.now(),
-        hideFromUI: true,
+        return
+      if (draftsRef.current.has(session.id)) {
+        setDraft(session.id)
+        userActionDigestsRef.current.delete(session.id)
+      } else {
+        void aiConversationStore
+          .discardLegacyDraft(session.id)
+          .catch((error) => {
+            console.error("Failed to discard empty conversation:", error)
+          })
       }
-
-      setActiveConversationMessages((prev) => {
-        const updatedMessages = prev.map((msg) => {
-          if (msg.id === messageId) {
-            return { ...msg, isRejected: true }
-          }
-          return msg
-        })
-        return [...updatedMessages, rejectionMessage]
-      })
     },
-    [activeConversationId, conversationMetas],
+    [setDraft],
   )
 
   const openChatWindow = useCallback(
@@ -754,39 +747,52 @@ export const AIConversationProvider: React.FC<{
       const loadMessages = options?.loadMessages ?? true
 
       if (isOpeningChatWindowRef.current) return
+      const previous = sessionRef.current
+      const prevId = previous?.id
+      if (previous?.busy && prevId !== conversationId) return
+      if (
+        prevId === conversationId &&
+        !chatWindowState.isHistoryOpen &&
+        activeSidebar?.type === "aiChat"
+      )
+        return
+
       isOpeningChatWindowRef.current = true
+      if (prevId !== conversationId) {
+        // Revoke dispatch ownership before the outgoing transcript is saved.
+        previous?.revokeDispatch()
+        setIsLoadingMessages(true)
+      }
 
       try {
-        const prevId = chatWindowState.activeConversationId
+        const switching = previous && prevId !== conversationId
+        if (switching && !(await saveTranscript(previous.id, false))) return
 
-        if (prevId && prevId !== conversationId) {
-          const prevMeta = conversationMetas.get(prevId)
-          if (prevMeta && activeConversationMessagesRef.current.length === 0) {
-            await aiConversationStore.deleteConversation(prevId, {
-              onlyIfEmpty: true,
-            })
-          } else {
-            await persistMessages(prevId, false)
+        // A closed drawer still owns its turn. Do not replace a dirty snapshot
+        // or a session whose answer or late acknowledgement arrived mid-read.
+        const reopening = previous?.id === conversationId
+        const outgoing = previous?.messages
+        if (!reopening || (!previous.dirty && !previous.busy)) {
+          const messages =
+            loadMessages &&
+            draftsRef.current.get(conversationId)?.hasMessages !== false
+              ? await aiConversationStore.openMessages(
+                  conversationId,
+                  reopening ? outgoing : undefined,
+                )
+              : []
+          if (switching) {
+            while (previous.dirty) {
+              if (!(await saveTranscript(previous.id, false))) return
+            }
+            discardEmptyDraft(previous)
           }
-        } else if (
-          prevId === conversationId &&
-          !chatWindowState.isHistoryOpen &&
-          activeSidebar?.type === "aiChat"
-        ) {
-          return
-        }
-
-        if (!activeConversationId) {
-          showConversationMessages(null, [])
-        }
-
-        if (loadMessages && conversationId !== prevId) {
-          setIsLoadingMessages(true)
-          const msgs = await aiConversationStore.getMessages(conversationId)
-          showConversationMessages(conversationId, msgs)
-          setIsLoadingMessages(false)
-        } else if (!loadMessages) {
-          showConversationMessages(conversationId, [])
+          if (
+            !reopening ||
+            (previous.messages === outgoing && !previous.dirty)
+          ) {
+            showConversationMessages(conversationId, messages)
+          }
         }
 
         setChatWindowState((prev) => ({
@@ -805,8 +811,8 @@ export const AIConversationProvider: React.FC<{
     [
       activeSidebar,
       chatWindowState,
-      conversationMetas,
-      persistMessages,
+      discardEmptyDraft,
+      saveTranscript,
       showConversationMessages,
     ],
   )
@@ -814,15 +820,8 @@ export const AIConversationProvider: React.FC<{
   const closeChatWindow = useCallback(() => {
     void trackEvent(ConsoleEvent.AI_CHAT_CLOSE)
     dispatch(actions.console.closeSidebar())
-    if (chatWindowState.activeConversationId) {
-      if (activeConversationMessagesRef.current.length === 0) {
-        void aiConversationStore.deleteConversation(
-          chatWindowState.activeConversationId,
-          { onlyIfEmpty: true },
-        )
-      }
-    }
-  }, [chatWindowState.activeConversationId])
+    if (sessionRef.current) discardEmptyDraft(sessionRef.current)
+  }, [discardEmptyDraft, dispatch])
 
   const handleGlyphClick = useCallback(
     async (options: {
@@ -843,7 +842,7 @@ export const AIConversationProvider: React.FC<{
         await openChatWindow(existing.id)
         return
       }
-      const newConversation = await createConversation({
+      const newConversation = createConversation({
         bufferId: options.bufferId,
         queryKey: options.queryKey,
       })
@@ -881,7 +880,7 @@ export const AIConversationProvider: React.FC<{
       return
     }
 
-    const blankConversation = await createConversation({})
+    const blankConversation = createConversation({})
     await openChatWindow(blankConversation.id)
   }, [
     chatWindowState.activeConversationId,
@@ -892,17 +891,19 @@ export const AIConversationProvider: React.FC<{
   ])
 
   const openBlankChatWindow = useCallback(async () => {
-    const blankConversation = await createConversation({})
+    const blankConversation = createConversation({})
     await openChatWindow(blankConversation.id, { loadMessages: false })
   }, [createConversation, openChatWindow])
 
   const openNotebookChat = useCallback(
     async (notebookBufferId: number): Promise<void> => {
-      const conv = await findOrCreateNotebookChat(notebookBufferId)
-      const isExisting = conversationMetasRef.current.has(conv.id)
-      await openChatWindow(conv.id, { loadMessages: isExisting })
+      const existing = findNotebookChat(notebookBufferId)
+      if (existing) return openChatWindow(existing.id)
+
+      const created = createConversation({ notebookBufferId })
+      await openChatWindow(created.id, { loadMessages: false })
     },
-    [findOrCreateNotebookChat, openChatWindow],
+    [findNotebookChat, createConversation, openChatWindow],
   )
 
   const openHistoryView = useCallback(() => {
@@ -927,6 +928,9 @@ export const AIConversationProvider: React.FC<{
     async (conversationId: ConversationId) => {
       void trackEvent(ConsoleEvent.AI_CHAT_DELETE)
       await aiConversationStore.deleteConversation(conversationId)
+      if (draftsRef.current.has(conversationId)) setDraft(conversationId)
+      if (sessionRef.current?.id === conversationId)
+        sessionRef.current.invalidate()
 
       let fallbackId: ConversationId | null = null
       let latestUpdatedAt = 0
@@ -937,10 +941,11 @@ export const AIConversationProvider: React.FC<{
         }
       }
 
-      if (activeConversationId === conversationId) {
+      if (sessionRef.current?.id === conversationId) {
         if (fallbackId) {
-          const msgs = await aiConversationStore.getMessages(fallbackId)
-          showConversationMessages(fallbackId, msgs)
+          const msgs = await aiConversationStore.openMessages(fallbackId)
+          if (sessionRef.current?.id === conversationId)
+            showConversationMessages(fallbackId, msgs)
         } else {
           showConversationMessages(null, [])
         }
@@ -957,7 +962,7 @@ export const AIConversationProvider: React.FC<{
         return Object.keys(updates).length > 0 ? { ...prev, ...updates } : prev
       })
     },
-    [activeConversationId, conversationMetas, showConversationMessages],
+    [conversationMetas, showConversationMessages, setDraft],
   )
 
   const {
@@ -973,77 +978,16 @@ export const AIConversationProvider: React.FC<{
     applyAISQLChange,
   } = useEditor()
 
-  // Resolves whether the suggestion is now in the tab on screen.
-  const applyChangesToActiveTab = useCallback(
-    async (
-      conversationId: ConversationId,
-      normalizedSQL: string,
-      messageId: string,
-    ): Promise<boolean> => {
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return false
-
-      const result = applyAISQLChange({
-        newSQL: normalizedSQL,
-        queryKey: meta.queryKey ?? undefined,
-      })
-
-      if (!result.success || !result.finalQueryKey) return false
-
-      await acceptSuggestionChanges(conversationId, messageId, {
-        queryKey: result.finalQueryKey,
-        currentSQL: normalizedSQL,
-      })
-
-      const detachedQueryKey = createDetachedQueryKey(normalizedSQL)
-      dispatch(
-        actions.query.updateNotificationKey(
-          detachedQueryKey,
-          result.finalQueryKey,
-          meta.bufferId,
-          true,
-        ),
-      )
-
-      if (meta.tableId != null) {
-        await aiConversationStore.updateMeta(conversationId, {
-          tableId: undefined,
-          updatedAt: Date.now(),
-        })
-      }
-      return true
-    },
-    [conversationMetas, acceptSuggestionChanges],
-  )
-
-  // Resolves whether the suggestion is now in a new tab.
-  const applyChangesToNewTab = useCallback(
-    async (
-      conversationId: ConversationId,
-      normalizedSQL: string,
-      messageId: string,
-    ): Promise<boolean> => {
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return false
-
-      const sqlWithSemicolon = normalizeSql(normalizedSQL)
-      const newBuffer = await addBuffer({
-        value: sqlWithSemicolon,
-      })
-      if (!newBuffer) return false
-
+  const showNewTab = useCallback(
+    async (bufferId: number, normalizedSQL: string) => {
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
 
-      // While a script runs, addBuffer opens the tab in the background and
-      // the editor keeps showing the script, which must not be highlighted,
-      // also when the script starts while the new tab settles.
-      if (await showBufferForAI(newBuffer.id as number, 200)) {
-        if (!editorRef.current) return true
-
-        const model = editorRef.current.getModel()
-        if (!model) return true
-
+      // While a script runs the new tab stays in the background. Never
+      // highlight the script, even if it starts while the new tab settles.
+      const shown = await showBufferForAI(bufferId, 200)
+      const model = shown && editorRef.current?.getModel()
+      if (model && editorRef.current) {
         const queryEndOffset = normalizedQuery.length
 
         const startPosition = model.getPositionAt(queryStartOffset)
@@ -1077,33 +1021,8 @@ export const AIConversationProvider: React.FC<{
           }
         }, 2000)
       }
-
-      const newQueryKey = createQueryKey(normalizedQuery, queryStartOffset)
-      await acceptSuggestionChanges(conversationId, messageId, {
-        bufferId: newBuffer.id,
-        queryKey: newQueryKey,
-        currentSQL: normalizedSQL,
-      })
-
-      if (newBuffer.id) {
-        dispatch(
-          actions.query.moveNotificationNamespace(
-            meta.bufferId ?? conversationId,
-            newBuffer.id,
-            newQueryKey,
-          ),
-        )
-      }
-
-      if (meta.tableId != null) {
-        await aiConversationStore.updateMeta(conversationId, {
-          tableId: undefined,
-          updatedAt: Date.now(),
-        })
-      }
-      return true
     },
-    [conversationMetas, addBuffer, showBufferForAI, acceptSuggestionChanges],
+    [showBufferForAI, editorRef],
   )
 
   const acceptSuggestion = useCallback(
@@ -1115,10 +1034,14 @@ export const AIConversationProvider: React.FC<{
       const meta = conversationMetas.get(conversationId)
       if (!meta) return false
 
-      const message = activeConversationMessagesRef.current.find(
+      const message = sessionRef.current?.messages.find(
         (m) => m.id === messageId,
       )
-      if (!message || !message.sql) return false
+      if (
+        !message?.sql ||
+        (!reapply && (message.isAccepted || message.isRejected))
+      )
+        return false
 
       const normalizedSQL = normalizeSql(message.sql, false)
 
@@ -1136,51 +1059,100 @@ export const AIConversationProvider: React.FC<{
       )
       if (plan === "wait_for_script") return waitForScript()
 
-      await closePreviewBuffer()
-
       try {
-        let applied = false
-        if (plan === "edit_active_tab") {
-          applied = await applyChangesToActiveTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
+        // The shared editor can switch models or receive a newer local edit
+        // while this drawer waits for the preview, save queue or transaction.
+        let model = editorRef.current?.getModel()
+        let text = model?.getValue()
+        await closePreviewBuffer()
+        if (plan === "switch_then_edit") {
+          if (
+            conversationBufferId == null ||
+            !(await showBufferForAI(conversationBufferId))
           )
-        } else if (plan === "new_tab") {
-          applied = await applyChangesToNewTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
-          )
-        } else if (
-          conversationBufferId != null &&
-          (await showBufferForAI(conversationBufferId))
-        ) {
-          applied = await applyChangesToActiveTab(
-            conversationId,
-            normalizedSQL,
-            messageId,
-          )
+            return getTabsDisabled() ? waitForScript() : false
+          model = editorRef.current?.getModel()
+          text = model?.getValue()
         }
-        if (!applied) {
-          // A script started before the chat's tab could be edited.
-          const editsOpenTab = plan !== "new_tab"
-          return editsOpenTab && getTabsDisabled() ? waitForScript() : false
+
+        let target: AppliedSuggestion | undefined
+        const apply = async () => {
+          // Retry can replace the suggestion during the write, while a send
+          // that merely appended another turn must not cancel this edit.
+          if (
+            !findUnchangedSuggestion(
+              sessionRef.current?.messages ?? [],
+              message,
+            )
+          )
+            return null
+          if (plan === "new_tab") {
+            const created = await addBuffer(
+              { value: normalizeSql(normalizedSQL) },
+              { activate: false },
+            )
+            if (created?.id == null) return null
+            target = {
+              bufferId: created.id,
+              queryKey: createQueryKey(normalizedSQL, 0),
+            }
+          } else {
+            if (
+              editorRef.current?.getModel() !== model ||
+              model?.getValue() !== text
+            )
+              return null
+            const result = applyAISQLChange({
+              newSQL: normalizedSQL,
+              queryKey: meta.queryKey,
+            })
+            if (!result.success || !result.finalQueryKey) {
+              if (getTabsDisabled()) waitForScript()
+              return null
+            }
+            target = { queryKey: result.finalQueryKey }
+          }
+          return target
         }
 
         const decision = reapply
           ? "User replaced query with one of your previous suggestions."
           : "User accepted your SQL change."
-        addMessage({
-          id: crypto.randomUUID(),
-          role: "user",
-          readAccess: message.readAccess,
-          content: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
+        const saved = await saveTranscript(conversationId, true, {
+          suggestion: message,
+          field: "isAccepted",
+          note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL}\n\`\`\``,
+          sql: {
+            apply,
+            resolveCurrentSQL: () => normalizedSQL,
+            ...(meta.tableId != null && { tableId: undefined }),
+          },
+          showNewTab: async () => {
+            if (target?.bufferId != null)
+              await showNewTab(target.bufferId, normalizedSQL)
+          },
         })
-
-        await persistMessages(conversationId)
+        if (!saved || !target) return false
+        // Chat ran the original suggestion, not the SQL formatted for the editor.
+        const detachedKey = createDetachedQueryKey(message.sql)
+        if (target.bufferId != null) {
+          dispatch(
+            actions.query.moveNotificationNamespace(
+              meta.bufferId ?? conversationId,
+              target.bufferId,
+              { oldKey: detachedKey, newKey: target.queryKey },
+            ),
+          )
+        } else {
+          dispatch(
+            actions.query.updateNotificationKey(
+              detachedKey,
+              target.queryKey,
+              meta.bufferId,
+              true,
+            ),
+          )
+        }
         return true
       } catch (error) {
         console.error("Error applying changes:", error)
@@ -1195,10 +1167,12 @@ export const AIConversationProvider: React.FC<{
       getTabsDisabled,
       showBufferForAI,
       closePreviewBuffer,
-      applyChangesToActiveTab,
-      applyChangesToNewTab,
-      addMessage,
-      persistMessages,
+      applyAISQLChange,
+      addBuffer,
+      editorRef,
+      showNewTab,
+      saveTranscript,
+      dispatch,
     ],
   )
 
@@ -1212,7 +1186,22 @@ export const AIConversationProvider: React.FC<{
       const meta = conversationMetas.get(conversationId)
       if (!meta) return
 
-      await rejectLatestChange(conversationId, messageId)
+      const suggestion = sessionRef.current?.messages.find(
+        (m) => m.id === messageId,
+      )
+      if (!suggestion?.sql || suggestion.isAccepted || suggestion.isRejected)
+        return
+      await saveTranscript(conversationId, true, {
+        suggestion,
+        field: "isRejected",
+        note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
+        sql: {
+          resolveCurrentSQL: (queryKey) =>
+            queryKey
+              ? getQueryInfoFromKey(queryKey).queryText
+              : (suggestion.previousSQL ?? ""),
+        },
+      })
       await closePreviewBuffer()
 
       if (activeBuffer.isPreviewBuffer) {
@@ -1223,24 +1212,23 @@ export const AIConversationProvider: React.FC<{
           await showBufferForAI(originalBuffer.id as number)
         }
       }
-
-      await persistMessages(conversationId)
     },
     [
       activeConversationId,
       conversationMetas,
-      rejectLatestChange,
+      saveTranscript,
       closePreviewBuffer,
       activeBuffer,
       buffers,
       showBufferForAI,
-      persistMessages,
     ],
   )
 
   const actionsValue = useMemo<AIConversationActionsContextType>(
     () => ({
       setIsStreaming,
+      getChatDispatchState,
+      setHasPendingSubmission,
       setScrollToMessageId,
       getConversationMeta,
       findConversationByQuery,
@@ -1252,8 +1240,7 @@ export const AIConversationProvider: React.FC<{
       findOrCreateNotebookChat,
       openNotebookChat,
       bindConversationToNotebook,
-      readUserActionDigest,
-      rotateUserActionDigest,
+      captureUserActionDigest,
       handleGlyphClick,
       shiftQueryKeysForBuffer,
       openChatWindow,
@@ -1266,16 +1253,18 @@ export const AIConversationProvider: React.FC<{
       addMessage,
       removeMessages,
       updateMessage,
+      markHistorySeen,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
+      persistFirstMessage,
     }),
     [
       setIsStreaming,
+      getChatDispatchState,
+      setHasPendingSubmission,
       setScrollToMessageId,
       getConversationMeta,
       findConversationByQuery,
@@ -1287,8 +1276,7 @@ export const AIConversationProvider: React.FC<{
       findOrCreateNotebookChat,
       openNotebookChat,
       bindConversationToNotebook,
-      readUserActionDigest,
-      rotateUserActionDigest,
+      captureUserActionDigest,
       handleGlyphClick,
       shiftQueryKeysForBuffer,
       openChatWindow,
@@ -1301,96 +1289,32 @@ export const AIConversationProvider: React.FC<{
       addMessage,
       removeMessages,
       updateMessage,
+      markHistorySeen,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
+      persistFirstMessage,
     ],
   )
 
   const value = useMemo<AIConversationContextType>(
     () => ({
+      ...actionsValue,
       conversationMetas,
       chatWindowState,
       isLoadingMessages,
       isStreaming,
-      setIsStreaming,
       scrollToMessageId,
-      setScrollToMessageId,
-      getConversationMeta,
-      findConversationByQuery,
-      findConversationByTableId,
-      hasConversationForQuery,
-      findQueryByConversationId,
-      createConversation,
-      handleGlyphClick,
-      shiftQueryKeysForBuffer,
-      openChatWindow,
-      openOrCreateBlankChatWindow,
-      openBlankChatWindow,
-      openNotebookChat,
-      findNotebookChat,
-      findOrCreateNotebookChat,
-      bindConversationToNotebook,
-      readUserActionDigest,
-      rotateUserActionDigest,
-      closeChatWindow,
-      openHistoryView,
-      closeHistoryView,
-      deleteConversation,
-      addMessage,
-      removeMessages,
-      updateMessage,
-      updateMessagesWithCompaction,
-      updateConversationName,
-      acceptSuggestion,
-      rejectSuggestion,
-      persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
     }),
     [
+      actionsValue,
       conversationMetas,
       chatWindowState,
       isLoadingMessages,
       isStreaming,
-      setIsStreaming,
       scrollToMessageId,
-      setScrollToMessageId,
-      getConversationMeta,
-      findConversationByQuery,
-      findConversationByTableId,
-      hasConversationForQuery,
-      findQueryByConversationId,
-      createConversation,
-      handleGlyphClick,
-      shiftQueryKeysForBuffer,
-      openChatWindow,
-      openOrCreateBlankChatWindow,
-      openBlankChatWindow,
-      openNotebookChat,
-      findNotebookChat,
-      findOrCreateNotebookChat,
-      bindConversationToNotebook,
-      readUserActionDigest,
-      rotateUserActionDigest,
-      closeChatWindow,
-      openHistoryView,
-      closeHistoryView,
-      deleteConversation,
-      addMessage,
-      removeMessages,
-      updateMessage,
-      updateMessagesWithCompaction,
-      updateConversationName,
-      acceptSuggestion,
-      rejectSuggestion,
-      persistMessages,
-      persistFirstNotebookMessage,
-      getLastRoundMessages,
     ],
   )
 

@@ -41,7 +41,7 @@ describe("tab removal queue", () => {
       expect(win.__mcpFakeWS.framesOfType("hello")).not.to.be.empty
     })
     cy.window().then((win) => win.__mcpFakeWS.helloAck())
-    cy.getByDataHook("mcp-status-pill").should("contain", "MCP connected")
+    cy.getByDataHook("mcp-status-pill").should("contain", "Agent connected")
 
     // When delete and archive requests arrive before either finishes
     cy.window().then((win) => {

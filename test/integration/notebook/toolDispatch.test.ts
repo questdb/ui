@@ -3,6 +3,8 @@ import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { bridgeTools } from "../../../src/utils/tools/tools"
+import { AIOperationStatus } from "../../../src/providers/AIStatusProvider"
 import {
   createModelToolsClient,
   type ModelToolsClient,
@@ -12,6 +14,7 @@ import {
   __resetNotebookAIBridgeForTests,
   emitUserAction,
   getBufferActionSeq,
+  registerWorkspace,
   signalUserEdit,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
@@ -46,12 +49,15 @@ import {
 import { Client } from "../../../src/utils/questdb/client"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
+import { textOf } from "../../../src/utils/mcp/types"
 import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import { cancelledBeforeLaunchSummary } from "../../../src/scenes/Editor/Notebook/runCancellation"
 import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
   trackEvent: vi.fn(),
@@ -474,16 +480,21 @@ describe("dispatchTool — notebook tools (happy path)", () => {
           results: ["success", "ERROR: boom", "cancelled"],
         }),
     })
+    const status = vi.fn(noopStatus)
     // When the agent adds a cell and runs it
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1; SELECT bad; SELECT 2", run: true },
       makeClient(),
-      noopStatus,
+      status,
       ALL_GRANTED,
       dqlValidator,
     )
     // Then the run is auto-run gated and every query status is reported
+    expect(status).toHaveBeenLastCalledWith(
+      AIOperationStatus.RunningCell,
+      expect.objectContaining({ failed: "ERROR: boom" }),
+    )
     expect(runCell).toHaveBeenCalledWith(
       expect.any(String),
       undefined,
@@ -496,6 +507,38 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       results: ["success", "ERROR: boom", "cancelled"],
     })
   })
+
+  it.each(["notebook_left", "script_running"] as const)(
+    "preserves a %s cancellation without reporting a cell execution failure",
+    async (reason) => {
+      // Given a run cancelled before launch
+      const summary = cancelledBeforeLaunchSummary(reason)
+      mountLive(1, [cell("c")], { runCell: () => Promise.resolve(summary) })
+      const status = vi.fn(noopStatus)
+
+      // When
+      const res = await dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: "c" },
+        makeClient(),
+        status,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+      // Then the tool keeps the reason and the activity shows nothing ran
+      expect(JSON.parse(res.content)).toEqual(summary)
+      expect(res.is_error).not.toBe(true)
+      expect(status.mock.calls.at(-1)).toEqual([
+        AIOperationStatus.RunningCell,
+        {
+          cellId: "c",
+          callId: expect.any(String) as string,
+          cancelled: "Cell run cancelled before it started.",
+        },
+      ])
+    },
+  )
 
   it("update_cell writes only the value", async () => {
     // Given a named cell
@@ -515,25 +558,58 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("run_cell serialises the explicit per-query shape and never leaks data keys", async () => {
-    // Given a runner that fails its only query
+    // Given a cell whose first run succeeds
     mountLive(1, [cell("c")], {
-      runCell: () =>
-        Promise.resolve({
-          success: false,
-          queryCount: 1,
-          results: ["ERROR: syntax"],
-        }),
+      runCell: (_id, _signal, sql) =>
+        sql === "SELECT 1"
+          ? okRun()
+          : Promise.resolve({
+              success: false,
+              queryCount: 1,
+              results: ["ERROR: syntax"],
+            }),
     })
-    // When the agent runs the cell
-    const res = await dispatchTool(
-      "run_cell",
-      { buffer_id: 1, cell_id: "c" },
+    const status = vi.fn(noopStatus)
+    const run = () =>
+      dispatchTool(
+        "run_cell",
+        { buffer_id: 1, cell_id: "c" },
+        makeClient(),
+        status,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+    expect(JSON.parse((await run()).content)).toEqual(await okRun())
+
+    // When the agent edits the cell and the rerun fails
+    await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT FROM" },
       makeClient(),
       noopStatus,
       ALL_GRANTED,
       dqlValidator,
     )
-    // Then the response is the explicit per-query shape
+    const res = await run()
+
+    // Then each invocation has its own start and single outcome
+    const first = status.mock.calls[0][1]?.callId
+    const second = status.mock.calls[2][1]?.callId
+    expect(first).not.toBe(second)
+    expect(status.mock.calls.map(([, args]) => args)).toEqual([
+      { cellId: "c", callId: first },
+      { cellId: "c", callId: first, ended: true },
+      { cellId: "c", callId: second },
+      { cellId: "c", callId: second, failed: "ERROR: syntax" },
+    ])
+    expect(status).toHaveBeenLastCalledWith(
+      AIOperationStatus.RunningCell,
+      expect.objectContaining({
+        cellId: "c",
+        failed: "ERROR: syntax",
+      }),
+    )
+    expect(res.is_error).not.toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed).toEqual({
       success: false,
@@ -2998,6 +3074,117 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellById(live.state, "c")?.value).toBe("SELECT 2")
   })
 
+  it.each(
+    bridgeTools
+      .filter((tool) => tool.createsNotebook)
+      .flatMap(({ name }) =>
+        ["agent", "API"].flatMap((surface) =>
+          ["during", "after"].map((when) => ({ name, surface, when })),
+        ),
+      ),
+  )(
+    "$surface protects a cell saved $when $name until an explicit read",
+    async ({ name, surface, when }) => {
+      // Given a published tab whose creation still has to finish (chat binding
+      // for a new notebook, or the workspace returning a duplicate)
+      const book = { bufferId: 2, label: "Notebook" }
+      await seedNotebookBuffer(2, { cells: [] })
+      const keep = cell("user", "Keep me", { type: "markdown" })
+      const edit = async () => {
+        emitUserAction({
+          kind: "user_added_cell",
+          bufferId: 2,
+          cellId: keep.id,
+        })
+        await seedNotebookBuffer(2, { cells: [keep] })
+      }
+      const finish = async () => {
+        if (when === "during") await edit()
+      }
+      registerWorkspace({
+        ...makeClient(),
+        activateNotebook: () => Promise.resolve(true),
+        createNotebook: () => Promise.resolve(book),
+        duplicateNotebook: async () => {
+          await finish()
+          return book
+        },
+      })
+      const client = createModelToolsClient(new Client(), [], {
+        conversationId: "chat",
+        bindNotebook: finish,
+      })
+      const freshness = createNotebookFreshness([[1, getBufferActionSeq(1)]])
+      const call = async (tool: string, args: Record<string, unknown>) => {
+        if (surface === "API") {
+          const result = await dispatchTool(
+            tool,
+            args,
+            client,
+            noopStatus,
+            ALL_GRANTED,
+            dqlValidator,
+            undefined,
+            { notebookFreshness: freshness },
+          )
+          return result.content
+        }
+        const result = await dispatchMCPTool(
+          {
+            v: EXPECTED_MCP_VERSION,
+            type: "tool_call",
+            requestId: tool,
+            name: tool,
+            arguments: args,
+            deadlineMs: null,
+          },
+          {
+            modelToolsClient: client,
+            freshness,
+            validateSql: dqlValidator,
+            permissions: { get: () => ALL_GRANTED, consumeDirty: () => false },
+            metaToolContext: {
+              getActiveBufferId: () => null,
+              getWorkspace: () => null,
+              getDigest: () => null,
+            },
+          },
+        )
+        return textOf(result.content[0])
+      }
+
+      // When the agent tries to populate the notebook without seeing the edit
+      const created = await call(
+        name,
+        name === "create_notebook" ? { label: book.label } : { buffer_id: 1 },
+      )
+      expect(JSON.parse(created)).toMatchObject(book)
+      if (when === "after") await edit()
+      const replacement = { type: "markdown", value: "New" }
+      const apply = await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [replacement],
+      })
+      const saved = async () =>
+        (await db.buffers.get(2))?.notebookViewState?.cells
+
+      // Then the saved cell survives; a full read lets the agent edit again
+      expect(apply).toContain("STATE_STALE")
+      expect(await saved()).toEqual([keep])
+      expect(await call("get_notebook_state", { buffer_id: 2 })).toContain(
+        "Keep me",
+      )
+      await call("apply_notebook_state", {
+        buffer_id: 2,
+        cells: [{ id: keep.id, preserve_value: true }, replacement],
+      })
+      expect((await saved())?.map(({ value }) => value)).toEqual([
+        "Keep me",
+        "New",
+      ])
+    },
+  )
+
   it("get_notebook_state records the PRE-read baseline: an edit during the read keeps the buffer stale", async () => {
     // Given a read that races a user edit (the snapshot may predate the edit)
     live = mountLive(1, [cell("c")], { onRead: () => signalUserEdit(1) })
@@ -4716,6 +4903,161 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
         'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
     })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
+  })
+})
+
+describe("dispatchTool — apply_notebook_state saved chart_config", () => {
+  const apply = (cells: object[]) =>
+    dispatchTool(
+      "apply_notebook_state",
+      { buffer_id: 1, cells },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+  it("saves the series and right-axis fields the agent sends", async () => {
+    // Given an empty notebook, and a chart_config with a named candlestick,
+    // a partitioned line on the right axis and a disabled bar; its right_axis
+    // is the system prompt's RSI example
+    const { state } = mountLive(1)
+    const chartConfig = {
+      x_column: "ts",
+      queries: [
+        {
+          type: "candlestick",
+          y_columns: null,
+          ohlc: { open: "open", high: "high", low: "low", close: "close" },
+          partition_by_column: null,
+          axis: null,
+          enabled: null,
+          name: "Price",
+        },
+        {
+          type: "line",
+          y_columns: ["rsi"],
+          ohlc: null,
+          partition_by_column: "symbol",
+          axis: "right",
+          enabled: null,
+          name: null,
+        },
+        {
+          type: "bar",
+          y_columns: ["volume"],
+          ohlc: null,
+          partition_by_column: null,
+          axis: null,
+          enabled: false,
+          name: null,
+        },
+      ],
+      right_axis: { name: "RSI", min: 0, max: 100 },
+    }
+
+    // When the agent adds a draw cell with that chart
+    const res = await apply([
+      {
+        value:
+          "SELECT ts, open, high, low, close FROM t; SELECT ts, symbol, rsi FROM t; SELECT ts, volume FROM t",
+        mode: "draw",
+        chart_config: chartConfig,
+      },
+    ])
+
+    // Then the saved chart keeps every value, a bound at 0 included
+    expect(res.is_error, res.content).toBeFalsy()
+    expect(state.parts.cells[0]?.chartConfig).toEqual({
+      xColumn: "ts",
+      queries: [
+        {
+          type: "candlestick",
+          yColumns: [],
+          ohlc: { open: "open", high: "high", low: "low", close: "close" },
+          name: "Price",
+        },
+        {
+          type: "line",
+          yColumns: ["rsi"],
+          partitionByColumn: "symbol",
+          axis: "right",
+        },
+        { type: "bar", yColumns: ["volume"], enabled: false },
+      ],
+      rightAxis: { name: "RSI", min: 0, max: 100 },
+    })
+  })
+
+  it("pins a right axis whose max is 0", async () => {
+    // Given an empty notebook
+    const { state } = mountLive(1)
+
+    // When the agent adds a chart whose right axis ends at 0
+    const res = await apply([
+      {
+        value: "SELECT ts, close FROM t; SELECT ts, drawdown FROM t",
+        mode: "draw",
+        chart_config: {
+          x_column: "ts",
+          queries: [{ type: "line" }, { type: "line", axis: "right" }],
+          right_axis: { name: null, min: -100, max: 0 },
+        },
+      },
+    ])
+
+    // Then the saved axis keeps the max of 0 rather than scaling to the data
+    expect(res.is_error, res.content).toBeFalsy()
+    expect(state.parts.cells[0]?.chartConfig?.rightAxis).toEqual({
+      min: -100,
+      max: 0,
+    })
+  })
+
+  it("accepts an unchanged replay of an inference-only chart with a cleared axis name and min", async () => {
+    // Given an inference-only chart with the right axis chart settings save
+    // once its name and min are cleared ("" and undefined)
+    const { state } = mountLive(1, [
+      cell("c", "SELECT 1", {
+        mode: "draw",
+        chartConfig: {
+          xColumn: null,
+          queries: [],
+          rightAxis: { name: "", min: undefined, max: 100 },
+        },
+      }),
+    ])
+    const snapshot = await dispatchTool(
+      "get_notebook_state",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+    expect(snapshot.is_error).toBeFalsy()
+    const { cells } = JSON.parse(snapshot.content) as {
+      cells: { chart_config: object }[]
+    }
+
+    // When the agent renames the cell and re-sends its chart_config unchanged
+    const res = await apply([
+      {
+        id: "c",
+        preserve_value: true,
+        name: "RSI",
+        chart_config: cells[0].chart_config,
+      },
+    ])
+
+    // Then the apply is accepted and the chart keeps its max
+    expect(res.is_error, res.content).toBeFalsy()
+    expect(cellById(state, "c")?.name).toBe("RSI")
+    expect(cellById(state, "c")?.chartConfig).toEqual({
+      xColumn: null,
+      queries: [],
+      rightAxis: { max: 100 },
+    })
   })
 })
 

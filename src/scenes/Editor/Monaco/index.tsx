@@ -311,7 +311,11 @@ const MonacoEditor = ({
     () => getQueriesFromText(activeBuffer.value).length > 1,
   )
   const { quest, questExecution } = useContext(QuestContext)
-  const { canUse: canUseAI, status: aiStatus } = useAIStatus()
+  const {
+    canUse: canUseAI,
+    status: aiStatus,
+    isOperationBlocking,
+  } = useAIStatus()
   const { runWithSelectionMode } = useLocalStorage()
   const {
     handleGlyphClick,
@@ -800,15 +804,19 @@ const MonacoEditor = ({
 
   const handleAskAI = async (query?: Request) => {
     setDropdownOpen(false)
+    const bufferId = activeBufferRef.current.id
+    if (
+      !query?.query.trim() ||
+      !editorRef.current ||
+      typeof bufferId !== "number" ||
+      !canUseAIRef.current ||
+      isOperationBlocking()
+    )
+      return
+
     void trackEvent(ConsoleEvent.AI_GLYPH_CLICK)
-    if (!query || !editorRef.current) return
-
     const queryKey = createQueryKeyFromRequest(editorRef.current, query)
-
-    await handleGlyphClick({
-      queryKey,
-      bufferId: activeBufferRef.current.id!,
-    })
+    await handleGlyphClick({ queryKey, bufferId })
   }
   const handleAskAIRef = useRef(handleAskAI)
   useEffect(() => {

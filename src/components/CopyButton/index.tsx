@@ -41,7 +41,9 @@ export const CopyButton = ({
   copiedMode?: "badge" | "replace"
   onCopy?: () => void
 } & ButtonProps) => {
-  const [copied, setCopied] = useState(false)
+  // The check belongs to the text copied: a new `text` has not been copied.
+  const [copiedText, setCopiedText] = useState<string | null>(null)
+  const copied = copiedText === text
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const displayIcon = icon ?? (
@@ -66,8 +68,9 @@ export const CopyButton = ({
       onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
         void copyToClipboard(text)
         e.stopPropagation()
-        setCopied(true)
-        timeoutRef.current = setTimeout(() => setCopied(false), 2000)
+        setCopiedText(text)
+        if (timeoutRef.current) clearTimeout(timeoutRef.current)
+        timeoutRef.current = setTimeout(() => setCopiedText(null), 2000)
         onCopy?.()
       }}
       {...(!iconOnly && { prefixIcon: displayIcon })}

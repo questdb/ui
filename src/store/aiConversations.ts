@@ -1,10 +1,220 @@
-import { db, ConversationMeta } from "./db"
+import isEqual from "lodash.isequal"
+import { db, ConversationMeta, PersistedMessagePayloads } from "./db"
 import { compressMessages, decompressMessages } from "./compression"
+import {
+  joinMessagePayloads,
+  splitMessagePayloads,
+  type SplitMessage,
+} from "./messagePayloads"
+import {
+  startsConversationTurn,
+  withoutCompaction,
+} from "../providers/AIConversationProvider/utils"
+import type { QueryKey } from "../scenes/Editor/Monaco/utils"
 import type {
   AIConversation,
   ConversationMessage,
   ConversationId,
 } from "../providers/AIConversationProvider/types"
+
+const conversationPayloads = (conversationId: ConversationId) =>
+  db.ai_message_images.where("conversationId").equals(conversationId)
+
+// A chat replaces a message to change it. So a message keeps the transcript
+// form it was split into, and one whose payloads were stored or loaded as
+// they are needs no write until it is replaced.
+const splitMessages = new WeakMap<ConversationMessage, SplitMessage>()
+const storedPayloads = new WeakMap<ConversationMessage, ConversationId>()
+
+// Like messages, the drawer's arrays are immutable. Keep the revision with
+// the exact array we opened or committed, not with the live metadata.
+const savedTranscripts = new WeakMap<
+  ConversationMessage[],
+  { conversationId: ConversationId; revision?: string }
+>()
+
+// Only the transcript goes through JSON, which drops undefined properties.
+// IndexedDB stores the payloads separately, without that normalization.
+const persistedForm = (message?: ConversationMessage) => {
+  if (!message) return
+  const { transcript, payloads } = splitOf(message)
+  return {
+    transcript: JSON.parse(JSON.stringify(transcript)) as ConversationMessage,
+    payloads,
+  }
+}
+
+// A summary and its marks are one cache of a particular transcript, not
+// edits to its messages. Rebase only the originals; a later request can
+// summarize the merged history, including any changed decisions or removals.
+const byId = (messages: ConversationMessage[]) =>
+  new Map(withoutCompaction(messages).map((message) => [message.id, message]))
+
+export class MessageConflictError extends Error {}
+export class SuggestionNotApplied extends Error {}
+
+export type AppliedSuggestion = { queryKey: QueryKey; bufferId?: number }
+
+export type SuggestionSQL = {
+  // Resolve against the committed key, not the drawer's snapshot before the save.
+  resolveCurrentSQL: (queryKey?: QueryKey) => string
+  tableId?: undefined
+  // Within the write transaction: a synchronous editor change or an IndexedDB
+  // tab insert. Switching tabs and waiting for the editor happen outside it.
+  apply?: () => Promise<AppliedSuggestion | null>
+}
+
+// Apply the local changes to the latest save. A missing message is a deletion
+// only if it was in our base, never if another tab just appended it.
+export const mergeMessages = (
+  base: ConversationMessage[],
+  local: ConversationMessage[],
+  saved: ConversationMessage[],
+  decidingId?: string,
+) => {
+  const original = byId(base)
+  const proposed = byId(local)
+  const latest = byId(saved)
+  let changed = false
+  for (const id of new Set([...original.keys(), ...proposed.keys()])) {
+    const before = original.get(id)
+    const message = proposed.get(id)
+    if (message === before) continue
+    const initial = persistedForm(before)
+    const change = persistedForm(message)
+    const current = persistedForm(latest.get(id))
+    // Even identical decisions would apply the edit and add the note twice.
+    if (
+      id !== decidingId &&
+      (isEqual(change, initial) || isEqual(current, change))
+    )
+      continue
+    if (!isEqual(current, initial)) {
+      // Retry removes a stopped turn. A late delivery mark only describes
+      // that turn, so its removal wins in either save order. Still conflict
+      // on any other change, including edits to the separate payloads.
+      const remaining = message ?? latest.get(id)
+      if (
+        id !== decidingId &&
+        before &&
+        remaining?.localAgentSessionId &&
+        (!current || !change) &&
+        isEqual(
+          persistedForm({
+            ...before,
+            localAgentSessionId: remaining.localAgentSessionId,
+          }),
+          change ?? current,
+        )
+      ) {
+        if (latest.delete(id)) changed = true
+        continue
+      }
+      throw new MessageConflictError(
+        "The message was also changed in another tab.",
+      )
+    }
+    changed = true
+    if (message) latest.set(id, message)
+    else latest.delete(id)
+  }
+
+  // A discarded delivery mark needs the saved transcript (including any
+  // compaction) for rebasing, but must not invalidate another drawer's Retry.
+  if (!changed) return saved
+
+  // Keep saved turn order, then append new local turns. A continuation of an
+  // existing question belongs at the end of its turn, not the end of the chat.
+  const leading: ConversationMessage[] = []
+  const turns = new Map<string, ConversationMessage[]>()
+  for (const transcript of [saved, local]) {
+    let turn = leading
+    let questionRemoved = false
+    for (const message of transcript) {
+      const merged = latest.get(message.id)
+      if (startsConversationTurn(message)) {
+        if (merged) turns.set(message.id, [])
+        const owner = turns.get(message.id)
+        questionRemoved = !owner
+        turn = owner ?? turn
+      }
+      if (!merged) continue // Deleted or already placed from the saved copy.
+      // Retry can remove a failed turn before a decision on an earlier
+      // suggestion. Keep that note, but never reassign an orphaned reply.
+      if (questionRemoved && merged.role !== "user") {
+        throw new MessageConflictError(
+          "The question was removed in another tab.",
+        )
+      }
+      turn.push(merged)
+      latest.delete(message.id)
+    }
+  }
+  return [leading, ...turns.values()].flat()
+}
+
+const splitOf = (message: ConversationMessage) => {
+  let split = splitMessages.get(message)
+  if (!split) {
+    split = splitMessagePayloads(message)
+    splitMessages.set(message, split)
+  }
+  return split
+}
+
+// Large payloads stay out of the compressed transcript, in a row per message.
+// A save writes the rows of messages whose payloads are not stored as they
+// are, and drops those of messages no longer in the chat. Returns the
+// messages that gain a stored payload identity once the transaction commits.
+const putMessages = async (
+  conversationId: ConversationId,
+  messages: ConversationMessage[],
+  saved?: ConversationMessage[],
+) => {
+  const storedKeys = await conversationPayloads(conversationId).primaryKeys()
+  const stored = new Set(storedKeys.map(([, messageId]) => messageId))
+  const previous =
+    saved && stored.size > 0
+      ? new Map(saved.map((message) => [message.id, message]))
+      : undefined
+  const withPayloads = new Set<string>()
+  const toMark: ConversationMessage[] = []
+  const newRows: PersistedMessagePayloads[] = []
+  const transcript = messages.map((message) => {
+    const { transcript, payloads } = splitOf(message)
+    if (!payloads) return transcript
+    withPayloads.add(message.id)
+    // Compaction and other metadata edits replace the message object. Only
+    // inherit a row from the matching saved revision, never by ID alone.
+    const source = previous ? previous.get(message.id) : message
+    const hasStoredRow =
+      stored.has(message.id) &&
+      source &&
+      storedPayloads.get(source) === conversationId
+    if (hasStoredRow && source === message) return transcript
+    if (!hasStoredRow || !isEqual(splitOf(source).payloads, payloads)) {
+      newRows.push({ conversationId, messageId: message.id, ...payloads })
+    }
+    toMark.push(message)
+    return transcript
+  })
+  await db.ai_message_images.bulkDelete(
+    storedKeys.filter(([, messageId]) => !withPayloads.has(messageId)),
+  )
+  await db.ai_message_images.bulkPut(newRows)
+  await db.ai_conversation_messages.put({
+    conversationId,
+    data: compressMessages(transcript),
+  })
+  return toMark
+}
+
+const markPayloadsStored = (
+  conversationId: ConversationId,
+  messages: ConversationMessage[],
+) => {
+  for (const message of messages) storedPayloads.set(message, conversationId)
+}
 
 export const aiConversationStore = {
   getAllMetas: () => db.ai_conversations.toArray(),
@@ -20,99 +230,250 @@ export const aiConversationStore = {
   getMeta: (conversationId: ConversationId) =>
     db.ai_conversations.get(conversationId),
 
-  async getMessages(
+  // Read the revision and its messages together. Reopening an unchanged chat
+  // need not reload its attachments.
+  async openMessages(
     conversationId: ConversationId,
+    current?: ConversationMessage[],
   ): Promise<ConversationMessage[]> {
-    const record = await db.ai_conversation_messages.get(conversationId)
-    return record ? decompressMessages(record.data) : []
+    return (
+      (await aiConversationStore.openSnapshot(conversationId, current))
+        ?.messages ?? []
+    )
+  },
+
+  openSnapshot(
+    conversationId: ConversationId,
+    current?: ConversationMessage[],
+  ): Promise<{
+    meta: ConversationMeta
+    messages: ConversationMessage[]
+  } | null> {
+    return db.transaction(
+      "r",
+      db.ai_conversations,
+      db.ai_conversation_messages,
+      db.ai_message_images,
+      async () => {
+        const meta = await db.ai_conversations.get(conversationId)
+        if (!meta) return null
+        const revision = meta.messagesRevision
+        if (current) {
+          const snapshot = savedTranscripts.get(current)
+          if (
+            snapshot?.conversationId === conversationId &&
+            snapshot.revision === revision
+          )
+            return { meta, messages: current }
+        }
+        const messages = await aiConversationStore.getMessages(conversationId)
+        savedTranscripts.set(messages, { conversationId, revision })
+        return { meta, messages }
+      },
+    )
+  },
+
+  getMessages(conversationId: ConversationId): Promise<ConversationMessage[]> {
+    return db.transaction(
+      "r",
+      db.ai_conversation_messages,
+      db.ai_message_images,
+      async () => {
+        const record = await db.ai_conversation_messages.get(conversationId)
+        if (!record) return []
+        const rows = await conversationPayloads(conversationId).toArray()
+        const payloadsByMessage = new Map(
+          rows.map(({ conversationId: _, messageId, ...payloads }) => [
+            messageId,
+            payloads,
+          ]),
+        )
+        return decompressMessages(record.data).map((transcript) => {
+          const payloads = payloadsByMessage.get(transcript.id) ?? null
+          const message = payloads
+            ? joinMessagePayloads(transcript, payloads)
+            : transcript
+          // A transcript an earlier build saved can hold payloads; the next
+          // save moves them out.
+          if (splitMessagePayloads(transcript).payloads === null) {
+            splitMessages.set(message, { transcript, payloads })
+            if (payloads) storedPayloads.set(message, conversationId)
+          }
+          return message
+        })
+      },
+    )
   },
 
   saveMeta: (meta: ConversationMeta) => db.ai_conversations.put(meta),
 
+  // Overlapping notebook creations can both see an unbound chat in React.
+  // Check the saved binding in the same transaction that sets it.
+  bindConversationToNotebook: (
+    conversationId: ConversationId,
+    notebookBufferId: number,
+  ) =>
+    db.transaction("rw", db.ai_conversations, async () => {
+      const meta = await db.ai_conversations.get(conversationId)
+      if (!meta || meta.notebookBufferId !== undefined) return
+      await db.ai_conversations.update(conversationId, { notebookBufferId })
+    }),
+
   async saveMessages(
     conversationId: ConversationId,
     messages: ConversationMessage[],
-    extraMetaUpdates?: Partial<ConversationMeta>,
-  ) {
-    const hasMessages = messages.length > 0
-    await db.transaction(
+    options?: {
+      basedOn?: ConversationMessage[]
+      updatedAt?: number
+      suggestionSQL?: SuggestionSQL & { messageId: string }
+    },
+  ): Promise<ConversationMessage[] | "unchanged" | "deleted"> {
+    if (savedTranscripts.get(messages)?.conversationId === conversationId)
+      return "unchanged"
+    const revision = crypto.randomUUID()
+    const base = options?.basedOn
+    const { messageId, apply, resolveCurrentSQL, ...sql } =
+      options?.suggestionSQL ?? {}
+    const result = await db.transaction(
       "rw",
-      db.ai_conversations,
-      db.ai_conversation_messages,
+      [
+        db.ai_conversations,
+        db.ai_conversation_messages,
+        db.ai_message_images,
+        // An Accept can save the editor buffer or add a tab and its event.
+        ...(apply ? [db.buffers, db.events] : []),
+      ],
       async () => {
-        await db.ai_conversation_messages.put({
-          conversationId,
-          data: compressMessages(messages),
-        })
+        // Check before replacing either the transcript or any of its side rows.
+        const meta = await db.ai_conversations.get(conversationId)
+        if (!meta) return
+        let next = messages
+        let saved = base
+        if (
+          base &&
+          savedTranscripts.get(base)?.revision !== meta.messagesRevision
+        ) {
+          saved = await aiConversationStore.getMessages(conversationId)
+          next = mergeMessages(base, messages, saved, messageId)
+          if (next === saved && !options?.suggestionSQL)
+            return { next, toMark: [], revision: meta.messagesRevision }
+        }
+        // Stage the transcript first. Only its winning writer may edit; a
+        // refused edit aborts the transaction, leaving the suggestion pending.
+        const toMark = await putMessages(conversationId, next, saved)
+        const target = await apply?.()
+        if (target === null) throw new SuggestionNotApplied()
         await db.ai_conversations.update(conversationId, {
-          hasMessages,
-          ...extraMetaUpdates,
+          ...sql,
+          ...(resolveCurrentSQL && {
+            currentSQL: resolveCurrentSQL(meta.queryKey),
+          }),
+          ...target,
+          hasMessages: next.length > 0,
+          messagesRevision: revision,
+          ...(options?.updatedAt !== undefined && {
+            updatedAt: options.updatedAt,
+          }),
         })
+        return { next, toMark, revision }
       },
     )
+    if (!result) return "deleted"
+    markPayloadsStored(conversationId, result.toMark)
+    savedTranscripts.set(result.next, {
+      conversationId,
+      revision: result.revision,
+    })
+    return result.next
   },
 
-  saveFirstNotebookMessage(
+  // Publish a draft and its first question together. Template close shares
+  // this transaction's tables: either the notebook exists, or nothing is sent.
+  async saveFirstMessage(
     conversationId: ConversationId,
-    message: ConversationMessage,
+    first: [ConversationMessage],
+    draft?: ConversationMeta,
   ): Promise<boolean> {
-    // Share both tables with template close: if close won, do not save a
-    // message attached to a deleted notebook. If Send won, close archives it.
-    return db.transaction(
+    const revision = crypto.randomUUID()
+    const toMark = await db.transaction(
       "rw",
       db.buffers,
       db.ai_conversations,
       db.ai_conversation_messages,
+      db.ai_message_images,
       async () => {
-        const meta = await db.ai_conversations.get(conversationId)
+        const meta = draft ?? (await db.ai_conversations.get(conversationId))
+        if (!meta || meta.id !== conversationId || meta.hasMessages) return null
         if (
-          meta?.notebookBufferId === undefined ||
+          meta.notebookBufferId !== undefined &&
           !(await db.buffers.get(meta.notebookBufferId))
         ) {
-          throw new Error("The notebook or conversation no longer exists.")
+          throw new Error("The notebook no longer exists.")
         }
-        if (meta.hasMessages) return false
-        await aiConversationStore.saveMessages(conversationId, [message], {
-          updatedAt: message.timestamp,
-        })
-        return true
+        const published = {
+          ...meta,
+          updatedAt: first[0].timestamp,
+          hasMessages: true,
+          messagesRevision: revision,
+        }
+        if (draft) await db.ai_conversations.add(published)
+        else await db.ai_conversations.put(published)
+        return putMessages(conversationId, first)
       },
     )
+    if (!toMark) return false
+    markPayloadsStored(conversationId, toMark)
+    savedTranscripts.set(first, { conversationId, revision })
+    return true
   },
 
   async saveConversation(conversation: AIConversation) {
     const { messages, ...rest } = conversation
-    const meta: ConversationMeta = { ...rest, hasMessages: messages.length > 0 }
-    await db.transaction(
+    const meta: ConversationMeta = {
+      ...rest,
+      messagesRevision: crypto.randomUUID(),
+      hasMessages: messages.length > 0,
+    }
+    const toMark = await db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
+      db.ai_message_images,
       async () => {
         await db.ai_conversations.put(meta)
-        await db.ai_conversation_messages.put({
-          conversationId: conversation.id,
-          data: compressMessages(messages),
-        })
+        return putMessages(conversation.id, messages)
       },
     )
+    markPayloadsStored(conversation.id, toMark)
   },
 
-  deleteConversation: (
-    conversationId: ConversationId,
-    { onlyIfEmpty = false } = {},
-  ) =>
+  // Older consoles published the metadata before a first send. A different
+  // tab can still send from that draft while this drawer is closing.
+  discardLegacyDraft: (id: ConversationId) =>
     db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
       async () => {
+        const meta = await db.ai_conversations.get(id)
         if (
-          onlyIfEmpty &&
-          (await db.ai_conversations.get(conversationId))?.hasMessages
+          meta?.hasMessages === false &&
+          !(await db.ai_conversation_messages.get(id))
         )
-          return
+          await db.ai_conversations.delete(id)
+      },
+    ),
+
+  deleteConversation: (conversationId: ConversationId) =>
+    db.transaction(
+      "rw",
+      db.ai_conversations,
+      db.ai_conversation_messages,
+      db.ai_message_images,
+      async () => {
         await db.ai_conversations.delete(conversationId)
         await db.ai_conversation_messages.delete(conversationId)
+        await conversationPayloads(conversationId).delete()
       },
     ),
 

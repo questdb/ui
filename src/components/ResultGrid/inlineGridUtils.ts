@@ -437,7 +437,15 @@ export const formatCellValue = (
     return value.toFixed(1)
   }
 
-  return String(value)
+  if (typeof value === "string") return value
+  if (typeof value === "number" || typeof value === "bigint") {
+    return String(value)
+  }
+  if (value === undefined) return "undefined"
+  // An array outside an array column reads as before (Array#toString); any
+  // other object as JSON, not "[object Object]".
+  if (Array.isArray(value)) return value.join(",")
+  return JSON.stringify(value) ?? ""
 }
 
 export const formatCellValueForCopy = (

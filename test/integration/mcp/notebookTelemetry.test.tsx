@@ -215,3 +215,55 @@ describe("MCP notebook telemetry over WebSocket", () => {
     ])
   })
 })
+
+describe("an MCP tool call whose Read is revoked mid-call", () => {
+  it("tells the agent nothing: its notebook read does not count, and the next result carries the permission notice", async () => {
+    // Given an agent with Read whose full read of notebook 42 has not returned
+    await setup()
+    let finish!: (value: Awaited<ReturnType<typeof dispatchTool>>) => void
+    vi.mocked(dispatchTool).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    act(() => {
+      win.__mcpFakeWS.toolCall("get_notebook_state", { buffer_id: 42 }, "read")
+    })
+    await waitFor(() => expect(finish).toBeTypeOf("function"))
+
+    // When the user takes Read away, and the read then returns
+    act(() =>
+      bridge.setPermissions({
+        grantSchemaAccess: true,
+        read: false,
+        write: false,
+      }),
+    )
+    await act(async () => {
+      finish(reply({ cells: [{ id: "c1", value: "select private_data" }] }))
+      await Promise.resolve()
+    })
+
+    // Then the agent gets the revocation, not the notebook or a notice
+    const results = () => win.__mcpFakeWS.framesOfType("tool_result")
+    await waitFor(() => expect(results()).toHaveLength(1))
+    const revoked = JSON.stringify(results()[0])
+    expect(results()[0].requestId).toBe("read")
+    expect(revoked).toContain("PERMISSION_REVOKED")
+    expect(revoked).not.toContain("private_data")
+    expect(revoked).not.toContain("Permissions updated")
+
+    // And the next result that reaches it says what changed, once
+    const next = await send("list_cells", { buffer_id: 42 }, "next")
+    expect(JSON.stringify(next.content)).toContain(
+      "[Permissions updated since last call: read=false, write=false.]",
+    )
+    const later = await send("list_cells", { buffer_id: 42 }, "later")
+    expect(JSON.stringify(later.content)).not.toContain("Permissions updated")
+
+    // And a change to the notebook is refused: the agent never read it
+    const change = await send("run_cell", { buffer_id: 42, cell_id: "c1" })
+    expect(change.isError).toBe(true)
+    expect(JSON.stringify(change.content)).toContain("STATE_NOT_FETCHED")
+  })
+})

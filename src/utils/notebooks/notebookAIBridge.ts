@@ -31,18 +31,25 @@ type DuplicateNotebookOptions = {
   signal?: AbortSignal
 }
 
-export type NotebookWorkspaceController = {
+export type WorkspaceTabActions = {
+  archiveTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
+  restoreTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
+  activateTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
+  renameTab: (
+    bufferId: number,
+    label: string,
+    signal?: AbortSignal,
+  ) => Promise<void>
+  deleteTab: (bufferId: number, signal?: AbortSignal) => Promise<void>
+}
+
+export type NotebookWorkspaceController = WorkspaceTabActions & {
   createNotebook: (
     options: CreateNotebookOptions,
   ) => Promise<{ bufferId: number; label: string }>
   duplicateNotebook: (
     options: DuplicateNotebookOptions,
   ) => Promise<{ bufferId: number; label: string }>
-  archiveTab: (bufferId: number) => Promise<void>
-  restoreTab: (bufferId: number) => Promise<void>
-  activateTab: (bufferId: number) => Promise<void>
-  renameTab: (bufferId: number, label: string) => Promise<void>
-  deleteTab: (bufferId: number) => Promise<void>
   // `initiator`: the agent's activate_notebook, or the user's View on an
   // agent's change. The runs of the notebook it leaves name the agent's
   // switch only.
@@ -50,6 +57,7 @@ export type NotebookWorkspaceController = {
     bufferId: number,
     cellToFocus: string | null | undefined,
     initiator: "user" | "agent",
+    signal?: AbortSignal,
   ) => Promise<boolean>
 }
 
@@ -112,8 +120,10 @@ const bumpBufferSeq = (bufferId: number): void => {
   bufferActionSeq.set(bufferId, seqTick)
 }
 
+export const INITIAL_BUFFER_ACTION_SEQ = 0
+
 export const getBufferActionSeq = (bufferId: number): number =>
-  bufferActionSeq.get(bufferId) ?? 0
+  bufferActionSeq.get(bufferId) ?? INITIAL_BUFFER_ACTION_SEQ
 
 // bufferId is the mounted notebook's buffer (always the active tab).
 export const signalUserEdit = (bufferId: number): void => {

@@ -204,6 +204,13 @@ async function createAnthropicMessageStreaming(
         throw new StreamingError(errorMessage, "failed", event)
       }
 
+      if (
+        event.type === "content_block_start" &&
+        event.content_block.type === "tool_use"
+      ) {
+        streamCallback.onToolCallStart?.(event.content_block.name)
+      }
+
       if (event.type === "content_block_delta") {
         if (event.delta.type === "thinking_delta") {
           streamCallback.onThinkingChunk?.(
@@ -558,9 +565,11 @@ export function createAnthropicProvider(
         } as AiAssistantAPIError
       }
 
-      const textBlock = responseMessage.content.find(
-        (block) => block.type === "text",
-      )
+      // Match the streamed text exactly: history slices use its offsets.
+      const explanation = responseMessage.content
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("")
 
       const tokenUsage = {
         inputTokens: totalInputTokens,
@@ -568,7 +577,6 @@ export function createAnthropicProvider(
       }
 
       setStatus(null)
-      const explanation = textBlock && "text" in textBlock ? textBlock.text : ""
       return {
         explanation,
         sql: toolContext.suggestedSQL ?? null,

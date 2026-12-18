@@ -494,6 +494,8 @@ type ChatAction =
   | Extract<keyof ChatInputProps, `on${string}`>
   | "contextNotebook.onClick"
   | "initial query box onOpenInEditor"
+  // Send: the composer queues the message, and the chat sends it from there.
+  | "setQueue"
 const ACTIONS: Record<ChatAction, Case[] | { noTabEffect: string }> = {
   onAcceptChange: [
     accept("the running tab"),
@@ -611,7 +613,7 @@ const ACTIONS: Record<ChatAction, Case[] | { noTabEffect: string }> = {
       repeatsAfterScript: true,
     },
   ],
-  onSend: [
+  setQueue: [
     {
       name: "a message sent while a suggestion is in the AI preview tab",
       binding: "the running tab",
@@ -629,6 +631,7 @@ const ACTIONS: Record<ChatAction, Case[] | { noTabEffect: string }> = {
     },
   ],
   onRetry: { noTabEffect: "sends the failed request to the AI again" },
+  onCommandNote: { noTabEffect: "shows what a console command did" },
   onCancelQuery: { noTabEffect: "cancels the chat's own query" },
   onScrollToMessageComplete: { noTabEffect: "scrolls the chat" },
 }

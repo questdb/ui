@@ -1,7 +1,17 @@
 import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
-import type { ModelToolsClient } from "../ai/aiAssistant"
-import { dispatchTool, type DispatchOutput } from "../tools/dispatch"
+import type { ModelToolsClient, StatusCallback } from "../ai/aiAssistant"
+import type { ToolExecutionContext } from "../ai/shared"
+import {
+  AIOperationStatus,
+  type StatusArgs,
+} from "../../providers/AIStatusProvider"
+import { generateId } from "../../scenes/Editor/Notebook/notebookUtils"
+import {
+  dispatchTool,
+  reportToolRefusal,
+  type DispatchOutput,
+} from "../tools/dispatch"
 import {
   INVALID_BUFFER_ID_MESSAGE,
   notebookToolErrorResult,
@@ -25,16 +35,17 @@ import {
   isMcpMetaToolName,
   requiresFreshNotebookRead,
 } from "../tools/tools"
-import { getBufferActionSeq } from "../notebooks/notebookAIBridge"
 import {
   captureReadSeq,
+  recordNotebookCreation,
   type NotebookFreshness,
 } from "../notebooks/notebookFreshness"
 
 export type PermissionsRefs = {
   get: () => Permissions
-  // True when permissions changed since the last dispatch; the wrapper
-  // prepends a notice on the next call so the model learns mid-session.
+  // True when permissions changed since the agent was last told; the wrapper
+  // prepends a notice to this result so the model learns mid-session. The
+  // caller counts it as told only once it sends the result (deferUntilSent).
   consumeDirty: () => boolean
 }
 
@@ -45,8 +56,16 @@ export type DispatchContext = {
   metaToolContext: MetaToolContext
   permissions: PermissionsRefs
   validateSql: (sql: string) => Promise<ValidateQueryResult>
+  // Receives the tool's progress status, as the in-app assistant shows it.
+  setStatus?: StatusCallback
+  // Shows a suggest_query as the suggested change of the chat answer the call
+  // belongs to. Only a chat agent's running turn has one.
+  onSuggestedQuery?: (sql: string) => void
   signal?: AbortSignal
 }
+
+const SUGGEST_QUERY_WITHOUT_CHAT_ANSWER_MESSAGE =
+  "suggest_query works only during an AI Assistant chat answer; nothing was shown to the user."
 
 const bufferIdOf = (args: unknown): number | null => {
   const id = (args as { buffer_id?: unknown } | null | undefined)?.buffer_id
@@ -199,47 +218,69 @@ const dispatchInner = async (
   // began before a reconnect reset — otherwise a stale read could seed freshness
   // for a notebook the new connection never saw.
   const readGeneration = ctx.freshness.generation()
+  const setStatus = ctx.setStatus ?? noopSetStatus
   if (isMcpMetaToolName(call.name)) {
-    // dispatchTool checks every other tool's arguments; these never reach it.
-    const argumentsError = toolArgumentsError(call.name, call.arguments)
-    if (argumentsError) {
-      return errorPayload(notebookToolErrorResult(argumentsError).content)
-    }
-    if (call.name === "get_workspace_state") {
-      const activeId = ctx.metaToolContext.getActiveBufferId()
-      const seqBeforeRead = activeId !== null ? captureReadSeq(activeId) : null
-      const content = await resolveGetWorkspaceState(
-        call.arguments as { include_user_events?: boolean } | undefined,
-        ctx.metaToolContext,
-        ctx.permissions.get().read,
-      )
-      if (activeId !== null && seqBeforeRead !== null) {
-        ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
+    // These reads bypass dispatchTool, so their resolver owns the whole step.
+    const status = AIOperationStatus.InspectingNotebook
+    const callId = generateId()
+    setStatus(status, { callId })
+    // Let a thrown resolver error propagate to the bridge without recording
+    // potentially Read-gated diagnostics in activity.
+    let outcome: StatusArgs = { failed: "Notebook inspection failed." }
+    try {
+      const argumentsError = toolArgumentsError(call.name, call.arguments)
+      if (argumentsError) {
+        outcome = { failed: argumentsError.message }
+        return errorPayload(notebookToolErrorResult(argumentsError).content)
       }
+      const canRead = ctx.permissions.get().read
+      let content: ToolContent[]
+      if (call.name === "get_workspace_state") {
+        const activeId = ctx.metaToolContext.getActiveBufferId()
+        const seqBeforeRead =
+          activeId !== null ? captureReadSeq(activeId) : null
+        content = await resolveGetWorkspaceState(
+          call.arguments as { include_user_events?: boolean } | undefined,
+          ctx.metaToolContext,
+          canRead,
+        )
+        if (activeId !== null && seqBeforeRead !== null) {
+          ctx.freshness.recordRead(activeId, seqBeforeRead, readGeneration)
+        }
+      } else {
+        // The digest has IDs but no cell values, so it cannot clear staleness.
+        content = resolveGetRecentUserActions(ctx.metaToolContext, canRead)
+      }
+      outcome =
+        canRead && !ctx.permissions.get().read
+          ? { failed: READ_DETAILS_WITHHELD }
+          : { ended: true }
       return { content, isError: false }
-    }
-    // get_recent_user_actions returns only a digest of action IDs (no cell
-    // values), so it is NOT a full re-sync and must not clear "stale" — else a
-    // later apply_notebook_state could overwrite the unseen edit it just named.
-    return {
-      content: resolveGetRecentUserActions(
-        ctx.metaToolContext,
-        ctx.permissions.get().read,
-      ),
-      isError: false,
+    } finally {
+      if (ctx.signal?.aborted)
+        outcome = { cancelled: "Notebook inspection cancelled." }
+      setStatus(status, { callId, ...outcome })
     }
   }
 
   if (requiresFreshNotebookRead(call.name)) {
-    const target = bufferIdOf(call.arguments)
-    if (target === null) return errorPayload(INVALID_BUFFER_ID_MESSAGE)
-    switch (ctx.freshness.assertFresh(target)) {
+    const refuse = (message: string) => {
+      if (ctx.setStatus && !ctx.signal?.aborted) {
+        reportToolRefusal(call.name, message, ctx.setStatus)
+      }
+      return errorPayload(message)
+    }
+    const mutationTarget = bufferIdOf(call.arguments)
+    if (mutationTarget === null) return refuse(INVALID_BUFFER_ID_MESSAGE)
+    switch (ctx.freshness.assertFresh(mutationTarget)) {
       case "not_fetched":
-        return errorPayload(STATE_NOT_FETCHED_MESSAGE)
+        return refuse(STATE_NOT_FETCHED_MESSAGE)
       case "stale":
-        return errorPayload(STATE_STALE_MESSAGE)
+        return refuse(STATE_STALE_MESSAGE)
     }
   }
+
+  if (call.name === "suggest_query") return suggestQuery(call, ctx, setStatus)
 
   const fullReadTarget =
     call.name === "get_notebook_state" ? bufferIdOf(call.arguments) : null
@@ -249,10 +290,12 @@ const dispatchInner = async (
     call.name,
     call.arguments,
     ctx.modelToolsClient,
-    noopSetStatus,
+    setStatus,
     () => ctx.permissions.get(),
     ctx.validateSql,
     ctx.signal,
+    undefined,
+    call.conversationId,
   )
   if (!out.is_error) {
     if (fullReadTarget !== null && seqBeforeFullRead !== null) {
@@ -264,13 +307,38 @@ const dispatchInner = async (
     } else if (createsNotebook(call.name)) {
       const created = createdBufferIdOf(out.content)
       if (created !== null) {
-        ctx.freshness.recordRead(
-          created,
-          getBufferActionSeq(created),
-          readGeneration,
-        )
+        recordNotebookCreation(ctx.freshness, created, readGeneration)
       }
     }
+  }
+  return wrapDispatchToolOutput(out)
+}
+
+// The suggestion goes to the chat answer of the call's turn, as an API
+// model's does. With no such answer nothing would show it, so the agent is
+// told so rather than that the suggestion was registered.
+const suggestQuery = async (
+  call: ToolCallMessage,
+  ctx: DispatchContext,
+  setStatus: StatusCallback,
+): Promise<ToolResultPayload> => {
+  const { onSuggestedQuery } = ctx
+  if (!onSuggestedQuery) {
+    return errorPayload(SUGGEST_QUERY_WITHOUT_CHAT_ANSWER_MESSAGE)
+  }
+  const toolContext: ToolExecutionContext = {}
+  const out = await dispatchTool(
+    call.name,
+    call.arguments,
+    ctx.modelToolsClient,
+    setStatus,
+    () => ctx.permissions.get(),
+    ctx.validateSql,
+    ctx.signal,
+    toolContext,
+  )
+  if (toolContext.suggestedSQL !== undefined) {
+    onSuggestedQuery(toolContext.suggestedSQL)
   }
   return wrapDispatchToolOutput(out)
 }

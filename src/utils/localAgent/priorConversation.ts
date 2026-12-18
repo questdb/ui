@@ -1,0 +1,214 @@
+import { withoutInlineImages } from "../ai/inlineImages"
+import { projectHistory, type HistoryAccess } from "../ai/historyAccess"
+import { getTableKindLabel } from "../questdb/types"
+import type {
+  ConversationMessage,
+  UserMessageDisplayType,
+} from "../../providers/AIConversationProvider/types"
+
+const MAX_MESSAGES = 20
+const MAX_MESSAGE_CHARS = 2_000
+const MAX_TOTAL_CHARS = 12_000
+const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
+const SUMMARY_SUFFIX =
+  "\n\n\n**Continue helping the user from where we left off.**"
+
+// Ends an agent reply that stopped before it finished (output or step
+// limit, refusal), for every assistant that reads it back: the saved text
+// alone reads as a complete answer.
+export const INCOMPLETE_REPLY_NOTE =
+  "(This reply was cut off before it finished.)"
+
+const truncate = (text: string, limit: number): string =>
+  text.length > limit ? `${text.slice(0, limit)}…` : text
+
+const truncateWithin = (text: string, budget: number): string =>
+  text.length > budget ? truncate(text, budget - 1) : text
+
+const withAttachedSql = (text: string, sql: string): string => {
+  if (text.slice(0, MAX_MESSAGE_CHARS).includes(sql)) return text
+  const heading = `${text ? "\n" : ""}Attached SQL:\n`
+  const budget = MAX_MESSAGE_CHARS - heading.length
+  // Leave room for both the request and the SQL, even if either is long.
+  const requestBudget = Math.max(Math.floor(budget / 2), budget - sql.length)
+  const request = truncateWithin(text, requestBudget)
+  return `${request}${heading}${truncateWithin(sql, budget - request.length)}`
+}
+
+// What the chat shows of a request it renders from display data. The
+// request's content is the prompt its model read: DDL, tables() details,
+// trend samples and instructions the user never saw, which the agent's
+// permissions may withhold from it.
+const shownRequestText: Record<
+  UserMessageDisplayType,
+  (message: ConversationMessage, canRead: boolean) => string
+> = {
+  ask_request: (message) => message.displayUserMessage ?? "",
+  explain_request: () => "Explain this query in detail.",
+  fix_request: () =>
+    "Help me debug and fix the error with the attached SQL query.",
+  schema_explain_request: ({ displaySchemaData: schema }) =>
+    `Explain the schema of ${schema ? `${getTableKindLabel(schema.kind).toLowerCase()} ${schema.tableName}` : "a table"}: an overview, detailed column descriptions and storage details.`,
+  health_issue_request: (
+    { displayHealthIssueData: issue, readAccess },
+    canRead,
+  ) =>
+    issue && canRead && readAccess !== "restricted"
+      ? `Analyze the ${issue.severity} health issue of table ${issue.tableName} and provide steps for resolution: ${issue.issueMessage}`
+      : "Analyze a table health issue and provide steps for resolution.",
+}
+
+const visibleText = (
+  message: ConversationMessage,
+  canRead: boolean,
+): string | null => {
+  if (message.hideFromUI || message.isCompacted) return null
+  if (message.role === "user") {
+    const text = message.displayType
+      ? shownRequestText[message.displayType](message, canRead)
+      : (message.displayUserMessage ??
+        (typeof message.content === "string" ? message.content : ""))
+    // Another agent's command means nothing to this one; say what it was.
+    if (message.agentCommand)
+      return `(ran the previous agent's command ${text})`
+    const sql = message.sql?.trim()
+    return sql ? withAttachedSql(text, sql) : text
+  }
+  if (message.role === "assistant") {
+    const text = typeof message.content === "string" ? message.content : ""
+    if (message.isRejected) {
+      const previousSQL = message.previousSQL?.trim()
+      return [
+        "The user rejected this SQL suggestion and reverted to the previous version.",
+        previousSQL && `Restored SQL at that point:\n${previousSQL}`,
+        text && `Historical reply (not an accepted draft):\n${text}`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    }
+    return [
+      text,
+      message.sql &&
+        `${message.isAccepted ? "SQL accepted at that point" : "Suggested SQL"}:\n${message.sql}`,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  }
+  return null
+}
+
+// A transcript covers everything since the session last saw the history,
+// except the turns addressed to the session: they are its own conversation,
+// and one the bridge refused is not sent again. A session is the agent's in
+// one workspace (LocalAgentChannel.sessionId); a bridge that lost it asks for
+// the restore transcript. Legacy markers never match and cannot suppress
+// history.
+// Apply the same permission filter as for a model, including summaries.
+export const priorConversationFor = (
+  history: ConversationMessage[],
+  sessionId: string,
+  access: HistoryAccess,
+  currentSQL?: string,
+  restoreSession = false,
+  delivered?: ReadonlySet<string>,
+): string | null => {
+  const lastSeenTurn = history.findLastIndex(
+    (message) =>
+      message.role === "assistant" && message.localAgentSessionId === sessionId,
+  )
+  const notSeen = history
+    .slice(restoreSession || delivered ? 0 : lastSeenTurn + 1)
+    .filter((message, index) => {
+      if (
+        message.isCompacted ||
+        (!restoreSession && delivered?.has(message.id))
+      )
+        return false
+      if (message.addressedToLocalAgentSessionId !== sessionId) return true
+      // Rebuild only delivered turns. A refused user prompt and its
+      // assistant anchor must not become instructions after a restart.
+      if (!restoreSession) return false
+      const anchor = message.role === "user" ? history[index + 1] : message
+      return anchor?.localAgentSessionId === sessionId
+    })
+  const { messages: unseen, withheld } = projectHistory(notSeen, access)
+  const lines: string[] = []
+  // Compaction already keeps the old turns out of the live context. Carry
+  // their summary separately so a busy recent tail cannot crowd it out.
+  const summary = unseen.findLast(
+    (message) =>
+      message.role === "user" &&
+      message.hideFromUI &&
+      !message.isCompacted &&
+      typeof message.content === "string" &&
+      message.content.startsWith(SUMMARY_PREFIX) &&
+      message.content.endsWith(SUMMARY_SUFFIX),
+  )?.content
+  const carriedSummary =
+    typeof summary === "string"
+      ? `Summary of older turns: ${truncate(withoutInlineImages(summary.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length)).trim(), MAX_TOTAL_CHARS / 2)}`
+      : null
+  const canonical = currentSQL?.trim()
+  // Never cut: the agent rewrites from this copy, and no tool returns the
+  // editor's text. A long query leaves less room for older messages.
+  const current = canonical
+    ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
+    : canonical === ""
+      ? "There is no current canonical SQL query."
+      : null
+  let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
+  // The newest messages that fit; the older ones are only counted.
+  let omitted = 0
+  for (let i = unseen.length - 1; i >= 0; i--) {
+    const message = unseen[i]
+    const text = withoutInlineImages(
+      visibleText(message, access.canRead) ?? "",
+    ).trim()
+    if (!text) continue
+    // A long cut-off reply keeps its note when it is shortened.
+    const note = message.incomplete ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
+    const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
+    if (
+      omitted > 0 ||
+      lines.length === MAX_MESSAGES ||
+      total + line.length > MAX_TOTAL_CHARS
+    ) {
+      omitted++
+      continue
+    }
+    lines.unshift(line)
+    total += line.length
+  }
+  if (omitted > 0)
+    lines.unshift(
+      `${omitted} earlier ${omitted === 1 ? "message is" : "messages are"} not included.`,
+    )
+  if (carriedSummary) lines.unshift(carriedSummary)
+  const prior =
+    lines.length === 0
+      ? current
+      : [
+          "<earlier_conversation>",
+          // A restored session reads back its own turns, not another's.
+          restoreSession
+            ? "Your earlier conversation in this chat, oldest first:"
+            : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+          ...lines,
+          ...(current ? [current] : []),
+          "</earlier_conversation>",
+        ].join("\n")
+  if (!withheld) return prior
+  return prior ? `${withheld}\n\n${prior}` : withheld
+}
+
+const MAX_TITLE_LENGTH = 48
+
+// A chat title from the user's first message, cut at a word boundary.
+export const titleFromMessage = (message: string): string | null => {
+  const singleLine = message.replace(/\s+/g, " ").trim()
+  if (!singleLine) return null
+  if (singleLine.length <= MAX_TITLE_LENGTH) return singleLine
+  const cut = singleLine.slice(0, MAX_TITLE_LENGTH)
+  const lastSpace = cut.lastIndexOf(" ")
+  return `${(lastSpace > 20 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`
+}

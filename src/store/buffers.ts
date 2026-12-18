@@ -249,11 +249,12 @@ export const bufferStore = {
   getActiveId: () =>
     db.editor_settings.where("key").equals("activeBufferId").first(),
 
-  setActiveId: (id: number, expectedId?: number) =>
+  setActiveId: (id: number, expectedId?: number, signal?: AbortSignal) =>
     db.editor_settings
       .where("key")
       .equals("activeBufferId")
       .modify((setting) => {
+        signal?.throwIfAborted()
         if (expectedId === undefined || setting.value === expectedId)
           setting.value = id
       }),
@@ -269,7 +270,7 @@ export const bufferStore = {
             : BufferType.SQL,
       ),
 
-  update: async (id: number, buffer: Partial<Buffer>) => {
+  update: async (id: number, buffer: Partial<Buffer>, signal?: AbortSignal) => {
     // The comparison and detachment share a transaction. Both live edits and
     // headless MCP edits use this path, and concurrent writes cannot report
     // the same first customization twice. A Run all link ends the same way.
@@ -278,6 +279,7 @@ export const bufferStore = {
       db.buffers,
       async () => {
         const before = await db.buffers.get(id)
+        signal?.throwIfAborted()
         const reason = before && examplePersonalizationReason(before, buffer)
         const count = await db.buffers.update(id, {
           ...buffer,

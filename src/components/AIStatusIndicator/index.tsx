@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from "react"
 import styled, { css, useTheme } from "styled-components"
-import { CheckboxCircle, CloseCircle } from "../icons"
 import { SidebarSimpleIcon, XIcon } from "@phosphor-icons/react"
 import {
   useAIStatus,
@@ -14,11 +13,19 @@ import { assistantLinearGradientHorizontal } from "../../theme"
 import { useAIConversation } from "../../providers/AIConversationProvider"
 import { Button } from "../Button"
 import { AIStopButton } from "../AIStopButton"
-import { AssistantModes, buildOperationSections } from "./AssistantModes"
-import { CircleNotchSpinner } from "../../scenes/Editor/Monaco/icons"
+import {
+  AssistantModes,
+  buildOperationSections,
+  SectionIcon,
+} from "./AssistantModes"
 import { useSelector } from "react-redux"
 import { selectors } from "../../store"
 import { floatingSurfaceStyles } from "../overlayStyles"
+import { useLocalAgent } from "../../utils/localAgent/LocalAgentContext"
+import {
+  useFullscreen,
+  useRevealSelectedPanel,
+} from "../../scenes/Layout/fullscreen"
 
 const CaretGradient = (props: React.SVGProps<SVGSVGElement>) => {
   const theme = useTheme()
@@ -159,18 +166,6 @@ const ThoughtStreamContent = styled.div`
   padding: 0.95rem 1.2rem;
 `
 
-const CheckIcon = styled(CheckboxCircle)`
-  width: 2.4rem;
-  height: 2.4rem;
-  color: ${color("aiPinkStart")};
-  flex-shrink: 0;
-`
-
-const CloseCircleIcon = styled(CloseCircle)`
-  color: ${color("statusDanger")};
-  flex-shrink: 0;
-`
-
 const ThoughtText = styled.div<{ $active: boolean }>`
   font-weight: 500;
   font-size: 1.6rem;
@@ -236,14 +231,32 @@ const AssistantModesContainer = styled.div`
 export const AIStatusIndicator: React.FC = () => {
   const { status, currentOperation, abortOperation, clearOperation } =
     useAIStatus()
-  const { chatWindowState, openChatWindow } = useAIConversation()
+  const { chatWindowState, isLoadingMessages, openChatWindow } =
+    useAIConversation()
   const [expanded, setExpanded] = useState(false)
-  const [isClosed, setIsClosed] = useState(false)
+  const [dismissed, setDismissed] = useState<{ requestId?: string } | null>(
+    null,
+  )
   const isCompleted = status === null && currentOperation.length > 0
   const isAborted = status === AIOperationStatus.Aborted
   const assistantModesRef = useRef<HTMLDivElement | null>(null)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
   const statusRef = useRef<AIOperationStatus | null>(null)
+  const pendingQuestion = useLocalAgent()?.questions[0]
+  const viewChatId =
+    pendingQuestion?.conversationId ?? chatWindowState.activeConversationId
+  // Fullscreen hides the indicator with the console chrome, and the chat with
+  // it. Only a pending request for input still shows.
+  const fullscreen = useFullscreen()
+  const revealSelectedPanel = useRevealSelectedPanel()
+  const chatSelected = activeSidebar?.type === "aiChat"
+  // History and the loading screen replace the composer, even in this chat.
+  const questionVisible =
+    chatSelected &&
+    !fullscreen &&
+    !chatWindowState.isHistoryOpen &&
+    !isLoadingMessages &&
+    chatWindowState.activeConversationId === pendingQuestion?.conversationId
 
   const operationSections = useMemo(
     () => buildOperationSections(currentOperation, status, true),
@@ -266,7 +279,7 @@ export const AIStatusIndicator: React.FC = () => {
     if (isCompleted) {
       clearOperation()
     }
-    setIsClosed(true)
+    setDismissed({ requestId: pendingQuestion?.requestId })
   }
 
   const handleScrollNeeded = () => {
@@ -286,7 +299,7 @@ export const AIStatusIndicator: React.FC = () => {
 
   useEffect(() => {
     if (statusRef.current === null && status !== null) {
-      setIsClosed(false)
+      setDismissed(null)
     }
     if (status === null && activeSidebar?.type === "aiChat") {
       clearOperation()
@@ -297,8 +310,11 @@ export const AIStatusIndicator: React.FC = () => {
   if (
     !currentOperation ||
     currentOperation.length === 0 ||
-    isClosed ||
-    activeSidebar?.type === "aiChat"
+    // Dismissing progress doesn't dismiss a later question in the same turn.
+    (dismissed &&
+      (!pendingQuestion ||
+        dismissed.requestId === pendingQuestion.requestId)) ||
+    (pendingQuestion ? questionVisible : fullscreen || chatSelected)
   ) {
     return null
   }
@@ -316,13 +332,7 @@ export const AIStatusIndicator: React.FC = () => {
               $level={index - (operationSections.length - 1)}
             >
               <ThoughtStreamContent>
-                {section.active ? (
-                  <CircleNotchSpinner size={24} />
-                ) : section.abort ? (
-                  <CloseCircleIcon size={24} />
-                ) : (
-                  <CheckIcon />
-                )}
+                <SectionIcon section={section} size={24} />
                 <ThoughtText $active={section.active}>
                   {section.type}
                 </ThoughtText>
@@ -339,7 +349,13 @@ export const AIStatusIndicator: React.FC = () => {
             aria-live="polite"
             data-hook="ai-status-text"
           >
-            {isAborted ? "Cancelled" : isCompleted ? "Completed" : "Working..."}
+            {isAborted
+              ? "Cancelled"
+              : isCompleted
+                ? "Completed"
+                : pendingQuestion
+                  ? "Input requested"
+                  : "Working..."}
           </WorkingText>
           {isBlockingAIStatus(status) && (
             <AIStopButton
@@ -349,11 +365,13 @@ export const AIStatusIndicator: React.FC = () => {
               dataHook="ai-status-stop"
             />
           )}
-          {chatWindowState.activeConversationId && (
+          {viewChatId && (
             <ViewChatButton
-              onClick={() =>
-                openChatWindow(chatWindowState.activeConversationId!)
-              }
+              onClick={() => {
+                // A chat opened before Fullscreen is still the selected panel.
+                if (chatSelected) revealSelectedPanel?.()
+                void openChatWindow(viewChatId)
+              }}
               data-hook="ai-status-view-chat"
             >
               View chat
@@ -361,7 +379,12 @@ export const AIStatusIndicator: React.FC = () => {
             </ViewChatButton>
           )}
         </HeaderLeft>
-        <ChevronButton onClick={handleToggleExpand} type="button">
+        <ChevronButton
+          onClick={handleToggleExpand}
+          type="button"
+          aria-label={expanded ? "Hide activity" : "Show activity"}
+          aria-expanded={expanded}
+        >
           {expanded ? (
             <CaretGradient style={{ transform: "rotate(180deg)" }} />
           ) : (
@@ -369,7 +392,11 @@ export const AIStatusIndicator: React.FC = () => {
           )}
         </ChevronButton>
         {!isAborted && (
-          <CloseButton variant="ghost" onClick={handleClose}>
+          <CloseButton
+            variant="ghost"
+            aria-label="Dismiss AI status"
+            onClick={handleClose}
+          >
             <XIcon size={16} weight="bold" />
           </CloseButton>
         )}
