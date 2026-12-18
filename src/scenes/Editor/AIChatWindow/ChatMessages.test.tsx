@@ -101,3 +101,97 @@ it("does not resume transcript follow when wheel input scrolls expanded tool out
     }
   }
 })
+
+it.each([
+  ["a command's note", "note"],
+  ["a new question", "question"],
+] as const)(
+  "brings %s into view after the user scrolled up",
+  async (_label, entry) => {
+    vi.useFakeTimers()
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollIntoView",
+    )
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    })
+    try {
+      // Given a transcript the user scrolled up in
+      const messages = [
+        { id: "user", role: "user", timestamp: 0, content: "Show output" },
+        {
+          id: "assistant",
+          role: "assistant",
+          timestamp: 1,
+          content: "Long answer ".repeat(200),
+        },
+      ] as const
+      const props = {
+        onOpenInEditor: vi.fn(),
+        onScrollToMessageComplete: vi.fn(),
+        isOperationInProgress: false,
+        isStreaming: false,
+      }
+      const view = renderComponent(
+        <ChatMessages messages={[...messages]} {...props} />,
+      )
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      const transcript = getHook("chat-messages-container")
+      Object.defineProperties(transcript, {
+        clientHeight: { value: 450 },
+        scrollHeight: { value: 3000 },
+      })
+      fireEvent.wheel(transcript, { deltaY: -600 })
+      transcript.scrollTop = 1000
+      fireEvent.scroll(transcript, { bubbles: false })
+      await act(() => vi.advanceTimersByTimeAsync(700))
+      scrollIntoView.mockClear()
+
+      // When the user adds an entry to the transcript
+      view.rerender(
+        entry === "note" ? (
+          <ChatMessages
+            messages={[...messages]}
+            {...props}
+            commandNotes={[
+              {
+                id: "note",
+                command: "/model not-a-real-model",
+                text: "No model matches not-a-real-model.",
+                error: true,
+                afterMessageId: "assistant",
+              },
+            ]}
+          />
+        ) : (
+          <ChatMessages
+            messages={[
+              ...messages,
+              { id: "next", role: "user", timestamp: 2, content: "Next" },
+            ]}
+            {...props}
+          />
+        ),
+      )
+      await act(() => vi.advanceTimersByTimeAsync(1))
+
+      // Then the transcript scrolls to its end, where the entry is
+      expect(scrollIntoView).toHaveBeenCalledOnce()
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" })
+    } finally {
+      vi.useRealTimers()
+      if (originalScrollIntoView) {
+        Object.defineProperty(
+          Element.prototype,
+          "scrollIntoView",
+          originalScrollIntoView,
+        )
+      } else {
+        Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+      }
+    }
+  },
+)

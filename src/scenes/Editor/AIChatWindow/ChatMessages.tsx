@@ -825,15 +825,16 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     }
   }, [updateScrollToEnd, scrollToEnd])
 
-  // A new question follows its answer again. Messages the answer adds itself,
-  // like tool results and follow-ups, leave the user where they scrolled.
+  // What the user adds, a new question or a command's note, follows the end
+  // again. Messages the answer adds itself, like tool results and follow-ups,
+  // leave the user where they scrolled.
   const userMessageCount = useMemo(
     () => messages.filter((message) => message.role === "user").length,
     [messages],
   )
   useEffect(() => {
     userScrolledRef.current = false
-  }, [userMessageCount])
+  }, [userMessageCount, commandNotes.length])
 
   const latestDiffIndex = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
