@@ -556,6 +556,15 @@ export class LocalAgentChannel {
     }
   }
 
+  // The user disconnects: the bridge would keep these turns running through
+  // the grace it gives a lost connection, unseen.
+  cancelUnfinishedTurns(): void {
+    if (this.disposed) return
+    for (const [conversationId, turnId] of this.unfinishedTurns()) {
+      this.sendCancel(conversationId, turnId)
+    }
+  }
+
   dispose(): void {
     this.disposed = true
     this.unsubscribe()

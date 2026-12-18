@@ -65,6 +65,8 @@ type EventMap = {
   retryAttempt: number
   versionMismatch: BridgeVersionMismatch | null
   agentMessage: AgentOutboundMessage
+  // The console is about to close the socket on purpose; it is still open.
+  closing: CloseReason
 }
 
 export const HELLO_TIMEOUT_MS = 10_000
@@ -202,6 +204,7 @@ export class MCPBridgeClient {
   }
 
   disconnect(reason: CloseReason = "user_disconnect"): void {
+    this.emit("closing", reason)
     this.explicitlyClosed = true
     this.cancelReconnect()
     this.clearHelloTimer()

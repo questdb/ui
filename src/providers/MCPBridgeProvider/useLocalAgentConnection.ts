@@ -103,10 +103,16 @@ export const useLocalAgentConnection = ({
       const offStatus = client.on("status", (status) => {
         if (status === "disconnected") release()
       })
+      // An explicit Disconnect stops the agent's unfinished turns at once.
+      // A lost connection keeps them for the bridge's reconnect grace.
+      const offClosing = client.on("closing", (reason) => {
+        if (reason === "user_disconnect") current?.cancelUnfinishedTurns()
+      })
 
       return () => {
         offHelloAck()
         offStatus()
+        offClosing()
         release()
       }
     },

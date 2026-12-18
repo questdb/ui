@@ -70,6 +70,13 @@ const attachBridge = () => {
         online = false
         listeners.get("status")?.("disconnected")
       }),
+    // As MCPBridgeClient.disconnect: it announces the close, then closes.
+    disconnect: () =>
+      act(() => {
+        listeners.get("closing")?.("user_disconnect")
+        online = false
+        listeners.get("status")?.("disconnected")
+      }),
     receive: (frame: AgentOutboundMessage) =>
       act(() => {
         listeners.get("agentMessage")?.(frame)
@@ -125,6 +132,52 @@ it("delivers Stop after a brief bridge interruption", () => {
     bridge.detach()
   }
 })
+
+it.each([
+  {
+    loss: "the user disconnects",
+    end: (bridge: ReturnType<typeof attachBridge>) => bridge.disconnect(),
+    cancelled: ["c1"],
+  },
+  {
+    loss: "the connection drops",
+    end: (bridge: ReturnType<typeof attachBridge>) => bridge.pause(),
+    cancelled: [],
+  },
+  {
+    loss: "the console gives up on the bridge",
+    end: (bridge: ReturnType<typeof attachBridge>) => bridge.giveUp(),
+    cancelled: [],
+  },
+])(
+  "cancels a running turn before closing only on an explicit Disconnect ($loss)",
+  ({ end, cancelled }) => {
+    const bridge = attachBridge()
+    try {
+      // Given a running turn
+      void bridge.result.current.channel?.prompt({
+        conversationId: "c1",
+        text: "Summarize a sample",
+        notebookRead: null,
+        onUpdate: vi.fn(),
+        onToolStatus: vi.fn(),
+      })
+
+      // When the connection ends
+      end(bridge)
+
+      // Then only an explicit Disconnect cancels the turn, while it can still
+      // send; a lost connection leaves the turn to the bridge's grace
+      expect(
+        bridge.sent.flatMap((frame) =>
+          frame.type === "agent_cancel" ? [frame.conversationId] : [],
+        ),
+      ).toEqual(cancelled)
+    } finally {
+      bridge.detach()
+    }
+  },
+)
 
 it("stops the turn a channel left running when its bridge comes back after the console gave up", () => {
   const bridge = attachBridge()
