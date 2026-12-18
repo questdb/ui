@@ -257,9 +257,7 @@ describe("an agent prompt the user stops before the agent answers", () => {
     await next
 
     // Then only the stopped prompt tells the agent about the edit
-    expect(agent.text(agent.prompts[0]).join("")).toContain(
-      "edited: [cell-A]",
-    )
+    expect(agent.text(agent.prompts[0]).join("")).toContain("edited: [cell-A]")
     expect(agent.text(agent.prompts[1])).toEqual(["Second"])
   })
 })
