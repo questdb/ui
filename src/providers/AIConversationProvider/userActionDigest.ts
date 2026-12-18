@@ -92,6 +92,10 @@ export const applyUserActionToDigest = (
 
 export type UserActionDigestCapture = {
   digest: UserActionDigest
+  // finish(true) counts the captured actions as told, also after
+  // finish(false): the agent may still run a prompt it was sent, such as one
+  // the user stopped, after the turn settled locally. A later capture that
+  // was told carried these actions too, which makes this a no-op.
   finish: (sent: boolean) => void
   // Resolves once every capture taken before this one has finished; absent
   // when none was open. Until then an earlier prompt, such as one the user
@@ -131,54 +135,62 @@ export const isEmptyDigest = (d: UserActionDigest): boolean =>
   d.autoRefreshDefaultTo === undefined &&
   d.tabChanges.length === 0
 
-type OpenCapture = {
+type TrackedCapture = {
   // The actions made since the capture.
   suffix: UserActionDigest
+  // Until finish: later captures wait for it (earlierFinished).
+  open: boolean
   finished: Promise<void>
   close: () => void
 }
 
 export const createUserActionDigestState = () => {
   let pending = createEmptyDigest()
-  // Oldest first. Several can be open: the tool results of one turn, or a
-  // stopped prompt the agent may still run while the next prompt captures.
-  const open: OpenCapture[] = []
+  // Captures taken since the last one that was told, oldest first, which
+  // may still be told. Several can be open: the tool results of one turn, or
+  // a stopped prompt the agent may still run while the next prompt captures.
+  let tracked: TrackedCapture[] = []
 
   return {
     peek: (): UserActionDigest => pending,
     apply(event: UserActionEvent) {
       applyUserActionToDigest(pending, event)
-      for (const { suffix } of open) applyUserActionToDigest(suffix, event)
+      for (const { suffix } of tracked) applyUserActionToDigest(suffix, event)
     },
     capture(): UserActionDigestCapture | undefined {
       if (isEmptyDigest(pending)) return undefined
+      const earlier = tracked.filter(({ open }) => open)
       const earlierFinished =
-        open.length > 0
-          ? Promise.all(open.map(({ finished }) => finished)).then(
+        earlier.length > 0
+          ? Promise.all(earlier.map(({ finished }) => finished)).then(
               () => undefined,
             )
           : undefined
-      let close = () => {}
-      const finished = new Promise<void>((resolve) => {
-        close = resolve
-      })
-      const entry: OpenCapture = {
+      let resolve = () => {}
+      const entry: TrackedCapture = {
         suffix: createEmptyDigest(),
-        finished,
-        close,
+        open: true,
+        finished: new Promise<void>((done) => {
+          resolve = done
+        }),
+        close: () => {
+          entry.open = false
+          resolve()
+        },
       }
-      open.push(entry)
+      tracked.push(entry)
       return {
         digest: copyDigest(pending),
         earlierFinished,
         finish(sent) {
-          const at = open.indexOf(entry)
-          // Settled already, or a later capture was told: it carried this
+          const at = tracked.indexOf(entry)
+          // Told already, or a later capture was told: it carried this
           // capture's actions too.
           if (at < 0) return
-          const closed = sent ? open.splice(0, at + 1) : open.splice(at, 1)
-          if (sent) pending = entry.suffix
-          for (const capture of closed) capture.close()
+          if (!sent) return entry.close()
+          pending = entry.suffix
+          for (const capture of tracked.slice(0, at + 1)) capture.close()
+          tracked = tracked.slice(at + 1)
         },
       }
     },

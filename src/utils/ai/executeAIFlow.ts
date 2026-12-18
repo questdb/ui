@@ -1267,9 +1267,9 @@ export async function executeAIFlow(
   // provider call or bridge turn still winds down. Whatever that call still
   // reports is dropped (see ownsLiveFlow above).
   const stopTranscript = () => {
-    // The agent can still run a stopped prompt until it ends the turn, and
-    // the bridge then accepts it late (onPromptAccepted): its digest stays
-    // captured until the turn settles (finally below).
+    // The agent can still run a stopped prompt until it ends the turn: its
+    // digest stays open until the turn settles (finally below), and the
+    // bridge may accept it later still (onPromptAccepted).
     if (!usesLocalAgent) capturedDigest?.finish(false)
     cancellationResult = processResult({
       type: config.type,
@@ -1289,7 +1289,8 @@ export async function executeAIFlow(
   try {
     if (abortSignal?.aborted) stopTranscript()
     else abortSignal?.addEventListener("abort", stopTranscript, { once: true })
-    if (!usesLocalAgent) capturedDigest?.finish(true)
+    // A provider call the user stopped before it started sends nothing.
+    if (!usesLocalAgent && !abortSignal?.aborted) capturedDigest?.finish(true)
     // An earlier prompt the user stopped may still tell the agent these
     // actions. The channel sends this prompt only once the stopped turn
     // settles, so this prompt tells what is left then: none of it if the

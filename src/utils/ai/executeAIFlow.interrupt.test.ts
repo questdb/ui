@@ -178,6 +178,7 @@ describe("an answer stopped while a tool runs", () => {
 describe("an agent prompt the user stops before the agent answers", () => {
   let channel: LocalAgentChannel | null = null
   afterEach(() => {
+    vi.useRealTimers()
     if (channel) {
       unregisterLocalAgentChannel(channel)
       channel.dispose()
@@ -225,44 +226,82 @@ describe("an agent prompt the user stops before the agent answers", () => {
           ...(!dispatched && { dispatched: false }),
         },
       } as AgentOutboundMessage)
+    // The bridge refuses a prompt while the agent still runs a stopped turn.
+    const refuse = (prompt: AgentPromptMessage) =>
+      deliver({
+        v: "0.6.0",
+        type: "agent_turn_end",
+        conversationId: prompt.conversationId,
+        turnId: prompt.turnId,
+        result: { outcome: "failed", error: "A turn is still running." },
+      } as AgentOutboundMessage)
     const text = (prompt: AgentPromptMessage) =>
       prompt.prompt.map((block) => (block.type === "text" ? block.text : ""))
-    return { prompts, end, text }
+    return { prompts, end, refuse, text }
   }
 
   it.each([
     {
       agent: "ends it before the next prompt",
-      endsBeforeNext: true,
+      ends: "before the next prompt",
       dispatched: true,
       editAfterStop: false,
       told: null,
     },
     {
       agent: "ends it once the next prompt is written",
-      endsBeforeNext: false,
+      ends: "with the next prompt",
       dispatched: true,
       editAfterStop: false,
       told: null,
     },
     {
       agent: "ends it once the next prompt, written after an edit, is",
-      endsBeforeNext: false,
+      ends: "with the next prompt",
       dispatched: true,
       editAfterStop: true,
       told: "cell-B",
     },
     {
       agent: "never runs it, and ends it once the next prompt is written",
-      endsBeforeNext: false,
+      ends: "with the next prompt",
+      dispatched: false,
+      editAfterStop: false,
+      told: "cell-A",
+    },
+    {
+      agent: "ends it after the Stop grace, before the next prompt",
+      ends: "after the grace, before the next prompt",
+      dispatched: true,
+      editAfterStop: false,
+      told: null,
+    },
+    {
+      agent: "ends it after the Stop grace and the user resends",
+      ends: "after the grace, refusing the next prompt",
+      dispatched: true,
+      editAfterStop: false,
+      told: null,
+    },
+    {
+      agent: "ends it after the Stop grace and the user resends after an edit",
+      ends: "after the grace, refusing the next prompt",
+      dispatched: true,
+      editAfterStop: true,
+      told: "cell-B",
+    },
+    {
+      agent: "never runs it, ends it after the Stop grace and the user resends",
+      ends: "after the grace, refusing the next prompt",
       dispatched: false,
       editAfterStop: false,
       told: "cell-A",
     },
   ])(
     "tells each action once when the agent $agent",
-    async ({ endsBeforeNext, dispatched, editAfterStop, told }) => {
+    async ({ ends, dispatched, editAfterStop, told }) => {
       // Given a cell edit the agent was not told about
+      vi.useFakeTimers()
       const agent = connectAgent()
       const actions = createUserActionDigestState()
       actions.apply({
@@ -292,7 +331,8 @@ describe("an agent prompt the user stops before the agent answers", () => {
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
 
       // When the user stops the prompt and sends the next one, and the agent
-      // ends the stopped prompt before or after that
+      // ends the stopped prompt before or after that, within the local Stop
+      // grace (5 s) or after it
       abort.abort()
       if (editAfterStop) {
         actions.apply({
@@ -301,11 +341,32 @@ describe("an agent prompt the user stops before the agent answers", () => {
           cellId: "cell-B",
         })
       }
-      if (endsBeforeNext) agent.end(agent.prompts[0], "cancelled", dispatched)
-      const next = send("Second")
-      if (!endsBeforeNext) agent.end(agent.prompts[0], "cancelled", dispatched)
-      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
-      agent.end(agent.prompts[1], "end_turn")
+      if (ends === "after the grace, before the next prompt") {
+        await vi.advanceTimersByTimeAsync(6_000)
+      }
+      if (ends.endsWith("before the next prompt")) {
+        agent.end(agent.prompts[0], "cancelled", dispatched)
+      }
+      let next = send("Second")
+      if (ends === "with the next prompt") {
+        agent.end(agent.prompts[0], "cancelled", dispatched)
+      }
+      if (ends === "after the grace, refusing the next prompt") {
+        // The grace ends, the next prompt goes out, and the bridge refuses
+        // it: the agent still runs the stopped prompt, which it ends later.
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(agent.prompts).toHaveLength(2)
+        agent.refuse(agent.prompts[1])
+        expect((await next).error).toMatch(/still stopping/)
+        await vi.advanceTimersByTimeAsync(1_000)
+        agent.end(agent.prompts[0], "cancelled", dispatched)
+        next = send("Second")
+      }
+      const promptCount =
+        ends === "after the grace, refusing the next prompt" ? 3 : 2
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(promptCount))
+      const nextPromptSent = agent.prompts[promptCount - 1]
+      agent.end(nextPromptSent, "end_turn")
       await Promise.all([stopped, next])
 
       // Then the next prompt tells only what the agent was not told, and the
@@ -316,9 +377,9 @@ describe("an agent prompt the user stops before the agent answers", () => {
       expect(agent.text(agent.prompts[0]).join("")).toContain(
         "edited: [cell-A]",
       )
-      expect(agent.text(agent.prompts[1])).toEqual([nextPrompt])
+      expect(agent.text(nextPromptSent)).toEqual([nextPrompt])
       expect(
-        messages.find((message) => message.displayUserMessage === "Second")
+        messages.findLast((message) => message.displayUserMessage === "Second")
           ?.content,
       ).toBe(nextPrompt)
     },
