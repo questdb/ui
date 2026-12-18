@@ -117,6 +117,32 @@ const payloadSamples: {
     },
     payloads: [payloadText("output"), payloadText("old"), payloadText("new")],
   },
+  stepContentImages: {
+    // A reply the agent retried keeps its first attempt in a step.
+    message: {
+      id: "agent-retry",
+      role: "assistant",
+      content: "Second attempt.",
+      timestamp: 2,
+      operationHistory: [
+        {
+          type: AIOperationStatus.Processing,
+          timestamp: 3,
+          content: `First: ![chart](data:image/png;base64,${base64("f")})`,
+        },
+      ],
+    },
+    edit: {
+      operationHistory: [
+        {
+          type: AIOperationStatus.Processing,
+          timestamp: 3,
+          content: `Changed: ![chart](data:image/png;base64,${base64("g")})`,
+        },
+      ],
+    },
+    payloads: [base64("f")],
+  },
 }
 
 const imageData = (messages: ConversationMessage[]) =>

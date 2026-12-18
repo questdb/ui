@@ -15,6 +15,13 @@ export type StepToolContent = {
   diffs?: ToolDiff[]
 }
 
+// The images cut out of the content of one of a message's steps, such as the
+// text of an interrupted attempt.
+export type StepContentImages = {
+  step: number
+  cuts: InlineImageCut[]
+}
+
 // A chat message's large payloads. The chat keeps them out of its compressed
 // transcript, so that a save does not compress them again.
 export type MessagePayloads = {
@@ -24,6 +31,8 @@ export type MessagePayloads = {
   contentImages?: InlineImageCut[]
   // What the tools of the message's steps printed and changed.
   toolContent?: StepToolContent[]
+  // The images in the content of the message's steps.
+  stepContentImages?: StepContentImages[]
 }
 
 export type SplitMessage = {
@@ -33,24 +42,35 @@ export type SplitMessage = {
   payloads: MessagePayloads | null
 }
 
-const cutToolContent = (
+// Cuts what each step showed of its tool and the images in its content.
+const cutStepPayloads = (
   message: ConversationMessage,
-): [ConversationMessage, StepToolContent[]] => {
+): [ConversationMessage, StepToolContent[], StepContentImages[]] => {
   const toolContent: StepToolContent[] = []
-  const operationHistory = message.operationHistory?.map((entry, step) => {
-    if (entry.args?.output === undefined && entry.args?.diffs === undefined)
-      return entry
-    const { output, diffs, ...args } = entry.args
-    toolContent.push({
-      step,
-      ...(output !== undefined && { output }),
-      ...(diffs !== undefined && { diffs }),
-    })
-    return { ...entry, args }
+  const stepContentImages: StepContentImages[] = []
+  const operationHistory = message.operationHistory?.map((original, step) => {
+    let entry = original
+    if (entry.args?.output !== undefined || entry.args?.diffs !== undefined) {
+      const { output, diffs, ...args } = entry.args
+      toolContent.push({
+        step,
+        ...(output !== undefined && { output }),
+        ...(diffs !== undefined && { diffs }),
+      })
+      entry = { ...entry, args }
+    }
+    if (entry.content !== undefined) {
+      const { text, cuts } = cutInlineImages(entry.content)
+      if (cuts.length > 0) {
+        stepContentImages.push({ step, cuts })
+        entry = { ...entry, content: text }
+      }
+    }
+    return entry
   })
-  return toolContent.length > 0
-    ? [{ ...message, operationHistory }, toolContent]
-    : [message, toolContent]
+  return toolContent.length > 0 || stepContentImages.length > 0
+    ? [{ ...message, operationHistory }, toolContent, stepContentImages]
+    : [message, toolContent, stepContentImages]
 }
 
 export const splitMessagePayloads = (
@@ -70,11 +90,12 @@ export const splitMessagePayloads = (
       transcript = { ...transcript, content: text }
     }
   }
-  const [withoutToolContent, toolContent] = cutToolContent(transcript)
-  if (toolContent.length > 0) {
-    payloads.toolContent = toolContent
-    transcript = withoutToolContent
-  }
+  const [withoutStepPayloads, toolContent, stepContentImages] =
+    cutStepPayloads(transcript)
+  if (toolContent.length > 0) payloads.toolContent = toolContent
+  if (stepContentImages.length > 0)
+    payloads.stepContentImages = stepContentImages
+  transcript = withoutStepPayloads
   return {
     transcript,
     payloads: Object.keys(payloads).length > 0 ? payloads : null,
@@ -84,7 +105,7 @@ export const splitMessagePayloads = (
 // Puts a message's payloads back on its transcript form.
 export const joinMessagePayloads = (
   transcript: ConversationMessage,
-  { images, contentImages, toolContent }: MessagePayloads,
+  { images, contentImages, toolContent, stepContentImages }: MessagePayloads,
 ): ConversationMessage => {
   let message = transcript
   if (images) message = { ...message, images }
@@ -102,6 +123,18 @@ export const joinMessagePayloads = (
         operationHistory[step] = {
           ...entry,
           args: { ...entry.args, ...content },
+        }
+    }
+    message = { ...message, operationHistory }
+  }
+  if (stepContentImages && message.operationHistory) {
+    const operationHistory = [...message.operationHistory]
+    for (const { step, cuts } of stepContentImages) {
+      const entry = operationHistory[step]
+      if (entry?.content !== undefined)
+        operationHistory[step] = {
+          ...entry,
+          content: pasteInlineImages(entry.content, cuts),
         }
     }
     message = { ...message, operationHistory }
