@@ -22,6 +22,15 @@ const handOver = (...turns: string[]) =>
     "</earlier_conversation>",
   ].join("\n")
 
+// What a session that lost its context reads back of its own conversation.
+const restoredHistory = (...turns: string[]) =>
+  [
+    "<earlier_conversation>",
+    "Your earlier conversation in this chat, oldest first:",
+    ...turns,
+    "</earlier_conversation>",
+  ].join("\n")
+
 describe("priorConversationFor", () => {
   it("carries the active compaction summary alongside the recent transcript", () => {
     const history = [
@@ -92,7 +101,7 @@ describe("priorConversationFor", () => {
     )
   })
 
-  it("caps the handoff at 20 visible entries, not 20 stored rows", () => {
+  it("caps the handoff at 20 visible entries, not 20 stored rows, and says how many it left out", () => {
     const history = [
       message({ role: "user", content: "Older visible turn" }),
       message({ role: "user", content: "Use UTC for dates." }),
@@ -109,6 +118,7 @@ describe("priorConversationFor", () => {
     const prior = priorConversationFor(history, "claude", fullAccess)
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
+      "1 earlier message is not included.",
       "User: Use UTC for dates.",
       ...Array.from(
         { length: 18 },
@@ -134,6 +144,7 @@ describe("priorConversationFor", () => {
 
     expect(prior?.split("\n").slice(2, -1)).toEqual([
       `Summary of older turns: ${"s".repeat(6_000)}…`,
+      "1 earlier message is not included.",
       `User: ${"y".repeat(2_000)}…`,
       `User: ${"z".repeat(2_000)}…`,
     ])
@@ -422,7 +433,7 @@ it("restores delivered turns within current access, not refused prompts", () => 
     priorConversationFor(history, "session-a", access, undefined, true)
 
   expect(restored(fullAccess)).toBe(
-    handOver("User: Count trades", "Assistant: Answered Count trades"),
+    restoredHistory("User: Count trades", "Assistant: Answered Count trades"),
   )
   expect(restored(schemaOnly)).toBe(
     "Earlier conversation context was withheld because Read permission is off.",

@@ -148,24 +148,40 @@ export const priorConversationFor = (
       ? "There is no current canonical SQL query."
       : null
   let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
-  for (let i = unseen.length - 1; i >= 0 && lines.length < MAX_MESSAGES; i--) {
+  // The newest messages that fit; the older ones are only counted.
+  let omitted = 0
+  for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
     const text = withoutInlineImages(
       visibleText(message, access.canRead) ?? "",
     ).trim()
     if (!text) continue
     const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS)}`
-    if (total + line.length > MAX_TOTAL_CHARS) break
+    if (
+      omitted > 0 ||
+      lines.length === MAX_MESSAGES ||
+      total + line.length > MAX_TOTAL_CHARS
+    ) {
+      omitted++
+      continue
+    }
     lines.unshift(line)
     total += line.length
   }
+  if (omitted > 0)
+    lines.unshift(
+      `${omitted} earlier ${omitted === 1 ? "message is" : "messages are"} not included.`,
+    )
   if (carriedSummary) lines.unshift(carriedSummary)
   const prior =
     lines.length === 0
       ? current
       : [
           "<earlier_conversation>",
-          "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
+          // A restored session reads back its own turns, not another's.
+          restoreSession
+            ? "Your earlier conversation in this chat, oldest first:"
+            : "The user talked to another assistant in this chat before switching to you. Earlier messages, oldest first:",
           ...lines,
           ...(current ? [current] : []),
           "</earlier_conversation>",
