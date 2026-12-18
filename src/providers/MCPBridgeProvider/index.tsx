@@ -97,9 +97,6 @@ import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
 //   present tells the mode. Analytics events (mcp.*) and storage keys keep
 //   their old names.
 
-// A link can announce a name and workspace. Only hello confirms the launcher.
-type PairedAgent = PendingPairAgent & { id?: string }
-
 export type MCPBridgeContextValue = {
   status: MCPBridgeClientStatus
   latencyMs: number | null
@@ -113,7 +110,7 @@ export type MCPBridgeContextValue = {
   permissions: Permissions
   setPermissions: (next: Permissions) => void
   // Chat mode: keep the active pairing's identity even after retries run out.
-  pairedAgent: PairedAgent | null
+  pairedAgent: PendingPairAgent | null
   // MCP mode: the coding agent that runs the bridge, when the console knows
   // its name. Kept after the bridge goes away, for "{name} disconnected".
   mcpClient: McpClient | null
@@ -166,7 +163,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     useLocalStorage()
   const [url, setUrl] = useState<string | null>(null)
   const [token, setToken] = useState<string | null>(null)
-  const [pairedAgent, setPairedAgent] = useState<PairedAgent | null>(null)
+  const [pairedAgent, setPairedAgent] = useState<PendingPairAgent | null>(null)
   const [mcpClientName, setMcpClientName] = useState<string | null>(null)
   const [status, setStatus] = useState<MCPBridgeClientStatus>("disconnected")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
@@ -299,18 +296,18 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     let connection = 0
     const offHelloAck = client.on("helloAck", (ack) => {
       connection += 1
-      // Promote pending → consented so a same-tab refresh silently restores.
-      markPendingPairConsented()
       setLastError(null)
       const name = ack.mcpClient?.name
-      const clientName = !ack.agent && typeof name === "string" ? name : null
-      setMcpClientName(clientName)
-      setPairedAgent((previous) => {
-        if (ack.agent) return ack.agent
-        // A nameless hello can keep a link's label, not an old launcher.
-        if (clientName !== null || previous?.id !== undefined) return null
-        return previous
+      const clientName =
+        !ack.agent && typeof name === "string" ? name : undefined
+      const agent = markPendingPairConsented({
+        url,
+        token,
+        agent: ack.agent,
+        mcpClient: clientName,
       })
+      setMcpClientName(clientName ?? null)
+      setPairedAgent(agent ?? null)
       editAuthor =
         typeof ack.agent?.label === "string"
           ? agentLabelForDisplay(ack.agent.label)
@@ -625,7 +622,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       attemptSawActiveRef.current = false
       setConsentInFlight(false)
       setConsentSucceeded(true)
-      markPendingPairConsented()
     } else if (status === "connecting" || status === "reconnecting") {
       attemptSawActiveRef.current = true
     } else if (status === "disconnected" && attemptSawActiveRef.current) {

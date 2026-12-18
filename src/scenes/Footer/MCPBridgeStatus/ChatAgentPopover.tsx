@@ -56,7 +56,46 @@ type Props = {
   open: boolean
   onClose: () => void
   agentChanges: AgentChanges
-  agentInfo: PendingPairAgent & { id?: string }
+  agentInfo: PendingPairAgent
+}
+
+export const AgentRestartInstructions = ({
+  agentInfo,
+  onCopy,
+}: {
+  agentInfo: PendingPairAgent
+  onCopy?: () => void
+}) => {
+  // Pairing identifies the agent and workspace, not how it was launched.
+  const [channel, setChannel] = useState<CommandChannel>("npx")
+  const names = chatAgentNames(agentInfo.label)
+  // A label is enough for a logo, but only a confirmed id selects a launcher.
+  const restart = restartCommandOf(
+    consoleUrlOf(window.location),
+    agentInfo.id ? chatAgentOf(agentInfo) : null,
+    agentInfo.cwd,
+    channel,
+  )
+  if (!restart) {
+    return (
+      <span>
+        To connect {names.inline} again, run the connect command you started it
+        with in your terminal.
+      </span>
+    )
+  }
+  return (
+    <>
+      <span>Start {names.inline} again</span>
+      <CopyableCommand key={channel} command={restart} onCopy={onCopy} />
+      <StatusDetail>
+        {channel === "npx"
+          ? "Using the standalone file?"
+          : "Run this from the folder containing the .mjs file."}{" "}
+        <CommandChannelSwitch channel={channel} onChange={setChannel} />
+      </StatusDetail>
+    </>
+  )
 }
 
 export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
@@ -76,8 +115,6 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
     const agent = useLocalAgent()
     const channel = useLocalAgentChannel()
     const [draftPermissions, setDraftPermissions] = useState(permissions)
-    // Pairing identifies the agent and workspace, not how it was launched.
-    const [restartChannel, setRestartChannel] = useState<CommandChannel>("npx")
 
     const bridgeTone = deriveTone(!!(url && token), status, versionMismatch)
     const agentStatus = chatAgentStatusOf({
@@ -86,15 +123,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
       bridgeTone,
       versionMismatch,
     })
-    const names = chatAgentNames(agentLabel)
-    // A label is enough for a logo, but only a confirmed id selects a launcher.
     const preset = chatAgentOf(agentInfo)
-    const restart = restartCommandOf(
-      consoleUrlOf(window.location),
-      id ? preset : null,
-      workspace,
-      restartChannel,
-    )
     const isConnected = status === "connected"
     const agentWarning = isConnected && agent?.state === "error" && agent.error
     const isDisconnected =
@@ -209,26 +238,7 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
           <StatusRow $tone="info" data-hook="agent-popover-reconnect">
             <ChatsCircleIcon size={16} weight="duotone" />
             <StatusText>
-              {restart ? (
-                <>
-                  <span>Start {names.inline} again</span>
-                  <CopyableCommand key={restartChannel} command={restart} />
-                  <StatusDetail>
-                    {restartChannel === "npx"
-                      ? "Using the standalone file?"
-                      : "Run this from the folder containing the .mjs file."}{" "}
-                    <CommandChannelSwitch
-                      channel={restartChannel}
-                      onChange={setRestartChannel}
-                    />
-                  </StatusDetail>
-                </>
-              ) : (
-                <span>
-                  To connect {names.inline} again, run the connect command you
-                  started it with in your terminal.
-                </span>
-              )}
+              <AgentRestartInstructions agentInfo={agentInfo} />
             </StatusText>
           </StatusRow>
         )}

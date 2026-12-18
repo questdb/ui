@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderComponent, getHook, findHook } from "../../../src/test/component"
 import React from "react"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { Provider } from "react-redux"
@@ -9,6 +9,7 @@ import { createStore } from "redux"
 import { LocalStorageProvider } from "../../../src/providers/LocalStorageProvider"
 import { AIConversationProvider } from "../../../src/providers/AIConversationProvider"
 import { MCPBridgeProvider } from "../../../src/providers/MCPBridgeProvider"
+import { ConnectAgentSettingsPanel } from "../../../src/components/SetupAIAssistant/ConnectAgentSettingsPanel"
 import { MCPBridgeStatus } from "../../../src/scenes/Footer/MCPBridgeStatus"
 import rootReducer from "../../../src/store/reducers"
 import { emitAgentEdit } from "../../../src/utils/notebooks/agentActivity"
@@ -45,6 +46,7 @@ const openConsole = (url: string) => {
         <AIConversationProvider>
           <MCPBridgeProvider>
             <MCPBridgeStatus />
+            <ConnectAgentSettingsPanel />
           </MCPBridgeProvider>
         </AIConversationProvider>
       </LocalStorageProvider>
@@ -134,10 +136,10 @@ describe("naming the coding agent that works from the terminal", () => {
     { pairing: "link", id: "unknown", label: "Codex", flag: null },
     { pairing: "link", id: null, label: "Codex", flag: null },
   ])(
-    "offers restart only for a confirmed launcher and lets the user replace an offline pairing ($pairing, $id named $label)",
+    "keeps only confirmed restart commands across reload until the offline pairing is forgotten ($pairing, $id named $label)",
     async ({ pairing, id, label, flag }) => {
       // Given a pairing where only the hello confirms the launcher
-      const cwd = "/tmp/work"
+      const cwd = "/tmp/agent workspace"
       const ack = id ? { agent: { id, label, cwd } } : {}
       if (pairing === "manual") {
         openConsole("/")
@@ -145,48 +147,69 @@ describe("naming the coding agent that works from the terminal", () => {
         await userEvent.click(await findHook("agent-popover-cancel"))
       } else {
         await openLink(
-          `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=${cwd}`,
+          `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=/tmp/work`,
         )
         await acceptWith(ack)
         await userEvent.click(getHook("mcp-pair-consent-cancel"))
       }
 
-      // When the transport drops and the console releases the agent
-      vi.useFakeTimers()
-      try {
-        act(() => win.__mcpFakeWS.close())
-        for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
-          await act(() => vi.advanceTimersByTimeAsync(4000))
+      const launch = `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000`
+      const checkOfflineRestart = async () => {
+        // When the transport drops and the console releases the agent
+        vi.useFakeTimers()
+        try {
           act(() => win.__mcpFakeWS.close())
+          for (let i = 0; i < MAX_RECONNECT_ATTEMPTS; i++) {
+            await act(() => vi.advanceTimersByTimeAsync(4000))
+            act(() => win.__mcpFakeWS.close())
+          }
+        } finally {
+          vi.useRealTimers()
         }
-      } finally {
-        vi.useRealTimers()
-      }
-      await userEvent.click(
-        screen.getByRole("button", { name: `${label} disconnected` }),
-      )
+        await userEvent.click(
+          screen.getByRole("button", { name: `${label} disconnected` }),
+        )
 
-      // Then a display name alone never selects a different launcher
-      const reconnect = await findHook("agent-popover-reconnect")
-      if (!flag) {
-        expect(reconnect).toHaveTextContent(
-          "run the connect command you started it with",
-        )
-        expect(screen.queryByRole("code")).not.toBeInTheDocument()
-      } else {
-        expect(screen.getByRole("code").textContent).toBe(
-          `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:3000 --agent ${flag} --workspace "${cwd}"`,
-        )
+        // Then both surfaces use the acknowledged workspace, never a label alone
+        const reconnect = await findHook("agent-popover-reconnect")
+        const settings = getHook("ai-settings-connect-agent")
+        if (!flag) expect(screen.queryByRole("code")).not.toBeInTheDocument()
+        for (const surface of [reconnect, settings]) {
+          if (!flag) {
+            expect(surface).toHaveTextContent(
+              "run the connect command you started it with",
+            )
+          } else {
+            expect(within(surface).getByRole("code").textContent).toBe(
+              `${launch} --agent ${flag} --workspace "${cwd}"`,
+            )
+          }
+        }
       }
+      await checkOfflineRestart()
+
+      // When the same tab reloads offline, there is no new acknowledgement
+      cleanup()
+      openConsole("/")
+      await waitFor(() =>
+        expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
+      )
+      await checkOfflineRestart()
 
       // When the user chooses to forget the pairing instead of restarting
       await userEvent.click(
         screen.getByRole("button", { name: "Forget pairing" }),
       )
       expect(readPendingPair()).toBeNull()
+      const settings = within(getHook("ai-settings-connect-agent"))
+      expect(settings.getByRole("code").textContent).toBe(launch)
 
       // Then a terminal agent can be paired manually in the same tab
       await pairManually({ mcpClient: { name: "claude-code" } })
+      expect(readPendingPair()?.agent).toBeUndefined()
+      expect(settings.getByRole("code").textContent).toBe(
+        `${launch} --agent claude`,
+      )
       expect(getHook("mcp-status-pill")).toHaveTextContent(
         "Claude Code connected",
       )

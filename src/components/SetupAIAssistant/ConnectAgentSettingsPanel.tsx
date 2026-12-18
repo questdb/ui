@@ -1,5 +1,6 @@
 import React from "react"
 import styled from "styled-components"
+import { AgentRestartInstructions } from "../../scenes/Footer/MCPBridgeStatus/ChatAgentPopover"
 import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import {
   connectCommandOf,
@@ -50,12 +51,25 @@ const FieldLabel = styled.span`
   color: ${({ theme }) => theme.color.contentSecondary};
 `
 
-// The settings tab of a coding agent before one is connected: the same
-// command as the connect dialog. Once the agent connects, the tab shows its
-// settings instead.
+const trackCopy = () =>
+  void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, { source: "settings" })
+
 export const ConnectAgentSettingsPanel = () => {
-  // A coding agent working from the terminal is the one to suggest.
-  const { mcpClient } = useMCPBridge()
+  const { mcpClient, pairedAgent, status } = useMCPBridge()
+  if (pairedAgent && status === "disconnected") {
+    return (
+      <Panel data-hook="ai-settings-connect-agent">
+        <Field>
+          <AgentRestartInstructions
+            agentInfo={pairedAgent}
+            onCopy={trackCopy}
+          />
+        </Field>
+      </Panel>
+    )
+  }
+
+  // For new setups, suggest the coding agent working from the terminal.
   const command = connectCommandOf(
     consoleUrlOf(window.location),
     "npx",
@@ -72,14 +86,7 @@ export const ConnectAgentSettingsPanel = () => {
         <FieldLabel>
           Start {mcpClient?.chatAgent?.label ?? "your agent"}
         </FieldLabel>
-        <CopyableCommand
-          command={command}
-          onCopy={() =>
-            void trackEvent(ConsoleEvent.LOCAL_AGENT_COMMAND_COPY, {
-              source: "settings",
-            })
-          }
-        />
+        <CopyableCommand command={command} onCopy={trackCopy} />
       </Field>
     </Panel>
   )
