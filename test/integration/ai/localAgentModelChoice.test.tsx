@@ -277,9 +277,21 @@ it.each([
     expect(trigger).toHaveTextContent(`${second} · Claude Code`)
     await runCommand("/model Claude Code Auto")
     expect(getByHook("chat-command-error")).toHaveTextContent(
-      "auto (Claude Code) and agent-auto (Claude Code). Be more specific.",
+      "“Claude Code Auto” matches several models: auto and agent-auto. Be more specific.",
     )
     expect(trigger).toHaveAccessibleName(`Model: ${second} · Claude Code`)
+
+    // And each name the hint lists picks its model when typed back into
+    // /model, in place of the failed command the input keeps
+    for (const [listed, label] of [
+      ["auto", first],
+      ["agent-auto", second],
+    ]) {
+      await userEvent.clear(getByHook("chat-input-textarea"))
+      await runCommand(`/model ${listed}`)
+      expect(sentPreferences().at(-1)).toEqual({ model: listed, effort: null })
+      expect(trigger).toHaveAccessibleName(`Model: ${label} · Claude Code`)
+    }
   },
 )
 
