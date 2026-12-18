@@ -4,23 +4,36 @@ import type { DispatchContext } from "./dispatchMCPTool"
 
 type Told = (sent: boolean) => void
 
-// Whether the agent has been told about the latest permission change.
-export const createPermissionsNoticeState = () => {
-  let changes = 0
-  let toldChanges = 0
+// The permissions a call sees: a chat's turn caps them to its ceiling.
+type PermissionsLimit = (live: Permissions) => Permissions
+
+const samePermissions = (a: Permissions, b: Permissions) =>
+  a.grantSchemaAccess === b.grantSchemaAccess &&
+  a.read === b.read &&
+  a.write === b.write
+
+// The permissions each agent was last told it has, by the chat it works in;
+// an agent that names no chat (MCP mode) is told the live ones. A change is
+// news to an agent once its calls see it: a Read grant during a turn started
+// without Read is told by the first call of a turn that can read.
+export const createPermissionsNoticeState = (initial: Permissions) => {
+  let captures = 0
+  const told = new Map<string | undefined, { at: number; seen: Permissions }>()
   return {
-    markChanged() {
-      changes += 1
-    },
-    capture(): { due: boolean; finish: Told } {
-      const at = changes
-      return {
-        due: at > toldChanges,
-        finish(sent) {
-          if (sent && at > toldChanges) toldChanges = at
-        },
-      }
-    },
+    of: (conversationId: string | undefined, limit: PermissionsLimit) => ({
+      capture(seen: Permissions): { due: boolean; finish: Told } {
+        const at = ++captures
+        const last = told.get(conversationId)?.seen ?? limit(initial)
+        return {
+          due: !samePermissions(seen, last),
+          finish(sent) {
+            if (sent && at > (told.get(conversationId)?.at ?? 0)) {
+              told.set(conversationId, { at, seen })
+            }
+          },
+        }
+      },
+    }),
   }
 }
 
@@ -42,7 +55,7 @@ export const deferUntilSent = (
     getPermissions: () => Permissions
   },
   sources: {
-    permissionsNotice: PermissionsNoticeState
+    permissionsNotice: ReturnType<PermissionsNoticeState["of"]>
     userActions: UserActionDigestState
     // After reconnect the bridge can have cancelled the request while offline.
     // A successful replay write alone cannot vouch for a notebook revision.
@@ -74,7 +87,7 @@ export const deferUntilSent = (
       permissions: {
         get: getPermissions,
         consumeDirty: () => {
-          const notice = sources.permissionsNotice.capture()
+          const notice = sources.permissionsNotice.capture(getPermissions())
           pending.push(notice.finish)
           return notice.due
         },

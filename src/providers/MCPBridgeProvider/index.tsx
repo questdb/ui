@@ -175,8 +175,11 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   )
   const permissionsRef = useRef<Permissions>(permissions)
   const getPermissions = useCallback(() => permissionsRef.current, [])
-  // The agent learns of a permission change from the next tool result sent.
-  const permissionsNoticeRef = useRef(createPermissionsNoticeState())
+  // An agent learns of a permission change from the next tool result sent
+  // that sees it.
+  const [permissionsNotice] = useState(() =>
+    createPermissionsNoticeState(permissions),
+  )
   const [retryAttempt, setRetryAttempt] = useState(0)
   const [pendingConsent, setPendingConsent] = useState<{
     url: string
@@ -384,13 +387,13 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const { modelToolsClientFor, ...dispatchCtx } = dispatchCtxRef.current
       // A grant applies to the next prompt. A revocation applies immediately.
       // Write implies Read, so a restricted turn cannot acquire either.
-      const callPermissions = () => {
-        const live = dispatchCtx.getPermissions()
+      const limitToTurn = (live: Permissions): Permissions => {
         if (turn?.canAccessSchema === false) return DEFAULT_DENIED
         return turn?.canRead === false
           ? { ...live, read: false, write: false }
           : live
       }
+      const callPermissions = () => limitToTurn(dispatchCtx.getPermissions())
       const readAtStart = callPermissions().read
       const toldOnSend = deferUntilSent(
         {
@@ -408,7 +411,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           signal: aborter.signal,
         },
         {
-          permissionsNotice: permissionsNoticeRef.current,
+          permissionsNotice: permissionsNotice.of(conversationId, limitToTurn),
           userActions: digestRef.current,
           isOriginalConnection: () => connection === requestConnection,
         },
@@ -530,7 +533,14 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       client.disconnect()
       if (clientRef.current === client) clientRef.current = null
     }
-  }, [url, token, connectAttempt, attachLocalAgent, agentFreshnessFor])
+  }, [
+    url,
+    token,
+    connectAttempt,
+    attachLocalAgent,
+    agentFreshnessFor,
+    permissionsNotice,
+  ])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {
     setRetryAttempt(0)
@@ -556,7 +566,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       (prev.read && !next.read) ||
       (prev.write && !next.write)
     writePermissions(next)
-    permissionsNoticeRef.current.markChanged()
     permissionsRef.current = next
     setPermissionsState(next)
     clientRef.current?.setPermissions(next)

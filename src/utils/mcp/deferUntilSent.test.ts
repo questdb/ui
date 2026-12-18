@@ -25,6 +25,9 @@ vi.mock("../tools/dispatch", async (importOriginal) => ({
 }))
 
 const WRITE: Permissions = { grantSchemaAccess: true, read: true, write: true }
+const READ_ONLY: Permissions = { ...WRITE, write: false }
+const NO_READ: Permissions = { ...WRITE, read: false, write: false }
+const unlimited = (live: Permissions) => live
 const NOTICE = /^\[Permissions updated since last call: read=true, write=true\./
 
 beforeEach(async () => {
@@ -49,8 +52,10 @@ const prepareCall = (name: string) => {
   const freshness = createNotebookFreshness()
   freshness.recordRead(1, getBufferActionSeq(1))
   const recordRead = vi.spyOn(freshness, "recordRead")
-  const permissionsNotice = createPermissionsNoticeState()
-  permissionsNotice.markChanged()
+  const permissionsNotice = createPermissionsNoticeState(READ_ONLY).of(
+    undefined,
+    unlimited,
+  )
   const userActions = createUserActionDigestState()
   userActions.apply({ kind: "user_added_cell", bufferId: 1, cellId: "u1" })
   const deferred = deferUntilSent(
@@ -114,7 +119,7 @@ describe.each(mcpTools.map(({ name }) => name))("a %s result", (name) => {
 
     // Then
     expect(call.recordRead).not.toHaveBeenCalled()
-    expect(call.permissionsNotice.capture().due).toBe(true)
+    expect(call.permissionsNotice.capture(WRITE).due).toBe(true)
     expect(call.pendingActions()).toEqual(new Set(["u1"]))
   })
 
@@ -129,7 +134,7 @@ describe.each(mcpTools.map(({ name }) => name))("a %s result", (name) => {
     // Then the notice and the actions it reported since the last check are
     // told
     expect(text).toMatch(NOTICE)
-    expect(call.permissionsNotice.capture().due).toBe(false)
+    expect(call.permissionsNotice.capture(WRITE).due).toBe(false)
     expect(call.pendingActions()).toEqual(
       /<since_last_check>[^]*added: \[u1\]/.test(text)
         ? undefined
@@ -164,18 +169,19 @@ it.each([
 )
 
 it("keeps a permission change made while a result was in flight for the next one", () => {
-  // Given a result that captured the notice
-  const notice = createPermissionsNoticeState()
-  notice.markChanged()
-  const inFlight = notice.capture()
+  // Given a result that captured the notice of a write grant
+  const notice = createPermissionsNoticeState(READ_ONLY).of(
+    undefined,
+    unlimited,
+  )
+  const inFlight = notice.capture(WRITE)
 
   // When the user changes the permissions again before that result is sent
-  notice.markChanged()
   inFlight.finish(true)
 
   // Then the next result still carries a notice
   expect(inFlight.due).toBe(true)
-  expect(notice.capture().due).toBe(true)
+  expect(notice.capture(NO_READ).due).toBe(true)
 })
 
 // A call's context, for a turn whose chat answer takes suggested queries
@@ -196,7 +202,10 @@ const deferSuggestion = (onSuggestedQuery?: (sql: string) => void) =>
       onSuggestedQuery,
     },
     {
-      permissionsNotice: createPermissionsNoticeState(),
+      permissionsNotice: createPermissionsNoticeState(WRITE).of(
+        undefined,
+        unlimited,
+      ),
       userActions: createUserActionDigestState(),
       isOriginalConnection: () => true,
     },
@@ -229,4 +238,65 @@ it("offers no suggestion to a call whose turn takes none", () => {
 
   // Then its context has nowhere to show a suggestion
   expect(deferred.ctx.onSuggestedQuery).toBeUndefined()
+})
+
+it("tells each chat's agent of a Read grant with its first call that can read", async () => {
+  // Given chat agents whose calls are sent, as the bridge makes them
+  const notice = createPermissionsNoticeState(NO_READ)
+  const send = async (
+    conversationId: string,
+    limit: (live: Permissions) => Permissions = unlimited,
+  ) => {
+    const deferred = deferUntilSent(
+      {
+        modelToolsClient: {} as ModelToolsClient,
+        freshness: createNotebookFreshness(),
+        metaToolContext: {
+          getActiveBufferId: () => null,
+          getWorkspace: () => null,
+          getDigest: () => null,
+        },
+        getPermissions: () => limit(READ_ONLY),
+        validateSql: () =>
+          Promise.resolve({ query: "", columns: [], timestamp: 0 }),
+      },
+      {
+        permissionsNotice: notice.of(conversationId, limit),
+        userActions: createUserActionDigestState(),
+        isOriginalConnection: () => true,
+      },
+    )
+    const result = await dispatchMCPTool(
+      {
+        v: EXPECTED_MCP_VERSION,
+        type: "tool_call",
+        requestId: `r-${conversationId}`,
+        name: "list_cells",
+        arguments: { buffer_id: 1 },
+        deadlineMs: null,
+        conversationId,
+      },
+      deferred.ctx,
+    )
+    deferred.settle(true)
+    return result.content.map(textOf).join("\n")
+  }
+  const withoutRead = (live: Permissions) => ({
+    ...live,
+    read: false,
+    write: false,
+  })
+
+  // When the user grants Read while chat 1's turn started without it runs,
+  // that turn makes a call, chat 2's next turn makes one, and then chat 1's
+  const turnWithoutRead = await send("chat-1", withoutRead)
+  const otherChat = await send("chat-2")
+  const nextTurn = await send("chat-1")
+
+  // Then each chat's agent hears of the grant once a call of its can read
+  const granted =
+    /^\[Permissions updated since last call: read=true, write=false\.\]/
+  expect(turnWithoutRead).not.toContain("Permissions updated")
+  expect(otherChat).toMatch(granted)
+  expect(nextTurn).toMatch(granted)
 })
