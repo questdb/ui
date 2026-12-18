@@ -31,18 +31,13 @@ vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
 }))
 const win = window as unknown as BridgeTestWindow
 
-// A console opened from a pairing link, with its consent dialog showing.
-const openLink = async (extraParams = "") => {
+const openConsole = (url: string) => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
   window.WebSocket = original
   vi.stubGlobal("WebSocket", transport)
-  history.replaceState(
-    null,
-    "",
-    `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}${extraParams}`,
-  )
+  history.replaceState(null, "", url)
   renderComponent(
     <Provider store={createStore(rootReducer)}>
       <LocalStorageProvider>
@@ -54,11 +49,21 @@ const openLink = async (extraParams = "") => {
       </LocalStorageProvider>
     </Provider>,
   )
+}
+
+// A console opened from a pairing link, with its consent dialog showing.
+const openLink = async (extraParams = "") => {
+  openConsole(
+    `/?mcp-pair=1&mcp-ws=${encodeURIComponent(TEST_BRIDGE_URL)}&mcp-token=${TEST_BRIDGE_TOKEN}${extraParams}`,
+  )
   await findHook("mcp-pair-consent-connect")
 }
 
-const acceptWith = async (ack: Record<string, unknown>) => {
-  await userEvent.click(getHook("mcp-pair-consent-connect"))
+const acceptWith = async (
+  ack: Record<string, unknown>,
+  submit = getHook("mcp-pair-consent-connect"),
+) => {
+  await userEvent.click(submit)
   await waitFor(() =>
     expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
   )
@@ -103,24 +108,43 @@ describe("naming the coding agent that works from the terminal", () => {
   })
 
   it.each([
-    ...CHAT_AGENTS.map(({ id, label }) => ({
-      id,
-      label,
-      flag: id === "antigravity" ? "agy" : id,
-    })),
-    { id: "custom", label: "Codex", flag: null },
-    { id: "unknown", label: "Codex", flag: null },
-    { id: null, label: "Codex", flag: null },
+    ...CHAT_AGENTS.flatMap(({ id, label }) =>
+      ["link", "manual"].map((pairing) => ({
+        pairing,
+        id,
+        label,
+        flag: id === "antigravity" ? "agy" : id,
+      })),
+    ),
+    { pairing: "link", id: "custom", label: "Codex", flag: null },
+    { pairing: "link", id: "unknown", label: "Codex", flag: null },
+    { pairing: "link", id: null, label: "Codex", flag: null },
   ])(
-    "only offers a preset restart for a confirmed launcher ($id named $label)",
-    async ({ id, label, flag }) => {
-      // Given a link that names the agent but not its launcher
+    "only offers a preset restart for a confirmed launcher ($pairing, $id named $label)",
+    async ({ pairing, id, label, flag }) => {
+      // Given a pairing where only the hello confirms the launcher
       const cwd = "/tmp/work"
-      await openLink(
-        `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=${cwd}`,
-      )
-      await acceptWith(id ? { agent: { id, label, cwd } } : {})
-      await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      const ack = id ? { agent: { id, label, cwd } } : {}
+      if (pairing === "manual") {
+        openConsole("/")
+        await userEvent.click(await findHook("mcp-status-pill"))
+        await userEvent.click(
+          await screen.findByRole("button", { name: "Enter details manually" }),
+        )
+        const address = getHook("mcp-pair-url-input")
+        await userEvent.clear(address)
+        await userEvent.paste(TEST_BRIDGE_URL)
+        await userEvent.click(getHook("mcp-pair-token-input"))
+        await userEvent.paste(TEST_BRIDGE_TOKEN)
+        await acceptWith(ack, getHook("mcp-pair-submit"))
+        await userEvent.click(await findHook("agent-popover-cancel"))
+      } else {
+        await openLink(
+          `&mcp-agent=${encodeURIComponent(label)}&mcp-agent-cwd=${cwd}`,
+        )
+        await acceptWith(ack)
+        await userEvent.click(getHook("mcp-pair-consent-cancel"))
+      }
 
       // When the transport drops and the console releases the agent
       vi.useFakeTimers()

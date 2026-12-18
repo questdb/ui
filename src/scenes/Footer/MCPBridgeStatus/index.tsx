@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback, useEffect, useState } from "react"
+import React, { forwardRef, useCallback, useState } from "react"
 import styled, { css, keyframes } from "styled-components"
 import type { DefaultTheme } from "styled-components"
 import { PlugsConnectedIcon, PlugsIcon } from "@phosphor-icons/react"
@@ -178,15 +178,7 @@ export const MCPBridgeStatus: React.FC = () => {
   const localAgent = useLocalAgent()
   const paired = !!(url && token)
   const bridgeTone = deriveTone(paired, status, versionMismatch)
-  // The link only names the agent. Keep the identity from hello when the
-  // channel is released after retries, but not when the pairing is cleared.
-  const info = localAgent?.info
-  const [lastInfo, setLastInfo] = useState(info)
-  const offline = status === "disconnected" && !!pairedAgent
-  useEffect(() => {
-    if (!offline) setLastInfo(info)
-  }, [offline, info])
-  const chatAgent = paired ? ((offline ? lastInfo : info) ?? pairedAgent) : null
+  const chatAgent = paired ? (localAgent?.info ?? pairedAgent) : null
   const chatAgentLabel = chatAgent?.label
   const agentStatus = chatAgentLabel
     ? chatAgentStatusOf({

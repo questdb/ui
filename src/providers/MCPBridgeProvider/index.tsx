@@ -97,6 +97,9 @@ import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
 //   present tells the mode. Analytics events (mcp.*) and storage keys keep
 //   their old names.
 
+// A link can announce a name and workspace. Only hello confirms the launcher.
+type PairedAgent = PendingPairAgent & { id?: string }
+
 export type MCPBridgeContextValue = {
   status: MCPBridgeClientStatus
   latencyMs: number | null
@@ -109,8 +112,8 @@ export type MCPBridgeContextValue = {
   disconnect: () => void
   permissions: Permissions
   setPermissions: (next: Permissions) => void
-  // Chat mode: the agent the pairing link announced, known before it says hello.
-  pairedAgent: PendingPairAgent | null
+  // Chat mode: keep the active pairing's identity even after retries run out.
+  pairedAgent: PairedAgent | null
   // MCP mode: the coding agent that runs the bridge, when the console knows
   // its name. Kept after the bridge goes away, for "{name} disconnected".
   mcpClient: McpClient | null
@@ -163,7 +166,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     useLocalStorage()
   const [url, setUrl] = useState<string | null>(null)
   const [token, setToken] = useState<string | null>(null)
-  const [pairedAgent, setPairedAgent] = useState<PendingPairAgent | null>(null)
+  const [pairedAgent, setPairedAgent] = useState<PairedAgent | null>(null)
   const [mcpClientName, setMcpClientName] = useState<string | null>(null)
   const [status, setStatus] = useState<MCPBridgeClientStatus>("disconnected")
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
@@ -302,6 +305,12 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const name = ack.mcpClient?.name
       const clientName = !ack.agent && typeof name === "string" ? name : null
       setMcpClientName(clientName)
+      setPairedAgent((previous) => {
+        if (ack.agent) return ack.agent
+        // A nameless hello can keep a link's label, not an old launcher.
+        if (clientName !== null || previous?.id !== undefined) return null
+        return previous
+      })
       editAuthor =
         typeof ack.agent?.label === "string"
           ? agentLabelForDisplay(ack.agent.label)
