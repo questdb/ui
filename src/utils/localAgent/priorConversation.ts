@@ -13,6 +13,12 @@ const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =
   "\n\n\n**Continue helping the user from where we left off.**"
 
+// Ends an agent reply that stopped before it finished (output or step
+// limit, refusal), for every assistant that reads it back: the saved text
+// alone reads as a complete answer.
+export const INCOMPLETE_REPLY_NOTE =
+  "(This reply was cut off before it finished.)"
+
 const truncate = (text: string, limit: number): string =>
   text.length > limit ? `${text.slice(0, limit)}…` : text
 
@@ -157,7 +163,9 @@ export const priorConversationFor = (
       visibleText(message, access.canRead) ?? "",
     ).trim()
     if (!text) continue
-    const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS)}`
+    // A long cut-off reply keeps its note when it is shortened.
+    const note = message.incomplete ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
+    const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
     if (
       omitted > 0 ||
       lines.length === MAX_MESSAGES ||

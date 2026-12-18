@@ -1,6 +1,7 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
 import { withoutInlineImages } from "./inlineImages"
+import { INCOMPLETE_REPLY_NOTE } from "../localAgent/priorConversation"
 import { getSelectedModel } from "./index"
 import type { AIProvider, Message } from "./index"
 import { getMessageTextLength } from "./shared"
@@ -58,8 +59,7 @@ Keep total summary under 1000 words. Focus on SQL code (if any generated) and ou
 
 // A local agent's suggestion lives on the reply, separate from its prose.
 // API turns already replay the query in their tool calls.
-const apiContent = (message: ConversationMessage): string | null => {
-  if (message.role !== "assistant") return message.content
+const replyContent = (message: ConversationMessage): string | null => {
   // The model sees placeholders; the summary's source is the actual reply.
   const content = message.content && withoutInlineImages(message.content)
   if (message.isAccepted || message.isRejected || message.tool_calls?.length) {
@@ -68,6 +68,14 @@ const apiContent = (message: ConversationMessage): string | null => {
   const sql = message.sql?.trim()
   if (!sql || content?.includes(sql.replace(/;$/, ""))) return content
   return [content, `Suggested SQL:\n${sql}`].filter(Boolean).join("\n\n")
+}
+
+const apiContent = (message: ConversationMessage): string | null => {
+  if (message.role !== "assistant") return message.content
+  const reply = replyContent(message)
+  return reply && message.incomplete
+    ? `${reply}\n\n${INCOMPLETE_REPLY_NOTE}`
+    : reply
 }
 
 /** Convert eligible history to provider messages without changing the saved transcript. */

@@ -13,6 +13,7 @@ import {
 } from "../localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
 import { priorConversationFor } from "../localAgent/priorConversation"
+import { toApiMessages } from "./contextCompaction"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { READ_DETAILS_WITHHELD } from "../tools/agentReadPolicy"
 import {
@@ -103,7 +104,19 @@ const connectAgent = (read = true) => {
     if (prompt?.type !== "agent_prompt") throw new Error("Expected a prompt")
     return prompt
   }
-  const end = (prompt: AgentPromptMessage, result: AgentTurnResult) =>
+  const end = (
+    prompt: AgentPromptMessage,
+    result: AgentTurnResult,
+    reply?: string,
+  ) => {
+    if (reply)
+      deliver({
+        v: "0.6.0",
+        type: "agent_update",
+        conversationId: prompt.conversationId,
+        turnId: prompt.turnId,
+        update: { kind: "message_chunk", messageId: "reply", text: reply },
+      })
     deliver({
       v: "0.6.0",
       type: "agent_turn_end",
@@ -111,6 +124,7 @@ const connectAgent = (read = true) => {
       turnId: prompt.turnId,
       result,
     })
+  }
   return { channel: agentChannel, bridge, sent, lastPrompt, end }
 }
 
@@ -301,6 +315,51 @@ it.each<{
         agent.channel,
       ),
     ).toBe(readHistory ? null : apiHandOver)
+  },
+)
+
+// Every reader of a chat's history after an agent's reply: an API model, and
+// another agent's hand-over.
+it.each([
+  {
+    reader: "an API model",
+    replay: (history: ConversationMessage[]) =>
+      toApiMessages(history).at(-1)?.content,
+  },
+  {
+    reader: "another agent",
+    replay: (history: ConversationMessage[]) =>
+      priorConversationFor(history, "another session", {
+        canRead: true,
+        canAccessSchema: true,
+      }),
+  },
+])(
+  "tells $reader that an agent reply cut off at its output limit is unfinished",
+  async ({ replay }) => {
+    // Given an agent reply that stopped at the agent's output limit
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => undefined)
+    const agent = connectAgent()
+    const chat = chatOf([])
+    const flow = executeAIFlow(
+      chatTurn(chat, "List every symbol", {}),
+      chat.callbacks,
+    )
+    agent.end(
+      agent.lastPrompt(),
+      { outcome: "completed", stopReason: "max_tokens", usage: null },
+      "BTC-USD, ETH-USD, SOL",
+    )
+    await flow
+
+    // When the next assistant reads the chat
+    const replayed = replay(chat.messages)
+
+    // Then the reply ends with a note that it was cut off
+    expect(replayed).toMatch(
+      /BTC-USD, ETH-USD, SOL\n+\(This reply was cut off before it finished\.\)$/m,
+    )
   },
 )
 
