@@ -163,27 +163,37 @@ const splitOf = (message: ConversationMessage) => {
 // Large payloads stay out of the compressed transcript, in a row per message.
 // A save writes the rows of messages whose payloads are not stored as they
 // are, and drops those of messages no longer in the chat. Returns the
-// messages it wrote a row for, to mark once the transaction commits.
+// messages that gain a stored payload identity once the transaction commits.
 const putMessages = async (
   conversationId: ConversationId,
   messages: ConversationMessage[],
+  saved?: ConversationMessage[],
 ) => {
   const storedKeys = await conversationPayloads(conversationId).primaryKeys()
   const stored = new Set(storedKeys.map(([, messageId]) => messageId))
+  const previous =
+    saved && stored.size > 0
+      ? new Map(saved.map((message) => [message.id, message]))
+      : undefined
   const withPayloads = new Set<string>()
-  const written: ConversationMessage[] = []
+  const toMark: ConversationMessage[] = []
   const newRows: PersistedMessagePayloads[] = []
   const transcript = messages.map((message) => {
     const { transcript, payloads } = splitOf(message)
     if (!payloads) return transcript
     withPayloads.add(message.id)
-    if (
-      !stored.has(message.id) ||
-      storedPayloads.get(message) !== conversationId
-    ) {
+    // Compaction and other metadata edits replace the message object. Only
+    // inherit a row from the matching saved revision, never by ID alone.
+    const source = previous ? previous.get(message.id) : message
+    const hasStoredRow =
+      stored.has(message.id) &&
+      source &&
+      storedPayloads.get(source) === conversationId
+    if (hasStoredRow && source === message) return transcript
+    if (!hasStoredRow || !isEqual(splitOf(source).payloads, payloads)) {
       newRows.push({ conversationId, messageId: message.id, ...payloads })
-      written.push(message)
     }
+    toMark.push(message)
     return transcript
   })
   await db.ai_message_images.bulkDelete(
@@ -194,7 +204,7 @@ const putMessages = async (
     conversationId,
     data: compressMessages(transcript),
   })
-  return written
+  return toMark
 }
 
 const markPayloadsStored = (
@@ -336,18 +346,19 @@ export const aiConversationStore = {
         const meta = await db.ai_conversations.get(conversationId)
         if (!meta) return
         let next = messages
+        let saved = base
         if (
           base &&
           savedTranscripts.get(base)?.revision !== meta.messagesRevision
         ) {
-          const saved = await aiConversationStore.getMessages(conversationId)
+          saved = await aiConversationStore.getMessages(conversationId)
           next = mergeMessages(base, messages, saved, messageId)
           if (next === saved && !options?.suggestionSQL)
-            return { next, written: [], revision: meta.messagesRevision }
+            return { next, toMark: [], revision: meta.messagesRevision }
         }
         // Stage the transcript first. Only its winning writer may edit; a
         // refused edit aborts the transaction, leaving the suggestion pending.
-        const written = await putMessages(conversationId, next)
+        const toMark = await putMessages(conversationId, next, saved)
         const target = await apply?.()
         if (target === null) throw new SuggestionNotApplied()
         await db.ai_conversations.update(conversationId, {
@@ -362,11 +373,11 @@ export const aiConversationStore = {
             updatedAt: options.updatedAt,
           }),
         })
-        return { next, written, revision }
+        return { next, toMark, revision }
       },
     )
     if (!result) return "deleted"
-    markPayloadsStored(conversationId, result.written)
+    markPayloadsStored(conversationId, result.toMark)
     savedTranscripts.set(result.next, {
       conversationId,
       revision: result.revision,
@@ -382,7 +393,7 @@ export const aiConversationStore = {
     draft?: ConversationMeta,
   ): Promise<boolean> {
     const revision = crypto.randomUUID()
-    const written = await db.transaction(
+    const toMark = await db.transaction(
       "rw",
       db.buffers,
       db.ai_conversations,
@@ -408,8 +419,8 @@ export const aiConversationStore = {
         return putMessages(conversationId, first)
       },
     )
-    if (!written) return false
-    markPayloadsStored(conversationId, written)
+    if (!toMark) return false
+    markPayloadsStored(conversationId, toMark)
     savedTranscripts.set(first, { conversationId, revision })
     return true
   },
@@ -421,7 +432,7 @@ export const aiConversationStore = {
       messagesRevision: crypto.randomUUID(),
       hasMessages: messages.length > 0,
     }
-    const written = await db.transaction(
+    const toMark = await db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
@@ -431,7 +442,7 @@ export const aiConversationStore = {
         return putMessages(conversation.id, messages)
       },
     )
-    markPayloadsStored(conversation.id, written)
+    markPayloadsStored(conversation.id, toMark)
   },
 
   // Older consoles published the metadata before a first send. A different

@@ -79,11 +79,13 @@ const agentToolSteps = (
 const payloadSamples: {
   [Kind in keyof Required<MessagePayloads>]: {
     message: ConversationMessage
+    edit: Partial<ConversationMessage>
     payloads: string[]
   }
 } = {
   images: {
     message: userMessage("attached", [image("a"), image("b")]),
+    edit: { images: [image("e")] },
     payloads: [image("a").data, image("b").data],
   },
   contentImages: {
@@ -93,6 +95,7 @@ const payloadSamples: {
       content: `Here: ![chart](data:image/png;base64,${base64("c")}) and ![](data:image/jpeg;base64,${base64("d")}).`,
       timestamp: 2,
     },
+    edit: { content: `New ![chart](data:image/png;base64,${base64("e")})` },
     payloads: [base64("c"), base64("d")],
   },
   toolContent: {
@@ -104,6 +107,12 @@ const payloadSamples: {
       operationHistory: agentToolSteps(payloadText("output"), {
         oldText: payloadText("old"),
         newText: payloadText("new"),
+      }),
+    },
+    edit: {
+      operationHistory: agentToolSteps("changed", {
+        oldText: "old",
+        newText: "changed",
       }),
     },
     payloads: [payloadText("output"), payloadText("old"), payloadText("new")],
@@ -227,7 +236,7 @@ describe("aiConversationStore", () => {
     })),
   )(
     "keeps $kind out of the compressed transcript, writes it once and loads it back",
-    async ({ message, payloads }) => {
+    async ({ message, edit, payloads }) => {
       // Given
       const question = userMessage("question")
       await aiConversationStore.saveConversation(
@@ -248,6 +257,34 @@ describe("aiConversationStore", () => {
       }
       expect(writesTo("ai_message_images")).toHaveLength(1)
       expect(await aiConversationStore.getMessages("chat")).toEqual(messages)
+
+      // When compaction only marks a saved message, its side row stays put.
+      const opened = await aiConversationStore.openMessages("chat")
+      const compacted = opened.map((m) => ({ ...m, isCompacted: true }))
+      await aiConversationStore.saveMessages("chat", compacted, {
+        basedOn: opened,
+      })
+      expect(writesTo("ai_message_images")).toHaveLength(1)
+      expect(await aiConversationStore.getMessages("chat")).toEqual(compacted)
+
+      // A replaced payload must be written even if its message is marked too.
+      const changed = compacted.map((m) =>
+        m.id === message.id ? { ...m, ...edit } : m,
+      )
+      await aiConversationStore.saveMessages("chat", changed, {
+        basedOn: compacted,
+      })
+      expect(writesTo("ai_message_images")).toHaveLength(2)
+      expect(await aiConversationStore.getMessages("chat")).toEqual(changed)
+
+      // And a missing row must be restored even for a metadata-only clone.
+      await db.ai_message_images.delete(["chat", message.id])
+      const restored = changed.map((m) => ({ ...m, isCompacted: false }))
+      await aiConversationStore.saveMessages("chat", restored, {
+        basedOn: changed,
+      })
+      expect(writesTo("ai_message_images")).toHaveLength(3)
+      expect(await aiConversationStore.getMessages("chat")).toEqual(restored)
     },
   )
 
