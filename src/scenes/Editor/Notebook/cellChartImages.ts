@@ -1,5 +1,6 @@
 import type { EChartsType } from "echarts"
 import { cellKey } from "./renderReports"
+import { scrollIntoViewWithin } from "../../../utils/scrollIntoViewWithin"
 
 // The ECharts instance each drawn cell shows, so an agent can ask for a
 // picture of it (get_cell_image). Only cells on screen have one: a notebook
@@ -147,7 +148,7 @@ export const bringCellIntoView = (cellId: string): (() => void) => {
   if (!node) return () => undefined
   const scroller = scrollerOf(node)
   const top = scroller?.scrollTop
-  node.scrollIntoView({ block: "nearest" })
+  scrollIntoViewWithin(node, scroller ?? node, { block: "nearest" })
   const landed = scroller?.scrollTop
   return () => {
     // Unless the user has scrolled since: then their scroll stands.

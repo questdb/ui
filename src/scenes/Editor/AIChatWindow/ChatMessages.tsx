@@ -70,6 +70,7 @@ import {
   type VisibleEntry,
 } from "../../../utils/ai/turnView"
 import { ChatErrorText } from "./ChatErrorText"
+import { scrollIntoViewWithin } from "../../../utils/scrollIntoViewWithin"
 
 type QueryRunStatus = "neutral" | "loading" | "success" | "error"
 
@@ -653,10 +654,11 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     scrollingToEndRef.current = true
     setShowScrollToEnd(false)
     const container = messagesContainerRef.current
-    const distanceToEnd = container
-      ? container.scrollHeight - container.scrollTop - container.clientHeight
-      : 0
-    messagesEndRef.current?.scrollIntoView({
+    const end = messagesEndRef.current
+    if (!container || !end) return
+    const distanceToEnd =
+      container.scrollHeight - container.scrollTop - container.clientHeight
+    scrollIntoViewWithin(end, container, {
       behavior:
         distanceToEnd > SMOOTH_SCROLL_MAX_DISTANCE_PX ? "instant" : "smooth",
     })
@@ -691,7 +693,9 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (scrollToMessageId) return
     const behavior = scrolled ? "smooth" : "instant"
     setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior })
+      const container = messagesContainerRef.current
+      const end = messagesEndRef.current
+      if (container && end) scrollIntoViewWithin(end, container, { behavior })
       setScrolled(true)
     })
   }, [scrolled, scrollToMessageId])
