@@ -606,7 +606,6 @@ it("keeps Retry and marks only the unfinished query as interrupted after Stop an
         "Operation has been cancelled",
       )
       expect(getByHook("retry-button")).toBeEnabled()
-      expect(screen.queryByText("Stopped to send your next message")).toBeNull()
       await userEvent.click(getByHook("assistant-mode-processing-collapsed"))
       const group = getByHook("assistant-mode-running-query")
       expect(group.querySelector("[data-state]")).toHaveAttribute(

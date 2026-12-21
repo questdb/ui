@@ -134,10 +134,8 @@ describe("messages written while the assistant answers", () => {
     }
     await waitFor(() => expect(server.requests).toHaveLength(2))
 
-    // Then the stopped answer winds down without touching the new one
-    expect(getByHook("chat-notice")).toHaveTextContent(
-      "Stopped to send your next message",
-    )
+    // Then the stopped answer winds down quietly without touching the new one
+    expect(queryByHook("chat-notice")).not.toBeInTheDocument()
     expect(lastRequestText(server)).toContain("Only for BTC-USD.")
     if (draft) {
       if (action === "Send now")
@@ -148,7 +146,6 @@ describe("messages written while the assistant answers", () => {
         )
     }
     expect(input).toHaveValue(action === "Send now" ? draft : "")
-    expect(lastRequestText(server)).not.toContain("Stopped to send")
     expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
     expect(getByHook("chat-stop-button")).toBeVisible()
     expect(getAllByHook("chat-message-assistant").at(-1)).toHaveTextContent(
@@ -298,12 +295,14 @@ it("keeps the interruption visible and the unfinished tool unchecked after reope
       expect(queryByHook("chat-notice")).not.toBeInTheDocument(),
     )
     await openHistoryChat(chat.conversationName)
-    expect(
-      await screen.findByText("Stopped to send your next message"),
-    ).toBeVisible()
-    expect(
-      getByHook("assistant-mode-reviewing-docs").querySelector("[data-state]"),
-    ).toHaveAttribute("data-state", "open")
+    await waitFor(() =>
+      expect(
+        getByHook("assistant-mode-reviewing-docs").querySelector(
+          "[data-state]",
+        ),
+      ).toHaveAttribute("data-state", "open"),
+    )
+    expect(queryByHook("chat-notice")).not.toBeInTheDocument()
     expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
   } finally {
     await tool.release()

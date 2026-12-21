@@ -70,7 +70,6 @@ import {
   type VisibleEntry,
 } from "../../../utils/ai/turnView"
 import { ChatErrorText } from "./ChatErrorText"
-import { NoticeRecord } from "./NoticeRecord"
 
 type QueryRunStatus = "neutral" | "loading" | "success" | "error"
 
@@ -1380,15 +1379,6 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
               </>
             )}
           </DiffContainer>
-        )}
-        {message.interrupted === "replaced" && (
-          <NoticeRecord
-            notice={{
-              severity: "info",
-              title: "Stopped to send your next message",
-              description: null,
-            }}
-          />
         )}
         {hasError && (
           <ErrorContainer role="alert" data-hook="chat-message-error">
