@@ -737,7 +737,8 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     if (!container) return
     let resumeTimer: ReturnType<typeof setTimeout> | undefined
     let settleTimer: ReturnType<typeof setTimeout> | undefined
-    // Where the latest wheel scroll down was headed; null after scrolling up.
+    // Where the latest wheel scroll down was headed; null after scrolling up
+    // and once a scroll has settled.
     let wheelTarget: number | null = null
     let lastScrollTop = container.scrollTop
 
@@ -761,10 +762,18 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
       settleTimer = undefined
       if (!userScrolledRef.current || wheelTarget === null) return
       const stoppedShort = wheelTarget > container.scrollTop + 1
+      // The browser can scroll less than a wheel event asks for. Measure the
+      // next scroll from where this one landed, so the shortfall cannot add
+      // up to what looks like the end stopping it.
+      wheelTarget = null
+      // Only a streaming answer moves the end while the user scrolls to it.
       // A scroll that stopped short far from the end was not stopped by it.
-      if (stoppedShort && distanceToEnd() <= container.clientHeight) {
-        scheduleResume()
-      }
+      // Once the answer is done, only being at the end counts: a wheel
+      // scroll down there moves nothing, so no scroll event reports it.
+      const reachedEnd = inProgressRef.current
+        ? stoppedShort && distanceToEnd() <= container.clientHeight
+        : distanceToEnd() <= FOLLOW_RESUME_DISTANCE_PX
+      if (reachedEnd) scheduleResume()
     }
 
     const scheduleSettleCheck = () => {

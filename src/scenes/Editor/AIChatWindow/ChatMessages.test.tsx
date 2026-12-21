@@ -195,3 +195,130 @@ it.each([
     }
   },
 )
+
+const readDown = async ({
+  inProgress,
+  movedPerStep,
+}: {
+  inProgress: boolean
+  movedPerStep: number
+}) => {
+  vi.useFakeTimers()
+  const scrollIntoView = vi.fn()
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrollIntoView,
+  })
+  renderComponent(
+    <ChatMessages
+      messages={[
+        { id: "user", role: "user", timestamp: 0, content: "Explain trades" },
+        {
+          id: "assistant",
+          role: "assistant",
+          timestamp: 1,
+          content: "A long answer",
+        },
+      ]}
+      onOpenInEditor={vi.fn()}
+      onScrollToMessageComplete={vi.fn()}
+      isOperationInProgress={inProgress}
+      isStreaming={inProgress}
+    />,
+  )
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  const transcript = getHook("chat-messages-container")
+  Object.defineProperties(transcript, {
+    clientHeight: { value: 450 },
+    scrollHeight: { value: 3000 },
+  })
+  fireEvent.wheel(transcript, { deltaY: -2000 })
+  transcript.scrollTop = 550
+  fireEvent.scroll(transcript, { bubbles: false })
+  await act(() => vi.advanceTimersByTimeAsync(1000))
+  scrollIntoView.mockClear()
+
+  // jsdom does not run the wheel default action: each step scrolls by
+  // movedPerStep, then the reader pauses
+  const step = async (moved: number) => {
+    fireEvent.wheel(transcript, { deltaY: 40 })
+    transcript.scrollTop = Math.min(transcript.scrollTop + moved, 2550)
+    fireEvent.scroll(transcript, { bubbles: false })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+  }
+  while (transcript.scrollTop < 2550 - 40 && !scrollIntoView.mock.calls.length)
+    await step(movedPerStep)
+  return { transcript, scrollIntoView, step }
+}
+
+it.each([
+  ["after the answer", false],
+  ["while the answer streams", true],
+])(
+  "does not jump to the end %s while the user reads down in small steps",
+  async (_, inProgress) => {
+    try {
+      // Given each wheel step scrolls a pixel less than its delta
+      const { transcript, scrollIntoView } = await readDown({
+        inProgress,
+        movedPerStep: 39,
+      })
+
+      // Then the reader arrives near the end on their own
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      expect(transcript.scrollTop).toBeGreaterThan(2550 - 40)
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each([
+  ["after the answer", false],
+  ["while the answer streams", true],
+])(
+  "follows the output again once a wheel scroll down %s reaches the end",
+  async (_, inProgress) => {
+    try {
+      const { scrollIntoView, step } = await readDown({
+        inProgress,
+        movedPerStep: 39,
+      })
+
+      // When the next step reaches the end
+      await step(40)
+
+      // Then the transcript follows the output again
+      expect(scrollIntoView).toHaveBeenCalledOnce()
+
+      // And a wheel scroll down at the end, which moves nothing, does too
+      scrollIntoView.mockClear()
+      await step(0)
+      expect(scrollIntoView).toHaveBeenCalledOnce()
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+      vi.useRealTimers()
+    }
+  },
+)
+
+it("does not jump to the end after the answer when a wheel step near the end does not move the transcript", async () => {
+  try {
+    const { transcript, scrollIntoView, step } = await readDown({
+      inProgress: false,
+      movedPerStep: 40,
+    })
+    expect(transcript.scrollHeight - transcript.scrollTop).toBeGreaterThan(450)
+
+    // When a wheel step scrolls something else, like output the gesture
+    // started on, and leaves the transcript where it was
+    await step(0)
+
+    // Then the transcript stays where the user is reading
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})
