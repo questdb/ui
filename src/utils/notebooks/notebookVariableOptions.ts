@@ -19,6 +19,7 @@ import {
   changedVariableNames,
   variablesEqual,
 } from "../../scenes/Editor/Notebook/variables/variableChanges"
+import { requiredVariableNames } from "../../scenes/Editor/Notebook/variables/references"
 import { fetchedFromStored } from "../../scenes/Editor/Notebook/variables/options/storedOptions"
 import {
   isQueryList,
@@ -197,6 +198,7 @@ export const commitNotebookVariables = async (
   globalsRevision: number,
   saveSettings: () => Promise<void>,
   signal: AbortSignal,
+  partial = false,
 ): Promise<void> => {
   await commitVariables(
     GLOBAL_OPTIONS_OWNER,
@@ -210,8 +212,10 @@ export const commitNotebookVariables = async (
           await saveSettings()
         },
         signal,
+        partial,
       ),
     signal,
+    partial,
   )
 }
 
@@ -220,6 +224,7 @@ const resolveDeclareEntries = async (
   bufferId: number,
   settings: NotebookSettings,
   globals: StoredGlobals,
+  partial = false,
 ): Promise<HeadlessDeclareEntries> => {
   const prepared = await prepareNotebookVariables(
     fetcher,
@@ -235,6 +240,7 @@ const resolveDeclareEntries = async (
       globals.revision,
       () => Promise.resolve(),
       fetcher.signal,
+      partial,
     ),
   ).catch((error) => {
     if (!(error instanceof GlobalsChangedError)) throw error
@@ -251,8 +257,19 @@ export const resolveHeadlessDeclareEntries = (args: {
   settings: NotebookSettings
   globals: StoredGlobals
   signal: AbortSignal
-}): Promise<HeadlessDeclareEntries> =>
-  resolveDeclareEntries(
+  // Resolves only the variables this SQL uses, so it does not wait for a list
+  // it does not read. Left out: all of them.
+  sql?: string
+}): Promise<HeadlessDeclareEntries> => {
+  const { sql, settings, globals } = args
+  const locals = settings.variables ?? []
+  const names =
+    sql === undefined
+      ? null
+      : requiredVariableNames(sql, [...globals.variables, ...locals])
+  const used = (variables: NotebookVariable[]) =>
+    names ? variables.filter(({ name }) => names.has(lower(name))) : variables
+  return resolveDeclareEntries(
     {
       quest: args.quest,
       signal: args.signal,
@@ -260,9 +277,11 @@ export const resolveHeadlessDeclareEntries = (args: {
       validateAll: true,
     },
     args.bufferId,
-    args.settings,
-    args.globals,
+    { ...settings, variables: used(locals) },
+    { ...globals, variables: used(globals.variables) },
+    names !== null,
   )
+}
 
 const storedListOptions = async (owner: string) =>
   Object.fromEntries(

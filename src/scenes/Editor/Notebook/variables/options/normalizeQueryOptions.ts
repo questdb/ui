@@ -3,6 +3,7 @@ import type {
   VariableOption,
 } from "../../../../../store/notebook"
 import type { ColumnDefinition } from "../../../../../utils/questdb/types"
+import { sqlLiteral } from "../../interactions/selection"
 import { deriveListOptions } from "../listOptions"
 import { filterOptionsWithRegex } from "./regexFilter"
 
@@ -52,7 +53,14 @@ export const normalizeQueryOptions = async (
   if (columns.length === 0) return { kind: "ready", options: [], warnings: [] }
   const valueIndex = 0
   const label = labelIndex(columns, variable.source.labelColumn)
-  const bare = BARE_TYPES.has(columns[valueIndex].type.toUpperCase())
+  const type = columns[valueIndex].type.toUpperCase()
+  const literalOf = (value: string): string => {
+    if (BARE_TYPES.has(type)) return value
+    // As a click writes it: a DECIMAL column takes no text.
+    return type.startsWith("DECIMAL")
+      ? sqlLiteral(value, type)
+      : sqlStringLiteral(value)
+  }
   let nulls = 0
   const mapped: VariableOption[] = []
   for (const row of rows.rows) {
@@ -70,8 +78,8 @@ export const normalizeQueryOptions = async (
     signal,
   )
   if (filtered.kind === "error") return filtered
-  const options = deriveListOptions(variable, filtered.options).map((option) =>
-    bare ? option : { ...option, value: sqlStringLiteral(option.value) },
+  const options = deriveListOptions(variable, filtered.options).map(
+    (option) => ({ ...option, value: literalOf(option.value) }),
   )
   const duplicates = mapped.length - new Set(mapped.map((o) => o.value)).size
   const warnings: string[] = []

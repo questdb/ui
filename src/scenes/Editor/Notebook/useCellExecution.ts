@@ -176,6 +176,7 @@ export const launchStatement = async (
 type Options = {
   captureExecution: (
     cellId: string,
+    sql: string,
     signal?: AbortSignal,
   ) => Promise<CapturedExecution>
   bufferId: number
@@ -773,7 +774,7 @@ export const useCellExecution = ({
       let barrier: RunBarrierOutcome
       let captured: CapturedExecution
       try {
-        captured = await captureExecution(cellId, claim.signal)
+        captured = await captureExecution(cellId, queryText, claim.signal)
         barrier = await resolveRunBarrier(
           queryText,
           queries.length,
@@ -982,7 +983,7 @@ export const useCellExecution = ({
       try {
         let execResult: QueryExecResult
         try {
-          const captured = await captureExecution(cellId, ac.signal)
+          const captured = await captureExecution(cellId, sql, ac.signal)
           execResult = await statementRequestLimiter(
             () => captured.executeSingle(sql, ac.signal, NOTEBOOK_ROW_CAP),
             ac.signal,
@@ -1064,7 +1065,11 @@ export const useCellExecution = ({
       let decision: PermissionDecision
       try {
         // The cell's own entries, so a per-cell time range validates too.
-        const captured = await captureExecution(cellId, claim.signal)
+        const captured = await captureExecution(
+          cellId,
+          valueAtStart,
+          claim.signal,
+        )
         decision = await requireAllDQL(valueAtStart, (stmt) =>
           statementRequestLimiter(
             () => captured.validateWithGlobals(stmt, claim.signal),

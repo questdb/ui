@@ -2581,26 +2581,37 @@ describe("createDexieNotebookController — query-list variable values", () => {
     expect((await run).success).toBe(true)
   })
 
-  it("still runs a cell that does not reference the failed list", async () => {
-    // Given a list whose query fails and a cell that ignores it
+  it("runs a cell that uses no list without loading the notebook's lists", async () => {
+    // Given a list without values, one with stored values, and a cell that
+    // uses neither
     await seedNotebook({
       cells: [cell("a", "SELECT 1")],
-      settings: { variables: [pairList] },
+      settings: { variables: [pairList, { ...pairList, name: "other" }] },
     })
-    const { quest, respondNext } = makeQuest({
+    await saveStoredOptions({
+      owner: notebookOptionsOwner(BUFFER_ID),
+      name: "other",
+      options: [{ value: "'EURUSD'", label: "EURUSD" }],
+      fetchedAt: 1,
+    })
+    const { quest, pending, respondNext } = makeQuest({
       validate: () => symbolValidation,
     })
     const controller = makeController({}, quest)
 
     // When the agent runs the cell
     const run = controller.runCell("a")
-    await vi.waitFor(() =>
-      respondNext({ type: "error", error: "table does not exist" }),
-    )
-    await vi.waitFor(() => respondNext(dqlResult))
+    await vi.waitFor(() => expect(pending).not.toHaveLength(0))
 
-    // Then the cell ran
+    // Then the cell's own query is the first sent, without waiting for a list
+    expect(pending[0].sql).toBe("SELECT 1")
+    respondNext(dqlResult)
     expect((await run).success).toBe(true)
+    expect(
+      (await loadStoredOptions(notebookOptionsOwner(BUFFER_ID))).map(
+        ({ name }) => name,
+      ),
+    ).toEqual(["other"])
   })
 })
 

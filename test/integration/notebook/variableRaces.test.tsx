@@ -3,7 +3,7 @@
 import "fake-indexeddb/auto"
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { expressions } from "../../../src/test/variables"
 import { db } from "../../../src/store/db"
@@ -123,6 +123,7 @@ const mount = async (
       else resolve(value)
     })
   const sent: string[] = []
+  const reads: string[] = []
   const quest = {
     validateQuery: (query: string, signal?: AbortSignal) => {
       sent.push(query)
@@ -137,6 +138,7 @@ const mount = async (
     },
     queryRaw: (query: string, { variables = "" } = {}) => {
       sent.push(query)
+      reads.push(query)
       const dataset = values(query, variables).map((value) => [value])
       return {
         queryId: `q${sent.length}`,
@@ -173,6 +175,8 @@ const mount = async (
     ...mounted,
     quest,
     sent,
+    // The queries that read rows, without the checks before them.
+    reads,
     held,
     release: () =>
       act(async () => {
@@ -250,6 +254,169 @@ it("keeps a cell edit made while a picked value waits for a dependent list", asy
     }),
   )
   expect((await viewOf(9902))?.cells[0].value).toBe("SELECT 2")
+})
+
+it.each(["global", "notebook"])(
+  "runs a cell at once while a %s list it does not use loads",
+  async (scope) => {
+    // Given a slow list, and a cell for each case
+    const slow = "SELECT slow FROM t"
+    const slowList = list("sym", slow)
+    const own = expressions({ side: "'BUY'" })
+    if (scope === "global") await putGlobals([slowList])
+    const cells = ["SELECT 1", "SELECT @side", "SELECT @sym"].map(
+      (value, position) => ({ id: value, position, value }),
+    )
+    const server = await mount(
+      9909,
+      { variables: scope === "global" ? own : [slowList, ...own] },
+      { cells, hold: (sql) => sql === slow },
+    )
+    await waitFor(() => expect(server.held).not.toHaveLength(0))
+
+    // When the user runs them
+    act(() => {
+      for (const { id } of cells) void actions.runCell(id)
+    })
+
+    // Then those that do not use the list are sent, and the one that does
+    // waits for it
+    await waitFor(() => {
+      expect(server.reads).toContain("SELECT 1")
+      expect(server.reads).toContain("SELECT @side")
+    })
+    await settle()
+    expect(server.reads).not.toContain("SELECT @sym")
+    await server.release()
+    await waitFor(() => expect(server.reads).toContain("SELECT @sym"))
+  },
+)
+
+it("keeps what the user picked when they leave before it was checked", async () => {
+  // Given a text field, and a list that depends on a clicked variable
+  const dependent = "SELECT v FROM t WHERE r = @region"
+  const variables: NotebookVariable[] = [
+    { name: "venue", kind: "text", value: "'XNAS'", valueAuthored: true },
+    ...expressions({ region: "'US'" }),
+    list("sym", dependent),
+  ]
+  let slow = false
+  const server = await mount(9910, { variables }, { hold: () => slow })
+  await listsLoaded(9910)
+
+  // When the user types a venue, clicks a region and an edit, and closes the
+  // notebook before the server has answered
+  slow = true
+  const field = screen.getByDisplayValue("'XNAS'")
+  fireEvent.change(field, { target: { value: "'XLON'" } })
+  fireEvent.blur(field)
+  act(() => actions.setVariableValues({ region: "'EU'" }))
+  act(() => actions.updateCell("c", { value: "SELECT 2" }))
+  await waitFor(() => expect(server.held).not.toHaveLength(0))
+  server.unmount()
+
+  // Then all of it is stored
+  await waitFor(async () =>
+    expect(await variablesOf(9910)).toEqual([
+      { name: "venue", kind: "text", value: "'XLON'", valueAuthored: true },
+      { name: "region", kind: "expression", value: "'EU'" },
+      variables[2],
+    ]),
+  )
+  await waitFor(async () =>
+    expect((await viewOf(9910))?.cells[0].value).toBe("SELECT 2"),
+  )
+})
+
+it("does not save a time range the user leaves before it was checked", async () => {
+  // Given a list that depends on the time range
+  const byTime = "SELECT v FROM t WHERE @timeFilter"
+  const timeRange = { from: "now-1h", to: "now" }
+  let slow = false
+  const server = await mount(
+    9911,
+    { variables: [list("sym", byTime)], timeRange },
+    { hold: () => slow },
+  )
+  await listsLoaded(9911)
+
+  // When the user leaves while the picker still shows its progress
+  slow = true
+  act(() => {
+    actions.setTimeRange({ from: "now-1d", to: "now" }).catch(() => undefined)
+  })
+  await waitFor(() => expect(server.held).not.toHaveLength(0))
+  server.unmount()
+  await settle()
+
+  // Then the range they had stays
+  expect((await viewOf(9911))?.settings?.timeRange).toEqual(timeRange)
+})
+
+describe("an agent, in an open notebook with a list that failed to load", () => {
+  const symbols = "SELECT symbol FROM symbols"
+  const setup = async (bufferId: number) => {
+    // Given a list whose table did not exist when the notebook opened, and
+    // does now
+    let missing = true
+    const server = await mount(
+      bufferId,
+      { variables: [list("sym", symbols)] },
+      {
+        cells: [{ id: "c", position: 0, value: "SELECT @sym" }],
+        fail: (sql) =>
+          missing && sql === symbols ? "table does not exist" : undefined,
+      },
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText("Variable errors")).toBeVisible(),
+    )
+    missing = false
+    server.sent.length = 0
+    const call = (name: string, args: object) =>
+      dispatchTool(
+        name,
+        { buffer_id: bufferId, ...args },
+        {} as Parameters<typeof dispatchTool>[2],
+        () => undefined,
+        { grantSchemaAccess: true, read: true, write: true },
+        server.quest.validateQuery,
+      )
+    return { server, call }
+  }
+  const sentValues = () =>
+    actions.getDeclareEntries().find(({ name }) => name === "sym")?.value
+
+  it("runs a cell with its values, loaded first", async () => {
+    const { server, call } = await setup(9912)
+
+    // When it runs the cell
+    const run = await call("run_cell", { cell_id: "c" })
+
+    // Then the list is loaded before the cell's query is sent
+    expect(JSON.parse(run.content)).toMatchObject({ success: true })
+    expect(server.reads).toEqual([symbols, "SELECT @sym"])
+    expect(sentValues()).toBe("('A', 'B')")
+  })
+
+  it("uses the values its apply reports", async () => {
+    const { server, call } = await setup(9913)
+
+    // When it applies the notebook without changing a variable
+    const applied = await call("apply_notebook_state", {
+      variables: null,
+      cells: [{ id: "c", preserve_value: true }],
+    })
+
+    // Then the list it reports is the one the cell ran with
+    expect(JSON.parse(applied.content)).toMatchObject({
+      variable_values: [{ name: "sym", count: 2 }],
+      runs: [{ cellId: "c", success: true }],
+    })
+    expect(server.reads).toEqual([symbols, "SELECT @sym"])
+    expect(await optionsOf(9913)).toHaveLength(1)
+    expect(screen.queryByLabelText("Variable errors")).toBeNull()
+  })
 })
 
 it("keeps a global saved while a time range change waits for its lists", async () => {

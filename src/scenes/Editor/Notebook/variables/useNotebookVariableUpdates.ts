@@ -1,5 +1,7 @@
 import {
   useCallback,
+  useEffect,
+  useRef,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction,
@@ -12,14 +14,18 @@ import type {
   TimeRange,
 } from "../../../../store/notebook"
 import type { Client } from "../../../../utils/questdb/client"
+import { enqueueBufferTask } from "../../../../utils/notebooks/notebookBufferQueue"
 import {
   commitView,
+  partsOf,
+  readNotebookView,
   type ViewParts,
 } from "../../../../utils/notebooks/notebookDexieView"
 import {
   preparedForSettings,
   prepareNotebookVariables,
   readStoredGlobals,
+  type PreparedNotebookVariables,
   type StoredGlobals,
 } from "../../../../utils/notebooks/notebookVariableOptions"
 import {
@@ -60,10 +66,12 @@ import type { GlobalVariablesActions } from "./globals/GlobalVariablesProvider"
 import {
   showVariableUpdateError,
   type VariableOptionsByName,
+  type VariableUpdate,
   type useVariableOptions,
 } from "./useVariableOptions"
 import { affectedVariables, findVariable, usesVariables } from "../declareUtils"
-import { listOptionsFor } from "./declareEntries"
+import { listOptionsFor, listOptionsState } from "./declareEntries"
+import { isQueryList } from "./options/fetchVariableOptions"
 import { copyGlobalsToLocals } from "./globals/copyGlobalsToLocals"
 import { removeLocalVariables } from "./globals/removeLocalVariables"
 import { withClickedValue, withCreatedVariables } from "./variableSelection"
@@ -79,6 +87,9 @@ type Args = {
   setSettingsState: Dispatch<SetStateAction<NotebookSettings>>
   getVariableErrors: () => VariableErrors
   applyVariableChanges: ReturnType<typeof useVariableOptions>["apply"]
+  refetchWithDependents: ReturnType<
+    typeof useVariableOptions
+  >["refetchWithDependents"]
   refreshStaleCells: (match: (sql: string) => boolean) => void
   // Settles once the document is durable; rejects with a typed persist failure.
   applyTransition: <T>(
@@ -150,6 +161,7 @@ export const useNotebookVariableUpdates = ({
   setSettingsState,
   getVariableErrors,
   applyVariableChanges,
+  refetchWithDependents,
   refreshStaleCells,
   applyTransition,
 }: Args) => {
@@ -176,6 +188,43 @@ export const useNotebookVariableUpdates = ({
     },
     [bufferId, cellsRef, readDocument, settingsRef],
   )
+
+  // Picks still being checked when the user leaves the notebook. The checks
+  // stop with it, so the picks are saved without them, as a cell edit is: the
+  // notebook loads its lists again when it opens.
+  const pendingPicksRef = useRef(new Set<() => NotebookSettings>())
+  const applyPick = useCallback(
+    (pick: () => NotebookSettings, update: VariableUpdate) => {
+      pendingPicksRef.current.add(pick)
+      return applyVariableChanges(pick, update).finally(() =>
+        pendingPicksRef.current.delete(pick),
+      )
+    },
+    [applyVariableChanges],
+  )
+  const savePendingPicks = useCallback(() => {
+    const before = settingsRef.current
+    // A pick changes the settings the one before it left.
+    for (const pick of pendingPicksRef.current) settingsRef.current = pick()
+    const { variables } = settingsRef.current
+    settingsRef.current = before
+    if (variables === before.variables) return
+    signalUserEdit(bufferId)
+    void enqueueBufferTask(bufferId, async () => {
+      const parts = partsOf(await readNotebookView(bufferId))
+      await commitView(bufferId, {
+        ...parts,
+        settings: { ...parts.settings, variables },
+      })
+    }).catch(() => undefined)
+  }, [bufferId, settingsRef])
+  useEffect(() => {
+    window.addEventListener("pagehide", savePendingPicks)
+    return () => {
+      window.removeEventListener("pagehide", savePendingPicks)
+      savePendingPicks()
+    }
+  }, [savePendingPicks])
 
   const publishVariableSettings = useCallback(
     (prepared: PreparedVariables) => {
@@ -204,6 +253,7 @@ export const useNotebookVariableUpdates = ({
           signal,
           onStep,
           selection,
+          ...(!dialog && { touches: [...TIME_VARIABLE_NAMES] }),
           prepare: async (settings, signal) => {
             const changed = changedVariableNames(
               settingsRef.current.variables ?? [],
@@ -309,6 +359,112 @@ export const useNotebookVariableUpdates = ({
     ],
   )
 
+  // An agent's change that leaves the variables as they are can still have
+  // loaded lists that failed here. It reports them, so they are used too.
+  const adoptLoadedLists = useCallback(
+    async (
+      prepared: PreparedNotebookVariables | undefined,
+      signal: AbortSignal | undefined,
+    ) => {
+      const loadedOf = (
+        { options, errors }: PreparedVariables,
+        currentErrors: VariableErrors,
+      ) =>
+        Object.keys(options).filter(
+          (name) => currentErrors[name] !== undefined && !errors[name],
+        )
+      const loaded = prepared
+        ? [
+            ...loadedOf(prepared.global, globals.getErrors()),
+            ...loadedOf(prepared.notebook, getVariableErrors()),
+          ]
+        : []
+      if (loaded.length === 0) return
+      let stored: StoredGlobals
+      let preparedGlobal: PreparedVariables
+      const operationSignal = signal ?? new AbortController().signal
+      await retryOnGlobalsChange(() =>
+        applyVariableChanges(() => settingsRef.current, {
+          signal: operationSignal,
+          changed: loaded,
+          prepare: async (settings, signal) => {
+            stored = await readStoredGlobals()
+            const values =
+              preparedForSettings(prepared, settings, stored.variables) ??
+              (await prepareNotebookVariables(
+                { quest, signal, validateAll: true, force: new Set() },
+                bufferId,
+                settings,
+                stored.variables,
+              ))
+            preparedGlobal = values.global
+            return values.notebook
+          },
+          saveSettings: () =>
+            commitPreparedVariables(
+              GLOBAL_OPTIONS_OWNER,
+              preparedGlobal,
+              () =>
+                assertNotebookGlobalsRevision(stored.revision, operationSignal),
+              operationSignal,
+            ),
+          onCommit: () =>
+            globals.adoptVariables(stored, preparedGlobal, bufferId),
+        }),
+      )
+    },
+    [
+      applyVariableChanges,
+      bufferId,
+      getVariableErrors,
+      globals,
+      quest,
+      settingsRef,
+    ],
+  )
+
+  // Loads the lists among the names that have no values because their last
+  // load failed, before an agent's run that uses them.
+  const loadMissingLists = useCallback(
+    async (names: ReadonlySet<string>) => {
+      const isMissing = (
+        variable: NotebookVariable,
+        errors: VariableErrors,
+        options: readonly unknown[],
+      ) =>
+        isQueryList(variable) &&
+        names.has(variable.name.toLowerCase()) &&
+        errors[variable.name] !== undefined &&
+        options.length === 0
+      for (const variable of globals.getVariables())
+        if (
+          isMissing(
+            variable,
+            globals.getErrors(),
+            globals.getListOptions(variable),
+          )
+        )
+          await globals.refreshOptions(variable.name)
+      for (const variable of settingsRef.current.variables ?? [])
+        if (
+          isMissing(
+            variable,
+            getVariableErrors(),
+            listOptionsState(listOptionsRef.current, variable.name)?.options ??
+              [],
+          )
+        )
+          await refetchWithDependents(variable.name).catch(() => undefined)
+    },
+    [
+      getVariableErrors,
+      globals,
+      listOptionsRef,
+      refetchWithDependents,
+      settingsRef,
+    ],
+  )
+
   const applyVariableTransition = useCallback(
     async <T>(
       transition: (parts: ViewParts) => NotebookTransitionResult<T>,
@@ -325,8 +481,13 @@ export const useNotebookVariableUpdates = ({
       const preview = transition(readParts())
       // Without a variable change there is nothing to wait for: run on the
       // provider's own document, which tells a no-op by identity.
-      if (!preview.variables || !changesVariables(preview.variables))
-        return applyTransition(transition)
+      if (!preview.variables || !changesVariables(preview.variables)) {
+        const result = await applyTransition(transition)
+        await adoptLoadedLists(preview.preparedVariables, signal).catch(
+          () => undefined,
+        )
+        return result
+      }
       const diff = preview.variables
       const controller = new AbortController()
       const operationSignal = signal ?? controller.signal
@@ -456,7 +617,7 @@ export const useNotebookVariableUpdates = ({
       name: string,
       update: (variable: NotebookVariable) => NotebookVariable,
     ) => {
-      void applyVariableChanges(
+      void applyPick(
         () => ({
           ...settingsRef.current,
           variables: (settingsRef.current.variables ?? []).map((variable) =>
@@ -471,12 +632,7 @@ export const useNotebookVariableUpdates = ({
         },
       ).catch(showVariableUpdateError)
     },
-    [
-      applyVariableChanges,
-      publishVariableSettings,
-      saveVariableSettings,
-      settingsRef,
-    ],
+    [applyPick, publishVariableSettings, saveVariableSettings, settingsRef],
   )
 
   // A click on what is already selected saves nothing; it re-reads the cells
@@ -498,7 +654,7 @@ export const useNotebookVariableUpdates = ({
     (picked: [string, string][]) => {
       // What the click changes is known once its turn in the queue comes.
       let changed: string[] = []
-      void applyVariableChanges(
+      void applyPick(
         () => {
           const next = [...(settingsRef.current.variables ?? [])]
           changed = []
@@ -525,6 +681,7 @@ export const useNotebookVariableUpdates = ({
         },
         {
           selection: true,
+          touches: picked.map(([name]) => name),
           // A clicked value is a literal the console wrote.
           validateEntries: false,
           saveSettings: async (prepared) => {
@@ -547,7 +704,7 @@ export const useNotebookVariableUpdates = ({
       )
     },
     [
-      applyVariableChanges,
+      applyPick,
       listOptionsRef,
       publishVariableSettings,
       refreshCellsUsing,
@@ -594,7 +751,7 @@ export const useNotebookVariableUpdates = ({
 
   const declareVariables = useCallback(
     (created: DeclareEntry[]) => {
-      void applyVariableChanges(
+      void applyPick(
         () => ({
           ...settingsRef.current,
           variables: withCreatedVariables(
@@ -604,13 +761,14 @@ export const useNotebookVariableUpdates = ({
           ),
         }),
         {
+          touches: created.map(({ name }) => name),
           saveSettings: saveVariableSettings,
           onCommit: publishVariableSettings,
         },
       ).catch(showVariableUpdateError)
     },
     [
-      applyVariableChanges,
+      applyPick,
       globals,
       publishVariableSettings,
       saveVariableSettings,
@@ -625,5 +783,6 @@ export const useNotebookVariableUpdates = ({
     setVariableValues,
     declareVariables,
     applyVariableTransition,
+    loadMissingLists,
   }
 }

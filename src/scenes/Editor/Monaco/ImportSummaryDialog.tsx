@@ -200,6 +200,13 @@ export const ImportSummaryDialog = ({
                           {atNames(report.localizedGlobals)}
                         </Text>
                       )}
+                      {report.sharedNames.length > 0 && (
+                        <Text color="statusWarning" size="sm">
+                          Same name as a global: {atNames(report.sharedNames)}.
+                          Rename or delete one to change this notebook&apos;s
+                          variables.
+                        </Text>
+                      )}
                       {report.dropped.length > 0 && (
                         <Text color="statusWarning" size="sm">
                           Dropped, not recognized: {atNames(report.dropped)}

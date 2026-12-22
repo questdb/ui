@@ -212,12 +212,16 @@ it("keeps the origin of an expression when only its name changes", async () => {
   expect(await storedVariables()).toEqual([{ ...saved, name: "renamed" }])
 })
 
-it("saves imported DECLARE values as written by the user", async () => {
-  // Given a DECLARE block in the clipboard
+it("saves imported DECLARE values as written by the user, without those of a time range", async () => {
+  // Given a DECLARE block in the clipboard, as Copy writes it for a notebook
+  // with a time range
+  const copied =
+    "DECLARE @timeTo := now(), @timeFrom := dateadd('h', -1, @timeTo), " +
+    "@timeFilter := interval(@timeFrom, @timeTo), @a := 7"
   vi.stubGlobal("isSecureContext", true)
   vi.stubGlobal("navigator", {
     ...navigator,
-    clipboard: { readText: () => Promise.resolve("DECLARE @a := 7 SELECT @a") },
+    clipboard: { readText: () => Promise.resolve(copied) },
   })
   const { answerAll, storedVariables } = await setup(9604)
   answerAll()

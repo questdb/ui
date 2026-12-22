@@ -2532,6 +2532,55 @@ describe("importNotebookVariables", () => {
     expect(result.localizedGlobals).toEqual([])
   })
 
+  it("keeps the notebook's own variable of a name, and says when a global has it too", () => {
+    // Given a file whose notebook has its own @venue beside the global one
+    const own = { ...venue, value: "'XPAR'" }
+    const file = { globals: [venue, side], variables: [own] }
+
+    // When it is imported where neither global exists, then there is one
+    // @venue, the one its cells read
+    const alone = importNotebookVariables(file, [])
+    expect(alone.variables).toEqual([side, own])
+    expect(alone.localizedGlobals).toEqual(["side"])
+    expect(alone.sharedNames).toEqual([])
+
+    // And where one does, the import names it
+    const beside = importNotebookVariables(file, [
+      { name: "Venue", kind: "expression", value: "'NYSE'" },
+    ])
+    expect(beside.variables).toEqual([side, own])
+    expect(beside.sharedNames).toEqual(["venue"])
+  })
+
+  it("adds no variable list to a notebook that only uses globals, so importing it again is a duplicate", () => {
+    // Given a notebook without variables, whose export carries a global
+    const stored = {
+      label: "Trades",
+      value: "",
+      position: 0,
+      notebookViewState: {
+        cells: [{ id: "a", position: 0, value: "select @venue" }],
+        settings: {},
+      },
+    }
+    const globals = [{ name: "venue", kind: "text" as const, value: "'LSE'" }]
+    const exported = {
+      ...stored,
+      notebookViewState: {
+        ...stored.notebookViewState,
+        settings: { globals },
+      },
+    }
+
+    // When it is imported again where that global exists
+    const { buffer } = sanitizeBuffer(exported, globals)
+
+    // Then it is recognized as the same notebook
+    expect(createBufferContentKey(buffer)).toEqual(
+      createBufferContentKey(sanitizeBuffer(stored, globals).buffer),
+    )
+  })
+
   it("reports the entries it cannot read", () => {
     // When
     const result = importNotebookVariables(

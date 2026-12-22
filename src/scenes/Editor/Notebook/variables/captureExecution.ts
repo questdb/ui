@@ -8,7 +8,7 @@ import {
 import { createValidateWithGlobals } from "../declareUtils"
 import { requireNotAborted } from "./prepareVariables"
 
-const untilReadyOrAborted = (
+export const untilReadyOrAborted = (
   ready: () => Promise<unknown>,
   signal?: AbortSignal,
 ): Promise<void> => {

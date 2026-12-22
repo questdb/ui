@@ -114,6 +114,17 @@ describe("normalizeQueryOptions", () => {
     ])
   })
 
+  it("writes DECIMAL values as a click does, with the plain number as label", async () => {
+    const { options } = await normalize(
+      rows([{ name: "price", type: "DECIMAL(10,2)" }], [["1.50"], ["-2.25"]]),
+      queryList(),
+    )
+    expect(options).toEqual([
+      { value: "1.50m", label: "1.50" },
+      { value: "-2.25m", label: "-2.25" },
+    ])
+  })
+
   it("doubles a quote inside a text value", async () => {
     // Given
     const result = rows([{ name: "s", type: "STRING" }], [["O'Hara"]])

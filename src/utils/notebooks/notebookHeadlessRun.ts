@@ -529,6 +529,7 @@ export const runHeadlessCell = async (
         settings: prep.settings,
         globals: prep.globals,
         signal: claim.signal,
+        sql: queryText,
       })
       variables = withCellTime(entries, prep.settings.timeRange, prep.cell)
     } catch (error) {

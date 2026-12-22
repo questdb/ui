@@ -50,6 +50,10 @@ export type VariableUpdate = {
   onStep?: (step: VariableStep) => void
   changed?: string[]
   refresh?: string[]
+  // The variables whose value the change can move, besides those that read
+  // them. Only what uses them waits for it. Left out: any of them, unless
+  // `changed` or `refresh` says which.
+  touches?: string[]
   loadStored?: boolean
   validateEntries?: boolean
   // The user picked a value: the cells that use it re-read at once.
@@ -109,7 +113,10 @@ export const useVariableOptions = ({
     entries: [],
     report: [],
   })
-  const operationsRef = useRef(new Set<Promise<PreparedVariables>>())
+  // Running changes, with the lower-case names they touch (null: any).
+  const operationsRef = useRef(
+    new Map<Promise<PreparedVariables>, ReadonlySet<string> | null>(),
+  )
   const controllersRef = useRef(new Set<AbortController>())
   const loadingRef = useRef<Promise<PreparedVariables> | null>(null)
   const loadedRef = useRef(false)
@@ -215,7 +222,14 @@ export const useVariableOptions = ({
       }
       const work = tailRef.current.catch(() => undefined).then(run)
       tailRef.current = work
-      operationsRef.current.add(work)
+      const { changed, refresh } = update
+      const touches =
+        update.touches ??
+        (changed || refresh ? [...(changed ?? []), ...(refresh ?? [])] : null)
+      operationsRef.current.set(
+        work,
+        touches && new Set(touches.map((name) => name.toLowerCase())),
+      )
       void work
         .then(
           () => undefined,
@@ -246,6 +260,10 @@ export const useVariableOptions = ({
     const work = apply(getSettings, {
       loadStored: true,
       refresh: (getSettings().variables ?? []).map((v) => v.name),
+      // The other variables have their value in their definition.
+      touches: (getSettings().variables ?? [])
+        .filter(isQueryList)
+        .map((v) => v.name),
       validateEntries: false,
       onCommit: () => {
         loadedRef.current = true
@@ -281,23 +299,22 @@ export const useVariableOptions = ({
       ).report,
     [apply, getSettings],
   )
-  const refetchForTimeRange = useCallback(
-    async () =>
-      (
-        await apply(getSettings, {
-          changed: [...TIME_VARIABLE_NAMES],
-          refresh: listsAffectedByTimeRange(getSettings().variables ?? []).map(
-            (v) => v.name,
-          ),
-          selection: true,
-        })
-      ).report,
-    [apply, getSettings],
-  )
+  const refetchForTimeRange = useCallback(async () => {
+    const lists = listsAffectedByTimeRange(getSettings().variables ?? []).map(
+      (v) => v.name,
+    )
+    const { report } = await apply(getSettings, {
+      changed: [...TIME_VARIABLE_NAMES],
+      refresh: lists,
+      touches: lists,
+      selection: true,
+    })
+    return report
+  }, [apply, getSettings])
   const settle = useCallback(async (): Promise<VariableValuesEntry[]> => {
     await loadingRef.current?.catch(() => undefined)
     while (operationsRef.current.size > 0)
-      await Promise.allSettled([...operationsRef.current])
+      await Promise.allSettled([...operationsRef.current.keys()])
     const { options, errors } = snapshotRef.current
     return [
       ...Object.entries(options).map(([name, fetched]) =>
@@ -306,6 +323,15 @@ export const useVariableOptions = ({
       ...Object.entries(errors).map(([name, error]) => ({ name, error })),
     ]
   }, [])
+  const pendingFor = useCallback(
+    (names: ReadonlySet<string>): Promise<unknown>[] =>
+      [...operationsRef.current].flatMap(([work, touches]) =>
+        touches === null || [...touches].some((name) => names.has(name))
+          ? [work]
+          : [],
+      ),
+    [],
+  )
   const getErrors = useCallback(() => snapshotRef.current.errors, [])
 
   useEffect(() => {
@@ -337,5 +363,6 @@ export const useVariableOptions = ({
     refetchWithDependents,
     refetchForTimeRange,
     settle,
+    pendingFor,
   }
 }

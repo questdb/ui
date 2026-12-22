@@ -55,6 +55,11 @@ export type GlobalVariablesActions = {
   getErrors: () => VariableErrors
   getListOptions: (variable: NotebookVariable) => VariableOption[]
   settle: () => Promise<unknown>
+  // The stored definitions, without the values of their lists.
+  whenDefined: () => Promise<void>
+  isDefined: () => boolean
+  // The running changes that can move any of the names (lower case).
+  pendingFor: (names: ReadonlySet<string>) => Promise<unknown>[]
   adoptVariables: (
     stored: StoredGlobals,
     prepared: PreparedVariables,
@@ -66,7 +71,7 @@ export type GlobalVariablesActions = {
     name: string,
     update: (variable: NotebookVariable) => NotebookVariable,
   ) => Promise<boolean>
-  refreshOptions: (name: string) => void
+  refreshOptions: (name: string) => Promise<void>
   attachNotebook: (bufferId: number, handle: NotebookHandle) => () => void
 }
 
@@ -85,9 +90,12 @@ const NOOP_ACTIONS: GlobalVariablesActions = {
   getErrors: () => ({}),
   getListOptions: () => [],
   settle: () => Promise.resolve(),
+  whenDefined: () => Promise.resolve(),
+  isDefined: () => true,
+  pendingFor: () => [],
   adoptVariables: () => undefined,
   updateVariable: () => Promise.resolve(false),
-  refreshOptions: () => undefined,
+  refreshOptions: () => Promise.resolve(),
   attachNotebook: () => () => undefined,
 }
 
@@ -158,6 +166,7 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     errors,
     getErrors,
     settle,
+    pendingFor,
     apply,
     adopt,
     refetchWithDependents,
@@ -302,7 +311,10 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
 
   const refreshOptions = useCallback(
     (name: string) =>
-      void refetchWithDependents(name).catch(showVariableUpdateError),
+      refetchWithDependents(name).then(
+        () => undefined,
+        showVariableUpdateError,
+      ),
     [refetchWithDependents],
   )
 
@@ -352,6 +364,9 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       getErrors,
       getListOptions,
       settle: settleGlobals,
+      whenDefined: () => storedRead.promise,
+      isDefined: () => previousRef.current !== null,
+      pendingFor,
       adoptVariables,
       updateVariable,
       refreshOptions,
@@ -362,6 +377,8 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       getErrors,
       getListOptions,
       settleGlobals,
+      storedRead,
+      pendingFor,
       adoptVariables,
       updateVariable,
       refreshOptions,

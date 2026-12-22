@@ -116,10 +116,11 @@ export type CellFetchState = {
 const REFRESH_READ = { background: true }
 
 export type CellRefreshDeps = {
-  // Called once per round: the cell's variables are read once they settle, and
-  // validation and every statement of the round are sent with them.
+  // Called once per round: the variables the SQL uses are read once they
+  // settle, and validation and every statement of the round are sent with them.
   captureExecution: (
     cellId: string,
+    sql: string,
     signal?: AbortSignal,
   ) => Promise<CapturedExecution>
   setCellResult: (cellId: string, result: CellResult | undefined) => void
@@ -130,7 +131,7 @@ export type CellRefreshDeps = {
     result: DqlQueryResult,
   ) => void
   // The variable values a cell's statement reads now, and a result was read
-  // with. A statement has no binding until the variables have loaded.
+  // with. A statement has no binding until the lists it uses have loaded.
   statementBinding?: (cellId: string, sql: string) => string | undefined
   resultBinding?: (result: SingleQueryResult) => string | undefined
   isDrawCell: (cellId: string) => boolean
@@ -347,6 +348,8 @@ type SlotTarget = {
   desired?: string
   stoppedAt?: string
   failedAt?: string
+  // Stopped before its values were known: it holds the first ones.
+  stoppedUnbound?: true
 }
 
 const holdsTarget = (slot: SlotTarget): boolean =>
@@ -564,7 +567,7 @@ export class CellRefreshEngine {
   cancelChartFetch(cellId: string) {
     const entry = this.entries.get(cellId)
     if (!entry || entry.kind !== "chart" || !entry.inFlight) return
-    this.holdStopped(entry, [...entry.roundTargets.keys()])
+    this.holdStopped(entry, statementKeysFor(entry.state.queries))
     this.abortRound(entry)
     entry.manualRefreshInFlight = false
     entry.lastFetchedAt = Date.now()
@@ -640,21 +643,29 @@ export class CellRefreshEngine {
       this.setState(entry, { fetchCancelled: true })
     this.noteTargets(cellId, queries, this.getDeps().getCellResult(cellId))
     for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.desired
+      this.stopSlot(slot)
+  }
+
+  private stopSlot(slot: SlotTarget, target = slot.desired) {
+    slot.stoppedAt = target
+    slot.stoppedUnbound = target === undefined ? true : undefined
   }
 
   private holdStopped(entry: Entry, keys: StatementKey[]) {
     for (const key of keys) {
-      const target = entry.roundTargets.get(key)
-      if (!entry.roundTargets.delete(key)) continue
       const slot = this.slotTarget(entry.cellId, key)
-      slot.stoppedAt = slot.desired ?? target
+      const target = entry.roundTargets.get(key)
+      // A round without a target for the slot does not read it, unless its
+      // values are not known yet.
+      if (!entry.roundTargets.delete(key) && slot.desired !== undefined)
+        continue
+      this.stopSlot(slot, slot.desired ?? target)
     }
   }
 
   private releaseHolds(cellId: string) {
     for (const slot of this.targets.get(cellId)?.values() ?? [])
-      slot.stoppedAt = slot.failedAt = undefined
+      slot.stoppedAt = slot.failedAt = slot.stoppedUnbound = undefined
   }
 
   private slotTarget(cellId: string, key: StatementKey): SlotTarget {
@@ -702,6 +713,7 @@ export class CellRefreshEngine {
       this.observedBinding(results.get(key), slot, desired)
       const moved = slot.desired !== undefined && slot.desired !== desired
       slot.desired = desired
+      if (slot.stoppedUnbound && desired !== undefined) this.stopSlot(slot)
       if (!moved) return
       slot.stoppedAt = hold ? desired : undefined
       slot.failedAt = undefined
@@ -1484,8 +1496,9 @@ export class CellRefreshEngine {
         entry.cellId,
         queries[index],
       )
-      if (desired !== undefined && (!only || only.has(key)))
-        entry.roundTargets.set(key, desired)
+      if (only && !only.has(key)) return
+      if (desired !== undefined) entry.roundTargets.set(key, desired)
+      this.slotTarget(entry.cellId, key).stoppedUnbound = undefined
     })
     this.setState(entry, {
       fetching: true,
@@ -1532,7 +1545,11 @@ export class CellRefreshEngine {
     entry: Entry,
     round: AbortController,
   ): Promise<CapturedExecution> {
-    return this.getDeps().captureExecution(entry.cellId, round.signal)
+    return this.getDeps().captureExecution(
+      entry.cellId,
+      entry.sql,
+      round.signal,
+    )
   }
 
   private classifyForRound(

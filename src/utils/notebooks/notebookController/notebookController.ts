@@ -1,4 +1,5 @@
 import { retryOnGlobalsChange } from "../../../store/notebookGlobals"
+import { untilReadyOrAborted } from "../../../scenes/Editor/Notebook/variables/captureExecution"
 import { TIME_VARIABLE_NAMES } from "../../../scenes/Editor/Notebook/variables/timeRange"
 import type { ColumnFormats } from "../../formats/columnFormat"
 import type {
@@ -190,6 +191,9 @@ export type NotebookController = {
 // ref snapshots.
 export type NotebookControllerActions = {
   readRefreshState: () => ReadonlyMap<string, CellRefreshView>
+  // Live-only: loads the lists the SQL uses that have no values because
+  // their last load failed.
+  loadMissingLists?: (sql: string) => Promise<void>
   readDeclareEntries?: (cellId: string) => DeclareEntry[]
   readResultStatus: (cellId: string) => CellResultStatus
   noteResultMissing: (cellId: string) => void
@@ -407,6 +411,13 @@ export const createNotebookController = (
           note: CELL_CHANGED_BEFORE_RUN_NOTE,
         }
       }
+
+      // An agent's run loads the lists the cell uses whose last load failed,
+      // as a run of a notebook that is not open does.
+      if (gate?.kind === "explicit")
+        await untilReadyOrAborted(async () => {
+          await liveActionsRef.current.loadMissingLists?.(cellBefore.value)
+        }, signal).catch(() => undefined)
 
       const outcome = await liveActionsRef.current.runCell(
         cellId,

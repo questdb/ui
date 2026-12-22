@@ -1,4 +1,8 @@
 import { db } from "../../../../store/db"
+import {
+  deleteAllStoredOptions,
+  deleteStoredOptions,
+} from "../../../../store/notebookOptions"
 import { requireNotAborted, type PreparedVariables } from "./prepareVariables"
 
 export const commitVariables = (
@@ -6,6 +10,8 @@ export const commitVariables = (
   prepared: PreparedVariables,
   saveSettings: () => Promise<void>,
   signal: AbortSignal,
+  // Prepared for some of the owner's variables: the others keep their values.
+  partial = false,
 ): Promise<void> =>
   db.transaction(
     "rw",
@@ -15,7 +21,12 @@ export const commitVariables = (
     async () => {
       requireNotAborted(signal)
       await saveSettings()
-      await db.notebook_options.where("owner").equals(owner).delete()
+      if (partial)
+        await deleteStoredOptions(
+          owner,
+          (prepared.settings.variables ?? []).map(({ name }) => name),
+        )
+      else await deleteAllStoredOptions(owner)
       await db.notebook_options.bulkPut(
         Object.entries(prepared.options).map(([name, fetched]) => ({
           ...fetched,

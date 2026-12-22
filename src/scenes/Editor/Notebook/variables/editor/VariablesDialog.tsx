@@ -48,7 +48,11 @@ import {
   type RejectedVariables,
 } from "../useNotebookVariableUpdates"
 import { effectiveVariables, type VariableScope } from "../scope"
-import { sameTimeRange, TIME_VARIABLE_NAMES } from "../timeRange"
+import {
+  isTimeVariableName,
+  sameTimeRange,
+  TIME_VARIABLE_NAMES,
+} from "../timeRange"
 import { variablesEqual } from "../variableChanges"
 import {
   VARIABLES_UPDATED_MESSAGE,
@@ -510,9 +514,15 @@ export const VariablesDialog: React.FC = () => {
 
   const handleImport = async () => {
     try {
-      const parsed = parseDeclareBlock(await readFromClipboard())
-      if (parsed.length === 0) {
+      const declared = parseDeclareBlock(await readFromClipboard())
+      if (declared.length === 0) {
         toast.error("No DECLARE block found in clipboard")
+        return
+      }
+      // Copy includes the time range's variables, which a time range declares.
+      const parsed = declared.filter(({ name }) => !isTimeVariableName(name))
+      if (parsed.length === 0) {
+        toast.error("The clipboard only has the variables of a time range")
         return
       }
       void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_IMPORT, {

@@ -286,7 +286,11 @@ describe("CellRefreshEngine", () => {
     await flushAsync()
     // Then
     expect(captureExecution).toHaveBeenCalledTimes(1)
-    expect(captureExecution).toHaveBeenCalledWith("c1", expect.anything())
+    expect(captureExecution).toHaveBeenCalledWith(
+      "c1",
+      "select @a; select @a + 1",
+      expect.anything(),
+    )
     expect(executeSingle).toHaveBeenCalledTimes(2)
     // A refresh is a background read through the captured execution too.
     for (const call of executeSingle.mock.calls) {
@@ -305,7 +309,7 @@ describe("CellRefreshEngine", () => {
   it("settles a round stopped while its variables load instead of rejecting", async () => {
     // Given a draw cell whose variables never finish loading
     const captureExecution = vi.fn(
-      (_cellId: string, signal: AbortSignal) =>
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
         new Promise<never>((_, reject) =>
           signal.addEventListener("abort", () =>
             reject(new DOMException("Aborted", "AbortError")),
@@ -325,10 +329,44 @@ describe("CellRefreshEngine", () => {
     expect(deps.executeSingle).not.toHaveBeenCalled()
   })
 
+  it("keeps a chart stopped before the values of its variables were known", async () => {
+    // Given a chart whose list is still loading: its values are not known, and
+    // its round waits for them
+    deps.statementBinding.mockReturnValue(undefined)
+    const captureExecution = vi.fn(
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          ),
+        ),
+    )
+    Object.assign(deps, { captureExecution })
+    syncOnScreen([drawCell("c1", "select @a", false)])
+    await flushAsync()
+
+    // When the user stops it, and the list then loads
+    engine.cancelChartFetch("c1")
+    await flushAsync()
+    deps.statementBinding.mockReturnValue("loaded")
+    engine.variablesChanged()
+    await flushAsync()
+
+    // Then it stays stopped
+    expect(captureExecution).toHaveBeenCalledTimes(1)
+    expect(engine.getState("c1")?.fetchCancelled).toBe(true)
+
+    // And a value picked after that draws it
+    deps.statementBinding.mockReturnValue("picked")
+    engine.variablesChanged()
+    await flushAsync()
+    expect(captureExecution).toHaveBeenCalledTimes(2)
+  })
+
   it("a manual refresh stopped while its variables load resolves", async () => {
     // Given a draw cell with data whose variables never finish loading
     const captureExecution = vi.fn(
-      (_cellId: string, signal: AbortSignal) =>
+      (_cellId: string, _sql: string, signal: AbortSignal) =>
         new Promise<never>((_, reject) =>
           signal.addEventListener("abort", () =>
             reject(new DOMException("Aborted", "AbortError")),

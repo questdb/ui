@@ -142,6 +142,8 @@ import { persistCellSnapshot } from "./persistCellSnapshot"
 import { useImportRunsOnOpen } from "./useImportRunsOnOpen"
 import type { QueryKey } from "../../../store/Query/types"
 import { buildDeclareEntries } from "./variables/declareEntries"
+import { isQueryList } from "./variables/options/fetchVariableOptions"
+import { requiredVariableNames } from "./variables/references"
 import { useGlobalVariablesActions } from "./variables/globals/GlobalVariablesProvider"
 import {
   useVariableOptions,
@@ -542,6 +544,7 @@ export const NotebookProvider: React.FC<{
     load: loadVariableOptions,
     refetchChanged: refetchChangedVariableOptions,
     settle: settleVariableOptions,
+    pendingFor: pendingVariableChanges,
   } = useVariableOptions({
     quest,
     owner: notebookOptionsOwner(bufferId),
@@ -678,22 +681,61 @@ export const NotebookProvider: React.FC<{
     [getDeclareEntries, cellsRef],
   )
 
+  // The variables the SQL needs, of the globals and the notebook.
+  const requiredNames = useCallback(
+    (sql: string) =>
+      requiredVariableNames(sql, [
+        ...globals.getVariables(),
+        ...(settingsRef.current.variables ?? []),
+      ]),
+    [globals],
+  )
+  // Waits for the changes that can move a value the SQL reads. Others, such as
+  // a slow list it does not use, do not hold it back.
+  const whenValuesSettle = useCallback(
+    async (sql: string) => {
+      if (requiredNames(sql).size === 0) return
+      await globals.whenDefined()
+      for (;;) {
+        const names = requiredNames(sql)
+        const pending = [
+          ...globals.pendingFor(names),
+          ...pendingVariableChanges(names),
+        ]
+        if (pending.length === 0) return
+        await Promise.allSettled(pending)
+      }
+    },
+    [globals, pendingVariableChanges, requiredNames],
+  )
+  // Before the lists have loaded, the values of SQL that reads none are known.
+  const areValuesKnown = useCallback(
+    (sql: string) => {
+      if (areVariablesLoaded()) return true
+      const names = requiredNames(sql)
+      if (names.size === 0) return true
+      return (
+        globals.isDefined() &&
+        ![
+          ...globals.getVariables(),
+          ...(settingsRef.current.variables ?? []),
+        ].some(
+          (variable) =>
+            isQueryList(variable) && names.has(variable.name.toLowerCase()),
+        )
+      )
+    },
+    [areVariablesLoaded, globals, requiredNames],
+  )
+
   const captureFor = useCallback(
-    (read: () => DeclareEntry[], signal?: AbortSignal) =>
-      captureExecution(
-        quest,
-        async () => {
-          await globals.settle()
-          await settleVariableOptions()
-        },
-        read,
-        signal,
-      ),
-    [quest, globals, settleVariableOptions],
+    (sql: string, read: () => DeclareEntry[], signal?: AbortSignal) =>
+      captureExecution(quest, () => whenValuesSettle(sql), read, signal),
+    [quest, whenValuesSettle],
   )
   const captureVariableExecution = useCallback(
-    (cellId: string, signal?: AbortSignal) =>
-      captureFor(() => getCellDeclareEntries(cellId), signal),
+    (cellId: string, sql: string, signal?: AbortSignal) =>
+      captureFor(sql, () => getCellDeclareEntries(cellId), signal),
     [captureFor, getCellDeclareEntries],
   )
   useEffect(() => {
@@ -1230,7 +1272,7 @@ export const NotebookProvider: React.FC<{
       captureExecution: captureVariableExecution,
       setCellResult,
       statementBinding: (cellId, sql) =>
-        areVariablesLoaded()
+        areValuesKnown(sql)
           ? bindingKeys.current(sql, getCellDeclareEntries(cellId))
           : undefined,
       resultBinding: (result) =>
@@ -1443,6 +1485,7 @@ export const NotebookProvider: React.FC<{
     setVariableValues,
     declareVariables,
     applyVariableTransition,
+    loadMissingLists,
   } = useNotebookVariableUpdates({
     bufferId,
     quest,
@@ -1454,6 +1497,7 @@ export const NotebookProvider: React.FC<{
     setSettingsState,
     getVariableErrors,
     applyVariableChanges,
+    refetchWithDependents: refetchVariableOptionsWithDependents,
     refreshStaleCells,
     applyTransition: applyTransitionPersisted,
   })
@@ -1720,6 +1764,7 @@ export const NotebookProvider: React.FC<{
     readDocument,
     readRefreshState: () => cellRefreshEngine.readRefreshState(),
     readDeclareEntries: getCellDeclareEntries,
+    loadMissingLists: (sql) => loadMissingLists(requiredNames(sql)),
     readResultStatus: (cellId) => resultHydration.statusOf(cellId),
     noteResultMissing,
     flushChartSnapshots: () => cellRefreshEngine.flushPendingSnapshots(),
@@ -1802,6 +1847,7 @@ export const NotebookProvider: React.FC<{
           const abortValidation = () => validationController.abort()
           signal.addEventListener("abort", abortValidation, { once: true })
           const validation = await captureFor(
+            plan.cells.map(({ sql }) => sql).join("\n"),
             getDeclareEntries,
             validationController.signal,
           )

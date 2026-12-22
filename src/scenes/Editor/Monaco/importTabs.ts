@@ -1,3 +1,4 @@
+import { findVariable } from "../Notebook/declareUtils"
 import {
   Buffer,
   defaultEditorViewState,
@@ -210,6 +211,8 @@ const sanitizeMetricsViewState = (
 type VariableImportNotes = {
   reusedGlobals: string[]
   localizedGlobals: string[]
+  // The notebook's own variables that share their name with a global.
+  sharedNames: string[]
   dropped: string[]
 }
 
@@ -240,13 +243,18 @@ export const importNotebookVariables = (
     Array.isArray(item.variables) ? item.variables : [],
   )
   const reused = exported.variables.filter((v) => hasMatchingGlobal(globals, v))
+  // The notebook's own variable of the name is the one its cells read.
   const localized = exported.variables.filter(
-    (v) => !hasMatchingGlobal(globals, v),
+    (v) =>
+      !hasMatchingGlobal(globals, v) && !findVariable(local.variables, v.name),
   )
   return {
     variables: [...localized, ...local.variables],
     reusedGlobals: reused.map((v) => v.name),
     localizedGlobals: localized.map((v) => v.name),
+    sharedNames: [...localized, ...local.variables]
+      .filter((v) => findVariable(globals, v.name))
+      .map((v) => v.name),
     dropped: [...exported.dropped, ...local.dropped],
   }
 }
@@ -277,7 +285,9 @@ const sanitizeNotebookSettings = (
     })
   }
   const { variables, ...report } = importNotebookVariables(item, globals)
-  if (Array.isArray(item.variables) || Array.isArray(item.globals)) {
+  // An empty list the file does not have would make the notebook differ from
+  // the one it was exported from, which is then imported again.
+  if (Array.isArray(item.variables) || variables.length > 0) {
     settings.variables = variables
   }
   if (isValidTimeRange(item.timeRange)) settings.timeRange = item.timeRange
@@ -291,6 +301,7 @@ const sanitizeNotebookSettings = (
 const EMPTY_VARIABLE_REPORT: VariableImportNotes = {
   reusedGlobals: [],
   localizedGlobals: [],
+  sharedNames: [],
   dropped: [],
 }
 
@@ -334,6 +345,7 @@ export type SanitizedBuffer = {
 const hasVariableNotes = (report: VariableImportNotes) =>
   report.reusedGlobals.length > 0 ||
   report.localizedGlobals.length > 0 ||
+  report.sharedNames.length > 0 ||
   report.dropped.length > 0
 
 export const sanitizeBuffer = (
