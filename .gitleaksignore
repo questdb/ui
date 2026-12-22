@@ -20,3 +20,4 @@ test/e2e/enterprise/oidc.spec.js:generic-api-key:313
 test/e2e/enterprise/oidc.spec.js:generic-api-key:356
 test/e2e/enterprise/oidc.spec.js:generic-api-key:357
 test/e2e/enterprise/oidc.spec.js:generic-api-key:358
+3f71fa3f0470800e6e9835724fb8d0247bcda1c7:src/components/ReleaseIntro/ReleaseIntroProvider.test.tsx:generic-api-key:70
