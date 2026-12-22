@@ -22,10 +22,17 @@ const PERSIST_DEBOUNCE_MS = 300
 const withLiveVariables = (
   state: NotebookViewState,
   { variables, timeRange }: NotebookSettings,
-): NotebookViewState => ({
-  ...state,
-  settings: { ...state.settings, variables, timeRange },
-})
+): NotebookViewState => {
+  const { variables: _, timeRange: __, ...settings } = state.settings ?? {}
+  return {
+    ...state,
+    settings: {
+      ...settings,
+      ...(variables && { variables }),
+      ...(timeRange && { timeRange }),
+    },
+  }
+}
 
 type UpdateBuffer = ReturnType<typeof useEditor>["updateBuffer"]
 

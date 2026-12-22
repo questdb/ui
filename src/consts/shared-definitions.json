@@ -2781,15 +2781,15 @@
                 },
                 "required": ["from", "to"],
                 "additionalProperties": false,
-                "description": "Cell time range overriding the notebook range for this cell only. Omitted or null clears it (cells are a full replacement). Rejected on markdown cells. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today in the viewer's browser time zone), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit."
+                "description": "Cell time range overriding the notebook range for this cell only. null clears it; omitted keeps the saved value. Rejected on markdown cells. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today in the viewer's browser time zone), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit."
               },
               "time_shift": {
                 "type": ["string", "null"],
-                "description": "Cell time shift: a required sign (- past, + future), a whole number from 1 to 9999, and one of s, m, h, d, w, M, y, e.g. -1d. Omitted or null clears it."
+                "description": "Cell time shift: a required sign (- past, + future), a whole number from 1 to 9999, and one of s, m, h, d, w, M, y, e.g. -1d. null clears it; omitted keeps the saved value."
               },
               "show_time_range": {
                 "type": ["boolean", "null"],
-                "description": "Show the cell's time override in its header. Omitted or null hides it."
+                "description": "Show the cell's time override in its header. null hides it; omitted keeps the saved value."
               },
               "editor_height": {
                 "anyOf": [

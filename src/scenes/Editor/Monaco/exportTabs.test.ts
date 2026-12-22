@@ -191,6 +191,38 @@ describe("exportBuffers wiring", () => {
 })
 
 describe("withInlinedGlobals", () => {
+  it("exports a notebook stored with its variables undefined", () => {
+    // Given such a row, for which the Dexie exporter writes 0
+    const json = {
+      data: {
+        data: [
+          {
+            tableName: "buffers",
+            rows: [
+              {
+                id: 1,
+                notebookViewState: {
+                  cells: [{ id: "a", position: 0, value: "SELECT @venue" }],
+                  settings: { variables: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const venue = { name: "venue", kind: "text" as const, value: "'LSE'" }
+
+    // When it is exported, then it still gets the globals it uses
+    expect(withInlinedGlobals(json, [venue]).data?.data?.[0].rows).toEqual([
+      expect.objectContaining({
+        notebookViewState: expect.objectContaining({
+          settings: { variables: 0, globals: [venue] },
+        }) as unknown,
+      }),
+    ])
+  })
+
   it("adds the referenced globals to a notebook row and leaves other rows alone", () => {
     // Given
     const venue = { name: "venue", kind: "text" as const, value: "'LSE'" }

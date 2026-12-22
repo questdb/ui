@@ -2,11 +2,12 @@
 // What a click on a chart mark or a grid value changes in a notebook that uses
 // lists, globals and a time range, and which cells it reads again.
 import "fake-indexeddb/auto"
-import React from "react"
-import { act, waitFor } from "@testing-library/react"
+import React, { useState } from "react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { db } from "../../../src/store/db"
+import type { Buffer } from "../../../src/store/buffers"
 import type {
   ListVariable,
   NotebookCell,
@@ -25,11 +26,18 @@ import {
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { GlobalVariablesProvider } from "../../../src/scenes/Editor/Notebook/variables/globals/GlobalVariablesProvider"
+import { CellTimeDialog } from "../../../src/scenes/Editor/Notebook/cells/time/CellTimeDialog"
+import { useNotebookState } from "../../../src/test/notebookState"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
+const { updateBuffer } = vi.hoisted(() => ({
+  updateBuffer: vi.fn((_id: number, _patch: Partial<Buffer>) =>
+    Promise.resolve(),
+  ),
+}))
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
-    updateBuffer: () => Promise.resolve(),
+    updateBuffer,
     takeNotebookBatch: () => undefined,
   }),
 }))
@@ -67,6 +75,7 @@ const cells = [bySymbol, byVenue, byTime]
 
 let actions: NotebookActions
 let showCells: () => void
+let openCellTime: () => void
 let sent: Array<{ sql: string; variables: string }>
 
 const Notebook = () => {
@@ -80,7 +89,17 @@ const Notebook = () => {
       virtualization.reportRetainBand(id, true)
     }
   }
-  return null
+  const { cells: shown } = useNotebookState()
+  const [open, setOpen] = useState(false)
+  openCellTime = () => setOpen(true)
+  return (
+    open && (
+      <CellTimeDialog
+        cell={shown.find(({ id }) => id === byTime.id)!}
+        onClose={() => setOpen(false)}
+      />
+    )
+  )
 }
 
 const settle = () => act(() => new Promise((r) => setTimeout(r, 300)))
@@ -260,4 +279,54 @@ it("reads the cells using the time range again, once each, when it changes", asy
   expect(variablesSentTo(byTime)).toContain(
     "@timeFrom := dateadd('d', -1, @timeTo)",
   )
+})
+
+it("reads a cell again when its own time range is applied, and when it is cleared", async () => {
+  // Given a notebook on the last hour
+  await setup(9706, {
+    variables: [venue],
+    timeRange: { from: "now-1h", to: "now" },
+  })
+
+  // When the user shifts the cell using it by a day
+  act(() => openCellTime())
+  fireEvent.change(await screen.findByPlaceholderText("-1d"), {
+    target: { value: "-1d" },
+  })
+  const apply = screen.getByRole("button", { name: "Apply" })
+  await waitFor(() => expect(apply).toBeEnabled())
+  fireEvent.click(apply)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await settle()
+
+  // Then only that cell is read, with the shifted range
+  expect(readAgain()).toEqual([byTime.value])
+  expect(variablesSentTo(byTime)).toContain(
+    "@timeTo := dateadd('d', -1, now())",
+  )
+
+  // And when the user clears it, it is read with the notebook's range
+  sent = []
+  act(() => openCellTime())
+  fireEvent.click(await screen.findByRole("button", { name: "Clear" }))
+  await settle()
+  expect(readAgain()).toEqual([byTime.value])
+  expect(variablesSentTo(byTime)).toContain("@timeTo := now()")
+})
+
+it("stores no undefined settings when a chart is drawn in a notebook without variables", async () => {
+  // Given a notebook with neither variables nor a time range
+  await setup(9707, {})
+  updateBuffer.mockClear()
+
+  // When the user draws a cell
+  act(() => actions.setCellMode(bySymbol.id, "draw"))
+
+  // Then no save holds an undefined setting, which an export would write as 0
+  await waitFor(() => expect(updateBuffer).toHaveBeenCalled())
+  await settle()
+  for (const [, { notebookViewState }] of updateBuffer.mock.calls)
+    expect(Object.values(notebookViewState?.settings ?? {})).not.toContain(
+      undefined,
+    )
 })

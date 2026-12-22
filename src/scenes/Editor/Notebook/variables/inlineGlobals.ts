@@ -2,13 +2,15 @@ import type {
   NotebookVariable,
   NotebookViewState,
 } from "../../../../store/notebook"
+import { normalizeVariables } from "./normalizeVariables"
 import { findVariableReferences, variableReferences } from "./references"
 
 export const referencedGlobals = (
   view: NotebookViewState,
   globals: NotebookVariable[],
 ): NotebookVariable[] => {
-  const local = view.settings?.variables ?? []
+  // An exported row holds 0 for a value stored as undefined.
+  const local = normalizeVariables(view.settings?.variables)
   const wanted = new Set<string>()
   const collect = (names: Iterable<string>) => {
     for (const name of names) wanted.add(name)

@@ -16,11 +16,9 @@ import { trackEvent } from "../../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../../modules/ConsoleEventTracker/events"
 import type { NotebookCell } from "../../../../../store/notebook"
 import { getLocalGMTOffset, getLocalTimeZone } from "../../../../../utils"
-import { signalUserEdit } from "../../../../../utils/notebooks/notebookAIBridge"
 import { DateBoundField } from "../../../TimeRangePicker/DateBoundField"
 import {
   useNotebookActions,
-  useNotebookBufferId,
   useNotebookVariablesState,
 } from "../../NotebookProvider"
 import { hasCellTime, type CellTime } from "../../variables/cellTime"
@@ -215,9 +213,8 @@ type Props = {
 }
 
 export const CellTimeDialog = ({ cell, onClose }: Props) => {
-  const { updateCell } = useNotebookActions()
+  const { setCellTime } = useNotebookActions()
   const { settings } = useNotebookVariablesState()
-  const bufferId = useNotebookBufferId()
   const [initial] = useState(() => cellTimeFormValues(cell))
   const [draft, setDraft] = useState(initial)
   const entries = previewEntries(settings.timeRange, draft)
@@ -230,8 +227,7 @@ export const CellTimeDialog = ({ cell, onClose }: Props) => {
   }
 
   const save = (next: CellTime) => {
-    updateCell(cell.id, next)
-    signalUserEdit(bufferId)
+    setCellTime(cell.id, next)
     onClose()
   }
 
