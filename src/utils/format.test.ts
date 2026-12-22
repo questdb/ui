@@ -4,8 +4,25 @@ import {
   formatCompactElapsedDuration,
   formatElapsedDuration,
   formatMicrosDuration,
+  formatNotificationTimestamp,
+  formatResultFreshnessTimestamp,
   formatUtcTimestamp,
 } from "./format"
+
+it("dates saved results from before local midnight without adding a date to today's results", () => {
+  // Given two results a minute apart, on either side of local midnight.
+  const now = new Date(2020, 3, 3, 0, 30)
+  const yesterday = new Date(2020, 3, 2, 23, 59)
+  const today = new Date(2020, 3, 3, 0, 0)
+
+  // When formatting them, the time is the same as in the Edit notification.
+  const lastRefresh = (date: Date) =>
+    formatResultFreshnessTimestamp(date, now, "en-US")
+  expect(lastRefresh(yesterday)).toBe(
+    `Apr 2, 2020 ${formatNotificationTimestamp(yesterday, "en-US")}`,
+  )
+  expect(lastRefresh(today)).toBe(formatNotificationTimestamp(today, "en-US"))
+})
 
 describe("formatUtcTimestamp", () => {
   it("drops an all-zero fraction for a compact UTC string", () => {

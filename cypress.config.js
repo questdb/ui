@@ -29,6 +29,19 @@ module.exports = defineConfig({
           );
         }
 
+        // Headless Electron runs in a hidden window. On Linux, the first
+        // screenshot of that window (cy.screenshot or the one taken when a
+        // test fails) leaves it rendering about one frame per second for the
+        // rest of the spec, so every later test and retry crawls. A shown
+        // window (on CI's Xvfb display) keeps rendering at full rate.
+        if (
+          browser.name === "electron" &&
+          browser.isHeadless &&
+          process.platform === "linux"
+        ) {
+          launchOptions.preferences.show = true;
+        }
+
         return launchOptions;
       });
 

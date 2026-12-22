@@ -1,4 +1,5 @@
 import type { ChartType } from "./chartTypes"
+import type { DrawKind } from "./drawSettings"
 
 export type ChartSettingsCancelMethod =
   | "backdrop"
@@ -12,9 +13,14 @@ export type ChartSettingsSavePayload = {
   queryCount: number
   hasRightAxis: boolean
   partitioned: boolean
+  // Notebook draw cells: what the cell is drawn as.
+  kind?: DrawKind
 }
 
-export type ChartSettingsBlockReason = "ohlc_incomplete" | "axis_bounds_invalid"
+export type ChartSettingsBlockReason =
+  | "ohlc_incomplete"
+  | "axis_bounds_invalid"
+  | "pie_value_missing"
 
 export type ChartSettingsTelemetry = {
   onCancel?: (method: ChartSettingsCancelMethod) => void

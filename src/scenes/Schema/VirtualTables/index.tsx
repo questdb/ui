@@ -11,7 +11,7 @@ import { Virtuoso, VirtuosoHandle, ListRange } from "react-virtuoso"
 import styled from "styled-components"
 import { Loader3, FileCopy, Restart } from "../../../components/icons"
 import { MaterializedViewIcon } from "../table-icon"
-import { InfoIcon } from "@phosphor-icons/react"
+import { InfoIcon, PlayIcon } from "@phosphor-icons/react"
 import { spinAnimation, toast } from "../../../components"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
@@ -144,7 +144,6 @@ const SectionHeader = styled(Row)<{ $disabled: boolean }>`
 `
 
 const TableRow = styled(Row)<{ $contextMenuOpen: boolean }>`
-  padding-right: 3rem;
   ${({ $contextMenuOpen, theme }) =>
     $contextMenuOpen &&
     `
@@ -199,15 +198,26 @@ const VirtualTables: FC<VirtualTablesProps> = ({
   } = useAIStatus()
 
   const { handleExplainSchema } = useAIQuickActions()
-  const { appendQuery } = useEditor()
+  const { appendQuery, openTableNotebook, tabsDisabled } = useEditor()
+  // renderRow is memoized on schema state only; read the provider callback
+  // through a ref so a row never calls a stale openTableNotebook (and with it a
+  // stale tab list for the new tab's position and the tab limit).
+  const openTableNotebookRef = useRef(openTableNotebook)
+  openTableNotebookRef.current = openTableNotebook
 
   const [schemaTree, setSchemaTree] = useState<SchemaTree>({})
   const [openedContextMenu, setOpenedContextMenu] = useState<string | null>(
     null,
   )
-  const [openedSuspensionDialog, setOpenedSuspensionDialog] = useState<
-    string | null
-  >(null)
+  // Lives outside the rows: a status update can clear the suspension or
+  // filter the row out while the dialog is open, and it must stay open.
+  // The target is kept after closing, so the dialog stays mounted and its
+  // close animation can play.
+  const [suspensionDialogState, setSuspensionDialogState] = useState<{
+    tableName: string
+    kind: Exclude<TableKind, "view">
+    open: boolean
+  } | null>(null)
   const dispatch = useDispatch()
 
   const symbolColumnDetailsRef = useRef<Map<string, SymbolColumnDetails>>(
@@ -590,6 +600,15 @@ const VirtualTables: FC<VirtualTablesProps> = ({
         item.kind === "view" ||
         item.kind === "liveview"
       ) {
+        const queryTable = () => {
+          void trackEvent(ConsoleEvent.SCHEMA_QUERY_TABLE, {
+            kind: item.kind,
+          })
+          void openTableNotebookRef.current({
+            name: item.name,
+            designatedTimestamp: item.designatedTimestamp,
+          })
+        }
         // A view's WAL can suspend (its ALTER VIEW ... AS definition change is
         // a WAL transaction), but no ALTER grammar can resume it
         const suspendableKind = item.kind === "view" ? null : item.kind
@@ -638,6 +657,8 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                     expanded={item.isExpanded}
                     onExpandCollapse={() => toggleNodeExpansion(item.id)}
                     onOpenDetailsDrawer={handleOpenDetailsDrawer}
+                    onQuery={queryTable}
+                    queryDisabled={tabsDisabled}
                     navigateInTree={navigateInTree}
                     partitionBy={item.partitionBy}
                     walEnabled={item.walEnabled}
@@ -658,16 +679,6 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                       ...(item.table?.table_suspended ? [`Suspended`] : []),
                     ]}
                   />
-                  {suspendableKind && item.table?.table_suspended && (
-                    <SuspensionDialog
-                      tableName={item.name}
-                      kind={suspendableKind}
-                      open={openedSuspensionDialog === item.id}
-                      onOpenChange={(isOpen) => {
-                        setOpenedSuspensionDialog(isOpen ? item.id : null)
-                      }}
-                    />
-                  )}
                 </>
               </ContextMenuTrigger>
               <ContextMenuContent>
@@ -686,6 +697,14 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                   icon={<FileCopy size={16} />}
                 >
                   Copy schema
+                </MenuItem>
+                <MenuItem
+                  data-hook="table-context-menu-query"
+                  disabled={tabsDisabled}
+                  onClick={queryTable}
+                  icon={<PlayIcon size={16} />}
+                >
+                  Query in a notebook
                 </MenuItem>
                 {(item.kind === "table" || item.kind === "matview") && (
                   <span
@@ -773,8 +792,14 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                     data-hook="table-context-menu-resume-wal"
                     onClick={() => {
                       void trackEvent(ConsoleEvent.SCHEMA_CONTEXT_RESUME_WAL)
-                      if (item.table?.table_suspended) {
-                        setTimeout(() => setOpenedSuspensionDialog(item.id))
+                      if (item.table?.table_suspended && suspendableKind) {
+                        setTimeout(() =>
+                          setSuspensionDialogState({
+                            tableName: item.name,
+                            kind: suspendableKind,
+                            open: true,
+                          }),
+                        )
                       }
                     }}
                     icon={<Restart size={16} />}
@@ -818,9 +843,9 @@ const VirtualTables: FC<VirtualTablesProps> = ({
       liveViewTables,
       toggleNodeExpansion,
       openedContextMenu,
-      openedSuspensionDialog,
       navigateInTree,
       getOrFetchSymbolDetails,
+      tabsDisabled,
     ],
   )
 
@@ -912,28 +937,47 @@ const VirtualTables: FC<VirtualTablesProps> = ({
     schemaTreeRef.current = schemaTree
   }, [schemaTree])
 
-  if (state.view === View.loading) {
-    return <Loading />
-  }
+  const suspensionDialog = suspensionDialogState && (
+    <SuspensionDialog
+      key={`${suspensionDialogState.kind}:${suspensionDialogState.tableName}`}
+      tableName={suspensionDialogState.tableName}
+      kind={suspensionDialogState.kind}
+      open={suspensionDialogState.open}
+      onOpenChange={(open) => {
+        setSuspensionDialogState((prev) => prev && { ...prev, open })
+      }}
+    />
+  )
 
-  if (state.view === View.error) {
-    return loadingError ? <LoadingError error={loadingError} /> : <FlexSpacer />
-  }
-
+  // One tree position for the dialog in every view state, so a schema reload
+  // cannot remount it and reset its state
   return (
-    <div ref={wrapperRef} style={{ height: "100%" }}>
-      <Virtuoso
-        totalCount={flattenedItems.length}
-        ref={virtuosoRef}
-        data-hook="schema-tree"
-        rangeChanged={(newRange) => {
-          rangeRef.current = newRange
-        }}
-        data={flattenedItems}
-        itemContent={(index) => renderRow(index)}
-        style={{ height: "100%" }}
-      />
-    </div>
+    <>
+      {state.view === View.loading ? (
+        <Loading />
+      ) : state.view === View.error ? (
+        loadingError ? (
+          <LoadingError error={loadingError} />
+        ) : (
+          <FlexSpacer />
+        )
+      ) : (
+        <div ref={wrapperRef} style={{ height: "100%" }}>
+          <Virtuoso
+            totalCount={flattenedItems.length}
+            ref={virtuosoRef}
+            data-hook="schema-tree"
+            rangeChanged={(newRange) => {
+              rangeRef.current = newRange
+            }}
+            data={flattenedItems}
+            itemContent={(index) => renderRow(index)}
+            style={{ height: "100%" }}
+          />
+        </div>
+      )}
+      {suspensionDialog}
+    </>
   )
 }
 

@@ -1,20 +1,39 @@
 import { useCallback, useEffect, useRef } from "react"
-import type { MutableRefObject } from "react"
 import type { useEditor } from "../../../providers/EditorProvider"
-import type { NotebookCell, NotebookSettings } from "../../../store/notebook"
+import type {
+  NotebookCell,
+  NotebookSettings,
+  NotebookViewState,
+} from "../../../store/notebook"
 import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
+import {
+  commitView,
+  partsOf,
+  readNotebookBufferMeta,
+  type ViewParts,
+} from "../../../utils/notebooks/notebookDexieView"
+import { getMountEpoch } from "../../../utils/notebooks/notebookController"
 import { buildPersistPayload as buildPersistPayloadPure } from "./notebookUtils"
 
 const PERSIST_DEBOUNCE_MS = 300
+
+// Variables and the time range have one writer, whose change can still wait
+// for list values while this snapshot does: take them as they are at the write.
+const withLiveVariables = (
+  state: NotebookViewState,
+  { variables, timeRange }: NotebookSettings,
+): NotebookViewState => ({
+  ...state,
+  settings: { ...state.settings, variables, timeRange },
+})
 
 type UpdateBuffer = ReturnType<typeof useEditor>["updateBuffer"]
 
 type Options = {
   bufferId: number
   updateBuffer: UpdateBuffer
-  focusedCellIdRef: MutableRefObject<string | null>
-  maximizedCellIdRef: MutableRefObject<string | null>
-  settingsRef: MutableRefObject<NotebookSettings>
+  // Reads the latest document state besides the cells; must be ref-stable.
+  readDocument: () => Omit<ViewParts, "cells">
   preview: boolean
   flushRefreshSnapshots: () => void
 }
@@ -24,9 +43,7 @@ type Options = {
 export const useNotebookPersistence = ({
   bufferId,
   updateBuffer,
-  focusedCellIdRef,
-  maximizedCellIdRef,
-  settingsRef,
+  readDocument,
   preview,
   flushRefreshSnapshots,
 }: Options) => {
@@ -36,13 +53,8 @@ export const useNotebookPersistence = ({
 
   const buildPayload = useCallback(
     (cells: NotebookCell[]) =>
-      buildPersistPayloadPure(
-        cells,
-        focusedCellIdRef.current,
-        maximizedCellIdRef.current,
-        settingsRef.current,
-      ),
-    [],
+      buildPersistPayloadPure({ ...readDocument(), cells }),
+    [readDocument],
   )
 
   // Every write is a queued buffer task: zero contention while mounted (agent
@@ -93,13 +105,18 @@ export const useNotebookPersistence = ({
         persistTimeoutRef.current = null
       }
       pendingCellsRef.current = null
+      // Do not let a later mode change replace this exact transition before
+      // its write runs, e.g. when entering Edit adopts an example notebook.
+      const snapshot = exact ? buildPayload(effective) : undefined
       return enqueueBufferTask(bufferId, () =>
         updateBuffer(bufferId, {
-          notebookViewState: buildPayload(effective),
+          notebookViewState: snapshot
+            ? withLiveVariables(snapshot, readDocument().settings)
+            : buildPayload(effective),
         }),
       ).then(() => undefined)
     },
-    [bufferId, updateBuffer, buildPayload, preview],
+    [bufferId, updateBuffer, buildPayload, readDocument, preview],
   )
 
   // Refs so the unmount-flush effect keeps stable deps and doesn't
@@ -132,6 +149,37 @@ export const useNotebookPersistence = ({
     )
   }, [buildPayload, preview])
 
+  const persistInterruptedRun = useCallback(
+    (cellId: string, sql: string, error: string, mountEpoch: number) => {
+      if (getMountEpoch(bufferId) !== mountEpoch) return Promise.resolve()
+      // The auth teardown can unmount the provider before the request
+      // settles. Queue the patch after the running cell's write and before
+      // any subsequent mount reads the notebook.
+      flushPending()
+      return enqueueBufferTask(bufferId, async () => {
+        const meta = await readNotebookBufferMeta(bufferId)
+        if (meta.kind !== "ok") return
+        const cell = meta.view.cells.find(({ id }) => id === cellId)
+        if (
+          !cell ||
+          cell.value !== sql ||
+          cell.lastRunStatus !== "cancelled" ||
+          cell.lastRunError !== undefined
+        ) {
+          return
+        }
+        const parts = partsOf(meta.view)
+        await commitView(bufferId, {
+          ...parts,
+          cells: parts.cells.map((item) =>
+            item === cell ? { ...item, lastRunError: error } : item,
+          ),
+        })
+      })
+    },
+    [bufferId, flushPending],
+  )
+
   useEffect(() => {
     return () => {
       flushPending()
@@ -151,5 +199,10 @@ export const useNotebookPersistence = ({
     }
   }, [flushPending])
 
-  return { persistCells, persistImmediately, persistDebounced }
+  return {
+    persistCells,
+    persistImmediately,
+    persistDebounced,
+    persistInterruptedRun,
+  }
 }

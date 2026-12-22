@@ -494,6 +494,27 @@ describe("run with selection modes", () => {
   ]
 
   describe("getQueriesToRun", () => {
+    it("keeps only the statement when the first selection fragment is a block comment", () => {
+      const first = "SELECT 11 /* tail */"
+      const second = "SELECT 22"
+      const text = `${first}; ${second}`
+      const editor = makeSingleLineEditor(text, 3, {
+        startColumn: first.indexOf("/*") + 1,
+        endColumn: text.length + 1,
+      })
+      const result = getQueriesToRun(
+        editor,
+        [
+          { startOffset: 0, endOffset: first.length },
+          { startOffset: first.length + 2, endOffset: text.length },
+        ],
+        "partial",
+        { queryOffsetsAreFresh: true },
+      )
+      expect(result).toHaveLength(1)
+      expect(result[0].selection?.queryText).toBe(second)
+    })
+
     it("runs only the selected text in partial mode", () => {
       // Given the first statement is selected in partial mode
       const editor = makeSingleLineEditor(TEXT, 3, FIRST_STATEMENT_SELECTION)

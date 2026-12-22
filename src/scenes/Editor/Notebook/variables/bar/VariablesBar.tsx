@@ -17,6 +17,7 @@ import {
 import { customListOptions } from "../listOptions"
 import { effectiveVariables, type VariableScope } from "../scope"
 import { isQueryList } from "../options/fetchVariableOptions"
+import { withSelection } from "../variableSelection"
 import { listOptionsState } from "../declareEntries"
 import type { VariableOptionsState } from "../useVariableOptions"
 import { ListPicker } from "./ListPicker"
@@ -67,7 +68,7 @@ export const VariablesBar: React.FC = () => {
     updater: (current: NotebookVariable) => NotebookVariable,
   ) => {
     if (scope === "global") {
-      globals.updateVariable(name, updater)
+      void globals.updateVariable(name, updater)
     } else {
       updateVariable(name, updater)
     }
@@ -84,7 +85,7 @@ export const VariablesBar: React.FC = () => {
       scope,
     })
     update(scope, variable.name, (current) =>
-      current.kind === "list" ? { ...current, selected } : current,
+      current.kind === "list" ? withSelection(current, selected) : current,
     )
   }
 
@@ -94,7 +95,9 @@ export const VariablesBar: React.FC = () => {
       scope,
     })
     update(scope, name, (current) =>
-      current.kind === "text" ? { ...current, value } : current,
+      current.kind === "text"
+        ? { ...current, value, valueAuthored: true }
+        : current,
     )
   }
 

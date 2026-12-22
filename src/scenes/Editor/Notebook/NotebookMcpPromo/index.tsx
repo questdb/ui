@@ -2,11 +2,9 @@ import React from "react"
 import styled from "styled-components"
 import { CaretDownIcon, CaretRightIcon, XIcon } from "@phosphor-icons/react"
 import { McpSetupCommand } from "../../../../components/McpSetupCommand"
-import {
-  Badge,
-  TitleRow,
-} from "../../../../components/NotebookOnboardingModal/shared"
+import { Badge as StatusBadge } from "../../../../components/Badge"
 import { useLocalStorage } from "../../../../providers/LocalStorageProvider"
+import { useSettings } from "../../../../providers/SettingsProvider"
 import {
   isMcpPromoCollapsed,
   shouldShowMcpPromo,
@@ -37,6 +35,17 @@ const Content = styled.div`
   flex-direction: column;
   gap: 2rem;
 `
+
+const TitleRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+`
+
+const Badge = styled(StatusBadge).attrs({
+  variant: "accent",
+  size: "sm",
+})``
 
 const Title = styled.h2`
   margin: 0;
@@ -87,8 +96,9 @@ const FootNote = styled.p`
 
 export const NotebookMcpPromo = () => {
   const { notebookOnboarding, updateNotebookOnboarding } = useLocalStorage()
+  const { consoleConfig } = useSettings()
 
-  const isVisible = shouldShowMcpPromo(notebookOnboarding)
+  const isVisible = shouldShowMcpPromo(notebookOnboarding, consoleConfig)
   const isCollapsed = isMcpPromoCollapsed(notebookOnboarding)
 
   if (!isVisible) {

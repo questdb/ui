@@ -40,6 +40,7 @@ export type RunWithSelectionMode = "partial" | "complete" | "off"
 
 export enum LeftPanelType {
   DATASOURCES = "datasources",
+  TABS = "tabs",
   SEARCH = "search",
 }
 
@@ -50,7 +51,6 @@ export type LeftPanelState = {
 
 export type NotebookOnboarding = {
   mcpEverConnected: boolean
-  showNotebookPromo: boolean
   showMcpPromo: boolean
   collapseMcpPromo: boolean
 }
@@ -60,11 +60,8 @@ export type LocalConfig = {
   editorLine: number
   editorSplitterBasis: number
   resultsSplitterBasis: number
-  exampleQueriesVisited: boolean
   autoRefreshTables: boolean
   autoRefreshQueryActivity: boolean
-  useNewGrid: boolean
-  useQuickVis: boolean
   runWithSelectionMode: RunWithSelectionMode
   capitalizeKeywordsOnFormat: boolean
   maxColumnWidth: MaxColumnWidth

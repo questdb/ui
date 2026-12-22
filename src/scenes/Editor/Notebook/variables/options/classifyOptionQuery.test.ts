@@ -25,7 +25,8 @@ describe("classifyOptionQuery", () => {
     // Then
     expect(verdict).toEqual({ ok: true })
     expect(validate).toHaveBeenCalledWith(
-      "DECLARE\n  @venue := 'LSE'\nSELECT symbol FROM t WHERE venue = @venue",
+      "SELECT symbol FROM t WHERE venue = @venue",
+      "@venue := 'LSE'",
     )
   })
 
@@ -42,7 +43,8 @@ describe("classifyOptionQuery", () => {
 
     // Then
     expect(validate).toHaveBeenCalledWith(
-      "DECLARE\n  @venue := 'LSE'\nSELECT symbol FROM t WHERE venue = @venue",
+      "SELECT symbol FROM t WHERE venue = @venue",
+      "@venue := 'LSE'",
     )
   })
 

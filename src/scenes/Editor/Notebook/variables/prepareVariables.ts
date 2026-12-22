@@ -2,6 +2,7 @@ import { classifyOptionQuery } from "./options/classifyOptionQuery"
 import type { DeclareEntry, NotebookSettings } from "../../../../store/notebook"
 import type { Client } from "../../../../utils/questdb/client"
 import type { ValidateQueryResult } from "../../../../utils/questdb/types"
+import { NotebookToolError } from "../../../../utils/notebooks/notebookToolError"
 import { renderDeclareValidationQuery } from "../declareUtils"
 import { listValueProblem, variableToDeclareEntry } from "./declareEntries"
 import {
@@ -165,7 +166,8 @@ export const prepareVariables = async ({
               ? await classifyOptionQuery(
                   variable.source.query,
                   entries,
-                  validate,
+                  (sql, variables) =>
+                    validate(variables ? `DECLARE ${variables}\n${sql}` : sql),
                 )
               : null
             error =
@@ -212,6 +214,8 @@ export const prepareVariables = async ({
         }
       } catch (cause) {
         requireNotAborted(signal)
+        // The tool was refused, for example because Read was turned off.
+        if (cause instanceof NotebookToolError) throw cause
         error =
           cause instanceof Error ? cause.message : "Variable validation failed."
       }

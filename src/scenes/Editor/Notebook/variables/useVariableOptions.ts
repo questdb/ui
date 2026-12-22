@@ -51,6 +51,8 @@ export type VariableUpdate = {
   refresh?: string[]
   loadStored?: boolean
   validateEntries?: boolean
+  // The user picked a value: the cells that use it re-read at once.
+  selection?: boolean
   saveSettings?: (prepared: PreparedVariables) => Promise<void>
   onCommit?: (prepared: PreparedVariables) => void
 }
@@ -62,7 +64,8 @@ type Args = {
   getPrefixEntries: () => DeclareEntry[]
   getPrefixErrors?: () => VariableErrors
   waitForPrefix?: () => Promise<unknown>
-  onRefetched?: (names: string[]) => void
+  // Runs once a change is stored and its values are in use.
+  onAdopted?: (names: string[], selection: boolean) => void
 }
 
 const listStates = (prepared: PreparedVariables): VariableOptionsByName =>
@@ -89,7 +92,7 @@ export const useVariableOptions = ({
   getPrefixEntries,
   getPrefixErrors,
   waitForPrefix,
-  onRefetched,
+  onAdopted,
 }: Args) => {
   const [state, setState] = useState<{
     listOptions: VariableOptionsByName
@@ -107,6 +110,7 @@ export const useVariableOptions = ({
   const operationsRef = useRef(new Set<Promise<PreparedVariables>>())
   const controllersRef = useRef(new Set<AbortController>())
   const loadingRef = useRef<Promise<PreparedVariables> | null>(null)
+  const loadedRef = useRef(false)
   const tailRef = useRef<Promise<unknown>>(Promise.resolve())
 
   const adopt = useCallback((prepared: PreparedVariables) => {
@@ -192,12 +196,15 @@ export const useVariableOptions = ({
           update.onCommit?.(prepared)
           adopt(prepared)
         })
-        onRefetched?.([
-          ...new Set([
-            ...changed,
-            ...prepared.report.map((entry) => entry.name),
-          ]),
-        ])
+        onAdopted?.(
+          [
+            ...new Set([
+              ...changed,
+              ...prepared.report.map((entry) => entry.name),
+            ]),
+          ],
+          update.selection === true,
+        )
         return prepared
       }
       const bufferId = owner.startsWith("buffer:")
@@ -226,32 +233,52 @@ export const useVariableOptions = ({
       adopt,
       getPrefixEntries,
       getPrefixErrors,
-      onRefetched,
+      onAdopted,
       owner,
       quest,
       waitForPrefix,
     ],
   )
 
+  // Rows read with other values than the loaded ones are re-read, as after a
+  // selection.
   const load = useCallback(() => {
     const work = apply(getSettings, {
       loadStored: true,
       refresh: (getSettings().variables ?? []).map((v) => v.name),
       validateEntries: false,
+      onCommit: () => {
+        loadedRef.current = true
+      },
+      selection: true,
     })
     loadingRef.current = work
-    void work.catch(() => undefined)
+    void work.catch(() => {
+      loadedRef.current = true
+    })
     return work
   }, [apply, getSettings])
+  const isLoaded = useCallback(() => loadedRef.current, [])
 
   const refetchChanged = useCallback(
-    async (changed: string[], redefined: string[]) =>
-      (await apply(getSettings, { changed, refresh: redefined })).report,
+    async (
+      changed: string[],
+      {
+        refresh = [],
+        selection,
+      }: Pick<VariableUpdate, "refresh" | "selection">,
+    ) => (await apply(getSettings, { changed, refresh, selection })).report,
     [apply, getSettings],
   )
   const refetchWithDependents = useCallback(
     async (name: string) =>
-      (await apply(getSettings, { changed: [name], refresh: [name] })).report,
+      (
+        await apply(getSettings, {
+          changed: [name],
+          refresh: [name],
+          selection: true,
+        })
+      ).report,
     [apply, getSettings],
   )
   const refetchForTimeRange = useCallback(
@@ -262,6 +289,7 @@ export const useVariableOptions = ({
           refresh: listsAffectedByTimeRange(getSettings().variables ?? []).map(
             (v) => v.name,
           ),
+          selection: true,
         })
       ).report,
     [apply, getSettings],
@@ -303,6 +331,7 @@ export const useVariableOptions = ({
     apply,
     adopt,
     getErrors,
+    isLoaded,
     load,
     refetchChanged,
     refetchWithDependents,

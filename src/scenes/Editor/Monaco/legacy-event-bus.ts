@@ -27,29 +27,43 @@ import { EventType } from "../../../modules/EventBus/types"
 import type { editor } from "monaco-editor"
 import { RunningType } from "../../../store/Query/types"
 
+type ResultRefresh = { q: string; sourceBufferId?: number }
+
 export const registerLegacyEventBusEvents = ({
   editor,
+  onRefresh,
   toggleRunning,
   getRunning,
+  isPreviewing,
+  openQueryInNewTab,
 }: {
   editor: editor.IStandaloneCodeEditor
+  // Re-runs the given query (the result grid's), else the last executed one.
+  onRefresh: (result?: ResultRefresh) => void
   toggleRunning: (runningType?: RunningType) => void
   getRunning: () => RunningType
+  isPreviewing: () => boolean
+  openQueryInNewTab: (query: string) => Promise<boolean>
 }) => {
   eventBus.subscribe<{ query: string }>(
     EventType.MSG_QUERY_FIND_N_EXEC,
-    (payload) => {
-      if (payload) {
-        const text = `${payload.query};`
+    async (payload) => {
+      if (!payload) return
+      const text = `${payload.query};`
+      if (isPreviewing()) {
+        // A previewed closed tab is read-only: the append would be dropped and
+        // the run would execute the preview's own last statement instead.
+        if (!(await openQueryInNewTab(text))) return
+      } else {
         appendQuery(editor, text)
-        if (getRunning() !== RunningType.NONE) return
-        toggleRunning()
       }
+      if (getRunning() !== RunningType.NONE) return
+      toggleRunning()
     },
   )
 
-  eventBus.subscribe(EventType.MSG_QUERY_EXEC, () => {
-    toggleRunning(RunningType.REFRESH)
+  eventBus.subscribe<ResultRefresh>(EventType.MSG_QUERY_EXEC, (payload) => {
+    if (!isPreviewing()) onRefresh(payload)
   })
 
   eventBus.subscribe(EventType.MSG_EDITOR_FOCUS, () => {

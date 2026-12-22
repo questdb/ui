@@ -24,7 +24,9 @@ export const variablesEqual = (
   a.every((variable, index) => serialize(variable) === serialize(b[index]))
 
 const definitionOf = (variable: NotebookVariable): NotebookVariable =>
-  variable.kind === "list" ? { ...variable, selected: "all" } : variable
+  variable.kind === "list"
+    ? { ...variable, selected: "all", valueAuthored: undefined }
+    : variable
 
 export const changedVariableNames = (
   before: NotebookVariable[],

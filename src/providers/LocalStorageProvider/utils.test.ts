@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest"
 import {
   isMaxColumnWidthDraftValid,
+  parseLeftPanelState,
   parseMaxColumnWidth,
   parseRunWithSelectionMode,
 } from "./utils"
+import { LeftPanelType } from "./types"
 
 describe("parseMaxColumnWidth", () => {
   it("parses a stored number", () => {
@@ -80,5 +82,48 @@ describe("parseRunWithSelectionMode", () => {
     // Then the default partial mode applies
     expect(parseRunWithSelectionMode("")).toBe("partial")
     expect(parseRunWithSelectionMode("garbage")).toBe("partial")
+  })
+})
+
+describe("parseLeftPanelState", () => {
+  it.each([...Object.values(LeftPanelType), null])(
+    "keeps a stored %s choice and its width",
+    (type) => {
+      // Given a choice as this and earlier builds store it
+      // When parsing it
+      // Then it is the user's choice
+      expect(parseLeftPanelState(JSON.stringify({ type, width: 420 }))).toEqual(
+        { type, width: 420 },
+      )
+    },
+  )
+
+  it.each([undefined, "wide", 0, -10, null])(
+    "keeps the panel of a choice with the unusable width %s at the default width",
+    (width) => {
+      // Given a choice whose width cannot size the panel
+      // When parsing it
+      // Then the panel is kept at 350 pixels
+      expect(
+        parseLeftPanelState(JSON.stringify({ type: "tabs", width })),
+      ).toEqual({ type: LeftPanelType.TABS, width: 350 })
+    },
+  )
+
+  it.each([
+    "",
+    "not json",
+    "null",
+    "[]",
+    "42",
+    '"tabs"',
+    '{"type":"history","width":420}',
+    '{"type":"Tabs","width":420}',
+    '{"width":420}',
+  ])("reads %s as no choice", (value) => {
+    // Given nothing stored, or a value no build writes
+    // When parsing it
+    // Then there is no choice, so the defaults apply
+    expect(parseLeftPanelState(value)).toBeNull()
   })
 })

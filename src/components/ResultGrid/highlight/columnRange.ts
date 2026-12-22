@@ -1,3 +1,4 @@
+import { columnIndexOf } from "../../../utils/questdb/columnBindings"
 import type { ColumnDefinition } from "../../../utils/questdb/types"
 import type { ResultGridRow } from "../types"
 import { columnKindOf } from "./columnKind"
@@ -37,11 +38,7 @@ export const columnRangeOf = (
   return (name: string): ColumnRange | null => {
     const cached = ranges.get(name)
     if (cached !== undefined) return cached
-    const range = columnRangeAt(
-      columns,
-      dataset,
-      columns.findIndex((column) => column.name === name),
-    )
+    const range = columnRangeAt(columns, dataset, columnIndexOf(columns, name))
     ranges.set(name, range)
     return range
   }

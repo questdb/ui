@@ -29,6 +29,7 @@ const expression = (name: string, value: string): NotebookVariable => ({
   name,
   kind: "expression",
   value,
+  valueAuthored: true,
 })
 const queryList = (name: string, query: string): NotebookVariable => ({
   name,
@@ -55,7 +56,7 @@ const validate = vi.fn(
           : valid(sql),
     ),
 )
-const queryRaw = vi.fn((_sql: string) => ({
+const queryRaw = vi.fn((_sql: string, _options?: { variables?: string }) => ({
   queryId: "options",
   promise: Promise.resolve({
     type: "dql",
@@ -378,7 +379,7 @@ describe("global variable tools", () => {
       time_range: { from: "2025-01-01", to: "2025-01-02" },
     })
     expect(result.is_error).toBeFalsy()
-    expect(queryRaw.mock.calls[0][0]).toContain("2025-01-01")
+    expect(queryRaw.mock.calls[0][1]?.variables).toContain("2025-01-01")
     expect(await db.buffers.count()).toBe(0)
   })
 
@@ -409,7 +410,7 @@ describe("global variable tools", () => {
     expect(await loadStoredOptions(GLOBAL_OPTIONS_OWNER)).toEqual([])
     await resolve()
     expect(queryRaw).toHaveBeenCalledTimes(2)
-    expect(queryRaw.mock.calls[1][0]).toContain("@g := 2")
+    expect(queryRaw.mock.calls[1][1]?.variables).toContain("@g := 2")
   })
 
   it("reads legacy rows at revision zero and advances them on replacement", async () => {

@@ -34,11 +34,12 @@ import styled, { useTheme } from "styled-components"
 import { DiffEditor, Editor as MonacoEditor } from "@monaco-editor/react"
 
 import { PaneWrapper, PaneContent, Box, Button, Key } from "../../components"
-import { useKeyPress } from "../../hooks"
+import { usePendingDiffEscape } from "./usePendingDiffEscape"
 
 import Monaco from "./Monaco"
 import { Tabs } from "./Monaco/tabs"
 import { useEditor } from "../../providers/EditorProvider"
+import { ExampleDashboardLoading } from "../../providers/EditorProvider/ExampleDashboardLoading"
 import {
   useAIConversation,
   useActiveConversationMessages,
@@ -46,6 +47,9 @@ import {
 import { Metrics } from "./Metrics"
 import { Notebook } from "./Notebook"
 import { NotebookWorkspaceBridge } from "./Notebook/NotebookWorkspaceBridge"
+import { PreviewBar } from "./PreviewBar"
+import { ReadOnlyGuard } from "./ReadOnlyGuard"
+import { ReadOnlyOverlay } from "./ReadOnlyOverlay"
 import Notifications from "../Notifications"
 import type { QueryKey } from "../../store/Query/types"
 import type { ErrorResult } from "../../utils"
@@ -62,6 +66,8 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { getLastTurnWithUnactionedDiff } from "../../utils/ai/turnView"
 import { getMonacoThemeName } from "../../utils/monacoInit"
+import { useSharedNotebookLink } from "./useSharedNotebookLink"
+import { ConsoleChrome } from "../Layout/fullscreen"
 
 type Props = Readonly<{
   style?: CSSProperties
@@ -114,18 +120,20 @@ const EditorLeftPane = styled.div`
 `
 
 const EditorContent = styled.div`
+  position: relative;
   flex: 1;
   display: flex;
   overflow: hidden;
   min-height: 0;
 `
 
-const EditorPane = styled.div`
+const EditorPane = styled.div<{ $readOnly: boolean }>`
   display: flex;
   flex-direction: column;
   height: 100%;
   width: 100%;
   overflow: hidden;
+  isolation: ${({ $readOnly }) => ($readOnly ? "isolate" : "auto")};
 `
 
 const DiffViewWrapper = styled(PaneContent)`
@@ -174,8 +182,14 @@ const Editor = ({
 }: Props & { innerRef: Ref<HTMLDivElement> }) => {
   const theme = useTheme()
   const dispatch = useDispatch()
-  const { activeBuffer, addBuffer, cleanupExecutionRefs, executionRefs } =
-    useEditor()
+  const {
+    activeBuffer,
+    pendingDashboardTitle,
+    addBuffer,
+    cleanupExecutionRefs,
+    executionRefs,
+  } = useEditor()
+  const hasSharedNotebookLink = useSharedNotebookLink()
   const {
     chatWindowState,
     getConversationMeta,
@@ -226,10 +240,12 @@ const Editor = ({
 
   useEffect(() => {
     const { query } = readShareLinkParams()
-    if (query && !activeBuffer.editorViewState) {
+    if (query && !hasSharedNotebookLink && !activeBuffer.editorViewState) {
       void addBuffer({ label: "Shared Query", value: query.trim() })
     }
   }, [])
+
+  const isPreviewingClosedTab = activeBuffer.isTemporary === true
 
   const isMonacoHidden =
     !!activeBuffer.isPreviewBuffer ||
@@ -316,13 +332,11 @@ const Editor = ({
     await rejectSuggestion(conversationId, messageId)
   }, [pendingDiffInfo, rejectSuggestion])
 
-  // Keyboard shortcut: Escape to reject diff
-  const escPressed = useKeyPress("Escape")
-  useEffect(() => {
-    if (escPressed && pendingDiffInfo) {
-      void handleRejectFromDiffEditor()
-    }
-  }, [escPressed, pendingDiffInfo, handleRejectFromDiffEditor])
+  // Keyboard shortcut: Escape to reject diff (an Escape layer, so a menu or
+  // field that takes the press first keeps it)
+  usePendingDiffEscape(!!pendingDiffInfo, () => {
+    void handleRejectFromDiffEditor()
+  })
 
   // Keyboard shortcut: Ctrl/Cmd+Enter to accept diff
   useEffect(() => {
@@ -341,147 +355,166 @@ const Editor = ({
     <EditorPaneWrapper ref={innerRef} {...rest}>
       <NotebookWorkspaceBridge />
       <EditorLeftPane>
-        <Tabs />
+        <ConsoleChrome>
+          <Tabs />
+        </ConsoleChrome>
+        {isPreviewingClosedTab && <PreviewBar />}
         <EditorContent>
-          <EditorPane>
-            {activeBuffer.editorViewState && <Monaco hidden={isMonacoHidden} />}
-            {/* Diff preview mode */}
-            {isDiffPreview && (
-              <DiffViewWrapper>
-                <DiffEditorContainer data-hook="diff-editor-container">
-                  <DiffEditor
-                    key={
-                      (
-                        activeBuffer.previewContent as {
-                          original: string
-                          modified: string
-                        }
-                      ).original +
-                      (
-                        activeBuffer.previewContent as {
-                          original: string
-                          modified: string
-                        }
-                      ).modified
-                    }
-                    onMount={(editor) => {
-                      editor.onDidUpdateDiff(() => {
-                        const lineChange = editor.getLineChanges()?.[0]
-                        if (lineChange) {
-                          editor
-                            .getModifiedEditor()
-                            .revealLineInCenter(
-                              lineChange.modifiedStartLineNumber,
-                            )
-                        }
-                      })
-                    }}
-                    original={
-                      (activeBuffer.previewContent as { original: string })
-                        .original
-                    }
-                    modified={
-                      (activeBuffer.previewContent as { modified: string })
-                        .modified
-                    }
-                    keepCurrentOriginalModel
-                    keepCurrentModifiedModel
-                    language={QuestDBLanguageName}
-                    theme={getMonacoThemeName(theme.mode)}
-                    options={{
-                      readOnly: true,
-                      renderSideBySide: false,
-                      minimap: { enabled: false },
-                      scrollBeyondLastLine: false,
-                      lineNumbers: "off",
-                      renderIndicators: false,
-                      renderOverviewRuler: false,
-                      hideCursorInOverviewRuler: true,
-                      automaticLayout: true,
-                      enableSplitViewResizing: false,
-                      originalEditable: false,
-                      fontSize: 14,
-                      lineHeight: 24,
-                      folding: false,
-                      wordWrap: "on",
-                      stickyScroll: {
-                        enabled: false,
-                      },
-                    }}
+          <EditorPane $readOnly={isPreviewingClosedTab}>
+            <ReadOnlyGuard active={isPreviewingClosedTab}>
+              {activeBuffer.editorViewState && (
+                <Monaco
+                  hidden={isMonacoHidden}
+                  ignoreShareLink={hasSharedNotebookLink}
+                />
+              )}
+              {/* Diff preview mode */}
+              {isDiffPreview && (
+                <DiffViewWrapper>
+                  <DiffEditorContainer data-hook="diff-editor-container">
+                    <DiffEditor
+                      key={
+                        (
+                          activeBuffer.previewContent as {
+                            original: string
+                            modified: string
+                          }
+                        ).original +
+                        (
+                          activeBuffer.previewContent as {
+                            original: string
+                            modified: string
+                          }
+                        ).modified
+                      }
+                      onMount={(editor) => {
+                        editor.onDidUpdateDiff(() => {
+                          const lineChange = editor.getLineChanges()?.[0]
+                          if (lineChange) {
+                            editor
+                              .getModifiedEditor()
+                              .revealLineInCenter(
+                                lineChange.modifiedStartLineNumber,
+                              )
+                          }
+                        })
+                      }}
+                      original={
+                        (activeBuffer.previewContent as { original: string })
+                          .original
+                      }
+                      modified={
+                        (activeBuffer.previewContent as { modified: string })
+                          .modified
+                      }
+                      keepCurrentOriginalModel
+                      keepCurrentModifiedModel
+                      language={QuestDBLanguageName}
+                      theme={getMonacoThemeName(theme.mode)}
+                      options={{
+                        readOnly: true,
+                        renderSideBySide: false,
+                        minimap: { enabled: false },
+                        scrollBeyondLastLine: false,
+                        lineNumbers: "off",
+                        renderIndicators: false,
+                        renderOverviewRuler: false,
+                        hideCursorInOverviewRuler: true,
+                        automaticLayout: true,
+                        enableSplitViewResizing: false,
+                        originalEditable: false,
+                        fontSize: 14,
+                        lineHeight: 24,
+                        folding: false,
+                        wordWrap: "on",
+                        stickyScroll: {
+                          enabled: false,
+                        },
+                      }}
+                    />
+                  </DiffEditorContainer>
+                  {pendingDiffInfo && (
+                    <ButtonBar align="center" justifyContent="center">
+                      <RejectButton
+                        onClick={handleRejectFromDiffEditor}
+                        data-hook="diff-reject-button"
+                      >
+                        Reject
+                        <KeyContainer>
+                          <Key
+                            keyString="Esc"
+                            color={color("contentAccentStrong")}
+                          />
+                        </KeyContainer>
+                      </RejectButton>
+                      <AcceptButton
+                        onClick={handleAcceptFromDiffEditor}
+                        data-hook="diff-accept-button"
+                      >
+                        Accept
+                        <KeyContainer>
+                          <Key
+                            keyString={ctrlCmd}
+                            color={color("contentAccentStrong")}
+                          />
+                          <Key
+                            keyString="Enter"
+                            color={color("contentAccentStrong")}
+                          />
+                        </KeyContainer>
+                      </AcceptButton>
+                    </ButtonBar>
+                  )}
+                </DiffViewWrapper>
+              )}
+              {/* Code preview mode */}
+              {isCodePreview && (
+                <DiffViewWrapper>
+                  <DiffEditorContainer data-hook="code-preview-container">
+                    <MonacoEditor
+                      value={
+                        (activeBuffer.previewContent as { value: string }).value
+                      }
+                      language={QuestDBLanguageName}
+                      theme={getMonacoThemeName(theme.mode)}
+                      options={{
+                        readOnly: true,
+                        minimap: { enabled: false },
+                        scrollBeyondLastLine: false,
+                        lineNumbers: "off",
+                        hideCursorInOverviewRuler: true,
+                        automaticLayout: true,
+                        fontSize: 14,
+                        lineHeight: 24,
+                        folding: false,
+                        wordWrap: "on",
+                      }}
+                    />
+                  </DiffEditorContainer>
+                </DiffViewWrapper>
+              )}
+              {/* Metrics view */}
+              {activeBuffer.metricsViewState && (
+                <Metrics key={activeBuffer.id} />
+              )}
+              {pendingDashboardTitle !== undefined ? (
+                <ExampleDashboardLoading title={pendingDashboardTitle} inPane />
+              ) : (
+                activeBuffer.notebookViewState && (
+                  <Notebook
+                    key={`${activeBuffer.id}:${activeBuffer.archived ? "archived" : "live"}`}
                   />
-                </DiffEditorContainer>
-                {pendingDiffInfo && (
-                  <ButtonBar align="center" justifyContent="center">
-                    <RejectButton
-                      onClick={handleRejectFromDiffEditor}
-                      data-hook="diff-reject-button"
-                    >
-                      Reject
-                      <KeyContainer>
-                        <Key
-                          keyString="Esc"
-                          color={color("contentAccentStrong")}
-                        />
-                      </KeyContainer>
-                    </RejectButton>
-                    <AcceptButton
-                      onClick={handleAcceptFromDiffEditor}
-                      data-hook="diff-accept-button"
-                    >
-                      Accept
-                      <KeyContainer>
-                        <Key
-                          keyString={ctrlCmd}
-                          color={color("contentAccentStrong")}
-                        />
-                        <Key
-                          keyString="Enter"
-                          color={color("contentAccentStrong")}
-                        />
-                      </KeyContainer>
-                    </AcceptButton>
-                  </ButtonBar>
-                )}
-              </DiffViewWrapper>
-            )}
-            {/* Code preview mode */}
-            {isCodePreview && (
-              <DiffViewWrapper>
-                <DiffEditorContainer data-hook="code-preview-container">
-                  <MonacoEditor
-                    value={
-                      (activeBuffer.previewContent as { value: string }).value
-                    }
-                    language={QuestDBLanguageName}
-                    theme={getMonacoThemeName(theme.mode)}
-                    options={{
-                      readOnly: true,
-                      minimap: { enabled: false },
-                      scrollBeyondLastLine: false,
-                      lineNumbers: "off",
-                      hideCursorInOverviewRuler: true,
-                      automaticLayout: true,
-                      fontSize: 14,
-                      lineHeight: 24,
-                      folding: false,
-                      wordWrap: "on",
-                    }}
-                  />
-                </DiffEditorContainer>
-              </DiffViewWrapper>
-            )}
-            {/* Metrics view */}
-            {activeBuffer.metricsViewState && <Metrics key={activeBuffer.id} />}
-            {activeBuffer.notebookViewState && (
-              <Notebook
-                key={`${activeBuffer.id}:${activeBuffer.archived ? "archived" : "live"}`}
-              />
-            )}
-            <Notifications
-              onClearNotifications={handleClearNotifications}
-              targetBufferId={targetNotificationsBufferId}
-            />
+                )
+              )}
+              <ConsoleChrome>
+                <Notifications
+                  onClearNotifications={handleClearNotifications}
+                  targetBufferId={targetNotificationsBufferId}
+                />
+              </ConsoleChrome>
+            </ReadOnlyGuard>
           </EditorPane>
+          {isPreviewingClosedTab && <ReadOnlyOverlay />}
         </EditorContent>
       </EditorLeftPane>
     </EditorPaneWrapper>

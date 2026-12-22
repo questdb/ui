@@ -2,7 +2,8 @@
 // A draw cell is never run by apply_notebook_state: the refresh engine loads
 // its chart while the cell is on screen. last_run_status must report runs
 // only, and refreshed_at tells an agent whether the chart is drawn.
-import { renderComponent, getHook } from "../../../src/test/component"
+import { getHook } from "../../../src/test/component"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -45,10 +46,6 @@ vi.mock("../../../src/scenes/Editor/Notebook/NotebookToolbar", () => ({
 vi.mock("../../../src/scenes/Editor/Notebook/CellChart/ChartRenderer", () => ({
   ChartRenderer: () => null,
   default: () => null,
-}))
-vi.mock("react-redux", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("react-redux")>()),
-  useSelector: () => [],
 }))
 
 // A controllable IntersectionObserver: the test decides which cells are in
@@ -124,9 +121,8 @@ const client = {
   createNotebook: () => Promise.reject(new Error("unused")),
   duplicateNotebook: () => Promise.reject(new Error("unused")),
   activateNotebook: () => Promise.reject(new Error("unused")),
-  deleteNotebook: (bufferId: number) =>
-    getWorkspace()!.deleteNotebook(bufferId),
-} as ModelToolsClient
+  archiveTab: (bufferId: number) => getWorkspace()!.archiveTab(bufferId),
+} as unknown as ModelToolsClient
 const agent = (tool: string, input: unknown) =>
   dispatchTool(tool, input, client, () => undefined, ALL_GRANTED, dqlValidator)
 
@@ -308,7 +304,7 @@ const applyTwoDrawCells = async () => {
 describe("draw cell last_run_status", () => {
   it("reports runs only, never whether the chart is drawn, and says when a drawn chart's data was fetched", async () => {
     // Given a live notebook where the agent adds two draw cells
-    const view = renderComponent(<Console />)
+    const view = renderWithRedux(<Console />)
     await waitFor(() => expect(getController(NOTEBOOK_ID)?.kind).toBe("live"))
     await applyTwoDrawCells()
     await new Promise((r) => setTimeout(r, 100))
@@ -344,7 +340,7 @@ describe("draw cell last_run_status", () => {
     expect((await readCells()).candle.status).toBe("none")
 
     // When the agent archives the notebook and the user restores it
-    await agent("delete_notebook", { buffer_id: NOTEBOOK_ID })
+    await agent("archive_tab", { buffer_id: NOTEBOOK_ID })
     await waitFor(() => expect(probe.editor?.activeBuffer.id).toBe(SQL_TAB_ID))
     observers.length = 0
     await restoreFromTabHistory()
@@ -362,7 +358,7 @@ describe("draw cell last_run_status", () => {
     __resetNotebookAIBridgeForTests()
     __resetNotebookBufferQueuesForTests()
     observers.length = 0
-    renderComponent(<Console />)
+    renderWithRedux(<Console />)
     await waitFor(() => expect(getController(NOTEBOOK_ID)?.kind).toBe("live"))
     await setBands(
       ["intro", ids.candle, ids.step],
@@ -388,7 +384,7 @@ describe("draw cell last_run_status", () => {
 
   it("reports a chart that failed to load as a refresh error, not as a failed run", async () => {
     // Given the step-area's second statement fails on the server
-    renderComponent(<Console />)
+    renderWithRedux(<Console />)
     await waitFor(() => expect(getController(NOTEBOOK_ID)?.kind).toBe("live"))
     failFromB = true
     await applyTwoDrawCells()

@@ -13,8 +13,7 @@ vi.mock("../../providers", () => ({
     buffers: [],
     editorRef: { current: null },
     setActiveBuffer: vi.fn(),
-    setTemporaryBuffer: vi.fn(),
-    updateBuffer: vi.fn(),
+    previewBuffer: vi.fn(),
   }),
 }))
 vi.mock("../../modules/ConsoleEventTracker", () => ({ trackEvent: vi.fn() }))
@@ -239,7 +238,7 @@ describe("search options and results", () => {
     vi.useRealTimers()
     // Then
     await expectSummary("1 result in 1 tab")
-    expect(marks()).toEqual(["active_positions"])
+    await waitFor(() => expect(marks()).toEqual(["active_positions"]))
   })
   it("groups rows by tab and updates each group count", async () => {
     // Given

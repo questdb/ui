@@ -22,7 +22,7 @@
  *
  ******************************************************************************/
 
-import React, { useCallback, useEffect } from "react"
+import React from "react"
 import styled from "styled-components"
 import Footer from "../Footer"
 import Console from "../Console"
@@ -44,11 +44,10 @@ import { TableDetailsDrawer } from "../Schema/TableDetailsDrawer"
 import { QueryActivityDrawer } from "../QueryActivity"
 import { AIChatWindowLazy } from "../Editor/AIChatWindow/AIChatWindowLazy"
 
-import { eventBus } from "../../modules/EventBus"
-import { EventType } from "../../modules/EventBus/types"
 import { AIStatusProvider } from "../../providers/AIStatusProvider"
 import { MCPBridgeProvider } from "../../providers/MCPBridgeProvider"
-import { NotebookOnboardingModal } from "../../components/NotebookOnboardingModal"
+import { ReleaseIntroProvider } from "../../components/ReleaseIntro"
+import { ConsoleChrome, FullscreenProvider } from "./fullscreen"
 
 const Page = styled.div`
   display: flex;
@@ -92,60 +91,50 @@ const Main = styled.div`
 `
 
 const Layout = () => {
-  const focusListener = useCallback(() => {
-    eventBus.publish(EventType.TAB_FOCUS)
-  }, [])
-
-  const blurListener = useCallback(() => {
-    eventBus.publish(EventType.TAB_BLUR)
-  }, [])
-
-  useEffect(() => {
-    window.addEventListener("focus", focusListener)
-    window.addEventListener("blur", blurListener)
-
-    return () => {
-      window.removeEventListener("focus", focusListener)
-      window.removeEventListener("blur", blurListener)
-    }
-  }, [])
-
   return (
-    <SearchProvider>
-      <EditorProvider>
-        <AIConversationProvider>
-          <AIStatusProvider>
-            <MCPBridgeProvider>
-              <TopBar />
-              <Warnings />
-              <Root>
-                <Main>
-                  <Page>
-                    <Console />
-                  </Page>
-                </Main>
+    <EditorProvider>
+      <AIConversationProvider>
+        <AIStatusProvider>
+          <MCPBridgeProvider>
+            <FullscreenProvider>
+              <ReleaseIntroProvider>
+                <SearchProvider>
+                  <ConsoleChrome>
+                    <TopBar />
+                    <Warnings />
+                  </ConsoleChrome>
+                  <Root>
+                    <Main>
+                      <Page>
+                        <Console />
+                      </Page>
+                    </Main>
 
-                <Sidebar align="top">
-                  <AIChatButton />
-                  <TableDetailsButton />
-                  <QueryActivityButton />
-                  <News />
-                  <Help />
-                </Sidebar>
-                <TableDetailsDrawer />
-                <QueryActivityDrawer />
-                <AIChatWindowLazy />
-              </Root>
+                    <ConsoleChrome>
+                      <Sidebar align="top">
+                        <AIChatButton />
+                        <TableDetailsButton />
+                        <QueryActivityButton />
+                        <News />
+                        <Help />
+                      </Sidebar>
+                    </ConsoleChrome>
+                    <TableDetailsDrawer />
+                    <QueryActivityDrawer />
+                    <AIChatWindowLazy />
+                  </Root>
 
-              <SideMenu />
-
-              <Footer />
-              <NotebookOnboardingModal />
-            </MCPBridgeProvider>
-          </AIStatusProvider>
-        </AIConversationProvider>
-      </EditorProvider>
-    </SearchProvider>
+                  <ConsoleChrome>
+                    <SideMenu />
+                    <Footer />
+                  </ConsoleChrome>
+                </SearchProvider>
+              </ReleaseIntroProvider>
+            </FullscreenProvider>
+          </MCPBridgeProvider>
+        </AIStatusProvider>
+      </AIConversationProvider>
+    </EditorProvider>
   )
 }
 

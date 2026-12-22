@@ -1,9 +1,12 @@
+import { hasLiveAiRead } from "../../../utils/ai/settings"
+import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
   useMemo,
   useRef,
   useContext,
   useCallback,
   useEffect,
+  useState,
 } from "react"
 import type { MutableRefObject } from "react"
 import styled from "styled-components"
@@ -39,7 +42,6 @@ import { LiteEditor } from "../../../components/LiteEditor"
 import { ChatMessages } from "./ChatMessages"
 import { ChatInput, type ChatInputHandle } from "./ChatInput"
 import { ChatHistoryView } from "./ChatHistoryView"
-import { normalizeSql } from "../../../utils/formatSql"
 import {
   executeAIFlow,
   createChatFlowConfig,
@@ -61,11 +63,10 @@ import { EventType } from "../../../modules/EventBus/types"
 import { Stop } from "../../../components/icons"
 import { CircleNotchSpinner } from "../Monaco/icons"
 import { getBufferActionSeq } from "../../../utils/notebooks/notebookAIBridge"
+import {} from "../../../utils/ai/settings"
 import { buildSnapshot } from "../../../utils/ai/notebookSnapshot"
-import type {
-  NotebookFlowContext,
-  WorkspaceInfo,
-} from "../../../utils/ai/executeAIFlow"
+import type { NotebookFlowContext } from "../../../utils/ai/executeAIFlow"
+import { buildWorkspaceInfo } from "../../../utils/ai/workspaceInfo"
 import { QueryInNotification } from "../Monaco/query-in-notification"
 import { useQueryExecutionState } from "../../../hooks/useQueryExecutionState"
 import { getLastTurnWithUnactionedDiff } from "../../../utils/ai/turnView"
@@ -198,7 +199,7 @@ const AIChatWindow: React.FC = () => {
     highlightQuery,
     buffers,
     activeBuffer,
-    setActiveBuffer,
+    showBufferForAI,
   } = useEditor()
   const activeConversationMessages = useActiveConversationMessages()
   const {
@@ -222,6 +223,7 @@ const AIChatWindow: React.FC = () => {
     acceptSuggestion,
     rejectSuggestion,
     persistMessages,
+    persistFirstNotebookMessage,
     bindConversationToNotebook,
     readUserActionDigest,
     rotateUserActionDigest,
@@ -263,6 +265,8 @@ const AIChatWindow: React.FC = () => {
 
   // Ref for ChatInput to programmatically focus
   const chatInputRef = useRef<ChatInputHandle>(null)
+  const sendInFlight = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const hasAutoFocusedRef = useRef(false)
   const notificationTimeoutRef = useRef<number | null>(null)
 
@@ -393,7 +397,10 @@ const AIChatWindow: React.FC = () => {
       const readSeq =
         typeof bufferId === "number" ? getBufferActionSeq(bufferId) : undefined
       const snapshot = bufferId
-        ? await buildSnapshot(bufferId).catch((err) => {
+        ? await buildSnapshot(
+            bufferId,
+            hasLiveAiRead(aiAssistantSettings, currentModel),
+          ).catch((err) => {
             console.warn(
               "Notebook snapshot unavailable, sending without it",
               err,
@@ -402,88 +409,85 @@ const AIChatWindow: React.FC = () => {
           })
         : null
       const digest = readUserActionDigest(conversationId)
-      const notebookBuffers = buffers.filter(
-        (b) => !!b.notebookViewState && typeof b.id === "number",
-      )
-      const workspace: WorkspaceInfo | undefined =
-        notebookBuffers.length > 0 || typeof activeBuffer.id === "number"
-          ? {
-              notebooks: notebookBuffers.map((b) => ({
-                buffer_id: b.id as number,
-                label: b.label,
-                archived: !!b.archived,
-                ...(b.id === bufferId ? { bound_to_this_chat: true } : {}),
-              })),
-              active:
-                typeof activeBuffer.id === "number"
-                  ? {
-                      buffer_id: activeBuffer.id,
-                      label: activeBuffer.label,
-                      kind: activeBuffer.notebookViewState
-                        ? "notebook"
-                        : activeBuffer.metricsViewState
-                          ? "metrics"
-                          : activeBuffer.editorViewState
-                            ? "sql"
-                            : "other",
-                    }
-                  : undefined,
-            }
-          : undefined
+      const workspace = buildWorkspaceInfo(buffers, activeBuffer, bufferId)
       if (!snapshot && !digest && !workspace) return undefined
       return { snapshot, digest, workspace, readSeq }
     },
-    [getConversationMeta, readUserActionDigest, buffers, activeBuffer],
+    [
+      getConversationMeta,
+      readUserActionDigest,
+      buffers,
+      activeBuffer,
+      aiAssistantSettings,
+      currentModel,
+    ],
   )
 
   const handleSendMessage = async (
     userMessage: string,
-    hasUnactionedDiffParam: boolean = false,
+    onUserMessageAccepted: () => void,
   ) => {
-    if (!canUse || !chatWindowState.activeConversationId || !conversation) {
-      return
-    }
-
-    void trackEvent(ConsoleEvent.AI_CHAT_SEND)
-
     const conversationId = chatWindowState.activeConversationId
+    if (
+      !canUse ||
+      !conversationId ||
+      !conversation ||
+      sendInFlight.current ||
+      isBlockingAIStatus(aiStatus)
+    )
+      return
 
-    if (hasUnactionedDiffParam) {
-      void closePreviewBuffer()
+    // Claim Send before loading notebook context or saving the first prompt.
+    // This preparation is not an active AI operation and does not show Stop.
+    sendInFlight.current = true
+    setIsSubmitting(true)
+    try {
+      void trackEvent(ConsoleEvent.AI_CHAT_SEND)
+      if (hasUnactionedDiff) void closePreviewBuffer()
+
+      await executeAIFlow(
+        createChatFlowConfig({
+          conversationId,
+          userMessage,
+          currentSQL,
+          conversationHistory: conversation.messages,
+          isFirstMessage: !conversation.messages.some(
+            (msg) => msg.role === "assistant",
+          ),
+          settings: { model: currentModel, apiKey },
+          aiAssistantSettings,
+          questClient: quest,
+          tables,
+          hasSchemaAccess,
+          abortSignal: abortController?.signal,
+          notebookContext: await buildNotebookFlowContext(conversationId),
+        }),
+        {
+          addMessage,
+          onUserMessageAccepted,
+          removeMessages,
+          updateMessage,
+          setStatus,
+          setIsStreaming,
+          persistMessages,
+          persistFirstNotebookMessage:
+            conversation.notebookBufferId !== undefined &&
+            conversation.messages.length === 0
+              ? persistFirstNotebookMessage
+              : undefined,
+          updateConversationName,
+          bindConversationToNotebook,
+          rotateUserActionDigest,
+          updateMessagesWithCompaction,
+        },
+      )
+    } catch (error) {
+      console.error("Failed to complete chat request", error)
+      toast.error("Could not complete the AI request.")
+    } finally {
+      sendInFlight.current = false
+      setIsSubmitting(false)
     }
-
-    const hasAssistantMessages = conversation.messages.some(
-      (msg) => msg.role === "assistant",
-    )
-
-    void executeAIFlow(
-      createChatFlowConfig({
-        conversationId,
-        userMessage,
-        currentSQL,
-        conversationHistory: conversation.messages,
-        isFirstMessage: !hasAssistantMessages,
-        settings: { model: currentModel, apiKey },
-        aiAssistantSettings,
-        questClient: quest,
-        tables,
-        hasSchemaAccess,
-        abortSignal: abortController?.signal,
-        notebookContext: await buildNotebookFlowContext(conversationId),
-      }),
-      {
-        addMessage,
-        removeMessages,
-        updateMessage,
-        setStatus,
-        setIsStreaming,
-        persistMessages,
-        updateConversationName,
-        bindConversationToNotebook,
-        rotateUserActionDigest,
-        updateMessagesWithCompaction,
-      },
-    )
   }
 
   const handleAcceptChange = useCallback(
@@ -519,6 +523,7 @@ const AIChatWindow: React.FC = () => {
 
       const normalizedSQL = normalizeQueryText(sql)
       const queryKey = createDetachedQueryKey(normalizedSQL)
+      const sourceBufferId = activeBuffer.id
       let queryId: QuestDB.QueryId | null = null
 
       questExecution.requestExecution({
@@ -566,6 +571,7 @@ const AIChatWindow: React.FC = () => {
             dispatch,
             executionRefs,
             releaseExecution: questExecution.releaseExecution,
+            sourceBufferId,
             onQueryStarted: (nextQueryId) => {
               queryId = nextQueryId
             },
@@ -580,6 +586,7 @@ const AIChatWindow: React.FC = () => {
       })
     },
     [
+      activeBuffer.id,
       conversation,
       executionRefs,
       notificationNamespaceKey,
@@ -670,37 +677,21 @@ const AIChatWindow: React.FC = () => {
   )
 
   const handleApplyToEditor = useCallback(
-    async (messageId: string, sql: string) => {
+    async (messageId: string) => {
       if (!chatWindowState.activeConversationId) return
-
-      const normalizedSQL = normalizeSql(sql, false)
 
       try {
         await acceptSuggestion({
           conversationId: chatWindowState.activeConversationId,
           messageId,
-          skipDefaultMessage: true,
+          reapply: true,
         })
-
-        addMessage({
-          role: "user" as const,
-          content: `User replaced query with one of your previous suggestions. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-          timestamp: Date.now(),
-          hideFromUI: true,
-        })
-
-        await persistMessages(chatWindowState.activeConversationId)
       } catch (error) {
         console.error("Error applying SQL to editor:", error)
         toast.error("Failed to apply changes to editor")
       }
     },
-    [
-      chatWindowState.activeConversationId,
-      acceptSuggestion,
-      addMessage,
-      persistMessages,
-    ],
+    [chatWindowState.activeConversationId, acceptSuggestion],
   )
 
   const handleRetry = useCallback(
@@ -822,8 +813,14 @@ const AIChatWindow: React.FC = () => {
 
         case "ask_request":
         default: {
+          const canReplay =
+            userMessage.readAccess === "restricted" ||
+            hasLiveAiRead(aiAssistantSettings, currentModel)
           const userText =
-            userMessage.displayUserMessage || userMessage.content || ""
+            userMessage.displayUserMessage ??
+            (canReplay && typeof userMessage.content === "string"
+              ? userMessage.content
+              : READ_CONTEXT_WITHHELD)
 
           const historyUpToFailed = messages.filter(
             (message) => !failedRoundMessageIdSet.has(message.id),
@@ -948,7 +945,8 @@ const AIChatWindow: React.FC = () => {
         : null
     const onClick = async () => {
       if (warn) return
-      if (buf) await setActiveBuffer(buf)
+      // No switch while a running script locks the tabs.
+      if (buf) await showBufferForAI(buf.id as number)
     }
     return { label, warn, onClick }
   })()
@@ -1079,9 +1077,8 @@ const AIChatWindow: React.FC = () => {
               )}
               <ChatInput
                 ref={chatInputRef}
-                onSend={(message) =>
-                  handleSendMessage(message, hasUnactionedDiff)
-                }
+                onSend={handleSendMessage}
+                isSubmitting={isSubmitting}
                 disabled={!canUse || isBlockingAIStatus(aiStatus)}
                 placeholder={getPlaceholder()}
                 contextSQL={queryInfo.queryText}

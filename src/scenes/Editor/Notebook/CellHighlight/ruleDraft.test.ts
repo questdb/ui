@@ -91,7 +91,7 @@ describe("withConditionOption", () => {
 })
 
 describe("conditionOptions", () => {
-  it("offers every condition while the column kind is unknown", () => {
+  it("offers column conditions while the column kind is unknown", () => {
     // When listing the options for a column no result has shown yet
     const values = conditionOptions(null, null).map((o) => o.value)
 
@@ -100,6 +100,7 @@ describe("conditionOptions", () => {
     expect(values).toContain("value.between")
     expect(values).toContain("value.contains")
     expect(values).toContain("steps")
+    expect(values).not.toContain("newRow")
   })
 
   it("offers only the conditions that can match the column kind", () => {
@@ -125,14 +126,13 @@ describe("conditionOptions", () => {
     // And a text column matches text but never orders
     expect(text).toEqual([
       "prev.changed",
-      "newRow",
       "value.eq",
       "value.isNull",
       "value.contains",
       "value.matches",
     ])
-    // And an array column can only change, be null or be new
-    expect(other).toEqual(["prev.changed", "newRow", "value.isNull"])
+    // And an array column can only change or be null
+    expect(other).toEqual(["prev.changed", "value.isNull"])
   })
 
   it("keeps a rule's saved condition listed even when its column kind excludes it", () => {
@@ -141,6 +141,7 @@ describe("conditionOptions", () => {
 
     // Then steps stays selectable next to the text conditions
     expect(values).toContain("steps")
+    expect(values).not.toContain("newRow")
     expect(values).not.toContain("prev.gt")
   })
 })

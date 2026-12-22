@@ -8,6 +8,7 @@ import {
   useNotebookActions,
   useNotebookBufferId,
   useNotebookCellsState,
+  useNotebookMode,
   useNotebookVariablesState,
 } from "./NotebookProvider"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
@@ -22,7 +23,7 @@ import {
   emitUserAction,
   signalUserEdit,
 } from "../../../utils/notebooks/notebookAIBridge"
-import { trackEvent } from "../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "./useNotebookTelemetry"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
 import {
   EditorRefreshButton,
@@ -49,6 +50,8 @@ export const NotebookRefreshControl: React.FC = () => {
   const { refreshAllCells, resetAutoRefreshOverrides, updateSettings } =
     useNotebookActions()
   const bufferId = useNotebookBufferId()
+  const canResetOverrides = useNotebookMode() === "edit"
+  const trackEvent = useNotebookTelemetry()
   const cellRefresh = useCellRefresh()
   const storedDefault = settings.autoRefreshDefault
   const defaultLabel = autoRefreshLabel(storedDefault ?? false)
@@ -71,6 +74,8 @@ export const NotebookRefreshControl: React.FC = () => {
     signalUserEdit(bufferId)
     const counts = refreshAllCells()
     void trackEvent(ConsoleEvent.NOTEBOOK_REFRESH_ALL, {
+      phase: "requested",
+      trigger: "manual",
       refreshedCount: counts.refreshed,
       skippedWriteCount: counts.skippedWrites,
     })
@@ -133,7 +138,7 @@ export const NotebookRefreshControl: React.FC = () => {
               onSelect={handleSelectDefault}
               onClose={() => handleMenuOpenChange(false)}
             />
-            {overrideCount > 0 && (
+            {canResetOverrides && overrideCount > 0 && (
               <>
                 <SelectMenu.Divider />
                 <DropdownMenu.Item

@@ -85,6 +85,8 @@ export const activityServer = (dataset = [SELF_ROW]) => {
     failure: false,
     listings: [] as { signal: AbortSignal | null | undefined }[],
     cancellations: [] as string[],
+    respondToCancel: (): Response | Promise<Response> =>
+      Response.json({ ddl: "OK" }),
     respond: (): Response | Promise<Response> =>
       server.failure
         ? Response.json(
@@ -107,7 +109,7 @@ export const activityServer = (dataset = [SELF_ROW]) => {
       }
       if (sql.startsWith("CANCEL QUERY ")) {
         server.cancellations.push(sql)
-        return Promise.resolve(Response.json({ ddl: "OK" }))
+        return Promise.resolve(server.respondToCancel())
       }
       throw new Error(`Unexpected request: ${url}`)
     }),

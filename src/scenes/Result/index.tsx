@@ -22,28 +22,27 @@
  *
  ******************************************************************************/
 
-import $ from "jquery"
 import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react"
 import { useDispatch, useSelector } from "react-redux"
 import styled from "styled-components"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
-import { Download2, Play, ResetGrid } from "../../components/icons"
+import { Download2, ResetGrid } from "../../components/icons"
 import { MoveColumnToFront } from "../../components/icons"
 import { TableFreezeColumn } from "../../components/icons"
 import { Markdown } from "../../components/icons"
 import { Check } from "../../components/icons"
 import { ArrowDownS } from "../../components/icons"
-import { grid } from "../../js/console/grid"
-import { quickVis } from "../../js/console/quick-vis"
 import {
   Box,
   Button,
+  IconButton,
   PaneContent,
   PaneWrapper,
   PopperToggle,
@@ -55,8 +54,6 @@ import {
 import { actions, selectors } from "../../store"
 import { color, ErrorResult } from "../../utils"
 import * as QuestDB from "../../utils/questdb"
-import { ResultViewMode } from "scenes/Console/types"
-import type { IQuestDBGrid } from "../../js/console/grid.js"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { isSessionEnded } from "../../modules/OAuth2/session"
@@ -70,10 +67,19 @@ import { useQueryExecutionState } from "../../hooks/useQueryExecutionState"
 import { downloadQueryResult } from "../../utils/downloadQueryResult"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
-import { useLocalStorage } from "../../providers/LocalStorageProvider"
-import { ResultGridAdapter } from "./ResultGridAdapter"
+import {
+  ResultGridAdapter,
+  type ResultGridAdapterHandle,
+} from "./ResultGridAdapter"
 import { type PaginationFn } from "./usePagedDataSource"
-import { ResultChart } from "./ResultChart"
+import { NotebookTransferActions } from "./NotebookTransferActions"
+import {
+  ResultToolbarAction,
+  resultActionDensity,
+  type ResultActionDensity,
+} from "./ResultToolbarAction"
+import { toTransferResult } from "../../utils/notebooks/notebookTransfer"
+import type { NotebookTransferRequest } from "../../hooks/useNotebookTransfer"
 
 const Root = styled.div`
   display: flex;
@@ -118,6 +124,7 @@ const ResultCountBadge = styled.span`
   font-weight: 400;
   line-height: 1.56rem;
   white-space: nowrap;
+  margin-right: auto;
 `
 
 const ResultCount = styled.span`
@@ -139,17 +146,13 @@ const StyledPrimaryToggleButton = styled(PrimaryToggleButton).attrs({
   && {
     height: ${TOOLBAR_CONTROL_HEIGHT};
     min-height: ${TOOLBAR_CONTROL_HEIGHT};
-    width: auto;
+    width: ${TOOLBAR_CONTROL_HEIGHT};
     min-width: ${TOOLBAR_CONTROL_HEIGHT};
-    padding: 0 1.2rem;
+    padding: 0;
   }
 `
 
-const DownloadButton = styled(Button)`
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0 1rem;
+const DownloadButton = styled(ResultToolbarAction)`
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 `
@@ -176,24 +179,61 @@ const DownloadMenuItem = styled(Button)`
   padding: 0 1rem;
 `
 
-const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
-  const { quest, questExecution } = useContext(QuestContext)
+const Result = ({ canRerun }: { canRerun: boolean }) => {
+  const { quest } = useContext(QuestContext)
   const [count, setCount] = useState<number | undefined>()
   const result = useSelector(selectors.query.getResult)
+  const resultSource = useSelector(selectors.query.getResultSource)
+  const showMonitor = useSelector(selectors.query.getResultHasRepeatedExecution)
   const running = useSelector(selectors.query.getRunning)
   const { active: activeQueryExecution } = useQueryExecutionState()
-  const activeSidebar = useSelector(selectors.console.getActiveSidebar)
-  const gridRef = useRef<IQuestDBGrid | null>(null)
+  const gridRef = useRef<ResultGridAdapterHandle | null>(null)
   const resultActionsRef = useRef<HTMLDivElement | null>(null)
+  // Store only the density so a splitter drag updates the result view at breakpoints.
+  const [actionDensity, setActionDensity] =
+    useState<ResultActionDensity>("icon")
+  useLayoutEffect(() => {
+    const toolbar = resultActionsRef.current
+    if (!toolbar) return
+    const rootFontSize =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 10
+    const measure = (width: number) =>
+      setActionDensity(resultActionDensity(width / rootFontSize))
+    // Size the action before the first paint, so it doesn't swap its
+    // element when the observer reports.
+    const style = getComputedStyle(toolbar)
+    measure(
+      toolbar.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight),
+    )
+    const observer = new ResizeObserver(([entry]) =>
+      measure(entry.contentRect.width),
+    )
+    observer.observe(toolbar)
+    return () => observer.disconnect()
+  }, [])
   const runningRef = useRef(running)
-  const [gridFreezeLeftState, setGridFreezeLeftState] = useState<number>(0)
+  const [gridFrozenColumns, setGridFrozenColumns] = useState<number>(0)
   const [gridHasSelection, setGridHasSelection] = useState<boolean>(false)
   const [downloadMenuActive, setDownloadMenuActive] = useState<boolean>(false)
-  const { useNewGrid, useQuickVis } = useLocalStorage()
   const dispatch = useDispatch()
+  const transferRequest: NotebookTransferRequest | undefined =
+    result?.type === QuestDB.Type.DQL && resultSource
+      ? {
+          queries: [
+            {
+              sql: result.query,
+              result: toTransferResult(result, resultSource.fetchedAt),
+            },
+          ],
+          source: "result_grid",
+          sourceBufferId: resultSource.bufferId,
+        }
+      : undefined
 
-  // Shared by both grids. On a failed fetch it surfaces a notification and never
-  // calls the renderer, leaving the failing page unloaded.
+  // On a failed fetch it surfaces a notification and never calls the renderer,
+  // leaving the failing page unloaded.
   const paginationFn = useCallback<PaginationFn>(
     async (sql, lo, hi, rendererFn) => {
       try {
@@ -233,66 +273,12 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     runningRef.current = running
   }, [running])
 
-  useEffect(() => {
-    let disposeQuickVis: (() => void) | undefined
+  const handleYieldFocus = useCallback(
+    () => eventBus.publish(EventType.MSG_EDITOR_FOCUS),
+    [],
+  )
 
-    if (!useNewGrid) {
-      gridRef.current = grid(document.getElementById("grid"), paginationFn)
-    }
-
-    if (useQuickVis) {
-      disposeQuickVis = quickVis(
-        $("#quick-vis"),
-        window.bus as unknown as ReturnType<typeof $>,
-        quest,
-        questExecution,
-      )
-    }
-
-    const _grid = gridRef.current
-    if (!_grid) return disposeQuickVis
-
-    const onSelectionChange = (event: CustomEvent<{ hasSelection: boolean }>) =>
-      setGridHasSelection(event.detail.hasSelection)
-    const onYieldFocus = () => eventBus.publish(EventType.MSG_EDITOR_FOCUS)
-    const onFreezeState = (event: CustomEvent<{ freezeLeft: number }>) =>
-      setGridFreezeLeftState(event.detail.freezeLeft)
-
-    _grid.addEventListener("selection.change", onSelectionChange)
-    _grid.addEventListener("yield.focus", onYieldFocus)
-    _grid.addEventListener("freeze.state", onFreezeState)
-
-    return () => {
-      disposeQuickVis?.()
-      _grid.removeEventListener?.("selection.change", onSelectionChange)
-      _grid.removeEventListener?.("yield.focus", onYieldFocus)
-      _grid.removeEventListener?.("freeze.state", onFreezeState)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (result?.type === QuestDB.Type.DQL) {
-      setCount(result.count)
-      gridRef?.current?.setData(result)
-    }
-  }, [result])
-
-  useEffect(() => {
-    if (viewMode === "grid") {
-      gridRef?.current?.show()
-    } else {
-      gridRef?.current?.hide()
-    }
-
-    if (useQuickVis) {
-      const chart = document.getElementById("quick-vis")
-      if (chart) chart.style.display = viewMode === "grid" ? "none" : "flex"
-    }
-  }, [viewMode, useQuickVis])
-
-  useEffect(() => {
-    gridRef?.current?.render()
-  }, [activeSidebar])
+  const dqlResult = result?.type === QuestDB.Type.DQL ? result : null
 
   const [isCopied, setIsCopied] = useState<boolean>(false)
 
@@ -300,13 +286,14 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     {
       tooltipText: "Copy current page to Markdown",
       trigger: (
-        <Button
+        <IconButton
+          label="Copy current page to Markdown"
           data-hook="grid-toolbar-markdown"
           variant="ghost"
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_MARKDOWN_COPY)
             void copyToClipboard(
-              gridRef?.current?.getResultAsMarkdown() as string,
+              gridRef.current?.getResultAsMarkdown() ?? "",
             ).then(() => {
               setIsCopied(true)
               setTimeout(() => setIsCopied(false), 1000)
@@ -314,7 +301,7 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           }}
         >
           {isCopied ? <Check size="18px" /> : <Markdown size="18px" />}
-        </Button>
+        </IconButton>
       ),
     },
     {
@@ -326,10 +313,10 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_COLUMN_FREEZE)
-            gridRef?.current?.toggleFreezeLeft()
-            gridRef?.current?.focus()
+            gridRef.current?.toggleFreezeLeft()
+            gridRef.current?.focus()
           }}
-          selected={gridFreezeLeftState > 0}
+          selected={gridFrozenColumns > 0}
         >
           <TableFreezeColumnIcon size="18px" />
         </StyledPrimaryToggleButton>
@@ -338,7 +325,8 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     {
       tooltipText: "Move selected column to the front",
       trigger: (
-        <Button
+        <IconButton
+          label="Move selected column to the front"
           data-hook="grid-toolbar-move-front"
           variant="ghost"
           disabled={!gridHasSelection}
@@ -346,47 +334,52 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_COLUMN_MOVE_TO_FRONT)
-            gridRef?.current?.shuffleFocusedColumnToFront()
+            gridRef.current?.shuffleFocusedColumnToFront()
           }}
         >
           <MoveColumnToFront size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
     {
       tooltipText: "Reset grid layout",
       trigger: (
-        <Button
+        <IconButton
+          label="Reset grid layout"
           data-hook="grid-toolbar-reset"
           variant="ghost"
           // Keep the grid's keyboard focus and cell selection on the action.
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_LAYOUT_RESET)
-            gridRef?.current?.clearCustomLayout()
+            gridRef.current?.resetLayout()
           }}
         >
           <ResetGrid size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
     {
       tooltipText: "Re-run query",
       trigger: (
-        <Button
+        <IconButton
+          label="Re-run query"
           data-hook="grid-toolbar-refresh"
           variant="ghost"
-          disabled={activeQueryExecution !== null}
+          disabled={!canRerun || activeQueryExecution !== null}
           onClick={() => {
             void trackEvent(ConsoleEvent.GRID_REFRESH)
-            const sql = gridRef?.current?.getSQL()
+            const sql = gridRef.current?.getSQL()
             if (sql) {
-              eventBus.publish(EventType.MSG_QUERY_EXEC, { q: sql })
+              eventBus.publish(EventType.MSG_QUERY_EXEC, {
+                q: sql,
+                sourceBufferId: resultSource?.bufferId,
+              })
             }
           }}
         >
           <ArrowClockwiseIcon size="18px" weight="regular" />
-        </Button>
+        </IconButton>
       ),
     },
   ]
@@ -404,7 +397,7 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
         : ConsoleEvent.GRID_CSV_DOWNLOAD,
     )
     setDownloadMenuActive(false)
-    const sql = gridRef?.current?.getSQL()
+    const sql = gridRef.current?.getSQL()
     if (!sql) {
       toast.error("No SQL query found to download")
       return
@@ -413,16 +406,10 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
     downloadQueryResult(sql, format)
   }
 
-  const focusResultActions = () => {
-    resultActionsRef.current
-      ?.querySelector<HTMLButtonElement>("button")
-      ?.focus()
-  }
-
   return (
     <Root>
       <Wrapper>
-        <Actions ref={resultActionsRef}>
+        <Actions ref={resultActionsRef} data-hook="result-toolbar">
           {count !== undefined && (
             <ResultCountBadge
               aria-label={`${count.toLocaleString()} ${count === 1 ? "row" : "rows"}`}
@@ -431,31 +418,33 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
               {count === 1 ? "row" : "rows"}
             </ResultCountBadge>
           )}
-          {viewMode === "grid" &&
-            gridActions.map((action) => (
-              <Tooltip
-                key={action.tooltipText}
-                delay={350}
-                placement="bottom"
-                content={action.tooltipText}
-              >
-                {React.cloneElement(action.trigger, {
-                  "aria-label": action.tooltipText,
-                })}
-              </Tooltip>
-            ))}
+          {gridActions.map((action) => (
+            <Tooltip
+              key={action.tooltipText}
+              delay={350}
+              placement="bottom"
+              content={action.tooltipText}
+            >
+              {React.cloneElement(action.trigger, {
+                "aria-label": action.tooltipText,
+              })}
+            </Tooltip>
+          ))}
 
+          <NotebookTransferActions
+            request={transferRequest}
+            showMonitor={showMonitor}
+            density={actionDensity}
+          />
           <Box gap="0">
             <DownloadButton
-              variant="secondary"
+              density={actionDensity}
+              label="Download as Parquet"
+              compactLabel="Parquet"
+              icon={<Download2 height="18px" width="18px" />}
               data-hook="download-parquet-button"
               onClick={() => handleDownload("parquet")}
-            >
-              <Box align="center" gap="0.5rem" style={{ lineHeight: "1.285" }}>
-                <Download2 height="18px" width="18px" />
-                Download as Parquet
-              </Box>
-            </DownloadButton>
+            />
             <PopperToggle
               active={downloadMenuActive}
               onToggle={setDownloadMenuActive}
@@ -495,59 +484,14 @@ const Result = ({ viewMode }: { viewMode: ResultViewMode }) => {
         </Actions>
 
         <Content>
-          {useNewGrid ? (
-            <ResultGridAdapter ref={gridRef} paginationFn={paginationFn} />
-          ) : (
-            <div id="grid" />
-          )}
-
-          {useQuickVis ? (
-            <div id="quick-vis">
-              <div className="quick-vis-controls">
-                <form className="v-fit">
-                  <div className="form-group">
-                    <label htmlFor="_qvis_frm_chart_type">Chart type</label>
-                    <select id="_qvis_frm_chart_type">
-                      <option>bar</option>
-                      <option>line</option>
-                      <option>area</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor="_qvis_frm_axis_x">Labels</label>
-                    <select
-                      id="_qvis_frm_axis_x"
-                      data-hook="chart-panel-labels-select"
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label htmlFor="_qvis_frm_axis_y">Series</label>
-                    <select
-                      id="_qvis_frm_axis_y"
-                      data-hook="chart-panel-series-select"
-                      multiple
-                    />
-                  </div>
-                  <Button
-                    variant="primary"
-                    className="js-chart-draw"
-                    id="_qvis_frm_draw"
-                    data-hook="chart-panel-draw-button"
-                  >
-                    <Play size="16px" weight="fill" />
-                    <span>Draw</span>
-                  </Button>
-                </form>
-              </div>
-              <div className="quick-vis-canvas" />
-            </div>
-          ) : (
-            <ResultChart
-              result={result?.type === QuestDB.Type.DQL ? result : null}
-              visible={viewMode === "chart"}
-              onResetZoomFocus={focusResultActions}
-            />
-          )}
+          <ResultGridAdapter
+            ref={gridRef}
+            result={dqlResult}
+            paginationFn={paginationFn}
+            onSelectionChange={setGridHasSelection}
+            onYieldFocus={handleYieldFocus}
+            onFrozenColumnsChange={setGridFrozenColumns}
+          />
         </Content>
       </Wrapper>
     </Root>

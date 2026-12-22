@@ -410,7 +410,7 @@ export type OpenInEditorContent =
   | { type: "diff"; original: string; modified: string }
   | { type: "code"; value: string }
 
-type ChatMessagesProps = {
+export type ChatMessagesProps = {
   messages: ConversationMessage[]
   onAcceptChange?: (messageId: string) => void
   onRejectChange?: (messageId: string) => void

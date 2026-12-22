@@ -28,7 +28,7 @@ const CheckIcon = styled(Check)`
 
 type Props<Token extends ThemeColorToken> = {
   tokens: readonly Token[]
-  selectedToken: Token
+  selectedToken?: Token
   onSelect: (token: Token) => void
   labelPrefix?: string
   labelFor?: (token: Token) => string

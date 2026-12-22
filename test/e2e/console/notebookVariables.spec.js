@@ -6,7 +6,10 @@ const rangeQuery =
   "select cast(@timeFrom as string) as range_value from variable_ranges limit 1"
 const firstRange = { from: "2025-01-01", to: "2025-01-02" }
 const nextRange = { from: "2025-01-03", to: "2025-01-04" }
-const queryOf = (call) => new URL(call.request.url).searchParams.get("query")
+const paramOf = (call, name) =>
+  new URL(call.request.url).searchParams.get(name) ?? ""
+const queryOf = (call) => paramOf(call, "query")
+const variablesOf = (call) => paramOf(call, "variables")
 const setCalendarRange = ({ from, to }) => {
   cy.getByDataHook("notebook-time-range").click()
   cy.getByDataHook("time-range-dateFrom").clear().type(from)
@@ -225,7 +228,7 @@ describe("Notebook variables", () => {
         ),
       ).to.have.length(0)
       const run = calls.find((call) => queryOf(call).includes("as adjusted"))
-      expect(queryOf(run))
+      expect(variablesOf(run))
         .to.include("@account := 2")
         .and.include("@adjusted := 12")
     })
@@ -324,7 +327,7 @@ describe("Notebook variables", () => {
     )
     // Then the run declares both selected values.
     cy.wait("@venueQueries").then((call) =>
-      expect(queryOf(call)).to.include("@venues := (10000, 9999)"),
+      expect(variablesOf(call)).to.include("@venues := (10000, 9999)"),
     )
     cy.getByDataHook("variable-list-venues").click()
     cy.getByDataHook("variable-list-search").type("{downarrow}")
@@ -627,15 +630,14 @@ describe("Notebook variables", () => {
             cell_id: applied.applied.added[0],
           }).then((run) => expect(run.success).to.equal(true))
           cy.get("@queries.all").should((calls) => {
-            const queries = calls.map(queryOf)
             expect(
-              queries.filter((query) => query.includes(pairQuery)),
+              calls.filter((call) => queryOf(call).includes(pairQuery)),
             ).to.have.length(1)
             expect(
-              queries.filter(
-                (query) =>
-                  query.includes(cellSql) &&
-                  query.includes("@pair := 'EURUSD'"),
+              calls.filter(
+                (call) =>
+                  queryOf(call).includes(cellSql) &&
+                  variablesOf(call).includes("@pair := 'EURUSD'"),
               ),
             ).to.have.length(2)
           })

@@ -21,10 +21,20 @@ import { isValidTimeRange } from "../../scenes/Editor/Notebook/variables/timeRan
 import { fetchedValuesEntry } from "../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
 import { getAgentQuest } from "../notebooks/notebookAIBridge"
 import type { ValidateQueryResult } from "../questdb/types"
+import type { NotebookVariable } from "../../store/notebook"
+import { NotebookToolError } from "../notebooks/notebookToolError"
+import {
+  READ_DETAILS_WITHHELD,
+  readNotice,
+  readResult,
+} from "./agentReadPolicy"
+import type { Permissions } from "./permissions"
 import {
   describeWireVariableError,
+  hiddenVariableValues,
+  resolveVariableWrites,
   storedVariableToWire,
-  wireVariableToStored,
+  type VariableWrite,
 } from "./variablesWire"
 
 const failure = (error_code: string, message: string) => ({
@@ -32,28 +42,44 @@ const failure = (error_code: string, message: string) => ({
   content: JSON.stringify({ error_code, message }),
 })
 
-export const readGlobalVariables = async () => {
+const globalVariablesForAgent = (
+  revision: number,
+  variables: NotebookVariable[],
+  canRead: boolean,
+) => ({
+  revision,
+  variables: variables.map(storedVariableToWire),
+  ...readNotice(canRead),
+  ...readResult(canRead, () => ({
+    current_variable_values: hiddenVariableValues(variables),
+  })),
+})
+
+export const readGlobalVariables = async (canRead: boolean) => {
   const stored = await getNotebookGlobals()
-  return {
-    revision: stored?.revision ?? 0,
-    variables: normalizeVariables(stored?.variables).map(storedVariableToWire),
-  }
+  return globalVariablesForAgent(
+    stored?.revision ?? 0,
+    normalizeVariables(stored?.variables),
+    canRead,
+  )
 }
 
 export const dispatchApplyGlobalVariables = async (
   input: unknown,
   validateSql: ((sql: string) => Promise<ValidateQueryResult>) | undefined,
+  resolvePermissions: () => Permissions,
   signal?: AbortSignal,
 ): Promise<{ content: string; is_error?: boolean }> => {
   const { variables, expected_revision, time_range } = (input ?? {}) as Record<
     string,
     unknown
   >
+  const canRead = resolvePermissions().read
   if (variables === null) {
     return {
       content: JSON.stringify({
         applied: false,
-        ...(await readGlobalVariables()),
+        ...(await readGlobalVariables(canRead)),
       }),
     }
   }
@@ -83,11 +109,12 @@ export const dispatchApplyGlobalVariables = async (
       "time_range must be null or valid {from, to} bounds for validating time-dependent globals.",
     )
   }
+  const saved = normalizeVariables(before?.variables)
   for (const [index, variable] of variables.entries()) {
-    const error = describeWireVariableError(variable)
+    const error = describeWireVariableError(variable, saved)
     if (error) return failure("validation", `variables[${index}] ${error}.`)
   }
-  const next = normalizeVariables(variables.map(wireVariableToStored))
+  const next = resolveVariableWrites(variables as VariableWrite[], saved)
   const drafts = draftsFromVariables(next, "global")
   for (const [index, { variable }] of drafts.entries()) {
     const problem = draftProblem(drafts, index)
@@ -105,9 +132,13 @@ export const dispatchApplyGlobalVariables = async (
     )
   }
   const quest = getAgentQuest()
-  const validate =
-    validateSql ??
-    (quest ? (sql: string) => quest.validateQuery(sql, signal) : undefined)
+  const validateWithQuest = quest
+    ? (sql: string) => quest.validateQuery(sql, signal)
+    : undefined
+  // Without Read, the saved values stay out of the agent's own validation.
+  const validate = canRead
+    ? (validateSql ?? validateWithQuest)
+    : (validateWithQuest ?? validateSql)
   if (next.length > 0 && !validate) {
     return failure(
       "workspace_unavailable",
@@ -132,6 +163,8 @@ export const dispatchApplyGlobalVariables = async (
       GLOBAL_OPTIONS_OWNER,
       prepared,
       async () => {
+        if (canRead && !resolvePermissions().read)
+          throw new NotebookToolError("validation", READ_DETAILS_WITHHELD)
         revision = await replaceNotebookGlobals(next, expected_revision, signal)
       },
       signal ?? new AbortController().signal,
@@ -141,12 +174,13 @@ export const dispatchApplyGlobalVariables = async (
     return {
       content: JSON.stringify({
         applied: true,
-        variable_errors: prepared.errors,
-        revision,
-        variables: next.map(storedVariableToWire),
-        validated_variable_values: Object.entries(prepared.options).map(
-          ([name, fetched]) => fetchedValuesEntry(name, fetched),
-        ),
+        ...globalVariablesForAgent(revision, next, canRead),
+        ...readResult(canRead, () => ({
+          variable_errors: prepared.errors,
+          validated_variable_values: Object.entries(prepared.options).map(
+            ([name, fetched]) => fetchedValuesEntry(name, fetched),
+          ),
+        })),
       }),
     }
   } catch (error) {

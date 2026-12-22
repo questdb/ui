@@ -3,6 +3,7 @@
 const {
   PROVIDERS,
   getOpenAIConfiguredSettings,
+  getOpenAIPermissionedSettings,
   createFinalResponseData,
   createResponse,
   createChatTitleResponse,
@@ -578,12 +579,12 @@ describe("TableDetailsDrawer", () => {
       cy.createTable(TEST_TABLE)
     })
 
-    beforeEach(() => {
-      cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
-      cy.expandTables()
-    })
-
     it("should trigger AI chat when clicking Ask AI on error banner", () => {
+      cy.loadConsoleWithAuth(
+        false,
+        getOpenAIPermissionedSettings({ read: true, write: false }),
+      )
+      cy.expandTables()
       const aiResponse = "Here is how to resolve your WAL suspension issue..."
       interceptTablesQuery({ table_suspended: true, table_row_count: 42 })
       cy.intercept("GET", "https://questdb.com/docs/**", {
@@ -602,7 +603,7 @@ describe("TableDetailsDrawer", () => {
           ({ request }) => !isTitleRequest("openai", request.body),
         )
         expect(request).to.exist
-        const content = JSON.stringify(request.request.body)
+        const content = JSON.stringify(request.request.body.input)
         expect(content).to.contain(TEST_TABLE)
         expect(content).to.contain("WAL suspended")
         expect(content).to.contain("42")
@@ -623,6 +624,8 @@ describe("TableDetailsDrawer", () => {
     })
 
     it("explains the selected table schema and returns to the same table", () => {
+      cy.loadConsoleWithAuth(false, getOpenAIConfiguredSettings())
+      cy.expandTables()
       let ddl
       cy.intercept(
         {

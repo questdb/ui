@@ -1,6 +1,24 @@
-import { formatDistance, formatDuration } from "date-fns"
+import { format, formatDistance, formatDuration, startOfDay } from "date-fns"
 import { fetchUserLocale } from "./fetchUserLocale"
 import { getLocaleFromLanguage } from "./getLocaleFromLanguage"
+
+export function formatNotificationTimestamp(
+  date: Date,
+  language = fetchUserLocale(),
+): string {
+  return format(date, "pppp", { locale: getLocaleFromLanguage(language) })
+}
+
+export function formatResultFreshnessTimestamp(
+  date: Date,
+  now = new Date(),
+  language = fetchUserLocale(),
+): string {
+  const time = formatNotificationTimestamp(date, language)
+  if (date >= startOfDay(now)) return time
+  const day = format(date, "PP", { locale: getLocaleFromLanguage(language) })
+  return `${day} ${time}`
+}
 
 export function formatRelativeTimestamp(timestamp: string | null): string {
   if (!timestamp) return "Never"

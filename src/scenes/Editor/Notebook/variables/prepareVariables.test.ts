@@ -22,7 +22,7 @@ const client = (responses: unknown[]) => ({
       timestamp: -1,
     }),
   ),
-  queryRaw: vi.fn((_sql: string) => ({
+  queryRaw: vi.fn((_sql: string, _options?: { variables?: string }) => ({
     queryId: "q",
     promise: Promise.resolve(responses.shift()),
   })),
@@ -66,7 +66,7 @@ describe("prepareVariables", () => {
     })
     // Then
     expect(quest.queryRaw).toHaveBeenCalledTimes(2)
-    expect(quest.queryRaw.mock.calls[1]?.[0]).toContain("@a := 2")
+    expect(quest.queryRaw.mock.calls[1][1]?.variables).toContain("@a := 2")
     expect(prepared.options.b.options[0].value).toBe("3")
     expect(prepared.errors).toEqual({})
     expect(options).not.toHaveProperty("a")
@@ -176,8 +176,10 @@ describe("prepareVariables", () => {
     })
     // Then
     expect(quest.queryRaw).toHaveBeenCalledTimes(1)
-    expect(quest.queryRaw.mock.calls[0][0]).toContain("@a := 2")
-    expect(quest.queryRaw.mock.calls[0][0]).toContain("@middle := @a + 1")
+    expect(quest.queryRaw.mock.calls[0][1]?.variables).toContain("@a := 2")
+    expect(quest.queryRaw.mock.calls[0][1]?.variables).toContain(
+      "@middle := @a + 1",
+    )
     expect(prepared.options.a).toBe(options.a)
     expect(prepared.options.b.options[0].value).toBe("3")
   })

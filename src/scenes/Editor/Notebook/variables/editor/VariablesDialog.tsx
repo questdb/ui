@@ -1,5 +1,5 @@
 import type { VariableStep as DraftStep } from "../prepareVariables"
-import React, { useMemo, useRef, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import styled from "styled-components"
 import {
   AtIcon,
@@ -91,7 +91,18 @@ const Content = styled(Dialog.Content).attrs({ maxwidth: "104rem" })`
   display: flex;
   flex-direction: column;
   padding-bottom: 0;
+
+  &:focus-visible {
+    outline: none;
+  }
 `
+
+// Focuses the dialog, not its first field. Left on the toolbar button, focus
+// would keep the notebook's shortcuts on the cell behind the dialog.
+const focusContent = (event: Event) => {
+  event.preventDefault()
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+}
 
 const Panes = styled.div`
   display: grid;
@@ -177,6 +188,8 @@ export const VariablesDialog: React.FC = () => {
   )
   const committingRef = useRef(false)
   const prefetchAbortRef = useRef<AbortController | null>(null)
+  // The drafts the Apply in progress is checking.
+  const applyingDraftsRef = useRef<VariableDraft[] | null>(null)
   const draftEditSignaledRef = useRef(false)
 
   const currentLocal = settings.variables ?? []
@@ -433,6 +446,7 @@ export const VariablesDialog: React.FC = () => {
   const runApply = async (task: (signal: AbortSignal) => Promise<void>) => {
     const controller = new AbortController()
     prefetchAbortRef.current = controller
+    applyingDraftsRef.current = drafts
     setProgress("Validating variables...")
     try {
       await task(controller.signal)
@@ -449,10 +463,23 @@ export const VariablesDialog: React.FC = () => {
         )
       }
     } finally {
-      committingRef.current = false
-      setProgress(null)
+      if (prefetchAbortRef.current === controller) {
+        committingRef.current = false
+        applyingDraftsRef.current = null
+        setProgress(null)
+      }
     }
   }
+
+  // An edit made while the Apply is still being checked is checked and applied
+  // in its place, rather than lost when the dialog closes.
+  useEffect(() => {
+    const applying = applyingDraftsRef.current
+    if (applying === null || applying === drafts || committingRef.current)
+      return
+    prefetchAbortRef.current?.abort()
+    void handleApply()
+  }, [drafts])
 
   const handleImport = async () => {
     try {
@@ -471,7 +498,12 @@ export const VariablesDialog: React.FC = () => {
           const index = next.findIndex(
             (d) => d.scope === "notebook" && d.variable.name === name,
           )
-          const variable: NotebookVariable = { name, kind: "expression", value }
+          const variable: NotebookVariable = {
+            name,
+            kind: "expression",
+            value,
+            valueAuthored: true,
+          }
           if (index >= 0) {
             next[index] = { ...next[index], variable }
           } else {
@@ -523,7 +555,7 @@ export const VariablesDialog: React.FC = () => {
         <Content
           data-hook="variables-dialog"
           aria-describedby={undefined}
-          onOpenAutoFocus={(e) => e.preventDefault()}
+          onOpenAutoFocus={focusContent}
         >
           <Dialog.Title>Variables</Dialog.Title>
           <Panes>

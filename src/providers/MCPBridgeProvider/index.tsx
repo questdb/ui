@@ -1,3 +1,7 @@
+import {
+  diagnosticForAgent,
+  READ_DETAILS_WITHHELD,
+} from "../../utils/tools/agentReadPolicy"
 import React, {
   createContext,
   useCallback,
@@ -34,6 +38,7 @@ import {
 import { consumePendingPairFromUrl } from "../../utils/mcp/consumePendingPair"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
+import { mcpNotebookTelemetry } from "../../modules/ConsoleEventTracker/mcpNotebookTelemetry"
 import {
   applyNotebookStateLayoutMode,
   classifyToolResult,
@@ -223,6 +228,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     })
 
     const offToolCall = client.on("toolCall", (call: ToolCallMessage) => {
+      let notebookTelemetry = mcpNotebookTelemetry(call.name, call.arguments)
       const toolEvent = mcpToolCallEvent(call.name)
       if (toolEvent === null) {
         void trackEvent(ConsoleEvent.MCP_UNKNOWN_TOOL, {
@@ -257,15 +263,20 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         return true
       }
+      const readAtStart = dispatchCtxRef.current.permissions.get().read
       void (async () => {
         try {
           const result = await dispatchMCPTool(call, {
             ...dispatchCtxRef.current,
+            onNotebookTelemetry: (payload) => {
+              notebookTelemetry = payload
+            },
             signal: aborter.signal,
           })
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
               void trackEvent(toolEvent, {
+                ...notebookTelemetry,
                 outcome: "aborted",
                 durationMs: Date.now() - startedAt,
               })
@@ -274,6 +285,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (toolEvent) {
             void trackEvent(toolEvent, {
+              ...notebookTelemetry,
               ...classifyToolResult(result),
               durationMs: Date.now() - startedAt,
               ...(call.name === "apply_notebook_state"
@@ -281,17 +293,22 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
                 : {}),
             })
           }
+          const readRevoked =
+            readAtStart && !dispatchCtxRef.current.permissions.get().read
           client.sendToolResult({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: result.content,
-            isError: result.isError ?? false,
+            content: readRevoked
+              ? [{ type: "text", text: READ_DETAILS_WITHHELD }]
+              : result.content,
+            isError: readRevoked || (result.isError ?? false),
           })
         } catch (err) {
           if (sendRevokedErrorIfNeeded()) {
             if (toolEvent) {
               void trackEvent(toolEvent, {
+                ...notebookTelemetry,
                 outcome: "aborted",
                 durationMs: Date.now() - startedAt,
               })
@@ -300,6 +317,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (toolEvent) {
             void trackEvent(toolEvent, {
+              ...notebookTelemetry,
               outcome: "dispatch_error",
               durationMs: Date.now() - startedAt,
             })
@@ -310,7 +328,15 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
             v: EXPECTED_MCP_VERSION,
             type: "tool_result",
             requestId: call.requestId,
-            content: [{ type: "text", text: `dispatch_error: ${message}` }],
+            content: [
+              {
+                type: "text",
+                text: diagnosticForAgent(
+                  readAtStart && dispatchCtxRef.current.permissions.get().read,
+                  `dispatch_error: ${message}`,
+                ),
+              },
+            ],
             isError: true,
           })
         } finally {
@@ -451,9 +477,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [status, notebookOnboarding.mcpEverConnected, updateNotebookOnboarding])
 
-  // Don't flip consentSucceeded inside the timer: React 17 doesn't batch
-  // setStates in setTimeout, and Radix keeps the modal mounted during its
-  // 0.25s exit animation, so a flip would briefly swap success → default.
+  // Don't flip consentSucceeded inside the timer: Radix keeps the modal
+  // mounted during its 0.25s exit animation, so a flip would briefly swap
+  // success → default.
   // A minor mismatch connects fine but must keep the modal open so the user
   // actually reads the upgrade command — never auto-close past it.
   useEffect(() => {

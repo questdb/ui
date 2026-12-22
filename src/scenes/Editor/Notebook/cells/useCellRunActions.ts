@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect } from "react"
 import type { editor } from "monaco-editor"
 import type { NotebookCell } from "../../../../store/notebook"
 import { useNotebookActions, useNotebookBufferId } from "../NotebookProvider"
@@ -20,7 +20,7 @@ import { createRunStatus, type RanStatus } from "../../../../utils/ai/runStatus"
 import { toast } from "../../../../components/Toast"
 import { eventBus } from "../../../../modules/EventBus"
 import { EventType } from "../../../../modules/EventBus/types"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 
 type Options = {
@@ -47,19 +47,16 @@ export const useCellRunActions = ({
   clearHighlight,
 }: Options) => {
   const {
-    runCell,
+    runCellFromEdit,
     validateForDraw,
     setCellMode,
     clearCellResult,
     getCellsSnapshot,
   } = useNotebookActions()
   const bufferIdForEvents = useNotebookBufferId()
+  const trackEvent = useNotebookTelemetry(cell.id)
   const { runWithSelectionMode } = useLocalStorage()
   const isDrawMode = cell.mode === "draw"
-
-  // A run from the Run toggle spins the Run segment; a run from the refresh
-  // button spins the refresh button instead.
-  const firstRunRef = useRef(false)
 
   const handleDrawClick = useCallback(async (): Promise<void> => {
     if (isRunning) return
@@ -74,14 +71,18 @@ export const useCellRunActions = ({
       })
       return
     }
-    // A draw from an empty cell is its first run: the gate's validation is
-    // the phase the Stop button can end.
-    firstRunRef.current = cell.result == null
     signalUserEdit(bufferIdForEvents)
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+      phase: "requested",
+      trigger: "manual",
+    })
     const gate = await validateForDraw(cell.id)
     if (!gate.granted) {
       if (gate.reason !== undefined) {
-        void trackEvent(ConsoleEvent.NOTEBOOK_DRAW_REFUSED)
+        void trackEvent(ConsoleEvent.NOTEBOOK_DRAW_REFUSED, {
+          outcome: "denied",
+          trigger: "manual",
+        })
         toast.error(gate.reason)
       }
       return
@@ -94,8 +95,8 @@ export const useCellRunActions = ({
       mode: "draw",
     })
   }, [
+    trackEvent,
     cell.id,
-    cell.result,
     isRunning,
     isDrawMode,
     setCellMode,
@@ -112,15 +113,19 @@ export const useCellRunActions = ({
     clearHighlight()
     if (resolution.kind === "no-query") return "no-query"
 
-    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN)
-    void runCell(cell.id, resolution.sql).then(({ ok }) => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
+      phase: "requested",
+      trigger: "manual",
+    })
+    void runCellFromEdit(cell.id, resolution.sql).then(({ ok }) => {
       if (runWithSelectionMode === "partial") applyHighlight(ok)
     })
     return "run"
   }, [
+    trackEvent,
     runWithSelectionMode,
     cell.id,
-    runCell,
+    runCellFromEdit,
     editorRef,
     applyHighlight,
     clearHighlight,
@@ -128,7 +133,6 @@ export const useCellRunActions = ({
 
   const emitRanEvent = useCallback(
     (status: RanStatus) => {
-      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN)
       emitUserAction({
         kind: "user_ran_cell",
         bufferId: bufferIdForEvents,
@@ -140,17 +144,22 @@ export const useCellRunActions = ({
   )
 
   const handleRunAll = useCallback(async () => {
+    void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
+      phase: "requested",
+      trigger: "manual",
+    })
     if (editorRef.current) clearHighlight()
 
     const priorResult =
       getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
-    const outcome = await runCell(cell.id)
+    const outcome = await runCellFromEdit(cell.id)
     const freshResult =
       getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
     emitRanEvent(createRunStatus(priorResult, freshResult, outcome))
   }, [
+    trackEvent,
     cell.id,
-    runCell,
+    runCellFromEdit,
     editorRef,
     clearHighlight,
     emitRanEvent,
@@ -182,7 +191,11 @@ export const useCellRunActions = ({
       clearHighlight()
       const priorResult =
         getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
-      void runCell(cell.id, normalizeQueryText(sql)).then((outcome) => {
+      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
+        phase: "requested",
+        trigger: "manual",
+      })
+      void runCellFromEdit(cell.id, normalizeQueryText(sql)).then((outcome) => {
         const freshResult =
           getCellsSnapshot().find((c) => c.id === cell.id)?.result ?? null
         emitRanEvent(createRunStatus(priorResult, freshResult, outcome))
@@ -190,10 +203,11 @@ export const useCellRunActions = ({
       return true
     },
     [
+      trackEvent,
       cell.id,
       cell.value,
       cell.result,
-      runCell,
+      runCellFromEdit,
       tryRunSelection,
       editorRef,
       clearHighlight,
@@ -213,16 +227,15 @@ export const useCellRunActions = ({
       // seq now makes a stale-read apply fail instead of cancelling the run.
       signalUserEdit(bufferIdForEvents)
       if (plan.kind === "chart") {
-        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW)
-        firstRunRef.current = false
+        void trackEvent(ConsoleEvent.NOTEBOOK_CELL_DRAW, {
+          phase: "requested",
+          trigger: "manual",
+        })
         eventBus.publish(EventType.NOTEBOOK_CELL_REFRESH_CHART, {
           cellId: cell.id,
         })
         return
       }
-      // A gesture during a run never starts a first run: the running frame
-      // already replaced the empty result, and the run in flight keeps Stop.
-      if (!isRunning) firstRunRef.current = cell.result == null
       if (request.kind === "all") {
         void handleRunAll()
         return
@@ -230,10 +243,9 @@ export const useCellRunActions = ({
       handleRunSingle(request.source)
     },
     [
+      trackEvent,
       cell.id,
       cell.mode,
-      cell.result,
-      isRunning,
       bufferIdForEvents,
       handleRunAll,
       handleRunSingle,
@@ -263,6 +275,10 @@ export const useCellRunActions = ({
       state.classifiedKey === state.queriesKey &&
       state.classifyBlock === null
     if (engineRefreshable) {
+      void trackEvent(ConsoleEvent.NOTEBOOK_CELL_RUN, {
+        phase: "requested",
+        trigger: "manual",
+      })
       signalUserEdit(bufferIdForEvents)
       void cellRefresh.refresh(cell.id).then(() => {
         const settled = cellRefresh.getState(cell.id)
@@ -276,6 +292,7 @@ export const useCellRunActions = ({
     }
     runResolved({ kind: "all" })
   }, [
+    trackEvent,
     cell.id,
     cell.mode,
     cell.result,
@@ -284,10 +301,6 @@ export const useCellRunActions = ({
     emitRanEvent,
     runResolved,
   ])
-
-  useEffect(() => {
-    if (!isRunning) firstRunRef.current = false
-  }, [isRunning])
 
   // The toolbar's "View table" / "Refresh now" (grid) drive a run, and
   // "View chart" enters draw mode — both routed here so they reuse the same
@@ -309,13 +322,10 @@ export const useCellRunActions = ({
     }
   }, [cell.id, refreshRun, handleDrawClick])
 
-  const isGridLoading = isRunning && firstRunRef.current
-
   return {
     runAll,
     runSingleFromEditor,
     runSingleFromResult,
     handleDrawClick,
-    isGridLoading,
   }
 }

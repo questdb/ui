@@ -11,7 +11,10 @@ import type {
 
 type RawRecord = Record<string, unknown>
 
-type VariableBase = Pick<NotebookVariable, "name" | "label" | "description">
+type VariableBase = Pick<
+  NotebookVariable,
+  "name" | "label" | "description" | "valueAuthored"
+>
 
 const LIST_SORTS: ListSort[] = [
   "none",
@@ -33,6 +36,7 @@ const readBase = (raw: RawRecord): VariableBase | null => {
     name: raw.name,
     label: optionalString(raw.label),
     description: optionalString(raw.description),
+    ...(raw.valueAuthored === true ? { valueAuthored: true as const } : {}),
   }
 }
 

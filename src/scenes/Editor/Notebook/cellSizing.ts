@@ -1,3 +1,5 @@
+import { isNodeVisual } from "./CellChart/categoryColors"
+import { isHierarchyVisual } from "./visuals/visualCatalog"
 import type {
   AgentCellView,
   CellMode,
@@ -43,7 +45,7 @@ export const CELL_BASE_CHROME_PX = 44
 
 // The in-flow editor/result divider (the split ResizeHandle's $doubleView
 // variant) — rendered only when the editor and a bottom slot are both visible.
-const SPLIT_HANDLE_PX = 6
+export const SPLIT_HANDLE_PX = 6
 
 // Monaco's reported content height for an empty editor (one line + padding).
 // The editor auto-grows with content up to the shared pane ceiling and scrolls
@@ -77,9 +79,9 @@ export const DEFAULT_CHART_BOTTOM_HEIGHT = 350
 
 export const MIN_BOTTOM_HEIGHT_PX = 100
 // ECharts reserves roughly 96-126 px for axes, labels, and the zoom control.
-// A 100 px chart pane is structurally valid but leaves no useful plot. Keep
-// table results at the historical minimum while giving charts a visual floor.
-const MIN_CHART_HEIGHT_PX = 296
+// Keep a visual floor for presets. Components and custom options can use
+// the ordinary pane minimum because their layouts vary.
+const MIN_PRESET_CHART_HEIGHT_PX = 296
 // One ceiling for every pane: it only stops nonsense such as multi-million
 // pixel agent writes or an editor auto-grown to a hundred thousand lines.
 export const MAX_PANE_HEIGHT_PX = 2400
@@ -88,7 +90,9 @@ export const clampPaneHeight = (minimum: number, px: number): number =>
   Math.min(MAX_PANE_HEIGHT_PX, Math.max(minimum, px))
 
 export const minBottomHeightFor = (cell: NotebookCell): number =>
-  cell.mode === "draw" ? MIN_CHART_HEIGHT_PX : MIN_BOTTOM_HEIGHT_PX
+  cell.mode === "draw" && !cell.chartConfig?.visual && !cell.chartConfig?.custom
+    ? MIN_PRESET_CHART_HEIGHT_PX
+    : MIN_BOTTOM_HEIGHT_PX
 
 // Before pane views, a maximized cell showed its result pane at editor +
 // result height. Runs once, when a read infers the pane view from the legacy
@@ -219,6 +223,7 @@ export const discardCellResult = (cell: NotebookCell): NotebookCell => {
     ...(cell.bottomResized ? {} : { bottomHeight: undefined }),
   }
   delete next.mode
+  delete next.reserveResultPane
   return next
 }
 
@@ -301,7 +306,7 @@ export const releaseCellResultPatch = (
   lastRunError: carriedRunError(cell),
   ...(cell.mode !== "draw" && cell.bottomHeight == null && cell.result != null
     ? {
-        bottomHeight: computeResultBottomHeight(cell.result, cell.value),
+        bottomHeight: resultBottomHeightFor(cell, cell.result),
       }
     : {}),
 })
@@ -375,6 +380,14 @@ export const computeResultBottomHeight = (
   )
 }
 
+export const resultBottomHeightFor = (
+  cell: Pick<NotebookCell, "value" | "reserveResultPane">,
+  result: CellResult | null | undefined,
+): number =>
+  cell.reserveResultPane
+    ? RESERVED_RESULT_BOTTOM_HEIGHT
+    : computeResultBottomHeight(result, cell.value)
+
 // Returns the appropriate default bottom-slot height for a cell, based on
 // what the bottom slot will contain. Used as the render-time fallback when
 // cell.bottomHeight is undefined (first paint of a freshly-loaded cell).
@@ -382,13 +395,16 @@ export const computeResultBottomHeight = (
 const defaultBottomHeightFor = (cell: NotebookCell): number =>
   cell.mode === "draw"
     ? DEFAULT_CHART_BOTTOM_HEIGHT
-    : computeResultBottomHeight(cell.result, cell.value)
+    : resultBottomHeightFor(cell, cell.result)
 
 // True iff this cell has a result slot. Visibility determines whether the
 // editor allocation is added alongside that slot.
 export const isDoubleView = (cell: NotebookCell): boolean => {
-  if (cell.mode === "draw") return true
-  return cell.result != null
+  return (
+    cell.mode === "draw" ||
+    cell.result != null ||
+    cell.reserveResultPane === true
+  )
 }
 
 export type CellPaneLayout = "editor" | "split" | "result"
@@ -396,11 +412,9 @@ export type CellPaneLayout = "editor" | "split" | "result"
 const storedCellPaneView = (cell: NotebookCell): CellPaneView =>
   isCellPaneView(cell.paneView) ? cell.paneView : "editor_result"
 
-// A run outcome is anything view:"editor" would discard: an in-memory result,
-// a carried run status (result on disk only), or draw mode itself.
+// view:"editor" can discard a visible pane or a result stored only on disk.
 export const cellHasRunOutcome = (cell: NotebookCell): boolean =>
-  cell.mode === "draw" ||
-  cell.result != null ||
+  isDoubleView(cell) ||
   (cell.lastRunStatus != null && cell.lastRunStatus !== "none")
 
 export type AgentCellPresentation = {
@@ -422,6 +436,7 @@ export const agentCellPresentation = (
       : cellHasRunOutcome(cell) &&
           !(
             cell.mode !== "draw" &&
+            !cell.reserveResultPane &&
             cell.result == null &&
             resultStatus === "missing"
           )
@@ -439,13 +454,24 @@ export const agentCellPresentation = (
   }
 }
 
+/** Stored presentation only. An agent without Read cannot observe a result pane. */
+export const configuredAgentCellPresentation = (
+  cell: NotebookCell,
+): AgentCellPresentation => {
+  if (cell.type === "markdown") return { view: null, mode: null }
+  if (cell.mode === "draw" || cell.paneView) {
+    return { view: storedCellPaneView(cell), mode: cell.mode ?? "run" }
+  }
+  return { view: null, mode: cell.mode ?? null }
+}
+
 export const hasExplicitModeForEditor = (
   mode: CellMode | null | undefined,
   view: AgentCellView | null | undefined,
 ): boolean => view === "editor" && mode != null
 
-// A cell without a result shows the editor until one exists; that never
-// rewrites its stored view.
+// A result pane becomes visible when it is allocated by the layout or a
+// result is available, without rewriting the stored view.
 export const resolveCellPaneLayout = (
   cell: NotebookCell,
   expectingResult: boolean,
@@ -453,6 +479,11 @@ export const resolveCellPaneLayout = (
   if (!isDoubleView(cell) && !expectingResult) return "editor"
   return storedCellPaneView(cell) === "result" ? "result" : "split"
 }
+
+// The result pane shows a table, a chart, or the place a stored result keeps
+// while it loads or after it failed to load. The user can close each of them.
+export const hasResultPane = (paneLayout: CellPaneLayout): boolean =>
+  paneLayout !== "editor"
 
 // bottomHeight seeding when a cell flips between run and draw. A user-resized
 // bottom slot is never overridden.
@@ -466,7 +497,7 @@ export const cellModeChangePatch = (
       mode === "draw"
         ? DEFAULT_CHART_BOTTOM_HEIGHT
         : cell.result
-          ? computeResultBottomHeight(cell.result, cell.value)
+          ? resultBottomHeightFor(cell, cell.result)
           : undefined,
   }
 }
@@ -476,7 +507,53 @@ export const mergeCellChartConfig = (
   patch: Partial<ChartConfig>,
 ): ChartConfig => {
   const base: ChartConfig = cell.chartConfig ?? { xColumn: null, queries: [] }
-  return { ...base, ...patch }
+  const merged = { ...base, ...patch }
+  if (patch.queries) {
+    merged.queries = patch.queries.map((query, slot) => {
+      const pins = base.queries[slot]?.categoryColors
+      return query && pins && !Object.hasOwn(query, "categoryColors")
+        ? { ...query, categoryColors: pins }
+        : query
+    })
+  }
+  const previous = base.visual
+  const visual = patch.visual
+  if (
+    previous &&
+    visual &&
+    (previous.type === visual.type ||
+      (isNodeVisual(previous.type) && isNodeVisual(visual.type)) ||
+      (isHierarchyVisual(previous.type) && isHierarchyVisual(visual.type)))
+  ) {
+    merged.visual = {
+      ...(previous.categoryColors?.length && {
+        categoryColors: previous.categoryColors,
+      }),
+      ...(previous.barColors?.length && { barColors: previous.barColors }),
+      ...(previous.baseColor && { baseColor: previous.baseColor }),
+      ...visual,
+    }
+  }
+  if (
+    merged.visual &&
+    Object.hasOwn(merged.visual, "baseColor") &&
+    merged.visual.baseColor === undefined
+  ) {
+    const { baseColor: _cleared, ...rest } = merged.visual
+    merged.visual = rest
+  }
+  const clearedVisual =
+    (base.visual !== undefined && Object.hasOwn(patch, "visual")) ||
+    (base.custom !== undefined && Object.hasOwn(patch, "custom"))
+  if (
+    (clearedVisual || merged.references !== undefined) &&
+    !merged.visual &&
+    !merged.custom &&
+    merged.queries.length === 0
+  ) {
+    merged.queries = getQueriesFromText(cell.value).map(() => null)
+  }
+  return merged
 }
 
 export const patchCellRunResult = (
@@ -492,7 +569,7 @@ export const patchCellRunResult = (
       cell.mode !== "draw" &&
       cell.type !== "markdown"
     ) {
-      next.bottomHeight = computeResultBottomHeight(result, cell.value)
+      next.bottomHeight = resultBottomHeightFor(cell, result)
     }
     return next
   })
@@ -557,17 +634,19 @@ export const computeCellHeights = (
 ): { topHeight: number; bottomHeight: number } => {
   const topHeight =
     opts.liveTopHeight ?? cell.topHeight ?? minTopHeightFor(cell)
+  // Older comparison notebooks could store a zero before any results ran.
+  const storedBottomHeight = cell.bottomHeight || undefined
   const resolvedBottomHeight = isDoubleView(cell)
     ? (opts.liveBottomHeight ??
-      cell.bottomHeight ??
+      storedBottomHeight ??
       defaultBottomHeightFor(cell))
     : opts.expectingResult === true
       ? (opts.liveBottomHeight ??
-        cell.bottomHeight ??
+        storedBottomHeight ??
         RESERVED_RESULT_BOTTOM_HEIGHT)
       : 0
-  // A visible bottom slot never renders below its pane floor (296 chart /
-  // 100 result): a bare notification sits in a 100px pane rather than a
+  // A visible bottom slot never renders below its pane floor: a bare
+  // notification sits in a 100px pane rather than a
   // 44px sliver, so the rendered height, the resize bounds, and the save
   // path all share one minimum.
   const bottomHeight =
@@ -582,6 +661,20 @@ export const computeCellHeights = (
 export const NOTEBOOK_GRID_COLS = 12
 export const NOTEBOOK_GRID_ROW_HEIGHT = 10
 export const NOTEBOOK_GRID_MARGIN_Y = 20
+// Preview tightens the gaps but keeps Edit's row pitch. SQL cells grow into
+// the gap they give up, while auto-sized Markdown uses its own content height.
+export const NOTEBOOK_PREVIEW_GRID_GAP = 8
+export const NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT =
+  NOTEBOOK_GRID_ROW_HEIGHT + NOTEBOOK_GRID_MARGIN_Y - NOTEBOOK_PREVIEW_GRID_GAP
+
+export const previewMarkdownGridRows = (contentHeight: number): number => {
+  // Only the top and bottom border remain. Preview has no drag header.
+  const cardHeight = Math.min(contentHeight, MAX_PANE_HEIGHT_PX) + 2
+  return Math.ceil(
+    (cardHeight + NOTEBOOK_PREVIEW_GRID_GAP) /
+      (NOTEBOOK_PREVIEW_GRID_ROW_HEIGHT + NOTEBOOK_PREVIEW_GRID_GAP),
+  )
+}
 
 export const cellGridBoundsError = (pos: {
   x: number

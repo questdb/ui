@@ -1,9 +1,10 @@
 import { tokenize } from "@questdb/sql-parser"
 import type { DeclareEntry, NotebookVariable } from "../../../../store/notebook"
+import { maskParserBlockComments } from "../../../../utils/parserSql"
 
 export const findVariableReferences = (sql: string): Set<string> => {
   const names = new Set<string>()
-  for (const token of tokenize(sql).tokens) {
+  for (const token of tokenize(maskParserBlockComments(sql)).tokens) {
     if (token.tokenType.name === "VariableReference") {
       names.add(token.image.slice(1).toLowerCase())
     }

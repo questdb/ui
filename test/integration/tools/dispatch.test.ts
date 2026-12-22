@@ -1,7 +1,6 @@
 import "../../../src/test/stubBrowserGlobals"
 import { describe, expect, it, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
-import { executeTool } from "../../../src/utils/ai/shared"
 import type {
   ModelToolsClient,
   StatusCallback,
@@ -120,62 +119,45 @@ describe("dispatchTool run_query after the session ends", () => {
   )
 })
 
-const toolSurfaces = [
-  {
-    name: "dispatchTool",
-    run: (client: ModelToolsClient) =>
-      dispatchTool(
-        "get_table_details",
-        { table_name: "trades" },
-        client,
-        ignoreStatus,
-        ALL_GRANTED,
-        dqlValidator,
-      ),
-  },
-  {
-    name: "executeTool",
-    run: (client: ModelToolsClient) =>
-      executeTool(
-        "get_table_details",
-        { table_name: "trades" },
-        client,
-        ignoreStatus,
-      ),
-  },
-]
+const tableDetails = (client: ModelToolsClient) =>
+  dispatchTool(
+    "get_table_details",
+    { table_name: "trades" },
+    client,
+    ignoreStatus,
+    ALL_GRANTED,
+    dqlValidator,
+  )
 
-for (const surface of toolSurfaces) {
-  describe(`${surface.name} get_table_details`, () => {
-    it("should serialize bigint catalog counters as decimal strings", async () => {
-      // Given a table whose catalog LONGs arrived as bigint
-      const client = clientReturning(tableWithBigIntCounters())
+describe("get_table_details", () => {
+  it("should serialize bigint catalog counters as decimal strings", async () => {
+    // Given a table whose catalog LONGs arrived as bigint
+    const client = clientReturning(tableWithBigIntCounters())
 
-      // When the model asks for its details
-      const result = await surface.run(client)
+    // When the model asks for its details
+    const result = await tableDetails(client)
 
-      // Then the tool answers with JSON that keeps every digit
-      expect(result.is_error).toBeFalsy()
-      expect(JSON.parse(result.content)).toMatchObject({
-        table_name: "trades",
-        table_row_count: "9007199254740993",
-        o3MaxLag: "300000",
-        table_txn: "42",
-      })
-    })
-
-    it("should report an error when the table has no details", async () => {
-      // Given a table the catalog does not know
-      const client = clientReturning(null)
-
-      // When the model asks for its details
-      const result = await surface.run(client)
-
-      // Then the tool reports the miss instead of an empty result
-      expect(result).toEqual({
-        content: "Table details not found",
-        is_error: true,
-      })
+    // Then the tool answers with JSON that keeps every digit
+    expect(result.is_error).toBeFalsy()
+    expect(JSON.parse(result.content)).toMatchObject({
+      table_name: "trades",
+      table_row_count: "9007199254740993",
+      o3MaxLag: "300000",
+      table_txn: "42",
     })
   })
-}
+
+  it("should report an error when the table has no details", async () => {
+    // Given a table the catalog does not know
+    const client = clientReturning(null)
+
+    // When the model asks for its details
+    const result = await tableDetails(client)
+
+    // Then the tool reports the miss instead of an empty result
+    expect(result).toEqual({
+      content: "Table details not found",
+      is_error: true,
+    })
+  })
+})

@@ -14,7 +14,9 @@ export const TextForm = ({ variable, onChange }: Props) => (
       value={variable.value}
       autoComplete="off"
       spellCheck={false}
-      onChange={(e) => onChange({ ...variable, value: e.target.value })}
+      onChange={(e) =>
+        onChange({ ...variable, value: e.target.value, valueAuthored: true })
+      }
       data-hook="variable-text-value"
     />
   </Field>

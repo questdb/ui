@@ -15,6 +15,7 @@ export const buttonVariants = [
   "ghost",
   "danger",
   "dangerGhost",
+  "dangerQuiet",
   "success",
   "warning",
   "gradient",
@@ -89,9 +90,26 @@ const themes: {
       color: "contentSecondary",
     },
     hover: {
-      background: "surfaceRaised",
+      background: "interactionHover",
       border: "transparent",
       color: "contentPrimary",
+    },
+    disabled: {
+      background: "transparent",
+      border: "transparent",
+      color: "contentDisabled",
+    },
+  },
+  dangerQuiet: {
+    normal: {
+      background: "transparent",
+      border: "transparent",
+      color: "contentSecondary",
+    },
+    hover: {
+      background: "statusDangerSurfaceHover",
+      border: "transparent",
+      color: "statusDangerSubtle",
     },
     disabled: {
       background: "transparent",
@@ -197,12 +215,10 @@ export const makeButtonVariant = (variant: ButtonVariant) => {
     }
 
     &&:hover:not(:disabled):not([aria-disabled="true"]) {
-      background: ${({ theme: t }) =>
-        variant === "ghost" && t.mode === "light"
-          ? t.color.interactionHover
-          : t.color[theme.hover.background]};
+      background: ${({ theme: t }) => t.color[theme.hover.background]};
       color: ${({ theme: t }) =>
-        variant === "dangerGhost" && t.mode === "dark"
+        (variant === "dangerGhost" || variant === "dangerQuiet") &&
+        t.mode === "dark"
           ? t.color.statusDanger
           : t.color[theme.hover.color]};
       border-color: ${getColor(theme.hover.border)};

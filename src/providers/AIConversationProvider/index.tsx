@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useEffect,
   useRef,
+  type SetStateAction,
 } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
@@ -18,7 +19,11 @@ import type {
   AIConversation,
   UserActionDigest,
 } from "./types"
-import { applyUserActionToDigest, createEmptyDigest } from "./userActionDigest"
+import {
+  applyUserActionToDigest,
+  createEmptyDigest,
+  routesUserAction,
+} from "./userActionDigest"
 import {
   on as onUserAction,
   type UserActionEvent,
@@ -38,11 +43,13 @@ import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { projectConversationTurns } from "../../utils/ai/turnView"
 import { toast } from "../../components/Toast"
+import { toastScriptRunning } from "../EditorProvider/scriptRunningToast"
+import { planSuggestionApply, suggestionTabOf } from "./suggestionTarget"
 
 export type AcceptSuggestionParams = {
   conversationId: ConversationId
   messageId: string
-  skipDefaultMessage?: boolean
+  reapply?: boolean
 }
 
 type AIConversationContextType = {
@@ -126,12 +133,18 @@ type AIConversationContextType = {
     isGeneratedByAI?: boolean,
   ) => Promise<void>
 
-  acceptSuggestion: (params: AcceptSuggestionParams) => Promise<void>
+  // Resolves whether the suggestion was applied. While a script runs, one for
+  // an open tab is not: it waits until the script ends.
+  acceptSuggestion: (params: AcceptSuggestionParams) => Promise<boolean>
   rejectSuggestion: (
     conversationId: ConversationId,
     messageId: string,
   ) => Promise<void>
   persistMessages: (conversationId: ConversationId) => Promise<void>
+  persistFirstNotebookMessage: (
+    conversationId: ConversationId,
+    message: ConversationMessage,
+  ) => Promise<boolean>
   getLastRoundMessages: (conversationId: ConversationId) => Promise<{
     lastUserMessage?: ConversationMessage
     lastAssistantMessage?: ConversationMessage
@@ -218,7 +231,7 @@ export const AIConversationProvider: React.FC<{
       "user-action",
       (evt: UserActionEvent) => {
         for (const meta of conversationMetasRef.current.values()) {
-          if (meta.notebookBufferId !== evt.bufferId) continue
+          if (!routesUserAction(meta, evt)) continue
           let digest = userActionDigestsRef.current.get(meta.id)
           if (!digest) {
             digest = createEmptyDigest()
@@ -231,14 +244,37 @@ export const AIConversationProvider: React.FC<{
     return cleanupUserActionListener
   }, [])
 
-  const [activeConversationMessages, setActiveConversationMessages] = useState<
-    ConversationMessage[]
-  >([])
+  const [activeConversationMessages, setActiveConversationMessagesState] =
+    useState<ConversationMessage[]>([])
 
+  // Flows persist the messages right after updating them, before React has
+  // rendered the update, so the ref advances with every update itself.
   const activeConversationMessagesRef = useRef<ConversationMessage[]>([])
-  useEffect(() => {
-    activeConversationMessagesRef.current = activeConversationMessages
-  }, [activeConversationMessages])
+  const setActiveConversationMessages = useCallback(
+    (update: SetStateAction<ConversationMessage[]>) => {
+      const next =
+        typeof update === "function"
+          ? update(activeConversationMessagesRef.current)
+          : update
+      activeConversationMessagesRef.current = next
+      setActiveConversationMessagesState(next)
+    },
+    [],
+  )
+  // The conversation the messages belong to. It changes together with the
+  // messages, so a flow still finishing in another chat never saves the
+  // messages of the chat the user has switched to.
+  const activeMessagesConversationIdRef = useRef<ConversationId | null>(null)
+  const showConversationMessages = useCallback(
+    (
+      conversationId: ConversationId | null,
+      messages: ConversationMessage[],
+    ) => {
+      activeMessagesConversationIdRef.current = conversationId
+      setActiveConversationMessages(messages)
+    },
+    [setActiveConversationMessages],
+  )
   const renamedChatsRef = useRef<Set<ConversationId>>(new Set())
 
   const [isLoadingMessages, setIsLoadingMessages] = useState(false)
@@ -255,16 +291,11 @@ export const AIConversationProvider: React.FC<{
 
   const activeConversationId = chatWindowState.activeConversationId
 
-  const activeConversationIdRef = useRef(activeConversationId)
-  useEffect(() => {
-    activeConversationIdRef.current = activeConversationId
-  }, [activeConversationId])
-
   const isOpeningChatWindowRef = useRef(false)
 
   const persistMessages = useCallback(
     async (conversationId: ConversationId, updateTimestamp: boolean = true) => {
-      if (conversationId !== activeConversationIdRef.current) {
+      if (conversationId !== activeMessagesConversationIdRef.current) {
         return
       }
       try {
@@ -276,6 +307,26 @@ export const AIConversationProvider: React.FC<{
       } catch (e) {
         console.error("Failed to persist messages:", e)
         toast.error("Failed to save conversation")
+      }
+    },
+    [],
+  )
+
+  const persistFirstNotebookMessage = useCallback(
+    async (conversationId: ConversationId, message: ConversationMessage) => {
+      if (conversationId !== activeMessagesConversationIdRef.current)
+        return false
+      try {
+        const saved = await aiConversationStore.saveFirstNotebookMessage(
+          conversationId,
+          message,
+        )
+        return (
+          saved && conversationId === activeMessagesConversationIdRef.current
+        )
+      } catch {
+        toast.error("Failed to save conversation")
+        return false
       }
     },
     [],
@@ -676,6 +727,7 @@ export const AIConversationProvider: React.FC<{
       const rejectionMessage: ConversationMessage = {
         id: crypto.randomUUID(),
         role: "user",
+        readAccess: latestMessage.readAccess,
         content: `User rejected your latest change. Please use the previous version as the base for future modifications.`,
         timestamp: Date.now(),
         hideFromUI: true,
@@ -710,7 +762,9 @@ export const AIConversationProvider: React.FC<{
         if (prevId && prevId !== conversationId) {
           const prevMeta = conversationMetas.get(prevId)
           if (prevMeta && activeConversationMessagesRef.current.length === 0) {
-            await aiConversationStore.deleteConversation(prevId)
+            await aiConversationStore.deleteConversation(prevId, {
+              onlyIfEmpty: true,
+            })
           } else {
             await persistMessages(prevId, false)
           }
@@ -723,16 +777,16 @@ export const AIConversationProvider: React.FC<{
         }
 
         if (!activeConversationId) {
-          setActiveConversationMessages([])
+          showConversationMessages(null, [])
         }
 
         if (loadMessages && conversationId !== prevId) {
           setIsLoadingMessages(true)
           const msgs = await aiConversationStore.getMessages(conversationId)
-          setActiveConversationMessages(msgs)
+          showConversationMessages(conversationId, msgs)
           setIsLoadingMessages(false)
         } else if (!loadMessages) {
-          setActiveConversationMessages([])
+          showConversationMessages(conversationId, [])
         }
 
         setChatWindowState((prev) => ({
@@ -748,7 +802,13 @@ export const AIConversationProvider: React.FC<{
         setIsLoadingMessages(false)
       }
     },
-    [activeSidebar, chatWindowState, conversationMetas, persistMessages],
+    [
+      activeSidebar,
+      chatWindowState,
+      conversationMetas,
+      persistMessages,
+      showConversationMessages,
+    ],
   )
 
   const closeChatWindow = useCallback(() => {
@@ -758,6 +818,7 @@ export const AIConversationProvider: React.FC<{
       if (activeConversationMessagesRef.current.length === 0) {
         void aiConversationStore.deleteConversation(
           chatWindowState.activeConversationId,
+          { onlyIfEmpty: true },
         )
       }
     }
@@ -879,9 +940,9 @@ export const AIConversationProvider: React.FC<{
       if (activeConversationId === conversationId) {
         if (fallbackId) {
           const msgs = await aiConversationStore.getMessages(fallbackId)
-          setActiveConversationMessages(msgs)
+          showConversationMessages(fallbackId, msgs)
         } else {
-          setActiveConversationMessages([])
+          showConversationMessages(null, [])
         }
       }
 
@@ -896,34 +957,38 @@ export const AIConversationProvider: React.FC<{
         return Object.keys(updates).length > 0 ? { ...prev, ...updates } : prev
       })
     },
-    [activeConversationId, conversationMetas],
+    [activeConversationId, conversationMetas, showConversationMessages],
   )
 
   const {
     editorRef,
     buffers,
     activeBuffer,
-    setActiveBuffer,
+    // Read after an await: a script can start while an accept waits, before
+    // React renders tabsDisabled.
+    getTabsDisabled,
+    showBufferForAI,
     addBuffer,
     closePreviewBuffer,
     applyAISQLChange,
   } = useEditor()
 
+  // Resolves whether the suggestion is now in the tab on screen.
   const applyChangesToActiveTab = useCallback(
     async (
       conversationId: ConversationId,
       normalizedSQL: string,
       messageId: string,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const result = applyAISQLChange({
         newSQL: normalizedSQL,
         queryKey: meta.queryKey ?? undefined,
       })
 
-      if (!result.success || !result.finalQueryKey) return
+      if (!result.success || !result.finalQueryKey) return false
 
       await acceptSuggestionChanges(conversationId, messageId, {
         queryKey: result.finalQueryKey,
@@ -946,66 +1011,72 @@ export const AIConversationProvider: React.FC<{
           updatedAt: Date.now(),
         })
       }
+      return true
     },
     [conversationMetas, acceptSuggestionChanges],
   )
 
+  // Resolves whether the suggestion is now in a new tab.
   const applyChangesToNewTab = useCallback(
     async (
       conversationId: ConversationId,
       normalizedSQL: string,
       messageId: string,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const sqlWithSemicolon = normalizeSql(normalizedSQL)
       const newBuffer = await addBuffer({
         value: sqlWithSemicolon,
       })
-      if (!newBuffer) return
-
-      await new Promise((resolve) => setTimeout(resolve, 200))
-
-      if (!editorRef.current) return
-
-      const model = editorRef.current.getModel()
-      if (!model) return
+      if (!newBuffer) return false
 
       const queryStartOffset = 0
       const normalizedQuery = normalizeQueryText(normalizedSQL)
-      const queryEndOffset = normalizedQuery.length
 
-      const startPosition = model.getPositionAt(queryStartOffset)
-      const endPosition = model.getPositionAt(queryEndOffset)
+      // While a script runs, addBuffer opens the tab in the background and
+      // the editor keeps showing the script, which must not be highlighted,
+      // also when the script starts while the new tab settles.
+      if (await showBufferForAI(newBuffer.id as number, 200)) {
+        if (!editorRef.current) return true
 
-      const highlightRange = {
-        startLineNumber: startPosition.lineNumber,
-        startColumn: startPosition.column,
-        endLineNumber: endPosition.lineNumber,
-        endColumn: endPosition.column,
-      }
+        const model = editorRef.current.getModel()
+        if (!model) return true
 
-      const decorationId = model.deltaDecorations(
-        [],
-        [
-          {
-            range: highlightRange,
-            options: {
-              isWholeLine: false,
-              className: "aiQueryHighlight",
-            },
-          },
-        ],
-      )
+        const queryEndOffset = normalizedQuery.length
 
-      editorRef.current.revealPositionNearTop(startPosition)
+        const startPosition = model.getPositionAt(queryStartOffset)
+        const endPosition = model.getPositionAt(queryEndOffset)
 
-      setTimeout(() => {
-        if (!model.isDisposed()) {
-          model.deltaDecorations(decorationId, [])
+        const highlightRange = {
+          startLineNumber: startPosition.lineNumber,
+          startColumn: startPosition.column,
+          endLineNumber: endPosition.lineNumber,
+          endColumn: endPosition.column,
         }
-      }, 2000)
+
+        const decorationId = model.deltaDecorations(
+          [],
+          [
+            {
+              range: highlightRange,
+              options: {
+                isWholeLine: false,
+                className: "aiQueryHighlight",
+              },
+            },
+          ],
+        )
+
+        editorRef.current.revealPositionNearTop(startPosition)
+
+        setTimeout(() => {
+          if (!model.isDisposed()) {
+            model.deltaDecorations(decorationId, [])
+          }
+        }, 2000)
+      }
 
       const newQueryKey = createQueryKey(normalizedQuery, queryStartOffset)
       await acceptSuggestionChanges(conversationId, messageId, {
@@ -1030,78 +1101,90 @@ export const AIConversationProvider: React.FC<{
           updatedAt: Date.now(),
         })
       }
+      return true
     },
-    [conversationMetas, addBuffer, acceptSuggestionChanges],
+    [conversationMetas, addBuffer, showBufferForAI, acceptSuggestionChanges],
   )
 
   const acceptSuggestion = useCallback(
-    async (params: AcceptSuggestionParams): Promise<void> => {
-      const { conversationId, messageId, skipDefaultMessage } = params
+    async (params: AcceptSuggestionParams): Promise<boolean> => {
+      const { conversationId, messageId, reapply } = params
 
-      if (activeConversationId !== conversationId) return
+      if (activeConversationId !== conversationId) return false
 
       const meta = conversationMetas.get(conversationId)
-      if (!meta) return
+      if (!meta) return false
 
       const message = activeConversationMessagesRef.current.find(
         (m) => m.id === messageId,
       )
-      if (!message || !message.sql) return
+      if (!message || !message.sql) return false
 
       const normalizedSQL = normalizeSql(message.sql, false)
 
-      await closePreviewBuffer()
+      // The suggestion stays as it is, its preview tab included, for the user
+      // to apply once the script that locks the tabs ends.
+      const waitForScript = () => {
+        toastScriptRunning("Apply the suggestion once it finishes.")
+        return false
+      }
 
       const conversationBufferId = meta.bufferId
-      const buffer = buffers.find((b) => b.id === conversationBufferId)
+      const plan = planSuggestionApply(
+        suggestionTabOf(conversationBufferId, buffers, activeBuffer.id),
+        getTabsDisabled(),
+      )
+      if (plan === "wait_for_script") return waitForScript()
 
-      const bufferStatus =
-        conversationBufferId == null
-          ? ("none" as const)
-          : !buffer
-            ? ("deleted" as const)
-            : buffer.archived
-              ? ("archived" as const)
-              : buffer.id === activeBuffer.id
-                ? ("active" as const)
-                : ("inactive" as const)
+      await closePreviewBuffer()
 
       try {
-        if (bufferStatus === "active") {
-          await applyChangesToActiveTab(
+        let applied = false
+        if (plan === "edit_active_tab") {
+          applied = await applyChangesToActiveTab(
+            conversationId,
+            normalizedSQL,
+            messageId,
+          )
+        } else if (plan === "new_tab") {
+          applied = await applyChangesToNewTab(
             conversationId,
             normalizedSQL,
             messageId,
           )
         } else if (
-          bufferStatus === "deleted" ||
-          bufferStatus === "archived" ||
-          bufferStatus === "none"
+          conversationBufferId != null &&
+          (await showBufferForAI(conversationBufferId))
         ) {
-          await applyChangesToNewTab(conversationId, normalizedSQL, messageId)
-        } else if (bufferStatus === "inactive" && buffer) {
-          await setActiveBuffer(buffer)
-          await new Promise((resolve) => setTimeout(resolve, 100))
-          await applyChangesToActiveTab(
+          applied = await applyChangesToActiveTab(
             conversationId,
             normalizedSQL,
             messageId,
           )
         }
-
-        if (!skipDefaultMessage) {
-          addMessage({
-            id: crypto.randomUUID(),
-            role: "user" as const,
-            content: `User accepted your SQL change. Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
-            timestamp: Date.now(),
-            hideFromUI: true,
-          })
+        if (!applied) {
+          // A script started before the chat's tab could be edited.
+          const editsOpenTab = plan !== "new_tab"
+          return editsOpenTab && getTabsDisabled() ? waitForScript() : false
         }
 
+        const decision = reapply
+          ? "User replaced query with one of your previous suggestions."
+          : "User accepted your SQL change."
+        addMessage({
+          id: crypto.randomUUID(),
+          role: "user",
+          readAccess: message.readAccess,
+          content: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL.replaceAll(/\s+/g, " ").trim()}\n\`\`\``,
+          timestamp: Date.now(),
+          hideFromUI: true,
+        })
+
         await persistMessages(conversationId)
+        return true
       } catch (error) {
         console.error("Error applying changes:", error)
+        return false
       }
     },
     [
@@ -1109,7 +1192,8 @@ export const AIConversationProvider: React.FC<{
       conversationMetas,
       buffers,
       activeBuffer.id,
-      setActiveBuffer,
+      getTabsDisabled,
+      showBufferForAI,
       closePreviewBuffer,
       applyChangesToActiveTab,
       applyChangesToNewTab,
@@ -1136,7 +1220,7 @@ export const AIConversationProvider: React.FC<{
           (b) => b.id === meta.bufferId && !b.archived,
         )
         if (originalBuffer) {
-          await setActiveBuffer(originalBuffer)
+          await showBufferForAI(originalBuffer.id as number)
         }
       }
 
@@ -1149,7 +1233,7 @@ export const AIConversationProvider: React.FC<{
       closePreviewBuffer,
       activeBuffer,
       buffers,
-      setActiveBuffer,
+      showBufferForAI,
       persistMessages,
     ],
   )
@@ -1187,6 +1271,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     }),
     [
@@ -1221,6 +1306,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     ],
   )
@@ -1263,6 +1349,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     }),
     [
@@ -1302,6 +1389,7 @@ export const AIConversationProvider: React.FC<{
       acceptSuggestion,
       rejectSuggestion,
       persistMessages,
+      persistFirstNotebookMessage,
       getLastRoundMessages,
     ],
   )

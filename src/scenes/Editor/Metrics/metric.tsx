@@ -55,24 +55,17 @@ const MetricInfoRoot = styled(Box).attrs({
   background-color: ${({ theme }) => theme.color.surfaceRaised};
 `
 
-const StyledTableSelector = styled(TableSelector)`
-  width: 100%;
-  min-width: 0;
-
-  input {
-    width: 100%;
-  }
-`
-
 export const Metric = ({
   dateFrom,
   dateTo,
   metric,
+  isNewlyAdded,
   onRemove,
   onTableChange,
   onColorChange,
 }: DateRange & {
   metric: MetricItem
+  isNewlyAdded: boolean
   onRemove: (metric: MetricItem) => void
   onTableChange: (metric: MetricItem, tableId: number) => void
   onColorChange: (metric: MetricItem, color: string) => void
@@ -86,7 +79,7 @@ export const Metric = ({
   const dateFromRef = React.useRef(dateFrom)
   const dateToRef = React.useRef(dateTo)
   const dataRef = React.useRef<uPlot.AlignedData>([[], []])
-  const tableNameRef = React.useRef<string | undefined>()
+  const tableNameRef = React.useRef<string | undefined>(undefined)
   const [hasError, setHasError] = useState(false)
 
   dateFromRef.current = dateFrom
@@ -238,12 +231,14 @@ export const Metric = ({
       tableId={metric.tableId}
       tableName={tableName}
       widgetConfig={widgetConfig}
+      scrollIntoViewOnMount={isNewlyAdded}
       beforeLabel={
-        <StyledTableSelector
+        <TableSelector
           options={tableOptions}
           onSelect={(value) => onTableChange(metric, parseInt(value))}
           value={tableNameRef.current || ""}
           placeholder="Select table"
+          defaultOpen={isNewlyAdded}
           prefix={
             selectedTable ? (
               <TableIcon
@@ -274,7 +269,6 @@ export const Metric = ({
                 >
                   <ColorPalette
                     tokens={metricColorTokens}
-                    labelPrefix="Series color"
                     onSelect={(color) => {
                       onColorChange(metric, color)
                       setColorPickerOpen(false)

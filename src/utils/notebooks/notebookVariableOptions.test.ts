@@ -47,8 +47,8 @@ const makeQuest = (responses: unknown[]) => {
         columns: [{ name: "symbol", type: "SYMBOL" }],
         timestamp: -1,
       }),
-    queryRaw: (sql: string) => {
-      sent.push(sql)
+    queryRaw: (sql: string, { variables }: { variables?: string } = {}) => {
+      sent.push(variables ? `DECLARE ${variables}\n${sql}` : sql)
       return { promise: Promise.resolve(responses.shift()), queryId: "q" }
     },
     abort: () => undefined,

@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import ReactDOM from "react-dom"
-import { usePopper } from "react-popper"
 import { CSSTransition } from "react-transition-group"
 import styled from "styled-components"
 import { InfoIcon, XIcon } from "@phosphor-icons/react"
-import { usePopperStyles, useTransition } from "../../../hooks"
+import { usePopper, usePopperStyles, useTransition } from "../../../hooks"
 import { OVERLAY_Z_INDEX } from "../../../components/Overlay"
 import { TransitionDuration } from "../../../components/Transition"
 import { IconButton, TextButton } from "../../../components"
 import { floatingSurfaceStyles } from "../../../components/overlayStyles"
+import {
+  claimEscape,
+  isEscape,
+  isEscapeClaimed,
+} from "../../../utils/escapeKey"
 
 const Card = styled.div`
   ${floatingSurfaceStyles}
@@ -68,7 +72,8 @@ export const AgentChangesPopper: React.FC<Props> = ({
   onAutoHidePausedChange,
 }) => {
   const [container] = useState<HTMLElement>(() => document.createElement("div"))
-  const transitionTimeoutId = useRef<number | undefined>()
+  const transitionNodeRef = useRef(container)
+  const transitionTimeoutId = useRef<number | undefined>(undefined)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const { attributes, styles, forceUpdate } = usePopper(anchorEl, container, {
@@ -118,8 +123,9 @@ export const AgentChangesPopper: React.FC<Props> = ({
     // Only claim Escape when focus is inside the popper, so a press meant for a
     // concurrent dialog doesn't dismiss this toast.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return
+      if (!isEscape(event) || isEscapeClaimed(event)) return
       if (!container.contains(document.activeElement)) return
+      claimEscape(event)
       handleDismiss()
     }
     document.addEventListener("keydown", onKeyDown)
@@ -128,6 +134,7 @@ export const AgentChangesPopper: React.FC<Props> = ({
 
   return (
     <CSSTransition
+      nodeRef={transitionNodeRef}
       classNames="fade-reg"
       in={open}
       timeout={TransitionDuration.REG}

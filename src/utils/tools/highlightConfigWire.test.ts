@@ -201,7 +201,7 @@ describe("fromHighlightConfigWire", () => {
     // Then each fails with a pointed message
     expect(noIdentity).toEqual({
       ok: false,
-      error: "identity_columns must be a list of columns",
+      error: "identity_columns must be a list of columns or null",
     })
     if (badOp.ok) throw new Error("expected badOp to fail")
     expect(badOp.error).toContain("rules[0]")
@@ -374,34 +374,37 @@ describe("fromHighlightConfigWire", () => {
 })
 
 describe("fromHighlightConfigWire: new rows", () => {
-  it("maps a newRow rule without a column and writes it back", () => {
-    // Given a new-row rule
-    const wire = {
-      identity_columns: ["symbol"],
-      rules: [
-        {
-          kind: "newRow" as const,
-          column: null,
-          color: "blue" as const,
-          display: "temporary" as const,
-        },
-      ],
-    }
+  it.each([[null], [["symbol"]]])(
+    "round-trips a newRow rule with identity %j",
+    (identity) => {
+      // Given a new-row rule
+      const wire = {
+        identity_columns: identity,
+        rules: [
+          {
+            kind: "newRow" as const,
+            column: null,
+            color: "blue" as const,
+            display: "temporary" as const,
+          },
+        ],
+      }
 
-    // When parsed and serialized back
-    const parsed = fromHighlightConfigWire(wire, [])
-    if (!parsed.ok) throw new Error(parsed.error)
+      // When parsed and serialized back
+      const parsed = fromHighlightConfigWire(wire, [])
+      if (!parsed.ok) throw new Error(parsed.error)
 
-    // Then the rule carries only color and display, and the wire round-trips
-    expect(parsed.config.rules[0]).toEqual({
-      id: expect.any(String) as string,
-      kind: "newRow",
-      enabled: true,
-      display: "temporary",
-      color: "dataSeries9",
-    })
-    expect(toHighlightConfigWire(parsed.config)).toEqual(wire)
-  })
+      // Then the rule carries only color and display, and the wire round-trips
+      expect(parsed.config.rules[0]).toEqual({
+        id: expect.any(String) as string,
+        kind: "newRow",
+        enabled: true,
+        display: "temporary",
+        color: "dataSeries9",
+      })
+      expect(toHighlightConfigWire(parsed.config)).toEqual(wire)
+    },
+  )
 })
 
 describe("fromHighlightConfigWire: automatic between bounds", () => {

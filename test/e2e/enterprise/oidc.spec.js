@@ -325,7 +325,10 @@ describe("OIDC", () => {
       cy.wait("@tokens")
 
       // Then
-      cy.getEditor().should("be.visible")
+      cy.getEditorTabByTitle("Shared Query – notebook").should(
+        "have.attr",
+        "active",
+      )
       cy.getByDataHook("share-link-confirmation-dialog").should("be.visible")
       cy.then(() => expect(sharedExecutions).to.deep.equal([]))
 
@@ -340,12 +343,9 @@ describe("OIDC", () => {
       cy.then(() => expect(sharedExecutions).to.deep.equal(query.split("; ")))
 
       // Then
-      cy.getByDataHook("success-notification")
+      cy.getByDataHook("notebook-batch-status")
         .invoke("text")
-        .should(
-          "match",
-          /Running completed in \d+ms with\s+2 successful\s+queries/,
-        )
+        .should("match", /^Running completed in .+ with 2 successful queries$/)
 
       cy.logout()
     })

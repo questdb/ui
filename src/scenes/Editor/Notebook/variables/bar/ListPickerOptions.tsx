@@ -21,7 +21,7 @@ type Props = {
   multi: boolean
   label: string
   id: string
-  searchRef: React.RefObject<HTMLInputElement>
+  searchRef: React.RefObject<HTMLInputElement | null>
   onSearch: (edit: (query: string) => string) => void
   onSelect: (item: PickerOption) => void
 }

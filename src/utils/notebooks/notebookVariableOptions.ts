@@ -1,6 +1,7 @@
 import type { ValidateQueryResult } from "../questdb/types"
 import type {
   DeclareEntry,
+  NotebookCell,
   NotebookSettings,
   NotebookVariable,
 } from "../../store/notebook"
@@ -9,7 +10,12 @@ import {
   loadStoredOptions,
   notebookOptionsOwner,
 } from "../../store/notebookOptions"
-import { declareEntriesAbove } from "../../scenes/Editor/Notebook/variables/declareEntries"
+import {
+  buildDeclareEntries,
+  declareEntriesAbove,
+} from "../../scenes/Editor/Notebook/variables/declareEntries"
+import { withCellTime } from "../../scenes/Editor/Notebook/variables/cellTime"
+import { changedVariableNames } from "../../scenes/Editor/Notebook/variables/variableChanges"
 import {
   isQueryList,
   variableOptionsContext,
@@ -26,7 +32,10 @@ import {
   type VariableStep,
 } from "../../scenes/Editor/Notebook/variables/prepareVariables"
 import { commitVariables } from "../../scenes/Editor/Notebook/variables/commitVariables"
-import { isTimeVariableName } from "../../scenes/Editor/Notebook/variables/timeRange"
+import {
+  isTimeVariableName,
+  sameTimeRange,
+} from "../../scenes/Editor/Notebook/variables/timeRange"
 import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
 import { getNotebookGlobals } from "../../store/notebookGlobals"
 import type { Client } from "../questdb/client"
@@ -151,6 +160,21 @@ export const prepareNotebookVariables = async (
   return { global, notebook }
 }
 
+// Values prepared before an edit are good for it only while it still leaves
+// the settings they were prepared for.
+export const preparedForSettings = (
+  prepared: PreparedNotebookVariables | undefined,
+  settings: NotebookSettings,
+): PreparedNotebookVariables | undefined =>
+  prepared &&
+  changedVariableNames(
+    prepared.notebook.settings.variables ?? [],
+    settings.variables ?? [],
+  ).length === 0 &&
+  sameTimeRange(prepared.notebook.settings.timeRange, settings.timeRange)
+    ? prepared
+    : undefined
+
 export const commitNotebookVariables = async (
   bufferId: number,
   prepared: PreparedNotebookVariables,
@@ -215,6 +239,33 @@ export const resolveHeadlessDeclareEntries = (args: {
     args.settings,
     args.globals,
   )
+
+const storedListOptions = async (owner: string) =>
+  Object.fromEntries(
+    (await loadStoredOptions(owner)).map((row) => [row.name, row]),
+  )
+
+// The values a cell of a notebook that is not open would be sent now, from
+// the stored list values: it sends no request.
+export const storedCellDeclareEntries = async (
+  bufferId: number,
+  settings: NotebookSettings,
+  cell: NotebookCell,
+): Promise<DeclareEntry[]> => {
+  const globals = buildDeclareEntries(
+    { variables: normalizeVariables((await getNotebookGlobals())?.variables) },
+    await storedListOptions(GLOBAL_OPTIONS_OWNER),
+  )
+  return withCellTime(
+    buildDeclareEntries(
+      settings,
+      await storedListOptions(notebookOptionsOwner(bufferId)),
+      globals,
+    ),
+    settings.timeRange,
+    cell,
+  )
+}
 
 const forcedByDiff = (
   variables: NotebookVariable[],

@@ -25,8 +25,8 @@
 import React, { useMemo } from "react"
 import styled from "styled-components"
 import { Text } from "../../../../components"
-import { format } from "date-fns"
-import { fetchUserLocale, getLocaleFromLanguage } from "../../../../utils"
+import { fetchUserLocale } from "../../../../utils"
+import { formatNotificationTimestamp } from "../../../../utils/format"
 
 type Props = {
   createdAt: Date
@@ -43,9 +43,7 @@ export const Timestamp = ({ createdAt }: Props) => {
 
   return (
     <TimestampText color="contentSecondary">
-      [
-      {format(createdAt, "pppp", { locale: getLocaleFromLanguage(userLocale) })}
-      ]
+      [{formatNotificationTimestamp(createdAt, userLocale)}]
     </TimestampText>
   )
 }

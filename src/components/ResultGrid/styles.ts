@@ -1,3 +1,4 @@
+import { Button } from "../Button"
 import styled, { css, keyframes, type DefaultTheme } from "styled-components"
 import { color } from "../../utils"
 import type { CellHighlight, HighlightColorToken } from "./highlight/types"
@@ -42,7 +43,7 @@ export const ScrollContainer = styled.div<{ $scrollable: boolean }>`
 
 export const HeaderRow = styled.div<{ $shadowBottom: boolean }>`
   display: flex;
-  background: ${color("gridHeader")};
+  background: var(--result-grid-header-background, ${color("gridHeader")});
   border-bottom: 1px solid ${({ theme }) => theme.color.borderSubtle};
   flex-shrink: 0;
   height: ${HEADER_HEIGHT}px;
@@ -66,13 +67,36 @@ export const HeaderCell = styled.div<{ $align: string; $frozen?: boolean }>`
   ${({ $frozen }) =>
     $frozen &&
     css`
-      background: ${color("gridHeader")};
+      background: var(--result-grid-header-background, ${color("gridHeader")});
       justify-content: flex-start;
     `}
 
   &:hover .header-copy-btn,
-  &:focus-within .header-copy-btn {
+  &:focus-within .header-copy-btn,
+  &:hover .header-format-btn,
+  &:focus-within .header-format-btn {
     visibility: visible;
+  }
+`
+
+// Over the type line, at the side away from the text, so it takes no width.
+// Inset past the 10px a column resizer reaches into each neighbouring header,
+// so no part of the button sits under a resize handle.
+export const HeaderFormatButton = styled(Button)<{
+  $align: string
+  $formatted: boolean
+}>`
+  && {
+    position: absolute;
+    bottom: 0.2rem;
+    ${({ $align }) => ($align === "right" ? "left" : "right")}: 1.1rem;
+    visibility: ${({ $formatted }) => ($formatted ? "visible" : "hidden")};
+    height: 1.8rem;
+    width: 1.8rem;
+    min-width: 0;
+    padding: 0;
+    color: ${color("contentSecondary")};
+    background: ${({ theme }) => theme.color.gridHeader};
   }
 `
 
@@ -230,7 +254,7 @@ const highlightColor = (
   theme: DefaultTheme,
   token: HighlightColorToken,
   opacity: number,
-  blend: HighlightBlend | undefined,
+  blend?: HighlightBlend,
 ) =>
   `color-mix(in srgb, ${highlightHue(theme, token, blend)} ${opacity}%, transparent)`
 
@@ -238,38 +262,49 @@ type CellProps = {
   $isNull: boolean
   $isTimestamp: boolean
   $isActive: boolean
+  $rowSelected: boolean
   $isPulsing: boolean
   $frozen?: boolean
   $highlightColor: HighlightColorToken | undefined
   $highlightBlend: HighlightBlend | undefined
+  $highlightUnderlay?: CellHighlight["underlay"]
   $highlightMode: "temporary" | "always" | undefined
   $flashParity: 0 | 1
 }
 
-// One stack, top to bottom: the flash, a permanent highlight, and for a
-// pinned cell the row's tint over an opaque base so scrolled columns never
-// show through. A scrolling cell stays transparent and shows the row.
+// The flash and rule tint paint over the selected-row tint. Pinned cells
+// also paint an opaque copy of the row to cover scrolled-under columns.
 const cellBackground = ({
   $frozen,
+  $rowSelected,
   $highlightColor,
   $highlightBlend,
+  $highlightUnderlay,
   $highlightMode,
   theme,
 }: CellProps & { theme: DefaultTheme }) => {
   const layers: string[] = []
   if ($highlightMode === "temporary") layers.push(tint("var(--grid-flash)"))
-  if ($highlightColor !== undefined && $highlightMode === "always") {
+  const permanent =
+    $highlightMode === "always" && $highlightColor !== undefined
+      ? { color: $highlightColor, blend: $highlightBlend }
+      : $highlightUnderlay
+  if (permanent) {
     layers.push(
       tint(
         highlightColor(
           theme,
-          $highlightColor,
+          permanent.color,
           HIGHLIGHT_STATIC_OPACITY,
-          $highlightBlend,
+          permanent.blend,
         ),
       ),
     )
   }
+  if ($rowSelected)
+    layers.push(
+      tint(highlightColor(theme, "dataSeries9", HIGHLIGHT_STATIC_OPACITY)),
+    )
   if ($frozen) layers.push(tint("var(--grid-row-overlay)"), theme.color.gridRow)
   else layers.push(theme.color.transparent)
   return layers.join(", ")

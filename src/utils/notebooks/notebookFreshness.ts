@@ -6,6 +6,8 @@ import { getBufferActionSeq } from "./notebookAIBridge"
 // is stale iff the seq moved. The read baseline is stored per instance so each
 // dispatcher owns its own lifetime — per turn for chat, per session for MCP.
 
+export class NotebookStateChangedError extends Error {}
+
 type FreshnessVerdict = "fresh" | "not_fetched" | "stale"
 
 export type NotebookFreshness = {

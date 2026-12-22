@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { renderComponent, getHook } from "../../../src/test/component"
+import { getHook } from "../../../src/test/component"
+import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -45,10 +46,6 @@ vi.mock("react-grid-layout/core", () => ({ absoluteStrategy: {} }))
 vi.mock("../../../src/scenes/Editor/Notebook/NotebookToolbar", () => ({
   NotebookToolbar: () => null,
 }))
-vi.mock("react-redux", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("react-redux")>()),
-  useSelector: () => [],
-}))
 
 const NOTEBOOK_ID = 1
 const SQL_TAB_ID = 2
@@ -76,9 +73,8 @@ const client = {
   createNotebook: () => Promise.reject(new Error("unused")),
   duplicateNotebook: () => Promise.reject(new Error("unused")),
   activateNotebook: () => Promise.reject(new Error("unused")),
-  deleteNotebook: (bufferId: number) =>
-    getWorkspace()!.deleteNotebook(bufferId),
-} as ModelToolsClient
+  archiveTab: (bufferId: number) => getWorkspace()!.archiveTab(bufferId),
+} as unknown as ModelToolsClient
 
 const agent = (tool: string, input: unknown) =>
   dispatchTool(tool, input, client, () => undefined, ALL_GRANTED, dqlValidator)
@@ -179,11 +175,11 @@ beforeEach(async () => {
 })
 
 // The real flow: the notebook is open, the agent archives it with
-// delete_notebook, and the user restores it from the tab history menu.
+// archive_tab, and the user restores it from the tab history menu.
 const archiveByAgentThenRestoreFromHistory = async () => {
-  renderComponent(<Console />)
+  renderWithRedux(<Console />)
   await waitFor(() => expect(getController(NOTEBOOK_ID)?.kind).toBe("live"))
-  const deleted = await agent("delete_notebook", { buffer_id: NOTEBOOK_ID })
+  const deleted = await agent("archive_tab", { buffer_id: NOTEBOOK_ID })
   expect(deleted.is_error).toBeUndefined()
   await waitFor(() => expect(getController(NOTEBOOK_ID)).toBeUndefined())
   await waitFor(() => expect(probe.editor?.activeBuffer.id).toBe(SQL_TAB_ID))

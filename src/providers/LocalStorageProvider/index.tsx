@@ -35,10 +35,12 @@ import { getValue, setValue } from "../../utils/localStorage"
 import { migrateLocalStorage } from "../../utils/localStorage/migrate"
 import { StoreKey } from "../../utils/localStorage/types"
 import {
+  DEFAULT_LEFT_PANEL_WIDTH,
   parseInteger,
   parseBoolean,
   parseMaxColumnWidth,
   parseRunWithSelectionMode,
+  readStoredLeftPanelState,
 } from "./utils"
 import type { MaxColumnWidth } from "../../components/ResultGrid/types"
 import {
@@ -60,7 +62,6 @@ export const DEFAULT_AI_ASSISTANT_SETTINGS: AiAssistantSettings = {
 
 export const DEFAULT_NOTEBOOK_ONBOARDING: NotebookOnboarding = {
   mcpEverConnected: false,
-  showNotebookPromo: true,
   showMcpPromo: true,
   collapseMcpPromo: false,
 }
@@ -70,74 +71,18 @@ const defaultConfig: LocalConfig = {
   editorLine: 10,
   editorSplitterBasis: 350,
   resultsSplitterBasis: 350,
-  exampleQueriesVisited: false,
   autoRefreshTables: true,
   autoRefreshQueryActivity: true,
-  useNewGrid: true,
-  useQuickVis: false,
   runWithSelectionMode: "partial",
   capitalizeKeywordsOnFormat: false,
   maxColumnWidth: "auto",
   aiAssistantSettings: DEFAULT_AI_ASSISTANT_SETTINGS,
   leftPanelState: {
     type: LeftPanelType.DATASOURCES,
-    width: 350,
+    width: DEFAULT_LEFT_PANEL_WIDTH,
   },
   aiChatPanelWidth: 500,
   notebookOnboarding: DEFAULT_NOTEBOOK_ONBOARDING,
-}
-
-type BooleanFeatureOverride = {
-  queryParam: string
-  storeKey: StoreKey
-  fallback: boolean
-}
-
-const NEW_GRID_OVERRIDE: BooleanFeatureOverride = {
-  queryParam: "useNewGrid",
-  storeKey: StoreKey.USE_NEW_GRID,
-  fallback: defaultConfig.useNewGrid,
-}
-
-const QUICK_VIS_OVERRIDE: BooleanFeatureOverride = {
-  queryParam: "useQuickVis",
-  storeKey: StoreKey.USE_QUICK_VIS,
-  fallback: defaultConfig.useQuickVis,
-}
-
-const readBooleanQueryOverride = (queryParam: string): boolean | null => {
-  const value = new URLSearchParams(window.location.search).get(queryParam)
-  if (value === "1" || value === "true") return true
-  if (value === "0" || value === "false") return false
-  return null
-}
-
-const getInitialBooleanFeature = ({
-  queryParam,
-  storeKey,
-  fallback,
-}: BooleanFeatureOverride): boolean =>
-  readBooleanQueryOverride(queryParam) ??
-  parseBoolean(getValue(storeKey), fallback)
-
-const persistBooleanQueryOverride = ({
-  queryParam,
-  storeKey,
-}: Pick<BooleanFeatureOverride, "queryParam" | "storeKey">): void => {
-  const override = readBooleanQueryOverride(queryParam)
-  if (override === null) return
-
-  setValue(storeKey, String(override))
-  const params = new URLSearchParams(window.location.search)
-  params.delete(queryParam)
-  const query = params.toString()
-  window.history.replaceState(
-    {},
-    "",
-    window.location.pathname +
-      (query ? `?${query}` : "") +
-      window.location.hash,
-  )
 }
 
 type ContextProps = {
@@ -146,16 +91,18 @@ type ContextProps = {
   editorSplitterBasis: number
   resultsSplitterBasis: number
   updateSettings: (key: StoreKey, value: SettingsType) => void
-  exampleQueriesVisited: boolean
   autoRefreshTables: boolean
   autoRefreshQueryActivity: boolean
-  useNewGrid: boolean
-  useQuickVis: boolean
   runWithSelectionMode: RunWithSelectionMode
   capitalizeKeywordsOnFormat: boolean
   maxColumnWidth: MaxColumnWidth
   leftPanelState: LeftPanelState
+  // The user's choice of left panel, and a narrow window's hide, which counts
+  // as one: shown and stored.
   updateLeftPanelState: (state: LeftPanelState) => void
+  // The showcase default while no choice is stored: shown for this page
+  // only, so it applies until the user stores a choice.
+  applyDefaultLeftPanelState: (state: LeftPanelState) => void
   aiAssistantSettings: AiAssistantSettings
   aiChatPanelWidth: number
   updateAiChatPanelWidth: (width: number) => void
@@ -189,16 +136,14 @@ const defaultValues: ContextProps = {
   editorSplitterBasis: 350,
   resultsSplitterBasis: 350,
   updateSettings: (_key: StoreKey, _value: SettingsType) => undefined,
-  exampleQueriesVisited: false,
   autoRefreshTables: true,
   autoRefreshQueryActivity: true,
-  useNewGrid: true,
-  useQuickVis: false,
   runWithSelectionMode: "partial",
   capitalizeKeywordsOnFormat: false,
   maxColumnWidth: "auto",
   leftPanelState: defaultConfig.leftPanelState,
   updateLeftPanelState: (_state: LeftPanelState) => undefined,
+  applyDefaultLeftPanelState: (_state: LeftPanelState) => undefined,
   aiAssistantSettings: defaultConfig.aiAssistantSettings,
   aiChatPanelWidth: defaultConfig.aiChatPanelWidth,
   updateAiChatPanelWidth: (_width: number) => undefined,
@@ -232,10 +177,6 @@ export const LocalStorageProvider = ({
     ),
   )
 
-  const [exampleQueriesVisited, setExampleQueriesVisited] = useState<boolean>(
-    getValue(StoreKey.EXAMPLE_QUERIES_VISITED) === "true",
-  )
-
   const [autoRefreshTables, setAutoRefreshTables] = useState<boolean>(
     getValue(StoreKey.AUTO_REFRESH_TABLES)
       ? getValue(StoreKey.AUTO_REFRESH_TABLES) === "true"
@@ -249,14 +190,6 @@ export const LocalStorageProvider = ({
         defaultConfig.autoRefreshQueryActivity,
       ),
     )
-
-  const [useNewGrid, setUseNewGrid] = useState<boolean>(() =>
-    getInitialBooleanFeature(NEW_GRID_OVERRIDE),
-  )
-
-  const [useQuickVis, setUseQuickVis] = useState<boolean>(() =>
-    getInitialBooleanFeature(QUICK_VIS_OVERRIDE),
-  )
 
   const [runWithSelectionMode, setRunWithSelectionMode] =
     useState<RunWithSelectionMode>(
@@ -275,28 +208,9 @@ export const LocalStorageProvider = ({
     parseMaxColumnWidth(getValue(StoreKey.MAX_COLUMN_WIDTH)),
   )
 
-  useEffect(() => {
-    persistBooleanQueryOverride(NEW_GRID_OVERRIDE)
-  }, [])
-
-  useEffect(() => {
-    persistBooleanQueryOverride(QUICK_VIS_OVERRIDE)
-  }, [])
-
-  const getLeftPanelState = (): LeftPanelState => {
-    const stored = getValue(StoreKey.LEFT_PANEL_STATE)
-    if (stored) {
-      try {
-        return JSON.parse(stored) as LeftPanelState
-      } catch (e) {
-        return defaultConfig.leftPanelState
-      }
-    }
-    return defaultConfig.leftPanelState
-  }
-
-  const [leftPanelState, setLeftPanelState] =
-    useState<LeftPanelState>(getLeftPanelState())
+  const [leftPanelState, setLeftPanelState] = useState<LeftPanelState>(
+    () => readStoredLeftPanelState() ?? defaultConfig.leftPanelState,
+  )
 
   const [aiAssistantSettings, setAiAssistantSettings] =
     useState<AiAssistantSettings>(() => {
@@ -350,6 +264,11 @@ export const LocalStorageProvider = ({
     setLeftPanelState(state)
   }, [])
 
+  const applyDefaultLeftPanelState = useCallback(
+    (state: LeftPanelState) => setLeftPanelState(state),
+    [],
+  )
+
   const refreshSettings = useCallback((key: StoreKey) => {
     const value = getValue(key)
     switch (key) {
@@ -358,9 +277,6 @@ export const LocalStorageProvider = ({
         break
       case StoreKey.EDITOR_LINE:
         setEditorLine(parseInteger(value, defaultConfig.editorLine))
-        break
-      case StoreKey.EXAMPLE_QUERIES_VISITED:
-        setExampleQueriesVisited(value === "true")
         break
       case StoreKey.EDITOR_SPLITTER_BASIS:
         seteditorSplitterBasis(
@@ -377,12 +293,6 @@ export const LocalStorageProvider = ({
         break
       case StoreKey.AUTO_REFRESH_QUERY_ACTIVITY:
         setAutoRefreshQueryActivity(value === "true")
-        break
-      case StoreKey.USE_NEW_GRID:
-        setUseNewGrid(value === "true")
-        break
-      case StoreKey.USE_QUICK_VIS:
-        setUseQuickVis(value === "true")
         break
       case StoreKey.RUN_WITH_SELECTION:
         setRunWithSelectionMode(parseRunWithSelectionMode(value))
@@ -436,16 +346,14 @@ export const LocalStorageProvider = ({
       editorSplitterBasis,
       resultsSplitterBasis,
       updateSettings,
-      exampleQueriesVisited,
       autoRefreshTables,
       autoRefreshQueryActivity,
-      useNewGrid,
-      useQuickVis,
       runWithSelectionMode,
       capitalizeKeywordsOnFormat,
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,
@@ -458,16 +366,14 @@ export const LocalStorageProvider = ({
       editorSplitterBasis,
       resultsSplitterBasis,
       updateSettings,
-      exampleQueriesVisited,
       autoRefreshTables,
       autoRefreshQueryActivity,
-      useNewGrid,
-      useQuickVis,
       runWithSelectionMode,
       capitalizeKeywordsOnFormat,
       maxColumnWidth,
       leftPanelState,
       updateLeftPanelState,
+      applyDefaultLeftPanelState,
       aiAssistantSettings,
       aiChatPanelWidth,
       updateAiChatPanelWidth,

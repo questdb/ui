@@ -11,7 +11,7 @@ const client = () => ({
       timestamp: -1,
     }),
   ),
-  queryRaw: vi.fn((_sql: string) => ({
+  queryRaw: vi.fn((_sql: string, _options?: { variables?: string }) => ({
     queryId: "q",
     promise: Promise.resolve({
       type: "dql",
@@ -47,10 +47,9 @@ describe("captureExecution", () => {
     entries = [{ name: "a", value: "3" }]
     await execution.executeSingle("SELECT @a + 1")
     // Then
-    expect(quest.queryRaw.mock.calls.map((call) => call[0])).toEqual([
-      expect.stringContaining("@a := 2"),
-      expect.stringContaining("@a := 2"),
-    ])
+    expect(
+      quest.queryRaw.mock.calls.map(([, options]) => options?.variables),
+    ).toEqual(["@a := 2", "@a := 2"])
     expect(read).toHaveBeenCalledTimes(1)
   })
 

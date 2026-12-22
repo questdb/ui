@@ -25,7 +25,7 @@ export const listOptionsState = <T extends ListOptionsState>(
     ? listOptions[name]
     : undefined
 
-const listOptionsFor = (
+export const listOptionsFor = (
   variable: ListVariable,
   listOptions: ListOptionsByName,
 ): ListOptionsState | null =>

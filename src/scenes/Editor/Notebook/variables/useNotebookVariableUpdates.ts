@@ -4,8 +4,8 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from "react"
-import { toast } from "../../../../components/Toast"
 import type {
+  DeclareEntry,
   NotebookCell,
   NotebookSettings,
   NotebookVariable,
@@ -16,7 +16,10 @@ import {
   commitView,
   type ViewParts,
 } from "../../../../utils/notebooks/notebookDexieView"
-import { prepareNotebookVariables } from "../../../../utils/notebooks/notebookVariableOptions"
+import {
+  preparedForSettings,
+  prepareNotebookVariables,
+} from "../../../../utils/notebooks/notebookVariableOptions"
 import {
   assertNotebookGlobalsRevision,
   replaceNotebookGlobals,
@@ -29,21 +32,37 @@ import {
 } from "../../../../utils/notebooks/notebookAIBridge"
 import { trackEvent } from "../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
-import type { NotebookTransitionResult } from "../../../../utils/notebooks/notebookController/notebookTransitions"
+import { NotebookStateChangedError } from "../../../../utils/notebooks/notebookFreshness"
+import type {
+  NotebookTransitionResult,
+  VariableSettingsDiff,
+} from "../../../../utils/notebooks/notebookController/notebookTransitions"
 import { commitVariables as commitPreparedVariables } from "./commitVariables"
 import type {
   PreparedVariables,
   VariableErrors,
   VariableStep,
 } from "./prepareVariables"
-import { sameTimeRange, TIME_VARIABLE_NAMES } from "./timeRange"
+import {
+  isTimeVariableName,
+  sameTimeRange,
+  TIME_VARIABLE_NAMES,
+} from "./timeRange"
+import { sameVariableName } from "../variableName"
 import { changedVariableNames } from "./variableChanges"
 import {
   assertNotebookVariablesUnchanged,
   type VariableApplyBaseline,
 } from "./variableApplyConflict"
 import type { GlobalVariablesActions } from "./globals/GlobalVariablesProvider"
-import type { useVariableOptions } from "./useVariableOptions"
+import {
+  showVariableUpdateError,
+  type VariableOptionsByName,
+  type useVariableOptions,
+} from "./useVariableOptions"
+import { affectedVariables, findVariable, usesVariables } from "../declareUtils"
+import { listOptionsFor } from "./declareEntries"
+import { withClickedValue, withCreatedVariables } from "./variableSelection"
 
 type Args = {
   bufferId: number
@@ -51,11 +70,12 @@ type Args = {
   globals: GlobalVariablesActions
   settingsRef: MutableRefObject<NotebookSettings>
   cellsRef: MutableRefObject<NotebookCell[]>
-  maximizedCellIdRef: MutableRefObject<string | null>
-  focusedCellIdRef: MutableRefObject<string | null>
+  listOptionsRef: MutableRefObject<VariableOptionsByName>
+  readDocument: () => Omit<ViewParts, "cells">
   setSettingsState: Dispatch<SetStateAction<NotebookSettings>>
   getVariableErrors: () => VariableErrors
   applyVariableChanges: ReturnType<typeof useVariableOptions>["apply"]
+  refreshStaleCells: (match: (sql: string) => boolean) => void
   // Settles once the document is durable; rejects with a typed persist failure.
   applyTransition: <T>(
     transition: (parts: ViewParts) => NotebookTransitionResult<T>,
@@ -68,7 +88,11 @@ type ApplySettingsOptions = {
   validateAll: boolean
   globalVariables?: NotebookVariable[]
   baseline?: VariableApplyBaseline
+  selection: boolean
 }
+
+const changesVariables = (diff: VariableSettingsDiff): boolean =>
+  diff.changed.length > 0 || diff.redefined.length > 0 || diff.timeRangeChanged
 
 export const useNotebookVariableUpdates = ({
   bufferId,
@@ -76,11 +100,12 @@ export const useNotebookVariableUpdates = ({
   globals,
   settingsRef,
   cellsRef,
-  maximizedCellIdRef,
-  focusedCellIdRef,
+  listOptionsRef,
+  readDocument,
   setSettingsState,
   getVariableErrors,
   applyVariableChanges,
+  refreshStaleCells,
   applyTransition,
 }: Args) => {
   const saveVariableSettings = useCallback(
@@ -88,14 +113,13 @@ export const useNotebookVariableUpdates = ({
       const outcome = await commitView(
         bufferId,
         {
+          ...readDocument(),
           cells: cellsRef.current,
           settings: {
             ...settingsRef.current,
             variables: prepared.settings.variables,
             timeRange: prepared.settings.timeRange,
           },
-          maximizedCellId: maximizedCellIdRef.current,
-          focusedCellId: focusedCellIdRef.current,
         },
         baseline
           ? (view) =>
@@ -105,7 +129,7 @@ export const useNotebookVariableUpdates = ({
       if (outcome !== "committed")
         throw new Error("Notebook is no longer available.")
     },
-    [bufferId, cellsRef],
+    [bufferId, cellsRef, readDocument, settingsRef],
   )
 
   const publishVariableSettings = useCallback(
@@ -130,6 +154,7 @@ export const useNotebookVariableUpdates = ({
         validateAll,
         globalVariables,
         baseline,
+        selection,
       }: ApplySettingsOptions,
     ) => {
       let preparedGlobal: PreparedVariables
@@ -138,6 +163,7 @@ export const useNotebookVariableUpdates = ({
       await applyVariableChanges(() => updateSettings(settingsRef.current), {
         signal,
         onStep,
+        selection,
         prepare: async (settings, signal) => {
           const changed = changedVariableNames(
             settingsRef.current.variables ?? [],
@@ -224,23 +250,19 @@ export const useNotebookVariableUpdates = ({
       transition: (parts: ViewParts) => NotebookTransitionResult<T>,
       signal?: AbortSignal,
     ): Promise<T> => {
-      const readParts = () => ({
-        cells: cellsRef.current,
-        settings: settingsRef.current,
-        maximizedCellId: maximizedCellIdRef.current,
-        focusedCellId: focusedCellIdRef.current,
-      })
+      const readParts = () => ({ ...readDocument(), cells: cellsRef.current })
       const actionSeq = getBufferActionSeq(bufferId)
       const requireUnchanged = () => {
         if (getBufferActionSeq(bufferId) !== actionSeq)
-          throw new Error(
-            "The notebook changed during validation. Read its current state and retry.",
-          )
+          throw new NotebookStateChangedError()
       }
       // The preview only tells which variables change. The transition runs
       // again right before the commit, so the cells it publishes are current.
       const preview = transition(readParts())
-      if (!preview.variables) return applyTransition(() => preview)
+      // Without a variable change there is nothing to wait for: run on the
+      // provider's own document, which tells a no-op by identity.
+      if (!preview.variables || !changesVariables(preview.variables))
+        return applyTransition(transition)
       const diff = preview.variables
       const controller = new AbortController()
       const operationSignal = signal ?? controller.signal
@@ -251,7 +273,10 @@ export const useNotebookVariableUpdates = ({
         prepare: async (_settings, signal) => {
           requireUnchanged()
           const result =
-            preview.preparedVariables ??
+            preparedForSettings(
+              preview.preparedVariables,
+              preview.parts.settings,
+            ) ??
             (await prepareNotebookVariables(
               {
                 quest,
@@ -306,7 +331,15 @@ export const useNotebookVariableUpdates = ({
       })
       return committed.result
     },
-    [applyTransition, applyVariableChanges, bufferId, globals, quest, cellsRef],
+    [
+      applyTransition,
+      applyVariableChanges,
+      bufferId,
+      globals,
+      quest,
+      cellsRef,
+      readDocument,
+    ],
   )
 
   const setTimeRange = useCallback(
@@ -317,15 +350,16 @@ export const useNotebookVariableUpdates = ({
     ) => {
       await applyNotebookSettings(
         (settings) => ({ ...settings, timeRange: range ?? undefined }),
-        { signal, onStep, validateAll: false },
+        { signal, onStep, validateAll: false, selection: true },
       )
       void trackEvent(
         range
           ? ConsoleEvent.NOTEBOOK_TIME_RANGE_APPLY
           : ConsoleEvent.NOTEBOOK_TIME_RANGE_CLEAR,
+        { notebookId: bufferId },
       )
     },
-    [applyNotebookSettings],
+    [applyNotebookSettings, bufferId],
   )
 
   const applyVariables = useCallback(
@@ -342,6 +376,7 @@ export const useNotebookVariableUpdates = ({
         validateAll: true,
         globalVariables,
         baseline,
+        selection: false,
       })
     },
     [applyNotebookSettings],
@@ -361,22 +396,159 @@ export const useNotebookVariableUpdates = ({
         }),
         {
           changed: [name],
+          selection: true,
           saveSettings: saveVariableSettings,
           onCommit: publishVariableSettings,
         },
-      ).catch((error) =>
-        toast.error(
-          error instanceof Error ? error.message : "Could not update variable",
-        ),
+      ).catch(showVariableUpdateError)
+    },
+    [
+      applyVariableChanges,
+      publishVariableSettings,
+      saveVariableSettings,
+      settingsRef,
+    ],
+  )
+
+  // A click on what is already selected saves nothing; it re-reads the cells
+  // still showing rows for another value (after Apply in the Variables dialog,
+  // or a Stop). A cell already reading keeps its read.
+  const refreshCellsUsing = useCallback(
+    (names: string[]) => {
+      if (names.length === 0) return
+      const used = affectedVariables(names, [
+        ...globals.getVariables(),
+        ...(settingsRef.current.variables ?? []),
+      ])
+      refreshStaleCells((sql) => usesVariables(sql, used))
+    },
+    [globals, refreshStaleCells, settingsRef],
+  )
+
+  const selectNotebookValues = useCallback(
+    (picked: [string, string][]) => {
+      // What the click changes is known once its turn in the queue comes.
+      let changed: string[] = []
+      void applyVariableChanges(
+        () => {
+          const next = [...(settingsRef.current.variables ?? [])]
+          changed = []
+          for (const [name, value] of picked) {
+            const current = findVariable(next, name)
+            if (!current) {
+              changed.push(name)
+              next.push({ name, kind: "expression", value })
+              continue
+            }
+            const options =
+              current.kind === "list"
+                ? (listOptionsFor(current, listOptionsRef.current)?.options ??
+                  [])
+                : []
+            const clicked = withClickedValue(current, value, options)
+            if (clicked === current) continue
+            changed.push(current.name)
+            next[next.indexOf(current)] = clicked
+          }
+          return changed.length > 0
+            ? { ...settingsRef.current, variables: next }
+            : settingsRef.current
+        },
+        {
+          selection: true,
+          // A clicked value is a literal the console wrote.
+          validateEntries: false,
+          saveSettings: async (prepared) => {
+            if (changed.length > 0) await saveVariableSettings(prepared)
+          },
+          onCommit: (prepared) => {
+            if (changed.length > 0) publishVariableSettings(prepared)
+          },
+        },
+      ).then(
+        () =>
+          refreshCellsUsing(
+            picked
+              .map(([name]) => name)
+              .filter(
+                (name) => !changed.some((c) => sameVariableName(c, name)),
+              ),
+          ),
+        showVariableUpdateError,
       )
     },
-    [applyVariableChanges, publishVariableSettings, saveVariableSettings],
+    [
+      applyVariableChanges,
+      listOptionsRef,
+      publishVariableSettings,
+      refreshCellsUsing,
+      saveVariableSettings,
+      settingsRef,
+    ],
+  )
+
+  const selectGlobalValue = useCallback(
+    (name: string, value: string) => {
+      void globals
+        .updateVariable(name, (variable) =>
+          withClickedValue(variable, value, globals.getListOptions(variable)),
+        )
+        .then((changed) => {
+          if (!changed) refreshCellsUsing([name])
+        })
+    },
+    [globals, refreshCellsUsing],
+  )
+
+  const setVariableValues = useCallback(
+    (values: Record<string, string>) => {
+      const notebookPicks: [string, string][] = []
+      for (const [name, value] of Object.entries(values)) {
+        // The time range owns these names.
+        if (isTimeVariableName(name)) continue
+        const isGlobal =
+          !findVariable(settingsRef.current.variables, name) &&
+          findVariable(globals.getVariables(), name) !== undefined
+        if (isGlobal) selectGlobalValue(name, value)
+        else notebookPicks.push([name, value])
+      }
+      if (notebookPicks.length > 0) selectNotebookValues(notebookPicks)
+    },
+    [globals, selectGlobalValue, selectNotebookValues, settingsRef],
+  )
+
+  const declareVariables = useCallback(
+    (created: DeclareEntry[]) => {
+      void applyVariableChanges(
+        () => ({
+          ...settingsRef.current,
+          variables: withCreatedVariables(
+            settingsRef.current.variables ?? [],
+            globals.getVariables(),
+            created,
+          ),
+        }),
+        {
+          saveSettings: saveVariableSettings,
+          onCommit: publishVariableSettings,
+        },
+      ).catch(showVariableUpdateError)
+    },
+    [
+      applyVariableChanges,
+      globals,
+      publishVariableSettings,
+      saveVariableSettings,
+      settingsRef,
+    ],
   )
 
   return {
     setTimeRange,
     applyVariables,
     updateVariable,
+    setVariableValues,
+    declareVariables,
     applyVariableTransition,
   }
 }

@@ -53,6 +53,54 @@ describe("createResultTrendStore", () => {
     expect(again).toBe(entry)
   })
 
+  it("keeps expired marks tied to the statement and result through rehydration", () => {
+    // Given a result with a baseline, shared by two statement slots for this test
+    const store = createResultTrendStore()
+    const first = result([["BTC", 1]])
+    const second = result([
+      ["BTC", 1],
+      ["ETH", 2],
+    ])
+    for (const key of ["s1", "s2"]) {
+      store.capture("c1", key, first, ["symbol"], ran(100))
+      store.capture("c1", key, second, ["symbol"], ran(200))
+    }
+
+    // When only the first slot is verified unchanged and the cell is rehydrated
+    store.expireNewRows("c1", "s1", second)
+    store.releaseCell("c1")
+    const kept = store.capture(
+      "c1",
+      "s1",
+      structuredClone(second),
+      ["symbol"],
+      readBack(250),
+    )
+    const sibling = store.capture(
+      "c1",
+      "s2",
+      structuredClone(second),
+      ["symbol"],
+      readBack(250),
+    )
+
+    // Then the expiry survives for that slot alone and a new frame can mark arrivals again
+    expect(kept.newRowsExpired).toBe(true)
+    expect(kept.previous?.rows.get(symbolKey("BTC"))).toEqual(["BTC", 1])
+    expect(sibling.newRowsExpired).toBeFalsy()
+    const next = store.capture(
+      "c1",
+      "s1",
+      result([
+        ["BTC", 1],
+        ["SOL", 3],
+      ]),
+      ["symbol"],
+      ran(300),
+    )
+    expect(next.newRowsExpired).toBeFalsy()
+  })
+
   it("drops the baseline when the identity columns change", () => {
     // Given two results captured under one identity
     const store = createResultTrendStore()

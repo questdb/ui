@@ -10,6 +10,7 @@ import {
 import {
   isTimeVariableName,
   isValidTimeRange,
+  sameTimeRange,
   timeRangeToDeclareEntries,
   type TimeShift,
   type TimeShiftUnit,
@@ -47,6 +48,20 @@ export const cellTimeEntries = (
 
 export const hasCellTime = (cell: CellTime): boolean =>
   cell.timeRange !== undefined || cell.timeShift !== undefined
+
+const sameCellTime = (a: CellTime, b: CellTime): boolean =>
+  sameTimeRange(a.timeRange, b.timeRange) && a.timeShift === b.timeShift
+
+export const sameCellTimes = (
+  before: NotebookCell[],
+  after: NotebookCell[],
+): boolean => {
+  const previous = new Map(before.map((cell) => [cell.id, cell]))
+  return after.every((cell) => {
+    const was = previous.get(cell.id)
+    return was === undefined || sameCellTime(was, cell)
+  })
+}
 
 export const withCellTime = (
   entries: DeclareEntry[],

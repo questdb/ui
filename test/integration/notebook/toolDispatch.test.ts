@@ -1,10 +1,13 @@
+import { expressions } from "../../../src/test/variables"
+import { READ_DETAILS_WITHHELD } from "../../../src/utils/tools/agentReadPolicy"
 import "../../../src/test/stubBrowserGlobals"
 import type { Permissions } from "../../../src/utils/tools/permissions"
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
-import type {
-  ModelToolsClient,
-  StatusCallback,
+import {
+  createModelToolsClient,
+  type ModelToolsClient,
+  type StatusCallback,
 } from "../../../src/utils/ai/aiAssistant"
 import {
   __resetNotebookAIBridgeForTests,
@@ -13,6 +16,7 @@ import {
   signalUserEdit,
   registerNotebookAgentDeps,
 } from "../../../src/utils/notebooks/notebookAIBridge"
+import { onAgentEdit } from "../../../src/utils/notebooks/agentActivity"
 import { NotebookToolError } from "../../../src/utils/notebooks/notebookToolError"
 import {
   __resetNotebookControllerForTests,
@@ -21,6 +25,7 @@ import {
   type NotebookController,
   type RunCellSummary,
 } from "../../../src/utils/notebooks/notebookController"
+import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import type { ViewParts } from "../../../src/utils/notebooks/notebookDexieView"
 import type {
   NotebookCell,
@@ -33,7 +38,6 @@ import {
   getNotebookGlobals,
   saveNotebookGlobals,
 } from "../../../src/store/notebookGlobals"
-import { ALL_DEFINITIONS } from "../../../src/utils/tools/tools"
 import { toolInputViolations } from "../../../src/test/toolSchema"
 import {
   loadCellSnapshot,
@@ -48,7 +52,7 @@ import {
   clearStatementClassCache,
   type RunCellGate,
 } from "../../../src/utils/tools/permissions"
-import type { Client } from "../../../src/utils/questdb/client"
+import { Client } from "../../../src/utils/questdb/client"
 import type { VariableValuesEntry } from "../../../src/scenes/Editor/Notebook/variables/options/fetchVariableOptions"
 import type { ValidateQueryResult } from "../../../src/utils/questdb/types"
 import { dispatchMCPTool } from "../../../src/utils/mcp/dispatchMCPTool"
@@ -56,6 +60,12 @@ import { EXPECTED_MCP_VERSION } from "../../../src/utils/mcp/protocolVersion"
 import type { ToolExecutionContext } from "../../../src/utils/ai/shared"
 import { createNotebookFreshness } from "../../../src/utils/notebooks/notebookFreshness"
 import { computeAgentCellGridH } from "../../../src/scenes/Editor/Notebook/cellSizing"
+import { trackEvent } from "../../../src/modules/ConsoleEventTracker"
+import { ConsoleEvent } from "../../../src/modules/ConsoleEventTracker/events"
+
+vi.mock("../../../src/modules/ConsoleEventTracker", () => ({
+  trackEvent: vi.fn(),
+}))
 
 const cell = (
   id: string,
@@ -94,6 +104,8 @@ const mountLive = (
       settings: opts.settings ?? {},
       maximizedCellId: opts.maximizedCellId ?? null,
       focusedCellId: null,
+      notebookMode: "edit",
+      fullscreen: false,
     },
   }
   const inner =
@@ -211,7 +223,11 @@ const makeClient = (
       activated: true,
     }),
   ),
-  deleteNotebook: vi.fn(() => Promise.resolve()),
+  archiveTab: vi.fn(() => Promise.resolve()),
+  restoreTab: vi.fn(() => Promise.resolve()),
+  activateTab: vi.fn(() => Promise.resolve()),
+  renameTab: vi.fn(() => Promise.resolve()),
+  deleteTab: vi.fn(() => Promise.resolve()),
   activateNotebook: vi.fn(() => Promise.resolve(true)),
   ...overrides,
 })
@@ -227,6 +243,11 @@ const ALL_GRANTED: Permissions = {
 }
 const dqlValidator = () =>
   Promise.resolve({ query: "", columns: [], timestamp: 0 })
+
+// The recovery the agent gets for error_code archived: a closed tab of any
+// kind is reopened with restore_tab, or by the user when the agent lacks it.
+const CLOSED_TAB_HINT =
+  "The tab is closed. Ask the user whether to reopen it; if they agree, call restore_tab if you have it (otherwise ask them to reopen it from the Tabs panel), then retry."
 
 // A default live controller for buffer 1 with an empty notebook, so reads
 // (readBasics / cellValueOf) in gate-rejection and no-op tests have a bound
@@ -548,6 +569,71 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     // (capital C) is intentional — won't match a case-sensitive `count` regex.
     expect(res.content).not.toMatch(/columns|dataset|count|rows/)
   })
+
+  it.each([
+    { outcome: "skipped" },
+    { outcome: "denied", message: "Read permission" },
+    { outcome: "denied", code: "permission", message: "'write' permission" },
+    {
+      outcome: "denied",
+      code: "classify_failed",
+      message: "QuestDB validation request failed",
+    },
+  ] as const)(
+    "reports the $outcome outcome ($code) without Read",
+    async ({ outcome, ...denial }) => {
+      // Given a runner that stops before executing the cell
+      const detail = "Internal classification detail"
+      mountLive(1, [cell("c")], {
+        runCell: () =>
+          Promise.resolve({
+            success: false,
+            queryCount: 0,
+            results: [],
+            [outcome]: detail,
+            ...("code" in denial && { deniedCode: denial.code }),
+          }),
+      })
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, ...input },
+          makeClient(),
+          noopStatus,
+          { grantSchemaAccess: true, read: false, write: false },
+          dqlValidator,
+        )
+
+      // When each execution entry point projects the result for the agent
+      const added = await call("add_cell", { sql: "SELECT 2", run: true })
+      const applied = await call("apply_notebook_state", {
+        cells: [{ id: "c", value: "SELECT 1", mode: "run" }],
+      })
+
+      // Then the state of execution is visible but the diagnostic is withheld
+      expect(added.content).not.toContain(detail)
+      expect(applied.content).not.toContain(detail)
+      const addRun = JSON.parse(added.content) as Record<string, unknown>
+      const {
+        runs: [applyRun],
+      } = JSON.parse(applied.content) as {
+        runs: Record<string, unknown>[]
+      }
+      expect(addRun.ran).toBe(false)
+      if (outcome === "skipped") {
+        expect(addRun.skipped).toBe(true)
+        expect(applyRun.skipped).toBe(true)
+      } else if ("message" in denial) {
+        const explicit = await call("run_cell", { cell_id: "c" })
+        expect(explicit.is_error).toBe(true)
+        expect(explicit.content).toContain(denial.message)
+        expect(explicit.content).not.toContain(detail)
+        expect(addRun.error).toContain(denial.message)
+        expect(applyRun.success).toBe(false)
+        expect(applyRun.error).toContain(denial.message)
+      }
+    },
+  )
 
   // A superseded/backgrounded run yields unverified+note; the agent must see it
   // on ALL run-bearing tools (not just run_cell) or it re-runs a committed write.
@@ -963,11 +1049,14 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what editor_height accepts, and the cell is
+    // untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain(
-      "editor_height must be a number, auto, or null",
-    )
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "c")?.topHeight).toBeUndefined()
   })
 
@@ -1006,6 +1095,69 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
     expect(state.parts.settings.layout?.[0].w).toBe(4)
   })
+
+  it.each([false, true])(
+    "without Read layout writes return the same configuration whether a result is present (%s)",
+    async (hasResult) => {
+      // Given a grid cell with an explicitly configured result view
+      const { state } = mountLive(
+        1,
+        [
+          cell("c", "SELECT 1", {
+            paneView: "result",
+            ...(hasResult && { lastRunStatus: "success" as const }),
+          }),
+        ],
+        {
+          settings: {
+            layoutMode: "grid",
+            layout: [{ i: "c", x: 0, y: 0, w: 6, h: 10 }],
+          },
+        },
+      )
+      const permissions = { ...ALL_GRANTED, read: false }
+      const call = (tool: string, input: Record<string, unknown>) =>
+        dispatchTool(
+          tool,
+          { buffer_id: 1, cell_id: "c", ...input },
+          makeClient(),
+          noopStatus,
+          permissions,
+          dqlValidator,
+        )
+
+      // When the agent moves and resizes the cell, then switches to the editor
+      const moved = await call("set_cell_layout", { x: 0, y: 0, w: 4 })
+      const resized = await call("set_cell_dimensions", {
+        editor_height: 160,
+        result_height: null,
+        view: null,
+      })
+      const cleared = await call("set_cell_dimensions", {
+        editor_height: null,
+        result_height: null,
+        view: "editor",
+      })
+
+      // Then the writes succeed and the responses reveal only configuration
+      expect(JSON.parse(moved.content)).toEqual({
+        grid: { x: 0, y: 0, w: 4 },
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(resized.content)).toEqual({
+        view: "result",
+        mode: "run",
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(JSON.parse(cleared.content)).toEqual({
+        view: "editor",
+        mode: null,
+        read_withheld: READ_DETAILS_WITHHELD,
+      })
+      expect(state.parts.settings.layout?.[0].w).toBe(4)
+      expect(cellById(state, "c")?.topHeight).toBe(160)
+    },
+  )
 
   it("apply_notebook_state never synthesizes auto_refresh for draw cells", async () => {
     // Given a notebook with no auto-refresh default
@@ -1831,7 +1983,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(cellById(state, "c")?.timeRange).toBeUndefined()
   })
 
-  it("apply_notebook_state clears a cell's time fields when omitted and sets them when given", async () => {
+  it("apply_notebook_state keeps a cell's time fields when omitted, clears them with null and sets them when given", async () => {
     // Given a cell with an override
     const { state } = mountLive(1, [
       cell("c", "SELECT 1", {
@@ -1845,6 +1997,34 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     await dispatchTool(
       "apply_notebook_state",
       { buffer_id: 1, cells: [{ id: "c", preserve_value: true }] },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then they stay: a client that does not know them cannot send them back
+    expect(cellById(state, "c")).toMatchObject({
+      timeRange: { from: "now-15m", to: "now" },
+      timeShift: "-1d",
+      showTimeRange: true,
+    })
+
+    // When the agent clears them
+    await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        cells: [
+          {
+            id: "c",
+            preserve_value: true,
+            time_range: null,
+            time_shift: null,
+            show_time_range: null,
+          },
+        ],
+      },
       makeClient(),
       noopStatus,
       ALL_GRANTED,
@@ -2174,9 +2354,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       message: string
     }
     expect(parsed.error_code).toBe("validation")
-    expect(parsed.message).toContain(
-      "left_axis.min must be below left_axis.max",
-    )
+    expect(parsed.message).toContain("left_axis: Minimum")
     expect(cellById(state, "c")?.chartConfig).toBeUndefined()
   })
 
@@ -2422,6 +2600,68 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(parsed.applied.deleted).toEqual(["c"])
   })
 
+  it("keeps the X-axis fit setting when applying a chart read from notebook state", async () => {
+    // Given a numeric step-area chart with a fitted X axis.
+    const { state } = mountLive(1, [
+      {
+        ...cell("a", "SELECT 1 AS x, 2 AS y"),
+        mode: "draw",
+        chartConfig: {
+          xColumn: "x",
+          queries: [{ type: "stepArea", yColumns: ["y"] }],
+          fitXAxisToData: true,
+        },
+      },
+    ])
+    const client = makeClient()
+    const call = (name: string, input: Record<string, unknown>) =>
+      dispatchTool(name, input, client, noopStatus, ALL_GRANTED, dqlValidator)
+    const read = await call("get_notebook_state", { buffer_id: 1 })
+    expect(read.is_error).toBeUndefined()
+    const chartConfigOf = (response: { content: string }) =>
+      (
+        JSON.parse(response.content) as {
+          cells: { chart_config: Record<string, unknown> }[]
+        }
+      ).cells[0].chart_config
+    const chartConfig = chartConfigOf(read)
+    expect(chartConfig.fit_x_axis_to_data).toBe(true)
+
+    // When the agent applies the chart it read, or omits the newer field.
+    const apply = (config: unknown) =>
+      call("apply_notebook_state", {
+        buffer_id: 1,
+        layout_mode: null,
+        maximized_cell_id: null,
+        cells: [{ id: "a", preserve_value: true, chart_config: config }],
+      })
+
+    // Both a read/write round trip and an older caller preserve the setting.
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+    const { fit_x_axis_to_data: _, ...legacyConfig } = chartConfig
+    expect((await apply(legacyConfig)).is_error).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBe(true)
+
+    // The per-cell patch can disable fit, and reads report that explicit off state.
+    const patch = await call("set_cell_chart_config", {
+      buffer_id: 1,
+      cell_id: "a",
+      fit_x_axis_to_data: false,
+    })
+    expect(patch.is_error).toBeUndefined()
+    const readOff = await call("get_notebook_state", { buffer_id: 1 })
+    expect(chartConfigOf(readOff)).toEqual({
+      ...legacyConfig,
+      fit_x_axis_to_data: false,
+    })
+    expect((await apply(chartConfig)).is_error).toBeUndefined()
+    expect(
+      (await apply({ ...chartConfig, fit_x_axis_to_data: false })).is_error,
+    ).toBeUndefined()
+    expect(cellById(state, "a")?.chartConfig?.fitXAxisToData).toBeUndefined()
+  })
+
   it("apply_notebook_state stores auto_refresh_default, including Off; null preserves", async () => {
     // Given a notebook without a default
     const { state } = mountLive(1, [cell("a", "SELECT 1")])
@@ -2521,7 +2761,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         buffer_id: 1,
         layout_mode: null,
         maximized_cell_id: null,
-        variables,
+        variables: variables.map((v) => ({ ...v, authored: true })),
         cells: [{ value: "SELECT @x FROM trades WHERE ts > @from_ts" }],
       },
       makeClient(),
@@ -2530,7 +2770,9 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       dqlValidator,
     )
     // Then they are written to settings
-    expect(a.state.parts.settings.variables).toEqual(variables)
+    expect(a.state.parts.settings.variables).toEqual(
+      variables.map((variable) => ({ ...variable, valueAuthored: true })),
+    )
 
     // null preserves the notebook's existing variables.
     const b = mountLive(1, [], {
@@ -2642,7 +2884,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(parsed.error_code).toBe("validation")
   })
 
-  it("apply_notebook_state commits variable errors returned by validation", async () => {
+  it("apply_notebook_state refuses a variable that fails validation", async () => {
     for (const value of ["unknown_column", "@missing", "1 / 0"]) {
       // Given a validator that rejects the variable value
       const client = makeClient()
@@ -2668,19 +2910,15 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         ALL_GRANTED,
         validateSql,
       )
-      // Then the apply commits and reports the variable's error
-      expect(res.is_error, res.content).toBeFalsy()
-      const parsed = JSON.parse(res.content) as {
-        variable_values: VariableValuesEntry[]
-      }
-      expect(parsed.variable_values.map((entry) => entry.name)).toEqual(["x"])
-      expect("error" in parsed.variable_values[0]).toBe(true)
-      expect(live.state.parts.settings.variables?.[0]).toMatchObject({ value })
+      // Then nothing is saved, and the agent learns which variable failed
+      expect(res.is_error).toBe(true)
+      expect(res.content).toContain("Variable x failed QuestDB validation")
+      expect(live.state.parts.settings.variables).toBeUndefined()
     }
   })
 
   it.each(["2", "@b + 1", "@a + @missing"])(
-    "prepares cold All dependencies before validating %s and committing",
+    "prepares cold All dependencies before validating %s",
     async (value) => {
       const validateSql = vi.fn((sql: string) =>
         Promise.resolve(
@@ -2740,22 +2978,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       )
       expect(queryRaw).toHaveBeenCalledTimes(1)
       if (value.includes("missing")) {
-        expect(res.is_error).toBeFalsy()
-        expect(
-          (
-            JSON.parse(res.content) as {
-              variable_values: VariableValuesEntry[]
-            }
-          ).variable_values,
-        ).toEqual([
-          expect.objectContaining({ name: "a", count: 1 }),
-          expect.objectContaining({
-            name: "b",
-            error:
-              "@missing is not declared above this variable. Define it first, or move it up.",
-          }),
-        ])
-        expect(live.state.parts.settings.variables).toHaveLength(2)
+        expect(res.is_error).toBe(true)
+        expect(res.content).toContain(
+          "Variable b failed QuestDB validation: @missing is not declared above this variable. Define it first, or move it up.",
+        )
+        expect(live.state.parts.settings.variables).toBeUndefined()
       } else {
         expect(res.is_error).toBeFalsy()
         expect(live.state.parts.settings.variables).toHaveLength(3)
@@ -2811,6 +3038,171 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         name: "venue",
         error: "The option query must be a SELECT, not INSERT.",
       },
+    ])
+  })
+
+  it.each([
+    "rejected replacement",
+    "valid replacement",
+    "preserved value",
+  ] as const)(
+    "applies Read-off variable validation for a %s",
+    async (scenario) => {
+      // Given a saved variable and a validator that returns details only readers may see
+      const [saved] = expressions({ base: "42" })
+      const { state } = mountLive(1, [cell("original")], {
+        settings: { variables: [saved] },
+      })
+      const serverMessage = "Unexpected variable expression"
+      const reject = scenario === "rejected replacement"
+      const keep = scenario === "preserved value"
+      const validateSql = vi.fn((query: string) =>
+        reject
+          ? Promise.resolve({ query, position: 14, error: serverMessage })
+          : dqlValidator(),
+      )
+      const variables = [
+        { name: "base", value: keep ? null : reject ? "bad_value(1)" : "10" },
+        { name: "derived", value: "@base + 1" },
+      ]
+
+      // When an agent without Read applies the settings
+      const result = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables,
+          cells: [{ value: "SELECT @derived", view: "editor" }],
+        },
+        makeClient(),
+        noopStatus,
+        { ...ALL_GRANTED, read: false },
+        validateSql,
+      )
+
+      // Then independent replacements reach validation. A failure never writes
+      // or exposes the server diagnostic.
+      const declarations = validateSql.mock.calls.flatMap(([sql]) =>
+        sql.startsWith("DECLARE") ? [sql] : [],
+      )
+      if (reject) {
+        expect(declarations).toEqual([
+          "DECLARE\n  @base := bad_value(1)\nSELECT 1",
+        ])
+        expect(result.is_error).toBe(true)
+        expect(result.content).not.toContain(serverMessage)
+        expect(result.content).toContain(READ_DETAILS_WITHHELD)
+        expect(state.parts.settings.variables).toEqual([saved])
+        expect(state.parts.cells.map(({ id }) => id)).toEqual(["original"])
+      } else {
+        expect(declarations).toEqual(
+          keep
+            ? []
+            : [
+                "DECLARE\n  @base := 10\nSELECT 1",
+                "DECLARE\n  @base := 10,\n  @derived := @base + 1\nSELECT 1",
+              ],
+        )
+        expect(result.is_error).not.toBe(true)
+        if (keep) {
+          expect(JSON.parse(result.content)).toMatchObject({
+            variables_not_validated: ["derived"],
+          })
+        } else {
+          expect(JSON.parse(result.content)).not.toHaveProperty(
+            "variables_not_validated",
+          )
+        }
+        expect(state.parts.settings.variables).toEqual(
+          expressions({ base: keep ? "42" : "10", derived: "@base + 1" }),
+        )
+      }
+    },
+  )
+
+  it("rejects an invalid independent variable next to a preserved binding without Read", async () => {
+    // Given an existing binding, one dependent expression and one invalid independent expression.
+    const [saved] = expressions({ base: "42" })
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((query: string) =>
+      Promise.resolve({
+        query,
+        position: 14,
+        error: "Example variable diagnostic",
+      }),
+    )
+
+    // When a Schema-only agent submits the changes.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [
+          { name: "base", value: null },
+          { name: "derived", value: "@base + 1" },
+          { name: "standalone", value: "unknown_measure(1)" },
+        ],
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then QuestDB checks only the independent expression, and nothing is saved.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @standalone := unknown_measure(1)\nSELECT 1"],
+    ])
+    expect(result.is_error).toBe(true)
+    expect(result.content).toContain(READ_DETAILS_WITHHELD)
+    expect(result.content).not.toContain("Example variable diagnostic")
+    expect(state.parts.settings.variables).toEqual([saved])
+  })
+
+  it("reports every written variable with a direct or indirect dependency on a kept value", async () => {
+    // Given dependent expressions and an independent chain with a quoted @name.
+    const [saved] = expressions({ base: "42" })
+    const { state } = mountLive(1, [cell("original")], {
+      settings: { variables: [saved] },
+    })
+    const validateSql = vi.fn((_query: string) => dqlValidator())
+    const variables = [
+      { name: "base", value: null },
+      { name: "derived", value: "@BASE + 1" },
+      { name: "indirect", value: "@derived + 1" },
+      { name: "literal", value: "'@base'" },
+      { name: "copy", value: "@literal" },
+    ]
+
+    // When a Schema-only agent saves the complete variable list.
+    const result = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables,
+        cells: [{ id: "original", preserve_value: true, view: "editor" }],
+      },
+      makeClient(),
+      noopStatus,
+      { ...ALL_GRANTED, read: false, write: false },
+      validateSql,
+    )
+
+    // Then only the independent prefix reaches QuestDB and the reply identifies the skipped checks.
+    expect(validateSql.mock.calls).toEqual([
+      ["DECLARE\n  @literal := '@base'\nSELECT 1"],
+      ["DECLARE\n  @literal := '@base',\n  @copy := @literal\nSELECT 1"],
+    ])
+    expect(result.is_error).not.toBe(true)
+    expect(JSON.parse(result.content)).toMatchObject({
+      variables_not_validated: ["derived", "indirect"],
+    })
+    expect(state.parts.settings.variables).toEqual([
+      saved,
+      ...variables.slice(1).map((v) => ({ ...v, kind: "expression" })),
     ])
   })
 
@@ -2885,36 +3277,56 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(live.state.parts.cells).toHaveLength(1)
   })
 
-  it("apply_notebook_state rejects as STATE_STALE when the user edits during validation", async () => {
-    // Given a user edit that lands while validation awaits
-    const client = makeClient()
-    // The user edits a cell (keystroke) while the per-variable validation awaits.
-    const validateSql = vi.fn(() => {
-      signalUserEdit(1)
-      return Promise.resolve({
-        query: "SELECT 1",
-        columns: [{ name: "1", type: "INT" }],
-        timestamp: 0,
+  it.each(["direct", "in-app"] as const)(
+    "apply_notebook_state rejects and names the target after a user edit during %s validation",
+    async (surface) => {
+      // Given a user edit that lands while validation awaits
+      const client = makeClient()
+      const context =
+        surface === "in-app"
+          ? {
+              notebookFreshness: createNotebookFreshness([
+                [1, getBufferActionSeq(1)],
+              ]),
+            }
+          : undefined
+      // The user edits a cell (keystroke) while the per-variable validation awaits.
+      const validateSql = vi.fn(() => {
+        signalUserEdit(1)
+        return Promise.resolve({
+          query: "SELECT 1",
+          columns: [{ name: "1", type: "INT" }],
+          timestamp: 0,
+        })
       })
-    })
-    // When the agent applies a variable
-    const res = await dispatchTool(
-      "apply_notebook_state",
-      {
-        buffer_id: 1,
-        variables: [{ name: "base", kind: "expression", value: "10" }],
-        cells: [{ value: "SELECT @base" }],
-      },
-      client,
-      noopStatus,
-      ALL_GRANTED,
-      validateSql,
-    )
-    // Then the apply is rejected as stale
-    expect(res.is_error).toBe(true)
-    const parsed = JSON.parse(res.content) as { error_code?: string }
-    expect(parsed.error_code).toBe("stale")
-  })
+      // When the agent applies a variable
+      const res = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          variables: [{ name: "base", value: "10" }],
+          cells: [{ value: "SELECT @base" }],
+        },
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        validateSql,
+        undefined,
+        context,
+      )
+      // Then the apply is rejected and tells the agent to refresh that notebook
+      expect(res.is_error).toBe(true)
+      const parsed = JSON.parse(res.content) as {
+        error_code: string
+        message: string
+      }
+      expect(parsed.error_code).toBe("stale")
+      expect(parsed.message).toContain(
+        "Call get_notebook_state for buffer_id 1 to re-sync, then retry.",
+      )
+      expect(parsed.message).not.toContain("get_workspace_state")
+    },
+  )
 
   it("apply_notebook_state rejects STATE_STALE on a user edit since the read baseline (in-app generation window)", async () => {
     // Given a user action after the agent's read baseline
@@ -2951,6 +3363,8 @@ describe("dispatchTool — notebook tools (happy path)", () => {
         settings: {},
         maximizedCellId: null,
         focusedCellId: null,
+        notebookMode: "edit",
+        fullscreen: false,
       },
     }
     const controller: NotebookController = {
@@ -3366,6 +3780,155 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(parsed.message).toMatch(/VALIDATION_ERROR/)
   })
 
+  it("set_notebook_mode switches the notebook to Preview and reports the change once", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent switches it to Preview, twice
+    for (let i = 0; i < 2; i++) {
+      const res = await dispatchTool(
+        "set_notebook_mode",
+        { buffer_id: 1, mode: "preview" },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+      expect(res.is_error).toBeFalsy()
+    }
+
+    // Then the notebook is in Preview, and only the real change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(
+      vi
+        .mocked(trackEvent)
+        .mock.calls.filter(
+          ([event]) => event === ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        ),
+    ).toEqual([
+      [
+        ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+        { notebookId: 1, mode: "preview", trigger: "agent" },
+      ],
+    ])
+  })
+
+  it.each([
+    { before: "edit", after: "preview" },
+    { before: "preview", after: "edit" },
+  ] as const)(
+    "set_notebook_mode only persists and announces a real background switch to $after",
+    async ({ before, after }) => {
+      // Given an unmounted notebook and an observer of background edits
+      unregisterController(1)
+      await db.buffers.update(1, {
+        notebookViewState: {
+          cells: [cell("notes", "# Notes", { type: "markdown" })],
+          notebookMode: before === "preview" ? before : undefined,
+        },
+      })
+      const client = makeClient()
+      const requestMode = (mode: "edit" | "preview") =>
+        dispatchTool(
+          "set_notebook_mode",
+          { buffer_id: 1, mode },
+          client,
+          noopStatus,
+          ALL_GRANTED,
+          dqlValidator,
+        )
+      const edit = vi.fn()
+      const stop = onAgentEdit(edit)
+      const write = vi.fn()
+      db.buffers.hook("updating", write)
+      vi.mocked(trackEvent).mockClear()
+      try {
+        // When the agent repeats the current mode, then queues two identical
+        // requests for the other mode without waiting for the first to save
+        const same = await requestMode(before)
+        const queued = await Promise.all([
+          requestMode(after),
+          requestMode(after),
+        ])
+
+        // Then all requests succeed but only the real change writes and
+        // informs the unread observer and mode telemetry.
+        expect([same, ...queued]).toEqual([
+          { content: '{"ok":true}' },
+          { content: '{"ok":true}' },
+          { content: '{"ok":true}' },
+        ])
+        expect((await db.buffers.get(1))?.notebookViewState?.notebookMode).toBe(
+          after === "preview" ? "preview" : undefined,
+        )
+        expect(write).toHaveBeenCalledTimes(1)
+        expect(edit.mock.calls).toEqual([[{ bufferId: 1 }]])
+        expect(vi.mocked(trackEvent).mock.calls).toEqual([
+          [
+            ConsoleEvent.NOTEBOOK_MODE_CHANGE,
+            { notebookId: 1, mode: after, trigger: "agent" },
+          ],
+        ])
+      } finally {
+        db.buffers.hook("updating").unsubscribe(write)
+        stop()
+      }
+    },
+  )
+
+  it("set_notebook_mode rejects a mode other than edit or preview", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("c")])
+
+    // When the agent asks for an unknown mode
+    const res = await dispatchTool(
+      "set_notebook_mode",
+      { buffer_id: 1, mode: "present" },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the call fails and the notebook stays in Edit
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: mode must be one of "edit", "preview"; got "present".',
+    })
+    expect(state.parts.notebookMode).toBe("edit")
+  })
+
+  it("apply_notebook_state switches the mode with notebook_mode", async () => {
+    // Given a notebook in Edit
+    const { state } = mountLive(1, [cell("a", "SELECT 1")])
+    vi.mocked(trackEvent).mockClear()
+
+    // When the agent applies a state in Preview
+    await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        notebook_mode: "preview",
+        cells: [{ id: "a", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the notebook is in Preview, and the change is reported
+    expect(state.parts.notebookMode).toBe("preview")
+    expect(trackEvent).toHaveBeenCalledWith(ConsoleEvent.NOTEBOOK_MODE_CHANGE, {
+      notebookId: 1,
+      mode: "preview",
+      trigger: "agent",
+    })
+  })
+
   it("set_cell_maximized allows null to clear the spotlight", async () => {
     // Given a spotlighted cell
     const { state } = mountLive(1, [cell("c")], { maximizedCellId: "c" })
@@ -3466,6 +4029,47 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     expect(result.is_error).toBe(true)
     expect(JSON.parse(result.content)).toMatchObject({ error_code: "stale" })
     expect(cellById(state, "c")?.mode).toBeUndefined()
+  })
+
+  it("describes an unavailable validator without asking for Read", async () => {
+    // Given a draw cell and an unavailable QuestDB validation endpoint
+    const { state } = mountLive(1, [cell("c", "SELECT 1", { mode: "draw" })])
+    const quest = new Client()
+    vi.spyOn(quest, "validateQuery").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    )
+    const client = createModelToolsClient(quest)
+    const permissions = { grantSchemaAccess: true, read: false, write: false }
+
+    // When a write checks the edited SQL and the standalone validator is called
+    const update = await dispatchTool(
+      "update_cell",
+      { buffer_id: 1, cell_id: "c", value: "SELECT 2" },
+      client,
+      noopStatus,
+      permissions,
+      client.validateSqlRaw,
+    )
+    const validate = await dispatchTool(
+      "validate_query",
+      { query: "SELECT 2" },
+      client,
+      noopStatus,
+      permissions,
+      client.validateSqlRaw,
+    )
+
+    // Then each reply identifies the request failure and leaves the cell alone
+    expect(update.is_error).toBe(true)
+    expect(update.content).toContain("QuestDB validation request failed")
+    expect(validate.is_error).toBe(true)
+    const { error_code, message } = JSON.parse(validate.content) as {
+      error_code: string
+      message: string
+    }
+    expect(error_code).toBe("validation_unavailable")
+    expect(message).toContain("QuestDB validation request failed")
+    expect(cellById(state, "c")?.value).toBe("SELECT 1")
   })
 
   it("denies update_cell on a draw cell when new SQL contains DDL/DML, even with write granted", async () => {
@@ -3600,7 +4204,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
   })
 
   it("allows add_cell with run=true and SELECT when read and write are both denied", async () => {
-    mountLive(1)
+    const { runCell } = mountLive(1)
     const res = await dispatchTool(
       "add_cell",
       { buffer_id: 1, sql: "SELECT 1", run: true },
@@ -3614,8 +4218,11 @@ describe("dispatchTool — notebook tools (happy path)", () => {
       }),
     )
     expect(res.is_error).toBeFalsy()
-    const parsed = JSON.parse(res.content) as { ran?: boolean }
-    expect(parsed.ran).toBe(true)
+    expect(runCell).toHaveBeenCalledOnce()
+    expect(JSON.parse(res.content)).toMatchObject({
+      read_withheld: READ_DETAILS_WITHHELD,
+    })
+    expect(JSON.parse(res.content)).not.toHaveProperty("ran")
   })
 
   it("skips add_cell run when the cell contains DDL/DML — the cell is still added", async () => {
@@ -4323,7 +4930,7 @@ describe("dispatchTool — NotebookToolError envelope", () => {
     expect(res.is_error).toBe(true)
     const parsed = JSON.parse(res.content) as Record<string, unknown>
     expect(parsed.error_code).toBe("archived")
-    expect(parsed.hint).toMatch(/unarchive|create_notebook/)
+    expect(parsed.hint).toBe(CLOSED_TAB_HINT)
   })
 
   it("deleted → error_code 'deleted'", async () => {
@@ -4686,9 +5293,14 @@ describe("dispatchTool — apply_notebook_state dimensions", () => {
       dqlValidator,
     )
 
-    // Then the tool errors and the cell is untouched
+    // Then the tool errors with what the cell's editor_height accepts, and the
+    // cell is untouched
     expect(res.is_error).toBe(true)
-    expect(res.content).toContain("has an invalid editor_height")
+    expect(JSON.parse(res.content)).toMatchObject({
+      error_code: "validation",
+      message:
+        'VALIDATION_ERROR: cells[0].editor_height must be a number from 56 to 2400 or one of "auto" or null; got "bogus".',
+    })
     expect(cellById(state, "a")?.topHeight).toBeUndefined()
   })
 })
@@ -4860,7 +5472,7 @@ describe("dispatchTool — query-list variable values", () => {
     includeAll: true,
     all: { mode: "list" },
     selected: "all",
-  }
+  } satisfies NotebookVariable
   const fetched: VariableValuesEntry[] = [
     { name: "pair", count: 3, fetched_at: 1_700_000_000_000 },
   ]
@@ -4982,22 +5594,32 @@ describe("dispatchTool — query-list variable values", () => {
     ])
   })
 
-  it("activate_notebook waits for the notebook's values and reports them", async () => {
-    // Given a mounted notebook whose values are still loading
-    const nb = mountLive(1, [], { variableValues: fetched })
+  it("activate_notebook waits for the notebook's mount and values and reports them", async () => {
+    // Given a notebook with a query list, which mounts after the tab switch
+    const settings = { variables: [pairList] }
+    unregisterController(1)
+    await seedNotebookBuffer(1, { cells: [], settings })
+    const client = makeClient()
+    let nb: ReturnType<typeof mountLive> | undefined
+    client.activateNotebook = () => {
+      setTimeout(() => {
+        nb = mountLive(1, [], { settings, variableValues: fetched })
+      }, 20)
+      return Promise.resolve(true)
+    }
 
     // When the agent activates it
     const res = await dispatchTool(
       "activate_notebook",
       { buffer_id: 1 },
-      makeClient(),
+      client,
       noopStatus,
       ALL_GRANTED,
       dqlValidator,
     )
 
     // Then the response carries the values that finished loading
-    expect(nb.waitForVariableOptions).toHaveBeenCalledTimes(1)
+    expect(nb?.waitForVariableOptions).toHaveBeenCalledTimes(1)
     expect(JSON.parse(res.content)).toEqual({
       activated: true,
       buffer_id: 1,
@@ -5132,8 +5754,12 @@ describe("dispatchTool — variables read back unchanged", () => {
           chart_config: null,
           grid: null,
           highlight_config: null,
+          formats: null,
+          interactions: null,
         },
       ],
+      notebook_mode: null,
+      chart_sync: null,
     }
     const violations = toolInputViolations("apply_notebook_state", input)
     const res = await dispatchTool(
@@ -5189,5 +5815,225 @@ describe("dispatchTool — variables read back unchanged", () => {
     expect(violations).toEqual([])
     expect(res.is_error).toBeUndefined()
     expect((await getNotebookGlobals())?.variables).toEqual(globals)
+  })
+})
+
+describe("dispatchTool — tab management", () => {
+  it("archive_tab routes to the workspace without a notebook read", async () => {
+    // Given a workspace client and no prior get_notebook_state call
+    const client = makeClient()
+
+    // When the agent closes a tab
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is archived and no freshness gate blocks it
+    expect(res.is_error).toBeUndefined()
+    expect(client.archiveTab).toHaveBeenCalledWith(7)
+  })
+
+  it("restore_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent reopens a closed tab
+    const res = await dispatchTool(
+      "restore_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is restored
+    expect(res.is_error).toBeUndefined()
+    expect(client.restoreTab).toHaveBeenCalledWith(7)
+  })
+
+  it("activate_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent switches to a tab
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is activated
+    expect(res.is_error).toBeUndefined()
+    expect(client.activateTab).toHaveBeenCalledWith(7)
+  })
+
+  it("rename_tab routes to the workspace and echoes the trimmed label", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent renames a tab
+    const res = await dispatchTool(
+      "rename_tab",
+      { buffer_id: 7, label: "  Trades  " },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the workspace receives the label and the result echoes it trimmed
+    expect(res.is_error).toBeUndefined()
+    expect(client.renameTab).toHaveBeenCalledWith(7, "  Trades  ")
+    expect(JSON.parse(res.content)).toEqual({ buffer_id: 7, label: "Trades" })
+  })
+
+  it("delete_tab routes to the workspace", async () => {
+    // Given a workspace client
+    const client = makeClient()
+
+    // When the agent deletes a tab
+    const res = await dispatchTool(
+      "delete_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the tab is deleted
+    expect(res.is_error).toBeUndefined()
+    expect(client.deleteTab).toHaveBeenCalledWith(7)
+  })
+
+  it.each([
+    ["archive_tab", { buffer_id: 7 }, "archiveTab"],
+    ["restore_tab", { buffer_id: 7 }, "restoreTab"],
+    ["activate_tab", { buffer_id: 7 }, "activateTab"],
+    ["rename_tab", { buffer_id: 7, label: "Trades" }, "renameTab"],
+    ["delete_tab", { buffer_id: 7 }, "deleteTab"],
+    [
+      "activate_notebook",
+      { buffer_id: 7, cell_to_focus: null },
+      "activateNotebook",
+    ],
+  ] as const)(
+    "%s marks the turn replay-unsafe without requiring a notebook read",
+    async (toolName, input, method) => {
+      // Given an AI flow context that has never read buffer 7
+      const client = makeClient()
+      const toolContext: ToolExecutionContext = {
+        notebookFreshness: createNotebookFreshness(),
+      }
+
+      // When the agent runs a tab-management tool
+      const res = await dispatchTool(
+        toolName,
+        input,
+        client,
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+        undefined,
+        toolContext,
+      )
+
+      // Then the freshness gate does not block it
+      expect(res.is_error).toBeUndefined()
+      expect(client[method]).toHaveBeenCalled()
+      // And a retryable provider error can no longer replay the turn
+      expect(toolContext.notebookMutated).toBe(true)
+    },
+  )
+
+  it("activate_tab on a closed tab points the agent to restore_tab", async () => {
+    // Given a workspace whose tab 7 is closed
+    const client = makeClient({
+      activateTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError(
+            "archived",
+            "Tab 7 is closed. Call restore_tab first.",
+          ),
+        ),
+      ),
+    })
+
+    // When the agent tries to switch to it
+    const res = await dispatchTool(
+      "activate_tab",
+      { buffer_id: 7 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the message and the hint both lead to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: "Tab 7 is closed. Call restore_tab first.",
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("a notebook tool on a closed notebook points the agent to restore_tab", async () => {
+    // Given notebook 1 is closed and no longer mounted
+    __resetNotebookControllerForTests()
+    await db.buffers.update(1, { archived: true })
+
+    // When the agent lists its cells
+    const res = await dispatchTool(
+      "list_cells",
+      { buffer_id: 1 },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the hint leads to reopening the tab
+    expect(res.is_error).toBe(true)
+    expect(JSON.parse(res.content)).toEqual({
+      error_code: "archived",
+      message: 'Notebook "nb-1" is archived.',
+      hint: CLOSED_TAB_HINT,
+    })
+  })
+
+  it("surfaces the last_tab guard as a tool error", async () => {
+    // Given a workspace that refuses to close the only open tab
+    const client = makeClient({
+      archiveTab: vi.fn(() =>
+        Promise.reject(
+          new NotebookToolError("last_tab", "Cannot close the only open tab."),
+        ),
+      ),
+    })
+
+    // When the agent tries to close it
+    const res = await dispatchTool(
+      "archive_tab",
+      { buffer_id: 1 },
+      client,
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then the error code reaches the agent
+    expect(res.is_error).toBe(true)
+    const parsed = JSON.parse(res.content) as { error_code: string }
+    expect(parsed.error_code).toBe("last_tab")
   })
 })

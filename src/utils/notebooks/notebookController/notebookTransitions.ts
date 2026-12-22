@@ -2,21 +2,28 @@ import type { PreparedNotebookVariables } from "../notebookVariableOptions"
 import {
   MAX_NOTEBOOK_CELLS,
   type AutoRefresh,
+  type CellLayoutItem,
   type CellMode,
   type CellPaneView,
   type CellType,
   type NotebookCell,
+  type NotebookSettings,
+  type NotebookMode,
 } from "../../../store/notebook"
 import { NotebookToolError } from "../notebookToolError"
 import type { ViewParts } from "../notebookDexieView"
 import { requireCellIn, requireCellWithinLineLimit } from "../notebookDexieView"
 import type { ApplyNotebookStateRequest } from "./notebookController"
-import type { ChartConfig } from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
 import { sameTimeRange } from "../../../scenes/Editor/Notebook/variables/timeRange"
 import {
   changedVariableNames,
   redefinedVariableNames,
 } from "../../../scenes/Editor/Notebook/variables/variableChanges"
+import {
+  chartAxisBoundsProblem,
+  supportsVisualClick,
+  type ChartConfig,
+} from "../../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type { HighlightConfig } from "../../../components/ResultGrid/highlight/types"
 import { withHighlightConfig } from "../../../scenes/Editor/Notebook/result-table/highlightConfig"
 import {
@@ -24,6 +31,12 @@ import {
   clearCellAutoRefresh,
   duplicateCellAt,
   insertCell,
+  cellPlacementsOf,
+  insertCellsAfter,
+  insertCellsLayout,
+  insertPlacedCells,
+  reindexCells,
+  type CellPlacement,
   nextGridSeedPosition,
   removeCell,
   swapCellDown,
@@ -46,6 +59,7 @@ import {
   isExpectingResult,
   mergeCellChartConfig,
   agentCellPresentation,
+  configuredAgentCellPresentation,
   type AgentCellPresentation,
   topHeightForSql,
   validateAgentCellDimensions,
@@ -54,6 +68,10 @@ import {
 } from "../../../scenes/Editor/Notebook/cellSizing"
 import { type RunCancelReason } from "../../../scenes/Editor/Notebook/runCancellation"
 import { reconcileCellResultForValue } from "../../../scenes/Editor/Notebook/statementIdentity"
+import type {
+  Arrangement,
+  LayoutSnapshot,
+} from "../../../scenes/Editor/Notebook/undo/cellArrangement"
 
 // The single home for every notebook mutation's behavior. Each transition is a
 // pure function `(parts, ...) → { parts, result, ... }` that validates its op
@@ -81,11 +99,13 @@ import { reconcileCellResultForValue } from "../../../scenes/Editor/Notebook/sta
 //                            together with the document.
 //   - `preparedVariables`  — values the caller already prepared, so the shell
 //                            does not fetch them again.
+//   - `clearUndoHistory` — an agent edit invalidates the earlier user history
+//                            at commit, before any later user gesture.
 //
 // Identity contract: untouched cells keep object identity (the composed
 // notebookUtils helpers guarantee it), and `parts.settings` is returned by
-// reference when unchanged, so shells can `!==` a slice to decide whether to
-// write it.
+// reference when unchanged. Returning the input `parts` itself is a no-op:
+// the shells return its result without persisting or applying side effects.
 
 export type VariableSettingsDiff = {
   changed: string[]
@@ -97,12 +117,16 @@ export type NotebookTransitionResult<T = void> = {
   parts: ViewParts
   result: T
   touchedCellId?: string
+  // A user insertion each shell records on the undo history in the same
+  // step that commits the document, so undo order is commit order.
+  undoInsertCellId?: string
   cleanup?: { cellIds: string[] }
   cancelRuns?: { cellIds: string[]; reason: RunCancelReason }
   deleteSnapshots?: { cellIds: string[] }
   withSnapshotsCleared?: (cellIds: string[]) => T
   variables?: VariableSettingsDiff
   preparedVariables?: PreparedNotebookVariables
+  clearUndoHistory?: boolean
 }
 
 const variableSettingsDiff = (
@@ -287,6 +311,218 @@ export const duplicateCellTransition = (
   }
 }
 
+export type PastedCell = { cell: NotebookCell; gridWidth?: number }
+
+export const pasteCellsTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  args: {
+    afterCellId?: string
+    cells: PastedCell[]
+  },
+): NotebookTransitionResult<string[]> => {
+  if (args.afterCellId !== undefined) {
+    requireCellIn(parts.cells, args.afterCellId, bufferId)
+  }
+  if (parts.cells.length + args.cells.length > MAX_NOTEBOOK_CELLS) {
+    throw new NotebookToolError(
+      "cell_limit",
+      `Notebook ${bufferId} cannot exceed the maximum of ${MAX_NOTEBOOK_CELLS} cells.`,
+    )
+  }
+  const insertedCells = args.cells.map(({ cell }) =>
+    cell.type === "markdown" || cell.topHeight !== undefined
+      ? cell
+      : { ...cell, topHeight: topHeightForSql(cell.value) },
+  )
+  insertedCells
+    .filter((cell) => cell.type !== "markdown")
+    .forEach((cell) => requireCellWithinLineLimit(cell.value))
+  const layout =
+    parts.settings.layoutMode === "grid"
+      ? insertCellsLayout(
+          parts.settings.layout,
+          args.afterCellId,
+          args.cells.map(({ cell, gridWidth }) => ({ id: cell.id, gridWidth })),
+        )
+      : parts.settings.layout
+  const settings =
+    layout === parts.settings.layout
+      ? parts.settings
+      : { ...parts.settings, layout }
+  return {
+    parts: {
+      ...parts,
+      cells: insertCellsAfter(parts.cells, args.afterCellId, insertedCells),
+      settings,
+      maximizedCellId: null,
+    },
+    result: insertedCells.map((cell) => cell.id),
+    touchedCellId: insertedCells[0]?.id,
+  }
+}
+
+// Removes cells so an undo can return them: their runs stop, but their stored
+// results stay, unlike deleteCellTransition.
+export const detachCellsTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  args: { cellIds: string[] },
+): NotebookTransitionResult<CellPlacement[]> => {
+  args.cellIds.forEach((cellId) => requireCellIn(parts.cells, cellId, bufferId))
+  if (parts.cells.length - args.cellIds.length < 1) {
+    throw new NotebookToolError(
+      "last_cell",
+      `Notebook ${bufferId} must keep at least one cell.`,
+    )
+  }
+  const detached = new Set(args.cellIds)
+  return {
+    parts: {
+      ...parts,
+      cells: reindexCells(parts.cells.filter((cell) => !detached.has(cell.id))),
+      maximizedCellId:
+        parts.maximizedCellId && detached.has(parts.maximizedCellId)
+          ? null
+          : parts.maximizedCellId,
+      focusedCellId:
+        parts.focusedCellId && detached.has(parts.focusedCellId)
+          ? null
+          : parts.focusedCellId,
+    },
+    result: cellPlacementsOf(parts.cells, parts.settings.layout, args.cellIds),
+    touchedCellId: undefined,
+    cancelRuns: { cellIds: args.cellIds, reason: "cell_deleted" },
+  }
+}
+
+// Returns detached cells to their places, with their ids, so their stored
+// results load again. A saved grid position is restored as it was; vertical
+// compaction settles any overlap.
+export const attachCellsTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  args: { placements: CellPlacement[] },
+): NotebookTransitionResult<string[]> => {
+  if (parts.cells.length + args.placements.length > MAX_NOTEBOOK_CELLS) {
+    throw new NotebookToolError(
+      "cell_limit",
+      `Notebook ${bufferId} cannot exceed the maximum of ${MAX_NOTEBOOK_CELLS} cells.`,
+    )
+  }
+  const present = new Set(parts.cells.map((cell) => cell.id))
+  const duplicate = args.placements.find(({ cell }) => present.has(cell.id))
+  if (duplicate) {
+    throw new NotebookToolError(
+      "validation",
+      `Cell ${duplicate.cell.id} is already in notebook ${bufferId}.`,
+    )
+  }
+  const savedLayout = parts.settings.layout
+  const layout =
+    savedLayout && savedLayout.length > 0
+      ? args.placements.reduce(
+          (next, { cell, layoutItem }) =>
+            layoutItem ? upsertCellLayout(next, cell.id, layoutItem) : next,
+          savedLayout,
+        )
+      : savedLayout
+  const settings =
+    layout === savedLayout ? parts.settings : { ...parts.settings, layout }
+  const cellIds = args.placements.map(({ cell }) => cell.id)
+  return {
+    parts: {
+      ...parts,
+      cells: insertPlacedCells(parts.cells, args.placements),
+      settings,
+    },
+    result: cellIds,
+    touchedCellId: cellIds[0],
+  }
+}
+
+// A saved layout put back keeps the item of each cell added since it was
+// read; vertical compaction settles any overlap. An unsaved layout stays
+// unsaved: it follows the cell order.
+const layoutWithAddedCells = (
+  target: LayoutSnapshot,
+  current: CellLayoutItem[] | undefined,
+  present: ReadonlyMap<string, NotebookCell>,
+): CellLayoutItem[] => {
+  if (target.items.length === 0) return []
+  const readCellIds = new Set(target.cellIds)
+  return [
+    ...target.items.filter(({ i }) => present.has(i)),
+    ...(current ?? []).filter(({ i }) => present.has(i) && !readCellIds.has(i)),
+  ]
+}
+
+// Puts cells back where an arrangement says: their order, saved grid
+// layout and pane sizes. A cell added since the arrangement was read keeps
+// its place: after the cell it follows, and its grid item. The order needs
+// every cell it lists; the layout and the sizes apply to the cells that are
+// still there.
+export const arrangeCellsTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  target: Arrangement,
+): NotebookTransitionResult<true> => {
+  const present = new Map(parts.cells.map((cell) => [cell.id, cell]))
+  let cells = parts.cells
+  if (target.order) {
+    const order = target.order
+    if (!order.every((cellId) => present.has(cellId))) {
+      throw new NotebookToolError(
+        "validation",
+        `The cells of notebook ${bufferId} changed since this arrangement.`,
+      )
+    }
+    const readCellIds = new Set(order)
+    const addedSince = parts.cells.flatMap((cell, index) =>
+      readCellIds.has(cell.id)
+        ? []
+        : [
+            {
+              cell,
+              index,
+              afterCellId: index > 0 ? parts.cells[index - 1].id : null,
+            },
+          ],
+    )
+    cells = insertPlacedCells(
+      order.map((cellId) => present.get(cellId) as NotebookCell),
+      addedSince,
+    )
+  }
+  const sizes = target.sizes ?? {}
+  if (Object.keys(sizes).length > 0) {
+    if (!Object.keys(sizes).some((cellId) => present.has(cellId))) {
+      throw new NotebookToolError(
+        "unknown_cell",
+        `The resized cells are no longer in notebook ${bufferId}.`,
+      )
+    }
+    cells = cells.map((cell) =>
+      sizes[cell.id] ? { ...cell, ...sizes[cell.id] } : cell,
+    )
+  }
+  const layout = target.layout
+    ? layoutWithAddedCells(target.layout, parts.settings.layout, present)
+    : parts.settings.layout
+  return {
+    parts: {
+      ...parts,
+      cells,
+      settings:
+        layout === parts.settings.layout
+          ? parts.settings
+          : { ...parts.settings, layout },
+    },
+    result: true,
+    touchedCellId: undefined,
+  }
+}
+
 export const setLayoutModeTransition = (
   parts: ViewParts,
   mode: "list" | "grid",
@@ -366,6 +602,7 @@ export const setCellDimensionsTransition = (
   bufferId: number,
   cellId: string,
   requested: AgentCellDimensions,
+  canReadResults = true,
 ): NotebookTransitionResult<
   AgentCellPresentation & { result_discarded?: true }
 > => {
@@ -427,6 +664,11 @@ export const setCellDimensionsTransition = (
         }
       : item,
   )
+  const presentation: AgentCellPresentation = canReadResults
+    ? agentCellPresentation(nextCell, dimensions.resultStatus)
+    : wantsEditorOnly && nextCell.type !== "markdown"
+      ? { view: "editor", mode: null }
+      : configuredAgentCellPresentation(nextCell)
   return {
     parts: {
       ...parts,
@@ -439,8 +681,10 @@ export const setCellDimensionsTransition = (
           : { ...parts.settings, layout },
     },
     result: {
-      ...agentCellPresentation(nextCell, dimensions.resultStatus),
-      ...(discarding ? { result_discarded: true as const } : {}),
+      ...presentation,
+      ...(canReadResults && discarding
+        ? { result_discarded: true as const }
+        : {}),
     },
     touchedCellId: cellId,
     // A headless run has no persisted `running` placeholder, and a live run
@@ -476,7 +720,12 @@ export const setCellModeTransition = (
     ...cellModeChangePatch(cell, mode),
   }
   if (mode === "draw") nextCell.mode = "draw"
-  else delete nextCell.mode
+  else {
+    delete nextCell.mode
+    // A transferred chart defers only its first draw; once the cell leaves
+    // draw mode it is an ordinary cell.
+    delete nextCell.deferInitialDraw
+  }
   return {
     parts: {
       ...parts,
@@ -522,11 +771,22 @@ export const setCellChartConfigTransition = (
   patch: Partial<ChartConfig>,
 ): NotebookTransitionResult => {
   const cell = requireCellIn(parts.cells, cellId, bufferId)
+  const chartConfig = mergeCellChartConfig(cell, patch)
+  const boundsProblem = chartAxisBoundsProblem(chartConfig, cell.chartConfig)
+  if (boundsProblem)
+    throw new NotebookToolError(
+      "validation",
+      `${boundsProblem.side}_axis: ${boundsProblem.message}`,
+    )
+  const visualType = chartConfig?.visual?.type
   return {
     parts: {
       ...parts,
       cells: patchCellIn(parts.cells, cellId, {
-        chartConfig: mergeCellChartConfig(cell, patch),
+        chartConfig,
+        ...(cell.mode === "draw" &&
+          visualType !== cell.chartConfig?.visual?.type &&
+          !supportsVisualClick(visualType) && { interactions: undefined }),
       }),
     },
     result: undefined,
@@ -572,6 +832,30 @@ export const setCellMaximizedTransition = (
   }
 }
 
+export const setNotebookModeTransition = (
+  parts: ViewParts,
+  notebookMode: NotebookMode,
+): NotebookTransitionResult<boolean> =>
+  notebookMode === parts.notebookMode
+    ? { parts, result: false }
+    : {
+        parts: {
+          ...parts,
+          notebookMode,
+          focusedCellId:
+            notebookMode === "preview" ? null : parts.focusedCellId,
+        },
+        result: true,
+      }
+
+export const setFullscreenTransition = (
+  parts: ViewParts,
+  fullscreen: boolean,
+): NotebookTransitionResult => ({
+  parts: { ...parts, fullscreen },
+  result: undefined,
+})
+
 // `resultsCleared` lists every cell whose whole result the apply discarded:
 // a view:"editor" discard, or an SQL rewrite that kept none of its
 // statements' results.
@@ -615,6 +899,7 @@ export const applyNotebookStateTransition = (
       cells: next.cells,
       settings: next.settings,
       maximizedCellId: next.maximizedCellId,
+      notebookMode: request.notebookMode ?? parts.notebookMode,
       // A full-state apply can drop the focused cell; a dangling id would aim
       // the next mount's scroll at a ghost.
       focusedCellId:
@@ -639,4 +924,54 @@ export const applyNotebookStateTransition = (
       ? { deleteSnapshots: { cellIds: [...invalidatedResultIds] } }
       : {}),
   }
+}
+
+// ── Dashboard fields ───────────────────────────────────────────────────────
+
+/**
+ * Sets or clears dashboard fields of one SQL cell: column formats,
+ * and interactions. An `undefined` value clears the field;
+ * fields not in the patch stay as they are.
+ */
+export const setCellDashboardTransition = (
+  parts: ViewParts,
+  bufferId: number,
+  cellId: string,
+  patch: Partial<Pick<NotebookCell, "formats" | "interactions">>,
+): NotebookTransitionResult => {
+  const cell = requireCellIn(parts.cells, cellId, bufferId)
+  if (cell.type === "markdown") {
+    throw new NotebookToolError(
+      "validation",
+      "Markdown cells have no result to format.",
+    )
+  }
+  const next: NotebookCell = { ...cell }
+  for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+    const value = patch[key]
+    if (value === undefined) delete next[key]
+    else (next as Record<string, unknown>)[key] = value
+  }
+  return {
+    parts: {
+      ...parts,
+      cells: parts.cells.map((c) => (c.id === cellId ? next : c)),
+    },
+    result: undefined,
+    touchedCellId: cellId,
+  }
+}
+
+/** Replaces notebook settings: chart sync. */
+export const setNotebookSettingsTransition = (
+  parts: ViewParts,
+  patch: Partial<Pick<NotebookSettings, "chartSync">>,
+): NotebookTransitionResult => {
+  const settings: NotebookSettings = { ...parts.settings }
+  for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+    const value = patch[key]
+    if (value === undefined) delete settings[key]
+    else (settings as Record<string, unknown>)[key] = value
+  }
+  return { parts: { ...parts, settings }, result: undefined }
 }

@@ -13,16 +13,18 @@ import type {
   DeclareEntry,
   NotebookVariable,
   TimeRange,
+  VariableOption,
 } from "../../../../../store/notebook"
 import {
   getNotebookGlobals,
   replaceNotebookGlobals,
 } from "../../../../../store/notebookGlobals"
 import { GLOBAL_OPTIONS_OWNER } from "../../../../../store/notebookOptions"
-import { buildDeclareEntries } from "../declareEntries"
+import { buildDeclareEntries, listOptionsFor } from "../declareEntries"
 import { normalizeVariables } from "../normalizeVariables"
 import type { PreparedVariables, VariableErrors } from "../prepareVariables"
 import { sameTimeRange } from "../timeRange"
+import { sameVariableName } from "../../variableName"
 import {
   useVariableOptions,
   showVariableUpdateError,
@@ -35,7 +37,7 @@ import {
 
 export type NotebookHandle = {
   getTimeRange: () => TimeRange | undefined
-  onGlobalsChanged: (names: string[]) => void
+  onGlobalsChanged: (names: string[], selection: boolean) => void
 }
 
 export type GlobalVariablesState = {
@@ -49,16 +51,19 @@ export type GlobalVariablesActions = {
   getVariables: () => NotebookVariable[]
   getDeclareEntries: () => DeclareEntry[]
   getErrors: () => VariableErrors
+  getListOptions: (variable: NotebookVariable) => VariableOption[]
   settle: () => Promise<unknown>
   adoptVariables: (
     variables: NotebookVariable[],
     prepared: PreparedVariables,
     adoptedBy: number,
   ) => void
+  // An update that returns the same variable stores nothing. Resolves with
+  // whether it changed.
   updateVariable: (
     name: string,
     update: (variable: NotebookVariable) => NotebookVariable,
-  ) => void
+  ) => Promise<boolean>
   refreshOptions: (name: string) => void
   attachNotebook: (bufferId: number, handle: NotebookHandle) => () => void
 }
@@ -76,11 +81,20 @@ const NOOP_ACTIONS: GlobalVariablesActions = {
   getVariables: () => [],
   getDeclareEntries: () => [],
   getErrors: () => ({}),
+  getListOptions: () => [],
   settle: () => Promise.resolve(),
   adoptVariables: () => undefined,
-  updateVariable: () => undefined,
+  updateVariable: () => Promise.resolve(false),
   refreshOptions: () => undefined,
   attachNotebook: () => () => undefined,
+}
+
+const createDeferred = () => {
+  let resolve: () => void = () => undefined
+  const promise = new Promise<void>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
 }
 
 const StateContext = createContext<GlobalVariablesState>(EMPTY_STATE)
@@ -89,7 +103,9 @@ const ActionsContext = createContext<GlobalVariablesActions>(NOOP_ACTIONS)
 export const useGlobalVariablesState = () => useContext(StateContext)
 export const useGlobalVariablesActions = () => useContext(ActionsContext)
 
-export const GlobalVariablesProvider: React.FC = ({ children }) => {
+export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
+  children,
+}) => {
   const { quest } = useContext(QuestContext)
   const stored = useLiveQuery(getNotebookGlobals, [])
 
@@ -104,6 +120,7 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
   const notebooksRef = useRef(new Map<number, NotebookHandle>())
   const activeBufferIdRef = useRef<number | null>(null)
   const fetchedRangeRef = useRef<TimeRange | undefined>(undefined)
+  const [storedRead] = useState(createDeferred)
 
   const loaded = stored !== undefined
   const storedVariables = useMemo(
@@ -118,18 +135,20 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
       : notebooksRef.current.get(bufferId)?.getTimeRange()
   }, [])
 
-  const notify = useCallback((names: string[], except?: number) => {
-    if (names.length === 0) return
-    for (const [bufferId, handle] of notebooksRef.current) {
-      if (bufferId !== except) handle.onGlobalsChanged(names)
-    }
-  }, [])
+  const notify = useCallback(
+    (names: string[], selection: boolean, except?: number) => {
+      if (names.length === 0) return
+      for (const [bufferId, handle] of notebooksRef.current) {
+        if (bufferId !== except) handle.onGlobalsChanged(names, selection)
+      }
+    },
+    [],
+  )
 
   const getSettings = useCallback(
     () => ({ variables: variablesRef.current, timeRange: activeTimeRange() }),
     [activeTimeRange],
   )
-  const onRefetched = useCallback((names: string[]) => notify(names), [notify])
 
   const {
     listOptions,
@@ -148,7 +167,7 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
     owner: GLOBAL_OPTIONS_OWNER,
     getSettings,
     getPrefixEntries: NO_PREFIX_ENTRIES,
-    onRefetched,
+    onAdopted: notify,
   })
 
   const getDeclareEntries = useCallback(
@@ -162,6 +181,14 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
         listOptionsRef.current,
       ),
     [listOptionsRef, getErrors],
+  )
+
+  const getListOptions = useCallback(
+    (variable: NotebookVariable) =>
+      variable.kind === "list"
+        ? (listOptionsFor(variable, listOptionsRef.current)?.options ?? [])
+        : [],
+    [listOptionsRef],
   )
 
   const syncTimeRange = useCallback(() => {
@@ -201,6 +228,7 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
       fetchedRangeRef.current = prepared.settings.timeRange
       notify(
         [...changed, ...prepared.report.map((entry) => entry.name)],
+        false,
         adoptedBy,
       )
     },
@@ -214,24 +242,31 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
     ) => {
       let expectedRevision = 0
       let committedRevision = 0
-      void apply(
+      let changed = false
+      return apply(
         () => {
           expectedRevision = revisionRef.current
           return {
-            variables: variablesRef.current.map((variable) =>
-              variable.name === name ? update(variable) : variable,
-            ),
+            variables: variablesRef.current.map((variable) => {
+              if (!sameVariableName(variable.name, name)) return variable
+              const next = update(variable)
+              changed = next !== variable
+              return next
+            }),
             timeRange: activeTimeRange(),
           }
         },
         {
+          selection: true,
           saveSettings: async (prepared) => {
+            if (!changed) return
             committedRevision = await replaceNotebookGlobals(
               prepared.settings.variables ?? [],
               expectedRevision,
             )
           },
           onCommit: (prepared) => {
+            if (!changed) return
             const next = prepared.settings.variables ?? []
             previousRef.current = next
             variablesRef.current = next
@@ -239,10 +274,22 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
             setDefinitions({ variables: next, revision: committedRevision })
           },
         },
-      ).catch(showVariableUpdateError)
+      ).then(
+        () => changed,
+        (error) => {
+          showVariableUpdateError(error)
+          return false
+        },
+      )
     },
     [apply, activeTimeRange],
   )
+
+  // The stored globals are read asynchronously; nothing is settled before that.
+  const settleGlobals = useCallback(async () => {
+    await storedRead.promise
+    return settle()
+  }, [settle, storedRead])
 
   const refreshOptions = useCallback(
     (name: string) =>
@@ -264,17 +311,25 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
     previousRef.current = storedVariables
     if (previous === null) {
       fetchedRangeRef.current = activeTimeRange()
-      void load()
+      void load().catch(showVariableUpdateError)
+      storedRead.resolve()
       return
     }
     const changed = changedVariableNames(previous, storedVariables)
     if (changed.length === 0) return
-    void refetchChanged(
-      changed,
-      redefinedVariableNames(previous, storedVariables),
-    ).catch(showVariableUpdateError)
-    notify(changed)
-  }, [loaded, storedVariables, activeTimeRange, notify, load, refetchChanged])
+    void refetchChanged(changed, {
+      refresh: redefinedVariableNames(previous, storedVariables),
+    }).catch(showVariableUpdateError)
+    notify(changed, false)
+  }, [
+    loaded,
+    storedVariables,
+    activeTimeRange,
+    notify,
+    load,
+    refetchChanged,
+    storedRead,
+  ])
 
   const stateValue = useMemo<GlobalVariablesState>(
     () => ({ ...definitions, listOptions, errors }),
@@ -286,7 +341,8 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
       getVariables: () => variablesRef.current,
       getDeclareEntries,
       getErrors,
-      settle,
+      getListOptions,
+      settle: settleGlobals,
       adoptVariables,
       updateVariable,
       refreshOptions,
@@ -295,7 +351,8 @@ export const GlobalVariablesProvider: React.FC = ({ children }) => {
     [
       getDeclareEntries,
       getErrors,
-      settle,
+      getListOptions,
+      settleGlobals,
       adoptVariables,
       updateVariable,
       refreshOptions,

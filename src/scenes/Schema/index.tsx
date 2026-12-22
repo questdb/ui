@@ -46,6 +46,8 @@ import {
   Box,
   Button,
   PaneContent,
+  PaneHeader,
+  PaneHeaderRow,
   PaneWrapper,
   PrimaryToggleButton,
   Tooltip,
@@ -53,11 +55,11 @@ import {
 import { actions } from "../../store"
 import { copyToClipboard, ErrorResult } from "../../utils"
 import * as QuestDB from "../../utils/questdb"
-import { Panel } from "../../components/Panel"
 import { QuestContext } from "../../providers"
 import { eventBus } from "../../modules/EventBus"
 import { EventType } from "../../modules/EventBus/types"
 import { Toolbar } from "./Toolbar/toolbar"
+import { patchRowStatus, subscribeTableStatusUpdate } from "./tableStatusSync"
 import VirtualTables from "./VirtualTables"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
 import { StoreKey } from "../../utils/localStorage/types"
@@ -90,6 +92,17 @@ type Props = Readonly<{
 const loadingStyles = css`
   display: flex;
   justify-content: center;
+`
+
+const Header = styled(PaneHeader)`
+  position: relative;
+  z-index: 5;
+  background: ${({ theme }) => theme.color.surfaceRaised};
+`
+
+const HeaderRow = styled(PaneHeaderRow)`
+  justify-content: space-between;
+  gap: 0.4rem;
 `
 
 const Wrapper = styled(PaneWrapper)<{
@@ -383,6 +396,30 @@ const Schema = ({
     }
   }, [autoRefreshTables])
 
+  useEffect(
+    () =>
+      subscribeTableStatusUpdate(
+        ({ tableName, kind, table, matView, view, liveView }) => {
+          const isTargetTable = (row: QuestDB.Table) =>
+            row.table_name === tableName && QuestDB.getTableKind(row) === kind
+          const isTargetView = (row: { view_name: string }) =>
+            row.view_name === tableName
+
+          setTables(
+            (prev) => prev && patchRowStatus(prev, isTargetTable, table),
+          )
+          setMaterializedViews(
+            (prev) => prev && patchRowStatus(prev, isTargetView, matView),
+          )
+          setViews((prev) => prev && patchRowStatus(prev, isTargetView, view))
+          setLiveViews(
+            (prev) => prev && patchRowStatus(prev, isTargetView, liveView),
+          )
+        },
+      ),
+    [],
+  )
+
   const allSelectableTables = useMemo<SelectedTable[]>(() => {
     if (!tables) return []
 
@@ -419,154 +456,145 @@ const Schema = ({
 
   return (
     <Wrapper ref={innerRef} {...rest}>
-      <Panel.Header
-        afterTitle={
-          <div
-            style={{
-              display: "flex",
-              marginRight: "0.4rem",
-              justifyContent: "space-between",
-              flex: 1,
-            }}
-          >
-            <Toolbar
-              suspendedTablesCount={suspendedTablesCount}
-              filterSuspendedOnly={filterSuspendedOnly}
-              setFilterSuspendedOnly={setFilterSuspendedOnly}
-            />
-            {tables && (
-              <Box align="center" gap="0.2rem">
-                {selectOpen && (
-                  <Tooltip
-                    delay={350}
-                    placement="bottom"
-                    content="Copy schemas to clipboard"
+      <Header>
+        <HeaderRow>
+          <Toolbar
+            suspendedTablesCount={suspendedTablesCount}
+            filterSuspendedOnly={filterSuspendedOnly}
+            setFilterSuspendedOnly={setFilterSuspendedOnly}
+          />
+          {tables && (
+            <Box align="center" gap="0.2rem">
+              {selectOpen && (
+                <Tooltip
+                  delay={350}
+                  placement="bottom"
+                  content="Copy schemas to clipboard"
+                >
+                  <Button
+                    aria-label="Add metrics"
+                    variant="ghost"
+                    data-hook="schema-copy-to-clipboard-button"
+                    disabled={selectedTables.length === 0}
+                    onClick={copySchemasToClipboard}
                   >
-                    <Button
-                      aria-label="Add metrics"
-                      variant="ghost"
-                      data-hook="schema-copy-to-clipboard-button"
-                      disabled={selectedTables.length === 0}
-                      onClick={copySchemasToClipboard}
-                    >
-                      <FileCopy size="18px" />
-                    </Button>
-                  </Tooltip>
-                )}
+                    <FileCopy size="18px" />
+                  </Button>
+                </Tooltip>
+              )}
 
-                {selectOpen && (
-                  <Tooltip
-                    delay={350}
-                    placement="bottom"
-                    content={
-                      <>
-                        {selectedTables.length === allSelectableTables.length
-                          ? "Deselect"
-                          : "Select"}{" "}
-                        all
-                      </>
-                    }
-                  >
-                    <Button
-                      variant="ghost"
-                      data-hook="schema-select-all-button"
-                      onClick={() => {
-                        if (
-                          selectedTables.length === allSelectableTables.length
-                        ) {
-                          setSelectedTables([])
-                        } else {
-                          setSelectedTables(allSelectableTables)
-                        }
-                      }}
-                    >
-                      <Checkbox
-                        visible
-                        checked={
-                          selectedTables.length === allSelectableTables.length
-                        }
-                      />
-                    </Button>
-                  </Tooltip>
-                )}
-
-                {selectOpen && (
-                  <Tooltip delay={350} placement="bottom" content="Cancel">
-                    <Button
-                      data-hook="schema-cancel-select-button"
-                      variant="ghost"
-                      onClick={() => {
+              {selectOpen && (
+                <Tooltip
+                  delay={350}
+                  placement="bottom"
+                  content={
+                    <>
+                      {selectedTables.length === allSelectableTables.length
+                        ? "Deselect"
+                        : "Select"}{" "}
+                      all
+                    </>
+                  }
+                >
+                  <Button
+                    variant="ghost"
+                    data-hook="schema-select-all-button"
+                    onClick={() => {
+                      if (
+                        selectedTables.length === allSelectableTables.length
+                      ) {
                         setSelectedTables([])
-                        setSelectOpen(false)
-                      }}
-                    >
-                      <Close size="18px" />
-                    </Button>
-                  </Tooltip>
-                )}
-
-                {!selectOpen && (
-                  <Tooltip delay={350} placement="bottom" content="Add metrics">
-                    <ToolbarToggleButton
-                      aria-label="Add metrics"
-                      data-hook="schema-add-metrics-button"
-                      onClick={handleAddMetricsBuffer}
-                      selected={false}
-                    >
-                      <AddChart size="20px" />
-                    </ToolbarToggleButton>
-                  </Tooltip>
-                )}
-                {!selectOpen && (
-                  <Tooltip delay={350} placement="right" content="Select">
-                    <ToolbarToggleButton
-                      aria-label="Select tables"
-                      data-hook="schema-select-button"
-                      onClick={() => {
-                        if (selectOpen) {
-                          setSelectedTables([])
-                        }
-                        setSelectOpen(!selectOpen)
-                      }}
-                      {...(selectOpen ? { className: "selected" } : {})}
-                      selected={selectOpen}
-                      disabled={tables?.length === 0}
-                    >
-                      <CheckboxCircle size="18px" />
-                    </ToolbarToggleButton>
-                  </Tooltip>
-                )}
-
-                {!selectOpen && (
-                  <Tooltip
-                    delay={350}
-                    placement="right"
-                    content={`Auto refresh ${autoRefreshTables ? "enabled" : "disabled"}`}
+                      } else {
+                        setSelectedTables(allSelectableTables)
+                      }
+                    }}
                   >
-                    <ToolbarToggleButton
-                      aria-label={`Auto refresh ${
-                        autoRefreshTables ? "enabled" : "disabled"
-                      }`}
-                      data-hook="schema-auto-refresh-button"
-                      onClick={() => {
-                        updateSettings(
-                          StoreKey.AUTO_REFRESH_TABLES,
-                          !autoRefreshTables,
-                        )
-                        void fetchTables()
-                        void fetchColumns()
-                      }}
-                      selected={autoRefreshTables}
-                    >
-                      <Refresh size="18px" />
-                    </ToolbarToggleButton>
-                  </Tooltip>
-                )}
-              </Box>
-            )}
-          </div>
-        }
-      />
+                    <Checkbox
+                      visible
+                      checked={
+                        selectedTables.length === allSelectableTables.length
+                      }
+                    />
+                  </Button>
+                </Tooltip>
+              )}
+
+              {selectOpen && (
+                <Tooltip delay={350} placement="bottom" content="Cancel">
+                  <Button
+                    data-hook="schema-cancel-select-button"
+                    variant="ghost"
+                    onClick={() => {
+                      setSelectedTables([])
+                      setSelectOpen(false)
+                    }}
+                  >
+                    <Close size="18px" />
+                  </Button>
+                </Tooltip>
+              )}
+
+              {!selectOpen && (
+                <Tooltip delay={350} placement="bottom" content="Add metrics">
+                  <ToolbarToggleButton
+                    aria-label="Add metrics"
+                    data-hook="schema-add-metrics-button"
+                    onClick={handleAddMetricsBuffer}
+                    selected={false}
+                  >
+                    <AddChart size="20px" />
+                  </ToolbarToggleButton>
+                </Tooltip>
+              )}
+              {!selectOpen && (
+                <Tooltip delay={350} placement="right" content="Select">
+                  <ToolbarToggleButton
+                    aria-label="Select tables"
+                    data-hook="schema-select-button"
+                    onClick={() => {
+                      if (selectOpen) {
+                        setSelectedTables([])
+                      }
+                      setSelectOpen(!selectOpen)
+                    }}
+                    {...(selectOpen ? { className: "selected" } : {})}
+                    selected={selectOpen}
+                    disabled={tables?.length === 0}
+                  >
+                    <CheckboxCircle size="18px" />
+                  </ToolbarToggleButton>
+                </Tooltip>
+              )}
+
+              {!selectOpen && (
+                <Tooltip
+                  delay={350}
+                  placement="right"
+                  content={`Auto refresh ${autoRefreshTables ? "enabled" : "disabled"}`}
+                >
+                  <ToolbarToggleButton
+                    aria-label={`Auto refresh ${
+                      autoRefreshTables ? "enabled" : "disabled"
+                    }`}
+                    data-hook="schema-auto-refresh-button"
+                    onClick={() => {
+                      updateSettings(
+                        StoreKey.AUTO_REFRESH_TABLES,
+                        !autoRefreshTables,
+                      )
+                      void fetchTables()
+                      void fetchColumns()
+                    }}
+                    selected={autoRefreshTables}
+                  >
+                    <Refresh size="18px" />
+                  </ToolbarToggleButton>
+                </Tooltip>
+              )}
+            </Box>
+          )}
+        </HeaderRow>
+      </Header>
 
       <Content _loading={state.view === View.loading}>
         <VirtualTables

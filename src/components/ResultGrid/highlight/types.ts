@@ -1,32 +1,24 @@
-// Ten hues in palette order. Red and green are the semantic directional pair,
-// so the chart palette's own red (dataSeries1) and green (dataSeries7) are
-// not offered: one meaning per hue.
-export const highlightHueTokens = {
-  red: "dataNegative",
-  teal: "dataSeries2",
-  amber: "dataSeries3",
-  lime: "dataSeries4",
-  orange: "dataSeries5",
-  purple: "dataSeries6",
-  green: "dataPositive",
-  pink: "dataSeries8",
-  blue: "dataSeries9",
-  olive: "dataSeries10",
-} as const
+import {
+  paletteTokens as highlightHueTokens,
+  paletteHueForToken,
+  type PaletteHue as HighlightHue,
+  type PaletteToken as HighlightColorToken,
+} from "../../../theme/chartPalette"
 
-export type HighlightHue = keyof typeof highlightHueTokens
-export type HighlightColorToken = (typeof highlightHueTokens)[HighlightHue]
-
-export const highlightHues = Object.keys(highlightHueTokens) as HighlightHue[]
-export const highlightColorTokens = highlightHues.map(
-  (hue) => highlightHueTokens[hue],
-)
+export {
+  paletteTokens as highlightHueTokens,
+  paletteHues as highlightHues,
+  paletteOrder as highlightColorTokens,
+  isPaletteHue as isHighlightHue,
+  type PaletteHue as HighlightHue,
+  type PaletteToken as HighlightColorToken,
+} from "../../../theme/chartPalette"
 
 export const tokenOfHue = (hue: HighlightHue): HighlightColorToken =>
   highlightHueTokens[hue]
 
 export const hueOfToken = (token: HighlightColorToken): HighlightHue =>
-  highlightHues.find((hue) => highlightHueTokens[hue] === token) ?? "teal"
+  paletteHueForToken(token) ?? "teal"
 
 export const DEFAULT_RULE_COLOR: HighlightColorToken = "dataSeries2"
 export const DEFAULT_BASE_COLOR: HighlightColorToken = "dataSeries3"
@@ -112,16 +104,26 @@ export type TargetedRule = PreviousRule | ValueRule | StepsRule
 export type HighlightRule = TargetedRule | NewRowRule
 
 export type HighlightConfig = {
-  identityColumns: string[]
+  // Null keeps the result's inferred identity. An empty list is explicit.
+  identityColumns: string[] | null
   rules: HighlightRule[]
+}
+
+export type ResolvedHighlightConfig = HighlightConfig & {
+  identityColumns: string[]
 }
 
 // `blend` mixes `color` toward another hue by `ratio` (0 = color, 1 = the
 // other hue); only a gradient fill sets it.
-export type CellHighlight = {
+type HighlightTint = {
   color: HighlightColorToken
-  display: HighlightDisplay
   blend?: { color: HighlightColorToken; ratio: number }
+}
+
+export type CellHighlight = HighlightTint & {
+  display: HighlightDisplay
+  // The regular permanent tint visible beneath a temporary new-row flash.
+  underlay?: HighlightTint
 }
 
 export type CellDirection = "up" | "down"

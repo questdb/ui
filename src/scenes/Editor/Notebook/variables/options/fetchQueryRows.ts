@@ -17,8 +17,8 @@ export const fetchQueryRows = async (
 ): Promise<QueryRowsResult> => {
   const entries = referencedDeclareEntries(sql, entriesAbove)
   try {
-    const verdict = await classifyOptionQuery(sql, entries, (text) =>
-      quest.validateQuery(text, signal),
+    const verdict = await classifyOptionQuery(sql, entries, (text, variables) =>
+      quest.validateQuery(text, signal, variables),
     )
     if (!verdict.ok) return { kind: "error", error: verdict.error }
   } catch {

@@ -16,7 +16,9 @@ export const ExpressionForm = ({ variable, invalid, onChange }: Props) => (
       autoComplete="off"
       spellCheck={false}
       variant={invalid ? "error" : undefined}
-      onChange={(e) => onChange({ ...variable, value: e.target.value })}
+      onChange={(e) =>
+        onChange({ ...variable, value: e.target.value, valueAuthored: true })
+      }
       data-hook="variable-expression-value"
     />
   </Field>

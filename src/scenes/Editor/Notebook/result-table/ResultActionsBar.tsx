@@ -13,10 +13,10 @@ import {
 } from "../../../../components/ResultGrid"
 import { copyToClipboard } from "../../../../utils/copyToClipboard"
 import { downloadQueryResult } from "../../../../utils/downloadQueryResult"
-import { trackEvent } from "../../../../modules/ConsoleEventTracker"
+import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useNotebookActions } from "../NotebookProvider"
-import { expandGlobals } from "../declareUtils"
+import { renderVariablesParameter } from "../declareUtils"
 import { ActionButton, ActionsBar, FreezeToggle } from "./styles"
 
 const preventFocusSteal = (e: React.MouseEvent) => e.preventDefault()
@@ -41,6 +41,7 @@ export const ResultActionsBar: React.FC<Props> = ({
   onReRun,
 }) => {
   const { getCellDeclareEntries } = useNotebookActions()
+  const trackEvent = useNotebookTelemetry(cellId)
   const [isCopied, setIsCopied] = useState(false)
 
   const copyMarkdown = () => {
@@ -71,7 +72,11 @@ export const ResultActionsBar: React.FC<Props> = ({
   }
 
   const reRun = () => {
-    void trackEvent(ConsoleEvent.GRID_REFRESH, { source: "notebook" })
+    void trackEvent(ConsoleEvent.GRID_REFRESH, {
+      source: "notebook",
+      phase: "requested",
+      trigger: "manual",
+    })
     onReRun?.()
   }
 
@@ -83,8 +88,9 @@ export const ResultActionsBar: React.FC<Props> = ({
       { source: "notebook" },
     )
     downloadQueryResult(
-      expandGlobals(data.query, getCellDeclareEntries(cellId)),
+      data.query,
       format,
+      renderVariablesParameter(getCellDeclareEntries(cellId))?.text,
     )
   }
 
