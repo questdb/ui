@@ -10,7 +10,8 @@ import React, {
   useState,
 } from "react"
 import { useSettings } from "../../providers/SettingsProvider"
-import { hasPendingPair } from "../../utils/mcp/consumePendingPair"
+import { readShareLinkParams } from "../../scenes/Editor/Monaco/utils"
+import { isPairAwaitingConsent } from "../../utils/mcp/mcpBridgeStorage"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
@@ -60,7 +61,8 @@ export const ReleaseIntroProvider = ({
       release,
       consoleConfig,
       previewOverride,
-      pendingPair: hasPendingPair(),
+      dialogPending:
+        isPairAwaitingConsent() || Boolean(readShareLinkParams().executeQuery),
     })
   })
   const [isOpen, setIsOpen] = useState(autoOpen)

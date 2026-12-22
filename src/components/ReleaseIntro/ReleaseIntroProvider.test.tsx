@@ -11,6 +11,12 @@ import {
 import { OSS_RELEASE } from "./releaseIntroData"
 import { ReleaseIntroProvider, useReleaseIntro } from "./ReleaseIntroProvider"
 
+const PAIR = {
+  url: "ws://127.0.0.1:9876",
+  token: "tok",
+  receivedAt: 0,
+}
+
 const trackEventMock = vi.fn()
 vi.mock("../../modules/ConsoleEventTracker", () => ({
   trackEvent: (...args: unknown[]) => {
@@ -64,36 +70,49 @@ afterEach(() => {
 })
 
 describe("ReleaseIntroProvider", () => {
-  it("skips auto-open without marking seen when a pending MCP pair is in sessionStorage", () => {
-    writePendingPair({
-      url: "ws://127.0.0.1:9876",
-      token: "abcdefghijklmnopqrst1234",
-      receivedAt: Date.now(),
-    })
+  it.each([
+    ["an MCP pair waiting for consent", () => writePendingPair(PAIR)],
+    [
+      "a share link that runs its query",
+      () =>
+        window.history.replaceState(
+          null,
+          "",
+          "/?query=DROP%20TABLE%20t&executeQuery=true",
+        ),
+    ],
+  ])(
+    "skips auto-open without marking seen when %s can open a dialog",
+    (_, arrange) => {
+      // Given
+      arrange()
 
+      // When
+      renderProvider()
+
+      // Then
+      const probe = screen.getByTestId("probe")
+      expect(probe.getAttribute("data-available")).toBe("true")
+      expect(probe.getAttribute("data-open")).toBe("false")
+      expect(localStorage.getItem(OSS_RELEASE.storageKey)).toBeNull()
+      expect(trackEventMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ["on a normal visit", () => undefined],
+    [
+      "on a reload of an already paired tab",
+      () => writePendingPair({ ...PAIR, consented: true }),
+    ],
+  ])("auto-opens and marks seen %s", async (_, arrange) => {
+    // Given
+    arrange()
+
+    // When
     renderProvider()
 
-    const probe = screen.getByTestId("probe")
-    expect(probe.getAttribute("data-available")).toBe("true")
-    expect(probe.getAttribute("data-open")).toBe("false")
-    expect(localStorage.getItem(OSS_RELEASE.storageKey)).toBeNull()
-    expect(trackEventMock).not.toHaveBeenCalled()
-  })
-
-  it("skips auto-open without marking seen when mcp-pair=1 is in the URL", () => {
-    window.history.replaceState(null, "", "/?mcp-pair=1")
-
-    renderProvider()
-
-    const probe = screen.getByTestId("probe")
-    expect(probe.getAttribute("data-open")).toBe("false")
-    expect(localStorage.getItem(OSS_RELEASE.storageKey)).toBeNull()
-    expect(trackEventMock).not.toHaveBeenCalled()
-  })
-
-  it("auto-opens and marks seen on a normal visit with no pending MCP pair", async () => {
-    renderProvider()
-
+    // Then
     const probe = screen.getByTestId("probe")
     expect(probe.getAttribute("data-open")).toBe("true")
     expect(

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { consumePendingPairFromUrl, hasPendingPair } from "./consumePendingPair"
-import { readPendingPair, writePendingPair } from "./mcpBridgeStorage"
+import { consumePendingPairFromUrl } from "./consumePendingPair"
+import { readPendingPair } from "./mcpBridgeStorage"
 
 const makeStub = () => {
   const store = new Map<string, string>()
@@ -110,24 +110,5 @@ describe("consumePendingPairFromUrl", () => {
     expect(stored?.token).toBe(VALID_TOKEN)
     expect(replace).toHaveBeenCalledOnce()
     expect(replace).toHaveBeenCalledWith(null, "", "/console?keep=me#frag")
-  })
-})
-
-describe("hasPendingPair", () => {
-  it("returns false when neither sessionStorage nor URL has a pending pair", () => {
-    expect(hasPendingPair({ search: "?other=1" })).toBe(false)
-  })
-
-  it("returns true when a pair is stored in sessionStorage", () => {
-    writePendingPair({
-      url: "ws://127.0.0.1:9876",
-      token: VALID_TOKEN,
-      receivedAt: Date.now(),
-    })
-    expect(hasPendingPair({ search: "" })).toBe(true)
-  })
-
-  it("returns true when mcp-pair=1 is present in the URL", () => {
-    expect(hasPendingPair({ search: "?mcp-pair=1" })).toBe(true)
   })
 })

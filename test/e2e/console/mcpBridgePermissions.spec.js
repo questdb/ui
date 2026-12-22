@@ -157,7 +157,7 @@ describe("MCP consent and live permissions", () => {
     cy.getByDataHook("mcp-pair-consent-connect").should("not.exist")
   })
 
-  it("skips the release intro during MCP pairing without consuming it, then shows it on a normal visit", () => {
+  it("skips the release intro during MCP pairing without consuming it, then shows it once the tab is paired", () => {
     let releaseKey = "releaseIntro.oss-10.3"
     cy.intercept({ method: "GET", url: `${baseUrl}/settings` }, (req) => {
       delete req.headers["accept-encoding"]
@@ -198,10 +198,10 @@ describe("MCP consent and live permissions", () => {
       expect(win.localStorage.getItem(releaseKey)).to.equal(null)
     })
 
-    // When the user later opens a normal tab (no pending MCP pair in sessionStorage)
+    // When the user reloads the paired tab
     cy.visit(baseUrl, {
       onBeforeLoad: (win) => {
-        win.sessionStorage.removeItem("mcpBridgePendingPair")
+        installFakeWebSocket(win)
         win.localStorage.removeItem("releaseIntro.oss-10.3")
         win.localStorage.removeItem("releaseIntro.ent-5.0")
       },

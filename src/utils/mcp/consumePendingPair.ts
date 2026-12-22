@@ -1,4 +1,4 @@
-import { readPendingPair, writePendingPair } from "./mcpBridgeStorage"
+import { writePendingPair } from "./mcpBridgeStorage"
 import { LOCALHOST_WS_RE, TOKEN_RE } from "./pairValidation"
 
 // Moves deep-link pair params to sessionStorage so they survive the OIDC
@@ -12,16 +12,6 @@ export type PendingPairOutcome =
       kind: "rejected"
       reason: "invalid_ws" | "invalid_token" | "missing_field"
     }
-
-// By the time the console mounts, the pairing link may already have been
-// consumed into sessionStorage, including across a sign-in redirect.
-export const hasPendingPair = (
-  loc: { search: string } | undefined = typeof window !== "undefined"
-    ? window.location
-    : undefined,
-): boolean =>
-  readPendingPair() !== null ||
-  (loc !== undefined && new URLSearchParams(loc.search).get("mcp-pair") === "1")
 
 export const consumePendingPairFromUrl = (
   loc: { search: string; pathname: string; hash: string } = window.location,

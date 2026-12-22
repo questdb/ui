@@ -43,6 +43,11 @@ export const readPendingPair = (): StoredPendingPair | null => {
   return safeParsePair(sessionStorage.getItem(KEY))
 }
 
+export const isPairAwaitingConsent = (): boolean => {
+  const pair = readPendingPair()
+  return pair !== null && !pair.consented
+}
+
 export const writePendingPair = (pair: StoredPendingPair): void => {
   if (typeof sessionStorage === "undefined") return
   sessionStorage.setItem(KEY, JSON.stringify(pair))

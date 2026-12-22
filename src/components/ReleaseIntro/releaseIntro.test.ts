@@ -141,24 +141,24 @@ describe("releaseIntroData", () => {
       }),
     ).toBe(false)
 
-    // Skips when an MCP pairing flow is pending
+    // Skips when another dialog can open on load
     expect(
       shouldAutoShowReleaseIntro({
         seen: false,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
-        pendingPair: true,
+        dialogPending: true,
       }),
     ).toBe(false)
 
-    // Explicit preview query still wins over a pending pair
+    // Explicit preview query still wins over a pending dialog
     expect(
       shouldAutoShowReleaseIntro({
         seen: false,
         release: ENTERPRISE_RELEASE,
         consoleConfig: {},
         previewOverride: "EE",
-        pendingPair: true,
+        dialogPending: true,
       }),
     ).toBe(true)
   })
