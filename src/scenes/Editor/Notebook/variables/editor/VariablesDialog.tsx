@@ -23,7 +23,11 @@ import type { NotebookVariable } from "../../../../../store/notebook"
 import { GlobalsChangedError } from "../../../../../store/notebookGlobals"
 import { readFromClipboard } from "../../../../../utils/copyToClipboard"
 import { signalUserEdit } from "../../../../../utils/notebooks/notebookAIBridge"
-import { parseDeclareBlock, renderDeclareBlock } from "../../declareUtils"
+import {
+  findVariable,
+  parseDeclareBlock,
+  renderDeclareBlock,
+} from "../../declareUtils"
 import {
   useNotebookActions,
   useNotebookBufferId,
@@ -31,7 +35,6 @@ import {
 } from "../../NotebookProvider"
 import { listOptionsState } from "../declareEntries"
 import { useGlobalVariablesState } from "../globals/GlobalVariablesProvider"
-import { copyGlobalsToLocals } from "../globals/copyGlobalsToLocals"
 import {
   globalNameConflicts,
   type GlobalNameConflict,
@@ -40,7 +43,10 @@ import {
   globalReferences,
   type GlobalReference,
 } from "../globals/globalReferences"
-import { removeLocalVariables } from "../globals/removeLocalVariables"
+import {
+  VariablesRejectedError,
+  type RejectedVariables,
+} from "../useNotebookVariableUpdates"
 import { effectiveVariables, type VariableScope } from "../scope"
 import { sameTimeRange, TIME_VARIABLE_NAMES } from "../timeRange"
 import { variablesEqual } from "../variableChanges"
@@ -52,7 +58,6 @@ import {
 import {
   PROBLEM_MESSAGES,
   draftProblem,
-  isBlockingDraftProblem,
   draftsFromVariables,
   draftsInScope,
   createVariable,
@@ -197,16 +202,27 @@ export const VariablesDialog: React.FC = () => {
     Object.keys(globalErrors).length > 0 ||
     Object.keys(variableErrors).length > 0
 
-  const problems = useMemo(
+  const draftProblems = useMemo(
     () =>
-      Object.fromEntries(
-        drafts.map((draft, index) => [
-          draft.key,
-          submitted ? draftProblem(drafts, index) : null,
-        ]),
-      ) as Record<string, DraftProblem | null>,
-    [drafts, submitted],
+      drafts.map((draft, index) => {
+        const problem = draftProblem(drafts, index)
+        // A notebook from before the names were reserved keeps its variable
+        // until it gets a time range.
+        const keepsName =
+          problem === "reservedName" &&
+          !settings.timeRange &&
+          draft.scope === "notebook" &&
+          findVariable(baseline.localVariables, draft.variable.name)
+        return keepsName ? null : problem
+      }),
+    [drafts, baseline, settings.timeRange],
   )
+  const problems = Object.fromEntries(
+    drafts.map(({ key }, index) => [
+      key,
+      submitted ? draftProblems[index] : null,
+    ]),
+  ) as Record<string, DraftProblem | null>
 
   const localVariables = useMemo(
     () => variablesFromDrafts(draftsInScope(drafts, "notebook")),
@@ -369,9 +385,7 @@ export const VariablesDialog: React.FC = () => {
     if (variablesUpdated) return
     committingRef.current = false
     setSubmitted(true)
-    const failingIndex = drafts.findIndex((_, index) =>
-      isBlockingDraftProblem(draftProblem(drafts, index)),
-    )
+    const failingIndex = draftProblems.findIndex((problem) => problem !== null)
     if (failingIndex >= 0) {
       setSelectedKey(drafts[failingIndex].key)
       return
@@ -401,10 +415,7 @@ export const VariablesDialog: React.FC = () => {
       }
     }
     if (globalDirty && plan.demotion === undefined) {
-      const references = await globalReferences(
-        demotedGlobals().map((v) => v.name),
-        bufferId,
-      )
+      const references = await globalReferences(demotedGlobals(), bufferId)
       if (signal.aborted) return
       if (references.length > 0) {
         setConfirmation({ kind: "demote", references, plan })
@@ -415,9 +426,6 @@ export const VariablesDialog: React.FC = () => {
   }
 
   const commitDrafts = async (signal: AbortSignal, plan: ApplyPlan) => {
-    if (plan.demotion === "copy") {
-      await copyGlobalsToLocals(demotedGlobals(), bufferId)
-    }
     await applyVariables(
       localVariables,
       globalVariables,
@@ -427,11 +435,12 @@ export const VariablesDialog: React.FC = () => {
         committingRef.current = step.kind === "committing"
         setProgress(stepMessage(step))
       },
+      {
+        copied: plan.demotion === "copy" ? demotedGlobals() : [],
+        overridden: plan.overriddenNames ?? [],
+      },
     )
     if (signal.aborted) return
-    if (plan.overriddenNames && plan.overriddenNames.length > 0) {
-      await removeLocalVariables(plan.overriddenNames, bufferId)
-    }
     setServerErrors({})
     void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_APPLY, {
       variableCount: localVariables.length + globalVariables.length,
@@ -441,6 +450,20 @@ export const VariablesDialog: React.FC = () => {
         .join(","),
     })
     setOpen(false)
+  }
+
+  const showRejected = (rejected: RejectedVariables) => {
+    const errors = drafts.flatMap(({ key, scope, variable }) => {
+      const error = rejected[scope][variable.name]
+      return error ? [{ key, name: variable.name, error }] : []
+    })
+    setServerErrors((current) => ({
+      ...current,
+      ...Object.fromEntries(errors.map(({ key, error }) => [key, error])),
+    }))
+    if (errors.length === 0) return
+    setSelectedKey(errors[0].key)
+    setApplyError(`@${errors[0].name}: ${errors[0].error}`)
   }
 
   const runApply = async (task: (signal: AbortSignal) => Promise<void>) => {
@@ -457,7 +480,11 @@ export const VariablesDialog: React.FC = () => {
       ) {
         setConflictDetected(true)
         setApplyError(VARIABLES_UPDATED_MESSAGE)
-      } else if (!controller.signal.aborted) {
+      } else if (controller.signal.aborted) {
+        return
+      } else if (error instanceof VariablesRejectedError) {
+        showRejected(error.rejected)
+      } else {
         setApplyError(
           error instanceof Error ? error.message : "Could not update variables",
         )

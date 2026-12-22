@@ -65,6 +65,10 @@ export const describeWireVariableError = (
   }
   const keepsKind = saved?.kind === kind
   if (kind === "list") {
+    // Any other string would be dropped, and the list saved as All.
+    if (typeof raw.selected === "string" && raw.selected !== "all") {
+      return `has selected ${JSON.stringify(raw.selected)}; send "all", or the picked options as [{"value", "label"}]`
+    }
     return raw.source == null && keepsKind ? null : sourceProblem(raw.source)
   }
   return raw.value == null && !keepsKind

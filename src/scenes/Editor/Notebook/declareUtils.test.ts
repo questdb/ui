@@ -13,6 +13,7 @@ import {
   stripLeadingAt,
   usesVariables,
   validateVariableShape,
+  variablesParameterFor,
 } from "./declareUtils"
 
 const vars = (values: Record<string, string>) =>
@@ -430,6 +431,25 @@ describe("renderVariablesParameter", () => {
     expect(renderVariablesParameter([])).toBe(undefined)
     expect(renderVariablesParameter(undefined)).toBe(undefined)
   })
+})
+
+describe("variablesParameterFor", () => {
+  const entries = vars({
+    ids: "(1, 2, 3)",
+    venue: "'X'",
+    sym: "concat(@venue, '-A')",
+  })
+
+  it("sends a statement the variables it reads, itself or through another", () => {
+    expect(variablesParameterFor("SELECT @SYM", entries)?.text).toBe(
+      "@venue := 'X'\n, @sym := concat(@venue, '-A')",
+    )
+  })
+
+  it.each(["SELECT 42", "SELECT '@ids' -- @venue\n"])(
+    "sends none to a statement that reads none: %s",
+    (sql) => expect(variablesParameterFor(sql, entries)).toBeUndefined(),
+  )
 })
 
 describe("effectiveQueryOf", () => {

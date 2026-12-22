@@ -16,9 +16,11 @@ import type {
   VariableOption,
 } from "../../../../../store/notebook"
 import {
+  GlobalsChangedError,
   getNotebookGlobals,
   replaceNotebookGlobals,
 } from "../../../../../store/notebookGlobals"
+import type { StoredGlobals } from "../../../../../utils/notebooks/notebookVariableOptions"
 import { GLOBAL_OPTIONS_OWNER } from "../../../../../store/notebookOptions"
 import { buildDeclareEntries, listOptionsFor } from "../declareEntries"
 import { normalizeVariables } from "../normalizeVariables"
@@ -54,7 +56,7 @@ export type GlobalVariablesActions = {
   getListOptions: (variable: NotebookVariable) => VariableOption[]
   settle: () => Promise<unknown>
   adoptVariables: (
-    variables: NotebookVariable[],
+    stored: StoredGlobals,
     prepared: PreparedVariables,
     adoptedBy: number,
   ) => void
@@ -216,14 +218,15 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
 
   const adoptVariables = useCallback(
     (
-      next: NotebookVariable[],
+      { variables: next, revision }: StoredGlobals,
       prepared: PreparedVariables,
       adoptedBy: number,
     ) => {
       const changed = changedVariableNames(variablesRef.current, next)
       previousRef.current = next
       variablesRef.current = next
-      setDefinitions((current) => ({ ...current, variables: next }))
+      revisionRef.current = revision
+      setDefinitions({ variables: next, revision })
       adopt(prepared)
       fetchedRangeRef.current = prepared.settings.timeRange
       notify(
@@ -277,7 +280,13 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       ).then(
         () => changed,
         (error) => {
-          showVariableUpdateError(error)
+          showVariableUpdateError(
+            error instanceof GlobalsChangedError
+              ? new Error(
+                  "Global variables changed at the same time. Pick the value again.",
+                )
+              : error,
+          )
           return false
         },
       )

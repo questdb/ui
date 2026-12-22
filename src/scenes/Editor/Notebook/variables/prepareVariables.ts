@@ -1,10 +1,18 @@
 import { classifyOptionQuery } from "./options/classifyOptionQuery"
-import type { DeclareEntry, NotebookSettings } from "../../../../store/notebook"
+import type {
+  DeclareEntry,
+  NotebookSettings,
+  NotebookVariable,
+} from "../../../../store/notebook"
 import type { Client } from "../../../../utils/questdb/client"
 import type { ValidateQueryResult } from "../../../../utils/questdb/types"
 import { NotebookToolError } from "../../../../utils/notebooks/notebookToolError"
 import { renderDeclareValidationQuery } from "../declareUtils"
-import { listValueProblem, variableToDeclareEntry } from "./declareEntries"
+import {
+  listValueProblem,
+  mayExceedUrl,
+  variableToDeclareEntry,
+} from "./declareEntries"
 import {
   fetchedValuesEntry,
   fetchVariableOptions,
@@ -19,7 +27,11 @@ import {
   referencesAny,
   variableReferences,
 } from "./references"
-import { isLiteralListSelection, variablePrecheck } from "./queryChecks"
+import {
+  isLiteralListSelection,
+  variablePrecheck,
+  type VariableProblem,
+} from "./queryChecks"
 import { timeRangeToDeclareEntries } from "./timeRange"
 import {
   draftProblem,
@@ -37,6 +49,9 @@ export type PreparedVariables = {
   settings: NotebookSettings
   options: PrefetchedVariableOptions
   errors: VariableErrors
+  // The names in `errors` whose definition is sound: they only wait for a
+  // value to be picked, or for a time range.
+  waiting: string[]
   entries: DeclareEntry[]
   report: VariableValuesEntry[]
 }
@@ -52,12 +67,24 @@ export type PrepareVariablesArgs = {
   validateAll?: boolean
   validateEntries?: boolean
   prefixErrors?: VariableErrors
+  prefixWaiting?: string[]
   validateSql?: (sql: string) => Promise<ValidateQueryResult>
   onStep?: (step: VariableStep) => void
 }
 
 export const requireNotAborted = (signal: AbortSignal): void => {
   if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+}
+
+const tooLongMessage = (
+  variable: NotebookVariable,
+  options: PrefetchedVariableOptions,
+): string => {
+  if (variable.kind !== "list") return "This value is too long to send."
+  if (variable.selected !== "all" || variable.all.mode === "custom")
+    return "The selected values are too long to send. Select fewer."
+  const count = options[variable.name]?.options.length
+  return `${count ? `All ${count.toLocaleString()} values` : "All values"} are too many to send in one request. Select fewer, or give "All" a custom value.`
 }
 
 const ownRecord = <T>(record: Record<string, T>): Record<string, T> =>
@@ -73,6 +100,7 @@ export const prepareVariables = async ({
   refresh,
   signal,
   prefixErrors = {},
+  prefixWaiting = [],
   validateAll = false,
   validateEntries = true,
   validateSql,
@@ -85,6 +113,8 @@ export const prepareVariables = async ({
   const previousErrors = ownRecord(staleErrors)
   const options: PrefetchedVariableOptions = ownRecord({})
   const errors: VariableErrors = ownRecord({})
+  const waiting = new Set(prefixWaiting.map((name) => name.toLowerCase()))
+  const waitingHere: string[] = []
   const report: VariableValuesEntry[] = []
   const affected = new Set(
     [...changed, ...refresh].map((name) => name.toLowerCase()),
@@ -131,35 +161,49 @@ export const prepareVariables = async ({
       !needsFetch &&
       isLiteralListSelection(variable.selected)
     if (needsCheck) affected.add(name.toLowerCase())
-    const problem = draftProblem(drafts, index)
-    if (problem && isBlockingDraftProblem(problem))
-      throw new Error(`@${name}: ${PROBLEM_MESSAGES[problem]}`)
+    const found = draftProblem(drafts, index)
+    // A variable from before the names were reserved works until the notebook
+    // gets a time range, which then declares the name.
+    const reserved =
+      found === "reservedName" && settings.timeRange !== undefined
+    const draft = found === "reservedName" && !reserved ? null : found
+    if (draft && !reserved && isBlockingDraftProblem(draft))
+      throw new Error(`@${name}: ${PROBLEM_MESSAGES[draft]}`)
+    const failure = (message: string): VariableProblem => ({
+      message,
+      waits: false,
+    })
     const dependency = [...references].find((ref) => failed.has(ref))
-    let error = dependency
-      ? `Cannot validate because @${dependency} failed.`
-      : undefined
-    if (!needsCheck && !validateAll && !error) error = previousErrors[name]
+    let problem: VariableProblem | null = dependency
+      ? {
+          message: `Cannot validate because @${dependency} failed.`,
+          waits: waiting.has(dependency),
+        }
+      : null
+    // Its values are fine, so they stay to pick from.
+    let keepsOptions = false
+    if (!needsCheck && !validateAll && !problem && previousErrors[name])
+      problem = failure(previousErrors[name])
     if (previousOptions[name]) options[name] = previousOptions[name]
-    if ((needsCheck || validateAll) && !error) {
+    if ((needsCheck || validateAll) && !problem) {
       onStep?.({ kind: "validating", name })
-      error =
-        (problem
-          ? PROBLEM_MESSAGES[problem]
-          : variablePrecheck(variable, {
-              declaredAbove: entries.map((entry) => entry.name),
-              definedAbove: variables
-                .slice(0, index)
-                .map((above) => above.name),
-              hasTimeRange: settings.timeRange !== undefined,
-            })) ?? undefined
+      const declaredAbove = entries.map((entry) => entry.name)
+      problem = draft
+        ? failure(PROBLEM_MESSAGES[draft])
+        : variablePrecheck(variable, {
+            declaredAbove,
+            definedAbove: variables.slice(0, index).map((above) => above.name),
+            hasTimeRange: settings.timeRange !== undefined,
+          })
       if (
+        problem?.waits &&
         isQueryList(variable) &&
         !settings.timeRange &&
         requiresTimeRange(variable)
       )
-        error = TIME_RANGE_REQUIRED
+        problem = { message: TIME_RANGE_REQUIRED, waits: true }
       try {
-        if (!error && isQueryList(variable) && needsFetch) {
+        if (!problem && isQueryList(variable) && needsFetch) {
           delete options[name]
           if (!quest) {
             const verdict = validate
@@ -170,10 +214,11 @@ export const prepareVariables = async ({
                     validate(variables ? `DECLARE ${variables}\n${sql}` : sql),
                 )
               : null
-            error =
+            problem = failure(
               verdict && !verdict.ok
                 ? verdict.error
-                : "Notebook agent runtime is not ready yet."
+                : "Notebook agent runtime is not ready yet.",
+            )
           } else {
             onStep?.({ kind: "fetching", name })
             const result = await fetchVariableOptions(
@@ -183,48 +228,64 @@ export const prepareVariables = async ({
               signal,
             )
             requireNotAborted(signal)
-            if (result.kind === "error") error = result.error
+            if (result.kind === "error") problem = failure(result.error)
             else options[name] = result.fetched
           }
         }
-        if (!error && variable.kind === "list") {
-          error = listValueProblem(variable, options) ?? undefined
+        if (!problem && variable.kind === "list") {
+          problem = listValueProblem(variable, options)
+          keepsOptions = problem !== null && variable.selected !== "all"
         }
-        if (!error) {
-          const entry = variableToDeclareEntry(variable, options)
-          if (
-            entry &&
-            validateEntries &&
-            !usesAllQueryOptions &&
-            !reusesSelection
-          ) {
-            if (!validate) error = "SQL validation is unavailable."
-            else {
-              const dependencies = referencedDeclareEntries(
-                entry.value,
-                entries,
-              )
-              const verdict = await validate(
-                renderDeclareValidationQuery([...dependencies, entry]),
-              )
+        const entry = problem ? null : variableToDeclareEntry(variable, options)
+        const long = entry !== null && mayExceedUrl(entry)
+        if (
+          entry &&
+          (long ||
+            (validateEntries && !usesAllQueryOptions && !reusesSelection))
+        ) {
+          if (!validate) problem = failure("SQL validation is unavailable.")
+          else {
+            const dependencies = referencedDeclareEntries(entry.value, entries)
+            const verdict = await validate(
+              renderDeclareValidationQuery([...dependencies, entry]),
+            ).catch((cause: unknown) => {
               requireNotAborted(signal)
-              if ("error" in verdict) error = verdict.error
-            }
+              if (!long || cause instanceof NotebookToolError) throw cause
+              return null
+            })
+            requireNotAborted(signal)
+            // The server drops a request that is too long, unanswered. Fewer
+            // values, picked in the bar, make the variable work.
+            if (verdict === null) {
+              keepsOptions = true
+              problem = {
+                message: tooLongMessage(variable, options),
+                waits: variable.kind === "list",
+              }
+            } else if ("error" in verdict) problem = failure(verdict.error)
           }
         }
       } catch (cause) {
         requireNotAborted(signal)
         // The tool was refused, for example because Read was turned off.
         if (cause instanceof NotebookToolError) throw cause
-        error =
-          cause instanceof Error ? cause.message : "Variable validation failed."
+        problem = failure(
+          cause instanceof Error
+            ? cause.message
+            : "Variable validation failed.",
+        )
       }
     }
-    if (error) {
-      errors[name] = error
-      failed.set(name.toLowerCase(), error)
-      delete options[name]
-      report.push({ name, error })
+    if (problem) {
+      errors[name] = problem.message
+      if (problem.waits) {
+        waiting.add(name.toLowerCase())
+        waitingHere.push(name)
+      }
+      // The time range declares a reserved name for the variables below.
+      if (!reserved) failed.set(name.toLowerCase(), problem.message)
+      if (!keepsOptions) delete options[name]
+      report.push({ name, error: problem.message })
       continue
     }
     const entry = variableToDeclareEntry(variable, options)
@@ -233,5 +294,5 @@ export const prepareVariables = async ({
       report.push(fetchedValuesEntry(name, options[name]))
   }
   requireNotAborted(signal)
-  return { settings, options, errors, entries, report }
+  return { settings, options, errors, waiting: waitingHere, entries, report }
 }

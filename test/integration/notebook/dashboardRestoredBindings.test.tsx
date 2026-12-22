@@ -13,14 +13,12 @@ import { NotebookProvider } from "../../../src/scenes/Editor/Notebook/NotebookPr
 import { useNotebookState } from "../../../src/test/notebookState"
 import { expressions } from "../../../src/test/variables"
 import { db } from "../../../src/store/db"
-import { buildDeclareEntries } from "../../../src/scenes/Editor/Notebook/variables/declareEntries"
 import { applyInVariablesDialog } from "./support/variablesDialog"
 import { VariablesDialog } from "../../../src/scenes/Editor/Notebook/variables/editor/VariablesDialog"
 import { CellBottomContent } from "../../../src/scenes/Editor/Notebook/cells/CellBottomContent"
 import { useCellRefresh } from "../../../src/scenes/Editor/Notebook/cellRefresh/CellRefreshContext"
 import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook/cellVirtualization/CellVirtualizationContext"
 import { persistCellSnapshot } from "../../../src/scenes/Editor/Notebook/persistCellSnapshot"
-import { renderVariablesParameter } from "../../../src/scenes/Editor/Notebook/declareUtils"
 
 const updateBuffer = vi.fn(
   (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
@@ -189,9 +187,7 @@ it.each([true, false])(
         sql,
         expect.objectContaining({
           background: true,
-          variables: renderVariablesParameter(
-            buildDeclareEntries(saved.settings!),
-          )?.text,
+          variables: "@station := 'west'",
         }),
       )
     } else {

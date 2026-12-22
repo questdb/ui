@@ -6,7 +6,8 @@ import type {
   VariableOption,
 } from "../../../../store/notebook"
 import { customListOptions } from "./listOptions"
-import { timeRangeToDeclareEntries } from "./timeRange"
+import type { VariableProblem } from "./queryChecks"
+import { isTimeVariableName, timeRangeToDeclareEntries } from "./timeRange"
 
 export type ListOptionsState = {
   options: VariableOption[]
@@ -56,14 +57,26 @@ const listValue = (
 export const listValueProblem = (
   variable: ListVariable,
   listOptions: ListOptionsByName,
-): string | null => {
+): VariableProblem | null => {
   if (listValue(variable, listOptions) !== null) return null
-  if (variable.selected !== "all") return "Select at least one value."
-  if (variable.all.mode === "custom") return 'Give "All" a value.'
+  if (variable.selected !== "all")
+    return { message: "Select at least one value.", waits: true }
+  if (variable.all.mode === "custom")
+    return { message: 'Give "All" a value.', waits: false }
   return variable.source.type === "query"
-    ? `The query returned no values. Cells that use @${variable.name} fail until it has values.`
-    : "Add at least one value."
+    ? {
+        message: `The query returned no values. Cells that use @${variable.name} fail until it has values.`,
+        waits: true,
+      }
+    : { message: "Add at least one value.", waits: false }
 }
+
+// A request carries the variables in its URL. The server takes about 32,000
+// characters by default, but can be set up for fewer or more.
+const SAFE_URL_LENGTH = 8000
+
+export const mayExceedUrl = (entry: DeclareEntry): boolean =>
+  encodeURIComponent(entry.value).length > SAFE_URL_LENGTH
 
 export const variableToDeclareEntry = (
   variable: NotebookVariable,
@@ -108,7 +121,10 @@ export const buildDeclareEntries = (
   listOptions: ListOptionsByName = {},
   globalEntries: DeclareEntry[] = [],
 ): DeclareEntry[] => {
-  const local = settings.variables ?? []
+  // A time range takes its names over from variables that had them before.
+  const local = (settings.variables ?? []).filter(
+    ({ name }) => !settings.timeRange || !isTimeVariableName(name),
+  )
   return [
     ...(settings.timeRange
       ? timeRangeToDeclareEntries(settings.timeRange)

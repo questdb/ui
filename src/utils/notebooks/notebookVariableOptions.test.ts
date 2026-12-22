@@ -68,7 +68,7 @@ const resolve = (
     bufferId: BUFFER_ID,
     quest,
     settings,
-    globals,
+    globals: { variables: globals, revision: 0 },
     signal: new AbortController().signal,
   })
 
@@ -217,7 +217,7 @@ describe("resolveHeadlessDeclareEntries", () => {
         bufferId,
         quest,
         settings: { timeRange, variables },
-        globals,
+        globals: { variables: globals, revision: 0 },
         signal: new AbortController().signal,
       })
     await run(7, jan)

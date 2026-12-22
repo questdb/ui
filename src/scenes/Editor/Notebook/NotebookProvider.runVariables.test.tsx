@@ -268,7 +268,9 @@ describe("NotebookProvider run variables", () => {
 
       // Then every statement of the run, the write too, was sent with the
       // value read at its start
-      expect(server.sent.map(sentSym)).toEqual(statements.map(() => "'A'"))
+      expect(server.sent.map(sentSym)).toEqual(
+        statements.map((sql) => (sql.includes("@sym") ? "'A'" : null)),
+      )
     },
   )
 

@@ -4,7 +4,7 @@ import type { ColumnDefinition, Timings } from "./questdb/types"
 import {
   effectiveQueryOf,
   mapVariablesError,
-  renderVariablesParameter,
+  variablesParameterFor,
 } from "../scenes/Editor/Notebook/declareUtils"
 import type { DeclareEntry } from "../store/notebook"
 import {
@@ -41,7 +41,7 @@ export const executeSingleRaw = async (
   options: { background?: boolean } = {},
 ): Promise<QueryExecResult> => {
   let cleanup: (() => void) | undefined
-  const variables = renderVariablesParameter(entries)
+  const variables = variablesParameterFor(sql, entries)
   try {
     if (signal?.aborted) {
       return {

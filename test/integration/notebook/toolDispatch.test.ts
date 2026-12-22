@@ -5477,6 +5477,68 @@ describe("dispatchTool — query-list variable values", () => {
     { name: "pair", count: 3, fetched_at: 1_700_000_000_000 },
   ]
 
+  it("apply_notebook_state refuses a selection sent as plain text, and keeps the saved one", async () => {
+    // Given a list with one value picked
+    const saved = {
+      ...pairList,
+      selected: [{ value: "'EURUSD'", label: "EURUSD" }],
+    } satisfies NotebookVariable
+    const { state } = mountLive(1, [cell("c", "SELECT @pair")], {
+      settings: { variables: [saved] },
+    })
+
+    // When an agent picks another as text, not as an option
+    const res = await dispatchTool(
+      "apply_notebook_state",
+      {
+        buffer_id: 1,
+        variables: [{ name: "pair", selected: "'GBPUSD'" }],
+        cells: [{ id: "c", preserve_value: true }],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+
+    // Then it is told how to send it, and the list is not set to All
+    expect(res.is_error).toBe(true)
+    expect(res.content).toContain("selected")
+    expect(state.parts.settings.variables).toEqual([saved])
+  })
+
+  it("apply_notebook_state keeps a variable named before the time range took its name, until there is one", async () => {
+    // Given a notebook with such a variable, read by an agent
+    const { state } = mountLive(1, [cell("c", "SELECT @timeFrom")], {
+      settings: { variables: expressions({ timeFrom: "now()" }) },
+    })
+    const apply = (time_range: object | null) =>
+      dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          time_range,
+          variables: [{ name: "timeFrom", kind: "expression", value: null }],
+          cells: [{ id: "c", preserve_value: true }],
+        },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+    // When the agent sends it back unchanged, then it stays
+    expect((await apply(null)).is_error).toBeFalsy()
+    expect(state.parts.settings.variables).toEqual(
+      expressions({ timeFrom: "now()" }),
+    )
+
+    // And with a time range, which declares the name, it is refused
+    const refused = await apply({ from: "now-1h", to: "now" })
+    expect(refused.is_error).toBe(true)
+    expect(refused.content).toContain("reserved for the notebook time range")
+  })
+
   it("apply_notebook_state reports a list whose query returns no rows on that list, not on its dependent", async () => {
     // Given a mounted notebook and a server where the list query returns no rows
     mountLive(1, [])

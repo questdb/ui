@@ -448,7 +448,7 @@ export const Tabs = () => {
         void requestImportedNotebookRuns(addedTabs, {
           candidatesOf: (tab) =>
             resultCellsByKey.get(createBufferContentKey(tab)),
-          validateFor: createImportValidateFor(quest, globals),
+          validateFor: createImportValidateFor(quest),
           run: runImportedNotebookCells,
         }).catch((error) => {
           console.error("Could not plan the imported notebooks' runs:", error)

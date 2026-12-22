@@ -18,11 +18,9 @@ export const commitVariables = (
       await db.notebook_options.where("owner").equals(owner).delete()
       await db.notebook_options.bulkPut(
         Object.entries(prepared.options).map(([name, fetched]) => ({
+          ...fetched,
           owner,
           name,
-          options: fetched.options,
-          fetchedAt: fetched.fetchedAt,
-          context: fetched.context,
         })),
       )
       requireNotAborted(signal)

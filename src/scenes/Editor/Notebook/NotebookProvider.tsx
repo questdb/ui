@@ -1,4 +1,7 @@
-import { useNotebookVariableUpdates } from "./variables/useNotebookVariableUpdates"
+import {
+  useNotebookVariableUpdates,
+  type OtherNotebooksChange,
+} from "./variables/useNotebookVariableUpdates"
 import { authSessionState } from "../../../modules/OAuth2/authSessionState"
 import React, {
   createContext,
@@ -235,6 +238,7 @@ export type NotebookActions = {
     baseline: VariableApplyBaseline,
     signal: AbortSignal,
     onStep: (step: VariableStep) => void,
+    otherNotebooks?: OtherNotebooksChange,
   ) => Promise<void>
   updateVariable: (
     name: string,

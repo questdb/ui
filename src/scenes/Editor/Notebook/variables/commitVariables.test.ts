@@ -1,7 +1,9 @@
 import "../../../../test/stubBrowserGlobals"
 import { beforeEach, describe, expect, it } from "vitest"
 import { db } from "../../../../store/db"
+import { loadStoredOptions } from "../../../../store/notebookOptions"
 import { commitVariables } from "./commitVariables"
+import { fetchedFromStored } from "./options/storedOptions"
 
 beforeEach(async () => {
   await db.buffers.clear()
@@ -19,6 +21,7 @@ const snapshot = {
     },
   },
   errors: {},
+  waiting: [],
   entries: [],
   report: [],
 }
@@ -66,6 +69,29 @@ describe("commitVariables", () => {
     expect(
       (await db.notebook_options.get(["buffer:1", "a"]))?.options[0].value,
     ).toBe("2")
+  })
+
+  it("keeps that a list was cut, its columns and its warnings", async () => {
+    // Given a list cut at the row limit
+    const cut = {
+      ...snapshot.options.a,
+      columns: ["n"],
+      truncated: true,
+      warnings: ["cut"],
+    }
+
+    // When it is stored and read back
+    await commitVariables(
+      "buffer:1",
+      { ...snapshot, options: { a: cut } },
+      () => Promise.resolve(),
+      new AbortController().signal,
+    )
+
+    // Then it is still known to be cut
+    expect(fetchedFromStored(await loadStoredOptions("buffer:1"))).toEqual({
+      a: cut,
+    })
   })
 
   it("does not write after cancellation", async () => {

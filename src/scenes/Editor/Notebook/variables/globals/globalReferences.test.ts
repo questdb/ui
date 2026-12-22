@@ -5,6 +5,7 @@ import type {
   NotebookCell,
   NotebookVariable,
 } from "../../../../../store/notebook"
+import { expressions } from "../../../../../test/variables"
 import { globalReferences } from "./globalReferences"
 
 const cell = (value: string, type?: NotebookCell["type"]): NotebookCell => ({
@@ -42,12 +43,34 @@ describe("globalReferences", () => {
     await putNotebook(5, "Unrelated", [cell("SELECT 1")])
 
     // When
-    const references = await globalReferences(["symbol", "venue", "free"], 1)
+    const references = await globalReferences(
+      expressions({ symbol: "'A'", venue: "'X'", free: "1" }),
+      1,
+    )
 
     // Then
     expect(references).toEqual([
       { name: "symbol", notebooks: ["Trades"] },
       { name: "venue", notebooks: ["Trades", "FX"] },
+    ])
+  })
+
+  it("lists a global that another used one reads, up through the chain", async () => {
+    // Given a notebook that uses @sym only, whose value reads @venue, which
+    // reads @region
+    await putNotebook(2, "Trades", [cell("SELECT @sym")])
+    const globals = expressions({
+      region: "'EU'",
+      venue: "concat(@region, '-1')",
+      sym: "concat(@venue, '-A')",
+      free: "1",
+    })
+
+    // When, Then
+    expect(await globalReferences(globals)).toEqual([
+      { name: "region", notebooks: ["Trades"] },
+      { name: "venue", notebooks: ["Trades"] },
+      { name: "sym", notebooks: ["Trades"] },
     ])
   })
 
@@ -75,7 +98,7 @@ describe("globalReferences", () => {
     )
 
     // When
-    const references = await globalReferences(["venue"])
+    const references = await globalReferences(expressions({ venue: "'X'" }))
 
     // Then
     expect(references).toEqual([{ name: "venue", notebooks: ["Trades"] }])

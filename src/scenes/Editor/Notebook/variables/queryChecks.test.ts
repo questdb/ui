@@ -56,7 +56,10 @@ describe("variablePrecheck", () => {
         declaredAbove: ["base"],
         hasTimeRange: false,
       }),
-    ).toContain("@quote is not declared")
+    ).toEqual({
+      message: expect.stringContaining("@quote is not declared") as string,
+      waits: false,
+    })
     expect(
       variablePrecheck(variable, {
         declaredAbove: ["base", "quote"],

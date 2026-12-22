@@ -19,11 +19,13 @@ import {
 import {
   preparedForSettings,
   prepareNotebookVariables,
+  readStoredGlobals,
+  type StoredGlobals,
 } from "../../../../utils/notebooks/notebookVariableOptions"
 import {
   assertNotebookGlobalsRevision,
   replaceNotebookGlobals,
-  saveNotebookGlobals,
+  retryOnGlobalsChange,
 } from "../../../../store/notebookGlobals"
 import { GLOBAL_OPTIONS_OWNER } from "../../../../store/notebookOptions"
 import {
@@ -62,6 +64,8 @@ import {
 } from "./useVariableOptions"
 import { affectedVariables, findVariable, usesVariables } from "../declareUtils"
 import { listOptionsFor } from "./declareEntries"
+import { copyGlobalsToLocals } from "./globals/copyGlobalsToLocals"
+import { removeLocalVariables } from "./globals/removeLocalVariables"
 import { withClickedValue, withCreatedVariables } from "./variableSelection"
 
 type Args = {
@@ -82,14 +86,55 @@ type Args = {
   ) => Promise<T>
 }
 
+// What a dialog Apply writes besides the notebook's own variables.
+type DialogApply = {
+  globalVariables: NotebookVariable[]
+  baseline: VariableApplyBaseline
+  otherNotebooks: OtherNotebooksChange
+}
+
 type ApplySettingsOptions = {
   signal: AbortSignal
   onStep?: (step: VariableStep) => void
   validateAll: boolean
-  globalVariables?: NotebookVariable[]
-  baseline?: VariableApplyBaseline
+  dialog?: DialogApply
   selection: boolean
 }
+
+/** What replacing globals changes in the notebooks that use their names. */
+export type OtherNotebooksChange = {
+  copied: NotebookVariable[]
+  overridden: string[]
+}
+
+export type RejectedVariables = {
+  global: VariableErrors
+  notebook: VariableErrors
+}
+
+/** The server or a check refused variables the user applied. */
+export class VariablesRejectedError extends Error {
+  constructor(readonly rejected: RejectedVariables) {
+    super("Some variables cannot be applied")
+    this.name = "VariablesRejectedError"
+  }
+}
+
+// The errors of an Apply that should keep the dialog open. A variable that
+// only waits for a value or a time range is applied, and so is one that
+// failed before and was not touched.
+const rejectedBy = (
+  { errors, waiting }: PreparedVariables,
+  previousErrors: VariableErrors,
+  changed: string[],
+): VariableErrors =>
+  Object.fromEntries(
+    Object.entries(errors).filter(
+      ([name]) =>
+        !waiting.includes(name) &&
+        (changed.includes(name) || !Object.keys(previousErrors).includes(name)),
+    ),
+  )
 
 const changesVariables = (diff: VariableSettingsDiff): boolean =>
   diff.changed.length > 0 || diff.redefined.length > 0 || diff.timeRangeChanged
@@ -148,90 +193,109 @@ export const useNotebookVariableUpdates = ({
   const applyNotebookSettings = useCallback(
     async (
       updateSettings: (current: NotebookSettings) => NotebookSettings,
-      {
-        signal,
-        onStep,
-        validateAll,
-        globalVariables,
-        baseline,
-        selection,
-      }: ApplySettingsOptions,
+      { signal, onStep, validateAll, dialog, selection }: ApplySettingsOptions,
     ) => {
       let preparedGlobal: PreparedVariables
       let nextGlobals: NotebookVariable[]
       let globalChanged: string[]
-      await applyVariableChanges(() => updateSettings(settingsRef.current), {
-        signal,
-        onStep,
-        selection,
-        prepare: async (settings, signal) => {
-          const changed = changedVariableNames(
-            settingsRef.current.variables ?? [],
-            settings.variables ?? [],
-          )
-          nextGlobals = globalVariables ?? globals.getVariables()
-          globalChanged = changedVariableNames(
-            globals.getVariables(),
-            nextGlobals,
-          )
-          const rangeChanged = !sameTimeRange(
-            settingsRef.current.timeRange,
-            settings.timeRange,
-          )
-          const result = await prepareNotebookVariables(
-            {
-              quest,
-              signal,
-              force: new Set(
-                [
-                  ...changed,
-                  ...globalChanged,
-                  ...(rangeChanged ? TIME_VARIABLE_NAMES : []),
-                ].map((name) => name.toLowerCase()),
-              ),
-              validateAll,
-              previousErrors: (owner) =>
-                owner === GLOBAL_OPTIONS_OWNER
-                  ? globals.getErrors()
-                  : getVariableErrors(),
-              onStep,
-            },
-            bufferId,
-            settings,
-            nextGlobals,
-          )
-          preparedGlobal = result.global
-          return result.notebook
-        },
-        saveSettings: async (prepared) => {
-          await commitPreparedVariables(
-            GLOBAL_OPTIONS_OWNER,
-            preparedGlobal,
-            async () => {
-              if (baseline && globalChanged.length > 0) {
-                await replaceNotebookGlobals(
-                  nextGlobals,
-                  baseline.globalRevision,
-                  signal,
-                )
-              } else if (baseline) {
-                await assertNotebookGlobalsRevision(
-                  baseline.globalRevision,
-                  signal,
-                )
-              } else if (globalChanged.length > 0) {
-                await saveNotebookGlobals(nextGlobals)
+      let revision: number
+      const attempt = () =>
+        applyVariableChanges(() => updateSettings(settingsRef.current), {
+          signal,
+          onStep,
+          selection,
+          prepare: async (settings, signal) => {
+            const changed = changedVariableNames(
+              settingsRef.current.variables ?? [],
+              settings.variables ?? [],
+            )
+            const stored = await readStoredGlobals()
+            revision = dialog?.baseline.globalRevision ?? stored.revision
+            nextGlobals = dialog?.globalVariables ?? stored.variables
+            globalChanged = changedVariableNames(stored.variables, nextGlobals)
+            const rangeChanged = !sameTimeRange(
+              settingsRef.current.timeRange,
+              settings.timeRange,
+            )
+            const result = await prepareNotebookVariables(
+              {
+                quest,
+                signal,
+                force: new Set(
+                  [
+                    ...changed,
+                    ...globalChanged,
+                    ...(rangeChanged ? TIME_VARIABLE_NAMES : []),
+                  ].map((name) => name.toLowerCase()),
+                ),
+                validateAll,
+                previousErrors: (owner) =>
+                  owner === GLOBAL_OPTIONS_OWNER
+                    ? globals.getErrors()
+                    : getVariableErrors(),
+                onStep,
+              },
+              bufferId,
+              settings,
+              nextGlobals,
+            )
+            if (dialog) {
+              const rejected = {
+                global: rejectedBy(
+                  result.global,
+                  globals.getErrors(),
+                  globalChanged,
+                ),
+                notebook: rejectedBy(
+                  result.notebook,
+                  getVariableErrors(),
+                  changed,
+                ),
               }
-            },
-            signal,
-          )
-          await saveVariableSettings(prepared, baseline)
-        },
-        onCommit: (prepared) => {
-          publishVariableSettings(prepared)
-          globals.adoptVariables(nextGlobals, preparedGlobal, bufferId)
-        },
-      })
+              if (
+                Object.keys(rejected.global).length > 0 ||
+                Object.keys(rejected.notebook).length > 0
+              )
+                throw new VariablesRejectedError(rejected)
+            }
+            preparedGlobal = result.global
+            return result.notebook
+          },
+          saveSettings: async (prepared) => {
+            await commitPreparedVariables(
+              GLOBAL_OPTIONS_OWNER,
+              preparedGlobal,
+              async () => {
+                if (dialog && globalChanged.length > 0) {
+                  // Read before the globals are replaced, which drops their
+                  // stored values.
+                  const { copied, overridden } = dialog.otherNotebooks
+                  await copyGlobalsToLocals(copied, bufferId)
+                  await removeLocalVariables(overridden, bufferId)
+                  revision = await replaceNotebookGlobals(
+                    nextGlobals,
+                    revision,
+                    signal,
+                  )
+                } else {
+                  await assertNotebookGlobalsRevision(revision, signal)
+                }
+              },
+              signal,
+            )
+            await saveVariableSettings(prepared, dialog?.baseline)
+          },
+          onCommit: (prepared) => {
+            publishVariableSettings(prepared)
+            globals.adoptVariables(
+              { variables: nextGlobals, revision },
+              preparedGlobal,
+              bufferId,
+            )
+          },
+        })
+      // The dialog shows the user that the globals changed under it.
+      await (dialog ? attempt() : retryOnGlobalsChange(attempt))
     },
     [
       applyVariableChanges,
@@ -267,68 +331,73 @@ export const useNotebookVariableUpdates = ({
       const controller = new AbortController()
       const operationSignal = signal ?? controller.signal
       let preparedGlobal: PreparedVariables
+      let stored: StoredGlobals
       let committed = preview
-      await applyVariableChanges(preview.parts.settings, {
-        signal: operationSignal,
-        prepare: async (_settings, signal) => {
-          requireUnchanged()
-          const result =
-            preparedForSettings(
-              preview.preparedVariables,
-              preview.parts.settings,
-            ) ??
-            (await prepareNotebookVariables(
-              {
-                quest,
-                signal,
-                validateAll: true,
-                force: new Set(
-                  [
-                    ...diff.changed,
-                    ...diff.redefined,
-                    ...(diff.timeRangeChanged
-                      ? ["timeFrom", "timeTo", "timeFilter"]
-                      : []),
-                  ].map((name) => name.toLowerCase()),
-                ),
+      const attempt = () =>
+        applyVariableChanges(preview.parts.settings, {
+          signal: operationSignal,
+          prepare: async (_settings, signal) => {
+            requireUnchanged()
+            stored = await readStoredGlobals()
+            const result =
+              preparedForSettings(
+                preview.preparedVariables,
+                preview.parts.settings,
+                stored.variables,
+              ) ??
+              (await prepareNotebookVariables(
+                {
+                  quest,
+                  signal,
+                  validateAll: true,
+                  force: new Set(
+                    [
+                      ...diff.changed,
+                      ...diff.redefined,
+                      ...(diff.timeRangeChanged
+                        ? ["timeFrom", "timeTo", "timeFilter"]
+                        : []),
+                    ].map((name) => name.toLowerCase()),
+                  ),
+                },
+                bufferId,
+                preview.parts.settings,
+                stored.variables,
+              ))
+            preparedGlobal = result.global
+            return result.notebook
+          },
+          saveSettings: async () => {
+            await assertNotebookGlobalsRevision(
+              stored.revision,
+              operationSignal,
+            )
+            requireUnchanged()
+            committed = transition(readParts())
+            // Published in the same tick as the read, so a result landing
+            // during the write is not overwritten. The exact save this queues
+            // also drops any pending debounced write of older cells; the
+            // commit below reports a failed write.
+            void applyTransition(() => ({
+              ...committed,
+              variables: undefined,
+            })).catch(() => undefined)
+            await commitPreparedVariables(
+              GLOBAL_OPTIONS_OWNER,
+              preparedGlobal,
+              async () => {
+                const result = await commitView(bufferId, committed.parts)
+                if (result !== "committed")
+                  throw new Error("Notebook is no longer available.")
               },
-              bufferId,
-              preview.parts.settings,
-              globals.getVariables(),
-            ))
-          preparedGlobal = result.global
-          return result.notebook
-        },
-        saveSettings: async () => {
-          requireUnchanged()
-          committed = transition(readParts())
-          // Published in the same tick as the read, so a result landing
-          // during the write is not overwritten. The exact save this queues
-          // also drops any pending debounced write of older cells; the
-          // commit below reports a failed write.
-          void applyTransition(() => ({
-            ...committed,
-            variables: undefined,
-          })).catch(() => undefined)
-          await commitPreparedVariables(
-            GLOBAL_OPTIONS_OWNER,
-            preparedGlobal,
-            async () => {
-              const result = await commitView(bufferId, committed.parts)
-              if (result !== "committed")
-                throw new Error("Notebook is no longer available.")
-            },
-            operationSignal,
-          )
-        },
-        onCommit: () => {
-          globals.adoptVariables(
-            globals.getVariables(),
-            preparedGlobal,
-            bufferId,
-          )
-        },
-      })
+              operationSignal,
+            )
+          },
+          onCommit: () => {
+            globals.adoptVariables(stored, preparedGlobal, bufferId)
+          },
+        })
+      await retryOnGlobalsChange(attempt)
       return committed.result
     },
     [
@@ -369,13 +438,13 @@ export const useNotebookVariableUpdates = ({
       baseline: VariableApplyBaseline,
       signal: AbortSignal,
       onStep: (step: VariableStep) => void,
+      otherNotebooks: OtherNotebooksChange = { copied: [], overridden: [] },
     ) => {
       await applyNotebookSettings((settings) => ({ ...settings, variables }), {
         signal,
         onStep,
         validateAll: true,
-        globalVariables,
-        baseline,
+        dialog: { globalVariables, baseline, otherNotebooks },
         selection: false,
       })
     },
@@ -504,8 +573,14 @@ export const useNotebookVariableUpdates = ({
     (values: Record<string, string>) => {
       const notebookPicks: [string, string][] = []
       for (const [name, value] of Object.entries(values)) {
-        // The time range owns these names.
-        if (isTimeVariableName(name)) continue
+        // The time range owns these names, unless a variable from before
+        // they were reserved has one and there is no range.
+        if (
+          isTimeVariableName(name) &&
+          (settingsRef.current.timeRange ||
+            !findVariable(settingsRef.current.variables, name))
+        )
+          continue
         const isGlobal =
           !findVariable(settingsRef.current.variables, name) &&
           findVariable(globals.getVariables(), name) !== undefined

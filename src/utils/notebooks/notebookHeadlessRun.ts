@@ -55,10 +55,11 @@ import {
 } from "../../scenes/Editor/Notebook/runCancellation"
 import { persistCellSnapshot } from "../../scenes/Editor/Notebook/persistCellSnapshot"
 import { pruneToRecentNotebooks } from "../../store/notebookResults"
-import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
-import { resolveHeadlessDeclareEntries } from "./notebookVariableOptions"
+import {
+  readStoredGlobals,
+  resolveHeadlessDeclareEntries,
+} from "./notebookVariableOptions"
 import { withCellTime } from "../../scenes/Editor/Notebook/variables/cellTime"
-import { getNotebookGlobals } from "../../store/notebookGlobals"
 import {
   commitView,
   partsOf,
@@ -483,7 +484,7 @@ export const runHeadlessCell = async (
     return {
       cell: requireCellIn(view.cells, cellId, bufferId),
       settings: view.settings ?? {},
-      globals: normalizeVariables((await getNotebookGlobals())?.variables),
+      globals: await readStoredGlobals(),
       seqAtPrep: deps.getBufferSeq(),
       mountEpochAtPrep: getMountEpoch(bufferId),
     }

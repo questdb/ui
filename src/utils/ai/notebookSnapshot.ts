@@ -189,7 +189,7 @@ export type NotebookContextSnapshot =
     }
 
 export type VariableValuesStatus =
-  | { name: string; count: number; fetched_at: number }
+  | { name: string; count: number; fetched_at: number; truncated?: true }
   | { name: string; fetched: false }
 
 const PREVIEW_MAX = 120
@@ -497,7 +497,12 @@ const variableValuesStatus = (
   variables.filter(isQueryList).map(({ name }) => {
     const row = rows.find((r) => r.name === name)
     return row
-      ? { name, count: row.options.length, fetched_at: row.fetchedAt }
+      ? {
+          name,
+          count: row.options.length,
+          fetched_at: row.fetchedAt,
+          ...(row.truncated && { truncated: true as const }),
+        }
       : { name, fetched: false }
   })
 
@@ -587,7 +592,9 @@ export const formatSnapshot = (snap: NotebookContextSnapshot): string => {
     const suffix =
       "fetched" in status
         ? "values not fetched yet"
-        : `${status.count} values fetched at ${new Date(status.fetched_at).toISOString()}`
+        : `${status.count} values fetched at ${new Date(status.fetched_at).toISOString()}${
+            status.truncated ? ", cut at the row limit" : ""
+          }`
     return `${describeVariable(variable)} [${suffix}]`
   }
   if (snap.variables && snap.variables.length > 0) {

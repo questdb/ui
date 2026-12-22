@@ -7,6 +7,7 @@ import { maskParserBlockComments } from "../../../utils/parserSql"
 import { isValidVariableName, sameVariableName } from "./variableName"
 import {
   findVariableReferences,
+  referencedDeclareEntries,
   variableReferences,
 } from "./variables/references"
 
@@ -365,6 +366,15 @@ export const renderVariablesParameter = (
   return assignments.length > 0 ? { text, assignments } : undefined
 }
 
+// The variables a statement reads, itself or through another variable. The
+// request carries them in its URL, whose length the server limits, so one long
+// list must not stop the statements that do not use it.
+export const variablesParameterFor = (
+  sql: string,
+  entries: DeclareEntry[] | undefined,
+): VariablesParameter | undefined =>
+  renderVariablesParameter(entries && referencedDeclareEntries(sql, entries))
+
 // The text a statement runs as, which tells apart the results of one
 // statement run with other variable values.
 export const effectiveQueryOf = (
@@ -404,7 +414,7 @@ export const createValidateWithGlobals =
     getEntries: () => DeclareEntry[] | undefined,
   ) =>
   async (sql: string, signal?: AbortSignal) => {
-    const variables = renderVariablesParameter(getEntries())
+    const variables = variablesParameterFor(sql, getEntries())
     const result = await quest.validateQuery(sql, signal, variables?.text)
     return "error" in result ? mapVariablesError(variables, result) : result
   }

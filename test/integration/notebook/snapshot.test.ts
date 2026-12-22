@@ -201,6 +201,7 @@ describe("buildSnapshot", () => {
         { value: "'GBPUSD'", label: "GBPUSD" },
       ],
       fetchedAt: Date.UTC(2026, 8, 10, 12, 0, 0),
+      truncated: true,
     })
     await saveStoredOptions({
       owner: GLOBAL_OPTIONS_OWNER,
@@ -220,11 +221,16 @@ describe("buildSnapshot", () => {
     // Then
     if (snap?.status !== "ok") throw new Error("expected an ok snapshot")
     expect(snap.variable_values).toEqual([
-      { name: "pair", count: 2, fetched_at: Date.UTC(2026, 8, 10, 12, 0, 0) },
+      {
+        name: "pair",
+        count: 2,
+        fetched_at: Date.UTC(2026, 8, 10, 12, 0, 0),
+        truncated: true,
+      },
     ])
     const text = formatSnapshot(snap)
     expect(text).toContain(
-      "pair: list all (multi) [2 values fetched at 2026-09-10T12:00:00.000Z]",
+      "pair: list all (multi) [2 values fetched at 2026-09-10T12:00:00.000Z, cut at the row limit]",
     )
     expect(text).toContain("venue: list all (multi)\n")
   })

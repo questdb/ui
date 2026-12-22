@@ -965,7 +965,7 @@ it("imports Preview but not Fullscreen, runs marked reads once on live open, and
   await act(() =>
     requestImportedNotebookRuns([{ ...imported, id }], {
       candidatesOf: () => cellsShowingResults(raw.notebookViewState.cells),
-      validateFor: createImportValidateFor(server.quest, []),
+      validateFor: createImportValidateFor(server.quest),
       run: editor.runImportedNotebookCells,
     }),
   )

@@ -391,9 +391,9 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
   await userEvent.click(drawer.getByRole("button", { name: "Save" }))
 
   // Then the same saved notebook contains both the binding and the authored value
-  await waitFor(() => {
-    const saved = updateBuffer.mock.lastCall?.[1].notebookViewState
-    expect(saved?.cells[0].interactions?.click).toEqual({
+  await waitFor(async () => {
+    const saved = (await db.buffers.get(93))?.notebookViewState
+    expect(saved?.cells[0]?.interactions?.click).toEqual({
       variable: "desk",
       column: "desk",
     })

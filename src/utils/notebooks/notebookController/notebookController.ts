@@ -1,5 +1,4 @@
-import { getNotebookGlobals } from "../../../store/notebookGlobals"
-import { normalizeVariables } from "../../../scenes/Editor/Notebook/variables/normalizeVariables"
+import { retryOnGlobalsChange } from "../../../store/notebookGlobals"
 import { TIME_VARIABLE_NAMES } from "../../../scenes/Editor/Notebook/variables/timeRange"
 import type { ColumnFormats } from "../../formats/columnFormat"
 import type {
@@ -70,6 +69,7 @@ import {
 import type { RunCellGate, RunDenialCode } from "../../tools/permissions"
 import type { VariableValuesEntry } from "../../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
 import {
+  readStoredGlobals,
   syncHeadlessVariableOptions,
   prepareNotebookVariables,
   commitNotebookVariables,
@@ -549,36 +549,45 @@ export const createDexieNotebookController = (
           const diff = out.variables
           const operationSignal =
             mutateSignal ?? signal ?? new AbortController().signal
-          const prepared =
-            preparedForSettings(out.preparedVariables, out.parts.settings) ??
-            (await prepareNotebookVariables(
-              {
-                quest: deps.getQuest(),
-                signal: operationSignal,
-                validateAll: true,
-                force: new Set(
-                  [
-                    ...diff.changed,
-                    ...diff.redefined,
-                    ...(diff.timeRangeChanged ? TIME_VARIABLE_NAMES : []),
-                  ].map((name) => name.toLowerCase()),
-                ),
-              },
+          const prepared = await retryOnGlobalsChange(async () => {
+            const globals = await readStoredGlobals()
+            const values =
+              preparedForSettings(
+                out.preparedVariables,
+                out.parts.settings,
+                globals.variables,
+              ) ??
+              (await prepareNotebookVariables(
+                {
+                  quest: deps.getQuest(),
+                  signal: operationSignal,
+                  validateAll: true,
+                  force: new Set(
+                    [
+                      ...diff.changed,
+                      ...diff.redefined,
+                      ...(diff.timeRangeChanged ? TIME_VARIABLE_NAMES : []),
+                    ].map((name) => name.toLowerCase()),
+                  ),
+                },
+                bufferId,
+                out.parts.settings,
+                globals.variables,
+              ))
+            requireActive()
+            requireUnclaimed()
+            await commitNotebookVariables(
               bufferId,
-              out.parts.settings,
-              normalizeVariables((await getNotebookGlobals())?.variables),
-            ))
-          requireActive()
-          requireUnclaimed()
-          await commitNotebookVariables(
-            bufferId,
-            prepared,
-            async () => {
-              commit = await commitView(bufferId, out.parts)
-              if (commit !== "committed") throw notebookGone(bufferId)
-            },
-            operationSignal,
-          )
+              values,
+              globals.revision,
+              async () => {
+                commit = await commitView(bufferId, out.parts)
+                if (commit !== "committed") throw notebookGone(bufferId)
+              },
+              operationSignal,
+            )
+            return values
+          })
           variableReport = [
             ...prepared.global.report,
             ...prepared.notebook.report,

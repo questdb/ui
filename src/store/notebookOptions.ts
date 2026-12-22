@@ -7,6 +7,10 @@ export type StoredVariableOptions = {
   options: VariableOption[]
   fetchedAt: number
   context?: string
+  // Left out of rows stored before these were kept.
+  columns?: string[]
+  truncated?: boolean
+  warnings?: string[]
 }
 
 export const GLOBAL_OPTIONS_OWNER = "global"

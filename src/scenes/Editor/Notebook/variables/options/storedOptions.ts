@@ -1,7 +1,17 @@
 import type { StoredVariableOptions } from "../../../../../store/notebookOptions"
-import type { ListOptionsByName } from "../declareEntries"
+import type { PrefetchedVariableOptions } from "./fetchVariableOptions"
 
-export const listOptionsFromStored = (
+export const fetchedFromStored = (
   rows: StoredVariableOptions[],
-): ListOptionsByName =>
-  Object.fromEntries(rows.map((row) => [row.name, { options: row.options }]))
+): PrefetchedVariableOptions =>
+  Object.fromEntries(
+    rows.map(({ owner: _, name, ...row }) => [
+      name,
+      {
+        ...row,
+        columns: row.columns ?? [],
+        truncated: row.truncated ?? false,
+        warnings: row.warnings ?? [],
+      },
+    ]),
+  )

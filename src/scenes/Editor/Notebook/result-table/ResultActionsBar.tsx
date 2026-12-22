@@ -16,7 +16,7 @@ import { downloadQueryResult } from "../../../../utils/downloadQueryResult"
 import { useNotebookTelemetry } from "../useNotebookTelemetry"
 import { ConsoleEvent } from "../../../../modules/ConsoleEventTracker/events"
 import { useNotebookActions } from "../NotebookProvider"
-import { renderVariablesParameter } from "../declareUtils"
+import { variablesParameterFor } from "../declareUtils"
 import { ActionButton, ActionsBar, FreezeToggle } from "./styles"
 
 const preventFocusSteal = (e: React.MouseEvent) => e.preventDefault()
@@ -90,7 +90,7 @@ export const ResultActionsBar: React.FC<Props> = ({
     downloadQueryResult(
       data.query,
       format,
-      renderVariablesParameter(getCellDeclareEntries(cellId))?.text,
+      variablesParameterFor(data.query, getCellDeclareEntries(cellId))?.text,
     )
   }
 

@@ -72,6 +72,19 @@ describe("copyGlobalsToLocals", () => {
     expect(await localVariables(4)).toEqual([])
   })
 
+  it("copies the globals a used one reads, before it", async () => {
+    // Given a notebook that uses @sym only, whose value reads @venue
+    const venue = expression("venue", "'lmax'")
+    const sym = expression("sym", "concat(@venue, '-A')")
+    await putNotebook(2, [cell("SELECT @sym")])
+
+    // When
+    await copyGlobalsToLocals([venue, expression("other", "1"), sym])
+
+    // Then
+    expect(await localVariables(2)).toEqual([venue, sym])
+  })
+
   it("keeps an existing local with the same name and copies the cached options", async () => {
     // Given
     const symbol = expression("symbol", "'EURUSD'")

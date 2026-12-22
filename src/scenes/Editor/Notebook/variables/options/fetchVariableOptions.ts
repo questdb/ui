@@ -34,7 +34,7 @@ export type FetchedVariableOptions = {
 export type PrefetchedVariableOptions = Record<string, FetchedVariableOptions>
 
 export type VariableValuesEntry =
-  | { name: string; count: number; fetched_at: number }
+  | { name: string; count: number; fetched_at: number; truncated?: true }
   | { name: string; error: string }
 
 export const fetchedValuesEntry = (
@@ -44,6 +44,7 @@ export const fetchedValuesEntry = (
   name,
   count: fetched.options.length,
   fetched_at: fetched.fetchedAt,
+  ...(fetched.truncated && { truncated: true as const }),
 })
 
 export type FetchVariableOptionsResult =

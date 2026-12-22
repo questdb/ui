@@ -51,13 +51,32 @@ const TRUNC_UNIT: Record<TimeUnit, string> = {
   y: "year",
 }
 
-const aligned = (expression: string, unit: TimeUnit, edge: RangeEdge) => {
+const UNIT_ORDER: readonly TimeUnit[] = ["s", "m", "h", "d", "w", "M", "y"]
+
+const isFiner = (unit: TimeUnit, than: TimeUnit): boolean =>
+  UNIT_ORDER.indexOf(unit) < UNIT_ORDER.indexOf(than)
+
+const aligned = (
+  expression: string,
+  unit: TimeUnit,
+  edge: RangeEdge,
+  shift?: TimeShift,
+) => {
   const zone = `'${browserTimeZone()}'`
   const start = `date_trunc('${TRUNC_UNIT[unit]}', to_timezone(${expression}, ${zone}))`
-  return edge === "from"
-    ? `to_utc(${start}, ${zone})`
-    : `dateadd('u', -1, to_utc(dateadd('${unit}', 1, ${start}), ${zone}))`
+  const bound = edge === "from" ? start : `dateadd('${unit}', 1, ${start})`
+  // Days and longer follow the calendar of the zone; hours, minutes and
+  // seconds are the same length everywhere.
+  const inZone = shift && !isFiner(shift.unit, "d")
+  const utc = `to_utc(${inZone ? shifted(bound, shift) : bound}, ${zone})`
+  const instant = inZone ? utc : shifted(utc, shift)
+  return edge === "from" ? instant : `dateadd('u', -1, ${instant})`
 }
+
+const relativeExpression = (
+  { amount, unit }: { amount: number; unit: TimeUnit },
+  base: string,
+): string => (amount === 0 ? base : `dateadd('${unit}', -${amount}, ${base})`)
 
 const boundExpression = (
   bound: string,
@@ -67,11 +86,17 @@ const boundExpression = (
 ): string => {
   const relative = parseRelativeToken(bound)
   if (!relative) return shifted(utcLiteral(bound), shift)
-  const offset =
-    relative.amount === 0
-      ? base
-      : `dateadd('${relative.unit}', -${relative.amount}, ${base})`
-  return relative.align ? aligned(offset, relative.align, edge) : offset
+  if (!relative.align) return relativeExpression(relative, base)
+  // Truncating to a day would drop a shift by six hours, or turn it into a
+  // whole day, so a finer shift moves the bound instead.
+  return shift && isFiner(shift.unit, relative.align)
+    ? aligned(
+        relativeExpression(relative, "now()"),
+        relative.align,
+        edge,
+        shift,
+      )
+    : aligned(relativeExpression(relative, base), relative.align, edge)
 }
 
 export const timeRangeToDeclareEntries = (

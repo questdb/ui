@@ -267,7 +267,8 @@ describe("Notebook variables", () => {
     })
     cy.applyNotebookVariables()
 
-    cy.getByDataHook("variable-errors").should("not.exist")
+    // Then the list on All is flagged: its values do not fit in one request.
+    cy.getByDataHook("variable-errors").should("be.visible")
 
     // When the user navigates to the final instrument using the keyboard.
     cy.getByDataHook("variable-list-instrument").click()
@@ -290,7 +291,9 @@ describe("Notebook variables", () => {
       .invoke("attr", "aria-posinset")
       .then((position) => expect(Number(position)).to.be.greaterThan(1))
     cy.focused().type("{end}{enter}")
-    // Then the selection closes the picker and remains visible when reopened.
+    // Then the selection closes the picker, clears the error, and remains
+    // visible when reopened.
+    cy.getByDataHook("variable-errors").should("not.exist")
     cy.getByDataHook("variable-list-instrument")
       .should("contain", "10000")
       .click()

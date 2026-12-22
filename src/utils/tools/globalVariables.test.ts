@@ -23,7 +23,10 @@ import { dispatchTool } from "./dispatch"
 import { ALL_DEFINITIONS, toolsForPermission } from "./tools"
 import { DEFAULT_GRANTED } from "./permissions"
 import { storedVariableToWire } from "./variablesWire"
-import { resolveHeadlessDeclareEntries } from "../notebooks/notebookVariableOptions"
+import {
+  readStoredGlobals,
+  resolveHeadlessDeclareEntries,
+} from "../notebooks/notebookVariableOptions"
 
 const expression = (name: string, value: string): NotebookVariable => ({
   name,
@@ -396,7 +399,7 @@ describe("global variable tools", () => {
         bufferId: 1,
         quest,
         settings: { variables: [list] },
-        globals: (await getNotebookGlobals())?.variables ?? [],
+        globals: await readStoredGlobals(),
         signal: new AbortController().signal,
       })
     await resolve()

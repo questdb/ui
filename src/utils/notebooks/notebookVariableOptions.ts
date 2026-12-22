@@ -15,7 +15,11 @@ import {
   declareEntriesAbove,
 } from "../../scenes/Editor/Notebook/variables/declareEntries"
 import { withCellTime } from "../../scenes/Editor/Notebook/variables/cellTime"
-import { changedVariableNames } from "../../scenes/Editor/Notebook/variables/variableChanges"
+import {
+  changedVariableNames,
+  variablesEqual,
+} from "../../scenes/Editor/Notebook/variables/variableChanges"
+import { fetchedFromStored } from "../../scenes/Editor/Notebook/variables/options/storedOptions"
 import {
   isQueryList,
   variableOptionsContext,
@@ -37,7 +41,11 @@ import {
   sameTimeRange,
 } from "../../scenes/Editor/Notebook/variables/timeRange"
 import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
-import { getNotebookGlobals } from "../../store/notebookGlobals"
+import {
+  assertNotebookGlobalsRevision,
+  getNotebookGlobals,
+  GlobalsChangedError,
+} from "../../store/notebookGlobals"
 import type { Client } from "../questdb/client"
 import { enqueueBufferTask } from "./notebookBufferQueue"
 import { readNotebookView } from "./notebookDexieView"
@@ -76,20 +84,13 @@ const prepareScope = async (
   owner: string,
   settings: NotebookSettings,
   prefixEntries: DeclareEntry[],
-  prefixErrors: VariableErrors,
+  {
+    errors: prefixErrors,
+    waiting: prefixWaiting,
+  }: Pick<PreparedVariables, "errors" | "waiting">,
 ): Promise<PreparedVariables> => {
   const stored = await loadStoredOptions(owner)
-  const options = Object.fromEntries(
-    stored.map((row) => [
-      row.name,
-      {
-        ...row,
-        columns: [],
-        truncated: false,
-        warnings: [],
-      },
-    ]),
-  )
+  const options = fetchedFromStored(stored)
   const refresh = (settings.variables ?? [])
     .filter(isQueryList)
     .filter((variable) => {
@@ -111,6 +112,7 @@ const prepareScope = async (
     settings,
     prefixEntries,
     prefixErrors,
+    prefixWaiting,
     options,
     errors: previousErrors?.(owner) ?? {},
     changed: [...force],
@@ -138,7 +140,7 @@ export const prepareNotebookVariables = async (
     GLOBAL_OPTIONS_OWNER,
     { variables: globals, timeRange: settings.timeRange },
     [],
-    {},
+    { errors: {}, waiting: [] },
   )
   const globalEntries = global.entries.filter(
     (entry) => !isTimeVariableName(entry.name),
@@ -155,18 +157,30 @@ export const prepareNotebookVariables = async (
     notebookOptionsOwner(bufferId),
     settings,
     globalEntries,
-    global.errors,
+    global,
   )
   return { global, notebook }
 }
 
+export type StoredGlobals = { variables: NotebookVariable[]; revision: number }
+
+export const readStoredGlobals = async (): Promise<StoredGlobals> => {
+  const stored = await getNotebookGlobals()
+  return {
+    variables: normalizeVariables(stored?.variables),
+    revision: stored?.revision ?? 0,
+  }
+}
+
 // Values prepared before an edit are good for it only while it still leaves
-// the settings they were prepared for.
+// the settings they were prepared for, and the globals are the same.
 export const preparedForSettings = (
   prepared: PreparedNotebookVariables | undefined,
   settings: NotebookSettings,
+  globals: NotebookVariable[],
 ): PreparedNotebookVariables | undefined =>
   prepared &&
+  variablesEqual(prepared.global.settings.variables ?? [], globals) &&
   changedVariableNames(
     prepared.notebook.settings.variables ?? [],
     settings.variables ?? [],
@@ -175,9 +189,12 @@ export const preparedForSettings = (
     ? prepared
     : undefined
 
+// Throws a GlobalsChangedError when the globals it was prepared with are no
+// longer the stored ones.
 export const commitNotebookVariables = async (
   bufferId: number,
   prepared: PreparedNotebookVariables,
+  globalsRevision: number,
   saveSettings: () => Promise<void>,
   signal: AbortSignal,
 ): Promise<void> => {
@@ -188,7 +205,10 @@ export const commitNotebookVariables = async (
       commitVariables(
         notebookOptionsOwner(bufferId),
         prepared.notebook,
-        saveSettings,
+        async () => {
+          await assertNotebookGlobalsRevision(globalsRevision, signal)
+          await saveSettings()
+        },
         signal,
       ),
     signal,
@@ -199,22 +219,26 @@ const resolveDeclareEntries = async (
   fetcher: Fetcher,
   bufferId: number,
   settings: NotebookSettings,
-  globals: NotebookVariable[],
+  globals: StoredGlobals,
 ): Promise<HeadlessDeclareEntries> => {
   const prepared = await prepareNotebookVariables(
     fetcher,
     bufferId,
     settings,
-    globals,
+    globals.variables,
   )
+  // Stores the fetched values, unless they are for globals since replaced.
   await enqueueBufferTask(bufferId, () =>
     commitNotebookVariables(
       bufferId,
       prepared,
+      globals.revision,
       () => Promise.resolve(),
       fetcher.signal,
     ),
-  )
+  ).catch((error) => {
+    if (!(error instanceof GlobalsChangedError)) throw error
+  })
   return {
     entries: prepared.notebook.entries,
     report: [...prepared.global.report, ...prepared.notebook.report],
@@ -225,7 +249,7 @@ export const resolveHeadlessDeclareEntries = (args: {
   bufferId: number
   quest: Client
   settings: NotebookSettings
-  globals: NotebookVariable[]
+  globals: StoredGlobals
   signal: AbortSignal
 }): Promise<HeadlessDeclareEntries> =>
   resolveDeclareEntries(
@@ -286,13 +310,16 @@ export const syncHeadlessVariableOptions = async (
 ): Promise<VariableValuesEntry[]> => {
   const { settings, globals } = await enqueueBufferTask(bufferId, async () => ({
     settings: (await readNotebookView(bufferId)).settings ?? {},
-    globals: normalizeVariables((await getNotebookGlobals())?.variables),
+    globals: await readStoredGlobals(),
   }))
   const { report } = await resolveDeclareEntries(
     {
       quest: deps.getQuest(),
       signal: signal ?? new AbortController().signal,
-      force: forcedByDiff([...globals, ...(settings.variables ?? [])], diff),
+      force: forcedByDiff(
+        [...globals.variables, ...(settings.variables ?? [])],
+        diff,
+      ),
       validateAll: true,
     },
     bufferId,

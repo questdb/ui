@@ -28,6 +28,7 @@ import { useCellVirtualizationEngine } from "../../../src/scenes/Editor/Notebook
 import { GlobalVariablesProvider } from "../../../src/scenes/Editor/Notebook/variables/globals/GlobalVariablesProvider"
 import { CellTimeDialog } from "../../../src/scenes/Editor/Notebook/cells/time/CellTimeDialog"
 import { useNotebookState } from "../../../src/test/notebookState"
+import { expressions } from "../../../src/test/variables"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 const { updateBuffer } = vi.hoisted(() => ({
@@ -261,6 +262,36 @@ describe("a click that sets a variable", () => {
     expect(await storedVariables()).toEqual([venue])
     expect(readAgain()).toEqual([])
   })
+})
+
+it("works in a notebook with a variable named before the time range took its name", async () => {
+  // Given such a notebook, without a time range
+  const old = expressions({ timeFrom: "'2025-01-01'" })
+  const { storedVariables } = await setup(9708, { variables: [...old, venue] })
+
+  // When a click picks another variable's value, and then one for the old name
+  act(() => actions.setVariableValues({ venue: "'XLON'" }))
+  await waitFor(async () =>
+    expect((await storedVariables())?.[1]).toMatchObject({ value: "'XLON'" }),
+  )
+  act(() => actions.setVariableValues({ timeFrom: "'2026-01-01'" }))
+
+  // Then both are saved
+  await waitFor(async () =>
+    expect((await storedVariables())?.[0]).toMatchObject({
+      name: "timeFrom",
+      value: "'2026-01-01'",
+    }),
+  )
+
+  // And a time range can be set, which declares the name from then on
+  await act(() => actions.setTimeRange({ from: "now-1d", to: "now" }))
+  const declared = actions
+    .getDeclareEntries()
+    .filter(({ name }) => name === "timeFrom")
+  expect(declared.map(({ value }) => value)).toEqual([
+    "dateadd('d', -1, @timeTo)",
+  ])
 })
 
 it("reads the cells using the time range again, once each, when it changes", async () => {

@@ -173,6 +173,7 @@ const checkVariableWrites = (
   variables: unknown[],
   saved: NotebookVariable[],
   globals: NotebookVariable[],
+  hasTimeRange: boolean,
 ): ToolResult | null => {
   for (const [idx, raw] of variables.entries()) {
     const problem = describeWireVariableError(raw, saved)
@@ -187,7 +188,12 @@ const checkVariableWrites = (
         `variables[${idx}].name "${name}" is not a valid QuestDB identifier. First char must be a letter, underscore, or non-ASCII Unicode char (U+0080..U+FFFF); remaining chars may also include digits. No leading '@'.`,
       )
     }
-    if (isTimeVariableName(name)) {
+    // A variable from before the names were reserved can stay until the
+    // notebook gets a time range.
+    if (
+      isTimeVariableName(name) &&
+      (hasTimeRange || !findVariable(saved, name))
+    ) {
       return validationErrorResult(
         `variables[${idx}].name "${name}" is reserved for the notebook time range (@timeFrom, @timeTo, @timeFilter). Set time_range instead.`,
       )
@@ -577,7 +583,12 @@ export const dispatchApplyNotebookState = async (
   let variableWrites: VariableWrite[] | null = null
   let notValidated: string[] = []
   if (variables) {
-    const problem = checkVariableWrites(variables, savedVariables, globals)
+    const problem = checkVariableWrites(
+      variables,
+      savedVariables,
+      globals,
+      settingsAfter(currentSettings, null).timeRange !== undefined,
+    )
     if (problem) return problem
     variableWrites = variables as VariableWrite[]
     if (!perms.read) {

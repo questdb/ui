@@ -46,18 +46,22 @@ const readBuffers = () =>
   )
 
 // The requests a notebook sends for a cell: one per statement, each as
-// written, with the notebook's variables in the `variables` parameter
+// written, with the variables it reads in the `variables` parameter
 // (assignments joined as the console joins them).
 const statementsOf = (view) => {
-  const variables = (view.settings?.variables ?? [])
-    .map((v) => `@${v.name} := ${v.value}`)
-    .join("\n, ")
+  const variablesOf = (sql) =>
+    (view.settings?.variables ?? [])
+      .filter((v) => sql.includes(`@${v.name}`))
+      .map((v) => `@${v.name} := ${v.value}`)
+      .join("\n, ")
   return view.cells
     .filter((cell) => cell.type !== "markdown")
     .flatMap((cell) =>
-      cell.value
-        .split(/;\s*\n/)
-        .map((sql) => ({ cell: cell.name, sql: sql.trim(), variables })),
+      cell.value.split(/;\s*\n/).map((sql) => ({
+        cell: cell.name,
+        sql: sql.trim(),
+        variables: variablesOf(sql),
+      })),
     )
 }
 
@@ -220,9 +224,6 @@ describe("monitoring dashboards on a real server", () => {
         ).to.be.true
 
         for (const { cell, sql, variables } of statements) {
-          expect(variables, `${cell} variables`).to.match(
-            /^@window_minutes := 30\b/,
-          )
           exec(sql, "0,5", variables).then(({ body }) => {
             expect(body.error, `${cell}: ${body.error}`).to.be.undefined
             if (/^Live (table|view) health$/.test(cell))

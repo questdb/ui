@@ -93,7 +93,7 @@ export const PROBLEM_MESSAGES: Record<DraftProblem, string> = {
   emptyName: "Give the variable a name.",
   invalidName:
     "Names start with a letter, underscore, or Unicode character; then letters, digits, underscores, or Unicode characters.",
-  reservedName: "This name is declared by the time range.",
+  reservedName: "The time range uses this name. Rename the variable.",
   duplicateName: "This variable is already defined.",
   emptyValue: "Give the variable a value.",
   emptyQuery: "Write the query that fetches the values.",

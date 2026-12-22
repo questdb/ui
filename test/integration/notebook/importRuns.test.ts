@@ -159,7 +159,7 @@ const importTabs = (
   }
   const requesting = requestImportedNotebookRuns(addedTabs, {
     candidatesOf,
-    validateFor: createImportValidateFor(server.quest, []),
+    validateFor: createImportValidateFor(server.quest),
     run,
   })
   return {

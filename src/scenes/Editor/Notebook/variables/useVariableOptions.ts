@@ -12,6 +12,7 @@ import {
   type VariableValuesEntry,
 } from "./options/fetchVariableOptions"
 import { listsAffectedByTimeRange } from "./options/affectedLists"
+import { fetchedFromStored } from "./options/storedOptions"
 import { changedVariableNames, redefinedVariableNames } from "./variableChanges"
 import { TIME_VARIABLE_NAMES, sameTimeRange } from "./timeRange"
 import { commitVariables } from "./commitVariables"
@@ -104,6 +105,7 @@ export const useVariableOptions = ({
     settings: getSettings(),
     options: {},
     errors: {},
+    waiting: [],
     entries: [],
     report: [],
   })
@@ -131,6 +133,13 @@ export const useVariableOptions = ({
       if (update.signal?.aborted) abort()
       controllersRef.current.add(controller)
       setPending((count) => count + 1)
+      // The notebook's saves and reads wait in its queue, so only storage
+      // tasks enter it: a slow list query would hold them back, and a reload
+      // then loses the user's edits. Changes keep their order in `tailRef`.
+      const inBufferQueue = <T>(task: () => Promise<T>): Promise<T> =>
+        owner.startsWith("buffer:")
+          ? enqueueBufferTask(Number(owner.slice(7)), task)
+          : task()
       const run = async () => {
         requireNotAborted(controller.signal)
         await waitForPrefix?.()
@@ -139,14 +148,9 @@ export const useVariableOptions = ({
         const before = snapshotRef.current
         let options = before.options
         if (update.loadStored) {
-          const rows = await loadStoredOptions(owner)
+          const rows = await inBufferQueue(() => loadStoredOptions(owner))
           requireNotAborted(controller.signal)
-          options = Object.fromEntries(
-            rows.map((row) => [
-              row.name,
-              { ...row, columns: [], truncated: false, warnings: [] },
-            ]),
-          )
+          options = fetchedFromStored(rows)
           adopt({ ...before, settings, options })
         }
         const variables = settings.variables ?? []
@@ -186,15 +190,17 @@ export const useVariableOptions = ({
         requireNotAborted(controller.signal)
         update.onStep?.({ kind: "committing", name: "" })
         const saveSettings = update.saveSettings
-        await commitVariables(
-          owner,
-          prepared,
-          () => (saveSettings ? saveSettings(prepared) : Promise.resolve()),
-          controller.signal,
-        )
-        unstable_batchedUpdates(() => {
-          update.onCommit?.(prepared)
-          adopt(prepared)
+        await inBufferQueue(async () => {
+          await commitVariables(
+            owner,
+            prepared,
+            () => (saveSettings ? saveSettings(prepared) : Promise.resolve()),
+            controller.signal,
+          )
+          unstable_batchedUpdates(() => {
+            update.onCommit?.(prepared)
+            adopt(prepared)
+          })
         })
         onAdopted?.(
           [
@@ -207,13 +213,7 @@ export const useVariableOptions = ({
         )
         return prepared
       }
-      const bufferId = owner.startsWith("buffer:")
-        ? Number(owner.slice(7))
-        : null
-      const work =
-        bufferId === null
-          ? tailRef.current.catch(() => undefined).then(run)
-          : enqueueBufferTask(bufferId, run)
+      const work = tailRef.current.catch(() => undefined).then(run)
       tailRef.current = work
       operationsRef.current.add(work)
       void work

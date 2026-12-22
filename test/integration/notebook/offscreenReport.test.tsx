@@ -258,12 +258,9 @@ it.each(["SQL", "binding", "held binding"])(
       render_report: { status: "drawn", drawn: { type: "stat", tiles: 1 } },
     })
     expect(reveal).toHaveBeenCalledOnce()
-    expect(queryRaw).toHaveBeenLastCalledWith(
-      edit === "SQL" ? nextSql : startSql,
-      expect.objectContaining({
-        variables: edit === "SQL" ? "@cutoff := 0" : "@cutoff := 3",
-      }),
-    )
+    const [sent, options] = queryRaw.mock.lastCall!
+    expect(sent).toBe(edit === "SQL" ? nextSql : startSql)
+    expect(options.variables).toBe(edit === "SQL" ? undefined : "@cutoff := 3")
     await act(async () => {
       expect(
         (await call("set_cell_mode", { mode: "run" })).is_error,

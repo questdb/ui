@@ -73,10 +73,10 @@ describe("monitoring template execution integration", () => {
           )
           const params = requestParams(transport.mock.calls[queried][0])
           const sent = params.get("query")!
-          const variables = params.get("variables")!
+          const variables = params.get("variables")
           queried++
 
-          // Then the statement goes as written, its variables in the
+          // Then the statement goes as written, the variables it reads in the
           // `variables` parameter, and results keep the columns needed by
           // charts and grid highlights
           const label = `${variant.label}: ${cell.name} [${index}]`
@@ -86,12 +86,12 @@ describe("monitoring template execution integration", () => {
           expect(sent, label).toContain("'trades'")
           expect(sent, label).not.toContain("__TARGET")
           expect(sent, label).not.toMatch(/\bDECLARE\b/)
-          expect(variables, label).toMatch(/^@window_minutes := 30\b/)
-          if (variant.kind === "matview" && variant.telemetryEnabled)
-            expect(variables, label).toContain("\n, @incident_hours := 24")
-          else expect(variables, label).not.toContain("@incident_hours")
+          const reads = ["@window_minutes := 30", "@incident_hours := 24"]
+            .filter((assignment) => query.includes(assignment.split(" ")[0]))
+            .join("\n, ")
+          expect(variables ?? "", label).toBe(reads)
           expect(result.effectiveQuery, label).toBe(
-            `DECLARE ${variables}\n${query}`,
+            reads ? `DECLARE ${reads}\n${query}` : query,
           )
           // View refresh telemetry follows the setting; WAL telemetry does not.
           if (!variant.telemetryEnabled)

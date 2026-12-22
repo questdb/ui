@@ -1,6 +1,10 @@
 import "../../../../test/stubBrowserGlobals"
 import { describe, expect, it, vi } from "vitest"
-import type { ListVariable } from "../../../../store/notebook"
+import type {
+  ListVariable,
+  NotebookSettings,
+  NotebookVariable,
+} from "../../../../store/notebook"
 import type { Client } from "../../../../utils/questdb/client"
 import { prepareVariables } from "./prepareVariables"
 
@@ -238,7 +242,7 @@ describe("prepareVariables", () => {
     expect(load.prepared.errors).toEqual({})
   })
 
-  it("validates the source query but keeps all 10,000 fetched options without validating their expansion", async () => {
+  it("checks that the server takes all 10,000 fetched options at once", async () => {
     // Given
     const query = "SELECT x FROM long_sequence(10000)"
     const dataset = Array.from({ length: 10000 }, (_, index) => [index + 1])
@@ -257,13 +261,96 @@ describe("prepareVariables", () => {
     })
 
     // Then
-    expect(quest.validateQuery.mock.calls.map(([sql]) => sql)).toEqual([query])
+    expect(quest.validateQuery.mock.calls.map(([sql]) => sql)).toEqual([
+      query,
+      expect.stringContaining("9999, 10000)"),
+    ])
     expect(quest.queryRaw).toHaveBeenCalledTimes(1)
     expect(prepared.errors).toEqual({})
     expect(prepared.options.a.options).toHaveLength(10000)
     expect(prepared.entries).toEqual([
       { name: "a", value: `(${dataset.map(([value]) => value).join(", ")})` },
     ])
+  })
+
+  it("reports an All too long for one request, and keeps its values to pick from", async () => {
+    // Given a server that drops a request with 3,000 values
+    const dataset = Array.from({ length: 3000 }, (_, index) => [index + 1])
+    const quest = client([{ ...rows(1), dataset, count: dataset.length }])
+    quest.validateQuery
+      .mockImplementationOnce((query) =>
+        Promise.resolve({ query, columns: [], timestamp: -1 }),
+      )
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const variables: NotebookVariable[] = [
+      list("ids", "SELECT x FROM long_sequence(3000)"),
+      { name: "after", kind: "expression", value: "1" },
+    ]
+
+    // When the notebook opens, which checks no other value
+    const prepared = await prepareVariables({
+      quest: quest as unknown as Client,
+      settings: { variables },
+      prefixEntries: [],
+      options: {},
+      errors: {},
+      changed: [],
+      refresh: ["ids", "after"],
+      signal: new AbortController().signal,
+      validateEntries: false,
+    })
+
+    // Then the list says so and is not declared, and the rest is
+    expect(prepared.errors).toEqual({
+      ids: 'All 3,000 values are too many to send in one request. Select fewer, or give "All" a custom value.',
+    })
+    expect(prepared.waiting).toEqual(["ids"])
+    expect(prepared.options.ids.options).toHaveLength(3000)
+    expect(prepared.entries).toEqual([{ name: "after", value: "1" }])
+  })
+
+  describe("a variable named before the time range took its name", () => {
+    const variables: NotebookVariable[] = [
+      { name: "timeFrom", kind: "expression", value: "'2025-01-01'" },
+      { name: "since", kind: "expression", value: "@timeFrom" },
+    ]
+    const prepare = (settings: NotebookSettings) =>
+      prepareVariables({
+        quest: client([]) as unknown as Client,
+        settings,
+        prefixEntries: [],
+        options: {},
+        errors: {},
+        changed: ["timeFrom", "since"],
+        refresh: [],
+        signal: new AbortController().signal,
+      })
+
+    it("keeps working while the notebook has no time range", async () => {
+      const prepared = await prepare({ variables })
+      expect(prepared.errors).toEqual({})
+      expect(prepared.entries).toEqual([
+        { name: "timeFrom", value: "'2025-01-01'" },
+        { name: "since", value: "@timeFrom" },
+      ])
+    })
+
+    it("is the only one to fail once it has one, which declares the name", async () => {
+      const prepared = await prepare({
+        variables,
+        timeRange: { from: "now-1h", to: "now" },
+      })
+      expect(prepared.errors).toEqual({
+        timeFrom: "The time range uses this name. Rename the variable.",
+      })
+      expect(prepared.entries.map(({ name }) => name)).toEqual([
+        "timeTo",
+        "timeFrom",
+        "timeFilter",
+        "since",
+      ])
+      expect(prepared.entries[1].value).toBe("dateadd('h', -1, @timeTo)")
+    })
   })
 
   it("rejects an invalid source query even when All uses the query results", async () => {
