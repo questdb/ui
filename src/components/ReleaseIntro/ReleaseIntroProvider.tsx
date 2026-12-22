@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react"
 import { useSettings } from "../../providers/SettingsProvider"
+import { hasPendingPair } from "../../utils/mcp/consumePendingPair"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import {
@@ -52,33 +53,31 @@ export const ReleaseIntroProvider = ({
   )
   const isAvailable = release !== null
 
-  const [isOpen, setIsOpen] = useState(false)
+  const [autoOpen] = useState(() => {
+    if (!release) return false
+    return shouldAutoShowReleaseIntro({
+      seen: hasSeenReleaseIntro(release.storageKey),
+      release,
+      consoleConfig,
+      previewOverride,
+      pendingPair: hasPendingPair(),
+    })
+  })
+  const [isOpen, setIsOpen] = useState(autoOpen)
   const [origin, setOrigin] = useState<LogoOrigin | undefined>(undefined)
   const autoCheckedRef = useRef(false)
 
   useEffect(() => {
-    if (autoCheckedRef.current) return
+    if (autoCheckedRef.current || !release || !autoOpen) return
     autoCheckedRef.current = true
-    if (!release) return
-    const seen = hasSeenReleaseIntro(release.storageKey)
-    if (
-      shouldAutoShowReleaseIntro({
-        seen,
-        release,
-        consoleConfig,
-        previewOverride,
-      })
-    ) {
-      if (!previewOverride) {
-        markReleaseIntroSeen(release.storageKey)
-      }
-      void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
-        release: release.storageKey,
-        trigger: previewOverride ? "preview" : "auto",
-      })
-      setIsOpen(true)
+    if (!previewOverride) {
+      markReleaseIntroSeen(release.storageKey)
     }
-  }, [consoleConfig, previewOverride, release])
+    void trackEvent(ConsoleEvent.RELEASE_INTRO_OPEN, {
+      release: release.storageKey,
+      trigger: previewOverride ? "preview" : "auto",
+    })
+  }, [autoOpen, previewOverride, release])
 
   const openIntro = useCallback(
     (nextOrigin?: LogoOrigin) => {

@@ -51,6 +51,7 @@ const OverlayRoot = styled.div`
   position: fixed;
   inset: 0;
   z-index: 10000;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
