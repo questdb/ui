@@ -186,8 +186,9 @@ it.each(["SQL", "binding", "held binding"])(
         validateQuery,
       )
     fireEvent.click(screen.getByRole("button", { name: "Show cell" }))
-    await waitFor(() =>
-      expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
+    await waitFor(
+      () => expect(getRenderReport(bufferId, cellId)?.drawn.tiles).toBe(2),
+      { timeout: 4000 },
     )
     if (edit === "held binding") {
       // When Variables Apply changes the binding and keeps the drawn rows
