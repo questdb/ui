@@ -11,7 +11,6 @@ export type GlyphWidgetOptions = {
   isSuccessful: boolean
   showAI?: boolean
   hasConversation: boolean
-  isHighlighted: boolean
   onRunClick: () => void
   onRunContextMenu: () => void
   onAIClick: () => void
@@ -21,22 +20,8 @@ export const createGlyphWidgetId = (
   lineNumber: number,
   options: GlyphWidgetOptions,
 ): string => {
-  const {
-    isCancel,
-    hasError,
-    isSuccessful,
-    showAI,
-    hasConversation,
-    isHighlighted,
-  } = options
-  const optionsId = [
-    isCancel,
-    hasError,
-    isSuccessful,
-    showAI,
-    hasConversation,
-    isHighlighted,
-  ]
+  const { isCancel, hasError, isSuccessful, showAI, hasConversation } = options
+  const optionsId = [isCancel, hasError, isSuccessful, showAI, hasConversation]
     .map((val) => (val ? "1" : "0"))
     .join("")
   return `glyph-widget-${lineNumber}-${optionsId}`
@@ -56,22 +41,9 @@ export const createGlyphWidget = (
   domNode.classList.add(`glyph-widget-${lineNumber}`)
 
   if (options.showAI) {
-    let baseState: GutterIconState = options.hasConversation
-      ? "active"
-      : "noChat"
-    if (options.isHighlighted) {
-      baseState = "highlight"
-    }
-
-    const aiIconWrapper = createAIGutterIcon(baseState, 16)
+    const state: GutterIconState = options.hasConversation ? "active" : "noChat"
+    const aiIconWrapper = createAIGutterIcon(state, 16)
     aiIconWrapper.classList.add("glyph-ai-icon")
-
-    if (options.isHighlighted) {
-      setTimeout(() => {
-        aiIconWrapper.classList.remove("highlight")
-        aiIconWrapper.classList.add("active")
-      }, 1000)
-    }
 
     aiIconWrapper.addEventListener("click", (e) => {
       e.stopPropagation()

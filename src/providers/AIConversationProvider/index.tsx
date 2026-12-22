@@ -79,9 +79,6 @@ type AIConversationContextType = {
     queryKey: QueryKey,
   ) => ConversationMeta | undefined
   findConversationByTableId: (tableId: number) => ConversationMeta | undefined
-  findQueryByConversationId: (
-    conversationId: ConversationId,
-  ) => { queryKey: QueryKey; bufferId: number } | null
   hasConversationForQuery: (bufferId: number, queryKey: QueryKey) => boolean
 
   createConversation: (options: {
@@ -426,18 +423,6 @@ export const AIConversationProvider: React.FC<{
         }
       }
       return undefined
-    },
-    [conversationMetas],
-  )
-
-  const findQueryByConversationId = useCallback(
-    (
-      conversationId: ConversationId,
-    ): { queryKey: QueryKey; bufferId: number } | null => {
-      const meta = conversationMetas.get(conversationId)
-      if (!meta) return null
-      if (!meta.queryKey || !meta.bufferId) return null
-      return { queryKey: meta.queryKey, bufferId: meta.bufferId }
     },
     [conversationMetas],
   )
@@ -1233,7 +1218,6 @@ export const AIConversationProvider: React.FC<{
       getConversationMeta,
       findConversationByQuery,
       findConversationByTableId,
-      findQueryByConversationId,
       hasConversationForQuery,
       createConversation,
       findNotebookChat,
@@ -1269,7 +1253,6 @@ export const AIConversationProvider: React.FC<{
       getConversationMeta,
       findConversationByQuery,
       findConversationByTableId,
-      findQueryByConversationId,
       hasConversationForQuery,
       createConversation,
       findNotebookChat,

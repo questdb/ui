@@ -3,7 +3,7 @@ import React from "react"
 import styled, { useTheme } from "styled-components"
 import { getThemeColor } from "../../../theme/runtime"
 
-export type GutterIconState = "noChat" | "active" | "highlight"
+export type GutterIconState = "noChat" | "active"
 
 // Play icon - green play button
 export const PlayIcon = (props: React.SVGProps<SVGSVGElement>) => {

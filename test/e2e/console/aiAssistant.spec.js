@@ -490,27 +490,11 @@ describe("ai assistant", () => {
       cy.getAIIconInLine(1).click()
       cy.getByDataHook("ai-chat-window").should("be.visible")
       cy.getByDataHook("chat-input-textarea").should("be.visible") // Wait for loading
-      const firstAnswer = createResponseGate()
-      cy.intercept("POST", PROVIDERS.openai.endpoint, async (req) => {
-        if (isTitleRequest("openai", req.body)) {
-          req.reply(createChatTitleResponse("openai"))
-          return
-        }
-        req.alias = "chat1"
-        await firstAnswer.promise
-        req.reply(
-          createResponse(
-            "openai",
-            createFinalResponseData("openai", "First query answer"),
-          ),
-        )
-      })
+      interceptAIChatRequest("openai", "chat1")
       cy.getByDataHook("chat-input-textarea").type("Explain first query", {
         force: true,
       })
       cy.getByDataHook("chat-send-button").click()
-      cy.getAIIconInLine(1, "highlight").should("be.visible")
-      cy.then(() => firstAnswer.release())
       cy.waitForAIResponse("@chat1")
 
       // Then - First query should have active state, second should still be noChat

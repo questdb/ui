@@ -47,8 +47,6 @@ import {
 import { getExplainSchemaPrompt, getHealthIssuePrompt } from "./index"
 import { providerForModel, getUtilityModel, getAllModelOptions } from "./index"
 import type { AiAssistantSettings } from "../../providers/LocalStorageProvider/types"
-import { eventBus } from "../../modules/EventBus"
-import { EventType } from "../../modules/EventBus/types"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import {
   getLocalAgentChannel,
@@ -752,10 +750,6 @@ export async function executeAIFlow(
     model: modelLabel,
     ...addressedTo,
   })
-
-  if (config.type !== "schema_explain") {
-    eventBus.publish(EventType.AI_QUERY_HIGHLIGHT, conversationId)
-  }
 
   const provider = usesLocalAgent
     ? null

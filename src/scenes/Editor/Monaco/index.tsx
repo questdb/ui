@@ -108,7 +108,6 @@ import {
   toggleGlyphWidgetLoading,
   GlyphWidgetOptions,
 } from "./glyphUtils"
-import type { ConversationId } from "../../../providers/AIConversationProvider/types"
 import { minOf } from "../../../utils/values"
 
 type IndividualQueryResult = {
@@ -207,8 +206,7 @@ const Content = styled(PaneContent)<{ $hidden?: boolean }>`
     .ai-sparkle-filled {
       visibility: hidden;
     }
-    &:hover,
-    &.highlight {
+    &:hover {
       .ai-sparkle-hollow {
         visibility: hidden;
       }
@@ -221,13 +219,6 @@ const Content = styled(PaneContent)<{ $hidden?: boolean }>`
         ${({ theme }) => withAlpha(theme.color.aiPinkStart, 0.42)};
       box-shadow: none;
       background: ${({ theme }) => withAlpha(theme.color.aiPinkStart, 0.12)};
-    }
-
-    &.highlight {
-      border: 1px solid ${({ theme }) => theme.color.aiPinkStart};
-      background: ${({ theme }) =>
-        `linear-gradient(90deg, ${withAlpha(theme.color.aiPinkStart, theme.mode === "dark" ? 0.24 : 0.18)} 0%, ${withAlpha(theme.color.aiPinkEnd, theme.mode === "dark" ? 0.24 : 0.18)} 100%)`};
-      box-shadow: none;
     }
   }
 
@@ -317,12 +308,8 @@ const MonacoEditor = ({
     isOperationBlocking,
   } = useAIStatus()
   const { runWithSelectionMode } = useLocalStorage()
-  const {
-    handleGlyphClick,
-    hasConversationForQuery,
-    shiftQueryKeysForBuffer,
-    findQueryByConversationId,
-  } = useAIConversationActions()
+  const { handleGlyphClick, hasConversationForQuery, shiftQueryKeysForBuffer } =
+    useAIConversationActions()
   const [request, setRequest] = useState<Request | undefined>()
   const [lastExecutedQuery, setLastExecutedQuery] = useState("")
   const [dropdownOpen, setDropdownOpen] = useState(false)
@@ -366,14 +353,12 @@ const MonacoEditor = ({
   const runWithSelectionModeRef = useRef(runWithSelectionMode)
   const hasConversationForQueryRef = useRef(hasConversationForQuery)
   const shiftQueryKeysForBufferRef = useRef(shiftQueryKeysForBuffer)
-  const findQueryByConversationIdRef = useRef(findQueryByConversationId)
   const isBlockingAIStatusRef = useRef(isBlockingAIStatus(aiStatus) ?? false)
   const contentJustChangedRef = useRef(false)
   const cursorChangeTimeoutRef = useRef<number | null>(null)
   const glyphWidgetsRef = useRef<Map<string, editor.IGlyphMarginWidget>>(
     new Map(),
   )
-  const highlightedLineNumberRef = useRef<number | null>(null)
   const loadingGlyphLineNumberRef = useRef<number | null>(null)
   const visibleLinesRef = useRef<{ startLine: number; endLine: number }>({
     startLine: 1,
@@ -1051,11 +1036,7 @@ const MonacoEditor = ({
           }
         }
 
-        const isHighlighted =
-          highlightedLineNumberRef.current === startLineNumber
-
         const widgetOptions: GlyphWidgetOptions = {
-          isHighlighted,
           isCancel: isRunningQuery,
           hasError,
           isSuccessful,
@@ -1080,9 +1061,6 @@ const MonacoEditor = ({
             glyphWidgetsRef.current.get(widgetId)!,
           )
           newGlyphWidgetLineNumbers.add(startLineNumber)
-        }
-        if (isHighlighted) {
-          highlightedLineNumberRef.current = null
         }
       })
     }
@@ -2544,9 +2522,8 @@ const MonacoEditor = ({
   }, [activeBuffer])
 
   useEffect(() => {
-    findQueryByConversationIdRef.current = findQueryByConversationId
     shiftQueryKeysForBufferRef.current = shiftQueryKeysForBuffer
-  }, [findQueryByConversationId, shiftQueryKeysForBuffer])
+  }, [shiftQueryKeysForBuffer])
 
   useEffect(() => {
     hasConversationForQueryRef.current = hasConversationForQuery
@@ -2567,30 +2544,6 @@ const MonacoEditor = ({
       applyGlyphsAndLineMarkings(monacoRef.current, editorRef.current)
     }
   }, [aiStatus])
-
-  useEffect(() => {
-    const handler = (conversationId: unknown) => {
-      if (!editorRef.current) return
-      const model = editorRef.current.getModel()
-      if (!model) return
-
-      const queryInfo = findQueryByConversationIdRef.current(
-        conversationId as ConversationId,
-      )
-      if (!queryInfo) return
-      const { queryKey, bufferId } = queryInfo
-      if (activeBufferRef.current.id !== bufferId) return
-      const startOffset = parseQueryKey(queryKey).startOffset
-      const lineNumber = model.getPositionAt(startOffset).lineNumber
-      highlightedLineNumberRef.current = lineNumber
-    }
-
-    eventBus.subscribe(EventType.AI_QUERY_HIGHLIGHT, handler)
-
-    return () => {
-      eventBus.unsubscribe(EventType.AI_QUERY_HIGHLIGHT, handler)
-    }
-  }, [])
 
   useEffect(() => {
     const editor = editorRef.current
