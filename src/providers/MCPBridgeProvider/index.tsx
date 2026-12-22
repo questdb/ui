@@ -464,10 +464,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     if (status !== "disconnected") return
     if (!url || !token) return
-    if (!lastError) return
+    if (!lastError && retryAttempt === 0) return
     const stored = readPendingPair()
     if (stored?.consented) clearPendingPair()
-  }, [status, url, token, lastError])
+  }, [status, url, token, lastError, retryAttempt])
 
   // Remember the first successful bridge connection to suppress the
   // notebooks onboarding surfaces from then on.
