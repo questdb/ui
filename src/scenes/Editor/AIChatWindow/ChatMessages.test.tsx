@@ -3,6 +3,7 @@ import React from "react"
 import { act, fireEvent, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
+import type { ConversationMessage } from "../../../providers/AIConversationProvider/types"
 import { AIOperationStatus } from "../../../providers/AIStatusProvider"
 import { ChatMessages } from "./ChatMessages"
 
@@ -421,3 +422,170 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
     Reflect.deleteProperty(Element.prototype, "scrollIntoView")
   }
 })
+
+it.each<{
+  label: string
+  assistant: Partial<ConversationMessage>
+  expectCollapsedHeader: boolean
+  expectCompletedToolDone?: boolean
+  expectQuietIndicator: boolean
+  expectErrorBanner: boolean
+}>([
+  {
+    label: "Send now mid-stream with no tools",
+    assistant: {
+      interrupted: "replaced",
+      incomplete: true,
+      content: "QuestDB stores tables in partitions by",
+      operationHistory: [
+        { type: AIOperationStatus.Processing, timestamp: 1 },
+        {
+          type: AIOperationStatus.GeneratingResponse,
+          timestamp: 2,
+          content: "QuestDB stores tables in partitions by",
+        },
+      ],
+    },
+    expectCollapsedHeader: true,
+    expectQuietIndicator: true,
+    expectErrorBanner: false,
+  },
+  {
+    label: "Send now mid-stream after a completed tool call",
+    assistant: {
+      interrupted: "replaced",
+      incomplete: true,
+      content: "Based on the docs, aggregate functions include",
+      operationHistory: [
+        { type: AIOperationStatus.Processing, timestamp: 1 },
+        {
+          type: AIOperationStatus.InvestigatingDocs,
+          args: { name: "functions" },
+          timestamp: 2,
+          endedAt: 3,
+        },
+        {
+          type: AIOperationStatus.GeneratingResponse,
+          timestamp: 4,
+          content: "Based on the docs, aggregate functions include",
+        },
+      ],
+    },
+    expectCollapsedHeader: true,
+    expectCompletedToolDone: true,
+    expectQuietIndicator: true,
+    expectErrorBanner: false,
+  },
+  {
+    label: "Stop mid-stream",
+    assistant: {
+      interrupted: "cancelled",
+      incomplete: true,
+      error: AIOperationStatus.Aborted,
+      content: "QuestDB stores tables in partitions by",
+      operationHistory: [
+        { type: AIOperationStatus.Processing, timestamp: 1 },
+        {
+          type: AIOperationStatus.GeneratingResponse,
+          timestamp: 2,
+          content: "QuestDB stores tables in partitions by",
+        },
+      ],
+    },
+    expectCollapsedHeader: true,
+    expectQuietIndicator: false,
+    expectErrorBanner: true,
+  },
+  {
+    label: "Send now mid-stream without preceding operations",
+    assistant: {
+      interrupted: "replaced",
+      incomplete: true,
+      content: "QuestDB stores tables in partitions by",
+      operationHistory: [],
+    },
+    expectCollapsedHeader: false,
+    expectQuietIndicator: true,
+    expectErrorBanner: false,
+  },
+])(
+  "renders interrupted state instead of a completed checkmark for $label",
+  async ({
+    assistant,
+    expectCollapsedHeader,
+    expectCompletedToolDone,
+    expectQuietIndicator,
+    expectErrorBanner,
+  }) => {
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    })
+    try {
+      // Given an assistant reply cut off mid-stream
+      renderComponent(
+        <ChatMessages
+          messages={[
+            { id: "u1", role: "user", timestamp: 0, content: "Explain" },
+            {
+              id: "a1",
+              role: "assistant",
+              timestamp: 1,
+              content: "",
+              ...assistant,
+            },
+          ]}
+          onOpenInEditor={vi.fn()}
+          onScrollToMessageComplete={vi.fn()}
+          isOperationInProgress={false}
+          isStreaming={false}
+        />,
+      )
+
+      // Then the collapsed header never shows a completed checkmark
+      if (expectCollapsedHeader) {
+        const header = getHook("assistant-mode-processing-collapsed")
+        expect(header.querySelector("[data-state]")).toHaveAttribute(
+          "data-state",
+          "open",
+        )
+        if (expectCompletedToolDone) {
+          fireEvent.click(header)
+          expect(
+            getHook("assistant-mode-investigating-docs").querySelector(
+              "[data-state]",
+            ),
+          ).toHaveAttribute("data-state", "done")
+        }
+      } else {
+        expect(
+          queryHook("assistant-mode-processing-collapsed"),
+        ).not.toBeInTheDocument()
+      }
+
+      // And a quiet interrupted indicator renders unless an error banner already does
+      if (expectQuietIndicator) {
+        const indicator = getHook("assistant-interrupted")
+        await waitFor(() => expect(indicator).toBeVisible())
+        expect(indicator).toHaveTextContent("Interrupted")
+        expect(indicator.querySelector("[data-state]")).toHaveAttribute(
+          "data-state",
+          "open",
+        )
+      } else {
+        expect(queryHook("assistant-interrupted")).not.toBeInTheDocument()
+      }
+
+      if (expectErrorBanner) {
+        expect(getHook("chat-message-error")).toHaveTextContent(
+          AIOperationStatus.Aborted,
+        )
+      } else {
+        expect(queryHook("chat-message-error")).not.toBeInTheDocument()
+      }
+      expect(queryHook("chat-notice")).not.toBeInTheDocument()
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    }
+  },
+)

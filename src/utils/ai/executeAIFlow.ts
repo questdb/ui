@@ -503,7 +503,13 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
   if (isAiAssistantError(response) && response.type === "aborted" && steered) {
     callbacks.updateMessage(conversationId, anchorMessageId, {
       interrupted: "replaced",
+      incomplete: true,
     })
+    if (streamingAssistantMessageId !== anchorMessageId) {
+      callbacks.updateMessage(conversationId, streamingAssistantMessageId, {
+        incomplete: true,
+      })
+    }
     return { success: false, error: formatErrorMessage(response) }
   }
   if (isAiAssistantError(response)) {
@@ -516,7 +522,13 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
       error: errorMessage,
       ...(errorCommand && { errorCommand }),
       ...(response.type === "aborted" && { interrupted: "cancelled" }),
+      incomplete: true,
     })
+    if (streamingAssistantMessageId !== anchorMessageId) {
+      callbacks.updateMessage(conversationId, streamingAssistantMessageId, {
+        incomplete: true,
+      })
+    }
     return { success: false, error: errorMessage }
   }
 
@@ -530,12 +542,14 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
     // Multi-message turn (tool calls): anchor holds metadata, last assistant holds content
     callbacks.updateMessage(conversationId, anchorMessageId, {
       ...(hasSQLInResult && { sql: response.sql as string }),
+      ...(response.incomplete && { incomplete: true }),
       tokenUsage: response.tokenUsage,
       ...(response.contextUsage && { contextUsage: response.contextUsage }),
     })
-    if (response.explanation) {
+    if (response.explanation || response.incomplete) {
       callbacks.updateMessage(conversationId, streamingAssistantMessageId, {
-        content: response.explanation,
+        ...(response.explanation && { content: response.explanation }),
+        ...(response.incomplete && { incomplete: true }),
       })
     }
   } else {

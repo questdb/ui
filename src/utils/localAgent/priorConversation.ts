@@ -29,11 +29,15 @@ const SUMMARY_PREFIX = "## PREVIOUS CONVERSATION SUMMARY:\n\n"
 const SUMMARY_SUFFIX =
   "\n\n\n**Continue helping the user from where we left off.**"
 
-// Ends an agent reply that stopped before it finished (output or step
-// limit, refusal), for every assistant that reads it back: the saved text
-// alone reads as a complete answer.
+// Ends an assistant reply that stopped before it finished (output or step
+// limit, refusal, interruption, or error), for every assistant that reads it
+// back: the saved text alone reads as a complete answer.
 export const INCOMPLETE_REPLY_NOTE =
   "(This reply was cut off before it finished.)"
+
+export const isIncompleteReply = (message: ConversationMessage): boolean =>
+  message.role === "assistant" &&
+  Boolean(message.incomplete || message.interrupted)
 
 // Attached images are not kept in the history another assistant reads: say
 // they were there, or the request can refer to nothing.
@@ -217,7 +221,7 @@ export const priorConversationFor = (
     ).trim()
     if (!text) continue
     // A long cut-off reply keeps its note when it is shortened.
-    const note = message.incomplete ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
+    const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
     const line = `${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, MAX_MESSAGE_CHARS - note.length)}${note}`
     if (
       omitted > 0 ||

@@ -115,7 +115,10 @@ describe("an answer replaced by a new message", () => {
       (call) => (call as unknown[])[2] as { error?: string },
     )
     expect(updates.some((update) => update.error !== undefined)).toBe(false)
-    expect(updates).toContainEqual({ interrupted: "replaced" })
+    expect(updates).toContainEqual({
+      interrupted: "replaced",
+      incomplete: true,
+    })
   })
 
   it("leaves the status and streaming state to a newer answer when a stopped one ends after it started", async () => {
@@ -190,6 +193,7 @@ describe("an answer replaced by a new message", () => {
       expect.objectContaining({
         error: "Operation has been cancelled",
         interrupted: "cancelled",
+        incomplete: true,
       }),
     )
   })

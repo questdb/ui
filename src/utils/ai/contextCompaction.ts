@@ -4,6 +4,7 @@ import { withoutInlineImages } from "./inlineImages"
 import {
   attachedImagesNote,
   INCOMPLETE_REPLY_NOTE,
+  isIncompleteReply,
 } from "../localAgent/priorConversation"
 import { getSelectedModel } from "./index"
 import type { AIProvider, Message } from "./index"
@@ -81,7 +82,7 @@ const apiContent = (message: ConversationMessage): string | null => {
       : message.content
   }
   const reply = replyContent(message)
-  return reply && message.incomplete
+  return reply && isIncompleteReply(message)
     ? `${reply}\n\n${INCOMPLETE_REPLY_NOTE}`
     : reply
 }

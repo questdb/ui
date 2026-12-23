@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
-import { priorConversationFor, titleFromMessage } from "./priorConversation"
+import { toApiMessages } from "../ai/contextCompaction"
+import {
+  INCOMPLETE_REPLY_NOTE,
+  priorConversationFor,
+  titleFromMessage,
+} from "./priorConversation"
 
 const fullAccess = { canRead: true, canAccessSchema: true }
 const schemaOnly = { canRead: false, canAccessSchema: true }
@@ -322,6 +327,36 @@ describe("priorConversationFor", () => {
       "There is no current canonical SQL query.",
     )
   })
+
+  it.each(["replaced", "cancelled"] as const)(
+    "appends the cut-off note to persisted %s replies even without incomplete set",
+    (interrupted) => {
+      // Given a persisted reply recorded only with interrupted from an earlier build
+      const history = [
+        message({ role: "user", content: "Explain partitioning" }),
+        message({
+          role: "assistant",
+          content: "QuestDB partitions tables by",
+          interrupted,
+        }),
+      ]
+
+      // When replayed to another agent or an API model
+      const prior = priorConversationFor(history, "session-a", fullAccess)
+      const apiReply = toApiMessages(history).at(-1)?.content
+
+      // Then both readers mark the partial reply as cut off
+      expect(prior).toBe(
+        handOver(
+          "User: Explain partitioning",
+          `Assistant: QuestDB partitions tables by\n${INCOMPLETE_REPLY_NOTE}`,
+        ),
+      )
+      expect(apiReply).toBe(
+        `QuestDB partitions tables by\n\n${INCOMPLETE_REPLY_NOTE}`,
+      )
+    },
+  )
 })
 
 it("sends only the turns after the agent's last answer when the chat switched away and back", () => {

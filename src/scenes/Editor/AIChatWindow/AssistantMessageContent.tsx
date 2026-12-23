@@ -1,3 +1,4 @@
+import { CircleDashedIcon } from "@phosphor-icons/react"
 import React, { memo, useMemo } from "react"
 import styled, { keyframes } from "styled-components"
 import { CopyButton } from "../../../components"
@@ -56,6 +57,33 @@ const StreamingCursor = styled.span`
   margin-right: auto;
   vertical-align: text-bottom;
   animation: ${cursorBlink} 1s infinite;
+`
+
+// Drawn like a quiet step header (same geometry as WorkingIndicator and
+// AssistantModesCompact) for a cut-off reply that has no trailing step or
+// error banner below it.
+const InterruptedRow = styled.div`
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.4rem;
+`
+
+const InterruptedIcon = styled.span`
+  width: 1.4rem;
+  height: 1.4rem;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: ${color("contentMuted")};
+`
+
+const InterruptedLabel = styled.span`
+  font-size: 1.4rem;
+  font-weight: 500;
+  color: ${color("contentSecondary")};
 `
 
 type AssistantMessageContentProps = {
@@ -171,10 +199,25 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
         </ResponseActions>
       ) : null
 
+    const interruptedIndicator =
+      interrupted && !isLiveOperation && !anchorMessage.error ? (
+        <InterruptedRow role="status" data-hook="assistant-interrupted">
+          <InterruptedIcon data-state="open" aria-hidden="true">
+            <CircleDashedIcon size={16} />
+          </InterruptedIcon>
+          <InterruptedLabel>Interrupted</InterruptedLabel>
+        </InterruptedRow>
+      ) : null
+
     if (timeline && timeline.length > 0) {
       const firstContentIndex = timeline.findIndex(
         (item) => item.type !== "operations",
       )
+      const lastOperationsIndex = timeline.findLastIndex(
+        (item) => item.type === "operations",
+      )
+      const endsWithOperations =
+        timeline[timeline.length - 1].type === "operations"
 
       return (
         <>
@@ -189,10 +232,13 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
                     isLive={isLiveOperation && isLast}
                     interrupted={
                       interrupted &&
-                      (isLast || item.operations.some(isOpenTool))
+                      (index === lastOperationsIndex ||
+                        item.operations.some(isOpenTool))
                     }
                     turnFailed={
-                      turnFailed && (isLast || item.operations.some(isOpenTool))
+                      turnFailed &&
+                      (index === lastOperationsIndex ||
+                        item.operations.some(isOpenTool))
                     }
                     onScrollNeeded={onScrollNeeded}
                     collapsed={!isLast}
@@ -231,6 +277,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
             <StreamingCursor data-hook="streaming-cursor" />
           )}
           {showWorking && <WorkingIndicator />}
+          {!endsWithOperations && interruptedIndicator}
         </>
       )
     }
@@ -265,6 +312,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
           </ExplanationContent>
         )}
         {showWorking && <WorkingIndicator />}
+        {(hasContent || operationHistory.length === 0) && interruptedIndicator}
       </>
     )
   },

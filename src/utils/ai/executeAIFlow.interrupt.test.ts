@@ -16,7 +16,12 @@ import {
   unregisterLocalAgentChannel,
 } from "../localAgent/localAgentChannel"
 import { LOCAL_AGENT_MODEL } from "../localAgent/localAgentModel"
+import {
+  INCOMPLETE_REPLY_NOTE,
+  priorConversationFor,
+} from "../localAgent/priorConversation"
 import type { StreamingCallback } from "./aiAssistant"
+import { toApiMessages } from "./contextCompaction"
 import {
   createChatFlowConfig,
   executeAIFlow,
@@ -30,6 +35,9 @@ vi.mock("../../modules/ConsoleEventTracker", () => ({
 
 let finishTool: () => void = () => undefined
 let toolRunning = false
+let holdAnswer = false
+let finishAnswer: () => void = () => undefined
+let answerStreaming = false
 
 // Like a provider whose tool does not listen to the abort signal: the call
 // is made, the tool keeps running, and its result arrives after the stop.
@@ -59,6 +67,10 @@ vi.mock("./aiAssistant", async (importOriginal) => {
       })
       streaming.onResponseStart?.()
       streaming.onTextChunk("Late answer")
+      if (holdAnswer) {
+        answerStreaming = true
+        await new Promise<void>((resolve) => (finishAnswer = resolve))
+      }
       return abortSignal?.aborted
         ? { type: "aborted" as const, message: "Operation was cancelled" }
         : { explanation: "Late answer", sql: null }
@@ -117,7 +129,10 @@ const unansweredToolCalls = (messages: ConversationMessage[]) => {
 
 afterEach(() => {
   finishTool()
+  finishAnswer()
   toolRunning = false
+  holdAnswer = false
+  answerStreaming = false
 })
 
 describe("an answer stopped while a tool runs", () => {
@@ -171,6 +186,69 @@ describe("an answer stopped while a tool runs", () => {
       // Then
       expect(messages.map((message) => message.id)).toEqual(stoppedTranscript)
       expect(unansweredToolCalls(messages)).toEqual([])
+    },
+  )
+})
+
+describe("an answer stopped mid-stream after a tool call", () => {
+  it.each([
+    ["steered with Send now", STEERED_ABORT_REASON, "replaced"],
+    ["stopped with Stop", undefined, "cancelled"],
+  ] as const)(
+    "marks anchor and follow-up message incomplete and replays cut-off note when %s",
+    async (_label, reason, expectedInterrupted) => {
+      // Given a multi-message API turn streaming partial text after a completed tool call
+      holdAnswer = true
+      const abort = new AbortController()
+      const { messages, callbacks } = conversation()
+      const flow = executeAIFlow(
+        createChatFlowConfig({
+          conversationId: "c1",
+          userMessage: "List the tables",
+          conversationHistory: [],
+          isFirstMessage: false,
+          settings: { model: "openai:gpt-5", apiKey: "key" },
+          aiAssistantSettings: settings,
+          questClient: {} as never,
+          hasSchemaAccess: true,
+          abortSignal: abort.signal,
+        }),
+        callbacks,
+      )
+      await vi.waitFor(() => expect(toolRunning).toBe(true))
+      finishTool()
+      await vi.waitFor(() => expect(answerStreaming).toBe(true))
+
+      // When the user interrupts the follow-up reply mid-stream
+      abort.abort(reason)
+      finishAnswer()
+      await flow
+
+      // Then both the turn anchor and follow-up assistant message are marked incomplete
+      const assistantMessages = messages.filter(
+        (message) => message.role === "assistant",
+      )
+      expect(assistantMessages).toHaveLength(2)
+      const [anchor, followUp] = assistantMessages
+      expect(anchor).toMatchObject({
+        interrupted: expectedInterrupted,
+        incomplete: true,
+      })
+      expect(followUp).toMatchObject({
+        content: "Late answer",
+        incomplete: true,
+      })
+
+      // And both API history and agent hand-over append the cut-off note
+      expect(toApiMessages(messages).at(-1)?.content).toBe(
+        `Late answer\n\n${INCOMPLETE_REPLY_NOTE}`,
+      )
+      expect(
+        priorConversationFor(messages, "other-session", {
+          canRead: true,
+          canAccessSchema: true,
+        }),
+      ).toContain(`Assistant: Late answer\n${INCOMPLETE_REPLY_NOTE}`)
     },
   )
 })
