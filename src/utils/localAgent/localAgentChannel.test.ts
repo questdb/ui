@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
+import { EXPECTED_MCP_VERSION } from "../mcp/protocolVersion"
 import type { ToolCallMessage } from "../mcp/types"
 import type {
   AgentInboundMessage,
@@ -111,7 +112,7 @@ it("keeps an agent's session across a renamed launcher, per agent and workspace"
 })
 
 const question = (requestId: string): AgentQuestionMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_question",
   requestId,
   conversationId: "c1",
@@ -138,7 +139,7 @@ const startTurn = (
 }
 
 const turnEnd = (turnId: string): AgentOutboundMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_turn_end",
   conversationId: "c1",
   turnId,
@@ -170,7 +171,7 @@ it("records a notebook baseline only when the prompt is written", async () => {
 })
 
 const update = (turnId: string): AgentOutboundMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_update",
   conversationId: "c1",
   turnId,
@@ -178,7 +179,7 @@ const update = (turnId: string): AgentOutboundMessage => ({
 })
 
 const failedEnd = (turnId: string): AgentOutboundMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_turn_end",
   conversationId: "c1",
   turnId,
@@ -552,7 +553,7 @@ const refusesUntagged: Record<
 }
 
 const thought = (turnId: string): AgentOutboundMessage => ({
-  v: "0.6.0",
+  v: EXPECTED_MCP_VERSION,
   type: "agent_update",
   conversationId: "c1",
   turnId,
@@ -622,7 +623,7 @@ describe.each(
 
       // When the bridge rejects it, and the stopped turn sends the message
       bridge.deliver({
-        v: "0.6.0",
+        v: EXPECTED_MCP_VERSION,
         type: "agent_turn_end",
         conversationId: "c1",
         turnId: nextTurnId,
@@ -729,7 +730,7 @@ it("hands a stopped turn the agent has not ended to the channel that replaces it
     const { stoppedTurnId, nextTurnId, next } =
       await sendAfterUnconfirmedStop(bridge)
     bridge.deliver({
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_turn_end",
       conversationId: "c1",
       turnId: nextTurnId,
@@ -747,7 +748,7 @@ it("hands a stopped turn the agent has not ended to the channel that replaces it
     // refuses its tool calls until the agent ends it
     expect(left).toEqual(new Map([["c1", stoppedTurnId]]))
     const cancel = {
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_cancel",
       conversationId: "c1",
       turnId: stoppedTurnId,
@@ -772,7 +773,7 @@ it("sends turnId on agent_cancel and clears a stale stopped turn when a later tu
     const { stoppedTurnId, nextTurnId, next } =
       await sendAfterUnconfirmedStop(bridge)
     expect(bridge.sent).toContainEqual({
-      v: "0.6.0",
+      v: EXPECTED_MCP_VERSION,
       type: "agent_cancel",
       conversationId: "c1",
       turnId: stoppedTurnId,
@@ -995,7 +996,11 @@ describe("LocalAgentChannel questions", () => {
 
     // When
     channel.answerQuestion("q1", { database: "questdb" })
-    deliver({ v: "0.6.0", type: "agent_question_closed", requestId: "q2" })
+    deliver({
+      v: EXPECTED_MCP_VERSION,
+      type: "agent_question_closed",
+      requestId: "q2",
+    })
 
     // Then
     expect(sent).toHaveLength(2)

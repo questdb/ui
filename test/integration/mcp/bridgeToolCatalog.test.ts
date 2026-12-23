@@ -32,10 +32,10 @@ import {
   unregisterWorkspace,
 } from "../../../src/utils/notebooks/notebookAIBridge"
 
-// The tools @questdb/mcp-server-questdb@0.6.0 lists in tools/list: the entries
+// The tools @questdb/mcp-server-questdb@0.7.0 lists in tools/list: the entries
 // of its bundled dist/consts/shared-definitions.json whose surfaces include
 // "mcp". The bridge forwards a call to any of them to this console.
-const BRIDGE_0_6_0_TOOL_NAMES = [
+const BRIDGE_0_7_0_TOOL_NAMES = [
   "get_tables",
   "get_table_schema",
   "get_table_details",
@@ -88,12 +88,12 @@ const BRIDGE_0_6_0_TOOL_NAMES = [
 // may tell the agent to call a tool only if both of them offer it.
 const TOOLS_OF_EVERY_HINT_SURFACE = aiTools
   .map((tool) => tool.name)
-  .filter((name) => BRIDGE_0_6_0_TOOL_NAMES.includes(name))
+  .filter((name) => BRIDGE_0_7_0_TOOL_NAMES.includes(name))
 
 const KNOWN_TOOL_NAMES = [
   ...new Set([
     ...ALL_DEFINITIONS.map((tool) => tool.name),
-    ...BRIDGE_0_6_0_TOOL_NAMES,
+    ...BRIDGE_0_7_0_TOOL_NAMES,
   ]),
 ]
 
@@ -139,7 +139,7 @@ const bridgeCall = (
   name: string,
   args: Record<string, unknown>,
 ): ToolCallMessage => ({
-  v: "0.6.0",
+  v: "0.7.0",
   type: "tool_call",
   requestId: "r-" + name,
   name,
@@ -196,19 +196,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe("MCP bridge 0.6.0 tool catalog", () => {
+describe("MCP bridge 0.7.0 tool catalog", () => {
   it("is the catalog of the bridge version this console expects", () => {
-    // Given the recorded catalog of bridge 0.6.0
+    // Given the recorded catalog of bridge 0.7.0
     // When the console's expected bridge version is read
-    // Then it is still 0.6.0: refresh BRIDGE_0_6_0_TOOL_NAMES from the new
+    // Then it is still 0.7.0: refresh BRIDGE_0_7_0_TOOL_NAMES from the new
     // bridge's tarball when EXPECTED_MCP_VERSION moves
-    expect(EXPECTED_MCP_VERSION).toBe("0.6.0")
+    expect(EXPECTED_MCP_VERSION).toBe("0.7.0")
   })
 
-  it.each(BRIDGE_0_6_0_TOOL_NAMES)(
+  it.each(BRIDGE_0_7_0_TOOL_NAMES)(
     "%s forwarded by the bridge reaches a console handler",
     async (name) => {
-      // Given a bridge 0.6.0 call to a tool it advertises
+      // Given a bridge 0.7.0 call to a tool it advertises
       const call = bridgeCall(name, { buffer_id: NOTEBOOK_ID })
 
       // When the console dispatches it with every permission granted
@@ -219,10 +219,10 @@ describe("MCP bridge 0.6.0 tool catalog", () => {
     },
   )
 
-  it.each(BRIDGE_0_6_0_TOOL_NAMES)(
+  it.each(BRIDGE_0_7_0_TOOL_NAMES)(
     "%s forwarded by the bridge is logged as a known tool call",
     (name) => {
-      // Given a bridge 0.6.0 call to a tool it advertises
+      // Given a bridge 0.7.0 call to a tool it advertises
       // When the console maps the call to its analytics event
       const event = mcpToolCallEvent(name)
 
@@ -241,7 +241,7 @@ describe("MCP bridge 0.6.0 tool catalog", () => {
     // When each is checked against the bridge catalog and the registry
     const stale = retired.filter(
       ([name, replacement]) =>
-        !BRIDGE_0_6_0_TOOL_NAMES.includes(name) ||
+        !BRIDGE_0_7_0_TOOL_NAMES.includes(name) ||
         !mcpTools.some((tool) => tool.name === replacement),
     )
 
@@ -251,11 +251,11 @@ describe("MCP bridge 0.6.0 tool catalog", () => {
   })
 })
 
-describe("NotebookToolError hints for the console agent and bridge 0.6.0", () => {
+describe("NotebookToolError hints for the console agent and bridge 0.7.0", () => {
   it.each(NOTEBOOK_TOOL_ERROR_CODES)(
     "the %s hint names a tool one surface lacks only as optional",
     (code) => {
-      // Given the hint the console agent and a bridge 0.6.0 client both receive
+      // Given the hint the console agent and a bridge 0.7.0 client both receive
       const hint = notebookErrorHint(code)
 
       // When the tools it names are checked against both tool lists

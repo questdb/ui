@@ -43,6 +43,13 @@ describe("isBridgeVersionMismatch", () => {
     expect(isBridgeVersionMismatch(bumped(1))).toBe(true)
   })
 
+  it("flags an older bridge minor version such as 0.6.0", () => {
+    // Given a bridge reporting released 0.6.0 (which lacks local-agent connect)
+    // When compared against the console's expected version
+    // Then it is flagged as a mismatch
+    expect(isBridgeVersionMismatch("0.6.0")).toBe(true)
+  })
+
   it("flags a major drift", () => {
     // Given a bridge one major ahead of expected
     // When compared
