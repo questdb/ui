@@ -12,6 +12,7 @@ import type {
   DeclareEntry,
   ListVariable,
   NotebookVariable,
+  TimeRange,
 } from "../../../../../store/notebook"
 import { withAlpha } from "../../../../../theme"
 import type { VariableScope } from "../scope"
@@ -91,21 +92,15 @@ type Props = {
   problem: DraftProblem | null
   serverError: string | undefined
   entriesAbove: DeclareEntry[]
-  declaredAbove: string[]
-  hasTimeRange: boolean
+  variablesAbove: NotebookVariable[]
+  timeRange: TimeRange | undefined
   savedOptions: VariableOptionsState | undefined
   onChange: (variable: NotebookVariable) => void
   onScopeChange: (scope: VariableScope) => void
 }
 
-type TypeFormProps = {
+type TypeFormProps = Omit<Props, "draft" | "serverError" | "onScopeChange"> & {
   variable: NotebookVariable
-  problem: DraftProblem | null
-  entriesAbove: DeclareEntry[]
-  declaredAbove: string[]
-  hasTimeRange: boolean
-  savedOptions: VariableOptionsState | undefined
-  onChange: (variable: NotebookVariable) => void
 }
 
 const ListSourceField = ({
@@ -143,8 +138,8 @@ const TypeForm = ({
   variable,
   problem,
   entriesAbove,
-  declaredAbove,
-  hasTimeRange,
+  variablesAbove,
+  timeRange,
   savedOptions,
   onChange,
 }: TypeFormProps) => {
@@ -174,8 +169,8 @@ const TypeForm = ({
               variable={variable}
               problem={problem}
               entriesAbove={entriesAbove}
-              declaredAbove={declaredAbove}
-              hasTimeRange={hasTimeRange}
+              variablesAbove={variablesAbove}
+              timeRange={timeRange}
               savedOptions={savedOptions}
               onChange={onChange}
             />
@@ -200,8 +195,8 @@ export const VariableForm = ({
   problem,
   serverError,
   entriesAbove,
-  declaredAbove,
-  hasTimeRange,
+  variablesAbove,
+  timeRange,
   savedOptions,
   onChange,
   onScopeChange,
@@ -292,8 +287,8 @@ export const VariableForm = ({
         variable={variable}
         problem={problem}
         entriesAbove={entriesAbove}
-        declaredAbove={declaredAbove}
-        hasTimeRange={hasTimeRange}
+        variablesAbove={variablesAbove}
+        timeRange={timeRange}
         savedOptions={savedOptions}
         onChange={onChange}
       />

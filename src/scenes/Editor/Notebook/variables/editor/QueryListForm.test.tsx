@@ -8,7 +8,8 @@ import {
   variableOptionsContext,
   type QueryListVariable,
 } from "../options/fetchVariableOptions"
-import { createListVariable } from "../variableDrafts"
+import { createListVariable, draftsFromVariables } from "../variableDrafts"
+import { previewEntries } from "./draftDeclareEntries"
 import { QueryListForm } from "./QueryListForm"
 
 const city: QueryListVariable = {
@@ -26,8 +27,8 @@ const form = (
   <QueryListForm
     variable={city}
     entriesAbove={entries}
-    declaredAbove={entries.map(({ name }) => name)}
-    hasTimeRange={false}
+    variablesAbove={entries.map((entry) => ({ ...entry, kind: "expression" }))}
+    timeRange={undefined}
     problem={null}
     savedOptions={undefined}
     onChange={vi.fn()}
@@ -106,6 +107,81 @@ it.each([
     expect(read).toHaveBeenCalledTimes(2)
   },
 )
+
+it("drops cached All values when an earlier draft changes their inputs", () => {
+  // Given a notebook list fetched with a global draft
+  const saved = {
+    global: {},
+    notebook: {
+      city: {
+        status: "ready" as const,
+        options: [{ value: "'Paris'", label: "Paris" }],
+        columns: ["city"],
+        truncated: false,
+        warnings: [],
+        context: variableOptionsContext(city, entries),
+      },
+    },
+  }
+  const drafts = (value: string) => [
+    ...draftsFromVariables([{ kind: "text", name: "place", value }], "global"),
+    ...draftsFromVariables(
+      [{ kind: "expression", ...entries[1] }, city],
+      "notebook",
+    ),
+  ]
+
+  // When the global draft changes
+  const current = previewEntries(drafts("'Paris'"), undefined, saved)
+  const edited = previewEntries(drafts("'Rome'"), undefined, saved)
+
+  // Then only the matching draft can use the cached value
+  expect(current).toEqual([...entries, { name: "city", value: "'Paris'" }])
+  expect(edited).toEqual([{ name: "place", value: "'Rome'" }, entries[1]])
+})
+
+it("prepares just the upstream query drafts a preview needs, in order", async () => {
+  // Given a new list behind a derived expression and another unused list
+  const lookup = {
+    ...city,
+    name: "place",
+    source: { ...city.source, query: "SELECT 'Paris' AS city" },
+  }
+  vi.spyOn(questClient, "validateQuery").mockImplementation((query) =>
+    Promise.resolve({ query, columns, timestamp: -1 }),
+  )
+  const read = vi.spyOn(questClient, "queryRaw").mockImplementation((() => ({
+    promise: Promise.resolve({
+      type: "dql",
+      columns,
+      dataset: [["Paris"]],
+      count: 1,
+    }),
+    queryId: "preview",
+  })) as unknown as typeof questClient.queryRaw)
+  renderComponent(
+    form({
+      entriesAbove: [entries[1]],
+      variablesAbove: [
+        { ...lookup, name: "unused" },
+        lookup,
+        { kind: "expression", ...entries[1] },
+      ],
+    }),
+  )
+
+  // When
+  await run()
+
+  // Then the dependent query receives the draft values without applying them
+  expect(await screen.findByText("Paris")).toBeVisible()
+  expect(
+    read.mock.calls.map(([sql, options]) => [sql, options?.variables]),
+  ).toEqual([
+    [lookup.source.query, undefined],
+    [city.source.query, "@place := 'Paris'\n, @capital := @place"],
+  ])
+})
 
 it("does not fall back to saved options for a different query", () => {
   // Given cached options for the saved SQL and its dependencies

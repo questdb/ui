@@ -8,11 +8,12 @@ import type {
   DeclareEntry,
   ListSort,
   ListVariable,
+  NotebookVariable,
+  TimeRange,
 } from "../../../../../store/notebook"
 import { fetchQueryRows, type QueryRowsResult } from "../options/fetchQueryRows"
 import {
   variableOptionsContext,
-  type FetchedVariableOptions,
   type QueryListVariable,
 } from "../options/fetchVariableOptions"
 import {
@@ -20,7 +21,8 @@ import {
   type NormalizeQueryOptionsResult,
 } from "../options/normalizeQueryOptions"
 import { queryPrecheck } from "../queryChecks"
-import { referencedDeclareEntries } from "../references"
+import { prepareDraftInputs } from "./draftDeclareEntries"
+import { requiredVariableNames, resolveStatementBindings } from "../references"
 import type { DraftProblem } from "../variableDrafts"
 import type { VariableOptionsState } from "../useVariableOptions"
 import { Field, FieldRow, Fields, MonoInput } from "./Field"
@@ -55,11 +57,9 @@ type Props = {
   variable: QueryListVariable
   problem: DraftProblem | null
   entriesAbove: DeclareEntry[]
-  declaredAbove: string[]
-  hasTimeRange: boolean
-  savedOptions:
-    | (VariableOptionsState & Pick<FetchedVariableOptions, "context">)
-    | undefined
+  variablesAbove: NotebookVariable[]
+  timeRange: TimeRange | undefined
+  savedOptions: VariableOptionsState | undefined
   onChange: (variable: ListVariable) => void
 }
 
@@ -67,8 +67,8 @@ export const QueryListForm = ({
   variable,
   problem,
   entriesAbove,
-  declaredAbove,
-  hasTimeRange,
+  variablesAbove,
+  timeRange,
   savedOptions,
   onChange,
 }: Props) => {
@@ -80,10 +80,22 @@ export const QueryListForm = ({
   const [running, setRunning] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const { source } = variable
-  const precheck = queryPrecheck(source.query, { declaredAbove, hasTimeRange })
+  const precheck = queryPrecheck(source.query, {
+    declaredAbove: variablesAbove.map(({ name }) => name),
+    hasTimeRange: !!timeRange,
+  })
+  const bindings = resolveStatementBindings(source.query, entriesAbove)
+  const needed = bindings.missing.size
+    ? requiredVariableNames(source.query, variablesAbove)
+    : null
+  const dependencies = needed
+    ? variablesAbove.filter(({ name }) => needed.has(name.toLowerCase()))
+    : []
   const queryInputs = JSON.stringify([
     source.query,
-    referencedDeclareEntries(source.query, entriesAbove),
+    bindings.entries,
+    dependencies,
+    needed && timeRange,
     precheck,
   ])
   const rows = result?.kind === "rows" ? result.rows : null
@@ -91,6 +103,7 @@ export const QueryListForm = ({
   const previewError = normalized?.kind === "error" ? normalized.error : null
   const filtering = !!rows && !!source.regex && !normalized
   const saved =
+    !needed &&
     !precheck &&
     savedOptions?.status === "ready" &&
     savedOptions.context === variableOptionsContext(variable, entriesAbove)
@@ -117,15 +130,37 @@ export const QueryListForm = ({
     const controller = new AbortController()
     abortRef.current = controller
     setRunning(true)
-    const response = await fetchQueryRows(
-      quest,
-      source.query,
-      entriesAbove,
-      controller.signal,
-    )
-    if (controller.signal.aborted) return
-    setRunning(false)
-    setResult(response)
+    const { signal } = controller
+    try {
+      const entries = needed
+        ? await prepareDraftInputs(
+            quest,
+            source.query,
+            dependencies,
+            timeRange,
+            signal,
+          )
+        : bindings.entries
+      if (signal.aborted) return
+      const response = await fetchQueryRows(
+        quest,
+        source.query,
+        entries,
+        signal,
+      )
+      if (!signal.aborted) setResult(response)
+    } catch (error) {
+      if (!signal.aborted)
+        setResult({
+          kind: "error",
+          error:
+            error instanceof Error
+              ? error.message
+              : "Could not preview the query.",
+        })
+    } finally {
+      if (!signal.aborted) setRunning(false)
+    }
   }
 
   // The editor stays mounted, but neither a pending request nor its result

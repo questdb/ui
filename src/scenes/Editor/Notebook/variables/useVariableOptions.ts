@@ -38,6 +38,7 @@ export const showVariableUpdateError = (error: unknown): void => {
 export type VariableOptionsStatus = "loading" | "ready" | "error"
 export type VariableOptionsState = ListOptionsState & {
   status: VariableOptionsStatus
+  context?: string
   columns: string[]
   fetchedAt?: number
   truncated: boolean

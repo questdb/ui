@@ -72,10 +72,7 @@ import {
   type DraftProblem,
   type VariableDraft,
 } from "../variableDrafts"
-import {
-  draftDeclareEntries,
-  type ScopedListOptions,
-} from "./draftDeclareEntries"
+import { draftDeclareEntries, previewEntries } from "./draftDeclareEntries"
 import { DemoteGlobalsDialog, type DemotionChoice } from "./DemoteGlobalsDialog"
 import { FooterMessage } from "./FooterMessage"
 import { OverrideLocalsDialog } from "./OverrideLocalsDialog"
@@ -261,17 +258,15 @@ export const VariablesDialog: React.FC = () => {
   const busy = progress !== null
   const selectedIndex = drafts.findIndex((draft) => draft.key === selectedKey)
   const selectedDraft = selectedIndex >= 0 ? drafts[selectedIndex] : null
-  const scopedListOptions: ScopedListOptions = {
+  const above = drafts.slice(0, selectedIndex)
+  const scopedListOptions = {
     global: globalListOptions,
     notebook: listOptions,
   }
 
-  const entriesFor = (
-    list: VariableDraft[],
-    options: ScopedListOptions = scopedListOptions,
-  ) => draftDeclareEntries(list, settings.timeRange, options)
-
-  const declareBlock = renderDeclareBlock(entriesFor(drafts))
+  const declareBlock = renderDeclareBlock(
+    draftDeclareEntries(drafts, settings.timeRange, scopedListOptions),
+  )
 
   const openWith = () => {
     const next = [
@@ -634,11 +629,13 @@ export const VariablesDialog: React.FC = () => {
                   draft={selectedDraft}
                   problem={problems[selectedDraft.key]}
                   serverError={serverErrors[selectedDraft.key]}
-                  entriesAbove={entriesFor(drafts.slice(0, selectedIndex))}
-                  declaredAbove={drafts
-                    .slice(0, selectedIndex)
-                    .map((d) => d.variable.name)}
-                  hasTimeRange={settings.timeRange !== undefined}
+                  entriesAbove={previewEntries(
+                    above,
+                    settings.timeRange,
+                    scopedListOptions,
+                  )}
+                  variablesAbove={variablesFromDrafts(above)}
+                  timeRange={settings.timeRange}
                   savedOptions={listOptionsState(
                     selectedDraft.scope === "global"
                       ? globalListOptions
