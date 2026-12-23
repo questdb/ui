@@ -736,8 +736,18 @@ describe("dispatchTool — notebook tools (happy path)", () => {
 
   it.each([
     ["keeps the volume pane a client does not know and leaves out", {}, "v"],
+    [
+      "keeps omitted volume when the client reorders the same OHLC mappings",
+      { ohlc: { close: "c", high: "h", low: "l", open: "o" } },
+      "v",
+    ],
+    [
+      "does not carry omitted volume to different OHLC roles",
+      { ohlc: { open: "c", high: "h", low: "l", close: "o" } },
+      undefined,
+    ],
     ["removes the volume pane written as null", { volume: null }, undefined],
-  ])("set_cell_chart_config %s", async (_, volume, expected) => {
+  ])("set_cell_chart_config %s", async (_, edit, expected) => {
     // Given a candlestick chart with a volume pane
     const ohlc = { open: "o", high: "h", low: "l", close: "c" }
     const { state } = mountLive(1, [
@@ -761,7 +771,7 @@ describe("dispatchTool — notebook tools (happy path)", () => {
             y_columns: [],
             ohlc,
             name: "Price",
-            ...volume,
+            ...edit,
           },
         ],
       },

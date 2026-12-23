@@ -1,4 +1,7 @@
-import { SERIES_COLOR_ROLES } from "../../scenes/Editor/Notebook/CellChart/chartTypes"
+import {
+  CANDLE_ROLES,
+  SERIES_COLOR_ROLES,
+} from "../../scenes/Editor/Notebook/CellChart/chartTypes"
 import type {
   ChartConfig,
   ChartType,
@@ -188,6 +191,6 @@ export const withSavedVolumes = (
       before?.volume !== undefined &&
       query?.type === "candlestick" &&
       before.type === "candlestick" &&
-      JSON.stringify(query.ohlc) === JSON.stringify(before.ohlc)
+      CANDLE_ROLES.every((role) => query.ohlc?.[role] === before.ohlc?.[role])
     return keeps ? { ...query, volume: before.volume } : query
   })
