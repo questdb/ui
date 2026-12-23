@@ -443,6 +443,62 @@ describe("resolveDraw — the x column chosen for the first statement", () => {
     })
   })
 
+  describe("with a second statement that has saved settings", () => {
+    const columns: [string, string][] = [
+      ["ts", "TIMESTAMP"],
+      ["price", "DOUBLE"],
+      ["low", "DOUBLE"],
+      ["high", "DOUBLE"],
+    ]
+    const resolveSaved = (second: object) =>
+      resolveDraw(
+        statements,
+        statements.map((query) =>
+          dql(
+            columns.map(([name, type]) => ({ name, type })),
+            [[1000, 1, 2, 3]],
+            query,
+          ),
+        ),
+        {
+          xColumn: "price",
+          queries: [
+            { type: "line", yColumns: ["low"] },
+            second as ChartConfig["queries"][number],
+          ],
+        },
+      )
+
+    it("does not draw it against itself, and keeps it in the settings", () => {
+      const yColumns = ["price", "low"]
+      const { renderQueries, effectiveConfig } = resolveSaved({
+        type: "line",
+        yColumns,
+      })
+      expect(renderQueries[1]).toMatchObject({
+        xColumn: "price",
+        yColumns: ["low"],
+      })
+      expect(effectiveConfig.queries[1]?.yColumns).toEqual(yColumns)
+    })
+
+    it("still draws a statement whose only series it is", () => {
+      const band = { lower: "low", upper: "high" }
+      const { renderQueries } = resolveSaved({
+        type: "band",
+        yColumns: ["price"],
+        band,
+      })
+      expect(renderQueries[1]).toMatchObject({ xColumn: "price", roles: band })
+    })
+
+    it("draws settings from a file that names no series", () => {
+      const band = { lower: "low", upper: "high" }
+      const { renderQueries } = resolveSaved({ type: "band", band })
+      expect(renderQueries[1]).toMatchObject({ roles: band, yColumns: [] })
+    })
+  })
+
   it("leaves out a second statement with nothing else to draw against it", () => {
     const { drawnAt, problems } = resolve(
       book,

@@ -602,6 +602,8 @@ export const useNotebookVariableUpdates = ({
       const attempt = () =>
         applyVariableChanges(preview.parts.settings, {
           signal: operationSignal,
+          // As when the user picks a time range.
+          selection: diff.timeRangeChanged,
           prepare: async (_settings, signal) => {
             requireUnchanged()
             stored = await readStoredGlobals()

@@ -1,16 +1,9 @@
-import { describe, expect, it, vi } from "vitest"
-
-vi.mock("../../../../utils/timeZone", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../../utils/timeZone")>()),
-  browserTimeZone: () => "Europe/Istanbul",
-}))
+import { describe, expect, it } from "vitest"
 import {
   isTimeVariableName,
   timeRangeToDeclareEntries,
   type TimeShift,
 } from "./timeRange"
-
-const tz = "'Europe/Istanbul'"
 
 const entryMap = (from: string, to: string) =>
   Object.fromEntries(
@@ -46,6 +39,13 @@ describe("timeRangeToDeclareEntries", () => {
     expect(entries.timeTo).toBe("'2026-01-10T07:00:00.000Z'")
   })
 
+  it("reads a bound without a zone as UTC", () => {
+    expect(entryMap("2026-09-01", "2026-09-02 12:30")).toMatchObject({
+      timeFrom: "'2026-09-01T00:00:00.000Z'",
+      timeTo: "'2026-09-02T12:30:00.000Z'",
+    })
+  })
+
   it("anchors a relative from on now() when to is not now", () => {
     // Given
     const range = { from: "now-1h", to: "now-5m" }
@@ -60,43 +60,30 @@ describe("timeRangeToDeclareEntries", () => {
 })
 
 describe("timeRangeToDeclareEntries with calendar alignment", () => {
-  it("truncates a from bound in the browser's zone and keeps to at now", () => {
-    // Given
-    const entries = entryMap("now/d", "now")
-    // Then
-    expect(entries.timeTo).toBe("now()")
-    expect(entries.timeFrom).toBe(
-      `to_utc(date_trunc('day', to_timezone(@timeTo, ${tz})), ${tz})`,
-    )
+  it("truncates a from bound and keeps to at now", () => {
+    expect(entryMap("now/d", "now")).toMatchObject({
+      timeTo: "now()",
+      timeFrom: "date_trunc('day', @timeTo)",
+    })
   })
 
-  it("ends an aligned to bound on the last microsecond of the zone's day", () => {
-    // Given
-    const entries = entryMap("now-1d/d", "now-1d/d")
-    const yesterday = `to_timezone(dateadd('d', -1, now()), ${tz})`
-    // Then
-    expect(entries.timeFrom).toBe(
-      `to_utc(date_trunc('day', ${yesterday}), ${tz})`,
-    )
-    expect(entries.timeTo).toBe(
-      `dateadd('u', -1, to_utc(dateadd('d', 1, date_trunc('day', ${yesterday})), ${tz}))`,
-    )
+  it("ends an aligned to bound on the last microsecond of the day", () => {
+    const yesterday = "date_trunc('day', dateadd('d', -1, now()))"
+    expect(entryMap("now-1d/d", "now-1d/d")).toMatchObject({
+      timeFrom: yesterday,
+      timeTo: `dateadd('u', -1, dateadd('d', 1, ${yesterday}))`,
+    })
   })
 
   it("names every unit QuestDB expects", () => {
-    // Given / When
-    const week = entryMap("now/w", "now/w")
-    const month = entryMap("now-1M/M", "now-1M/M")
-    const year = entryMap("now/y", "now")
-    // Then
-    expect(week.timeFrom).toBe(
-      `to_utc(date_trunc('week', to_timezone(now(), ${tz})), ${tz})`,
+    expect(entryMap("now/w", "now/w").timeFrom).toBe(
+      "date_trunc('week', now())",
     )
-    expect(month.timeFrom).toBe(
-      `to_utc(date_trunc('month', to_timezone(dateadd('M', -1, now()), ${tz})), ${tz})`,
+    expect(entryMap("now-1M/M", "now-1M/M").timeFrom).toBe(
+      "date_trunc('month', dateadd('M', -1, now()))",
     )
-    expect(year.timeFrom).toBe(
-      `to_utc(date_trunc('year', to_timezone(@timeTo, ${tz})), ${tz})`,
+    expect(entryMap("now/y", "now").timeFrom).toBe(
+      "date_trunc('year', @timeTo)",
     )
   })
 
@@ -110,9 +97,7 @@ describe("timeRangeToDeclareEntries with calendar alignment", () => {
     )
     // Then
     expect(entries.timeTo).toBe("dateadd('d', -1, now())")
-    expect(entries.timeFrom).toBe(
-      `to_utc(date_trunc('day', to_timezone(@timeTo, ${tz})), ${tz})`,
-    )
+    expect(entries.timeFrom).toBe("date_trunc('day', @timeTo)")
   })
 })
 
@@ -122,42 +107,41 @@ describe("timeRangeToDeclareEntries with a shift", () => {
     const [timeTo, timeFrom] = timeRangeToDeclareEntries({ from, to }, shift)
     return { from: timeFrom.value, to: timeTo.value }
   }
-  const local = (expression: string) => `to_timezone(${expression}, ${tz})`
 
   it("moves the bounds of a whole day by a shift of hours", () => {
     // Given yesterday, -6h: truncating a shifted now() to a day would move
     // the window by nothing or by a whole day
-    const day = `date_trunc('day', ${local("dateadd('d', -1, now())")})`
+    const day = "date_trunc('day', dateadd('d', -1, now()))"
 
     // When, Then
     expect(
       shiftedBounds("now-1d/d", "now-1d/d", { amount: -6, unit: "h" }),
     ).toEqual({
-      from: `dateadd('h', -6, to_utc(${day}, ${tz}))`,
-      to: `dateadd('u', -1, dateadd('h', -6, to_utc(dateadd('d', 1, ${day}), ${tz})))`,
+      from: `dateadd('h', -6, ${day})`,
+      to: `dateadd('u', -1, dateadd('h', -6, dateadd('d', 1, ${day})))`,
     })
   })
 
   it("moves the start of a day so far as much as its end", () => {
     expect(shiftedBounds("now/d", "now", { amount: -6, unit: "h" })).toEqual({
-      from: `dateadd('h', -6, to_utc(date_trunc('day', ${local("now()")}), ${tz}))`,
+      from: "dateadd('h', -6, date_trunc('day', now()))",
       to: "dateadd('h', -6, now())",
     })
   })
 
-  it("moves a week by days of the zone's calendar", () => {
-    const week = `date_trunc('week', ${local("now()")})`
+  it("moves a week by days", () => {
+    const week = "date_trunc('week', now())"
     expect(shiftedBounds("now/w", "now/w", { amount: -1, unit: "d" })).toEqual({
-      from: `to_utc(dateadd('d', -1, ${week}), ${tz})`,
-      to: `dateadd('u', -1, to_utc(dateadd('d', -1, dateadd('w', 1, ${week})), ${tz}))`,
+      from: `dateadd('d', -1, ${week})`,
+      to: `dateadd('u', -1, dateadd('d', -1, dateadd('w', 1, ${week})))`,
     })
   })
 
   it("keeps whole months whole when the shift is a month", () => {
-    const month = `date_trunc('month', ${local("dateadd('M', -1, now())")})`
+    const month = "date_trunc('month', dateadd('M', -1, now()))"
     expect(shiftedBounds("now/M", "now/M", { amount: -1, unit: "M" })).toEqual({
-      from: `to_utc(${month}, ${tz})`,
-      to: `dateadd('u', -1, to_utc(dateadd('M', 1, ${month}), ${tz}))`,
+      from: month,
+      to: `dateadd('u', -1, dateadd('M', 1, ${month}))`,
     })
   })
 

@@ -10,16 +10,17 @@ import {
   Text,
   LoadingSpinner,
 } from "../../../components"
-import { Time, World } from "../../../components/icons"
-import { getLocalGMTOffset, getLocalTimeZone } from "../../../utils"
+import { Time } from "../../../components/icons"
 import { EditorRefreshIntervalTriggerButton } from "../ToolbarRefreshControls"
 import { DateBoundField } from "./DateBoundField"
 import { timeRangeSchema, toStoredBound } from "./rangeSchema"
+import { RangeZoneNote } from "./RangeZoneNote"
 import { TimePresetList } from "./TimePresetList"
 import {
   durationToHumanReadable,
   type DateRange,
   type DurationPreset,
+  type RangeZone,
 } from "./utils"
 
 const Root = styled(Box).attrs({
@@ -95,6 +96,7 @@ type Props = {
   dateFrom?: string
   dateTo?: string
   presets: DurationPreset[]
+  zone?: RangeZone
   maxRangeSeconds?: number
   renderPreview?: (dateFrom: string, dateTo: string) => React.ReactNode
   onApply: (
@@ -114,6 +116,7 @@ export const TimeRangePicker = ({
   dateFrom,
   dateTo,
   presets,
+  zone = "browser",
   maxRangeSeconds,
   renderPreview,
   onApply,
@@ -195,8 +198,8 @@ export const TimeRangePicker = ({
     if (!values.dateFrom || !values.dateTo) return
     await apply({
       kind: "range",
-      dateFrom: toStoredBound(values.dateFrom),
-      dateTo: toStoredBound(values.dateTo),
+      dateFrom: toStoredBound(values.dateFrom, zone),
+      dateTo: toStoredBound(values.dateTo, zone),
     })
   }
   const handleClear = () => void apply({ kind: "clear" })
@@ -210,9 +213,9 @@ export const TimeRangePicker = ({
 
   const min = subMonths(new Date(), 12)
   const max = new Date()
-  const schema = timeRangeSchema({ maxRangeSeconds })
+  const schema = timeRangeSchema({ maxRangeSeconds, zone })
 
-  const datePickerProps = { min, max, ...draft }
+  const datePickerProps = { min, max, zone, ...draft }
 
   return (
     <Popover
@@ -222,7 +225,7 @@ export const TimeRangePicker = ({
         <EditorRefreshIntervalTriggerButton
           label={
             hasRange
-              ? durationToHumanReadable(dateFrom, dateTo, presets)
+              ? durationToHumanReadable(dateFrom, dateTo, presets, zone)
               : "Time range"
           }
           leadingIcon={<Time size="18px" />}
@@ -300,12 +303,7 @@ export const TimeRangePicker = ({
           </Presets>
         </Cols>
         <Footer>
-          <Box gap="0.5rem" align="center">
-            <World size="14px" />
-            <Text color="contentPrimary">
-              {getLocalTimeZone()} ({getLocalGMTOffset()})
-            </Text>
-          </Box>
+          <RangeZoneNote zone={zone} />
           <FooterActions>
             {onClear && hasRange && (
               <Button

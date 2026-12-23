@@ -66,11 +66,20 @@ export const withVariableType = (
 ): NotebookVariable => {
   if (variableTypeOf(variable) === type) return variable
   const base = { label: variable.label, description: variable.description }
+  // Both insert their text as it is written.
+  const text = variable.kind !== "list" && {
+    value: variable.value,
+    valueAuthored: variable.valueAuthored,
+  }
   switch (type) {
     case "fixed":
-      return { ...createVariable("expression", variable.name), ...base }
+      return {
+        ...createVariable("expression", variable.name),
+        ...base,
+        ...text,
+      }
     case "text":
-      return { ...createVariable("text", variable.name), ...base }
+      return { ...createVariable("text", variable.name), ...base, ...text }
     case "custom":
       return { ...createListVariable(variable.name), ...base }
   }

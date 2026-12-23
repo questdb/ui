@@ -5,6 +5,7 @@ import {
   getNotebookGlobals,
   GlobalsChangedError,
   replaceNotebookGlobals,
+  whenGlobalsRead,
 } from "../../store/notebookGlobals"
 import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
 import {
@@ -169,8 +170,9 @@ export const dispatchApplyGlobalVariables = async (
       },
       signal ?? new AbortController().signal,
     )
-    // The provider's live query observes this write, refreshes changed lists,
-    // and notifies mounted notebooks. Headless runs resolve their own context.
+    // The provider refreshes changed lists and notifies mounted notebooks.
+    // Headless runs resolve their own context.
+    await whenGlobalsRead()
     return {
       content: JSON.stringify({
         applied: true,

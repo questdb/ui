@@ -251,15 +251,13 @@ describe("buildEchartsOption — order-book depth (numeric value x-axis + step)"
       }),
     ])
     // When
-    const [bids, asks] = seriesList(opt.series).map(
-      (s) => s.data as (number | null)[][],
-    )
+    const [bids, asks] = seriesList(opt.series).map((s) => s.data)
     // Then the bid run gains [103, 1] before its nulls, the ask run gains [105, 7] at the end
     expect(bids).toEqual([
       [100, 5],
       [101, 3],
       [102, 1],
-      [103, 1],
+      { value: [103, 1], held: true },
       [103, null],
       [104, null],
     ])
@@ -269,7 +267,7 @@ describe("buildEchartsOption — order-book depth (numeric value x-axis + step)"
       [102, null],
       [103, 4],
       [104, 7],
-      [105, 7],
+      { value: [105, 7], held: true },
     ])
   })
 
@@ -296,7 +294,7 @@ describe("buildEchartsOption — order-book depth (numeric value x-axis + step)"
     expect(dataFor("stepLine")).toEqual([
       [103, 4],
       [104, 7],
-      [105, 7],
+      { value: [105, 7], held: true },
     ])
     expect(dataFor("line")).toEqual([
       [103, 4],

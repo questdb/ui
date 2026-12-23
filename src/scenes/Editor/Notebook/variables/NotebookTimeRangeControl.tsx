@@ -17,6 +17,7 @@ export const NotebookTimeRangeControl: React.FC = () => {
       dateFrom={range?.from}
       dateTo={range?.to}
       presets={TIME_PRESETS}
+      zone="utc"
       renderPreview={(from, to) => (
         <TimeRangeDeclarations from={from} to={to} />
       )}

@@ -28,7 +28,10 @@ export const cellTimeFormValues = (cell: CellTime): CellTimeFormValues => ({
   showInHeader: cell.showTimeRange === true,
 })
 
-export const cellTimeFormSchema = timeRangeSchema({ allowEmpty: true }).keys({
+export const cellTimeFormSchema = timeRangeSchema({
+  allowEmpty: true,
+  zone: "utc",
+}).keys({
   shift: Joi.string()
     .allow("")
     .custom((value: string, helpers) =>
@@ -44,8 +47,8 @@ export const cellTimeFromForm = (values: CellTimeFormValues): CellTime => {
   const timeRange =
     values.dateFrom && values.dateTo
       ? {
-          from: toStoredBound(values.dateFrom),
-          to: toStoredBound(values.dateTo),
+          from: toStoredBound(values.dateFrom, "utc"),
+          to: toStoredBound(values.dateTo, "utc"),
         }
       : undefined
   const timeShift = values.shift === "" ? undefined : values.shift

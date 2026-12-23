@@ -317,6 +317,14 @@ const pruneQuery = (
   return next
 }
 
+// The series of a statement moved to the anchor's x column, which can be one of
+// them: against itself it is a diagonal nobody asked for. Only the drawing
+// leaves it out, so the settings still have it for another x column.
+const seriesBeside = (yColumns: string[], xColumn: string | null) => {
+  const others = yColumns.filter((name) => name !== xColumn)
+  return others.length > 0 ? others : yColumns
+}
+
 // Partitioning by the x column yields one series per x value, each holding a
 // single point: nothing to connect, and every tooltip lists all series.
 const dropPartitionOnX = (
@@ -411,12 +419,7 @@ export const resolveDraw = (
         : anchor
           ? siblingXAxis(statementOf(anchor), anchorX, statementOf(it))
           : { xColumn: it.inferred.xColumn, compatible: false }
-    // Moved to the anchor's column, which was one of its automatic series.
-    const qc =
-      ownX !== it.inferred.xColumn && it !== anchor && !it.hasSavedConfig
-        ? { ...it.qc, yColumns: it.qc.yColumns.filter((y) => y !== ownX) }
-        : it.qc
-    return { ...it, ownX, compatible, qc: dropPartitionOnX(qc, ownX) }
+    return { ...it, ownX, compatible, qc: dropPartitionOnX(it.qc, ownX) }
   })
 
   const tabs: QueryTab[] = []
@@ -445,6 +448,8 @@ export const resolveDraw = (
       single === it.idx && it.hasSavedConfig
         ? it.qc
         : pruneQuery(it.qc, it.r.columns)
+    const yColumns = render.yColumns ?? []
+    const moved = !isAnchor && ownX !== it.inferred.xColumn
     renderQueries.push({
       index: it.idx,
       columns: it.r.columns,
@@ -452,7 +457,7 @@ export const resolveDraw = (
       ...(it.r.count > it.r.dataset.length ? { partial: true } : {}),
       xColumn: ownX,
       type: it.qc.type,
-      yColumns: render.yColumns ?? [],
+      yColumns: moved ? seriesBeside(yColumns, ownX) : yColumns,
       ohlc: resolveOhlc(it.qc, it.r.columns),
       ...(it.qc.type === "candlestick" &&
         render.volume &&

@@ -1,15 +1,15 @@
 import type { DeclareEntry, TimeRange } from "../../../../store/notebook"
 import {
+  absoluteInstant,
   durationTokenToDate,
   parseRelativeToken,
   type RangeEdge,
   type TimeUnit,
 } from "../../TimeRangePicker/utils"
-import { browserTimeZone } from "../../../../utils/timeZone"
 
 const isBound = (value: unknown): value is string =>
   typeof value === "string" &&
-  durationTokenToDate(value, "from") !== "Invalid date"
+  durationTokenToDate(value, "from", "utc") !== "Invalid date"
 
 export const isValidTimeRange = (raw: unknown): raw is TimeRange => {
   if (typeof raw !== "object" || raw === null) return false
@@ -34,7 +34,8 @@ export type TimeShift = {
   unit: TimeShiftUnit
 }
 
-const utcLiteral = (iso: string): string => `'${new Date(iso).toISOString()}'`
+const utcLiteral = (bound: string): string =>
+  `'${absoluteInstant(bound, "utc").toISOString()}'`
 
 const shifted = (expression: string, shift: TimeShift | undefined): string =>
   shift
@@ -62,15 +63,10 @@ const aligned = (
   edge: RangeEdge,
   shift?: TimeShift,
 ) => {
-  const zone = `'${browserTimeZone()}'`
-  const start = `date_trunc('${TRUNC_UNIT[unit]}', to_timezone(${expression}, ${zone}))`
-  const bound = edge === "from" ? start : `dateadd('${unit}', 1, ${start})`
-  // Days and longer follow the calendar of the zone; hours, minutes and
-  // seconds are the same length everywhere.
-  const inZone = shift && !isFiner(shift.unit, "d")
-  const utc = `to_utc(${inZone ? shifted(bound, shift) : bound}, ${zone})`
-  const instant = inZone ? utc : shifted(utc, shift)
-  return edge === "from" ? instant : `dateadd('u', -1, ${instant})`
+  const start = `date_trunc('${TRUNC_UNIT[unit]}', ${expression})`
+  return edge === "from"
+    ? shifted(start, shift)
+    : `dateadd('u', -1, ${shifted(`dateadd('${unit}', 1, ${start})`, shift)})`
 }
 
 const relativeExpression = (

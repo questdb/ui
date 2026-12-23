@@ -87,6 +87,21 @@ export const replaceNotebookGlobals = (
     return nextRevision
   })
 
+// What shows the stored globals. An agent's write waits until each of them has
+// it, so that a run right after uses the new values.
+const readers = new Set<() => Promise<void>>()
+
+export const registerGlobalsReader = (read: () => Promise<void>) => {
+  readers.add(read)
+  return () => {
+    readers.delete(read)
+  }
+}
+
+export const whenGlobalsRead = async (): Promise<void> => {
+  await Promise.all([...readers].map((read) => read()))
+}
+
 /** Writes the globals over whatever is stored. */
 export const saveNotebookGlobals = async (
   variables: NotebookVariable[],

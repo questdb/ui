@@ -29,6 +29,9 @@ import { GlobalVariablesProvider } from "../../../src/scenes/Editor/Notebook/var
 import { CellTimeDialog } from "../../../src/scenes/Editor/Notebook/cells/time/CellTimeDialog"
 import { useNotebookState } from "../../../src/test/notebookState"
 import { expressions } from "../../../src/test/variables"
+import { dispatchTool } from "../../../src/utils/tools/dispatch"
+import { registerNotebookAgentDeps } from "../../../src/utils/notebooks/notebookAIBridge"
+import type { Client } from "../../../src/utils/questdb/client"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 const { updateBuffer } = vi.hoisted(() => ({
@@ -142,6 +145,9 @@ const setup = async (
     questExecution: new QueryExecutionManager(),
     quest: { queryRaw, validateQuery, abort: () => undefined },
   } as unknown as React.ContextType<typeof QuestContext>
+  registerNotebookAgentDeps({
+    getQuest: () => context.quest as unknown as Client,
+  })
   renderWithRedux(
     <QuestContext.Provider value={context}>
       <GlobalVariablesProvider>
@@ -162,9 +168,11 @@ const setup = async (
   await waitFor(() => expect(ran).toBe(cells.length))
   await settle()
   sent = []
+  const stored = async () => (await db.buffers.get(bufferId))?.notebookViewState
   return {
-    storedVariables: async () =>
-      (await db.buffers.get(bufferId))?.notebookViewState?.settings?.variables,
+    validateQuery,
+    stored,
+    storedVariables: async () => (await stored())?.settings?.variables,
   }
 }
 
@@ -344,6 +352,53 @@ it("reads a cell again when its own time range is applied, and when it is cleare
   expect(readAgain()).toEqual([byTime.value])
   expect(variablesSentTo(byTime)).toContain("@timeTo := now()")
 })
+
+it.each([
+  ["the notebook's", "apply_notebook_state"],
+  ["a cell's", "set_cell_time_range"],
+])(
+  "reads a chart again when an agent changes %s time range",
+  async (_, tool) => {
+    // Given a notebook on the last hour, with a chart
+    const hour = { from: "now-1h", to: "now" }
+    const day = { from: "now-1d", to: "now" }
+    const { validateQuery, stored } = await setup(9709, {
+      variables: [venue],
+      timeRange: hour,
+    })
+    act(() => actions.setCellMode(byTime.id, "draw"))
+    await settle()
+    sent = []
+
+    // When an agent picks the last day
+    const reply = await act(() =>
+      dispatchTool(
+        tool,
+        {
+          buffer_id: 9709,
+          time_range: day,
+          ...(tool === "set_cell_time_range"
+            ? { cell_id: byTime.id }
+            : { cells: [{ id: byTime.id, preserve_value: true }] }),
+        },
+        {} as Parameters<typeof dispatchTool>[2],
+        () => undefined,
+        { grantSchemaAccess: true, read: true, write: true },
+        validateQuery,
+      ),
+    )
+    await settle()
+
+    // Then the change is saved, and the chart shows that day
+    expect(reply.is_error).toBeUndefined()
+    expect(readAgain()).toEqual([byTime.value])
+    expect(variablesSentTo(byTime)).toContain(
+      "@timeFrom := dateadd('d', -1, @timeTo)",
+    )
+    if (tool === "apply_notebook_state")
+      expect((await stored())?.settings?.timeRange).toEqual(day)
+  },
+)
 
 it("stores no undefined settings when a chart is drawn in a notebook without variables", async () => {
   // Given a notebook with neither variables nor a time range

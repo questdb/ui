@@ -18,9 +18,13 @@ import type {
 import {
   GlobalsChangedError,
   getNotebookGlobals,
+  registerGlobalsReader,
   replaceNotebookGlobals,
 } from "../../../../../store/notebookGlobals"
-import type { StoredGlobals } from "../../../../../utils/notebooks/notebookVariableOptions"
+import {
+  readStoredGlobals,
+  type StoredGlobals,
+} from "../../../../../utils/notebooks/notebookVariableOptions"
 import { GLOBAL_OPTIONS_OWNER } from "../../../../../store/notebookOptions"
 import { buildDeclareEntries, listOptionsFor } from "../declareEntries"
 import { normalizeVariables } from "../normalizeVariables"
@@ -325,39 +329,49 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     [refetchWithDependents],
   )
 
-  useEffect(() => {
-    if (!loaded) return
-    const revision = stored?.revision ?? 0
-    variablesRef.current = storedVariables
-    revisionRef.current = revision
-    setDefinitions({ variables: storedVariables, revision })
-  }, [loaded, storedVariables, stored?.revision])
+  const receiveStored = useCallback(
+    ({ variables, revision }: StoredGlobals) => {
+      const previous = previousRef.current
+      // The live query can still deliver what came before.
+      if (previous !== null && revision < revisionRef.current) return
+      previousRef.current = variables
+      variablesRef.current = variables
+      revisionRef.current = revision
+      setDefinitions({ variables, revision })
+      if (previous === null) {
+        fetchedRangeRef.current = activeTimeRange()
+        void load().catch(showVariableUpdateError)
+        storedRead.resolve()
+        return
+      }
+      const changed = changedVariableNames(previous, variables)
+      if (changed.length === 0) return
+      void refetchChanged(changed, {
+        refresh: redefinedVariableNames(previous, variables),
+      }).catch(showVariableUpdateError)
+      for (const handle of notebooksRef.current.values())
+        handle.onGlobalsReplaced(changed)
+    },
+    [activeTimeRange, load, refetchChanged, storedRead],
+  )
 
   useEffect(() => {
     if (!loaded) return
-    const previous = previousRef.current
-    previousRef.current = storedVariables
-    if (previous === null) {
-      fetchedRangeRef.current = activeTimeRange()
-      void load().catch(showVariableUpdateError)
-      storedRead.resolve()
-      return
-    }
-    const changed = changedVariableNames(previous, storedVariables)
-    if (changed.length === 0) return
-    void refetchChanged(changed, {
-      refresh: redefinedVariableNames(previous, storedVariables),
-    }).catch(showVariableUpdateError)
-    for (const handle of notebooksRef.current.values())
-      handle.onGlobalsReplaced(changed)
-  }, [
-    loaded,
-    storedVariables,
-    activeTimeRange,
-    load,
-    refetchChanged,
-    storedRead,
-  ])
+    receiveStored({
+      variables: storedVariables,
+      revision: stored?.revision ?? 0,
+    })
+  }, [loaded, storedVariables, stored?.revision, receiveStored])
+
+  // For an agent, which can run a cell before the live query answers.
+  useEffect(
+    () =>
+      registerGlobalsReader(async () => {
+        const current = await readStoredGlobals().catch(() => null)
+        if (current) receiveStored(current)
+      }),
+    [receiveStored],
+  )
 
   const stateValue = useMemo<GlobalVariablesState>(
     () => ({ ...definitions, listOptions, errors }),

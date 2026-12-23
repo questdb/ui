@@ -2349,7 +2349,7 @@
     "surfaces": ["ai", "mcp"],
     "mutatesNotebook": true,
     "createsNotebook": false,
-    "description": "Set or clear a SQL cell's own time range and time shift. They replace @timeFrom, @timeTo and @timeFilter for that cell only; query-list variables keep the notebook range. Rows already on screen stay until the cell refreshes or runs again. Pass null to clear a field. Markdown cells are rejected.",
+    "description": "Set or clear a SQL cell's own time range and time shift. They replace @timeFrom, @timeTo and @timeFilter for that cell only; query-list variables keep the notebook range. A visible cell that uses these variables is read again at once, so do not call run_cell for that; one off screen is read when it is next shown. Pass null to clear a field. Markdown cells are rejected.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2372,7 +2372,7 @@
           },
           "required": ["from", "to"],
           "additionalProperties": false,
-          "description": "Cell time range with the same bounds as the notebook range: relative such as now-15m and now, or absolute ISO timestamps. null inherits the notebook range. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today in the viewer's browser time zone), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit."
+          "description": "Cell time range with the same bounds as the notebook range: relative such as now-15m and now, or absolute ISO timestamps. null inherits the notebook range. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit. Days and other calendar units, and ISO timestamps without a zone, are in UTC, as results are."
         },
         "time_shift": {
           "type": ["string", "null"],
@@ -2734,7 +2734,7 @@
               "type": "string"
             }
           },
-          "description": "Notebook time range, declared to every cell as @timeFrom, @timeTo and @timeFilter (use `WHERE ts IN @timeFilter`). Bounds are ISO timestamps or relative tokens. Null clears the range. To keep it, omit this field or send the current `time_range` from the snapshot again. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today in the viewer's browser time zone), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit.",
+          "description": "Notebook time range, declared to every cell as @timeFrom, @timeTo and @timeFilter (use `WHERE ts IN @timeFilter`). Bounds are ISO timestamps or relative tokens. Null clears the range. To keep it, omit this field or send the current `time_range` from the snapshot again. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit. Days and other calendar units, and ISO timestamps without a zone, are in UTC, as results are.",
           "required": ["from", "to"],
           "additionalProperties": false
         },
@@ -2797,7 +2797,7 @@
                 },
                 "required": ["from", "to"],
                 "additionalProperties": false,
-                "description": "Cell time range overriding the notebook range for this cell only. null clears it; omitted keeps the saved value. Rejected on markdown cells. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today in the viewer's browser time zone), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit."
+                "description": "Cell time range overriding the notebook range for this cell only. null clears it; omitted keeps the saved value. Rejected on markdown cells. Bounds use Grafana relative time: \"now\", \"now-6h\", \"now/d\" (start of today), \"now-1d/d\" (yesterday), \"now/w\", \"now-1M/M\"; units s m h d w M y. A `to` bound with /unit rounds up to the end of that unit. Days and other calendar units, and ISO timestamps without a zone, are in UTC, as results are."
               },
               "time_shift": {
                 "type": ["string", "null"],

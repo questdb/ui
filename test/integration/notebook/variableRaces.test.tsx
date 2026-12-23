@@ -550,6 +550,45 @@ describe("an agent, in an open notebook with a list that failed to load", () => 
   })
 })
 
+it("runs a cell with a global an agent set in the call before", async () => {
+  // Given a notebook that uses a global
+  await putGlobals(expressions({ sym: "'OLD'" }))
+  const variablesSent: string[] = []
+  const { quest } = await mount(
+    9922,
+    {},
+    {
+      cells: [{ id: "c", position: 0, value: "SELECT @sym" }],
+      values: (_sql, variables) => {
+        variablesSent.push(variables)
+        return ["A"]
+      },
+    },
+  )
+  await settle()
+  const call = (name: string, args: object) =>
+    dispatchTool(
+      name,
+      args,
+      {} as Parameters<typeof dispatchTool>[2],
+      () => undefined,
+      { grantSchemaAccess: true, read: true, write: true },
+      quest.validateQuery,
+    )
+
+  // When one reply of the model changes it and runs the cell
+  await act(async () => {
+    await call("apply_global_variables", {
+      expected_revision: 1,
+      variables: [{ name: "sym", value: "'NEW'", authored: true }],
+    })
+    await call("run_cell", { buffer_id: 9922, cell_id: "c" })
+  })
+
+  // Then the cell reads the new value
+  expect(variablesSent).toEqual(["@sym := 'NEW'"])
+})
+
 it("reads a list again for an agent once the notebook is closed", async () => {
   // Given a notebook closed after its list failed to load, on the last values
   const symbols = "SELECT symbol FROM symbols"

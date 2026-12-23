@@ -188,6 +188,29 @@ describe("Notebook variables", () => {
     cy.getGridRow(0).should("contain", "New York")
   })
 
+  it("starts days at UTC midnight, as charts and results show them", () => {
+    // Given a notebook in a browser of any time zone
+    cy.createNotebook()
+
+    // When the user picks today
+    cy.getByDataHook("notebook-time-range").click()
+    cy.getByDataHook("time-range-zone").should("contain", "Times are in UTC")
+    cy.getByDataHook("time-range-preset")
+      .filter((_, preset) => preset.innerText.trim() === "Today")
+      .click()
+    cy.getByDataHook("time-range-picker").should("not.exist")
+
+    // Then the range is the UTC day, on screen and in the query
+    cy.getByDataHook("notebook-time-range").should("contain", "Today (UTC)")
+    cy.runNotebookQuery(
+      "select cast(@timeFrom as string) as starts, cast(@timeTo as string) as ends",
+    )
+    const today = new Date().toISOString().slice(0, 10)
+    cy.getGridRow(0)
+      .should("contain", `${today}T00:00:00.000000Z`)
+      .and("contain", `${today}T23:59:59.999999Z`)
+  })
+
   it("selects cached values, refreshes dependencies, and runs with one completed set of values", () => {
     // Given two independent lists and a query that depends on one selection.
     cy.dropTableIfExists("variable_offsets")

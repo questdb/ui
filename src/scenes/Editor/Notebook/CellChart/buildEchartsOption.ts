@@ -281,8 +281,10 @@ const rowsByX = (dataset: Dataset, rows: number[], xIdx: number): number[] => {
 
 const compareNumbers = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0)
 
-// Points the chart adds to hold a step's last level: they are not rows.
-const heldPoints = new WeakSet<object>()
+// A point the chart adds to hold a step's last level: it is not a row, so it
+// has no reading to show. ECharts copies the option, so the point says it.
+const isHeldPoint = (point: unknown): boolean =>
+  typeof point === "object" && point !== null && "held" in point
 
 // A step line holds each value until the next point's x, so the last point of
 // every non-null run has zero width. Give it one more interval to hold.
@@ -302,13 +304,12 @@ const holdStepRunEnds = (points: unknown[]): unknown[] => {
     const endsRun =
       typeof x === "number" && y != null && coordinates[i + 1]?.[1] == null
     if (!endsRun) return [point]
-    const held = pickedPoint(
-      [x + interval, y],
-      pickOfItem(point),
-      readingOf(point),
-    )
-    heldPoints.add(held as object)
-    return [point, held]
+    const value = [x + interval, y]
+    const held = pickedPoint(value, pickOfItem(point), readingOf(point))
+    return [
+      point,
+      { ...(Array.isArray(held) ? { value } : (held as object)), held: true },
+    ]
   })
 }
 
@@ -351,8 +352,7 @@ const drawsPresetMark = (
   queryType: ChartType,
   mode?: XMode,
 ): boolean => {
-  if (typeof item === "object" && item !== null && heldPoints.has(item))
-    return false
+  if (isHeldPoint(item)) return false
   const value = pointValue(item)
   switch (seriesType) {
     case "pie":
@@ -500,6 +500,15 @@ type AxisTooltipDatum = {
   marker?: string
   axisValueLabel?: string
 }
+
+// A value without a format, as ECharts' own tooltip writes it: every digit,
+// with thousands separators.
+const plainReading = (value: unknown): string =>
+  typeof value === "number"
+    ? String(value).replace(/^-?\d+/, (whole) =>
+        whole.replace(/\B(?=(?:\d{3})+$)/g, ","),
+      )
+    : formatValue(value, undefined)
 
 // A point's tooltip: each of its values in its own column's format.
 const pointTooltip =
@@ -2405,6 +2414,7 @@ const buildPresetOption = (
 
   const axisReadings: ((datum: AxisTooltipDatum) => string)[] = []
   let exactAxisTooltip = false
+  let hasHeldPoints = false
   // Series named after a column take that column's format in the tooltip;
   // an axis whose series all share one format labels with it.
   const axisFormats: (ColumnFormat | undefined)[][] = [[], []]
@@ -2459,6 +2469,7 @@ const buildPresetOption = (
       else if (format) s.tooltip = { valueFormatter: valueFormatterFor(format) }
     }
     if (tooltip.trigger === "axis") {
+      hasHeldPoints ||= data.some(isHeldPoint)
       exactAxisTooltip ||=
         context.notebook === true &&
         data.some(
@@ -2486,7 +2497,7 @@ const buildPresetOption = (
           return `${label}<br/>${lines.join("<br/>")}`
         }
         const v: unknown = Array.isArray(value) ? value[1] : value
-        return `${label} <b>${escapeHtml(valueFormatter?.(v, datum.dataIndex) ?? formatValue(v, format))}</b>`
+        return `${label} <b>${escapeHtml(valueFormatter?.(v, datum.dataIndex) ?? plainReading(v))}</b>`
       })
     }
   }
@@ -2534,12 +2545,14 @@ const buildPresetOption = (
     })
   }
   // ECharts' multi-dimension tooltip blocks do not supply a raw index to
-  // valueFormatter. Only exact multi-role series need the axis formatter.
-  if (exactAxisTooltip || paned)
+  // valueFormatter. Only exact multi-role series need the axis formatter, and
+  // charts with points that are no rows.
+  if (exactAxisTooltip || paned || hasHeldPoints)
     tooltip.formatter = (params: unknown) => {
       const entries = (
-        Array.isArray(params) ? params : [params]
-      ) as AxisTooltipDatum[]
+        (Array.isArray(params) ? params : [params]) as AxisTooltipDatum[]
+      ).filter(({ data }) => !isHeldPoint(data))
+      if (entries.length === 0) return ""
       return [
         escapeHtml(
           displayReading(

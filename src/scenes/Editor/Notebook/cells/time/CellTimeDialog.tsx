@@ -11,12 +11,11 @@ import {
   Overlay,
   Text,
 } from "../../../../../components"
-import { World } from "../../../../../components/icons"
 import { trackEvent } from "../../../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../../../modules/ConsoleEventTracker/events"
 import type { NotebookCell } from "../../../../../store/notebook"
-import { getLocalGMTOffset, getLocalTimeZone } from "../../../../../utils"
 import { DateBoundField } from "../../../TimeRangePicker/DateBoundField"
+import { RangeZoneNote } from "../../../TimeRangePicker/RangeZoneNote"
 import {
   useNotebookActions,
   useNotebookVariablesState,
@@ -224,6 +223,7 @@ export const CellTimeDialog = ({ cell, onClose }: Props) => {
     max: new Date(),
     dateFrom: draft.dateFrom,
     dateTo: draft.dateTo,
+    zone: "utc" as const,
   }
 
   const save = (next: CellTime) => {
@@ -336,12 +336,7 @@ export const CellTimeDialog = ({ cell, onClose }: Props) => {
               <RangePresets />
             </Body>
             <Footer>
-              <FooterGroup>
-                <World size="14px" />
-                <Text color="contentPrimary" size="sm">
-                  {getLocalTimeZone()} ({getLocalGMTOffset()})
-                </Text>
-              </FooterGroup>
+              <RangeZoneNote zone="utc" />
               <FooterGroup>
                 {hasCellTime(cell) && (
                   <Button

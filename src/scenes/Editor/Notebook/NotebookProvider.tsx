@@ -14,6 +14,7 @@ import React, {
   useState,
 } from "react"
 import { useDispatch } from "react-redux"
+import { Dexie } from "dexie"
 import { toast } from "../../../components/Toast"
 import { Text } from "../../../components"
 import { actions as storeActions } from "../../../store"
@@ -979,9 +980,13 @@ export const NotebookProvider: React.FC<{
       }
       // Sync refs so a second transition in the same tick composes on top of
       // this one (cells is kept current by the store's setters).
-      const valuesChanged =
-        parts.settings.variables !== settingsRef.current.variables ||
-        !sameTimeRange(parts.settings.timeRange, settingsRef.current.timeRange)
+      const variablesChanged =
+        parts.settings.variables !== settingsRef.current.variables
+      const timeChanged =
+        !sameTimeRange(
+          parts.settings.timeRange,
+          settingsRef.current.timeRange,
+        ) || !sameCellTimes(cellsBefore, parts.cells)
       settingsRef.current = parts.settings
       maximizedCellIdRef.current = parts.maximizedCellId
       focusedCellIdRef.current = parts.focusedCellId
@@ -998,9 +1003,14 @@ export const NotebookProvider: React.FC<{
       }
       store.hydrateCells(() => parts.cells)
       setSettingsState(parts.settings)
-      // Fetched list values are adopted later, which notifies the engine again.
-      if (valuesChanged || !sameCellTimes(cellsBefore, parts.cells))
-        cellRefreshEngineRef.current?.variablesChanged(true)
+      // Rows stay on screen when variables change, but not under another time
+      // range, which is on screen too. Fetched list values are adopted later,
+      // which notifies the engine again. An agent's change gets here inside
+      // the transaction that saves it, which the reads must not join.
+      if (variablesChanged || timeChanged)
+        Dexie.ignoreTransaction(() =>
+          cellRefreshEngineRef.current?.variablesChanged(!timeChanged),
+        )
       setMaximizedCellIdState(parts.maximizedCellId)
       setFocusedCellState(parts.focusedCellId)
       setNotebookModeState(parts.notebookMode)

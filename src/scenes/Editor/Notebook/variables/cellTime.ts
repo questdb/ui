@@ -81,7 +81,12 @@ export const describeCellTime = (
 ): string | null => {
   const parts = [
     cell.timeRange
-      ? durationToHumanReadable(cell.timeRange.from, cell.timeRange.to, presets)
+      ? durationToHumanReadable(
+          cell.timeRange.from,
+          cell.timeRange.to,
+          presets,
+          "utc",
+        )
       : null,
     cell.timeShift ?? null,
   ].filter((part): part is string => part !== null)

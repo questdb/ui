@@ -199,7 +199,7 @@ describe("describeCellTime", () => {
 
     // When / Then
     expect(describeCellTime(cell, TIME_PRESETS)).toBe(
-      "2025-01-01 00:00:00 - 2025-01-02 00:00:00",
+      "2025-01-01 00:00:00 - 2025-01-02 00:00:00 (UTC)",
     )
   })
 })
