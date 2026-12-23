@@ -490,16 +490,6 @@ export const dispatchApplyNotebookState = async (
         `cells[${idx}].time_shift: ${TIME_SHIFT_ERROR}`,
       )
     }
-    if (
-      c.type === "markdown" &&
-      (c.time_range != null ||
-        c.time_shift != null ||
-        c.show_time_range != null)
-    ) {
-      return validationErrorResult(
-        `cells[${idx}] is markdown; time_range, time_shift and show_time_range must be null.`,
-      )
-    }
     const hasValue = typeof c.value === "string"
     const preserves = c.preserve_value === true
     if (preserves === hasValue) {
@@ -797,6 +787,19 @@ export const dispatchApplyNotebookState = async (
       cells: request.cells.map((cell, index) => {
         const wire = cells[index]
         const live = cell.id ? byId.get(cell.id) : undefined
+        // A null type keeps the existing cell kind. Check the original wire
+        // fields before applying defaults (including show_time_range:false).
+        if (
+          (wire.type ?? live?.type) === "markdown" &&
+          (wire.time_range != null ||
+            wire.time_shift != null ||
+            wire.show_time_range != null)
+        ) {
+          throw new NotebookToolError(
+            "validation",
+            `cells[${index}] is markdown; time_range, time_shift and show_time_range must be null.`,
+          )
+        }
         const next = { ...cell }
         if (
           next.chartConfig &&

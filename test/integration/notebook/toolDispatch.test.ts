@@ -2117,6 +2117,42 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
   })
 
+  it.each([
+    { time_range: { from: "now-1h", to: "now" } },
+    { time_shift: "-1d" },
+    { show_time_range: false },
+  ])(
+    "rejects %o atomically when preserving a markdown cell's type",
+    async (time) => {
+      // Given
+      const { state } = mountLive(1, [
+        cell("c", "SELECT 1"),
+        cell("m", "# Notes", { type: "markdown" }),
+      ])
+
+      // When
+      const result = await dispatchTool(
+        "apply_notebook_state",
+        {
+          buffer_id: 1,
+          cells: [
+            { id: "c", value: "SELECT 2" },
+            { id: "m", preserve_value: true, type: null, ...time },
+          ],
+        },
+        makeClient(),
+        noopStatus,
+        ALL_GRANTED,
+        dqlValidator,
+      )
+
+      // Then
+      expect(result.is_error).toBe(true)
+      expect(result.content).toContain("markdown")
+      expect(cellById(state, "c")?.value).toBe("SELECT 1")
+    },
+  )
+
   it("apply_notebook_state rejects time fields on a markdown cell and a bad shift", async () => {
     // Given
     mountLive(1, [cell("c")])
