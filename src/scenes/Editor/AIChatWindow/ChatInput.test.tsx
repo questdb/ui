@@ -16,7 +16,10 @@ import type {
   LocalAgentSnapshot,
 } from "../../../utils/localAgent/localAgentChannel"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
+import type { EffortControl } from "./ComposerControls/modelOptions"
 import { ChatInput, type ChatQueue } from "./ChatInput"
+
+let composerEffort: EffortControl | null = null
 
 vi.mock("react-redux", () => ({ useSelector: () => [] }))
 vi.mock("../../../providers/AIStatusProvider", async (importOriginal) => ({
@@ -28,7 +31,7 @@ vi.mock("../../../providers/AIStatusProvider", async (importOriginal) => ({
 vi.mock("./ComposerControls", () => ({ ComposerControls: () => null }))
 vi.mock("./ComposerControls/useComposerModel", () => ({
   useComposerModel: () => ({
-    effort: null,
+    effort: composerEffort,
     usesAgent: useAIStatus().currentModel === LOCAL_AGENT_MODEL,
   }),
 }))
@@ -68,7 +71,10 @@ const fakeChannel = (
   } as unknown as LocalAgentChannel
 }
 
-const renderInput = (initial: LocalAgentChannel | null = null) => {
+const renderInput = (
+  initial: LocalAgentChannel | null = null,
+  onCommandNote?: React.ComponentProps<typeof ChatInput>["onCommandNote"],
+) => {
   let submitted: ChatQueue = {}
   const Input = ({
     channel,
@@ -93,6 +99,7 @@ const renderInput = (initial: LocalAgentChannel | null = null) => {
             setQueueState(next)
             return true
           }}
+          onCommandNote={onCommandNote}
           onContextClick={vi.fn()}
         />
       </LocalAgentContext.Provider>
@@ -176,6 +183,7 @@ it("cannot send now, or add to, a queued image an API model does not read", asyn
 beforeEach(() => {
   // jsdom has no list scrolling; only exercise composer behavior.
   Element.prototype.scrollIntoView = vi.fn()
+  composerEffort = null
 })
 
 it("joins messages sent during a reply into the queued one, text and images in order", async () => {
@@ -771,3 +779,61 @@ it("clears the composer on conversation change and discards a late attachment re
   await userEvent.keyboard("{Enter}")
   expect(view.submitted("c2")).toMatchObject({ text: "New draft", images: [] })
 })
+
+it("prevents navigation and shows an alert when a non-image file is dropped", async () => {
+  // Given an image-capable agent and a non-image file drop
+  configure(null, LOCAL_AGENT_MODEL)
+  renderInput(fakeChannel("agent"))
+  const textarea = getHook("chat-input-textarea")
+  const sqlFile = new File(["SELECT 1"], "query.sql", { type: "text/plain" })
+
+  // When a non-image file (or an empty Files drag) is dropped on the composer
+  const emptyFilesNotPrevented = fireEvent.drop(textarea, {
+    dataTransfer: { types: ["Files"], files: [], items: [] },
+  })
+  const nonImageNotPrevented = fireEvent.drop(textarea, {
+    dataTransfer: {
+      types: ["Files"],
+      files: [sqlFile],
+      items: [{ kind: "file", type: sqlFile.type, getAsFile: () => sqlFile }],
+    },
+  })
+
+  // Then both drops are cancelled and the unsupported-file alert appears
+  expect(emptyFilesNotPrevented).toBe(false)
+  expect(nonImageNotPrevented).toBe(false)
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Attach PNG, JPEG, GIF or WebP images.",
+  )
+})
+
+it.each(["model", "effort"] as const)(
+  "dismisses the slash menu and avoids stacking errors when /%s is chosen while streaming",
+  async (command) => {
+    // Given an active reply and a model with an effort setting
+    configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
+    composerEffort = {
+      current: "default",
+      choices: [{ value: "default", label: "Default" }],
+    }
+    const onCommandNote = vi.fn()
+    const view = renderInput(fakeChannel("agent"), onCommandNote)
+    const input = getHook("chat-input-textarea")
+
+    // When the user activates the command from the slash menu and hits Enter again
+    await userEvent.type(input, `/${command.slice(0, 2)}`)
+    expect(getHook("chat-command-menu")).toBeVisible()
+    await userEvent.keyboard("{Enter}{Enter}")
+
+    // Then the menu closes so the single error note is visible and nothing is queued
+    expect(queryHook("chat-command-menu")).not.toBeInTheDocument()
+    expect(input).toHaveValue("")
+    expect(onCommandNote).toHaveBeenCalledTimes(1)
+    expect(onCommandNote).toHaveBeenCalledWith({
+      command: `/${command}`,
+      text: `Wait for the answer to finish to change the ${command}.`,
+      error: true,
+    })
+    expect(view.submitted()).toBeUndefined()
+  },
+)

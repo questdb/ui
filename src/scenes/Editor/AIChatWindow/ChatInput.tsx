@@ -445,6 +445,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const clearInput = () => {
       setInput("")
+      setDismissedAt(null)
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto"
       }
@@ -509,6 +510,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         noteError(
           `Wait for the answer to finish to change the ${command.name}.`,
         )
+        if (!args) clearInput()
         return true
       }
       const picker = command.name === "effort" ? "effort" : "model"
@@ -645,7 +647,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           MAX_IMAGES - attachments.length,
         )
         if (!mounted.current) return
-        setAttachments((current) => [...current, ...images])
+        if (images.length > 0) {
+          setAttachments((current) => [...current, ...images])
+        }
         setAttachError(error)
       } catch {
         if (mounted.current)
@@ -664,6 +668,18 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
           const file = item.getAsFile()
           return file ? [file] : []
         })
+    const hasDraggedFiles = (dataTransfer: DataTransfer) =>
+      Array.from(dataTransfer.types ?? []).includes("Files")
+    const droppedFilesOf = (dataTransfer: DataTransfer) => {
+      const fromFiles = Array.from(dataTransfer.files ?? [])
+      if (fromFiles.length > 0) return fromFiles
+      return Array.from(dataTransfer.items ?? [])
+        .filter((item) => item.kind === "file")
+        .flatMap((item) => {
+          const file = item.getAsFile()
+          return file ? [file] : []
+        })
+    }
 
     // A command picked from the menu runs as it is; an agent's goes to the
     // agent as the message.
@@ -944,11 +960,11 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
             )}
             <ComposerField
               onDragOver={(event) => {
-                if (event.dataTransfer.types.includes("Files"))
-                  event.preventDefault()
+                if (hasDraggedFiles(event.dataTransfer)) event.preventDefault()
               }}
               onDrop={(event) => {
-                const files = imageFilesOf(event.dataTransfer.items)
+                if (hasDraggedFiles(event.dataTransfer)) event.preventDefault()
+                const files = droppedFilesOf(event.dataTransfer)
                 if (files.length === 0) return
                 event.preventDefault()
                 void attach(files)
