@@ -73,6 +73,7 @@ import {
   validateVariableShape,
 } from "../../scenes/Editor/Notebook/declareUtils"
 import { normalizeVariables } from "../../scenes/Editor/Notebook/variables/normalizeVariables"
+import { blockingErrors } from "../../scenes/Editor/Notebook/variables/prepareVariables"
 import { getNotebookGlobals } from "../../store/notebookGlobals"
 import { PROBLEM_MESSAGES } from "../../scenes/Editor/Notebook/variables/variableDrafts"
 import { variableToDeclareEntry } from "../../scenes/Editor/Notebook/variables/declareEntries"
@@ -273,9 +274,9 @@ const invalidWrittenVariable = (
 ): { name: string; error: string } | null => {
   const written = writtenNames(writes, saved)
   const failed = new Set(
-    [...Object.keys(global.errors), ...Object.keys(notebook.errors)].map(
-      (name) => name.toLowerCase(),
-    ),
+    [global, notebook]
+      .flatMap((prepared) => Object.keys(blockingErrors(prepared)))
+      .map((name) => name.toLowerCase()),
   )
   const variable = (notebook.settings.variables ?? []).find(
     (candidate) =>
@@ -812,11 +813,14 @@ export const dispatchApplyNotebookState = async (
         if (wire.show_time_range === undefined)
           next.showTimeRange = live?.showTimeRange
         if (next.chartConfig)
-          next.chartConfig = withSavedVolumes(
-            next.chartConfig,
-            wire.chart_config?.queries,
-            live?.chartConfig,
-          )
+          next.chartConfig = {
+            ...next.chartConfig,
+            queries: withSavedVolumes(
+              next.chartConfig.queries,
+              wire.chart_config?.queries,
+              live?.chartConfig,
+            ),
+          }
         const visualProblem = footprintCandleAuthoringProblem(
           next.chartConfig?.visual,
           live?.chartConfig?.visual,

@@ -16,7 +16,6 @@ import type {
   ListVariable,
   VariableOption,
 } from "../../../../../store/notebook"
-import { MAX_OPTIONS } from "../options/normalizeQueryOptions"
 import type { VariableOptionsState } from "../useVariableOptions"
 import {
   sameSelection,
@@ -71,8 +70,10 @@ type SelectionDraft = { base: ListSelection; selection: ListSelection }
 const summarize = (
   selected: ListSelection,
   options: VariableOption[],
+  cutsAll: boolean,
 ): string => {
-  if (selected === "all") return "All"
+  if (selected === "all")
+    return cutsAll ? `All (first ${options.length.toLocaleString()})` : "All"
   if (selected.length === 0) return "None selected"
   if (selected.length <= 2) return selected.map((o) => o.label).join(", ")
   return `${selected.length} of ${options.length}`
@@ -81,16 +82,13 @@ const summarize = (
 const describeStatus = (status: VariableOptionsState): string => {
   if (status.status === "loading") return "Loading values..."
   if (status.status === "error") return status.error ?? "Could not load values"
-  const count = `${status.options.length.toLocaleString()} value${
+  const count = `${status.truncated ? "First " : ""}${status.options.length.toLocaleString()} value${
     status.options.length === 1 ? "" : "s"
   }`
-  const truncated = status.truncated
-    ? `, first ${MAX_OPTIONS.toLocaleString()}`
-    : ""
   const when = status.fetchedAt
     ? `, ${formatDistanceToNow(status.fetchedAt, { addSuffix: true })}`
     : ""
-  return `${count}${truncated}${when}`
+  return `${count}${when}`
 }
 
 const matches = (option: VariableOption, query: string): boolean =>
@@ -191,7 +189,11 @@ export const ListPicker = ({
       />
       <RadixPopover.Trigger asChild>
         <Trigger
-          label={summarize(current, listed)}
+          label={summarize(
+            current,
+            listed,
+            variable.all.mode === "list" && status?.truncated === true,
+          )}
           leadingIcon={
             status?.status === "error" ? (
               <ErrorMark>

@@ -27,7 +27,7 @@ import {
   clickSourcesOf,
   resolveDraw,
   successResults,
-  sharesXAxis,
+  siblingXAxis,
   xRoleOf,
   type QueryTab,
 } from "../DrawCanvas/drawCanvasUtils"
@@ -306,14 +306,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   const single = standalone ?? (ownType ? anchorIndex : undefined)
   const tabAt = (index: number) => tabs.find((t) => t.index === index)
   const anchorKind = xRoleOf(anchorTab?.columns ?? [], draft.chart.xColumn)
-  const overlayTabs = tabs.map((t) => ({
-    ...t,
-    compatible:
-      t.index === anchorIndex ||
-      (draft.chart.queries[t.index]?.type === "events"
-        ? anchorKind === "temporal"
-        : sharesXAxis(anchorKind, xRoleOf(t.columns, t.xColumn))),
-  }))
+  const overlayTabs = tabs.map((t) => {
+    if (t.index === anchorIndex) return { ...t, compatible: true }
+    if (!anchorTab || draft.chart.queries[t.index]?.type === "events")
+      return { ...t, compatible: anchorKind === "temporal" }
+    return { ...t, ...siblingXAxis(anchorTab, draft.chart.xColumn, t) }
+  })
   const fieldTabs =
     single !== undefined
       ? tabs

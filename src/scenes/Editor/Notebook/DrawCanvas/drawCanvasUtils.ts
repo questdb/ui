@@ -15,7 +15,6 @@ import {
   ROLE_COLUMNS,
   ROLE_FIELD,
   isRoleChartType,
-  type ColumnRole,
   type ChartConfig,
   type QueryChart,
 } from "../CellChart/chartTypes"
@@ -206,7 +205,8 @@ export type QueryTab = {
   label: string
   query: string
   columns: ColumnDefinition[]
-  xColumn: string | null
+  xColumn: string | null // the column it is drawn at
+  inferredX: string | null
   compatible: boolean
   inferredChart: QueryChart
 }
@@ -223,8 +223,40 @@ export const xRoleOf = (columns: ColumnDefinition[], name: string | null) => {
   return col ? chartAxisRole(col) : "other"
 }
 
-export const sharesXAxis = (anchor: ColumnRole, role: ColumnRole): boolean =>
-  anchor !== "other" && role === anchor
+type Statement = { columns: ColumnDefinition[]; inferredX: string | null }
+
+/**
+ * The x column of a statement drawn next to the anchor, and whether the two
+ * share an axis. Timestamps and categories pair up whatever their columns are
+ * called. Numbers mean the same only under one name, so a column chosen for the
+ * anchor leaves out the statements that do not return it.
+ */
+export const siblingXAxis = (
+  anchor: Statement,
+  anchorX: string | null,
+  { columns, inferredX }: Statement,
+): { xColumn: string | null; compatible: boolean } => {
+  const role = xRoleOf(anchor.columns, anchorX)
+  if (role === "other") return { xColumn: inferredX, compatible: false }
+  const chosen = anchorX !== anchor.inferredX
+  // A number needs another one to draw against it.
+  const drawable =
+    role !== "numeric" ||
+    columns.some(
+      ({ name }) => name !== anchorX && xRoleOf(columns, name) === "numeric",
+    )
+  if (
+    (chosen || role === "numeric") &&
+    drawable &&
+    xRoleOf(columns, anchorX) === role
+  )
+    return { xColumn: anchorX, compatible: true }
+  return {
+    xColumn: inferredX,
+    compatible:
+      xRoleOf(columns, inferredX) === role && !(chosen && role === "numeric"),
+  }
+}
 
 export const resolveOhlc = (
   qc: QueryChart,
@@ -367,20 +399,31 @@ export const resolveDraw = (
       : seriesItems.find((it) => it.idx === single)
   const savedX = config?.xColumn
   const anchorX = savedX ?? anchor?.inferred.xColumn ?? null
-  const anchorRole = anchor ? xRoleOf(anchor.r.columns, anchorX) : "other"
+  const statementOf = (it: (typeof items)[number]): Statement => ({
+    columns: it.r.columns,
+    inferredX: it.inferred.xColumn,
+  })
 
   const placedItems = seriesItems.map((it) => {
-    const ownX = it === anchor ? anchorX : it.inferred.xColumn
-    return { ...it, ownX, qc: dropPartitionOnX(it.qc, ownX) }
+    const { xColumn: ownX, compatible } =
+      it === anchor
+        ? { xColumn: anchorX, compatible: true }
+        : anchor
+          ? siblingXAxis(statementOf(anchor), anchorX, statementOf(it))
+          : { xColumn: it.inferred.xColumn, compatible: false }
+    // Moved to the anchor's column, which was one of its automatic series.
+    const qc =
+      ownX !== it.inferred.xColumn && it !== anchor && !it.hasSavedConfig
+        ? { ...it.qc, yColumns: it.qc.yColumns.filter((y) => y !== ownX) }
+        : it.qc
+    return { ...it, ownX, compatible, qc: dropPartitionOnX(qc, ownX) }
   })
 
   const tabs: QueryTab[] = []
   const renderQueries: ResolvedQuery[] = []
   placedItems.forEach((it) => {
     const isAnchor = it.idx === anchor?.idx
-    const { ownX } = it
-    const role = xRoleOf(it.r.columns, ownX)
-    const compatible = isAnchor || sharesXAxis(anchorRole, role)
+    const { ownX, compatible } = it
     const enabled = !guideOnly(it.idx) && (isAnchor || it.qc.enabled !== false)
     if (it.idx >= 0) {
       tabs.push({
@@ -389,6 +432,7 @@ export const resolveDraw = (
         query: it.r.query,
         columns: it.r.columns,
         xColumn: ownX,
+        inferredX: it.inferred.xColumn,
         compatible,
         inferredChart: it.inferred.chart,
       })
@@ -437,6 +481,7 @@ export const resolveDraw = (
       query: it.r.query,
       columns: it.r.columns,
       xColumn: it.inferred.xColumn,
+      inferredX: it.inferred.xColumn,
       compatible: true,
       inferredChart: it.inferred.chart,
     })

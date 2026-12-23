@@ -29,6 +29,8 @@ export type FetchedVariableOptions = {
   warnings: string[]
   fetchedAt: number
   context?: string
+  // The last fetch failed: these are the values from before it.
+  stale?: boolean
 }
 
 export type PrefetchedVariableOptions = Record<string, FetchedVariableOptions>

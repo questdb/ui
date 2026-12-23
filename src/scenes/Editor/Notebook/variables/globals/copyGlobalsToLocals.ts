@@ -1,3 +1,4 @@
+import { bufferStore } from "../../../../../store/buffers"
 import { db } from "../../../../../store/db"
 import type { NotebookVariable } from "../../../../../store/notebook"
 import {
@@ -24,7 +25,7 @@ export const copyGlobalsToLocals = (
         (variable) => !localNames.has(variable.name.toLowerCase()),
       )
       if (copied.length === 0) continue
-      await db.buffers.update(id, {
+      await bufferStore.update(id, {
         notebookViewState: {
           ...notebookViewState,
           settings: {

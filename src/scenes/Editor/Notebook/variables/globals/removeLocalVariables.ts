@@ -1,3 +1,4 @@
+import { bufferStore } from "../../../../../store/buffers"
 import { db } from "../../../../../store/db"
 import {
   deleteStoredOptions,
@@ -21,7 +22,7 @@ export const removeLocalVariables = (
         removedNames.has(variable.name.toLowerCase()),
       )
       if (removed.length === 0) continue
-      await db.buffers.update(id, {
+      await bufferStore.update(id, {
         notebookViewState: {
           ...notebookViewState,
           settings: {

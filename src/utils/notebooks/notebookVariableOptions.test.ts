@@ -11,7 +11,7 @@ import {
 import { variableOptionsContext } from "../../scenes/Editor/Notebook/variables/options/fetchVariableOptions"
 import type { Client } from "../questdb/client"
 import { TIME_VARIABLE_NAMES } from "../../scenes/Editor/Notebook/variables/timeRange"
-import type { VariableErrors } from "../../scenes/Editor/Notebook/variables/prepareVariables"
+import type { VariableFailures } from "../../scenes/Editor/Notebook/variables/prepareVariables"
 import {
   prepareNotebookVariables,
   resolveHeadlessDeclareEntries,
@@ -310,8 +310,11 @@ describe("prepareNotebookVariables", () => {
         signal: new AbortController().signal,
         force: new Set(TIME_VARIABLE_NAMES.map((name) => name.toLowerCase())),
         validateAll: false,
-        previousErrors: (owner): VariableErrors =>
-          owner === GLOBAL_OPTIONS_OWNER ? {} : { limit: "table missing" },
+        previousErrors: (owner): VariableFailures => ({
+          errors:
+            owner === GLOBAL_OPTIONS_OWNER ? {} : { limit: "table missing" },
+          stale: [],
+        }),
       },
       BUFFER_ID,
       {
@@ -344,10 +347,13 @@ describe("prepareNotebookVariables", () => {
       ],
     }
     const { quest, sent } = makeQuest([symbolRows(["LSE"])])
-    const previousErrors = (owner: string): VariableErrors =>
-      owner === GLOBAL_OPTIONS_OWNER
-        ? { venue: "table missing" }
-        : { first: "Cannot validate because @venue failed." }
+    const previousErrors = (owner: string): VariableFailures => ({
+      errors:
+        owner === GLOBAL_OPTIONS_OWNER
+          ? { venue: "table missing" }
+          : { first: "Cannot validate because @venue failed." },
+      stale: [],
+    })
 
     // When the time range moves and the global query succeeds
     const prepared = await prepareNotebookVariables(

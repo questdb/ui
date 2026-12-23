@@ -734,6 +734,49 @@ describe("dispatchTool — notebook tools (happy path)", () => {
     })
   })
 
+  it.each([
+    ["keeps the volume pane a client does not know and leaves out", {}, "v"],
+    ["removes the volume pane written as null", { volume: null }, undefined],
+  ])("set_cell_chart_config %s", async (_, volume, expected) => {
+    // Given a candlestick chart with a volume pane
+    const ohlc = { open: "o", high: "h", low: "l", close: "c" }
+    const { state } = mountLive(1, [
+      {
+        ...cell("c", "SELECT * FROM candles"),
+        chartConfig: {
+          xColumn: "ts",
+          queries: [{ type: "candlestick", yColumns: [], ohlc, volume: "v" }],
+        },
+      },
+    ])
+    // When the agent renames the series
+    const result = await dispatchTool(
+      "set_cell_chart_config",
+      {
+        buffer_id: 1,
+        cell_id: "c",
+        queries: [
+          {
+            type: "candlestick",
+            y_columns: [],
+            ohlc,
+            name: "Price",
+            ...volume,
+          },
+        ],
+      },
+      makeClient(),
+      noopStatus,
+      ALL_GRANTED,
+      dqlValidator,
+    )
+    // Then
+    expect(result.is_error).toBeUndefined()
+    const [query] = cellById(state, "c")?.chartConfig?.queries ?? []
+    expect(query?.name).toBe("Price")
+    expect(query?.volume).toBe(expected)
+  })
+
   it("set_cell_chart_config rejects when the user edits during its cell read", async () => {
     // Given a chart update that must read the current statement count
     const { state } = mountLive(1, [cell("c", "SELECT 1")])

@@ -307,13 +307,22 @@ export const VariablesDialog: React.FC = () => {
     signalUserEdit(bufferId)
   }
 
+  // An aborted Apply can settle after the dialog has opened again, so nothing
+  // of it is left for the new session to find.
+  const cancelApply = () => {
+    prefetchAbortRef.current?.abort()
+    prefetchAbortRef.current = null
+    applyingDraftsRef.current = null
+    setProgress(null)
+  }
+
   const handleOpenChange = (next: boolean) => {
     if (committingRef.current) return
     if (next) {
       void trackEvent(ConsoleEvent.NOTEBOOK_VARIABLES_OPEN)
       openWith()
     } else {
-      prefetchAbortRef.current?.abort()
+      cancelApply()
     }
     setOpen(next)
   }
@@ -436,6 +445,7 @@ export const VariablesDialog: React.FC = () => {
       baseline,
       signal,
       (step) => {
+        if (signal.aborted) return
         committingRef.current = step.kind === "committing"
         setProgress(stepMessage(step))
       },
@@ -478,14 +488,13 @@ export const VariablesDialog: React.FC = () => {
     try {
       await task(controller.signal)
     } catch (error) {
+      if (controller.signal.aborted) return
       if (
         error instanceof GlobalsChangedError ||
         error instanceof VariablesUpdatedError
       ) {
         setConflictDetected(true)
         setApplyError(VARIABLES_UPDATED_MESSAGE)
-      } else if (controller.signal.aborted) {
-        return
       } else if (error instanceof VariablesRejectedError) {
         showRejected(error.rejected)
       } else {

@@ -176,12 +176,11 @@ export const mapValueAxis = (axis: ToolValueAxis): ValueAxisConfig => {
 // A client that does not know the volume field leaves it out: keep the saved
 // volume pane of a candlestick query that still draws the same prices.
 export const withSavedVolumes = (
-  config: ChartConfig,
+  queries: ChartConfig["queries"],
   wires: (ToolQueryChart | null)[] | null | undefined,
   saved: ChartConfig | undefined,
-): ChartConfig => ({
-  ...config,
-  queries: config.queries.map((query, index) => {
+): ChartConfig["queries"] =>
+  queries.map((query, index) => {
     const wire = wires?.[index]
     const before = saved?.queries?.[index]
     const keeps =
@@ -191,5 +190,4 @@ export const withSavedVolumes = (
       before.type === "candlestick" &&
       JSON.stringify(query.ohlc) === JSON.stringify(before.ohlc)
     return keeps ? { ...query, volume: before.volume } : query
-  }),
-})
+  })

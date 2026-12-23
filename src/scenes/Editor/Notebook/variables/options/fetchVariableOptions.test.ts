@@ -69,6 +69,85 @@ describe("fetchVariableOptions", () => {
     })
   })
 
+  describe("when the query returns more rows than a list holds", () => {
+    const query = "SELECT symbol FROM fx_trades"
+    const repeated = Array.from({ length: 10_001 }, (_, i) => [
+      i % 2 ? "EURUSD" : "GBPUSD",
+    ])
+    const fetchWith = async (distinct: unknown, dataset = repeated) => {
+      const sent: string[] = []
+      const quest = {
+        ...makeQuest(null),
+        queryRaw: (sql: string) => {
+          sent.push(sql)
+          const response =
+            sql === query
+              ? {
+                  type: "dql",
+                  columns: [{ name: "symbol", type: "SYMBOL" }],
+                  dataset,
+                  count: dataset.length,
+                }
+              : distinct
+          return { promise: Promise.resolve(response), queryId: "q" }
+        },
+      } as unknown as Client
+      const result = await fetchVariableOptions(
+        quest,
+        { ...pairList, source: { type: "query", query } },
+        [],
+        new AbortController().signal,
+      )
+      if (result.kind === "error") throw new Error(result.error)
+      return { ...result.fetched, sent }
+    }
+    const values = (symbols: string[]) => ({
+      type: "dql",
+      columns: [{ name: "symbol", type: "SYMBOL" }],
+      dataset: symbols.map((symbol) => [symbol]),
+      count: symbols.length,
+    })
+
+    it("reads the values again without repeats, and adds the ones it missed", async () => {
+      const { options, truncated, sent } = await fetchWith(
+        values(["AUDUSD", "EURUSD", "GBPUSD"]),
+      )
+      expect(options.map(({ label }) => label)).toEqual([
+        "GBPUSD",
+        "EURUSD",
+        "AUDUSD",
+      ])
+      expect(truncated).toBe(false)
+      expect(sent[1]).toBe(
+        `SELECT DISTINCT "symbol" FROM (\n${query}\n) ORDER BY "symbol"`,
+      )
+    })
+
+    it("stops at 10,000 values and marks the list as cut", async () => {
+      const many = Array.from({ length: 10_001 }, (_, i) => `S${i}`)
+      const { options, truncated } = await fetchWith(values(many))
+      expect(options).toHaveLength(10_000)
+      expect(truncated).toBe(true)
+    })
+
+    it("does not make the server look for more values when hardly any repeats", async () => {
+      const unique = Array.from({ length: 10_001 }, (_, i) => [`S${i}`])
+      const { options, truncated, sent } = await fetchWith(values([]), unique)
+      expect(options).toHaveLength(10_000)
+      expect(truncated).toBe(true)
+      expect(sent).toEqual([query])
+    })
+
+    it("marks the list as cut when the values cannot be read again", async () => {
+      const { options, truncated } = await fetchWith({
+        type: "error",
+        error: "unsupported",
+      })
+      expect(options).toHaveLength(2)
+      expect(truncated).toBe(true)
+    })
+  })
+
   it("passes a query failure through as an error", async () => {
     // Given
     const quest = makeQuest({ type: "error", error: "table does not exist" })

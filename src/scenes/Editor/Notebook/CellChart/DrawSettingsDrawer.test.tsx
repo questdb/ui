@@ -68,6 +68,7 @@ const tabs: QueryTab[] = [
     query: "SELECT ts, symbol, price FROM trades",
     columns,
     xColumn: "ts",
+    inferredX: "ts",
     compatible: true,
     inferredChart: { type: "line", yColumns: ["price"] },
   },

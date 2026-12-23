@@ -24,6 +24,7 @@ import {
 } from "../../../src/store/notebookOptions"
 import { dispatchTool } from "../../../src/utils/tools/dispatch"
 import { registerNotebookAgentDeps } from "../../../src/utils/notebooks/notebookAIBridge"
+import { resolveHeadlessDeclareEntries } from "../../../src/utils/notebooks/notebookVariableOptions"
 import type { Client } from "../../../src/utils/questdb/client"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
@@ -98,11 +99,14 @@ const mount = async (
   settings: NotebookSettings,
   {
     cells = [{ id: "c", position: 0, value: "SELECT 1" }],
+    preview = false,
     hold,
     fail,
     values = () => ["A", "B"],
   }: {
     cells?: NotebookCell[]
+    // Of a closed notebook.
+    preview?: boolean
     hold?: (sql: string, variables: string) => boolean
     fail?: (sql: string) => string | undefined
     values?: (sql: string, variables: string) => string[]
@@ -155,6 +159,7 @@ const mount = async (
   }
   const initialState = { cells, settings }
   await seedNotebookBuffer(bufferId, initialState)
+  if (preview) await db.buffers.update(bufferId, { archived: true })
   const context = {
     questExecution: new QueryExecutionManager(),
     quest,
@@ -162,7 +167,11 @@ const mount = async (
   const mounted = renderWithRedux(
     <QuestContext.Provider value={context}>
       <GlobalVariablesProvider>
-        <NotebookProvider bufferId={bufferId} initialState={initialState}>
+        <NotebookProvider
+          bufferId={bufferId}
+          initialState={initialState}
+          preview={preview}
+        >
           <VariablesDialog />
           <VariablesBar />
           <Probe />
@@ -353,21 +362,137 @@ it("does not save a time range the user leaves before it was checked", async () 
   expect((await viewOf(9911))?.settings?.timeRange).toEqual(timeRange)
 })
 
+it("does not restart an Apply cancelled while it waited its turn", async () => {
+  // Given an Apply behind a list that still loads, cancelled
+  const slow = "SELECT slow FROM t"
+  const variables = [...expressions({ a: "1" }), list("sym", slow)]
+  const server = await mount(
+    9914,
+    { variables },
+    { hold: (sql) => sql === slow },
+  )
+  await waitFor(() => expect(server.held).not.toHaveLength(0))
+  const setValue = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Value"), { target: { value } })
+  fireEvent.click(button(/^Variables/))
+  await screen.findByRole("dialog")
+  setValue("2")
+  fireEvent.click(button("Apply"))
+  fireEvent.click(button("Cancel"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+  // When the user opens the dialog again and edits a value, without Apply
+  fireEvent.click(button(/^Variables/))
+  await screen.findByRole("dialog")
+  setValue("3")
+  await server.release()
+
+  // Then nothing is saved, and the dialog waits for them
+  expect(await variablesOf(9914)).toEqual(variables)
+  expect(button("Apply")).toBeEnabled()
+})
+
+it.each([
+  ["All", {}, "('A', 'B')"],
+  ["a picked value", { selected: [{ value: "'C'", label: "C" }] }, "'C'"],
+])(
+  "uses %s of a list whose query fails when the notebook opens",
+  async (_, patch, value) => {
+    // Given a notebook that loaded its list once
+    const symbols = "SELECT symbol FROM symbols"
+    const settings = { variables: [list("sym", symbols, patch)] }
+    const cells = [{ id: "c", position: 0, value: "SELECT @sym" }]
+    const first = await mount(9915, settings, { cells })
+    await listsLoaded(9915)
+    first.unmount()
+
+    // When it opens while that query fails, and the user runs a cell
+    await mount(9915, settings, {
+      cells,
+      fail: (sql) => (sql === symbols ? "table is busy" : undefined),
+    })
+    await waitFor(() =>
+      expect(screen.getByLabelText("Variable errors")).toBeVisible(),
+    )
+    let run: Awaited<ReturnType<NotebookActions["runCell"]>> | undefined
+    await act(async () => {
+      run = await actions.runCell("c")
+    })
+
+    // Then the cell runs with the value it had, and the picker says why it may
+    // be old
+    expect(run?.ok).toBe(true)
+    expect(actions.getDeclareEntries()).toEqual([{ name: "sym", value }])
+    fireEvent.click(button("@sym"))
+    expect(await screen.findByText("table is busy")).toBeVisible()
+  },
+)
+
+it("gives the preview of a closed notebook the global values of its own time range", async () => {
+  // Given a global list that depends on the time range, last read for an hour
+  const active = "SELECT symbol FROM t WHERE @timeFilter"
+  await putGlobals([list("active", active)])
+  const values = (_sql: string, variables: string) =>
+    variables.includes("-24") ? ["A", "B"] : ["C"]
+  const valueOf = (from: string) => ({ timeRange: { from, to: "now" } })
+  const open = await mount(9916, valueOf("now-1h"), { values })
+  await waitFor(() =>
+    expect(globals.getDeclareEntries()).toEqual([
+      { name: "active", value: "'C'" },
+    ]),
+  )
+  open.unmount()
+
+  // When the preview of a closed notebook over a day opens
+  await mount(9917, valueOf("now-24h"), { values, preview: true })
+
+  // Then its cells get the symbols of that day
+  await waitFor(() =>
+    expect(
+      actions.getDeclareEntries().find(({ name }) => name === "active")?.value,
+    ).toBe("('A', 'B')"),
+  )
+})
+
+it("sends a variable named as something every object has", async () => {
+  await mount(9919, { variables: expressions({ constructor: "1" }) })
+  await settle()
+  expect(actions.getDeclareEntries()).toEqual([
+    { name: "constructor", value: "1" },
+  ])
+})
+
+it("shows on the closed picker that All was cut", async () => {
+  // Given a list with 6,000 values in the rows it reads, and more after them
+  const many = Array.from({ length: 10_001 }, (_, i) => `S${i % 6000}`)
+  await mount(
+    9918,
+    { variables: [list("sym", "SELECT symbol FROM t")] },
+    { values: () => many },
+  )
+  await listsLoaded(9918)
+
+  // Then the bar says so without opening it
+  expect(button("@sym")).toHaveTextContent("All (first 6,000)")
+})
+
 describe("an agent, in an open notebook with a list that failed to load", () => {
   const symbols = "SELECT symbol FROM symbols"
-  const setup = async (bufferId: number) => {
+  const setup = async (bufferId: number, { loadedBefore = false } = {}) => {
     // Given a list whose table did not exist when the notebook opened, and
     // does now
+    const settings = { variables: [list("sym", symbols)] }
+    if (loadedBefore) {
+      const before = await mount(bufferId, settings, { values: () => ["OLD"] })
+      await listsLoaded(bufferId)
+      before.unmount()
+    }
     let missing = true
-    const server = await mount(
-      bufferId,
-      { variables: [list("sym", symbols)] },
-      {
-        cells: [{ id: "c", position: 0, value: "SELECT @sym" }],
-        fail: (sql) =>
-          missing && sql === symbols ? "table does not exist" : undefined,
-      },
-    )
+    const server = await mount(bufferId, settings, {
+      cells: [{ id: "c", position: 0, value: "SELECT @sym" }],
+      fail: (sql) =>
+        missing && sql === symbols ? "table does not exist" : undefined,
+    })
     await waitFor(() =>
       expect(screen.getByLabelText("Variable errors")).toBeVisible(),
     )
@@ -387,8 +512,11 @@ describe("an agent, in an open notebook with a list that failed to load", () => 
   const sentValues = () =>
     actions.getDeclareEntries().find(({ name }) => name === "sym")?.value
 
-  it("runs a cell with its values, loaded first", async () => {
-    const { server, call } = await setup(9912)
+  it.each([
+    ["without values", false],
+    ["with its last values", true],
+  ])("runs a cell %s after loading them again", async (_, loadedBefore) => {
+    const { server, call } = await setup(9912, { loadedBefore })
 
     // When it runs the cell
     const run = await call("run_cell", { cell_id: "c" })
@@ -399,8 +527,11 @@ describe("an agent, in an open notebook with a list that failed to load", () => 
     expect(sentValues()).toBe("('A', 'B')")
   })
 
-  it("uses the values its apply reports", async () => {
-    const { server, call } = await setup(9913)
+  it.each([
+    ["without values", false],
+    ["with its last values", true],
+  ])("uses the values its apply reports for a list %s", async (_, before) => {
+    const { server, call } = await setup(9913, { loadedBefore: before })
 
     // When it applies the notebook without changing a variable
     const applied = await call("apply_notebook_state", {
@@ -417,6 +548,39 @@ describe("an agent, in an open notebook with a list that failed to load", () => 
     expect(await optionsOf(9913)).toHaveLength(1)
     expect(screen.queryByLabelText("Variable errors")).toBeNull()
   })
+})
+
+it("reads a list again for an agent once the notebook is closed", async () => {
+  // Given a notebook closed after its list failed to load, on the last values
+  const symbols = "SELECT symbol FROM symbols"
+  const settings = { variables: [list("sym", symbols)] }
+  const cells = [{ id: "c", position: 0, value: "SELECT @sym" }]
+  const first = await mount(9920, settings, { cells, values: () => ["OLD"] })
+  await listsLoaded(9920)
+  first.unmount()
+  const second = await mount(9920, settings, {
+    cells,
+    fail: (sql) => (sql === symbols ? "table is busy" : undefined),
+  })
+  await waitFor(() =>
+    expect(screen.getByLabelText("Variable errors")).toBeVisible(),
+  )
+  expect(actions.getDeclareEntries()).toEqual([{ name: "sym", value: "'OLD'" }])
+  second.unmount()
+
+  // When the query works again and an agent reads the values of the notebook
+  const server = await mount(9921, {})
+  const { entries } = await resolveHeadlessDeclareEntries({
+    bufferId: 9920,
+    quest: server.quest as unknown as Client,
+    settings,
+    globals: { variables: [], revision: 0 },
+    signal: new AbortController().signal,
+    sql: "SELECT @sym",
+  })
+
+  // Then it gets the current ones
+  expect(entries).toEqual([{ name: "sym", value: "('A', 'B')" }])
 })
 
 it("keeps a global saved while a time range change waits for its lists", async () => {

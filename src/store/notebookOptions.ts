@@ -11,6 +11,8 @@ export type StoredVariableOptions = {
   columns?: string[]
   truncated?: boolean
   warnings?: string[]
+  // The last fetch failed: these are the values from before it.
+  stale?: boolean
 }
 
 export const GLOBAL_OPTIONS_OWNER = "global"

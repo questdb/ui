@@ -158,7 +158,13 @@ const TypeForm = ({
         />
       )
     case "text":
-      return <TextForm variable={variable} onChange={onChange} />
+      return (
+        <TextForm
+          variable={variable}
+          invalid={problem === "invalidShape"}
+          onChange={onChange}
+        />
+      )
     case "list":
       return (
         <Fields>

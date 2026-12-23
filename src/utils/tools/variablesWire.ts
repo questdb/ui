@@ -18,8 +18,8 @@ const renameKeys = (raw: Record<string, unknown>): Record<string, unknown> =>
     ]),
   )
 
-// One entry of the `variables` array a tool writes. A null or omitted value,
-// selection, kind or list setting keeps the saved variable's one.
+// One entry of the `variables` array a tool writes. A null or omitted field
+// keeps the saved variable's one. An empty label or description clears it.
 export type VariableWrite = Record<string, unknown> & { name: string }
 
 const KINDS = ["expression", "text", "list"]
@@ -117,10 +117,8 @@ const resolveWrite = (
   return normalizeVariable({
     name: write.name,
     kind,
-    // An older client does not know these fields and leaves them out.
-    label: raw.label === undefined ? saved?.label : raw.label,
-    description:
-      raw.description === undefined ? saved?.description : raw.description,
+    label: raw.label ?? saved?.label,
+    description: raw.description ?? saved?.description,
     ...(kind === "list"
       ? writtenList(raw, saved)
       : {

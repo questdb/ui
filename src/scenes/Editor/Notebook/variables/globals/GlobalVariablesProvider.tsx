@@ -24,7 +24,11 @@ import type { StoredGlobals } from "../../../../../utils/notebooks/notebookVaria
 import { GLOBAL_OPTIONS_OWNER } from "../../../../../store/notebookOptions"
 import { buildDeclareEntries, listOptionsFor } from "../declareEntries"
 import { normalizeVariables } from "../normalizeVariables"
-import type { PreparedVariables, VariableErrors } from "../prepareVariables"
+import type {
+  PreparedVariables,
+  VariableErrors,
+  VariableFailures,
+} from "../prepareVariables"
 import { sameTimeRange } from "../timeRange"
 import { sameVariableName } from "../../variableName"
 import {
@@ -40,6 +44,8 @@ import {
 export type NotebookHandle = {
   getTimeRange: () => TimeRange | undefined
   onGlobalsChanged: (names: string[], selection: boolean) => void
+  // Another tab, or an agent, stored new definitions.
+  onGlobalsReplaced: (names: string[]) => void
 }
 
 export type GlobalVariablesState = {
@@ -52,7 +58,9 @@ export type GlobalVariablesState = {
 export type GlobalVariablesActions = {
   getVariables: () => NotebookVariable[]
   getDeclareEntries: () => DeclareEntry[]
-  getErrors: () => VariableErrors
+  getErrors: () => VariableFailures
+  // Of the variables without a value to declare.
+  getBlockingErrors: () => VariableErrors
   getListOptions: (variable: NotebookVariable) => VariableOption[]
   settle: () => Promise<unknown>
   // The stored definitions, without the values of their lists.
@@ -87,7 +95,8 @@ const EMPTY_STATE: GlobalVariablesState = {
 const NOOP_ACTIONS: GlobalVariablesActions = {
   getVariables: () => [],
   getDeclareEntries: () => [],
-  getErrors: () => ({}),
+  getErrors: () => ({ errors: {}, stale: [] }),
+  getBlockingErrors: () => ({}),
   getListOptions: () => [],
   settle: () => Promise.resolve(),
   whenDefined: () => Promise.resolve(),
@@ -165,6 +174,7 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     listOptionsRef,
     errors,
     getErrors,
+    getBlockingErrors,
     settle,
     pendingFor,
     apply,
@@ -181,18 +191,15 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     onAdopted: notify,
   })
 
-  const getDeclareEntries = useCallback(
-    () =>
-      buildDeclareEntries(
-        {
-          variables: variablesRef.current.filter(
-            (variable) => !getErrors()[variable.name],
-          ),
-        },
-        listOptionsRef.current,
-      ),
-    [listOptionsRef, getErrors],
-  )
+  const getDeclareEntries = useCallback(() => {
+    const errors = getBlockingErrors()
+    return buildDeclareEntries(
+      {
+        variables: variablesRef.current.filter(({ name }) => !errors[name]),
+      },
+      listOptionsRef.current,
+    )
+  }, [listOptionsRef, getBlockingErrors])
 
   const getListOptions = useCallback(
     (variable: NotebookVariable) =>
@@ -341,12 +348,12 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     void refetchChanged(changed, {
       refresh: redefinedVariableNames(previous, storedVariables),
     }).catch(showVariableUpdateError)
-    notify(changed, false)
+    for (const handle of notebooksRef.current.values())
+      handle.onGlobalsReplaced(changed)
   }, [
     loaded,
     storedVariables,
     activeTimeRange,
-    notify,
     load,
     refetchChanged,
     storedRead,
@@ -362,6 +369,7 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
       getVariables: () => variablesRef.current,
       getDeclareEntries,
       getErrors,
+      getBlockingErrors,
       getListOptions,
       settle: settleGlobals,
       whenDefined: () => storedRead.promise,
@@ -375,6 +383,7 @@ export const GlobalVariablesProvider: React.FC<React.PropsWithChildren> = ({
     [
       getDeclareEntries,
       getErrors,
+      getBlockingErrors,
       getListOptions,
       settleGlobals,
       storedRead,

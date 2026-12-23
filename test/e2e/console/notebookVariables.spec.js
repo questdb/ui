@@ -69,6 +69,7 @@ describe("Notebook variables", () => {
   after(() => {
     cy.dropTableIfExists("variable_offsets")
     cy.dropTableIfExists("variable_ranges")
+    cy.dropTableIfExists("variable_repeats")
   })
 
   it("shares globals, rejects duplicate names, and preserves reordered declarations after reopening", () => {
@@ -146,6 +147,45 @@ describe("Notebook variables", () => {
       "select @device as restored_device, @threshold as restored_threshold",
     )
     cy.getGridRow(0).should("contain", "sensor-c").and("contain", "5")
+  })
+
+  it("covers every value of a list whose query repeats them, and marks refused text", () => {
+    // Given a venue that only shows up after 20,000 rows, a list that does not
+    // ask for distinct values, and a text field
+    cy.dropTableIfExists("variable_repeats")
+    cy.execQuery(
+      "create table variable_repeats as (select case when x <= 20000 then 'LSE' else 'XETR' end as venue from long_sequence(40000))",
+    )
+    cy.createNotebook()
+    cy.getByDataHook("notebook-variables").click()
+    cy.addNotebookVariable({
+      name: "venue",
+      kind: "custom",
+      value: "select venue from variable_repeats -- all of them",
+    })
+    cy.addNotebookVariable({ name: "city", kind: "text", value: "'Paris'" })
+    cy.applyNotebookVariables()
+
+    // When a cell filters by All
+    cy.runNotebookQuery(
+      "select count_distinct(venue) as venues, count() as total from variable_repeats where venue in @venue",
+    )
+
+    // Then no row is missing
+    cy.getGridRow(0).should("contain", "2").and("contain", "40000")
+    cy.getByDataHook("variable-list-venue").should("have.text", "All")
+
+    // When the user types text without quotes
+    cy.getByDataHook("variable-text-city").clear().type("New York{enter}")
+
+    // Then the field says how to write it, until it is written that way
+    cy.getByDataHook("variable-text-city-problem")
+      .should("be.visible")
+      .and("contain", "put text in quotes")
+    cy.getByDataHook("variable-text-city").clear().type("'New York'{enter}")
+    cy.getByDataHook("variable-text-city-problem").should("not.exist")
+    cy.runNotebookQuery("select @city as city")
+    cy.getGridRow(0).should("contain", "New York")
   })
 
   it("selects cached values, refreshes dependencies, and runs with one completed set of values", () => {

@@ -404,6 +404,106 @@ describe("resolveDraw — a numeric anchor combines numeric statements", () => {
   })
 })
 
+describe("resolveDraw — the x column chosen for the first statement", () => {
+  const statements = ["SELECT bids", "SELECT asks"]
+  const resolve = (
+    first: [string, string][],
+    second: [string, string][],
+    xColumn: string | null,
+  ) => {
+    const results = [first, second].map((columns, i) =>
+      dql(
+        columns.map(([name, type]) => ({ name, type })),
+        [columns.map((_, c) => c + 1)],
+        statements[i],
+      ),
+    )
+    const config: ChartConfig | undefined = xColumn
+      ? { xColumn, queries: [{ type: "line", yColumns: ["size"] }, null] }
+      : undefined
+    const resolution = resolveDraw(statements, results, config)
+    return {
+      drawnAt: resolution.renderQueries.map((q) => q.xColumn),
+      series: resolution.renderQueries.map((q) => q.yColumns),
+      problems: drawProblems(resolution, config).map((p) => p.message),
+    }
+  }
+  const book: [string, string][] = [
+    ["level", "INT"],
+    ["price", "DOUBLE"],
+    ["size", "DOUBLE"],
+  ]
+
+  it("applies to a second numeric statement that returns it", () => {
+    expect(resolve(book, book, "price")).toEqual({
+      drawnAt: ["price", "price"],
+      // Not against itself, which would be a diagonal nobody chose.
+      series: [["size"], ["size"]],
+      problems: [],
+    })
+  })
+
+  it("leaves out a second statement with nothing else to draw against it", () => {
+    const { drawnAt, problems } = resolve(
+      book,
+      [["ts", "TIMESTAMP"], book[1]],
+      "price",
+    )
+    expect(drawnAt).toEqual(["price"])
+    expect(problems).toHaveLength(1)
+  })
+
+  it("leaves out a second numeric statement that does not return it", () => {
+    expect(resolve(book, [book[0], book[2]], "price")).toEqual({
+      drawnAt: ["price"],
+      series: [["size"]],
+      problems: [
+        "Query 2 was left out: its x-axis (level) does not match the first query's.",
+      ],
+    })
+  })
+
+  it("pairs numeric statements under the first one's name when nothing was chosen", () => {
+    expect(resolve(book.slice(1), book, null).drawnAt).toEqual([
+      "price",
+      "price",
+    ])
+  })
+
+  it("keeps differently named numeric columns together after an unrelated setting is saved", () => {
+    // Saving a color writes the x column the chart already had.
+    const asks: [string, string][] = [
+      ["px", "DOUBLE"],
+      ["size", "DOUBLE"],
+    ]
+    expect(resolve(book.slice(1), asks, "price").drawnAt).toEqual([
+      "price",
+      "px",
+    ])
+  })
+
+  it("keeps a timestamp of another name, unless the statement returns the chosen one", () => {
+    const trades: [string, string][] = [
+      ["ts", "TIMESTAMP"],
+      ["received", "TIMESTAMP"],
+      ["size", "DOUBLE"],
+    ]
+    const other: [string, string][] = [
+      ["time", "TIMESTAMP"],
+      ["size", "DOUBLE"],
+    ]
+    expect(resolve(trades, other, "received").drawnAt).toEqual([
+      "received",
+      "time",
+    ])
+    expect(resolve(trades, trades, "received").drawnAt).toEqual([
+      "received",
+      "received",
+    ])
+    expect(resolve(trades, trades, null).drawnAt).toEqual(["ts", "ts"])
+  })
+})
+
 describe("resolveDraw — unresolved statements use a null slot, not an inert config", () => {
   const tsPrice = (query: string) =>
     dql(

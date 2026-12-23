@@ -45,6 +45,19 @@ beforeEach(async () => {
 })
 
 describe("copyGlobalsToLocals", () => {
+  it("counts as an edit of an example, so its next refresh keeps the copy", async () => {
+    // Given an unedited example that uses a global
+    await putNotebook(2, [cell("SELECT @symbol")])
+    await db.buffers.update(2, { templateId: "monitoring" })
+
+    // When
+    await copyGlobalsToLocals([expression("symbol", "'EURUSD'")])
+
+    // Then
+    expect(await localVariables(2)).toHaveLength(1)
+    expect((await db.buffers.get(2))?.templateId).toBeUndefined()
+  })
+
   it("prepends each global to the other notebooks that reference it", async () => {
     // Given
     const symbol = expression("symbol", "'EURUSD'")

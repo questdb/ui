@@ -100,7 +100,7 @@ export const PROBLEM_MESSAGES: Record<DraftProblem, string> = {
   emptyValues: "Add at least one value.",
   invalidRegex: "The regex does not compile.",
   invalidShape:
-    "Value must be a single expression. Wrap it in parentheses if it needs commas.",
+    "Value must be a single expression: put text in quotes, like 'New York', or wrap it in parentheses if it needs commas.",
 }
 
 export const draftProblem = (

@@ -101,6 +101,7 @@ import {
   mapQueryChart,
   mapChartOptions,
   mapValueAxis,
+  withSavedVolumes,
   type ToolQueryChart,
   type ToolChartOptions,
   type ToolValueAxis,
@@ -1351,7 +1352,12 @@ const dispatchToolInner = async (
           const cell = (await readCells(buffer_id, signal)).find(
             ({ id }) => id === cell_id,
           )
-          if (!sameChartQueries(patch.queries, cell?.chartConfig?.queries)) {
+          if (
+            !sameChartQueries(
+              withSavedVolumes(patch.queries, queries, cell?.chartConfig),
+              cell?.chartConfig?.queries,
+            )
+          ) {
             if (patch.queries.some(candlestickMissingOhlc))
               return validationResult(
                 "A candlestick query requires an ohlc mapping (open/high/low/close) with four distinct columns.",
@@ -1374,7 +1380,16 @@ const dispatchToolInner = async (
           await runTransition(
             buffer_id,
             (parts) =>
-              setCellChartConfigTransition(parts, buffer_id, cell_id, patch),
+              setCellChartConfigTransition(parts, buffer_id, cell_id, {
+                ...patch,
+                ...(patch.queries && {
+                  queries: withSavedVolumes(
+                    patch.queries,
+                    queries,
+                    parts.cells.find(({ id }) => id === cell_id)?.chartConfig,
+                  ),
+                }),
+              }),
             signal,
             chartBaseline,
           )

@@ -21,6 +21,7 @@ const snapshot = {
     },
   },
   errors: {},
+  stale: [],
   waiting: [],
   entries: [],
   report: [],

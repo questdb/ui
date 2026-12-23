@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, type MutableRefObject } from "react"
+import { bufferStore } from "../../../store/buffers"
+import { db } from "../../../store/db"
 import type { useEditor } from "../../../providers/EditorProvider"
-import type {
-  NotebookCell,
-  NotebookSettings,
-  NotebookViewState,
-} from "../../../store/notebook"
+import type { NotebookCell, NotebookViewState } from "../../../store/notebook"
 import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
 import {
   commitView,
@@ -14,25 +12,15 @@ import {
 } from "../../../utils/notebooks/notebookDexieView"
 import { getMountEpoch } from "../../../utils/notebooks/notebookController"
 import { buildPersistPayload as buildPersistPayloadPure } from "./notebookUtils"
+import {
+  storedVariableSettings,
+  variableSettingsOf,
+  variableSettingsToStore,
+  withVariableSettings,
+  type VariableSettings,
+} from "./variables/storedVariables"
 
 const PERSIST_DEBOUNCE_MS = 300
-
-// Variables and the time range have one writer, whose change can still wait
-// for list values while this snapshot does: take them as they are at the write.
-const withLiveVariables = (
-  state: NotebookViewState,
-  { variables, timeRange }: NotebookSettings,
-): NotebookViewState => {
-  const { variables: _, timeRange: __, ...settings } = state.settings ?? {}
-  return {
-    ...state,
-    settings: {
-      ...settings,
-      ...(variables && { variables }),
-      ...(timeRange && { timeRange }),
-    },
-  }
-}
 
 type UpdateBuffer = ReturnType<typeof useEditor>["updateBuffer"]
 
@@ -41,6 +29,8 @@ type Options = {
   updateBuffer: UpdateBuffer
   // Reads the latest document state besides the cells; must be ref-stable.
   readDocument: () => Omit<ViewParts, "cells">
+  // The variables and time range this tab last read or saved.
+  savedVariablesRef: MutableRefObject<VariableSettings>
   preview: boolean
   flushRefreshSnapshots: () => void
 }
@@ -51,6 +41,7 @@ export const useNotebookPersistence = ({
   bufferId,
   updateBuffer,
   readDocument,
+  savedVariablesRef,
   preview,
   flushRefreshSnapshots,
 }: Options) => {
@@ -62,6 +53,51 @@ export const useNotebookPersistence = ({
     (cells: NotebookCell[]) =>
       buildPersistPayloadPure({ ...readDocument(), cells }),
     [readDocument],
+  )
+
+  // Refs so the unmount-flush effect keeps stable deps and doesn't
+  // re-fire on every parent render.
+  const updateBufferRef = useRef(updateBuffer)
+  updateBufferRef.current = updateBuffer
+  const bufferIdRef = useRef(bufferId)
+  bufferIdRef.current = bufferId
+
+  // Variables and the time range have one writer in this tab, whose change can
+  // still wait for list values while this write does: take them as they are
+  // now. Another tab can have stored others, which this save must not undo.
+  const writeDocument = useCallback(
+    (build: () => NotebookViewState) => {
+      const bufferId = bufferIdRef.current
+      return enqueueBufferTask(bufferId, async () => {
+        savedVariablesRef.current = await db.transaction(
+          "rw",
+          db.buffers,
+          async () => {
+            const view = (await bufferStore.getById(bufferId))
+              ?.notebookViewState
+            const current = variableSettingsOf(readDocument().settings)
+            const state = build()
+            await updateBufferRef.current(bufferId, {
+              notebookViewState: {
+                ...state,
+                settings: withVariableSettings(
+                  state.settings ?? {},
+                  view
+                    ? variableSettingsToStore(
+                        storedVariableSettings(view),
+                        savedVariablesRef.current,
+                        current,
+                      )
+                    : current,
+                ),
+              },
+            })
+            return current
+          },
+        )
+      })
+    },
+    [readDocument, savedVariablesRef],
   )
 
   // Every write is a queued buffer task: zero contention while mounted (agent
@@ -77,13 +113,9 @@ export const useNotebookPersistence = ({
       pendingCellsRef.current = null
       persistTimeoutRef.current = null
       if (cells === null) return
-      void enqueueBufferTask(bufferId, () =>
-        updateBuffer(bufferId, {
-          notebookViewState: buildPayload(cells),
-        }),
-      )
+      void writeDocument(() => buildPayload(cells))
     }, PERSIST_DEBOUNCE_MS)
-  }, [bufferId, updateBuffer, buildPayload, preview])
+  }, [writeDocument, buildPayload, preview])
 
   const persistCells = useCallback(
     (newCells: NotebookCell[]) => {
@@ -115,23 +147,10 @@ export const useNotebookPersistence = ({
       // Do not let a later mode change replace this exact transition before
       // its write runs, e.g. when entering Edit adopts an example notebook.
       const snapshot = exact ? buildPayload(effective) : undefined
-      return enqueueBufferTask(bufferId, () =>
-        updateBuffer(bufferId, {
-          notebookViewState: snapshot
-            ? withLiveVariables(snapshot, readDocument().settings)
-            : buildPayload(effective),
-        }),
-      ).then(() => undefined)
+      return writeDocument(() => snapshot ?? buildPayload(effective))
     },
-    [bufferId, updateBuffer, buildPayload, readDocument, preview],
+    [writeDocument, buildPayload, preview],
   )
-
-  // Refs so the unmount-flush effect keeps stable deps and doesn't
-  // re-fire on every parent render.
-  const updateBufferRef = useRef(updateBuffer)
-  updateBufferRef.current = updateBuffer
-  const bufferIdRef = useRef(bufferId)
-  bufferIdRef.current = bufferId
 
   const flushRefreshSnapshotsRef = useRef(flushRefreshSnapshots)
   flushRefreshSnapshotsRef.current = flushRefreshSnapshots
@@ -148,13 +167,8 @@ export const useNotebookPersistence = ({
     const cells = pendingCellsRef.current
     pendingCellsRef.current = null
     if (cells === null) return
-    const bufferId = bufferIdRef.current
-    void enqueueBufferTask(bufferId, () =>
-      updateBufferRef.current(bufferId, {
-        notebookViewState: buildPayload(cells),
-      }),
-    )
-  }, [buildPayload, preview])
+    void writeDocument(() => buildPayload(cells))
+  }, [writeDocument, buildPayload, preview])
 
   const persistInterruptedRun = useCallback(
     (cellId: string, sql: string, error: string, mountEpoch: number) => {

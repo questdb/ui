@@ -49,11 +49,14 @@ const Picker = styled.div`
 `
 
 export const VariablesBar: React.FC = () => {
-  const { settings, listOptions, variablesPending } =
+  const { settings, listOptions, variableErrors, variablesPending } =
     useNotebookVariablesState()
   const { updateVariable, refreshVariableOptions } = useNotebookActions()
-  const { variables: globalVariables, listOptions: globalListOptions } =
-    useGlobalVariablesState()
+  const {
+    variables: globalVariables,
+    listOptions: globalListOptions,
+    errors: globalErrors,
+  } = useGlobalVariablesState()
   const globals = useGlobalVariablesActions()
   const pickers = effectiveVariables(
     globalVariables,
@@ -62,17 +65,19 @@ export const VariablesBar: React.FC = () => {
 
   if (pickers.length === 0) return null
 
+  const errorOf = (scope: VariableScope, name: string) => {
+    const errors = scope === "global" ? globalErrors : variableErrors
+    return Object.hasOwn(errors, name) ? errors[name] : undefined
+  }
+
   const update = (
     scope: VariableScope,
     name: string,
     updater: (current: NotebookVariable) => NotebookVariable,
-  ) => {
-    if (scope === "global") {
-      void globals.updateVariable(name, updater)
-    } else {
-      updateVariable(name, updater)
-    }
-  }
+  ) =>
+    scope === "global"
+      ? globals.updateVariable(name, updater)
+      : updateVariable(name, updater)
 
   const selectList = (
     scope: VariableScope,
@@ -84,7 +89,7 @@ export const VariablesBar: React.FC = () => {
       multi: variable.multi,
       scope,
     })
-    update(scope, variable.name, (current) =>
+    void update(scope, variable.name, (current) =>
       current.kind === "list" ? withSelection(current, selected) : current,
     )
   }
@@ -94,7 +99,7 @@ export const VariablesBar: React.FC = () => {
       kind: "text",
       scope,
     })
-    update(scope, name, (current) =>
+    return update(scope, name, (current) =>
       current.kind === "text"
         ? { ...current, value, valueAuthored: true }
         : current,
@@ -137,6 +142,7 @@ export const VariablesBar: React.FC = () => {
           {variable.kind === "text" && (
             <TextPicker
               variable={variable}
+              error={errorOf(scope, variable.name)}
               onChange={(value) => setText(scope, variable.name, value)}
             />
           )}

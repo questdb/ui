@@ -17,6 +17,7 @@ import {
   fetchedValuesEntry,
   fetchVariableOptions,
   requiresTimeRange,
+  variableOptionsContext,
   TIME_RANGE_REQUIRED,
   isQueryList,
   type PrefetchedVariableOptions,
@@ -49,6 +50,9 @@ export type PreparedVariables = {
   settings: NotebookSettings
   options: PrefetchedVariableOptions
   errors: VariableErrors
+  // The names in `errors` that still have a value: the values of the list
+  // could not be fetched, but the last ones or the picked one stand.
+  stale: string[]
   // The names in `errors` whose definition is sound: they only wait for a
   // value to be picked, or for a time range.
   waiting: string[]
@@ -61,6 +65,7 @@ export type PrepareVariablesArgs = {
   prefixEntries: DeclareEntry[]
   options: PrefetchedVariableOptions
   errors: VariableErrors
+  stale?: string[]
   changed: string[]
   refresh: string[]
   signal: AbortSignal
@@ -71,6 +76,23 @@ export type PrepareVariablesArgs = {
   validateSql?: (sql: string) => Promise<ValidateQueryResult>
   onStep?: (step: VariableStep) => void
 }
+
+// Read by variable name, which can be one every object has, as `constructor`.
+const ownRecord = <T>(record: Record<string, T>): Record<string, T> =>
+  Object.assign(Object.create(null) as Record<string, T>, record)
+
+export type VariableFailures = Pick<PreparedVariables, "errors" | "stale">
+
+/** The errors of the variables that no cell can use. */
+export const blockingErrors = ({
+  errors,
+  stale,
+}: VariableFailures): VariableErrors =>
+  ownRecord(
+    Object.fromEntries(
+      Object.entries(errors).filter(([name]) => !stale.includes(name)),
+    ),
+  )
 
 export const requireNotAborted = (signal: AbortSignal): void => {
   if (signal.aborted) throw new DOMException("Aborted", "AbortError")
@@ -87,15 +109,13 @@ const tooLongMessage = (
   return `${count ? `All ${count.toLocaleString()} values` : "All values"} are too many to send in one request. Select fewer, or give "All" a custom value.`
 }
 
-const ownRecord = <T>(record: Record<string, T>): Record<string, T> =>
-  Object.assign(Object.create(null) as Record<string, T>, record)
-
 export const prepareVariables = async ({
   quest,
   settings,
   prefixEntries,
   options: staleOptions,
   errors: staleErrors,
+  stale: previousStale = [],
   changed,
   refresh,
   signal,
@@ -113,6 +133,7 @@ export const prepareVariables = async ({
   const previousErrors = ownRecord(staleErrors)
   const options: PrefetchedVariableOptions = ownRecord({})
   const errors: VariableErrors = ownRecord({})
+  const stale: string[] = []
   const waiting = new Set(prefixWaiting.map((name) => name.toLowerCase()))
   const waitingHere: string[] = []
   const report: VariableValuesEntry[] = []
@@ -146,6 +167,7 @@ export const prepareVariables = async ({
       isQueryList(variable) &&
       (refreshNames.has(name.toLowerCase()) ||
         !previousOptions[name] ||
+        previousStale.includes(name) ||
         referencesAny(variable.source.query, affected))
     const usesAllQueryOptions =
       isQueryList(variable) &&
@@ -182,8 +204,11 @@ export const prepareVariables = async ({
       : null
     // Its values are fine, so they stay to pick from.
     let keepsOptions = false
-    if (!needsCheck && !validateAll && !problem && previousErrors[name])
-      problem = failure(previousErrors[name])
+    let fetchError: string | null = null
+    if (!needsCheck && !validateAll && !problem && previousErrors[name]) {
+      if (previousStale.includes(name)) fetchError = previousErrors[name]
+      else problem = failure(previousErrors[name])
+    }
     if (previousOptions[name]) options[name] = previousOptions[name]
     if ((needsCheck || validateAll) && !problem) {
       onStep?.({ kind: "validating", name })
@@ -204,8 +229,13 @@ export const prepareVariables = async ({
         problem = { message: TIME_RANGE_REQUIRED, waits: true }
       try {
         if (!problem && isQueryList(variable) && needsFetch) {
-          delete options[name]
+          // Values read with other inputs are not this list's.
+          if (
+            options[name]?.context !== variableOptionsContext(variable, entries)
+          )
+            delete options[name]
           if (!quest) {
+            delete options[name]
             const verdict = validate
               ? await classifyOptionQuery(
                   variable.source.query,
@@ -228,18 +258,23 @@ export const prepareVariables = async ({
               signal,
             )
             requireNotAborted(signal)
-            if (result.kind === "error") problem = failure(result.error)
+            if (result.kind === "error") fetchError = result.error
             else options[name] = result.fetched
           }
         }
         if (!problem && variable.kind === "list") {
           problem = listValueProblem(variable, options)
           keepsOptions = problem !== null && variable.selected !== "all"
+          if (problem && fetchError !== null) {
+            problem = failure(fetchError)
+            keepsOptions = false
+          }
         }
         const entry = problem ? null : variableToDeclareEntry(variable, options)
         const long = entry !== null && mayExceedUrl(entry)
         if (
           entry &&
+          fetchError === null &&
           (long ||
             (validateEntries && !usesAllQueryOptions && !reusesSelection))
         ) {
@@ -290,9 +325,23 @@ export const prepareVariables = async ({
     }
     const entry = variableToDeclareEntry(variable, options)
     if (entry) entries.push(entry)
-    if (needsFetch && isQueryList(variable) && options[name])
+    if (fetchError !== null) {
+      errors[name] = fetchError
+      stale.push(name)
+      // Stored too, so whoever reads the values next fetches them again.
+      if (options[name]) options[name] = { ...options[name], stale: true }
+      if (needsCheck || validateAll) report.push({ name, error: fetchError })
+    } else if (needsFetch && isQueryList(variable) && options[name])
       report.push(fetchedValuesEntry(name, options[name]))
   }
   requireNotAborted(signal)
-  return { settings, options, errors, waiting: waitingHere, entries, report }
+  return {
+    settings,
+    options,
+    errors,
+    stale,
+    waiting: waitingHere,
+    entries,
+    report,
+  }
 }

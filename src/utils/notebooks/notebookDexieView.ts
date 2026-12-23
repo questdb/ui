@@ -205,10 +205,10 @@ export type CommitOutcome = "committed" | "archived" | "deleted"
 // here after the user archived/deleted the notebook; a bare update() would
 // silently overwrite the archived row (or report 0 rows on a deleted one) and
 // pretend it committed, surfacing the hidden edit when the notebook is restored.
+// Parts that depend on what is stored are built from the re-read row.
 export const commitView = async (
   bufferId: number,
-  parts: ViewParts,
-  validateCurrent?: (view: NotebookViewState) => void,
+  parts: ViewParts | ((stored: NotebookViewState | undefined) => ViewParts),
 ): Promise<CommitOutcome> => {
   const outcome = await db.transaction(
     "rw",
@@ -217,11 +217,15 @@ export const commitView = async (
       const buffer = await bufferStore.getById(bufferId)
       if (!buffer) return "deleted"
       if (buffer.archived) return "archived"
-      if (validateCurrent && buffer.notebookViewState) {
-        validateCurrent(migratePersistedNotebookView(buffer.notebookViewState))
-      }
       const updated = await bufferStore.update(bufferId, {
-        notebookViewState: buildPersistPayload(parts),
+        notebookViewState: buildPersistPayload(
+          typeof parts === "function"
+            ? parts(
+                buffer.notebookViewState &&
+                  migratePersistedNotebookView(buffer.notebookViewState),
+              )
+            : parts,
+        ),
       })
       return updated === 0 ? "deleted" : "committed"
     },

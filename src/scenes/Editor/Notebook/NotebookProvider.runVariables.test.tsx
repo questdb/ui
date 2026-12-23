@@ -221,7 +221,7 @@ const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
   )
 
 const applySym = (value: string) => {
-  probe.actions?.updateVariable("sym", (variable) => ({
+  void probe.actions?.updateVariable("sym", (variable) => ({
     ...variable,
     kind: "expression",
     value,

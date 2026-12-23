@@ -70,6 +70,20 @@ describe("removeLocalVariables", () => {
     expect(remaining.map((row) => row.name)).toEqual(["venue"])
   })
 
+  it("counts as an edit of an example, so its next refresh does not bring the local back", async () => {
+    // Given an unedited example, and one the names do not concern
+    await putNotebook(2, [expression("symbol", "'GBPUSD'")])
+    await putNotebook(3, [expression("venue", "'lmax'")])
+    await db.buffers.toCollection().modify({ templateId: "monitoring" })
+
+    // When
+    await removeLocalVariables(["symbol"])
+
+    // Then
+    expect((await db.buffers.get(2))?.templateId).toBeUndefined()
+    expect((await db.buffers.get(3))?.templateId).toBe("monitoring")
+  })
+
   it("leaves untouched notebooks and SQL buffers as they are", async () => {
     // Given
     await putNotebook(2, [expression("venue", "'lmax'")])

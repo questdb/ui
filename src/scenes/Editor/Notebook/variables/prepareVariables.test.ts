@@ -6,7 +6,8 @@ import type {
   NotebookVariable,
 } from "../../../../store/notebook"
 import type { Client } from "../../../../utils/questdb/client"
-import { prepareVariables } from "./prepareVariables"
+import { expressions } from "../../../../test/variables"
+import { blockingErrors, prepareVariables } from "./prepareVariables"
 
 const list = (name: string, query: string): ListVariable => ({
   name,
@@ -101,6 +102,97 @@ describe("prepareVariables", () => {
     expect(prepared.options.other.options[0].value).toBe("9")
     expect(prepared.entries.map((entry) => entry.name)).toEqual(["other"])
     expect(quest.queryRaw).toHaveBeenCalledTimes(2)
+  })
+
+  describe("when a list cannot be fetched again", () => {
+    const failed = { type: "error", error: "table missing" }
+    const prepare = async (
+      variable: ListVariable,
+      region: string,
+      patch: object = {},
+    ) => {
+      const variables = [...expressions({ region }), variable]
+      const args = {
+        prefixEntries: [],
+        changed: [],
+        refresh: ["a"],
+        signal: new AbortController().signal,
+        validateEntries: false,
+      }
+      const loaded = await prepareVariables({
+        ...args,
+        quest: client([rows(1)]) as unknown as Client,
+        settings: { variables: [...expressions({ region: "'EU'" }), variable] },
+        options: {},
+        errors: {},
+      })
+      return prepareVariables({
+        ...args,
+        quest: client([failed]) as unknown as Client,
+        settings: { variables },
+        options: loaded.options,
+        errors: loaded.errors,
+        ...patch,
+      })
+    }
+    const all = list("a", "SELECT n FROM t WHERE region = @region")
+    const picked = { ...all, selected: [{ value: "2", label: "2" }] }
+    const entryOf = (entries: { name: string; value: string }[]) =>
+      entries.find(({ name }) => name === "a")?.value
+
+    it("keeps its last values and reports the failure", async () => {
+      const prepared = await prepare(all, "'EU'")
+      expect(entryOf(prepared.entries)).toBe("1")
+      expect(prepared.errors).toEqual({ a: "table missing" })
+      expect(prepared.report).toEqual([{ name: "a", error: "table missing" }])
+      expect(blockingErrors(prepared)).toEqual({})
+      // And marks them, for whoever reads the stored values next.
+      expect(prepared.options.a).toMatchObject({ stale: true })
+    })
+
+    it("drops values that were read for another input", async () => {
+      const prepared = await prepare(all, "'US'")
+      expect(entryOf(prepared.entries)).toBeUndefined()
+      expect(prepared.options).toEqual({})
+      expect(blockingErrors(prepared)).toEqual({ a: "table missing" })
+    })
+
+    it("keeps a picked value, which does not depend on the query", async () => {
+      const prepared = await prepare(picked, "'US'")
+      expect(entryOf(prepared.entries)).toBe("2")
+      expect(prepared.options).toEqual({})
+      expect(prepared.errors).toEqual({ a: "table missing" })
+    })
+
+    it("keeps the failure through unrelated changes, and fetches it again when picked", async () => {
+      // Given a list left on its last values
+      const stale = await prepare(all, "'EU'")
+      const next = (changed: string[]) => {
+        const quest = client([rows(3)])
+        return prepareVariables({
+          quest: quest as unknown as Client,
+          settings: stale.settings,
+          prefixEntries: [],
+          options: stale.options,
+          errors: stale.errors,
+          stale: stale.stale,
+          changed,
+          refresh: [],
+          signal: new AbortController().signal,
+        })
+      }
+
+      // When something else changes, it stays as it is
+      const unrelated = await next(["other"])
+      expect(entryOf(unrelated.entries)).toBe("1")
+      expect(unrelated.errors).toEqual({ a: "table missing" })
+      expect(unrelated.stale).toEqual(["a"])
+
+      // And when the list itself does, it is read again
+      const again = await next(["a"])
+      expect(entryOf(again.entries)).toBe("3")
+      expect(again.errors).toEqual({})
+    })
   })
 
   it.each(["one", "all"])(

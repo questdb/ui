@@ -150,6 +150,7 @@ import {
   showVariableUpdateError,
   type VariableOptionsByName,
 } from "./variables/useVariableOptions"
+import { variableSettingsOf } from "./variables/storedVariables"
 import { createBindingKeys } from "./declareUtils"
 import {
   CellRefreshProvider,
@@ -242,10 +243,11 @@ export type NotebookActions = {
     onStep: (step: VariableStep) => void,
     otherNotebooks?: OtherNotebooksChange,
   ) => Promise<void>
+  // Resolves with whether the change was applied.
   updateVariable: (
     name: string,
     update: (variable: NotebookVariable) => NotebookVariable,
-  ) => void
+  ) => Promise<boolean>
   refreshVariableOptions: (name: string) => void
   addCell: (afterCellId?: string, value?: string, type?: CellType) => string
   deleteCell: (cellId: string) => void
@@ -317,7 +319,7 @@ const NOOP_ACTIONS: NotebookActions = {
   updateSettings: () => undefined,
   setTimeRange: () => Promise.resolve(),
   applyVariables: () => Promise.resolve(),
-  updateVariable: () => undefined,
+  updateVariable: () => Promise.resolve(false),
   refreshVariableOptions: () => undefined,
   addCell: () => "",
   deleteCell: () => undefined,
@@ -513,6 +515,7 @@ export const NotebookProvider: React.FC<{
   const focusedCellIdRef = useRef(focusedCellId)
   const maximizedCellIdRef = useRef(maximizedCellId)
   const settingsRef = useRef(settings)
+  const savedVariablesRef = useRef(variableSettingsOf(settings))
   const notebookModeRef = useRef(notebookMode)
   const fullscreenRef = useRef(fullscreen)
   // The variable values a statement would read now, and the ones a result
@@ -539,6 +542,7 @@ export const NotebookProvider: React.FC<{
     pending: variablesPending,
     apply: applyVariableChanges,
     getErrors: getVariableErrors,
+    getBlockingErrors: getBlockingVariableErrors,
     isLoaded: areVariablesLoaded,
     refetchWithDependents: refetchVariableOptionsWithDependents,
     load: loadVariableOptions,
@@ -550,41 +554,28 @@ export const NotebookProvider: React.FC<{
     owner: notebookOptionsOwner(bufferId),
     getSettings,
     getPrefixEntries: globals.getDeclareEntries,
-    getPrefixErrors: globals.getErrors,
+    getPrefixErrors: globals.getBlockingErrors,
     waitForPrefix: globals.settle,
     onAdopted: onVariablesAdopted,
   })
 
-  const getDeclareEntries = useCallback(
-    () =>
-      buildDeclareEntries(
-        {
-          ...settingsRef.current,
-          variables: settingsRef.current.variables?.filter(
-            (variable) => !getVariableErrors()[variable.name],
-          ),
-        },
-        listOptionsRef.current,
-        globals.getDeclareEntries(),
-      ),
-    [globals, listOptionsRef, getVariableErrors],
-  )
+  const getDeclareEntries = useCallback(() => {
+    const errors = getBlockingVariableErrors()
+    return buildDeclareEntries(
+      {
+        ...settingsRef.current,
+        variables: settingsRef.current.variables?.filter(
+          ({ name }) => !errors[name],
+        ),
+      },
+      listOptionsRef.current,
+      globals.getDeclareEntries(),
+    )
+  }, [globals, listOptionsRef, getBlockingVariableErrors])
 
   useEffect(() => {
     void loadVariableOptions()
   }, [bufferId, loadVariableOptions])
-
-  useEffect(() => {
-    if (preview) return
-    return globals.attachNotebook(bufferId, {
-      getTimeRange: () => settingsRef.current.timeRange,
-      onGlobalsChanged: (names, selection) => {
-        void refetchChangedVariableOptions(names, { selection }).catch(
-          showVariableUpdateError,
-        )
-      },
-    })
-  }, [bufferId, globals, preview, refetchChangedVariableOptions])
 
   // One digest event per cell per typing burst, even if switching to Preview
   // replaces the editor before the burst settles.
@@ -636,6 +627,7 @@ export const NotebookProvider: React.FC<{
     bufferId,
     updateBuffer,
     readDocument,
+    savedVariablesRef,
     preview,
     flushRefreshSnapshots: () => {
       void cellRefreshEngineRef.current
@@ -1479,6 +1471,7 @@ export const NotebookProvider: React.FC<{
   )
 
   const {
+    adoptStoredVariables,
     setTimeRange,
     applyVariables,
     updateVariable,
@@ -1491,6 +1484,7 @@ export const NotebookProvider: React.FC<{
     quest,
     globals,
     settingsRef,
+    savedVariablesRef,
     cellsRef: store.cellsRef,
     listOptionsRef,
     readDocument,
@@ -1501,6 +1495,24 @@ export const NotebookProvider: React.FC<{
     refreshStaleCells,
     applyTransition: applyTransitionPersisted,
   })
+
+  // A closed notebook's preview too: the globals take the values of the time
+  // range on screen, or its cells would show another notebook's.
+  useEffect(
+    () =>
+      globals.attachNotebook(bufferId, {
+        getTimeRange: () => settingsRef.current.timeRange,
+        onGlobalsChanged: (names, selection) => {
+          void refetchChangedVariableOptions(names, { selection }).catch(
+            showVariableUpdateError,
+          )
+        },
+        onGlobalsReplaced: (names) => {
+          void adoptStoredVariables(names).catch(showVariableUpdateError)
+        },
+      }),
+    [bufferId, globals, adoptStoredVariables, refetchChangedVariableOptions],
+  )
 
   const setCellTime = useCallback(
     (cellId: string, time: CellTime) => {

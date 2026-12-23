@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { unstable_batchedUpdates } from "react-dom"
+import { Dexie } from "dexie"
 import { toast } from "../../../../components/Toast"
 import type { DeclareEntry, NotebookSettings } from "../../../../store/notebook"
 import { loadStoredOptions } from "../../../../store/notebookOptions"
 import { enqueueBufferTask } from "../../../../utils/notebooks/notebookBufferQueue"
+import { NotebookToolError } from "../../../../utils/notebooks/notebookToolError"
 import type { Client } from "../../../../utils/questdb/client"
 import type { ListOptionsState } from "./declareEntries"
 import {
@@ -17,10 +19,12 @@ import { changedVariableNames, redefinedVariableNames } from "./variableChanges"
 import { TIME_VARIABLE_NAMES, sameTimeRange } from "./timeRange"
 import { commitVariables } from "./commitVariables"
 import {
+  blockingErrors,
   prepareVariables,
   requireNotAborted,
   type PreparedVariables,
   type VariableErrors,
+  type VariableFailures,
   type VariableStep,
 } from "./prepareVariables"
 
@@ -58,9 +62,19 @@ export type VariableUpdate = {
   validateEntries?: boolean
   // The user picked a value: the cells that use it re-read at once.
   selection?: boolean
+  // With browser storage full, the change still applies until a reload. So do
+  // fetched values, without this.
+  keepUnsaved?: boolean
   saveSettings?: (prepared: PreparedVariables) => Promise<void>
-  onCommit?: (prepared: PreparedVariables) => void
+  onCommit?: (prepared: PreparedVariables, saved: boolean) => void
 }
+
+const STORAGE_FULL = "Your browser storage may be full."
+
+// Dexie reports a transaction the browser aborted, as it does with full
+// storage, by the name of a cancelled operation.
+const isStorageFailure = (error: unknown): boolean =>
+  error instanceof Dexie.DexieError
 
 type Args = {
   quest: Client
@@ -109,6 +123,7 @@ export const useVariableOptions = ({
     settings: getSettings(),
     options: {},
     errors: {},
+    stale: [],
     waiting: [],
     entries: [],
     report: [],
@@ -131,7 +146,9 @@ export const useVariableOptions = ({
 
   const apply = useCallback(
     (
-      proposal: NotebookSettings | (() => NotebookSettings),
+      proposal:
+        | NotebookSettings
+        | (() => NotebookSettings | Promise<NotebookSettings>),
       update: VariableUpdate = {},
     ): Promise<PreparedVariables> => {
       const controller = new AbortController()
@@ -151,7 +168,9 @@ export const useVariableOptions = ({
         requireNotAborted(controller.signal)
         await waitForPrefix?.()
         requireNotAborted(controller.signal)
-        const settings = typeof proposal === "function" ? proposal() : proposal
+        const proposed = typeof proposal === "function" ? proposal() : proposal
+        const settings = proposed instanceof Promise ? await proposed : proposed
+        requireNotAborted(controller.signal)
         const before = snapshotRef.current
         let options = before.options
         if (update.loadStored) {
@@ -180,6 +199,7 @@ export const useVariableOptions = ({
               prefixErrors: getPrefixErrors?.(),
               options,
               errors: before.errors,
+              stale: before.stale,
               changed: [
                 ...changed,
                 ...(rangeChanged ? TIME_VARIABLE_NAMES : []),
@@ -197,18 +217,34 @@ export const useVariableOptions = ({
         requireNotAborted(controller.signal)
         update.onStep?.({ kind: "committing", name: "" })
         const saveSettings = update.saveSettings
+        let saved = true
         await inBufferQueue(async () => {
-          await commitVariables(
-            owner,
-            prepared,
-            () => (saveSettings ? saveSettings(prepared) : Promise.resolve()),
-            controller.signal,
-          )
+          try {
+            await commitVariables(
+              owner,
+              prepared,
+              () => (saveSettings ? saveSettings(prepared) : Promise.resolve()),
+              controller.signal,
+            )
+          } catch (error) {
+            requireNotAborted(controller.signal)
+            if (!isStorageFailure(error)) throw error
+            if (saveSettings && !update.keepUnsaved)
+              throw new NotebookToolError(
+                "persist_failed",
+                `The change could not be saved. ${STORAGE_FULL}`,
+              )
+            saved = false
+          }
           unstable_batchedUpdates(() => {
-            update.onCommit?.(prepared)
+            update.onCommit?.(prepared, saved)
             adopt(prepared)
           })
         })
+        if (!saved && saveSettings && changed.length > 0)
+          toast.error(
+            `The new value is in use but could not be saved. ${STORAGE_FULL}`,
+          )
         onAdopted?.(
           [
             ...new Set([
@@ -315,11 +351,11 @@ export const useVariableOptions = ({
     await loadingRef.current?.catch(() => undefined)
     while (operationsRef.current.size > 0)
       await Promise.allSettled([...operationsRef.current.keys()])
-    const { options, errors } = snapshotRef.current
+    const { options, errors, stale } = snapshotRef.current
     return [
-      ...Object.entries(options).map(([name, fetched]) =>
-        fetchedValuesEntry(name, fetched),
-      ),
+      ...Object.entries(options)
+        .filter(([name]) => !stale.includes(name))
+        .map(([name, fetched]) => fetchedValuesEntry(name, fetched)),
       ...Object.entries(errors).map(([name, error]) => ({ name, error })),
     ]
   }, [])
@@ -332,7 +368,14 @@ export const useVariableOptions = ({
       ),
     [],
   )
-  const getErrors = useCallback(() => snapshotRef.current.errors, [])
+  const getErrors = useCallback((): VariableFailures => {
+    const { errors, stale } = snapshotRef.current
+    return { errors, stale }
+  }, [])
+  const getBlockingErrors = useCallback(
+    () => blockingErrors(snapshotRef.current),
+    [],
+  )
 
   useEffect(() => {
     const controllers = controllersRef.current
@@ -357,6 +400,7 @@ export const useVariableOptions = ({
     apply,
     adopt,
     getErrors,
+    getBlockingErrors,
     isLoaded,
     load,
     refetchChanged,

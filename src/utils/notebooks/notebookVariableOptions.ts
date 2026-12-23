@@ -31,9 +31,11 @@ import {
   listsAffectedByTimeRange,
 } from "../../scenes/Editor/Notebook/variables/options/affectedLists"
 import {
+  blockingErrors,
   prepareVariables,
   type PreparedVariables,
   type VariableErrors,
+  type VariableFailures,
   type VariableStep,
 } from "../../scenes/Editor/Notebook/variables/prepareVariables"
 import { commitVariables } from "../../scenes/Editor/Notebook/variables/commitVariables"
@@ -65,7 +67,7 @@ type Fetcher = {
   signal: AbortSignal
   force: Set<string>
   validateAll: boolean
-  previousErrors?: (owner: string) => VariableErrors
+  previousErrors?: (owner: string) => VariableFailures
   validateSql?: (sql: string) => Promise<ValidateQueryResult>
   onStep?: (step: VariableStep) => void
 }
@@ -85,10 +87,8 @@ const prepareScope = async (
   owner: string,
   settings: NotebookSettings,
   prefixEntries: DeclareEntry[],
-  {
-    errors: prefixErrors,
-    waiting: prefixWaiting,
-  }: Pick<PreparedVariables, "errors" | "waiting">,
+  prefixErrors: VariableErrors,
+  prefixWaiting: string[],
 ): Promise<PreparedVariables> => {
   const stored = await loadStoredOptions(owner)
   const options = fetchedFromStored(stored)
@@ -103,11 +103,13 @@ const prepareScope = async (
       )
       return (
         force.has(lower(variable.name)) ||
+        options[variable.name]?.stale === true ||
         options[variable.name]?.context !==
           variableOptionsContext(variable, entries)
       )
     })
     .map((variable) => variable.name)
+  const previous = previousErrors?.(owner)
   return prepareVariables({
     quest,
     settings,
@@ -115,7 +117,8 @@ const prepareScope = async (
     prefixErrors,
     prefixWaiting,
     options,
-    errors: previousErrors?.(owner) ?? {},
+    errors: previous?.errors ?? {},
+    stale: previous?.stale,
     changed: [...force],
     refresh,
     signal,
@@ -141,15 +144,17 @@ export const prepareNotebookVariables = async (
     GLOBAL_OPTIONS_OWNER,
     { variables: globals, timeRange: settings.timeRange },
     [],
-    { errors: {}, waiting: [] },
+    {},
+    [],
   )
+  const globalErrors = blockingErrors(global)
   const globalEntries = global.entries.filter(
     (entry) => !isTimeVariableName(entry.name),
   )
-  const previousGlobalErrors = fetcher.previousErrors?.(GLOBAL_OPTIONS_OWNER)
-  const repairedGlobals = Object.keys(previousGlobalErrors ?? {}).filter(
-    (name) => !(name in global.errors),
-  )
+  const previousGlobals = fetcher.previousErrors?.(GLOBAL_OPTIONS_OWNER)
+  const repairedGlobals = Object.keys(
+    previousGlobals ? blockingErrors(previousGlobals) : {},
+  ).filter((name) => !(name in globalErrors))
   const notebook = await prepareScope(
     {
       ...fetcher,
@@ -158,7 +163,8 @@ export const prepareNotebookVariables = async (
     notebookOptionsOwner(bufferId),
     settings,
     globalEntries,
-    global,
+    globalErrors,
+    global.waiting,
   )
   return { global, notebook }
 }
