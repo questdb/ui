@@ -646,8 +646,13 @@ export const AIConversationProvider: React.FC<{
         marked[index] = answer
         return marked
       }
-      if (conversationId === sessionRef.current?.id) {
-        setActiveConversationMessages(mark)
+      const session = sessionRef.current
+      if (session?.id === conversationId) {
+        const before = session.messages
+        session.edit(mark)
+        if (session.messages !== before && !session.busy) {
+          await session.commit(false)
+        }
         return
       }
       try {
@@ -661,7 +666,7 @@ export const AIConversationProvider: React.FC<{
         console.error("Failed to save the agent's history mark:", e)
       }
     },
-    [setActiveConversationMessages],
+    [],
   )
   const markHistorySeen = useCallback(
     (

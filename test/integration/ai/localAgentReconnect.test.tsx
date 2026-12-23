@@ -1547,6 +1547,70 @@ it.each([true, false])(
   },
 )
 
+it("persists a late post-Stop delivery mark and clears dirty state while the chat stays open", async () => {
+  // Given a chat another model answered, open on the agent
+  const { first, channel } = await openNotebookChat()
+  const earlier = await seedChat("Active stopped chat", {
+    messages: [
+      {
+        id: "api-question",
+        role: "user",
+        content: "Which tables hold trades?",
+        timestamp: Date.now(),
+      },
+      {
+        id: "api-answer",
+        role: "assistant",
+        content: "The trades table.",
+        timestamp: Date.now(),
+      },
+    ],
+  })
+  await userEvent.click(getByHook("chat-window-history"))
+  await userEvent.click(await screen.findByText(earlier.conversationName))
+  await screen.findByText("The trades table.")
+
+  // When the user stops a turn, keeps the same chat open after Stop settles,
+  // and a late cancellation acknowledgement arrives
+  await sendMessage("Count the trades.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  const stopped = first.prompts()[0]
+  await userEvent.click(
+    screen.getByRole("button", { name: "Stop AI generation" }),
+  )
+  await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  await endCancelled(first, stopped, true)
+
+  // Then the delivery mark is persisted to IndexedDB without leaving the chat
+  await waitFor(async () => {
+    const saved = await aiConversationStore.getMessages(earlier.id)
+    expect(
+      saved
+        .filter((message) => message.role === "assistant")
+        .map((message) => message.localAgentSessionId),
+    ).toEqual([undefined, channel?.sessionId])
+  })
+
+  // And because session.dirty was cleared, reopening the drawer loads another tab's saved edit
+  const base = await aiConversationStore.openMessages(earlier.id)
+  await aiConversationStore.saveMessages(
+    earlier.id,
+    [
+      ...base,
+      {
+        id: "other-tab-msg",
+        role: "user",
+        content: "Saved from another tab",
+        timestamp: Date.now(),
+      },
+    ],
+    { basedOn: base },
+  )
+  await userEvent.click(getByHook("chat-window-close"))
+  await userEvent.click(screen.getByRole("button", { name: "View chat" }))
+  expect(await screen.findByText("Saved from another tab")).toBeVisible()
+})
+
 it("keeps the original failed turn if a reconnect starts while Retry prepares", async () => {
   const { bufferId, first, channel, reconnect } = await openNotebookChat()
   await sendMessage("Show a sample query")
