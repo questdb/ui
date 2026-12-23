@@ -329,7 +329,9 @@ const QuestionForm = ({
   const instructionsId = instructions
     ? `instructions-${question.requestId}`
     : undefined
+  const empty = fields.length === 0
   const single = fields.length === 1
+  const multi = fields.length > 1
   const reviewTab = fields.length
   const [tab, setTab] = useState(() => drafts?.get(question)?.tab ?? 0)
   const [answers, setAnswers] = useState<Answers>(
@@ -383,20 +385,23 @@ const QuestionForm = ({
     )
   }, [tab, reviewTab])
 
-  const finish = (result: Answers | null) => {
-    if (answered) return
+  const finish = (result: Answers | null): boolean => {
+    if (answered) return false
     const sent = onAnswer(result)
     setAnswered(sent)
     setSendFailed(!sent)
+    return sent
   }
 
   // Escape in the chat skips the question, as Skip does; the chat stays open.
   const cardRef = useRef<HTMLElement>(null)
-  const skip = () => finish(null)
+  const skip = () => {
+    finish(null)
+  }
   useDrawerEscape(cardRef, skip)
 
   const goTo = (next: number, focus = false) => {
-    const destination = Math.max(0, Math.min(single ? 0 : reviewTab, next))
+    const destination = Math.max(0, Math.min(multi ? reviewTab : 0, next))
     if (destination === tab) return
     focusAfterAdvance.current = focus
     setEditing(false)
@@ -405,12 +410,11 @@ const QuestionForm = ({
 
   // After a pick: the next question, or the review after the last one. A
   // single question is sent right away.
-  const moveOn = (next: Answers) => {
-    if (single) {
-      if (canSend(next)) finish(next)
-      return
-    }
+  const moveOn = (next: Answers): boolean => {
+    if (single) return canSend(next) && finish(next)
+    if (!multi) return false
     goTo(tab + 1, true)
+    return true
   }
 
   const setAnswer = (id: string, value: string | string[] | null) =>
@@ -465,7 +469,17 @@ const QuestionForm = ({
 
   const next = () => {
     if (inputError) return
-    moveOn(editing && field ? commitOwnAnswer(field) : answers)
+    const wasEditing = editing && !!field
+    const advanced = moveOn(
+      wasEditing && field ? commitOwnAnswer(field) : answers,
+    )
+    if (
+      !advanced &&
+      wasEditing &&
+      cardRef.current?.contains(document.activeElement)
+    ) {
+      questionTextRef.current?.focus()
+    }
   }
 
   const handleAnswerKeyDown = (event: React.KeyboardEvent) => {
@@ -492,7 +506,9 @@ const QuestionForm = ({
       event.preventDefault()
       if (field.kind === "text") return next()
       const committed = commitOwnAnswer(field)
-      if (draft.trim() && !field.multiple) moveOn(committed)
+      const advanced =
+        draft.trim() !== "" && !field.multiple && moveOn(committed)
+      if (!advanced) questionTextRef.current?.focus()
     }
   }
 
@@ -507,12 +523,12 @@ const QuestionForm = ({
     const shortcut = digitShortcutAt(event.target)
     if (answered || isImeKeyEvent(event) || !shortcut) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
-    if (event.key === "ArrowLeft" && !single) {
+    if (event.key === "ArrowLeft" && multi) {
       event.preventDefault()
       goTo(tab - 1, true)
       return
     }
-    if (event.key === "ArrowRight" && !single) {
+    if (event.key === "ArrowRight" && multi) {
       event.preventDefault()
       goTo(tab + 1, true)
       return
@@ -618,7 +634,7 @@ const QuestionForm = ({
     )
   }
 
-  const onReview = !single && tab === reviewTab
+  const onReview = multi && tab === reviewTab
   const primaryLabel = single
     ? "Send"
     : tab + 1 >= reviewTab
@@ -626,8 +642,14 @@ const QuestionForm = ({
       : "Next"
   const hasCustomDraft = editing && draft.trim() !== ""
   const showPrimary =
-    // A listed single choice moves on by itself; a custom draft needs confirmation.
-    !onReview && !!field && (editing || field.kind === "text" || field.multiple)
+    // A listed single choice moves on by itself; optional or already-answered
+    // multi-question tabs and custom drafts still offer an explicit button.
+    !onReview &&
+    !!field &&
+    (editing ||
+      field.kind === "text" ||
+      field.multiple ||
+      (multi && (!field.required || isAnswered(field, answers))))
 
   return (
     <Card
@@ -662,7 +684,7 @@ const QuestionForm = ({
         {instructions && (
           <QuestionText id={instructionsId}>{instructions}</QuestionText>
         )}
-        {!single && (
+        {multi && (
           <Tabs role="tablist" aria-label="Questions">
             {fields.map((candidate, index) => (
               <Tab
@@ -757,6 +779,17 @@ const QuestionForm = ({
         {sendFailed && <AnswerSendError />}
       </QuestionBody>
       <Footer>
+        {empty && instructions && (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={answered}
+            onClick={() => finish({})}
+            data-hook="chat-question-send"
+          >
+            Confirm
+          </Button>
+        )}
         {onReview && (
           <Button
             size="sm"
@@ -787,7 +820,7 @@ const QuestionForm = ({
             {primaryLabel}
           </Button>
         )}
-        {!single &&
+        {multi &&
           field?.kind === "choice" &&
           !field.required &&
           !field.multiple &&
@@ -815,7 +848,7 @@ const QuestionForm = ({
           onClick={skip}
           data-hook="chat-question-skip"
         >
-          Skip
+          {multi ? "Skip all" : empty ? "Cancel" : "Skip"}
         </Button>
         {field?.kind === "choice" && !onReview && !answered && digitHint && (
           <KeyHint aria-hidden="true">
@@ -824,7 +857,7 @@ const QuestionForm = ({
               9,
               field.options.length + (field.otherFieldId ? 1 : 0),
             )}{" "}
-            to pick{single ? "" : " · ←/→ questions"}
+            to pick{multi ? " · ←/→ questions" : ""}
           </KeyHint>
         )}
       </Footer>

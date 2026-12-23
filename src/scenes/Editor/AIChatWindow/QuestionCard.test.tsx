@@ -476,7 +476,7 @@ describe("QuestionCard", () => {
     expect(card).not.toHaveAttribute(DRAWER_ESCAPE_CLAIM)
   })
 
-  it("skips the question on Skip, and Escape does not answer it", async () => {
+  it("skips all questions on Skip all, and Escape does not answer them", async () => {
     // Given
     const { onAnswer, onStop } = renderCard(question([database, features]))
 
@@ -487,7 +487,7 @@ describe("QuestionCard", () => {
     expect(onAnswer).not.toHaveBeenCalled()
 
     // When
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }))
+    await userEvent.click(screen.getByRole("button", { name: "Skip all" }))
     await userEvent.click(
       screen.getByRole("button", { name: "Stop the agent" }),
     )
@@ -496,6 +496,86 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith(null)
     expect(onStop).toHaveBeenCalledTimes(1)
   })
+
+  it("renders a zero-field question as a confirmation card instead of a blank review", async () => {
+    // Given a form elicitation with a prompt but no fields
+    const prompt = "Proceed with the schema migration?"
+    const { onAnswer } = renderCard({ ...question([]), message: prompt })
+
+    // Then the prompt is visible without a blank Review tab
+    expect(screen.getByText(prompt)).toBeVisible()
+    expect(
+      screen.queryByRole("tab", { name: "Review" }),
+    ).not.toBeInTheDocument()
+
+    // When the user confirms
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }))
+
+    // Then an empty answer object is sent
+    expect(onAnswer).toHaveBeenCalledWith({})
+  })
+
+  it("lets the user advance past an optional single-choice tab without discarding earlier answers", async () => {
+    // Given a multi-question card whose second tab is an optional single choice
+    const second: AgentQuestionField = {
+      ...features,
+      multiple: false,
+      required: false,
+    }
+    const { onAnswer } = renderCard(question([database, second]))
+
+    // When the user answers tab 1 and moves past tab 2 without picking
+    await userEvent.click(screen.getByRole("radio", { name: /QuestDB/ }))
+    expect(screen.getByText("Which features do you need?")).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Skip" }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Skip all" })).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Review" }))
+
+    // Then Review keeps tab 1's answer and Send omits only tab 2
+    expect(screen.getByText("Not answered")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Send" }))
+    expect(onAnswer).toHaveBeenCalledWith({ question_0: "QuestDB" })
+  })
+
+  it.each([
+    [
+      "multi-select",
+      [{ ...features, otherFieldId: "custom_feature" }, database],
+      "checkbox" as const,
+      "Charts",
+      /Which features do you need/,
+    ],
+    [
+      "blank single-choice",
+      [database, features],
+      "radio" as const,
+      "",
+      /Which database should we use/,
+    ],
+  ])(
+    "keeps focus and shortcuts inside the card when Enter commits a %s custom answer without advancing",
+    async (_, fields, role, text, heading) => {
+      // Given the user opens the custom answer box on a multi-question card
+      renderCard(question(fields))
+      await userEvent.click(
+        screen.getByRole(role, { name: /Type your own answer/ }),
+      )
+      const input = screen.getByRole("textbox", { name: "Your own answer" })
+
+      // When Enter closes the custom input without advancing tabs
+      await userEvent.type(input, `${text}{Enter}`)
+
+      // Then focus remains in the card so card shortcuts keep working
+      expect(input).not.toBeInTheDocument()
+      expect(screen.getByText(heading)).toHaveFocus()
+      await userEvent.keyboard("{ArrowRight}")
+      expect(
+        screen.getByRole("tab", { name: fields[1].title! }),
+      ).toHaveAttribute("aria-selected", "true")
+    },
+  )
 
   // Field ids are the agent's own, so a form may name one after a member
   // every plain object has.

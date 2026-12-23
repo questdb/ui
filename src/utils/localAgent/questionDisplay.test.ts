@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 import type { AgentQuestionField, AgentQuestionMessage } from "./protocol"
-import { answerSummary, questionViews } from "./questionDisplay"
+import {
+  answerSummary,
+  questionDisplay,
+  questionViews,
+} from "./questionDisplay"
 
 const field = (
   title: string | null,
@@ -56,6 +60,22 @@ describe("questionViews", () => {
         ]),
       ).map((view) => view.label),
     ).toEqual(["Database", "Features"])
+  })
+})
+
+describe("questionDisplay", () => {
+  it("preserves the form message when there are no fields", () => {
+    // Given an empty-property form elicitation with a confirmation prompt
+    const empty = question("Proceed with the schema migration?", [])
+
+    // When computing the display layout
+    const display = questionDisplay(empty)
+
+    // Then the prompt is retained as instructions instead of hidden
+    expect(display).toEqual({
+      views: [],
+      instructions: "Proceed with the schema migration?",
+    })
   })
 })
 

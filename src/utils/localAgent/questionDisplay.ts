@@ -57,9 +57,7 @@ export const questionDisplay = (question: AgentQuestionMessage) => {
   const views = questionViews(question)
   const message = question.message.trim()
   const instructions =
-    message && views.length > 0 && !views.some(({ text }) => text === message)
-      ? message
-      : undefined
+    message && !views.some(({ text }) => text === message) ? message : undefined
   return { views, instructions }
 }
 
