@@ -934,6 +934,7 @@ it.each(["Edit", "Remove"])(
       v,
       type: "agent_cancel",
       conversationId,
+      turnId,
     })
     expect(first.prompts()).toHaveLength(1)
     expect(getByHook("chat-queued-message-text")).toHaveTextContent(command)
@@ -1456,6 +1457,7 @@ it("does not repeat a request replaced before the agent's first update in the me
       v,
       type: "agent_cancel",
       conversationId: replaced.conversationId,
+      turnId: replaced.turnId,
     }),
   )
   await endCancelled(first, replaced)
@@ -1726,7 +1728,7 @@ it.each(["reopen", "delete"])(
       ack(second, true)
       expect(
         second.frames.filter(({ type }) => type === "agent_cancel"),
-      ).toEqual([{ v, type: "agent_cancel", conversationId }])
+      ).toEqual([{ v, type: "agent_cancel", conversationId, turnId }])
       second.receive({
         v,
         type: "agent_turn_end",

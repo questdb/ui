@@ -206,7 +206,9 @@ export class LocalAgentChannel {
   // Turns the user stopped that the agent has not ended yet. The local Stop
   // grace can expire before the bridge sees the cancel, and the bridge keeps
   // running the stopped turn, rejecting the next prompt, until it ends.
-  private stoppedTurns = new Map<string, StoppedTurn>()
+  // Keyed by turnId per conversation (insertion-ordered) so stopping a later
+  // steered turn before its refusal arrives never drops an earlier stopped one.
+  private stoppedTurns = new Map<string, Map<string, StoppedTurn>>()
   private disposed = false
   // Prompts that wait for the bridge to reconnect; dispose ends the wait.
   private transportWaits = new Set<() => void>()
@@ -346,7 +348,9 @@ export class LocalAgentChannel {
     // predecessor's cancel. Messages without a turn ID stay the stopped
     // predecessor's until the agent ends it.
     const stopped = this.stoppedTurns.get(conversationId)
-    if (stopped) stopped.replayCancel = false
+    if (stopped) {
+      for (const entry of stopped.values()) entry.replayCancel = false
+    }
 
     let accepted = false
     const accept = () => {
@@ -368,7 +372,7 @@ export class LocalAgentChannel {
           stopped = resolve
         })
         toolAborter.abort(signal?.reason)
-        this.stoppedTurns.set(conversationId, {
+        this.addStoppedTurn(conversationId, {
           turnId,
           replayCancel: true,
           accept,
@@ -433,13 +437,17 @@ export class LocalAgentChannel {
     })
   }
 
+  isAttachedTo(client: MCPBridgeClient): boolean {
+    return !this.disposed && client === this.client
+  }
+
   // Capture the exact turn at receipt, not when the tool eventually reports
   // progress. Its ceilings can only narrow the bridge's live permissions.
   captureToolRequest(
     client: MCPBridgeClient,
     conversationId: string,
   ): ToolRequestTurn | undefined {
-    if (this.disposed || client !== this.client) return undefined
+    if (!this.isAttachedTo(client)) return undefined
     // A request that arrives after Stop still belongs to the stopped turn
     // until the agent ends it: also once the local grace ended, and once the
     // next prompt is written.
@@ -478,7 +486,9 @@ export class LocalAgentChannel {
     if (this.disposed) return
     if (this.preferences) this.sendPreferences(this.preferences)
     for (const [conversationId, stopped] of this.stoppedTurns) {
-      if (stopped.replayCancel) this.sendCancel(conversationId, stopped.turnId)
+      for (const entry of stopped.values()) {
+        if (entry.replayCancel) this.sendCancel(conversationId, entry.turnId)
+      }
     }
   }
 
@@ -533,11 +543,14 @@ export class LocalAgentChannel {
 
   unfinishedTurns(): Map<string, string> {
     const unfinished = new Map<string, string>()
-    for (const [conversationId, { turnId }] of this.stoppedTurns) {
-      unfinished.set(conversationId, turnId)
+    for (const [conversationId, stopped] of this.stoppedTurns) {
+      const oldest = stopped.values().next().value
+      if (oldest) unfinished.set(conversationId, oldest.turnId)
     }
     for (const [conversationId, { turnId }] of this.turns) {
-      unfinished.set(conversationId, turnId)
+      if (!unfinished.has(conversationId)) {
+        unfinished.set(conversationId, turnId)
+      }
     }
     return unfinished
   }
@@ -546,7 +559,7 @@ export class LocalAgentChannel {
   // left: nothing shows them anymore, and the bridge still runs them.
   stopTurnsLeftBy(previous: Map<string, string>): void {
     for (const [conversationId, turnId] of previous) {
-      this.stoppedTurns.set(conversationId, {
+      this.addStoppedTurn(conversationId, {
         turnId,
         replayCancel: true,
         accept: () => undefined,
@@ -584,9 +597,38 @@ export class LocalAgentChannel {
       v: EXPECTED_MCP_VERSION,
       type: "agent_cancel",
       conversationId,
+      turnId,
     })
     // An accepted write starts local grace but is not an acknowledgement.
     if (sent) this.turnOf(conversationId, turnId)?.startCancelGrace()
+  }
+
+  private addStoppedTurn(conversationId: string, entry: StoppedTurn): void {
+    let entries = this.stoppedTurns.get(conversationId)
+    if (!entries) {
+      entries = new Map()
+      this.stoppedTurns.set(conversationId, entries)
+    }
+    entries.set(entry.turnId, entry)
+  }
+
+  private removeStoppedTurn(conversationId: string, turnId: string): void {
+    const entries = this.stoppedTurns.get(conversationId)
+    if (!entries) return
+    entries.delete(turnId)
+    if (entries.size === 0) this.stoppedTurns.delete(conversationId)
+  }
+
+  private pruneStoppedTurnsBefore(
+    conversationId: string,
+    turnId: string,
+  ): void {
+    const entries = this.stoppedTurns.get(conversationId)
+    if (!entries || !entries.has(turnId)) return
+    for (const id of entries.keys()) {
+      if (id === turnId) break
+      entries.delete(id)
+    }
   }
 
   private update(patch: Partial<LocalAgentSnapshot>): void {
@@ -618,10 +660,12 @@ export class LocalAgentChannel {
       case "agent_update": {
         const turn = this.turnOf(msg.conversationId, msg.turnId)
         const stopped = this.stoppedTurns.get(msg.conversationId)
-        if (stopped?.turnId === msg.turnId) {
-          stopped.accept()
+        const matchingStopped = stopped?.get(msg.turnId)
+        if (matchingStopped) {
+          this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
+          matchingStopped.accept()
         } else if (turn) {
-          // The bridge runs a later turn only once the stopped one has ended.
+          // The bridge runs a later turn only once any stopped turn has ended.
           this.stoppedTurns.delete(msg.conversationId)
         }
         turn?.accept()
@@ -630,25 +674,31 @@ export class LocalAgentChannel {
       }
       case "agent_turn_end": {
         const stopped = this.stoppedTurns.get(msg.conversationId)
+        const matchingStopped = stopped?.get(msg.turnId)
+        const hasOtherStopped =
+          stopped !== undefined && stopped.size > (matchingStopped ? 1 : 0)
         // Until the agent ends a stopped turn, the bridge refuses the next.
         const refusedWhileStopping =
-          stopped !== undefined &&
-          stopped.turnId !== msg.turnId &&
+          hasOtherStopped &&
           msg.result.outcome === "failed" &&
           !msg.result.needsHistory
         const delivered =
           msg.result.outcome === "completed" && msg.result.dispatched !== false
-        if (stopped?.turnId === msg.turnId) {
-          this.stoppedTurns.delete(msg.conversationId)
-          if (delivered) stopped.accept()
+        if (matchingStopped) {
+          if (delivered) {
+            this.pruneStoppedTurnsBefore(msg.conversationId, msg.turnId)
+          }
+          this.removeStoppedTurn(msg.conversationId, msg.turnId)
+          if (delivered) matchingStopped.accept()
         }
         const current = this.turnOf(msg.conversationId, msg.turnId)
         if (
           current &&
-          msg.result.outcome === "failed" &&
-          msg.result.needsHistory
+          (delivered ||
+            (msg.result.outcome === "failed" && msg.result.needsHistory))
         ) {
-          // A replacement session cannot still be running the old prompt.
+          // A newer turn completing (or a replacement session) proves no older
+          // stopped turn can still be running on the bridge.
           this.stoppedTurns.delete(msg.conversationId)
         }
         if (delivered) current?.accept()

@@ -746,7 +746,12 @@ it("hands a stopped turn the agent has not ended to the channel that replaces it
     // Then the new channel cancels the stopped turn, also on reconnect, and
     // refuses its tool calls until the agent ends it
     expect(left).toEqual(new Map([["c1", stoppedTurnId]]))
-    const cancel = { v: "0.6.0", type: "agent_cancel", conversationId: "c1" }
+    const cancel = {
+      v: "0.6.0",
+      type: "agent_cancel",
+      conversationId: "c1",
+      turnId: stoppedTurnId,
+    }
     expect(replacement.sent).toEqual([cancel, cancel])
     const { channel, client } = replacement
     expect(channel.captureToolRequest(client, "c1")).toEqual({ stopped: true })
@@ -755,6 +760,105 @@ it("hands a stopped turn the agent has not ended to the channel that replaces it
   } finally {
     bridge.channel.dispose()
     replacement.channel.dispose()
+    vi.useRealTimers()
+  }
+})
+
+it("sends turnId on agent_cancel and clears a stale stopped turn when a later turn completes without updates", async () => {
+  vi.useFakeTimers()
+  const bridge = connect()
+  try {
+    // Given a stopped turn whose cancel was never acknowledged before a follow-up prompt
+    const { stoppedTurnId, nextTurnId, next } =
+      await sendAfterUnconfirmedStop(bridge)
+    expect(bridge.sent).toContainEqual({
+      v: "0.6.0",
+      type: "agent_cancel",
+      conversationId: "c1",
+      turnId: stoppedTurnId,
+    })
+
+    // When the follow-up turn completes directly with no intermediate agent_update
+    bridge.deliver(turnEnd(nextTurnId))
+    await expect(next.turn).resolves.toMatchObject({
+      outcome: "completed",
+      stopReason: "end_turn",
+    })
+
+    // Then the stale stopped turn is cleared and the next turn is not wedged
+    startTurn(bridge.channel)
+    expect(
+      bridge.channel.captureToolRequest(bridge.client, "c1")?.stopped,
+    ).toBe(false)
+    const asked = question("after-clean-end")
+    bridge.deliver(asked)
+    expect(bridge.channel.getSnapshot().questions).toEqual([asked])
+  } finally {
+    bridge.channel.dispose()
+    vi.useRealTimers()
+  }
+})
+
+it("preserves an earlier stopped turn when a steered follow-up is stopped before its refusal arrives", async () => {
+  vi.useFakeTimers()
+  const bridge = connect()
+  try {
+    // Given T1 was stopped and outlived the 5s grace with an uncalled accept callback
+    const stopT1 = new AbortController()
+    const onT1Accepted = vi.fn()
+    const t1 = bridge.channel.prompt({
+      conversationId: "c1",
+      text: "First turn",
+      notebookRead: { bufferId: 7, readSeq: 3 },
+      signal: stopT1.signal,
+      onAccepted: onT1Accepted,
+      onUpdate: vi.fn(),
+      onToolStatus: vi.fn(),
+    })
+    const [p1] = bridge.sent
+    if (p1?.type !== "agent_prompt") throw new Error("Expected prompt 1")
+    stopT1.abort()
+    await vi.advanceTimersByTimeAsync(5000)
+    await expect(t1).resolves.toMatchObject({ stopReason: "cancelled" })
+
+    // When T2 is sent and stopped before the bridge refuses T2, then T3 is refused while T1 still runs
+    const stopT2 = new AbortController()
+    const t2 = startTurn(bridge.channel, stopT2.signal)
+    const p2 = bridge.sent.at(-1)
+    if (p2?.type !== "agent_prompt") throw new Error("Expected prompt 2")
+    stopT2.abort()
+    bridge.deliver(failedEnd(p2.turnId))
+    await t2.turn
+
+    expect(bridge.channel.captureToolRequest(bridge.client, "c1")).toEqual({
+      stopped: true,
+    })
+
+    const t3 = startTurn(bridge.channel)
+    const p3 = bridge.sent.at(-1)
+    if (p3?.type !== "agent_prompt") throw new Error("Expected prompt 3")
+    bridge.deliver(failedEnd(p3.turnId))
+
+    // Then T3 is still classified as refused-while-stopping, and T1's late end still invokes its accept callback
+    await expect(t3.turn).resolves.toEqual({
+      outcome: "failed",
+      error:
+        "Claude Code is still stopping the previous answer. Send your message again in a moment.",
+    })
+    expect(onT1Accepted).not.toHaveBeenCalled()
+    expect(bridge.onNotebookRead).not.toHaveBeenCalled()
+
+    bridge.deliver(turnEnd(p1.turnId))
+    expect(onT1Accepted).toHaveBeenCalledOnce()
+    expect(bridge.onNotebookRead).toHaveBeenCalledWith("c1", {
+      bufferId: 7,
+      readSeq: 3,
+    })
+    expect(
+      bridge.channel.captureToolRequest(bridge.client, "c1"),
+    ).toBeUndefined()
+  } finally {
+    bridge.channel.dispose()
     vi.useRealTimers()
   }
 })

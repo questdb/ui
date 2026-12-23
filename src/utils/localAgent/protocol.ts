@@ -63,6 +63,9 @@ export type AgentCancelMessage = {
   v: string
   type: "agent_cancel"
   conversationId: string
+  // The turn being cancelled, so the bridge can acknowledge Stop even if the
+  // turn was never received or already ended.
+  turnId?: string
 }
 
 // The user's answers to an agent's question, by field id: a string for a
