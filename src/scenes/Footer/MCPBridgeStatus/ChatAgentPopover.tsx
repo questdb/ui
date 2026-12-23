@@ -250,13 +250,9 @@ export const ChatAgentPopover = forwardRef<HTMLDivElement, Props>(
             <Button
               variant="danger"
               onClick={disconnectAgent}
-              dataHook={
-                isConnected
-                  ? "agent-popover-disconnect"
-                  : "agent-popover-forget"
-              }
+              dataHook="agent-popover-disconnect"
             >
-              {isConnected ? "Disconnect" : "Forget pairing"}
+              Disconnect
             </Button>
           )}
           <RightActions>

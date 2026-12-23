@@ -138,7 +138,7 @@ describe("ChatAgentPopover", () => {
     expect(notice).not.toHaveTextContent(/upgrade|MCP server/)
   })
 
-  it("shows the command to connect the agent again once it is disconnected", () => {
+  it("shows the command to connect the agent again once it is disconnected, and can still disconnect it", () => {
     // Given
     bridge.status = "disconnected"
     bridge.versionMismatch = null
@@ -150,7 +150,7 @@ describe("ChatAgentPopover", () => {
     expect(getHook("agent-popover-reconnect")).toHaveTextContent(
       "Start Claude Code again",
     )
-    expect(queryHook("agent-popover-disconnect")).not.toBeInTheDocument()
+    expect(getHook("agent-popover-disconnect")).toHaveTextContent("Disconnect")
   })
 
   it("runs the same agent again, not the default one", () => {

@@ -196,10 +196,8 @@ describe("naming the coding agent that works from the terminal", () => {
       )
       await checkOfflineRestart()
 
-      // When the user chooses to forget the pairing instead of restarting
-      await userEvent.click(
-        screen.getByRole("button", { name: "Forget pairing" }),
-      )
+      // When the user disconnects the offline agent instead of restarting it
+      await userEvent.click(screen.getByRole("button", { name: "Disconnect" }))
       expect(readPendingPair()).toBeNull()
       const settings = within(getHook("ai-settings-connect-agent"))
       expect(settings.getByRole("code").textContent).toBe(launch)
