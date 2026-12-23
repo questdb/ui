@@ -56,6 +56,23 @@ describe("SafeMarkdown", () => {
     expect(remote).toContain('title="Not loaded automatically"')
   })
 
+  it("renders a remote image inside a link as a span so the enclosing link handles clicks", () => {
+    // Given
+    const markdown =
+      "[![badge](https://img.example/a.png)](https://docs.example/page)"
+
+    // When
+    const html = render(markdown, "inline")
+
+    // Then
+    expect(html.match(/<a\b/g)).toHaveLength(1)
+    expect(html).toContain('href="https://docs.example/page"')
+    expect(html).not.toContain('href="https://img.example/a.png"')
+    expect(html).toContain(
+      '<span title="Not loaded automatically" data-hook="markdown-remote-image">Image: badge (img.example)</span>',
+    )
+  })
+
   it("preserves the reply when a remote image URL is malformed", () => {
     // When
     const html = render("Before ![chart](https://) after **text**.", "inline")

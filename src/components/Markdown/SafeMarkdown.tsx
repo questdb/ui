@@ -1,4 +1,4 @@
-import React, { useMemo } from "react"
+import React, { createContext, useContext, useMemo } from "react"
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -87,16 +87,20 @@ const isDataImage = (value: string) => /^data:image\//i.test(value)
 const isSafeImageSrc = (value?: string): value is string =>
   isHttpUrl(value) || (typeof value === "string" && isDataImage(value))
 
+const InsideAnchorContext = createContext(false)
+
 const SafeLink = ({ children, href, ...props }: React.ComponentProps<"a">) => (
-  <a
-    href={href || undefined}
-    {...(isHttpUrl(href)
-      ? { target: "_blank", rel: "noopener noreferrer" }
-      : {})}
-    {...props}
-  >
-    {children}
-  </a>
+  <InsideAnchorContext.Provider value>
+    <a
+      href={href || undefined}
+      {...(isHttpUrl(href)
+        ? { target: "_blank", rel: "noopener noreferrer" }
+        : {})}
+      {...props}
+    >
+      {children}
+    </a>
+  </InsideAnchorContext.Provider>
 )
 
 const SafeImage = ({
@@ -132,6 +136,7 @@ const InlineImage = ({
   alt,
   ...props
 }: React.ComponentProps<"img">) => {
+  const insideAnchor = useContext(InsideAnchorContext)
   const src = rawSrc
   if (typeof src !== "string" || !src.trim()) return null
   if (isDataImage(src)) return <img src={src} alt={alt ?? ""} {...props} />
@@ -142,13 +147,24 @@ const InlineImage = ({
     } catch {
       return <span>{alt || "Image unavailable"}</span>
     }
+    const label = alt ? `Image: ${alt} (${host})` : `Image (${host})`
+    if (insideAnchor) {
+      return (
+        <span
+          title="Not loaded automatically"
+          data-hook="markdown-remote-image"
+        >
+          {label}
+        </span>
+      )
+    }
     return (
       <SafeLink
         href={src}
         title="Not loaded automatically"
         data-hook="markdown-remote-image"
       >
-        {alt ? `Image: ${alt} (${host})` : `Image (${host})`}
+        {label}
       </SafeLink>
     )
   }
