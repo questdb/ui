@@ -384,8 +384,14 @@ function buildFlowSpecificUserMessage(
     case "chat": {
       const { userMessage, currentSQL, currentSQLAccess, isFirstMessage } =
         config
+      // On a chat's first turn (no assistant messages yet), unstamped
+      // currentSQL is the user's own starting editor query; only withhold it
+      // when provenance explicitly records granted access exceeding this turn's.
       const allowedCurrentSQL =
         !currentSQLAccess ||
+        (isFirstMessage &&
+          currentSQLAccess.readAccess !== "granted" &&
+          currentSQLAccess.schemaAccess !== "granted") ||
         canReplayCurrentSQL(currentSQLAccess, { canRead, canAccessSchema })
           ? currentSQL
           : undefined
