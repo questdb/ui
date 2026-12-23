@@ -304,4 +304,34 @@ describe("AssistantModesCompact", () => {
     // Then
     expect(copyToClipboard).toHaveBeenCalledWith("SELECT count() FROM trades")
   })
+
+  it("shows unfinished steps and the collapsed header as failed when the turn fails", async () => {
+    // Given a failed turn whose last tool step never ended
+    const history: OperationHistory = [
+      { type: AIOperationStatus.Processing, timestamp: 1_000 },
+      {
+        type: AIOperationStatus.UsingAgentTools,
+        args: { name: "ls", callId: "c1" },
+        timestamp: 2_000,
+      },
+    ]
+
+    // When
+    renderComponent(
+      <AssistantModesCompact
+        operationHistory={history}
+        status={null}
+        isLive={false}
+        collapsed
+        turnFailed
+        endTimestamp={3_000}
+      />,
+    )
+
+    // Then the collapsed summary and unfinished step show failed, not done
+    expect(stepState("assistant-mode-processing-collapsed")).toBe("failed")
+    await userEvent.click(screen.getByText("Worked for 2s"))
+    expect(stepState("assistant-mode-processing-request")).toBe("done")
+    expect(stepState("assistant-mode-using-agent-tools")).toBe("failed")
+  })
 })

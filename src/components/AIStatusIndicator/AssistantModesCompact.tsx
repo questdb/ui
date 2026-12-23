@@ -641,6 +641,7 @@ type AssistantModesCompactProps = {
   status?: AIOperationStatus | null
   isLive?: boolean
   interrupted?: boolean
+  turnFailed?: boolean
   onScrollNeeded?: () => void
   collapsed?: boolean
   endTimestamp?: number
@@ -651,6 +652,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   status,
   isLive = false,
   interrupted = false,
+  turnFailed = false,
   onScrollNeeded,
   collapsed = false,
   endTimestamp,
@@ -665,8 +667,15 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
   const containerRef = useRef<HTMLDivElement>(null)
 
   const operationSections = useMemo(
-    () => buildOperationSections(operationHistory, status, isLive, interrupted),
-    [operationHistory, status, isLive, interrupted],
+    () =>
+      buildOperationSections(
+        operationHistory,
+        status,
+        isLive,
+        interrupted,
+        turnFailed,
+      ),
+    [operationHistory, status, isLive, interrupted, turnFailed],
   )
 
   const prevIsLiveRef = useRef(isLive)
@@ -778,6 +787,10 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       planState === "open" ||
       section.interrupted ||
       (interrupted && isLastSection && section.endedAt === undefined)
+    const sectionFailed =
+      section.abort ||
+      section.failed ||
+      (turnFailed && section.operations.some(isOpenTool))
     const isContentSection =
       section.type === AIOperationStatus.Thinking || isQuerySection || !!plan
     const sectionContentText =
@@ -816,7 +829,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             data-state={
               section.active || planState === "running"
                 ? "running"
-                : section.abort || section.failed
+                : sectionFailed
                   ? "failed"
                   : unfinished
                     ? "open"
@@ -825,7 +838,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
           >
             {section.active || planState === "running" ? (
               <CircleNotchSpinner size={14} />
-            ) : section.abort || section.failed ? (
+            ) : sectionFailed ? (
               <FailedIcon />
             ) : unfinished ? (
               <CircleDashedIcon size={16} color={theme.color.contentMuted} />
@@ -934,11 +947,17 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
             tabIndex={0}
             aria-expanded={collapsedProcessingExpanded}
           >
-            {interrupted ? (
-              <CircleDashedIcon size={16} color={theme.color.contentMuted} />
-            ) : (
-              <CheckIcon />
-            )}
+            <ReasoningIcon
+              data-state={turnFailed ? "failed" : interrupted ? "open" : "done"}
+            >
+              {turnFailed ? (
+                <FailedIcon />
+              ) : interrupted ? (
+                <CircleDashedIcon size={16} color={theme.color.contentMuted} />
+              ) : (
+                <CheckIcon />
+              )}
+            </ReasoningIcon>
             <ModeTitle $isActive={false}>
               {durationText ? `Worked for ${durationText}` : "Worked"}
             </ModeTitle>

@@ -86,6 +86,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
     const interrupted =
       !!anchorMessage.interrupted ||
       anchorMessage.error === AIOperationStatus.Aborted
+    const turnFailed = Boolean(anchorMessage.error) && !interrupted
 
     // A live answer shows a spinning step, or its text as it streams. When
     // neither moves for a moment, like after a failed step, between tool
@@ -190,6 +191,9 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
                       interrupted &&
                       (isLast || item.operations.some(isOpenTool))
                     }
+                    turnFailed={
+                      turnFailed && (isLast || item.operations.some(isOpenTool))
+                    }
                     onScrollNeeded={onScrollNeeded}
                     collapsed={!isLast}
                     endTimestamp={
@@ -240,6 +244,7 @@ export const AssistantMessageContent = memo<AssistantMessageContentProps>(
               status={status}
               isLive={isLiveOperation}
               interrupted={interrupted}
+              turnFailed={turnFailed}
               onScrollNeeded={onScrollNeeded}
               collapsed={hasContent || !!anchorMessage.error}
               endTimestamp={endTimestamp}
