@@ -319,6 +319,45 @@ it.each(["send", "retry"])(
   },
 )
 
+it("shows a rejected suggestion as accepted once the user applies it", async () => {
+  // Given a suggestion the user rejected
+  const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }
+  editorAdapter.overrides = {
+    buffers: [buffer],
+    activeBuffer: buffer,
+    applyAISQLChange: ({ newSQL }) => {
+      buffer.value = newSQL
+      return { success: true, finalQueryKey: createQueryKey(newSQL, 0) }
+    },
+  }
+  const chat = await seedChat("SQL refinement", {
+    bufferId: buffer.id,
+    queryKey: createQueryKey(buffer.value, 0),
+    currentSQL: buffer.value,
+    messages: [],
+  })
+  chatServer("openai", suggestion("openai", "SELECT 1", "Suggestion."))
+  renderChat()
+  await openChat()
+  await sendMessage("select 1")
+  await finishTurn("Suggestion.")
+  await userEvent.click(getByHook("message-action-reject"))
+  await waitFor(() => expect(getByHook("diff-status-rejected")).toBeVisible())
+
+  // When they apply it after all
+  await userEvent.click(getByHook("message-action-apply"))
+
+  // Then only the last decision counts, on screen and in the saved chat
+  await waitFor(() => expect(getByHook("diff-status-accepted")).toBeVisible())
+  expect(queryByHook("diff-status-rejected")).toBeNull()
+  expect(buffer.value).toBe("SELECT 1")
+  const saved = (await aiConversationStore.getMessages(chat.id)).find(
+    (message) => message.role === "assistant" && message.sql,
+  )
+  expect(saved).toMatchObject({ isAccepted: true })
+  expect(saved).not.toHaveProperty("isRejected")
+})
+
 it("sends decisions created by Accept and Reject in later requests and persists those decisions", async () => {
   // Given
   const buffer = { id: 42, label: "Query", value: "SELECT 0", position: 0 }

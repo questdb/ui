@@ -214,8 +214,10 @@ export class ConversationSession {
           const { suggestion, field, note } = decision
           const target = findUnchangedSuggestion(local, suggestion)
           if (!target) return "notApplied"
+          // Applying a rejected suggestion replaces that decision.
+          const { isAccepted: _a, isRejected: _r, ...undecided } = target
           messages = local.map((m) =>
-            m === target ? { ...m, [field]: true } : m,
+            m === target ? { ...undecided, [field]: true } : m,
           )
           if (target.isCompacted) messages = withoutCompaction(messages)
           messages.push({
