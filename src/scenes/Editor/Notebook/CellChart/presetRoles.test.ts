@@ -337,6 +337,44 @@ describe("role chart types", () => {
     expect(line).toMatchObject({ type: "line", name: "actual" })
   })
 
+  it("orders the band and its lines by numeric X while clicks still refer to the source rows", () => {
+    // Given in-bounds readings returned out of X order
+    const forecast = query({
+      type: "band",
+      columns: ["x", "low", "mid", "high"].map((name) => col(name, "INT")),
+      dataset: [
+        [2, 29, 30, 31],
+        [4, 19, 20, 21],
+        [1, 19, 20, 21],
+        [3, 9, 10, 11],
+      ],
+      xColumn: "x",
+      yColumns: ["mid"],
+      roles: { lower: "low", upper: "high" },
+    })
+    // When drawing the fill and its line
+    const [band, line] = seriesOf(
+      buildEchartsOption({ xColumn: "x" }, [forecast], {
+        notebook: true,
+        clickEnabled: true,
+      }),
+    )
+    // Then both paths visit the same rows from left to right
+    const order = [2, 0, 3, 1]
+    expect(band.data).toMatchObject(
+      order.map((i) => {
+        const [x, low, , high] = forecast.dataset[i]
+        return { value: [x, low, high], pick: { rows: [i] } }
+      }),
+    )
+    expect(line.data).toMatchObject(
+      order.map((i) => {
+        const [x, , mid] = forecast.dataset[i]
+        return { value: [x, mid], pick: { rows: [i] } }
+      }),
+    )
+  })
+
   it("lays range bars down as lanes when start and end are times", () => {
     // Given
     const option = buildEchartsOption({ xColumn: "job" }, [

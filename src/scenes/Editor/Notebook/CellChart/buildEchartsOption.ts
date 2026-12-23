@@ -270,13 +270,19 @@ const fitsValueAxisToData = (queries: ResolvedQuery[]): boolean => {
   return false
 }
 
-// A line connects its points in order, so a numeric x reads left to right.
-const rowsByX = (dataset: Dataset, rows: number[], xIdx: number): number[] => {
-  const xOf = (row: number) => toNumberOrNull(dataset[row][xIdx]) ?? Infinity
+// Lines and band edges connect points left to right on numeric X. Order the
+// row indexes, not the dataset: clicks must still identify the source rows.
+const seriesRows = (
+  q: ResolvedQuery,
+  ctx: SeriesContext,
+  xIdx: number,
+  rows = q.dataset.map((_, i) => i),
+) => {
+  if (ctx.xMode !== "value" || (!LINE_TYPES.has(q.type) && q.type !== "band"))
+    return rows
+  const xOf = (row: number) => toNumberOrNull(q.dataset[row][xIdx]) ?? Infinity
   const sorted = rows.every((row, i) => i === 0 || xOf(rows[i - 1]) <= xOf(row))
-  return sorted
-    ? rows
-    : [...rows].sort((a, b) => compareNumbers(xOf(a), xOf(b)))
+  return sorted ? rows : rows.sort((a, b) => compareNumbers(xOf(a), xOf(b)))
 }
 
 const compareNumbers = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0)
@@ -879,7 +885,11 @@ const buildCartesianSeries = (
   return out
 }
 
-const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
+const cartesianSeriesOf = (
+  q: ResolvedQuery,
+  ctx: SeriesContext,
+  sharedRows?: number[],
+): Series[] => {
   const { seriesType, lineExtras, restingSymbol, perfExtras, isStacked } =
     resolveSeriesRenderSpec(q.type, ctx.clickEnabled === true)
   const scatter = scatterEncoding(q, ctx.notebook)
@@ -897,8 +907,6 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   if (xIdx === undefined) return []
   // A point is drawn from its row's x.
   const pointsFor = (rows: number[], yIdx: number): unknown[] => {
-    if (ctx.xMode === "value" && LINE_TYPES.has(q.type))
-      rows = rowsByX(q.dataset, rows, xIdx)
     if (ctx.xMode === "value" && q.type === "stepArea") {
       // A step would extend to the x of an edge null. Keep gaps inside the series.
       let start = 0
@@ -994,8 +1002,8 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   if (partIdx !== undefined) {
     // Long → wide pivot: each distinct partition value → its own series.
     const groups = new Map<string, Map<string, number[]>>()
-    q.dataset.forEach((row, rowIndex) => {
-      const partVal = plotCategory(row[partIdx], ctx)
+    for (const rowIndex of sharedRows ?? q.dataset.keys()) {
+      const partVal = plotCategory(q.dataset[rowIndex][partIdx], ctx)
       let metricMap = groups.get(partVal)
       if (!metricMap) {
         metricMap = new Map()
@@ -1011,7 +1019,7 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
         }
         rows.push(rowIndex)
       }
-    })
+    }
     const sortedKeys = [...groups.keys()]
       .sort(ctx.notebook ? compareCategoryKeys : undefined)
       .slice(0, MAX_PARTITION_SERIES)
@@ -1022,7 +1030,10 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
       for (const [yName, rows] of metricMap) {
         const yIdx = idx.get(yName)
         if (yIdx === undefined) continue
-        const data = pointsFor(rows, yIdx)
+        // Band partitions already follow the fill. Otherwise order just the
+        // visible partitions, after the series cap.
+        const order = sharedRows ? rows : seriesRows(q, ctx, xIdx, rows)
+        const data = pointsFor(order, yIdx)
         out.push({
           name: metrics.length > 1 ? `${label} · ${yName}` : label,
           ...(ctx.notebook && {
@@ -1056,13 +1067,11 @@ const cartesianSeriesOf = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     return out
   }
 
+  const order = sharedRows ?? seriesRows(q, ctx, xIdx)
   for (const name of metrics) {
     const yIdx = idx.get(name)
     if (yIdx === undefined) continue
-    const data = pointsFor(
-      q.dataset.map((_, i) => i),
-      yIdx,
-    )
+    const data = pointsFor(order, yIdx)
     out.push({
       name: metrics.length === 1 && q.name ? q.name : name,
       ...(ctx.notebook && { id: notebookSeriesId(q.index, { column: name }) }),
@@ -1092,6 +1101,7 @@ const alignedRows = (
   xIdx: number,
   valueIdxs: number[],
   ctx: SeriesContext,
+  rows = seriesRows(q, ctx, xIdx),
 ): unknown[] => {
   const toPoint = (i: number) => {
     const row = q.dataset[i]
@@ -1115,7 +1125,6 @@ const alignedRows = (
         : undefined,
     )
   }
-  const rows = q.dataset.map((_, i) => i)
   if (ctx.xMode === "category" && ctx.categoryUnion)
     return alignPointsToCategoryUnion(
       q,
@@ -1161,6 +1170,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
   const xIdx = q.xColumn != null ? idx.get(q.xColumn) : undefined
   const edges = roleIndexes(q, ["lower", "upper"])
   if (xIdx === undefined || !edges) return []
+  const rows = seriesRows(q, ctx, xIdx)
   const yAxisIndex = q.axis === "right" ? 1 : 0
   const band: Series = {
     name: q.name ?? `${q.roles?.lower} – ${q.roles?.upper}`,
@@ -1169,7 +1179,7 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     renderItem: "areaRange",
     clip: true,
     yAxisIndex,
-    data: alignedRows(q, xIdx, edges, ctx),
+    data: alignedRows(q, xIdx, edges, ctx, rows),
     dimensions: [q.xColumn ?? "x", q.roles?.lower ?? "", q.roles?.upper ?? ""],
     encode: { x: 0, y: [1, 2], tooltip: [1, 2] },
     itemPayload: {
@@ -1180,7 +1190,11 @@ const buildBandSeries = (q: ResolvedQuery, ctx: SeriesContext): Series[] => {
     [READING_COLUMNS]: [undefined, q.roles?.lower, q.roles?.upper],
     animation: false,
   }
-  const lines = buildCartesianSeries({ ...q, type: "line" }, ctx)
+  const lines = cartesianSeriesOf(
+    { ...q, type: "line", name: undefined },
+    ctx,
+    rows,
+  )
   return [band, ...lines]
 }
 
