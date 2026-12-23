@@ -179,4 +179,44 @@ describe("the console address in the connect command", () => {
     expect(accented).toBe(`${ORIGIN}/caf%C3%A9`)
     expect(emoji).toBe(`${ORIGIN}/a%F0%9F%98%80b`)
   })
+
+  it.each([
+    ["/foo%TEMP%/baz%20ok", "/foo%25TEMP%25/baz%20ok"],
+    ["/a%2/b%", "/a%252/b%25"],
+    ["/a%%20/c%2f", "/a%25%20/c%2f"],
+  ])(
+    "percent-encodes bare %% in %s while keeping valid escapes intact",
+    (pathname, escaped) => {
+      // Given a console path containing bare percent signs and valid escapes
+      // When the console address is built
+      const url = consoleUrlOf({ origin: ORIGIN, pathname })
+
+      // Then bare percent signs become %25 while %XX escapes stay untouched
+      expect(url).toBe(`${ORIGIN}${escaped}`)
+    },
+  )
+
+  it("quotes IPv6 literal origins in connect and restart commands", () => {
+    // Given the console is served on an IPv6 literal origin
+    const ipv6Origin = "http://[::1]:9000"
+    const underPath = consoleUrlOf({ origin: ipv6Origin, pathname: "/sub" })
+
+    // When building connect and restart commands
+    const npxCommand = connectCommandOf(underPath, "npx", "codex")
+    const standaloneCommand = connectCommandOf(ipv6Origin, "standalone")
+    const restartCommand = restartCommandOf(
+      ipv6Origin,
+      { id: "codex", label: "Codex" },
+      "/tmp/work",
+    )
+
+    // Then the URL argument is double-quoted so zsh does not glob brackets
+    expect(npxCommand).toBe(`${NPX} connect "${ipv6Origin}/sub" --agent codex`)
+    expect(standaloneCommand).toBe(
+      `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs connect "${ipv6Origin}"`,
+    )
+    expect(restartCommand).toBe(
+      `${NPX} connect "${ipv6Origin}" --agent codex --workspace "/tmp/work"`,
+    )
+  })
 })

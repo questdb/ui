@@ -32,7 +32,7 @@ export const consoleUrlOf = ({
   `${origin}${pathname
     .replace(/\/(index\.html)?$/, "")
     .replace(
-      /[\uD800-\uDBFF][\uDC00-\uDFFF]|[^A-Za-z0-9/._%-]/g,
+      /[\uD800-\uDBFF][\uDC00-\uDFFF]|%(?![0-9A-Fa-f]{2})|[^A-Za-z0-9/._%-]/g,
       percentEscapesOf,
     )}`
 
@@ -50,7 +50,12 @@ export const connectCommandOf = (
       : `node mcp-server-questdb-${EXPECTED_MCP_VERSION}.mjs`
   const flag = chatAgentFlagOf(agentId)
   const agent = flag ? ` --agent ${flag}` : ""
-  return `${launch} connect ${consoleUrl}${agent}`
+  // IPv6 literal origins contain brackets that zsh treats as globs (NOMATCH).
+  const url =
+    consoleUrl.includes("[") || consoleUrl.includes("]")
+      ? `"${consoleUrl}"`
+      : consoleUrl
+  return `${launch} connect ${url}${agent}`
 }
 
 // A workspace can come from the pairing link. Only copy absolute paths
