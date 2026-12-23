@@ -50,6 +50,15 @@ const Note = styled.p`
   color: ${({ theme }) => theme.color.contentSecondary};
 `
 
+// Control and bidirectional-override characters could hide or reorder an
+// unparsed link shown in the fallback error state.
+const UNSAFE_DISPLAY_RE =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+const stripUnsafeDisplay = (value: string): string =>
+  value.replace(UNSAFE_DISPLAY_RE, "")
+
 const webAddress = (value: string): URL | null => {
   if (!/^https?:\/\/[^/?#]/i.test(value) || /[\s\\]/.test(value)) return null
   try {
@@ -84,6 +93,7 @@ export const LinkRequestCard = ({
   const headingRef = useRef<HTMLHeadingElement>(null)
   const requestedUrl = typeof question.url === "string" ? question.url : ""
   const address = webAddress(requestedUrl)
+  const displayUrl = address ? address.href : stripUnsafeDisplay(requestedUrl)
 
   useEffect(() => {
     focusWithinChat(headingRef.current)
@@ -132,7 +142,7 @@ export const LinkRequestCard = ({
         )}
         <Address>
           {address && <Host data-hook="chat-link-host">{address.host}</Host>}
-          <Url title={requestedUrl}>{requestedUrl}</Url>
+          <Url title={displayUrl}>{displayUrl}</Url>
         </Address>
         {address ? (
           <Note>

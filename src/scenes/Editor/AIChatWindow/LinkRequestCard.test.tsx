@@ -176,4 +176,57 @@ describe("LinkRequestCard", () => {
     expect(open).not.toHaveBeenCalled()
     expect(onAnswer).toHaveBeenCalledWith(null)
   })
+
+  it("displays the normalized address matching open and copy, and strips unsafe fallback characters", async () => {
+    // Given an IDN link containing a raw bidi override character
+    const user = userEvent.setup()
+    vi.stubGlobal("isSecureContext", true)
+    const open = vi.spyOn(window, "open").mockReturnValue(null)
+    const raw = "https://bücher.example/auth/\u202elogin"
+    const normalized = "https://xn--bcher-kva.example/auth/%E2%80%AElogin"
+
+    // When rendered, opened, and copied
+    const { rerender } = renderComponent(
+      <LinkRequestCard
+        agentLabel="Codex"
+        question={{ ...question, url: raw }}
+        onAnswer={vi.fn(() => true)}
+        onStop={vi.fn()}
+      />,
+    )
+
+    // Then displayed text, title, open target, and copied link all match
+    expect(screen.getByText("xn--bcher-kva.example")).toBeVisible()
+    const shown = screen.getByText(normalized)
+    expect(shown).toBeVisible()
+    expect(shown).toHaveAttribute("title", normalized)
+    expect(screen.queryByText(raw)).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /Open page/ }))
+    expect(open).toHaveBeenCalledWith(
+      normalized,
+      "_blank",
+      "noopener,noreferrer",
+    )
+    await user.click(screen.getByRole("button", { name: "Copy link" }))
+    expect(await navigator.clipboard.readText()).toBe(normalized)
+
+    // When the fallback renders an invalid link with control/bidi characters
+    rerender(
+      <LinkRequestCard
+        agentLabel="Codex"
+        question={{
+          ...question,
+          requestId: "r2",
+          url: "javascript:alert(1)\u202e\u0007",
+        }}
+        onAnswer={vi.fn(() => true)}
+        onStop={vi.fn()}
+      />,
+    )
+
+    // Then unsafe characters are stripped from the fallback text and title
+    const fallback = screen.getByText("javascript:alert(1)")
+    expect(fallback).toBeVisible()
+    expect(fallback).toHaveAttribute("title", "javascript:alert(1)")
+  })
 })
