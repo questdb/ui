@@ -159,6 +159,7 @@ const chatOf = (history: ConversationMessage[]) => {
     updateMessage: (_, id, updates) => patch(id, updates),
     markHistorySeen: (_, id, localAgentSessionId) =>
       patch(id, { localAgentSessionId }),
+    markDelivered: (_, id) => patch(id, { localAgentDelivered: true }),
     setStatus: () => undefined,
     setIsStreaming: () => undefined,
     persistMessages: () => Promise.resolve(),
@@ -185,6 +186,21 @@ const chatTurn = (
     hasSchemaAccess: false,
     abortSignal: signal,
   })
+
+const schemaExplanation = (chat: Chat): AIFlowConfig => ({
+  ...createSchemaExplainFlowConfig({
+    conversationId: CONVERSATION_ID,
+    settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
+    localAgentChannel: channel,
+    questClient: {} as never,
+    hasSchemaAccess: true,
+    tableName: "trades",
+    schema: "CREATE TABLE trades (price DOUBLE);",
+    kindLabel: "table",
+    schemaDisplayData: { tableName: "trades", kind: "table" },
+  }),
+  conversationHistory: [...chat.messages],
+})
 
 // Sends a turn, then lets the bridge reply with `result`.
 const answered = async (
@@ -278,22 +294,7 @@ it.each<{
   {
     name: "a schema explanation",
     run: (agent, chat) =>
-      answered(
-        agent,
-        chat,
-        createSchemaExplainFlowConfig({
-          conversationId: CONVERSATION_ID,
-          settings: { model: LOCAL_AGENT_MODEL, apiKey: "" },
-          localAgentChannel: channel,
-          questClient: {} as never,
-          hasSchemaAccess: true,
-          tableName: "trades",
-          schema: "CREATE TABLE trades (price DOUBLE);",
-          kindLabel: "table",
-          schemaDisplayData: { tableName: "trades", kind: "table" },
-        }),
-        COMPLETED,
-      ),
+      answered(agent, chat, schemaExplanation(chat), COMPLETED),
     readHistory: false,
   },
 ])(
@@ -318,9 +319,84 @@ it.each<{
   },
 )
 
+// A bridge that lost the agent's session refuses the prompt and asks for the
+// history the session had.
+const answeredByNewSession = async (
+  agent: Agent,
+  chat: Chat,
+  config: AIFlowConfig,
+) => {
+  const flow = executeAIFlow(config, chat.callbacks)
+  const refused = agent.lastPrompt()
+  agent.end(refused, {
+    outcome: "failed",
+    needsHistory: true,
+    error: "The agent started a new session.",
+  })
+  await vi.waitFor(() => expect(agent.lastPrompt()).not.toBe(refused))
+  agent.end(agent.lastPrompt(), COMPLETED)
+  await flow
+  return refused
+}
+const SCHEMA_REQUEST = "User: Explain the schema of table trades"
+
+it("gives a new agent session the quick action its lost session answered", async () => {
+  // Given a chat that has only a schema explanation by the agent
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(agent, chat, schemaExplanation(chat), COMPLETED)
+
+  // When the session is lost before the next message
+  const refused = await answeredByNewSession(
+    agent,
+    chat,
+    chatTurn(chat, "Which one did you explain?", {}),
+  )
+
+  // Then the console says the session has history, and sends it when asked
+  expect(refused.continuesSession).toBe(true)
+  expect(promptText(agent)).toContain(SCHEMA_REQUEST)
+  expect(promptText(agent)).toContain("Which one did you explain?")
+})
+
+it("gives a new agent session the earlier chat with a quick action, and only once", async () => {
+  // Given a chat with the agent
+  const agent = connectAgent()
+  const chat = chatOf([])
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "Call this report Cobalt", {}),
+    COMPLETED,
+  )
+
+  // When a quick action is the first prompt after its session is lost
+  const refused = await answeredByNewSession(
+    agent,
+    chat,
+    schemaExplanation(chat),
+  )
+
+  // Then the quick action alone carries no history, and the resent one does
+  const textOf = ({ prompt }: AgentPromptMessage) => JSON.stringify(prompt)
+  expect(refused.continuesSession).toBe(true)
+  expect(textOf(refused)).not.toContain("Cobalt")
+  expect(promptText(agent)).toContain("User: Call this report Cobalt")
+  expect(promptText(agent)).toContain("CREATE TABLE trades")
+
+  // And the next message does not repeat it
+  await answered(
+    agent,
+    chat,
+    chatTurn(chat, "What is it called?", {}),
+    COMPLETED,
+  )
+  expect(promptText(agent)).not.toContain("Cobalt")
+})
+
 // Every reader of a chat's history after an agent's reply: an API model, and
 // another agent's hand-over.
-it.each([
+const readers = [
   {
     reader: "an API model",
     replay: (history: ConversationMessage[]) =>
@@ -334,7 +410,38 @@ it.each([
         canAccessSchema: true,
       }),
   },
-])(
+]
+
+it.each(readers)(
+  "tells $reader that the user attached images it does not get",
+  ({ replay }) => {
+    const question: ConversationMessage = {
+      id: "question",
+      role: "user",
+      content: "",
+      displayUserMessage: "",
+      images: [{ mimeType: "image/png", data: "AAAA" }],
+      timestamp: 1,
+    }
+    expect(replay([question])).toContain(
+      "[The user attached an image here. Not included.]",
+    )
+    expect(
+      replay([
+        {
+          ...question,
+          content: "Which is odd?",
+          displayUserMessage: "Which is odd?",
+          images: [...question.images!, ...question.images!],
+        },
+      ]),
+    ).toMatch(
+      /(?=[\s\S]*Which is odd\?)[\s\S]*\[The user attached 2 images here\. Not included\.\]/,
+    )
+  },
+)
+
+it.each(readers)(
   "tells $reader that an agent reply cut off at its output limit is unfinished",
   async ({ replay }) => {
     // Given an agent reply that stopped at the agent's output limit

@@ -1,3 +1,4 @@
+import isEqual from "lodash.isequal"
 import React, {
   createContext,
   useContext,
@@ -137,6 +138,11 @@ type AIConversationContextType = {
     conversationId: ConversationId,
     anchorMessageId: string,
     localAgentSessionId: string,
+  ) => Promise<void>
+  // The agent received this quick action, in either case above.
+  markDelivered: (
+    conversationId: ConversationId,
+    anchorMessageId: string,
   ) => Promise<void>
   updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
@@ -619,24 +625,25 @@ export const AIConversationProvider: React.FC<{
     [conversationMetas],
   )
 
-  const markHistorySeen = useCallback(
+  const markAnswer = useCallback(
     async (
       conversationId: ConversationId,
       anchorMessageId: string,
-      localAgentSessionId: string,
+      marks: Pick<
+        ConversationMessage,
+        "localAgentSessionId" | "localAgentDelivered"
+      >,
     ) => {
       const mark = (messages: ConversationMessage[]) => {
         const index = messages.findIndex(
           (message) => message.id === anchorMessageId,
         )
         // The chat was deleted, or Retry replaced the turn.
-        if (
-          index < 0 ||
-          messages[index].localAgentSessionId === localAgentSessionId
-        )
-          return messages
+        if (index < 0) return messages
+        const answer = { ...messages[index], ...marks }
+        if (isEqual(answer, messages[index])) return messages
         const marked = [...messages]
-        marked[index] = { ...messages[index], localAgentSessionId }
+        marked[index] = answer
         return marked
       }
       if (conversationId === sessionRef.current?.id) {
@@ -655,6 +662,19 @@ export const AIConversationProvider: React.FC<{
       }
     },
     [setActiveConversationMessages],
+  )
+  const markHistorySeen = useCallback(
+    (
+      id: ConversationId,
+      anchorMessageId: string,
+      localAgentSessionId: string,
+    ) => markAnswer(id, anchorMessageId, { localAgentSessionId }),
+    [markAnswer],
+  )
+  const markDelivered = useCallback(
+    (id: ConversationId, anchorMessageId: string) =>
+      markAnswer(id, anchorMessageId, { localAgentDelivered: true }),
+    [markAnswer],
   )
 
   const updateMessagesWithCompaction = useCallback(
@@ -1237,6 +1257,7 @@ export const AIConversationProvider: React.FC<{
       removeMessages,
       updateMessage,
       markHistorySeen,
+      markDelivered,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,
@@ -1272,6 +1293,7 @@ export const AIConversationProvider: React.FC<{
       removeMessages,
       updateMessage,
       markHistorySeen,
+      markDelivered,
       updateMessagesWithCompaction,
       updateConversationName,
       acceptSuggestion,

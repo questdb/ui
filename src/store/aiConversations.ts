@@ -97,12 +97,13 @@ export const mergeMessages = (
       if (
         id !== decidingId &&
         before &&
-        remaining?.localAgentSessionId &&
+        (remaining?.localAgentSessionId || remaining?.localAgentDelivered) &&
         (!current || !change) &&
         isEqual(
           persistedForm({
             ...before,
             localAgentSessionId: remaining.localAgentSessionId,
+            localAgentDelivered: remaining.localAgentDelivered,
           }),
           change ?? current,
         )

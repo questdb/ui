@@ -62,6 +62,7 @@ import { runLocalAgentTurn } from "../localAgent/runLocalAgentTurn"
 import { localAgentPreferencesOf } from "../localAgent/localAgentSettings"
 import {
   priorConversationFor,
+  wasDeliveredTo,
   titleFromMessage,
 } from "../localAgent/priorConversation"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -124,6 +125,9 @@ type BaseFlowConfig = {
   hasSchemaAccess: boolean
   abortSignal?: AbortSignal
   useLastMessage?: boolean
+  // The turns before this one. A quick action's prompt leaves them out; it
+  // needs them only for an agent that lost its session.
+  conversationHistory?: ConversationMessage[]
   // Set only when the conversation has a notebookBufferId; absent keeps non-notebook flows unchanged.
   notebookContext?: NotebookFlowContext
 }
@@ -213,6 +217,11 @@ export type AIFlowCallbacks = {
     conversationId: ConversationId,
     anchorMessageId: string,
     localAgentSessionId: string,
+  ) => void
+  // Marks that the agent received this quick action.
+  markDelivered?: (
+    conversationId: ConversationId,
+    anchorMessageId: string,
   ) => void
   setStatus: (
     status: AIOperationStatus | null,
@@ -1315,13 +1324,21 @@ export async function executeAIFlow(
       localAgentSessionId !== undefined &&
       config.type === "chat" &&
       !isAgentCommand
+    const earlierTurns = config.conversationHistory ?? []
+    // A quick action carries them too when it is the first prompt of a session
+    // that replaces a lost one.
+    let carriesHistory = marksHistorySeen
     const agentPrompt = (restoreSession = false) => {
-      if (!marksHistorySeen) return userMsg.content
+      if (localAgentSessionId === undefined) return userMsg.content
+      if (restoreSession) carriesHistory = true
+      if (!carriesHistory) return userMsg.content
       const prior = priorConversationFor(
-        conversationHistory,
+        earlierTurns,
         localAgentSessionId,
         access,
-        !config.isFirstMessage ? config.currentSQL : undefined,
+        config.type === "chat" && !config.isFirstMessage
+          ? config.currentSQL
+          : undefined,
         restoreSession,
         localAgentChannel?.deliveredHistory(conversationId),
       )
@@ -1346,9 +1363,10 @@ export async function executeAIFlow(
             conversationId,
             userMessage: agentPrompt(),
             restorePrompt:
-              marksHistorySeen &&
-              conversationHistory.some(
-                (m) => m.localAgentSessionId === localAgentSessionId,
+              localAgentSessionId !== undefined &&
+              !isAgentCommand &&
+              earlierTurns.some((turn) =>
+                wasDeliveredTo(localAgentSessionId, turn),
               )
                 ? () => agentPrompt(true)
                 : undefined,
@@ -1366,10 +1384,10 @@ export async function executeAIFlow(
               // the prompt, even if the turn is then stopped or fails. The
               // bridge refuses a prompt while a stopped turn still runs, and
               // may run a stopped turn after the user left the chat.
-              if (marksHistorySeen) {
+              if (carriesHistory && localAgentSessionId !== undefined) {
                 localAgentChannel?.recordHistory(
                   conversationId,
-                  conversationHistory.filter(
+                  earlierTurns.filter(
                     (prior) =>
                       canReplayMessage(prior, access) && !prior.isCompacted,
                   ),
@@ -1379,6 +1397,8 @@ export async function executeAIFlow(
                   anchorMessageId,
                   localAgentSessionId,
                 )
+              } else if (!isAgentCommand) {
+                callbacks.markDelivered?.(conversationId, anchorMessageId)
               }
             },
             abortSignal,

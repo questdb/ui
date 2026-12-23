@@ -437,9 +437,14 @@ describe("aiConversationStore", () => {
     expect(await aiConversationStore.getMessages("chat")).toEqual([first])
   })
 
-  it.each(["retry", "delivery"])(
-    "keeps a replacement answer when %s saves before the other tab",
-    async (first) => {
+  it.each([
+    ["retry", { localAgentSessionId: "session" }],
+    ["delivery", { localAgentSessionId: "session" }],
+    ["retry", { localAgentDelivered: true }],
+    ["delivery", { localAgentDelivered: true }],
+  ])(
+    "keeps a replacement answer when %s saves before the other tab, marked %o",
+    async (first, mark) => {
       // Given two drawers with the same stopped turn
       const stopped = {
         ...assistantMessage("stopped"),
@@ -457,7 +462,7 @@ describe("aiConversationStore", () => {
       const delivery = () =>
         aiConversationStore.saveMessages(
           "chat",
-          [local[0], { ...local[1], localAgentSessionId: "session" }],
+          [local[0], { ...local[1], ...mark }],
           { basedOn: local },
         )
 

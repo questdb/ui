@@ -19,6 +19,15 @@ const SUMMARY_SUFFIX =
 export const INCOMPLETE_REPLY_NOTE =
   "(This reply was cut off before it finished.)"
 
+// Attached images are not kept in the history another assistant reads: say
+// they were there, or the request can refer to nothing.
+export const attachedImagesNote = ({
+  images,
+}: ConversationMessage): string | null =>
+  images?.length
+    ? `[The user attached ${images.length === 1 ? "an image" : `${images.length} images`} here. Not included.]`
+    : null
+
 const truncate = (text: string, limit: number): string =>
   text.length > limit ? `${text.slice(0, limit)}…` : text
 
@@ -72,7 +81,12 @@ const visibleText = (
     if (message.agentCommand)
       return `(ran the previous agent's command ${text})`
     const sql = message.sql?.trim()
-    return sql ? withAttachedSql(text, sql) : text
+    return [
+      attachedImagesNote(message),
+      sql ? withAttachedSql(text, sql) : text,
+    ]
+      .filter(Boolean)
+      .join("\n")
   }
   if (message.role === "assistant") {
     const text = typeof message.content === "string" ? message.content : ""
@@ -96,6 +110,16 @@ const visibleText = (
   }
   return null
 }
+
+// Whether the agent session received the turn this answer belongs to, and so
+// must get it back if the bridge has lost the session.
+export const wasDeliveredTo = (
+  sessionId: string,
+  answer: ConversationMessage | undefined,
+): boolean =>
+  answer?.localAgentSessionId === sessionId ||
+  (answer?.localAgentDelivered === true &&
+    answer.addressedToLocalAgentSessionId === sessionId)
 
 // A transcript covers everything since the session last saw the history,
 // except the turns addressed to the session: they are its own conversation,
@@ -128,8 +152,10 @@ export const priorConversationFor = (
       // Rebuild only delivered turns. A refused user prompt and its
       // assistant anchor must not become instructions after a restart.
       if (!restoreSession) return false
-      const anchor = message.role === "user" ? history[index + 1] : message
-      return anchor?.localAgentSessionId === sessionId
+      return wasDeliveredTo(
+        sessionId,
+        message.role === "user" ? history[index + 1] : message,
+      )
     })
   const { messages: unseen, withheld } = projectHistory(notSeen, access)
   const lines: string[] = []

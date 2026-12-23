@@ -55,6 +55,7 @@ export const useConversationTurn = () => {
     removeMessages,
     updateMessage,
     markHistorySeen,
+    markDelivered,
     setIsStreaming,
     persistMessages,
     persistFirstMessage,
@@ -109,7 +110,7 @@ export const useConversationTurn = () => {
                 config.currentSQL ||
                 trimSemicolonForDisplay(turn.meta.currentSQL),
             }
-          : config
+          : { ...config, conversationHistory: history }
 
       return await executeAIFlow(
         { ...prepared, canDispatch },
@@ -131,6 +132,7 @@ export const useConversationTurn = () => {
           // Acceptance can arrive after Stop. It is addressed by chat and
           // anchor id, unlike the live updates above.
           markHistorySeen,
+          markDelivered,
           setStatus,
           setIsStreaming: (streaming) => {
             if (abortSignal === getOperationSignal()) setIsStreaming(streaming)

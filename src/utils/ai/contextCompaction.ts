@@ -1,7 +1,10 @@
 import type { ConversationMessage } from "../../providers/AIConversationProvider/types"
 import { buildContinuationPrompt } from "../../providers/AIConversationProvider/utils"
 import { withoutInlineImages } from "./inlineImages"
-import { INCOMPLETE_REPLY_NOTE } from "../localAgent/priorConversation"
+import {
+  attachedImagesNote,
+  INCOMPLETE_REPLY_NOTE,
+} from "../localAgent/priorConversation"
 import { getSelectedModel } from "./index"
 import type { AIProvider, Message } from "./index"
 import { getMessageTextLength } from "./shared"
@@ -71,7 +74,12 @@ const replyContent = (message: ConversationMessage): string | null => {
 }
 
 const apiContent = (message: ConversationMessage): string | null => {
-  if (message.role !== "assistant") return message.content
+  if (message.role !== "assistant") {
+    const note = attachedImagesNote(message)
+    return note
+      ? [message.content, note].filter(Boolean).join("\n\n")
+      : message.content
+  }
   const reply = replyContent(message)
   return reply && message.incomplete
     ? `${reply}\n\n${INCOMPLETE_REPLY_NOTE}`
