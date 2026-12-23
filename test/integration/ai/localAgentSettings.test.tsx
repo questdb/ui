@@ -223,6 +223,18 @@ const writers: {
     expected: () => ({ selectedModel: LOCAL_AGENT_MODEL, apiModel: undefined }),
   },
   {
+    writer:
+      "Save Settings once the only provider is reset beside a connected agent (SettingsModal)",
+    settings: apiModelSelected(openAI(["openai:gpt-5.4"])),
+    agentOnline: true,
+    write: async () => {
+      await openSettings()
+      await userEvent.click(getByHook("ai-settings-remove-provider"))
+      await userEvent.click(getByHook("ai-settings-save"))
+    },
+    expected: () => ({ selectedModel: LOCAL_AGENT_MODEL, apiModel: undefined }),
+  },
+  {
     writer: "Manage models (SettingsModal)",
     settings: agentSelected(openAI(["openai:gpt-5.4"]), "openai:gpt-5.4"),
     agentOnline: false,

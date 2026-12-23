@@ -71,6 +71,7 @@ import { chatAgentOf } from "../../utils/localAgent/chatAgents"
 import {
   selectedApiModelOf,
   withApiModelSelected,
+  withLocalAgentSelected,
 } from "../../utils/localAgent/localAgentSettings"
 import { ConnectAgentSettingsPanel } from "./ConnectAgentSettingsPanel"
 
@@ -487,7 +488,10 @@ type ProviderEdit = {
   reasoningEffort?: ReasoningEffortLevel
 }
 
-const withEnabledApiModel = (settings: AiAssistantSettings) => {
+const withEnabledApiModel = (
+  settings: AiAssistantSettings,
+  agentConnected = false,
+) => {
   const selected = selectedApiModelOf(settings)
   const enabledModels = Object.fromEntries(
     getAllProviders(settings).map((id) => [
@@ -500,7 +504,12 @@ const withEnabledApiModel = (settings: AiAssistantSettings) => {
     ]),
   )
   const next = getNextModel(selected, enabledModels, settings) ?? undefined
-  return selected === next ? settings : withApiModelSelected(settings, next)
+  if (selected === next) return settings
+  const updated = withApiModelSelected(settings, next)
+  // With no API model left, a connected agent answers.
+  return next === undefined && agentConnected
+    ? withLocalAgentSelected(updated)
+    : updated
 }
 
 const getModelsForProvider = (
@@ -839,7 +848,9 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
       const edits = Object.entries(providerEdits)
       // Saving the API panel also repairs a selection that's no longer enabled.
       if (!edits.length)
-        return showAgentPanel ? current : withEnabledApiModel(current)
+        return showAgentPanel
+          ? current
+          : withEnabledApiModel(current, localAgent !== null)
 
       const providers = { ...current.providers }
       const customProviders = { ...current.customProviders }
@@ -876,13 +887,16 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
           }
         }
       }
-      return withEnabledApiModel({
-        ...current,
-        providers,
-        customProviders: Object.keys(customProviders).length
-          ? customProviders
-          : undefined,
-      })
+      return withEnabledApiModel(
+        {
+          ...current,
+          providers,
+          customProviders: Object.keys(customProviders).length
+            ? customProviders
+            : undefined,
+        },
+        localAgent !== null,
+      )
     })
     toast.success("Settings saved successfully")
     onOpenChange?.(false)
