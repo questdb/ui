@@ -1,4 +1,4 @@
-import React, { useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import styled from "styled-components"
 import { Input } from "../../../../../components"
 import type { TextVariable } from "../../../../../store/notebook"
@@ -22,6 +22,8 @@ const NOT_APPLIED = "This value was not applied."
 const isInvalid = (name: string, text: string): boolean =>
   text.trim() !== "" && validateVariableShape({ name, value: text }) !== null
 
+type TextDraft = { text: string; problem?: string }
+
 type Props = {
   variable: TextVariable
   error?: string
@@ -30,30 +32,39 @@ type Props = {
 }
 
 export const TextPicker = ({ variable, error, onChange }: Props) => {
-  const [draft, setDraft] = useState({
-    base: variable.value,
-    text: variable.value,
-  })
-  const [refused, setRefused] = useState<{
-    text: string
-    problem: string
-  } | null>(null)
+  const [draft, setDraft] = useState<TextDraft | null>(null)
+  const pending = useRef<TextDraft | null>(null)
   const inputId = `variable-text-${variable.name}`
   const problemId = `${inputId}-problem`
-  const text = draft.base === variable.value ? draft.text : variable.value
-  const refusal = text === refused?.text ? refused.problem : undefined
-  const problem = text === variable.value ? error : refusal
+  const text = draft?.text ?? variable.value
+  const problem = text === variable.value ? error : draft?.problem
 
-  const edit = (next: string) => setDraft({ base: variable.value, text: next })
+  // A refused value can still be applied elsewhere, e.g. in the dialog.
+  useEffect(() => {
+    setDraft((current) =>
+      current?.problem && current.text === variable.value ? null : current,
+    )
+  }, [variable.value])
 
   const commit = async () => {
-    if (text === variable.value) return
-    if (isInvalid(variable.name, text)) {
-      setRefused({ text, problem: PROBLEM_MESSAGES.invalidShape })
+    if (!draft || draft === pending.current) return
+    if (!pending.current && text === variable.value) {
+      setDraft(null)
       return
     }
-    setRefused(null)
-    if (!(await onChange(text))) setRefused({ text, problem: NOT_APPLIED })
+    if (isInvalid(variable.name, text)) {
+      setDraft({ text, problem: PROBLEM_MESSAGES.invalidShape })
+      return
+    }
+    // Only this edit is being submitted. New typing owns a different draft,
+    // even if the user ends up entering the same text again.
+    const submitted = { text }
+    pending.current = submitted
+    setDraft(submitted)
+    const applied = await onChange(text)
+    if (pending.current === submitted) pending.current = null
+    const result = applied ? null : { text, problem: NOT_APPLIED }
+    setDraft((current) => (current === submitted ? result : current))
   }
 
   return (
@@ -68,7 +79,7 @@ export const TextPicker = ({ variable, error, onChange }: Props) => {
         variant={problem ? "error" : undefined}
         aria-invalid={problem !== undefined}
         aria-describedby={problem ? problemId : undefined}
-        onChange={(e) => edit(e.target.value)}
+        onChange={(e) => setDraft({ text: e.target.value })}
         onBlur={() => void commit()}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
