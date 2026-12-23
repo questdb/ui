@@ -43,6 +43,7 @@ const createFakeBridge = () => {
   return {
     client,
     sent,
+    deliver: (msg: AgentOutboundMessage) => deliver(msg),
     update: (update: AgentUpdate) =>
       deliver({
         v: "0.6.0",
@@ -488,6 +489,62 @@ describe("runLocalAgentTurn", () => {
       description: null,
     })
     expect(streaming.onTextChunk.mock.calls).toEqual([["Before."], [" After."]])
+  })
+
+  it("starts a new section after an answered question even when messageId is null", async () => {
+    // Given a running turn whose ACP chunks omit messageId (null)
+    const bridge = createFakeBridge()
+    const { channel } = connectChannel(bridge.client)
+    activeChannel = channel
+    const { turn, streaming } = startTurn()
+    const onQuestionRecord = vi.fn()
+    Object.assign(streaming, { onQuestionRecord })
+
+    // When the agent streams prose, asks a question, gets an answer, and continues with null messageId
+    bridge.update({ kind: "message_chunk", messageId: null, text: "Before." })
+    bridge.deliver({
+      v: "0.6.0",
+      type: "agent_question",
+      conversationId: CONVERSATION_ID,
+      requestId: "q1",
+      message: "Which table?",
+      fields: [
+        {
+          id: "table",
+          kind: "text",
+          title: null,
+          prompt: "Which table?",
+          required: true,
+        },
+      ],
+    })
+    channel.answerQuestion("q1", { table: "trades" })
+    bridge.update({ kind: "message_chunk", messageId: null, text: "After." })
+    bridge.update({ kind: "message_chunk", messageId: null, text: " Done." })
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+    })
+    const result = await turn
+
+    // Then the post-question prose starts a new section after the question record
+    const expectedQuestion = "Question: Which table?\nAnswer: trades"
+    const expectedExplanation = `Before.\n\n${expectedQuestion}\n\nAfter. Done.`
+    expect(result).toEqual({ sql: null, explanation: expectedExplanation })
+    expect(onQuestionRecord).toHaveBeenCalledOnce()
+    expect(streaming.onTextChunk.mock.calls).toEqual([
+      ["Before."],
+      [
+        "After.",
+        {
+          startSection: true,
+          interrupted: undefined,
+          at: `Before.\n\n${expectedQuestion}\n\n`.length,
+        },
+      ],
+      [" Done."],
+    ])
   })
 
   it("says why a turn stopped short, after what the agent wrote", async () => {

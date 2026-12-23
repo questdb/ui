@@ -111,6 +111,7 @@ const withToolContent = (
 }
 
 const SECTION_BREAK = "\n\n"
+const NO_MESSAGE = Symbol()
 
 const createUpdateHandler = (
   setStatus: StatusCallback,
@@ -128,7 +129,7 @@ const createUpdateHandler = (
       .map((part) => part.text)
       .filter(Boolean)
       .join(SECTION_BREAK)
-  let lastMessageId: string | null = null
+  let lastMessageId: string | null | typeof NO_MESSAGE = NO_MESSAGE
   let isThinking = false
   const reportedToolCalls = new Set<string>()
   // The step each of the agent's own tool calls shows, to update it.
@@ -157,6 +158,7 @@ const createUpdateHandler = (
 
   const handleMessageChunk = (messageId: string | null, text: string) => {
     const newMessage = messageId !== lastMessageId
+    const afterQuestion = Boolean(parts.at(-1)?.record)
     isThinking = false
     lastMessageId = messageId
     // The bridge assigns one ID per Gemini reset. A notice alone doesn't
@@ -165,7 +167,7 @@ const createUpdateHandler = (
       newMessage &&
       info.id === "gemini" &&
       /^gemini-retry-\d+$/.test(messageId ?? "")
-    if (reset || (newMessage && parts.at(-1)?.record)) {
+    if (reset || afterQuestion) {
       const interrupted = reset ? transcript() : undefined
       // A retry replaces the agent's prose, not the user's answers.
       if (reset) parts = parts.filter((part) => part.record)
@@ -292,6 +294,7 @@ const createUpdateHandler = (
         handleMessageChunk(update.messageId, update.text)
         return
       case "question_record":
+        lastMessageId = NO_MESSAGE
         parts.push({
           record: update.record,
           text: questionRecordText(update.record),
