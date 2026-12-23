@@ -40,6 +40,59 @@ describe("SafeMarkdown", () => {
     )
   })
 
+  it.each([
+    [
+      "data:image/png;base64,iVBORw0KGgo=",
+      "data:image/png;base64,iVBORw0KGgo=",
+    ],
+    ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,AAAA"],
+    [
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    ],
+    ["data:image/webp;base64,UklGRg==", "data:image/webp;base64,UklGRg=="],
+    ["DATA:IMAGE/PNG;BASE64,AbCd+12/=", "data:image/png;base64,AbCd+12/="],
+    ["data:Image/WebP;base64,AA==", "data:image/webp;base64,AA=="],
+  ] as const)(
+    "renders allowlisted raster data URI %s normalized to %s",
+    (input, expected) => {
+      // Given
+      const markdown = `![ok](${input})`
+
+      // When
+      const allowedHtml = render(markdown, true)
+      const inlineHtml = render(markdown, "inline")
+
+      // Then
+      expect(allowedHtml).toContain(`<img src="${expected}" alt="ok"`)
+      expect(inlineHtml).toContain(`<img src="${expected}" alt="ok"`)
+    },
+  )
+
+  it.each([
+    "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    "data:image/svg+xml,<svg/>",
+    "data:image/bmp;base64,AAAA",
+    "data:image/x-icon;base64,AAAA",
+    "data:image/png;charset=utf-8;base64,AAAA",
+    "data:image/png;base64,",
+    "data:image/png;base64,===",
+    "data:image/png;base64,AA=AA",
+    "data:image/png;base64,AAAA===",
+    "data:image/png;base64,not!base64",
+  ])("drops disallowed or malformed inline data URI %s", (uri) => {
+    // Given
+    const markdown = `![bad](${uri})`
+
+    // When
+    const allowedHtml = render(markdown, true)
+    const inlineHtml = render(markdown, "inline")
+
+    // Then
+    expect(allowedHtml).toBe("<p></p>")
+    expect(inlineHtml).toBe("<p></p>")
+  })
+
   it("shows images a model sends inline, and only links the remote ones it writes", () => {
     // When
     const inline = render(

@@ -20,8 +20,9 @@ import remarkGfm from "remark-gfm"
 //     react-markdown's default urlTransform, which empties javascript: and
 //     other unsafe URLs. An emptied link renders without an href, so a click
 //     does nothing instead of reloading the console. The default also drops
-//     data: and file: URLs, so image sources keep data:image/ and file:
-//     explicitly; a file: source is never loaded, only named.
+//     data: and file: URLs, so image sources keep allowlisted raster base64
+//     data:image/ (png, jpeg, gif, webp) and file: explicitly; a file: source
+//     is never loaded, only named.
 //   - Images off by default: dropped entirely unless allowImages is set, in
 //     which case only http(s)/data:image sources render. allowImages="inline"
 //     renders data:image sources only and links remote ones, so text a model
@@ -34,8 +35,16 @@ import remarkGfm from "remark-gfm"
 // takes over a second, on every streamed piece. Each image's data is swapped
 // for a short key before parsing and put back when the image renders.
 const INLINE_IMAGE_KEY = "inline-image:"
-const INLINE_IMAGE_DATA =
-  /(\]\(\s*<?)(data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+)/g
+const INLINE_IMAGE_SUBTYPES = "png|jpeg|gif|webp"
+const INLINE_IMAGE_BASE64 = "[A-Za-z0-9+/]+={0,2}"
+const INLINE_IMAGE_DATA = new RegExp(
+  `(\\]\\(\\s*<?)(data:image\\/(?:${INLINE_IMAGE_SUBTYPES});base64,${INLINE_IMAGE_BASE64})(?=[>\\s)]|$)`,
+  "gi",
+)
+const DATA_IMAGE_URL = new RegExp(
+  `^data:image\\/(${INLINE_IMAGE_SUBTYPES});base64,(${INLINE_IMAGE_BASE64})$`,
+  "i",
+)
 
 type MarkdownNode = {
   value?: string
@@ -82,10 +91,18 @@ const withInlineImagesKeyed = (markdown: string) => {
 const isHttpUrl = (value?: string): value is string =>
   typeof value === "string" && /^https?:\/\//i.test(value)
 
-const isDataImage = (value: string) => /^data:image\//i.test(value)
+const normalizeDataImage = (value: string): string | null => {
+  const match = DATA_IMAGE_URL.exec(value)
+  return match
+    ? `data:image/${match[1].toLowerCase()};base64,${match[2]}`
+    : null
+}
 
-const isSafeImageSrc = (value?: string): value is string =>
-  isHttpUrl(value) || (typeof value === "string" && isDataImage(value))
+const safeImageSrc = (value?: string): string | undefined => {
+  if (typeof value !== "string") return undefined
+  if (isHttpUrl(value)) return value
+  return normalizeDataImage(value) ?? undefined
+}
 
 const InsideAnchorContext = createContext(false)
 
@@ -108,10 +125,8 @@ const SafeImage = ({
   alt,
   ...props
 }: React.ComponentProps<"img">) => {
-  const src = typeof rawSrc === "string" ? rawSrc : undefined
-  return isSafeImageSrc(src) ? (
-    <img src={src} alt={alt ?? ""} {...props} />
-  ) : null
+  const src = safeImageSrc(typeof rawSrc === "string" ? rawSrc : undefined)
+  return src ? <img src={src} alt={alt ?? ""} {...props} /> : null
 }
 
 const DropImage = () => null
@@ -139,7 +154,9 @@ const InlineImage = ({
   const insideAnchor = useContext(InsideAnchorContext)
   const src = rawSrc
   if (typeof src !== "string" || !src.trim()) return null
-  if (isDataImage(src)) return <img src={src} alt={alt ?? ""} {...props} />
+  const dataImage = normalizeDataImage(src)
+  if (dataImage) return <img src={dataImage} alt={alt ?? ""} {...props} />
+  if (/^data:/i.test(src)) return null
   if (isHttpUrl(src)) {
     let host: string
     try {
@@ -187,7 +204,11 @@ const fileNameOf = (src: string): string => {
 }
 
 const urlTransform: UrlTransform = (url, key) => {
-  if (key === "src" && (isDataImage(url) || /^file:/i.test(url))) return url
+  if (key === "src") {
+    const dataImage = normalizeDataImage(url)
+    if (dataImage) return dataImage
+    if (/^file:/i.test(url)) return url
+  }
   if (key === "href" && /^tel:/i.test(url)) return url
   return defaultUrlTransform(url)
 }
