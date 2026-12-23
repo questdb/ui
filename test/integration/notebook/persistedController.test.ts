@@ -2475,17 +2475,19 @@ describe("createDexieNotebookController — query-list variable values", () => {
   it.each([
     {
       sql: "SELECT @pair",
+      optionQueries: [pairList.source.query],
       response: { type: "error", error: "undeclared variable: @pair" },
       success: false,
     },
     {
       sql: "DECLARE @pair := 'EURUSD' SELECT @pair",
+      optionQueries: [],
       response: dqlResult,
       success: true,
     },
   ])(
-    "lets QuestDB evaluate $sql after a list fetch fails",
-    async ({ sql, response, success }) => {
+    "lets QuestDB evaluate $sql and fetches the failing list only for an external reference",
+    async ({ sql, optionQueries, response, success }) => {
       // Given a list whose query fails
       await seedNotebook({
         cells: [cell("a", sql)],
@@ -2498,14 +2500,17 @@ describe("createDexieNotebookController — query-list variable values", () => {
 
       // When the agent runs the cell
       const run = controller.runCell("a")
-      await vi.waitFor(() =>
-        respondNext({ type: "error", error: "table does not exist" }),
-      )
+      for (const query of [...optionQueries, sql]) {
+        await vi.waitFor(() => expect(pending[0]?.sql).toBe(query))
+        expect(pending[0].variables).toBeUndefined()
+        respondNext(
+          query === pairList.source.query
+            ? { type: "error", error: "table does not exist" }
+            : response,
+        )
+      }
 
-      await vi.waitFor(() => expect(pending[0]?.sql).toBe(sql))
-      respondNext(response)
-
-      // Then the cell result comes from QuestDB despite the variable error
+      // Then the cell result comes from QuestDB in both cases
       const summary = await run
       expect(summary.success).toBe(success)
       if (!success)
