@@ -772,15 +772,7 @@ export const AssistantModesCompact: React.FC<AssistantModesCompactProps> = ({
       section.type === AIOperationStatus.Planning
         ? (section.operations[section.operations.length - 1]?.args?.plan ?? [])
         : null
-    // A plan is done once every item is: until then it spins while the
-    // agent works, and shows open if the answer ended before it.
-    const planState: "done" | "running" | "open" | null = !plan
-      ? null
-      : plan.every((entry) => entry.status === "completed")
-        ? "done"
-        : isLive
-          ? "running"
-          : "open"
+    const { planState } = section
     // Non-tool steps normally end when the next step starts.
     const unfinished =
       planState === "open" ||

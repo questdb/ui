@@ -229,8 +229,13 @@ const AssistantModesContainer = styled.div`
 `
 
 export const AIStatusIndicator: React.FC = () => {
-  const { status, currentOperation, abortOperation, clearOperation } =
-    useAIStatus()
+  const {
+    status,
+    operationFailed,
+    currentOperation,
+    abortOperation,
+    clearOperation,
+  } = useAIStatus()
   const { chatWindowState, isLoadingMessages, openChatWindow } =
     useAIConversation()
   const [expanded, setExpanded] = useState(false)
@@ -259,8 +264,15 @@ export const AIStatusIndicator: React.FC = () => {
     chatWindowState.activeConversationId === pendingQuestion?.conversationId
 
   const operationSections = useMemo(
-    () => buildOperationSections(currentOperation, status, true),
-    [currentOperation, status],
+    () =>
+      buildOperationSections(
+        currentOperation,
+        status,
+        status !== null,
+        undefined,
+        operationFailed,
+      ),
+    [currentOperation, status, operationFailed],
   )
 
   const handleToggleExpand = () => {
@@ -352,7 +364,9 @@ export const AIStatusIndicator: React.FC = () => {
             {isAborted
               ? "Cancelled"
               : isCompleted
-                ? "Completed"
+                ? operationFailed
+                  ? "Failed"
+                  : "Completed"
                 : pendingQuestion
                   ? "Input requested"
                   : "Working..."}
@@ -407,7 +421,8 @@ export const AIStatusIndicator: React.FC = () => {
           <AssistantModes
             operationHistory={currentOperation}
             status={status}
-            isLive
+            isLive={status !== null}
+            turnFailed={operationFailed}
             onScrollNeeded={handleScrollNeeded}
           />
         </AssistantModesContainer>

@@ -68,6 +68,9 @@ export type OperationSection = {
   // The section's latest step failed.
   failed: boolean
   interrupted: boolean
+  // A plan is done once every item is: until then it spins while the agent
+  // works, and shows open if the answer ended before it.
+  planState?: "done" | "running" | "open"
   startTimestamp: number
   // When the last of its steps' tools finished, once all of them have.
   endedAt?: number
@@ -82,7 +85,8 @@ export const SectionIcon = ({
 }) => {
   const { color } = useTheme()
   const props = { size, role: "img", style: { flexShrink: 0 } }
-  if (section.active) return <CircleNotchSpinner size={size} />
+  if (section.active || section.planState === "running")
+    return <CircleNotchSpinner size={size} />
   if (section.abort)
     return (
       <CloseCircle
@@ -93,12 +97,12 @@ export const SectionIcon = ({
     )
   if (section.failed)
     return <XIcon {...props} color={color.statusDanger} aria-label="Failed" />
-  if (section.interrupted)
+  if (section.interrupted || section.planState === "open")
     return (
       <CircleDashedIcon
         {...props}
         color={color.contentMuted}
-        aria-label="Interrupted"
+        aria-label={section.interrupted ? "Interrupted" : "Not finished"}
       />
     )
   return (
@@ -141,6 +145,8 @@ export const buildOperationSections = (
   currentStatus?: AIOperationStatus | null,
   isLive?: boolean,
   interrupted = isLive && currentStatus === AIOperationStatus.Aborted,
+  // The turn ended with an error: the step it was in did not complete.
+  turnFailed = false,
 ): OperationSection[] => {
   const sections: OperationSection[] = []
   let currentSection: OperationSection | null = null
@@ -178,6 +184,15 @@ export const buildOperationSections = (
     if (ends.every((end): end is number => end !== undefined)) {
       section.endedAt = maxOf(ends)
     }
+    if (section.type === AIOperationStatus.Planning) {
+      section.planState = (latest?.args?.plan ?? []).every(
+        (entry) => entry.status === "completed",
+      )
+        ? "done"
+        : isLive && !interrupted
+          ? "running"
+          : "open"
+    }
   }
 
   // A failed or finished step has ended, even while its status is still the
@@ -192,6 +207,9 @@ export const buildOperationSections = (
     lastSection.endedAt === undefined
   ) {
     lastSection.active = true
+  }
+  if (turnFailed && lastSection && lastSection.endedAt === undefined) {
+    lastSection.failed = true
   }
   if (lastSection && lastSection.type === AIOperationStatus.Aborted) {
     lastSection.active = false
@@ -239,6 +257,7 @@ type AssistantModesProps = {
   operationHistory: OperationHistory
   status?: AIOperationStatus | null
   isLive?: boolean
+  turnFailed?: boolean
   onScrollNeeded?: () => void
 }
 
@@ -246,13 +265,21 @@ export const AssistantModes: React.FC<AssistantModesProps> = ({
   operationHistory,
   status,
   isLive = false,
+  turnFailed = false,
   onScrollNeeded,
 }) => {
   const prevSectionCountRef = useRef(0)
 
   const operationSections = useMemo(
-    () => buildOperationSections(operationHistory, status, isLive),
-    [operationHistory, status, isLive],
+    () =>
+      buildOperationSections(
+        operationHistory,
+        status,
+        isLive,
+        undefined,
+        turnFailed,
+      ),
+    [operationHistory, status, isLive, turnFailed],
   )
 
   useEffect(() => {

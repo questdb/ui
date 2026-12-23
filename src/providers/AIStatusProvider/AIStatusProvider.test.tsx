@@ -130,6 +130,19 @@ describe("AIStatusProvider", () => {
     expect(nextSignal.aborted).toBe(true)
   })
 
+  it("tells that a turn failed until the next one starts", () => {
+    const status = renderStatus()
+    act(() => {
+      status().setStatus(AIOperationStatus.Processing)
+      status().setStatus(null, { failed: "Invalid API key" })
+    })
+    expect(status().operationFailed).toBe(true)
+    act(() => status().setStatus(AIOperationStatus.Processing))
+    expect(status().operationFailed).toBe(false)
+    act(() => status().setStatus(null))
+    expect(status().operationFailed).toBe(false)
+  })
+
   it("starts a retried answer over from the steps it showed before its first attempt", () => {
     // Given an attempt that showed a tool step and text before it failed
     const status = renderStatus()

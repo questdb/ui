@@ -1280,6 +1280,8 @@ export async function executeAIFlow(
 
   setStatusWithHistory(AIOperationStatus.Processing)
 
+  // Until the turn succeeds: a throw leaves it failed too.
+  let failure: string | undefined = "The request failed."
   try {
     if (abortSignal?.aborted) stopTranscript()
     else abortSignal?.addEventListener("abort", stopTranscript, { once: true })
@@ -1394,6 +1396,8 @@ export async function executeAIFlow(
         steered: abortSignal?.reason === STEERED_ABORT_REASON,
       })
 
+    failure = flowResult.success ? undefined : (flowResult.error ?? failure)
+
     void trackEvent(ConsoleEvent.AI_FLOW_COMPLETE, {
       type: config.type,
       success: flowResult.success,
@@ -1409,8 +1413,10 @@ export async function executeAIFlow(
       else await finishTranscript()
     } finally {
       // A stopped flow leaves status and cancellation ownership to Stop.
-      if (stoppedTranscript === undefined && !abortSignal?.aborted)
-        callbacks.setStatus(null)
+      if (stoppedTranscript === undefined && !abortSignal?.aborted) {
+        if (failure === undefined) callbacks.setStatus(null)
+        else callbacks.setStatus(null, { failed: failure })
+      }
     }
   }
 }

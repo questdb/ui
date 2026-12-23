@@ -2,7 +2,7 @@
 import React, { useState } from "react"
 import { Provider } from "react-redux"
 import { createStore, type Store } from "redux"
-import { fireEvent, screen } from "@testing-library/react"
+import { cleanup, fireEvent, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../test/component"
@@ -28,6 +28,7 @@ const workspace = vi.hoisted(() => ({
 const turn = vi.hoisted(() => ({
   questions: [] as AgentQuestionMessage[],
   history: [] as OperationHistory,
+  ended: null as "completed" | "failed" | null,
   openChatWindow: (_conversationId: string) => undefined as void,
 }))
 vi.mock("../../providers/EditorProvider", () => ({
@@ -55,7 +56,8 @@ vi.mock("../../providers/AIStatusProvider", async (importOriginal) => {
   return {
     ...original,
     useAIStatus: () => ({
-      status: turn.history.at(-1)?.type,
+      status: turn.ended ? null : (turn.history.at(-1)?.type ?? null),
+      operationFailed: turn.ended === "failed",
       currentOperation: turn.history,
       abortOperation: () => undefined,
       clearOperation: () => undefined,
@@ -112,6 +114,7 @@ const fullscreenExits = () =>
 beforeEach(() => {
   vi.clearAllMocks()
   turn.questions = []
+  turn.ended = null
   turn.history = [{ type: AIOperationStatus.Processing, timestamp: 1 }]
 })
 
@@ -143,6 +146,55 @@ it("marks invalid SQL as failed in both the floating summary and expanded activi
 
   // Then
   expect(screen.getAllByRole("img", { name: "Failed" })).toHaveLength(2)
+})
+
+describe("the state of a plan and of the turn", () => {
+  const plan = (...statuses: string[]) => ({
+    type: AIOperationStatus.Planning,
+    timestamp: 1,
+    // A plan is announced and ended at once, then updated in place.
+    endedAt: 1,
+    args: {
+      callId: "plan",
+      plan: statuses.map((status) => ({ content: status, status })),
+    },
+  })
+  const show = () => {
+    vi.useFakeTimers()
+    renderComponent(
+      <Provider store={createStore(rootReducer)}>
+        <AIStatusIndicator />
+      </Provider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Show activity" }))
+    // The floating summary and the expanded list each show the step.
+    return (name: string) => screen.queryAllByRole("img", { name }).length
+  }
+
+  it("does not show a plan as completed before all its items are", () => {
+    // Given an agent that has only written its plan
+    turn.history = [plan("in_progress", "pending")]
+    expect(show()("Completed")).toBe(0)
+  })
+
+  it("shows a finished plan as completed, and one the answer left open as not finished", () => {
+    turn.ended = "completed"
+    turn.history = [plan("completed", "completed")]
+    expect(show()("Completed")).toBe(2)
+    cleanup()
+    turn.history = [plan("completed", "pending")]
+    const icons = show()
+    expect(icons("Completed")).toBe(0)
+    expect(icons("Not finished")).toBe(2)
+  })
+
+  it("says Failed, not Completed, when the turn ended with an error", () => {
+    turn.ended = "failed"
+    const icons = show()
+    expect(getHook("ai-status-text")).toHaveTextContent("Failed")
+    expect(icons("Completed")).toBe(0)
+    expect(icons("Failed")).toBe(2)
+  })
 })
 
 describe("the AI status indicator in notebook Fullscreen", () => {

@@ -215,6 +215,8 @@ type BaseAIStatusContextType = {
   hasSchemaAccess: boolean
   models: string[]
   currentOperation: OperationHistory
+  // The turn these steps belong to ended with an error.
+  operationFailed: boolean
   clearOperation: () => void
   aiAssistantSettings: AiAssistantSettings
 }
@@ -247,6 +249,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
   const localAgentSchemaAccess = useLocalAgentSchemaAccess()
   const [status, setStatusState] = useState<AIOperationStatus | null>(null)
   const [currentOperation, setCurrentOperation] = useState<OperationHistory>([])
+  const [operationFailed, setOperationFailed] = useState(false)
   const abortControllerRef = useRef(new AbortController())
   const getOperationSignal = useCallback(
     () => abortControllerRef.current.signal,
@@ -402,6 +405,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
         abortControllerRef.current = new AbortController()
       }
       setCurrentOperation([...currentOperationRef.current])
+      setOperationFailed(newStatus === null && args?.failed !== undefined)
       statusRef.current = newStatus
       setStatusState(newStatus)
     },
@@ -474,6 +478,7 @@ export const AIStatusProvider: React.FC<AIStatusProviderProps> = ({
     apiKey,
     models,
     currentOperation,
+    operationFailed,
     aiAssistantSettings,
   }
   const contextValue: AIStatusContextType =
