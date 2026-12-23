@@ -20,12 +20,14 @@ import { LOCAL_AGENT_MODEL } from "../../utils/localAgent/localAgentModel"
 import { Button } from "../Button"
 import { SettingsModal } from "./SettingsModal"
 import { EXPECTED_MCP_VERSION } from "../../utils/mcp/protocolVersion"
+import type { PendingPairAgent } from "../../utils/mcp/mcpBridgeStorage"
 import type { Permissions } from "../../utils/tools/permissions"
 
-// The agent's permissions as the bridge holds them; null leaves the bridge
-// as it is outside its provider.
+// The agent's permissions and paired identity as the bridge holds them;
+// null leaves those fields as they are outside the provider.
 const agentBridge = vi.hoisted(() => ({
   permissions: null as Permissions | null,
+  pairedAgent: null as PendingPairAgent | null,
   setPermissions: vi.fn(),
 }))
 vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
@@ -35,19 +37,25 @@ vi.mock("../../providers/MCPBridgeProvider", async (importOriginal) => {
     ...actual,
     useMCPBridge: () => {
       const outside = actual.useMCPBridge()
-      return agentBridge.permissions
-        ? {
-            ...outside,
-            permissions: agentBridge.permissions,
-            setPermissions: agentBridge.setPermissions,
-          }
-        : outside
+      return {
+        ...outside,
+        ...(agentBridge.permissions
+          ? {
+              permissions: agentBridge.permissions,
+              setPermissions: agentBridge.setPermissions,
+            }
+          : {}),
+        ...(agentBridge.pairedAgent
+          ? { pairedAgent: agentBridge.pairedAgent }
+          : {}),
+      }
     },
   }
 })
 
 beforeEach(() => {
   agentBridge.permissions = null
+  agentBridge.pairedAgent = null
   agentBridge.setPermissions.mockReset()
 })
 
@@ -284,4 +292,49 @@ describe("the coding agent tab", () => {
       expect(storedSettings().selectedModel).toBe(LOCAL_AGENT_MODEL)
     },
   )
+
+  it.each([
+    [
+      "opens on the API provider tab after explicit disconnect when an API model can answer",
+      null,
+      configuredOpenAI.providers.openai.enabledModels,
+      false,
+    ],
+    [
+      "opens on the agent tab when a paired agent is offline beside an API model",
+      { id: "codex", label: "Codex", cwd: "/tmp" },
+      configuredOpenAI.providers.openai.enabledModels,
+      true,
+    ],
+    [
+      "opens on the agent tab after disconnect when no API model is usable",
+      null,
+      [],
+      true,
+    ],
+  ])("%s", (_name, paired, enabledModels, opensAgentTab) => {
+    // Given selectedModel is still local-agent while no agent is connected
+    modelServer()
+    agentBridge.pairedAgent = paired
+
+    // When SettingsModal opens
+    renderAISettings(<SettingsModal open onOpenChange={() => undefined} />, {
+      ...configuredOpenAI,
+      selectedModel: LOCAL_AGENT_MODEL,
+      providers: {
+        openai: {
+          ...configuredOpenAI.providers.openai,
+          enabledModels,
+        },
+      },
+    })
+
+    // Then it lands on the Agent tab only if paired or no API model can answer
+    if (opensAgentTab) {
+      expect(getByHook("ai-settings-connect-agent")).toBeVisible()
+    } else {
+      expect(queryByHook("ai-settings-connect-agent")).not.toBeInTheDocument()
+      expect(getByHook("ai-settings-api-key")).toBeVisible()
+    }
+  })
 })

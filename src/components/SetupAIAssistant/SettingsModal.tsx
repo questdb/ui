@@ -11,6 +11,7 @@ import { IconButton } from "../IconButton"
 import { TabButton } from "../TabButton"
 import { TextButton } from "../TextButton"
 import { useLocalStorage } from "../../providers/LocalStorageProvider"
+import { useAIStatus } from "../../providers/AIStatusProvider"
 import { useMCPBridge } from "../../providers/MCPBridgeProvider"
 import { toast } from "../Toast"
 import { Edit } from "../icons"
@@ -583,8 +584,10 @@ const ProviderStatusChip = ({
 export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
   const theme = useTheme()
   const { aiAssistantSettings, updateAiAssistantSettings } = useLocalStorage()
+  const { canUse } = useAIStatus()
   const {
     disconnect,
+    pairedAgent,
     permissions: agentPermissions,
     setPermissions: setAgentPermissions,
   } = useMCPBridge()
@@ -602,7 +605,9 @@ export const SettingsModal = ({ open, onOpenChange }: SettingsModalProps) => {
     : "Not connected"
   const agentError = agentState === "error" ? localAgent?.error : null
   const [isAgentTabActive, setIsAgentTabActive] = useState(
-    () => aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL,
+    () =>
+      aiAssistantSettings.selectedModel === LOCAL_AGENT_MODEL &&
+      (localAgent !== null || pairedAgent !== null || !canUse),
   )
   // The coding agent tab is always there: its settings once an agent is
   // connected, the command to connect one before.
