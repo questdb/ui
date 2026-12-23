@@ -112,6 +112,7 @@ export const ListPicker = ({
 }: Props) => {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
+  const [activeId, setActiveId] = useState<string | null>(null)
   const [draft, setDraft] = useState<SelectionDraft | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const optionsRef = useRef<VirtualizedTreeHandle>(null)
@@ -121,6 +122,7 @@ export const ListPicker = ({
       ? draft.selection
       : variable.selected
   const selected = current === "all" ? [] : current
+  const selectedValues = new Set(selected.map((o) => o.value))
   const known = new Set(options.map((o) => o.value))
   const stale = selected.filter((o) => !known.has(o.value))
   const listed = [...options, ...stale]
@@ -133,15 +135,42 @@ export const ListPicker = ({
   const items: PickerOption[] = open
     ? [
         ...(variable.includeAll && !lowered
-          ? [{ id: "all", option: null, stale: false }]
+          ? [
+              {
+                id: "all",
+                option: null,
+                stale: false,
+                selected: current === "all",
+              },
+            ]
           : []),
         ...visible.map((option) => ({
           id: `option:${option.value}`,
           option,
           stale: !known.has(option.value),
+          selected: selectedValues.has(option.value),
         })),
       ]
     : []
+
+  // Start on the selection, or on the first match while filtering. Explicit
+  // navigation follows the option, even if the list refreshes or reorders.
+  const navigatedIndex =
+    activeId === null ? -1 : items.findIndex((item) => item.id === activeId)
+  const activeIndex =
+    navigatedIndex >= 0
+      ? navigatedIndex
+      : lowered
+        ? 0
+        : Math.max(
+            0,
+            items.findIndex((item) => item.selected),
+          )
+
+  const changeQuery = (next: React.SetStateAction<string>) => {
+    setActiveId(null)
+    setQuery(next)
+  }
 
   const selectItem = ({ option }: PickerOption) => {
     const selection =
@@ -155,7 +184,7 @@ export const ListPicker = ({
     } else {
       if (!sameSelection(selection, variable.selected)) onChange(selection)
       setOpen(false)
-      setQuery("")
+      changeQuery("")
     }
   }
 
@@ -169,13 +198,13 @@ export const ListPicker = ({
       })
     } else if (event.key === "Enter") {
       event.preventDefault()
-      selectItem(items[0])
+      selectItem(items[activeIndex])
     }
   }
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
-    setQuery("")
+    changeQuery("")
     if (next) return
     setDraft(null)
     if (!sameSelection(current, variable.selected)) onChange(current)
@@ -225,7 +254,7 @@ export const ListPicker = ({
                 aria-label={`Search ${variable.label ?? `@${variable.name}`} values`}
                 placeholder="Search"
                 data-hook="variable-list-search"
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => changeQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
               />
             </SearchBox>
@@ -235,12 +264,13 @@ export const ListPicker = ({
               key={query}
               ref={optionsRef}
               items={items}
-              selected={current}
+              activeIndex={activeIndex}
+              onActivate={setActiveId}
               multi={variable.multi}
               label={variable.label ?? `@${variable.name}`}
               id={`variable-option-${variable.name}`}
               searchRef={inputRef}
-              onSearch={setQuery}
+              onSearch={changeQuery}
               onSelect={selectItem}
             />
           ) : status?.status !== "loading" ? (
