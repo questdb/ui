@@ -148,6 +148,23 @@ it("writes only a changed time range, even with a pending cell edit", async () =
   expect((await view()).settings).toEqual(settings)
 })
 
+it("saves SQL even when both editors have measured the same cell", async () => {
+  // Given two editors that mounted before either saved its view state
+  await seed(HERE, [])
+  const first = await openTab(HERE)
+  const second = await openTab(HERE)
+  const saved = async () =>
+    (await db.buffers.get(HERE))!.notebookViewState!.cells[0]
+  act(() => first().updateCell("c", { topHeight: 72 }))
+  await waitFor(async () => expect((await saved()).topHeight).toBe(72))
+
+  // When the other editor types SQL at a different width
+  act(() => second().updateCell("c", { value: "SELECT 2", topHeight: 96 }))
+
+  // Then the layout difference does not block storage of the only SQL edit
+  await waitFor(async () => expect((await saved()).value).toBe("SELECT 2"))
+})
+
 it("keeps a conflicting SQL draft in the editor instead of overwriting saved SQL", async () => {
   // Given two writers editing the same cell
   await seed(HERE, [])

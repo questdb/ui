@@ -1,6 +1,7 @@
 import isEqual from "lodash.isequal"
 import type { NotebookCell, NotebookViewState } from "../../../store/notebook"
 import { NotebookStateChangedError } from "../../../utils/notebooks/notebookFreshness"
+import { isCellContent, sameCellContent } from "./cellContent"
 import { withVariableSettings } from "./variables/storedVariables"
 
 const conflict = () => {
@@ -15,6 +16,7 @@ const changedFields = <T extends object>(
   stored: T,
   saved: T,
   current: T,
+  isContent: (key: keyof T) => boolean = () => true,
 ): T => {
   const next = { ...stored }
   for (const key of Object.keys({ ...saved, ...current }) as (keyof T)[]) {
@@ -22,8 +24,12 @@ const changedFields = <T extends object>(
     if (
       !isEqual(stored[key], saved[key]) &&
       !isEqual(stored[key], current[key])
-    )
-      conflict()
+    ) {
+      // Different cursors, measured heights or focus are normal across
+      // mounted editors. Keep the stored state; do not reject a SQL edit.
+      if (isContent(key)) conflict()
+      continue
+    }
     if (current[key] === undefined) delete next[key]
     else next[key] = current[key]
   }
@@ -51,8 +57,8 @@ const cellsToStore = (
     const local = draft.get(cell.id)
     const peer = latest.get(cell.id)
     if (
-      (!local && peer && !isEqual(cell, peer)) ||
-      (!peer && local && !isEqual(cell, local))
+      (!local && peer && !sameCellContent(cell, peer)) ||
+      (!peer && local && !sameCellContent(cell, local))
     )
       conflict()
   }
@@ -65,7 +71,7 @@ const cellsToStore = (
       if (!isEqual(peer, local)) conflict()
       return cell
     }
-    return changedFields(peer, original, local)
+    return changedFields(peer, original, local, isCellContent)
   })
 }
 
@@ -76,7 +82,7 @@ export const notebookDocumentToStore = (
   { cells: before, settings: previous, ...saved }: NotebookViewState,
   { cells: edited, settings: next, ...current }: NotebookViewState,
 ): NotebookViewState => ({
-  ...changedFields(stored, saved, current),
+  ...changedFields(stored, saved, current, (key) => key !== "focusedCellId"),
   cells: cellsToStore(cells, before, edited),
   settings: changedFields(
     withVariableSettings(settings ?? {}, {}),
