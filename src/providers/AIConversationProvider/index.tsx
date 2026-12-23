@@ -138,11 +138,13 @@ type AIConversationContextType = {
     conversationId: ConversationId,
     anchorMessageId: string,
     localAgentSessionId: string,
+    persistIfIdle?: boolean,
   ) => Promise<void>
   // The agent received this quick action, in either case above.
   markDelivered: (
     conversationId: ConversationId,
     anchorMessageId: string,
+    persistIfIdle?: boolean,
   ) => Promise<void>
   updateMessagesWithCompaction: (compaction: ConversationCompaction) => void
   updateConversationName: (
@@ -647,6 +649,7 @@ export const AIConversationProvider: React.FC<{
         ConversationMessage,
         "localAgentSessionId" | "localAgentDelivered"
       >,
+      persistIfIdle = false,
     ) => {
       const mark = (messages: ConversationMessage[]) => {
         const index = messages.findIndex(
@@ -664,8 +667,13 @@ export const AIConversationProvider: React.FC<{
       if (session?.id === conversationId) {
         const before = session.messages
         session.edit(mark)
-        if (session.messages !== before && !session.busy) {
-          await session.commit(false)
+        if (
+          persistIfIdle &&
+          session.messages !== before &&
+          !session.busy &&
+          !isOpeningChatWindowRef.current
+        ) {
+          void session.commit(false)
         }
         return
       }
@@ -687,12 +695,19 @@ export const AIConversationProvider: React.FC<{
       id: ConversationId,
       anchorMessageId: string,
       localAgentSessionId: string,
-    ) => markAnswer(id, anchorMessageId, { localAgentSessionId }),
+      persistIfIdle?: boolean,
+    ) =>
+      markAnswer(id, anchorMessageId, { localAgentSessionId }, persistIfIdle),
     [markAnswer],
   )
   const markDelivered = useCallback(
-    (id: ConversationId, anchorMessageId: string) =>
-      markAnswer(id, anchorMessageId, { localAgentDelivered: true }),
+    (id: ConversationId, anchorMessageId: string, persistIfIdle?: boolean) =>
+      markAnswer(
+        id,
+        anchorMessageId,
+        { localAgentDelivered: true },
+        persistIfIdle,
+      ),
     [markAnswer],
   )
 
