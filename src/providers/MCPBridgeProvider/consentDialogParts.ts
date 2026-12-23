@@ -8,6 +8,7 @@ export const StyledContent = styled(AlertDialog.Content)`
   padding: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 `
 
 export const Hero = styled.div`
@@ -17,6 +18,7 @@ export const Hero = styled.div`
   text-align: center;
   padding: 2.4rem 2.4rem 1.6rem;
   gap: 1.2rem;
+  flex-shrink: 0;
 `
 
 export const IconBadge = styled.div<{ $tone?: "neutral" | "success" }>`
@@ -57,6 +59,12 @@ export const Body = styled.div`
   display: flex;
   flex-direction: column;
   gap: 1.6rem;
+  min-height: 0;
+  overflow-y: auto;
+
+  & > * {
+    flex-shrink: 0;
+  }
 
   [aria-haspopup="menu"] {
     font-size: 1.4rem;
@@ -75,6 +83,7 @@ export const Actions = styled.div`
   gap: 0.8rem;
   justify-content: flex-end;
   padding: 2rem 2.4rem 2.4rem;
+  flex-shrink: 0;
 
   @media (max-width: 28em) {
     flex-direction: column-reverse;

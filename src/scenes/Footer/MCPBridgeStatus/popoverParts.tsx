@@ -14,10 +14,17 @@ const ICON_TITLE_OFFSET = "0.2rem"
 export const Root = styled.div`
   ${floatingSurfaceStyles}
   width: min(38rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 8rem);
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 200;
   display: flex;
   flex-direction: column;
   padding: 0;
+
+  & > * {
+    flex-shrink: 0;
+  }
 `
 
 export const Header = styled.div`
