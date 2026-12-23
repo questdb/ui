@@ -74,7 +74,11 @@ describe("fetchVariableOptions", () => {
     const repeated = Array.from({ length: 10_001 }, (_, i) => [
       i % 2 ? "EURUSD" : "GBPUSD",
     ])
-    const fetchWith = async (distinct: unknown, dataset = repeated) => {
+    const fetchWith = async (
+      distinct: unknown,
+      dataset = repeated,
+      count = dataset.length,
+    ) => {
       const sent: string[] = []
       const quest = {
         ...makeQuest(null),
@@ -86,7 +90,7 @@ describe("fetchVariableOptions", () => {
                   type: "dql",
                   columns: [{ name: "symbol", type: "SYMBOL" }],
                   dataset,
-                  count: dataset.length,
+                  count,
                 }
               : distinct
           return { promise: Promise.resolve(response), queryId: "q" }
@@ -122,6 +126,31 @@ describe("fetchVariableOptions", () => {
         `SELECT DISTINCT "symbol" FROM (\n${query}\n) ORDER BY "symbol"`,
       )
     })
+
+    it.each([
+      { source: "initial query", first: ["EURUSD", "GBPUSD"] },
+      { source: "distinct retry", first: ["EURUSD", "EURUSD"] },
+    ])(
+      "marks All as incomplete when the server caps the $source",
+      async ({ first }) => {
+        // Given
+        const page = { ...values(["EURUSD", "GBPUSD"]), count: 3 }
+
+        // When
+        const { options, truncated, warnings } = await fetchWith(
+          page,
+          first.map((symbol) => [symbol]),
+          page.count,
+        )
+
+        // Then
+        expect(options.map(({ label }) => label)).toEqual(["EURUSD", "GBPUSD"])
+        expect(truncated).toBe(true)
+        expect(warnings[0]).toBe(
+          "The query result is incomplete. Add DISTINCT, a WHERE filter, or a LIMIT.",
+        )
+      },
+    )
 
     it("stops at 10,000 values and marks the list as cut", async () => {
       const many = Array.from({ length: 10_001 }, (_, i) => `S${i}`)

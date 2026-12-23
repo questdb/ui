@@ -129,6 +129,22 @@ export const dedupeOptions = (options: VariableOption[]): VariableOption[] => {
   })
 }
 
+// LONGs arrive as strings. Compare as integers when converting to Number
+// would collapse adjacent values, and keep decimal/float sorting unchanged.
+const compareNumeric = (a: VariableOption, b: VariableOption): number => {
+  const left = Number(a.value)
+  const right = Number(b.value)
+  if (
+    left === right &&
+    !Number.isSafeInteger(left) &&
+    /^-?\d{1,19}$/.test(a.value) &&
+    /^-?\d{1,19}$/.test(b.value)
+  ) {
+    return Number(BigInt(a.value) - BigInt(b.value))
+  }
+  return left - right
+}
+
 export const sortOptions = (
   options: VariableOption[],
   sort: ListSort,
@@ -141,9 +157,9 @@ export const sortOptions = (
     case "alphaDesc":
       return sorted.sort((a, b) => b.label.localeCompare(a.label))
     case "numAsc":
-      return sorted.sort((a, b) => Number(a.value) - Number(b.value))
+      return sorted.sort(compareNumeric)
     case "numDesc":
-      return sorted.sort((a, b) => Number(b.value) - Number(a.value))
+      return sorted.sort((a, b) => compareNumeric(b, a))
   }
 }
 

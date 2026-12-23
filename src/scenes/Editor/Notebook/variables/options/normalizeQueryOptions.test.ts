@@ -125,6 +125,26 @@ describe("normalizeQueryOptions", () => {
     ])
   })
 
+  it("keeps the shape, nulls and SQL type of array options", async () => {
+    // Given
+    const result: QueryRows = {
+      columns: [{ name: "matrix", type: "ARRAY", dim: 2, elemType: "DOUBLE" }],
+      rows: [[[[1, 2]]], [[[1], [2]]], [[[1, null]]], [[]]],
+      truncated: false,
+    }
+
+    // When
+    const { options } = await normalize(result, queryList())
+
+    // Then
+    expect(options).toEqual([
+      { value: "ARRAY[[1,2]]::double[][]", label: "[[1,2]]" },
+      { value: "ARRAY[[1],[2]]::double[][]", label: "[[1],[2]]" },
+      { value: "ARRAY[[1,null]]::double[][]", label: "[[1,null]]" },
+      { value: "ARRAY[]::double[][]", label: "[]" },
+    ])
+  })
+
   it("doubles a quote inside a text value", async () => {
     // Given
     const result = rows([{ name: "s", type: "STRING" }], [["O'Hara"]])
@@ -149,7 +169,9 @@ describe("normalizeQueryOptions", () => {
     // Then
     expect(normalized.options.map((o) => o.label)).toEqual(["a", "b"])
     expect(normalized.warnings).toHaveLength(3)
-    expect(normalized.warnings[0]).toContain("More than 10,000 values")
+    expect(normalized.warnings[0]).toBe(
+      "The query result is incomplete. Add DISTINCT, a WHERE filter, or a LIMIT.",
+    )
     expect(normalized.warnings[1]).toContain("1 duplicate value removed")
     expect(normalized.warnings[2]).toContain("1 null value skipped")
   })

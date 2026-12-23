@@ -13,6 +13,11 @@ export type QueryRowsResult =
   | { kind: "rows"; rows: QueryRows }
   | { kind: "error"; error: string }
 
+// The server can cap a response below our requested limit, even on a
+// DISTINCT retry. Only the full count tells us that such a page is partial.
+const isPartial = ({ count, dataset }: QueryExecResult): boolean =>
+  count > dataset.length || dataset.length > MAX_OPTIONS
+
 const quoted = (name: string): string => `"${name}"`
 
 // One row per value of the first column, with the first label found for it.
@@ -40,7 +45,7 @@ const withAllValues = async (
   signal: AbortSignal,
 ): Promise<QueryRows> => {
   const known = new Set(first.rows.map(([value]) => value))
-  if (known.size > MAX_OPTIONS / 2) return first
+  if (known.size > first.rows.length / 2) return first
   const result = await readRows(
     oneRowPerValue(
       sql,
@@ -53,7 +58,7 @@ const withAllValues = async (
   return {
     columns: first.columns,
     rows: [...first.rows, ...others.slice(0, MAX_OPTIONS - known.size)],
-    truncated: result.dataset.length > MAX_OPTIONS,
+    truncated: isPartial(result) || known.size + others.length > MAX_OPTIONS,
   }
 }
 
@@ -84,7 +89,7 @@ export const fetchQueryRows = async (
   const rows = {
     columns: result.columns,
     rows: result.dataset.slice(0, MAX_OPTIONS),
-    truncated: result.dataset.length > MAX_OPTIONS,
+    truncated: isPartial(result),
   }
   return {
     kind: "rows",

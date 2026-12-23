@@ -98,6 +98,20 @@ describe("dedupeOptions", () => {
 })
 
 describe("sortOptions", () => {
+  it("orders adjacent LONG values beyond Number precision in both directions", () => {
+    // Given
+    const lo = "9007199254740992"
+    const hi = "9007199254740993"
+
+    // When
+    const ascending = sortOptions(options(hi, lo, "-2"), "numAsc")
+    const descending = sortOptions(options(lo, hi, "-2"), "numDesc")
+
+    // Then
+    expect(ascending).toEqual(options("-2", lo, hi))
+    expect(descending).toEqual(options(hi, lo, "-2"))
+  })
+
   it("sorts numerically by value and alphabetically by label", () => {
     expect(sortOptions(options("10", "9", "100"), "numAsc")).toEqual(
       options("9", "10", "100"),
