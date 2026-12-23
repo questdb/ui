@@ -183,6 +183,10 @@ export const readImages = async (
       error = "Attach PNG, JPEG, GIF or WebP images."
       continue
     }
+    if (file.size <= 0) {
+      error = `${file.name || "The image"} is empty.`
+      continue
+    }
     if (file.size > MAX_IMAGE_BYTES) {
       error = `${file.name || "The image"} is larger than 5 MB.`
       continue
@@ -200,9 +204,19 @@ export const readImages = async (
       reader.onerror = () => reject(reader.error)
       reader.readAsDataURL(file)
     })
+    const comma = dataUrl.indexOf(",")
+    const header = comma >= 0 ? dataUrl.slice(0, comma).toLowerCase() : ""
+    const data =
+      header.startsWith("data:") && header.endsWith(";base64")
+        ? dataUrl.slice(comma + 1).trim()
+        : ""
+    if (!data) {
+      error = `Could not read ${file.name || "the image"}.`
+      continue
+    }
     images.push({
       mimeType: file.type,
-      data: dataUrl.slice(dataUrl.indexOf(",") + 1),
+      data,
     })
   }
   return { images, error }
