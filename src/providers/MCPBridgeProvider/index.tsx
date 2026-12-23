@@ -68,10 +68,7 @@ import {
 import { useBridgeToolRunner } from "./useBridgeToolRunner"
 import { PairingConsentModal } from "./PairingConsentModal"
 import { useLocalAgentConnection } from "./useLocalAgentConnection"
-import {
-  getLocalAgentChannel,
-  type HistoryPermission,
-} from "../../utils/localAgent/localAgentChannel"
+import { getLocalAgentChannel } from "../../utils/localAgent/localAgentChannel"
 import {
   useLocalAgentSnapshot,
   LocalAgentContext,
@@ -80,8 +77,8 @@ import {
 import { emitLocalAgentPairedViaLink } from "../../utils/localAgent/localAgentPairing"
 import { mcpClientOf, type McpClient } from "../../utils/mcp/mcpClients"
 import {
-  agentLabelForDisplay,
   DEFAULT_AGENT_LABEL,
+  normalizeAgentInfo,
 } from "../../utils/mcp/pairValidation"
 import { setAgentEditAuthor } from "../../utils/notebooks/agentActivity"
 
@@ -206,19 +203,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const [connectAttempt, setConnectAttempt] = useState(0)
 
   const freshnessRef = useRef(createNotebookFreshness())
-  const { getChatDispatchState, captureUserActionDigest } =
+  const { hasLocalAgentHistory, captureUserActionDigest } =
     useAIConversationActions()
   // A new bridge can resume the agent's saved session by conversation id.
   // A fresh channel marker alone does not prove the agent forgot earlier results.
-  const hasSavedHistory = useCallback(
-    (id: string, permission: HistoryPermission) =>
-      getChatDispatchState(id)?.messages.some(
-        (message) =>
-          message.addressedToLocalAgentSessionId !== undefined &&
-          message[permission] !== "restricted",
-      ) ?? false,
-    [getChatDispatchState],
-  )
   const {
     channel: localAgentChannel,
     attachClient: attachLocalAgent,
@@ -226,7 +214,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   } = useLocalAgentConnection({
     aiAssistantSettings,
     getPermissions,
-    hasSavedHistory,
+    hasSavedHistory: hasLocalAgentHistory,
   })
 
   const agentSnapshot = useLocalAgentSnapshot(localAgentChannel)
@@ -311,23 +299,21 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     let connection = 0
     const offHelloAck = client.on("helloAck", (ack) => {
       connection += 1
-      isChatMode = Boolean(ack.agent)
+      const ackAgent = normalizeAgentInfo(ack.agent)
+      isChatMode = Boolean(ackAgent)
       setLastError(null)
       const name = ack.mcpClient?.name
       const clientName =
-        !ack.agent && typeof name === "string" ? name : undefined
+        !ackAgent && typeof name === "string" ? name : undefined
       const agent = markPendingPairConsented({
         url,
         token,
-        agent: ack.agent,
+        agent: ackAgent,
         mcpClient: clientName,
       })
       setMcpClientName(clientName ?? null)
       setPairedAgent(agent ?? null)
-      editAuthor =
-        typeof ack.agent?.label === "string"
-          ? agentLabelForDisplay(ack.agent.label)
-          : mcpClientOf(clientName)?.label
+      editAuthor = ackAgent?.label ?? mcpClientOf(clientName)?.label
     })
 
     const offToolCall = client.on("toolCall", (call: ToolCallMessage) => {
@@ -565,7 +551,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     client.connect()
 
     return () => {
-      detachLocalAgent()
       offAgentPaired()
       offStatus()
       offLatency()
@@ -580,6 +565,7 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       inflightAbortersRef.current.clear()
       client.disconnect()
+      detachLocalAgent()
       if (clientRef.current === client) clientRef.current = null
     }
   }, [

@@ -4,6 +4,11 @@
 
 import type { AgentInfo } from "../localAgent/protocol"
 import {
+  agentCwdForDisplay,
+  agentLabelForDisplay,
+  normalizeAgentInfo,
+} from "./pairValidation"
+import {
   DEFAULT_GRANTED,
   normalizePermissions,
   type Permissions,
@@ -32,6 +37,25 @@ export type StoredPendingPair = {
   consented?: boolean
 }
 
+const normalizeStoredAgent = (raw: unknown): PendingPairAgent | undefined => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const { id, label, cwd } = raw as Record<string, unknown>
+  if (
+    (id !== undefined && (typeof id !== "string" || id.trim() === "")) ||
+    typeof label !== "string" ||
+    typeof cwd !== "string"
+  ) {
+    return undefined
+  }
+  return {
+    ...(id !== undefined && { id }),
+    label: agentLabelForDisplay(label),
+    cwd: agentCwdForDisplay(cwd),
+  }
+}
+
 const safeParsePair = (raw: string | null): StoredPendingPair | null => {
   if (!raw) return null
   try {
@@ -39,10 +63,15 @@ const safeParsePair = (raw: string | null): StoredPendingPair | null => {
     if (
       typeof parsed === "object" &&
       parsed !== null &&
+      !Array.isArray(parsed) &&
       typeof (parsed as Record<string, unknown>).url === "string" &&
       typeof (parsed as Record<string, unknown>).token === "string"
     ) {
-      return parsed as StoredPendingPair
+      const record = parsed as StoredPendingPair
+      if (record.agent === undefined) return record
+      const agent = normalizeStoredAgent(record.agent)
+      const { agent: _rawAgent, ...rest } = record
+      return agent ? { ...rest, agent } : rest
     }
   } catch {
     // Stale / corrupt — fall through to null.
@@ -78,17 +107,16 @@ export const markPendingPairConsented = ({
   agent?: AgentInfo
   mcpClient?: string
 }): PendingPairAgent | undefined => {
+  const normalizedAgent = normalizeAgentInfo(agent)
   const pair = readPendingPair()
-  if (!pair) return agent
+  if (!pair) return normalizedAgent
   if (pair.url !== url || pair.token !== token) return undefined
   // A nameless hello can keep a link's label, not an old launcher.
   const linkedAgent =
     mcpClient === undefined && pair.agent?.id === undefined
       ? pair.agent
       : undefined
-  const pairedAgent = agent
-    ? { id: agent.id, label: agent.label, cwd: agent.cwd }
-    : linkedAgent
+  const pairedAgent = normalizedAgent ?? linkedAgent
   writePendingPair({ ...pair, consented: true, agent: pairedAgent, mcpClient })
   return pairedAgent
 }

@@ -3,6 +3,7 @@ import {
   isBridgeVersionMismatch,
   type BridgeVersionMismatch,
 } from "./protocolVersion"
+import { normalizeAgentInfo } from "./pairValidation"
 import type { Permissions } from "../tools/permissions"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -445,17 +446,22 @@ export class MCPBridgeClient {
     }
     this.hadSession = true
     this.consecutiveFailedAttempts = 0
+    const { agent: rawAgent, ...rest } = msg
+    const agent = normalizeAgentInfo(rawAgent)
+    const normalized: HelloAckMessage = agent ? { ...rest, agent } : rest
     // Emit before `connected` so consumers see the drift in the same paint
     // the session goes live, never a frame of clean-connected first.
     this.emit(
       "versionMismatch",
-      isBridgeVersionMismatch(msg.v) ? "minor" : null,
+      isBridgeVersionMismatch(normalized.v) ? "minor" : null,
     )
     this.setStatus("connected")
-    this.emit("helloAck", msg)
+    this.emit("helloAck", normalized)
     for (const finish of this.pendingResults) finish(true)
     if (this.ws === socket) {
-      this.startHeartbeat(msg.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
+      this.startHeartbeat(
+        normalized.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS,
+      )
     }
   }
 

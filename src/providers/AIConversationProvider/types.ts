@@ -107,6 +107,11 @@ export type AIConversation = {
   // What the turn that last set queryKey could have seen (used on Reject).
   queryKeyReadAccess?: "granted" | "restricted"
   queryKeySchemaAccess?: "granted" | "restricted"
+  // Monotonic provenance: once a local agent turn in this conversation ran
+  // with Read or Schema access, the bridge may still reopen that ACP session
+  // even if Retry later replaces the local-agent messages with an API turn.
+  localAgentHadReadAccess?: boolean
+  localAgentHadSchemaAccess?: boolean
   // 1:1 notebook binding — persists via Dexie, never auto-cleared.
   notebookBufferId?: number
 }

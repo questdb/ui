@@ -12,6 +12,10 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { db, type ConversationMeta } from "../../store/db"
 import {
   aiConversationStore,
+  hasLocalAgentAccessFlags,
+  mergeLocalAgentAccess,
+  messagesHaveLocalAgentAccess,
+  metaHasLocalAgentAccess,
   type AppliedSuggestion,
 } from "../../store/aiConversations"
 import { actions, selectors } from "../../store"
@@ -69,6 +73,10 @@ type AIConversationContextType = {
     session: ConversationSession
     draft?: ConversationMeta
   } | null
+  hasLocalAgentHistory: (
+    id: ConversationId,
+    permission: "readAccess" | "schemaAccess",
+  ) => boolean
   setHasPendingSubmission: (id: ConversationId, pending: boolean) => void
   setIsStreaming: (streaming: boolean) => void
   scrollToMessageId: string | null
@@ -285,11 +293,19 @@ export const AIConversationProvider: React.FC<{
   )
   const showConversationMessages = useCallback(
     (id: ConversationId | null, messages: ConversationMessage[]) => {
+      const initialMeta = id
+        ? (conversationMetasRef.current.get(id) ?? draftsRef.current.get(id))
+        : undefined
       const session: ConversationSession | null = id
-        ? new ConversationSession(id, messages, (next) => {
-            if (sessionRef.current === session)
-              setActiveConversationMessagesState(next)
-          })
+        ? new ConversationSession(
+            id,
+            messages,
+            (next) => {
+              if (sessionRef.current === session)
+                setActiveConversationMessagesState(next)
+            },
+            initialMeta,
+          )
         : null
       sessionRef.current = session
       setActiveConversationMessagesState(messages)
@@ -366,6 +382,21 @@ export const AIConversationProvider: React.FC<{
     }
   }, [])
 
+  const hasLocalAgentHistory = useCallback(
+    (id: ConversationId, permission: "readAccess" | "schemaAccess") => {
+      const meta =
+        conversationMetasRef.current.get(id) ?? draftsRef.current.get(id)
+      if (metaHasLocalAgentAccess(meta, permission)) return true
+      const session = sessionRef.current
+      if (session?.id !== id) return false
+      return (
+        session.hasLocalAgentAccess(permission) ||
+        messagesHaveLocalAgentAccess(session.messages, permission)
+      )
+    },
+    [],
+  )
+
   const saveTranscript = useCallback(
     async (
       id: ConversationId,
@@ -392,7 +423,11 @@ export const AIConversationProvider: React.FC<{
       if (draft?.hasMessages || !(await session.saveFirst(message, draft)))
         return false
       if (draft && draftsRef.current.has(id))
-        setDraft(id, { ...draft, hasMessages: true })
+        setDraft(id, {
+          ...draft,
+          ...mergeLocalAgentAccess(draft, [[message]]),
+          hasMessages: true,
+        })
       return session === sessionRef.current
     },
     [setDraft],
@@ -554,7 +589,9 @@ export const AIConversationProvider: React.FC<{
       message: ConversationMessage,
       messageIdsToRemove?: ReadonlySet<string>,
     ) => {
-      setActiveConversationMessages((prev) => {
+      const session = sessionRef.current
+      if (!session) return
+      session.edit((prev) => {
         let newMessages = [...prev]
         if (messageIdsToRemove) {
           newMessages = newMessages.filter(
@@ -565,8 +602,26 @@ export const AIConversationProvider: React.FC<{
         newMessages.push(message)
         return newMessages
       })
+      const accessPatch = session.claimLocalAgentAccessForPersist()
+      if (!hasLocalAgentAccessFlags(accessPatch)) return
+      const draft = draftsRef.current.get(session.id)
+      if (draft) setDraft(session.id, { ...draft, ...accessPatch })
+      if (
+        (!draft || draft.hasMessages) &&
+        typeof aiConversationStore.updateMeta === "function"
+      ) {
+        void aiConversationStore.updateMeta(session.id, accessPatch).then(
+          () => session.finishLocalAgentAccessPersist(accessPatch, true),
+          (error) => {
+            session.finishLocalAgentAccessPersist(accessPatch, false)
+            console.error("Failed to save local-agent access:", error)
+          },
+        )
+      } else {
+        session.finishLocalAgentAccessPersist(accessPatch, false)
+      }
     },
-    [],
+    [setDraft],
   )
 
   const removeMessages = useCallback((messageIdsToRemove: string[]) => {
@@ -1290,6 +1345,7 @@ export const AIConversationProvider: React.FC<{
     () => ({
       setIsStreaming,
       getChatDispatchState,
+      hasLocalAgentHistory,
       setHasPendingSubmission,
       setScrollToMessageId,
       getConversationMeta,
@@ -1326,6 +1382,7 @@ export const AIConversationProvider: React.FC<{
     [
       setIsStreaming,
       getChatDispatchState,
+      hasLocalAgentHistory,
       setHasPendingSubmission,
       setScrollToMessageId,
       getConversationMeta,

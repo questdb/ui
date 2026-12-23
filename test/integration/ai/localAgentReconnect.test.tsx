@@ -171,6 +171,7 @@ const openLocalChat = async ({
   starting = false,
   failedQuery = false,
   withApiModel = true,
+  apiSchemaAccess = true,
 } = {}) => {
   sockets.length = 0
   vi.stubGlobal("WebSocket", MemorySocket)
@@ -197,8 +198,10 @@ const openLocalChat = async ({
     })
   }
   let chat!: ReturnType<typeof useAIConversationActions>
+  let bridge!: ReturnType<typeof useMCPBridge>
   const Probe = () => {
-    const { connect, disconnect, status } = useMCPBridge()
+    bridge = useMCPBridge()
+    const { connect, disconnect, status } = bridge
     chat = useAIConversationActions()
     const { openNotebookChat, handleGlyphClick } = chat
     const { canUse } = useAIStatus()
@@ -224,17 +227,22 @@ const openLocalChat = async ({
       </>
     )
   }
+  const baseSettings = JSON.parse(
+    fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
+  ) as {
+    providers: { openai: { grantSchemaAccess?: boolean } }
+    [key: string]: unknown
+  }
+  baseSettings.providers.openai.grantSchemaAccess = apiSchemaAccess
   localStorage.setItem(
     "ai.assistant.settings",
     JSON.stringify({
-      ...JSON.parse(
-        fixtures.getOpenAIConfiguredSettings()["ai.assistant.settings"],
-      ),
+      ...baseSettings,
       selectedModel: LOCAL_AGENT_MODEL,
       ...(!withApiModel && { providers: {} }),
     }),
   )
-  render(
+  const view = render(
     <ThemeProvider theme={darkTheme}>
       <TooltipProvider>
         <Provider store={createStore(rootReducer)}>
@@ -305,7 +313,17 @@ const openLocalChat = async ({
     })
     return replacement
   }
-  return { bufferId, first, channel, reconnect, replace, chat }
+  return {
+    bufferId,
+    first,
+    channel,
+    reconnect,
+    replace,
+    chat,
+    unmount: view.unmount,
+    setPermissions: (next: Parameters<typeof bridge.setPermissions>[0]) =>
+      act(() => bridge.setPermissions(next)),
+  }
 }
 
 const openNotebookChat = () => openLocalChat()
@@ -2116,3 +2134,130 @@ it("sends a message waiting on a stopped turn once the bridge reconnects", async
   expect(queryByHook("chat-message-error")).not.toBeInTheDocument()
   expect(fetch).not.toHaveBeenCalled()
 })
+
+it("cancels an active local agent turn before closing when MCPBridgeProvider unmounts", async () => {
+  // Given a connected local agent running a turn
+  const { first, unmount } = await openNotebookChat()
+  await sendMessage("Describe the sample notebook.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  const [prompt] = first.prompts()
+
+  // When the console tree containing MCPBridgeProvider unmounts
+  unmount()
+
+  // Then agent_cancel was sent before the WebSocket closed
+  expect(first.readyState).toBe(3)
+  expect(getLocalAgentChannel()).toBeNull()
+  expect(first.frames.filter((frame) => frame.type === "agent_cancel")).toEqual(
+    [
+      expect.objectContaining({
+        type: "agent_cancel",
+        conversationId: prompt.conversationId,
+        turnId: prompt.turnId,
+      }),
+    ],
+  )
+})
+
+it.each([
+  {
+    scope: "readAccess" as const,
+    initialPermissions: { grantSchemaAccess: true, read: true, write: false },
+    revokedPermissions: { grantSchemaAccess: true, read: false, write: false },
+    apiSchemaAccess: true,
+    expectedMeta: {
+      localAgentHadReadAccess: true,
+      localAgentHadSchemaAccess: true,
+    },
+    expectedMessage: { readAccess: "granted", schemaAccess: "granted" },
+  },
+  {
+    scope: "schemaAccess" as const,
+    initialPermissions: { grantSchemaAccess: true, read: false, write: false },
+    revokedPermissions: {
+      grantSchemaAccess: false,
+      read: false,
+      write: false,
+    },
+    apiSchemaAccess: false,
+    expectedMeta: {
+      localAgentHadReadAccess: undefined,
+      localAgentHadSchemaAccess: true,
+    },
+    expectedMessage: { readAccess: "restricted", schemaAccess: "granted" },
+  },
+])(
+  "preserves local-agent $scope provenance across API-model Retry and reconnect",
+  async ({
+    initialPermissions,
+    revokedPermissions,
+    apiSchemaAccess,
+    expectedMeta,
+    expectedMessage,
+  }) => {
+    // Given a chat whose only local-agent turn ran with granted access, failed
+    // on disconnect, and was replaced via an API-model Retry
+    writePermissions(initialPermissions)
+    const { first, replace, setPermissions } = await openLocalChat({
+      apiSchemaAccess,
+    })
+    await sendMessage("Summarize trades.")
+    await waitFor(() => expect(first.prompts()).toHaveLength(1))
+    const { conversationId } = first.prompts()[0]
+    await userEvent.click(
+      screen.getByRole("button", { name: "Disconnect fake bridge" }),
+    )
+    await waitFor(() => expect(getByHook("retry-button")).toBeEnabled())
+    const server = chatServer("openai", [
+      fixtures.createFinalResponse("openai", "API retry answer."),
+      fixtures.createFinalResponse("openai", "Restricted follow-up."),
+    ])
+    await userEvent.click(getByHook("retry-button"))
+    await screen.findByText("API retry answer.")
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+    // Leave and reopen the chat so ConversationSession reloads fresh from IndexedDB
+    await userEvent.click(getByHook("chat-window-new"))
+    await waitFor(() => expect(getByHook("chat-blank-state")).toBeVisible())
+    await userEvent.click(getByHook("chat-window-history"))
+    await userEvent.click(await screen.findByText("Summarize trades."))
+    await screen.findByText("API retry answer.")
+
+    // When a fresh local-agent channel reconnects with that permission revoked
+    setPermissions(revokedPermissions)
+    const replacement = await replace()
+    await sendMessage("Continue from the earlier session.")
+    await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
+    act(() => answer(replacement, "Session-derived summary."))
+    await screen.findByText("Session-derived summary.")
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+
+    // Then conversation provenance survived Retry, stamped the local-agent
+    // turn as granted, and withheld its reply from a restricted API follow-up
+    const meta = await aiConversationStore.getMeta(conversationId)
+    expect(meta?.localAgentHadReadAccess).toBe(
+      expectedMeta.localAgentHadReadAccess,
+    )
+    expect(meta?.localAgentHadSchemaAccess).toBe(
+      expectedMeta.localAgentHadSchemaAccess,
+    )
+    const saved = await aiConversationStore.getMessages(conversationId)
+    expect(saved.at(-1)).toMatchObject({
+      content: "Session-derived summary.",
+      ...expectedMessage,
+    })
+
+    await userEvent.click(getByHook("chat-model-picker"))
+    const pickerMenu = within(getByHook("chat-model-picker-menu"))
+    await userEvent.click(pickerMenu.getByText("OpenAI"))
+    await userEvent.click(pickerMenu.getByText("GPT 5 Mini"))
+    expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
+    vi.setSystemTime(Date.now() + 3000)
+    await sendMessage("What did we see earlier?")
+    await waitFor(() => expect(server.requests).toHaveLength(2))
+    await screen.findByText("Restricted follow-up.")
+    expect(JSON.stringify(server.requests[1].body.input)).not.toContain(
+      "Session-derived summary.",
+    )
+  },
+)

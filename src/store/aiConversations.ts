@@ -55,6 +55,73 @@ export class SuggestionNotApplied extends Error {}
 
 export type AppliedSuggestion = { queryKey: QueryKey; bufferId?: number }
 
+export type LocalAgentAccessMeta = Pick<
+  AIConversation,
+  "localAgentHadReadAccess" | "localAgentHadSchemaAccess"
+>
+
+export const messageHasLocalAgentAccess = (
+  message: ConversationMessage,
+  permission: "readAccess" | "schemaAccess",
+): boolean =>
+  message.addressedToLocalAgentSessionId !== undefined &&
+  message[permission] !== "restricted"
+
+export const messagesHaveLocalAgentAccess = (
+  messages: readonly ConversationMessage[] | undefined,
+  permission: "readAccess" | "schemaAccess",
+): boolean =>
+  messages?.some((message) =>
+    messageHasLocalAgentAccess(message, permission),
+  ) ?? false
+
+export const metaHasLocalAgentAccess = (
+  meta: LocalAgentAccessMeta | undefined,
+  permission: "readAccess" | "schemaAccess",
+): boolean =>
+  permission === "readAccess"
+    ? meta?.localAgentHadReadAccess === true
+    : meta?.localAgentHadSchemaAccess === true
+
+export const pickLocalAgentAccess = (
+  meta: LocalAgentAccessMeta | undefined,
+): LocalAgentAccessMeta => ({
+  ...(meta?.localAgentHadReadAccess && { localAgentHadReadAccess: true }),
+  ...(meta?.localAgentHadSchemaAccess && { localAgentHadSchemaAccess: true }),
+})
+
+export const mergeLocalAgentAccess = (
+  meta: LocalAgentAccessMeta | undefined,
+  sources: readonly (readonly ConversationMessage[] | undefined)[],
+  extra?: LocalAgentAccessMeta,
+): LocalAgentAccessMeta => ({
+  ...((meta?.localAgentHadReadAccess ||
+    extra?.localAgentHadReadAccess ||
+    sources.some((messages) =>
+      messagesHaveLocalAgentAccess(messages, "readAccess"),
+    )) && { localAgentHadReadAccess: true }),
+  ...((meta?.localAgentHadSchemaAccess ||
+    extra?.localAgentHadSchemaAccess ||
+    sources.some((messages) =>
+      messagesHaveLocalAgentAccess(messages, "schemaAccess"),
+    )) && { localAgentHadSchemaAccess: true }),
+})
+
+export const diffLocalAgentAccess = (
+  persisted: LocalAgentAccessMeta | undefined,
+  desired: LocalAgentAccessMeta | undefined,
+): LocalAgentAccessMeta => ({
+  ...(!persisted?.localAgentHadReadAccess &&
+    desired?.localAgentHadReadAccess && { localAgentHadReadAccess: true }),
+  ...(!persisted?.localAgentHadSchemaAccess &&
+    desired?.localAgentHadSchemaAccess && { localAgentHadSchemaAccess: true }),
+})
+
+export const hasLocalAgentAccessFlags = (
+  access: LocalAgentAccessMeta | undefined,
+): boolean =>
+  Boolean(access?.localAgentHadReadAccess || access?.localAgentHadSchemaAccess)
+
 export type ResolvedCurrentSQL = {
   currentSQL: string
   currentSQLReadAccess?: "granted" | "restricted"
@@ -334,10 +401,14 @@ export const aiConversationStore = {
     options?: {
       basedOn?: ConversationMessage[]
       updatedAt?: number
+      localAgentAccess?: LocalAgentAccessMeta
       suggestionSQL?: SuggestionSQL & { messageId: string }
     },
   ): Promise<ConversationMessage[] | "unchanged" | "deleted"> {
-    if (savedTranscripts.get(messages)?.conversationId === conversationId)
+    if (
+      !hasLocalAgentAccessFlags(options?.localAgentAccess) &&
+      savedTranscripts.get(messages)?.conversationId === conversationId
+    )
       return "unchanged"
     const revision = crypto.randomUUID()
     const base = options?.basedOn
@@ -364,9 +435,34 @@ export const aiConversationStore = {
         ) {
           saved = await aiConversationStore.getMessages(conversationId)
           next = mergeMessages(base, messages, saved, messageId)
-          if (next === saved && !options?.suggestionSQL)
+          if (next === saved && !options?.suggestionSQL) {
+            const accessPatch = diffLocalAgentAccess(
+              meta,
+              mergeLocalAgentAccess(
+                meta,
+                [saved, base, next],
+                options?.localAgentAccess,
+              ),
+            )
+            if (hasLocalAgentAccessFlags(accessPatch)) {
+              await db.ai_conversations.update(conversationId, accessPatch)
+            }
             return { next, toMark: [], revision: meta.messagesRevision }
+          }
         }
+        const existing =
+          saved ??
+          (!meta.localAgentHadReadAccess || !meta.localAgentHadSchemaAccess
+            ? await aiConversationStore.getMessages(conversationId)
+            : undefined)
+        const accessPatch = diffLocalAgentAccess(
+          meta,
+          mergeLocalAgentAccess(
+            meta,
+            [existing, base, next],
+            options?.localAgentAccess,
+          ),
+        )
         // Stage the transcript first. Only its winning writer may edit; a
         // refused edit aborts the transaction, leaving the suggestion pending.
         const toMark = await putMessages(conversationId, next, saved)
@@ -376,6 +472,7 @@ export const aiConversationStore = {
           ...sql,
           ...(resolveCurrentSQL ? resolveCurrentSQL(meta) : {}),
           ...target,
+          ...accessPatch,
           hasMessages: next.length > 0,
           messagesRevision: revision,
           ...(options?.updatedAt !== undefined && {
@@ -419,6 +516,7 @@ export const aiConversationStore = {
         }
         const published = {
           ...meta,
+          ...mergeLocalAgentAccess(meta, [first]),
           updatedAt: first[0].timestamp,
           hasMessages: true,
           messagesRevision: revision,
@@ -436,17 +534,19 @@ export const aiConversationStore = {
 
   async saveConversation(conversation: AIConversation) {
     const { messages, ...rest } = conversation
-    const meta: ConversationMeta = {
-      ...rest,
-      messagesRevision: crypto.randomUUID(),
-      hasMessages: messages.length > 0,
-    }
     const toMark = await db.transaction(
       "rw",
       db.ai_conversations,
       db.ai_conversation_messages,
       db.ai_message_images,
       async () => {
+        const existing = await db.ai_conversations.get(conversation.id)
+        const meta: ConversationMeta = {
+          ...rest,
+          ...mergeLocalAgentAccess(rest, [messages], existing),
+          messagesRevision: crypto.randomUUID(),
+          hasMessages: messages.length > 0,
+        }
         await db.ai_conversations.put(meta)
         return putMessages(conversation.id, messages)
       },

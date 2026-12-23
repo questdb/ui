@@ -521,4 +521,84 @@ describe("MCPBridgeClient", () => {
     // NOT 1006 — the spec-forbidden code that used to throw and no-op.
     expect(original.lastCloseArgs?.code).not.toBe(1006)
   })
+
+  it.each([
+    {
+      name: "keeps a clean agent unchanged",
+      raw: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+      expected: { id: "claude", label: "Claude Code", cwd: "/tmp/workspace" },
+    },
+    {
+      name: "falls back to Agent for a blank label",
+      raw: { id: "custom-1", label: "   ", cwd: "/tmp/workspace" },
+      expected: { id: "custom-1", label: "Agent", cwd: "/tmp/workspace" },
+    },
+    {
+      name: "replaces control and bidi characters in label and cwd",
+      raw: {
+        id: "claude",
+        label: "Claude\u202eCode",
+        cwd: "/tmp\nworkspace",
+      },
+      expected: {
+        id: "claude",
+        label: "Claude\uFFFDCode",
+        cwd: "/tmp\uFFFDworkspace",
+      },
+    },
+    {
+      name: "cuts overlong label and cwd to their display limits",
+      raw: {
+        id: "claude",
+        label: "a".repeat(129),
+        cwd: `/${"b".repeat(4096)}`,
+      },
+      expected: {
+        id: "claude",
+        label: `${"a".repeat(127)}…`,
+        cwd: `/${"b".repeat(4094)}…`,
+      },
+    },
+    {
+      name: "drops agent when label is not a string",
+      raw: { id: "claude", label: 42, cwd: "/tmp/workspace" },
+      expected: undefined,
+    },
+    {
+      name: "drops agent when cwd is not a string",
+      raw: { id: "claude", label: "Claude Code", cwd: null },
+      expected: undefined,
+    },
+    {
+      name: "drops agent when id is blank or not a string",
+      raw: { id: "   ", label: "Claude Code", cwd: "/tmp/workspace" },
+      expected: undefined,
+    },
+    {
+      name: "drops non-object agent payloads",
+      raw: "claude",
+      expected: undefined,
+    },
+  ])("validates and sanitizes hello_ack.agent ($name)", ({ raw, expected }) => {
+    // Given a connecting client observing helloAck
+    const { client, socket } = makeClient()
+    const acks: Array<{ agent?: unknown }> = []
+    client.on("helloAck", (ack) => acks.push(ack))
+    client.connect()
+    socket().open()
+
+    // When the bridge sends hello_ack with agent metadata
+    socket().receive({
+      v: EXPECTED_MCP_VERSION,
+      type: "hello_ack",
+      sessionId: "s1",
+      heartbeatIntervalMs: 5_000,
+      seenToolCount: 1,
+      agent: raw,
+    })
+
+    // Then emitted helloAck carries only validated display-safe metadata
+    expect(acks).toHaveLength(1)
+    expect(acks[0].agent).toEqual(expected)
+  })
 })

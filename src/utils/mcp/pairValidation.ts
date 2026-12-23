@@ -1,6 +1,8 @@
 // Loopback-only WS guards against reflected CSRF via attacker-controlled
 // ws:// deep links. Token floor matches the bridge's token-mint length.
 
+import type { AgentInfo } from "../localAgent/protocol"
+
 export const LOCALHOST_WS_RE =
   /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+(\?.*)?$/
 
@@ -36,3 +38,23 @@ export const agentLabelForDisplay = (label: string): string =>
 
 export const agentCwdForDisplay = (cwd: string): string =>
   toDisplayText(cwd, MAX_AGENT_CWD_LENGTH)
+
+export const normalizeAgentInfo = (raw: unknown): AgentInfo | undefined => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const { id, label, cwd } = raw as Record<string, unknown>
+  if (
+    typeof id !== "string" ||
+    id.trim() === "" ||
+    typeof label !== "string" ||
+    typeof cwd !== "string"
+  ) {
+    return undefined
+  }
+  return {
+    id,
+    label: agentLabelForDisplay(label),
+    cwd: agentCwdForDisplay(cwd),
+  }
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { Permissions } from "../../utils/tools/permissions"
 import type { MCPBridgeClient } from "../../utils/mcp/MCPBridgeClient"
+import { normalizeAgentInfo } from "../../utils/mcp/pairValidation"
 import { createNotebookFreshness } from "../../utils/notebooks/notebookFreshness"
 import {
   LocalAgentChannel,
@@ -63,19 +64,20 @@ export const useLocalAgentConnection = ({
       // A reconnect to the same bridge keeps the channel and its running
       // turns: the bridge holds their updates and delivers them on reconnect.
       const offHelloAck = client.on("helloAck", (ack) => {
+        const agent = normalizeAgentInfo(ack.agent)
         if (
           current &&
-          ack.agent &&
-          current.info.id === ack.agent.id &&
+          agent &&
+          current.info.id === agent.id &&
           ack.resumed !== false
         ) {
           current.resume()
           return
         }
         release()
-        if (!ack.agent) return
+        if (!agent) return
         current = new LocalAgentChannel(client, {
-          info: ack.agent,
+          info: agent,
           canRead: () => getPermissions().read,
           canAccessSchema: () => getPermissions().grantSchemaAccess,
           hasSavedHistory,
@@ -91,13 +93,13 @@ export const useLocalAgentConnection = ({
             }
           },
         })
-        if (ack.resumed !== false && left?.agentId === ack.agent.id)
+        if (ack.resumed !== false && left?.agentId === agent.id)
           current.stopTurnsLeftBy(left.turns)
         left = null
         registerLocalAgentChannel(current)
         setChannel(current)
         void trackEvent(ConsoleEvent.LOCAL_AGENT_CONNECTED, {
-          agent: ack.agent.id,
+          agent: agent.id,
         })
       })
       const offStatus = client.on("status", (status) => {
