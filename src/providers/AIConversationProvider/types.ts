@@ -53,6 +53,10 @@ export type ConversationMessage = Message & {
   // The message is one of the agent's own commands, sent as typed.
   agentCommand?: boolean
   previousSQL?: string // SQL before this change (for diff display)
+  // What the turn that produced previousSQL could have seen.
+  // Missing markers on legacy messages do not prove a restriction.
+  previousSQLReadAccess?: "granted" | "restricted"
+  previousSQLSchemaAccess?: "granted" | "restricted"
   isRejected?: boolean
   contentTimestamp?: number // When text content started streaming
   isAccepted?: boolean

@@ -673,6 +673,12 @@ export const AIConversationProvider: React.FC<{
             finalUpdates = {
               ...finalUpdates,
               previousSQL: acceptedSQL,
+              ...(meta.queryKeyReadAccess !== undefined && {
+                previousSQLReadAccess: meta.queryKeyReadAccess,
+              }),
+              ...(meta.queryKeySchemaAccess !== undefined && {
+                previousSQLSchemaAccess: meta.queryKeySchemaAccess,
+              }),
             }
           }
 
@@ -1308,8 +1314,8 @@ export const AIConversationProvider: React.FC<{
             return currentSQL.trim()
               ? {
                   currentSQL,
-                  currentSQLReadAccess: undefined,
-                  currentSQLSchemaAccess: undefined,
+                  currentSQLReadAccess: suggestion.previousSQLReadAccess,
+                  currentSQLSchemaAccess: suggestion.previousSQLSchemaAccess,
                 }
               : {
                   currentSQL,

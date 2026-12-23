@@ -631,6 +631,114 @@ describe("priorConversationFor for an agent without Read", () => {
     }
   })
 
+  it.each([
+    {
+      label: "withholds Read-granted previousSQL when Read is off",
+      previousSQL: "SELECT symbol FROM trades LIMIT 10",
+      previousSQLReadAccess: "granted" as const,
+      previousSQLSchemaAccess: "granted" as const,
+      access: schemaOnly,
+      included: false,
+      withheldNotice: WITHHELD,
+    },
+    {
+      label: "withholds schema-granted previousSQL when schema access is off",
+      previousSQL: "SELECT symbol FROM trades LIMIT 10",
+      previousSQLReadAccess: "restricted" as const,
+      previousSQLSchemaAccess: "granted" as const,
+      access: { canRead: false, canAccessSchema: false },
+      included: false,
+      withheldNotice:
+        "Earlier conversation context was withheld because schema access is off.",
+    },
+    {
+      label: "withholds legacy unstamped previousSQL when Read is off",
+      previousSQL: "SELECT symbol FROM trades LIMIT 10",
+      previousSQLReadAccess: undefined,
+      previousSQLSchemaAccess: undefined,
+      access: schemaOnly,
+      included: false,
+      withheldNotice: WITHHELD,
+    },
+    {
+      label: "keeps schema-granted previousSQL for a schema-only agent",
+      previousSQL: "SELECT symbol FROM trades LIMIT 10",
+      previousSQLReadAccess: "restricted" as const,
+      previousSQLSchemaAccess: "granted" as const,
+      access: schemaOnly,
+      included: true,
+      withheldNotice: null,
+    },
+    {
+      label: "keeps restricted previousSQL when Read and schema access are off",
+      previousSQL: "SELECT 1",
+      previousSQLReadAccess: "restricted" as const,
+      previousSQLSchemaAccess: "restricted" as const,
+      access: { canRead: false, canAccessSchema: false },
+      included: true,
+      withheldNotice: null,
+    },
+    {
+      label: "does not mark empty unstamped previousSQL as withheld",
+      previousSQL: "",
+      previousSQLReadAccess: undefined,
+      previousSQLSchemaAccess: undefined,
+      access: schemaOnly,
+      included: false,
+      withheldNotice: null,
+    },
+  ])(
+    "$label on a rejected restricted turn",
+    ({
+      previousSQL,
+      previousSQLReadAccess,
+      previousSQLSchemaAccess,
+      access,
+      included,
+      withheldNotice,
+    }) => {
+      // Given a rejected restricted assistant turn carrying previousSQL from an earlier query
+      const history = [
+        message({
+          role: "assistant",
+          content: "Suggested a simpler query.",
+          sql: "SELECT 2",
+          previousSQL,
+          previousSQLReadAccess,
+          previousSQLSchemaAccess,
+          isRejected: true,
+          readAccess: "restricted",
+          schemaAccess: "restricted",
+        }),
+      ]
+
+      // When building the handover prompt for the agent's current permissions
+      const prior = priorConversationFor(history, "agent-session", access)
+
+      // Then previousSQL is serialized only when its provenance fits the agent's access
+      expect(prior).toContain(
+        "The user rejected this SQL suggestion and reverted to the previous version.",
+      )
+      expect(prior).toContain(
+        "Historical reply (not an accepted draft):\nSuggested a simpler query.",
+      )
+      if (included) {
+        expect(prior).toContain(`Restored SQL at that point:\n${previousSQL}`)
+      } else {
+        expect(prior).not.toContain("Restored SQL at that point:")
+        if (previousSQL) expect(prior).not.toContain(previousSQL)
+      }
+      if (withheldNotice) {
+        expect(prior).toContain(withheldNotice)
+      } else {
+        expect(prior).not.toContain(WITHHELD)
+        expect(prior).not.toContain(
+          "Earlier conversation context was withheld because schema access is off.",
+        )
+      }
+    },
+  )
+
   it("mentions no withheld context when every earlier turn ran without Read", () => {
     // Given
     const history = [

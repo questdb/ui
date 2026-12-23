@@ -89,46 +89,71 @@ const shownRequestText: Record<
 
 const visibleText = (
   message: ConversationMessage,
-  canRead: boolean,
-): string | null => {
-  if (message.hideFromUI || message.isCompacted) return null
+  access: HistoryAccess,
+): { text: string | null; withheld: boolean } => {
+  if (message.hideFromUI || message.isCompacted) {
+    return { text: null, withheld: false }
+  }
   if (message.role === "user") {
     const text = message.displayType
-      ? shownRequestText[message.displayType](message, canRead)
+      ? shownRequestText[message.displayType](message, access.canRead)
       : (message.displayUserMessage ??
         (typeof message.content === "string" ? message.content : ""))
     // Another agent's command means nothing to this one; say what it was.
-    if (message.agentCommand)
-      return `(ran the previous agent's command ${text})`
+    if (message.agentCommand) {
+      return {
+        text: `(ran the previous agent's command ${text})`,
+        withheld: false,
+      }
+    }
     const sql = message.sql?.trim()
-    return [
-      attachedImagesNote(message),
-      sql ? withAttachedSql(text, sql) : text,
-    ]
-      .filter(Boolean)
-      .join("\n")
+    return {
+      text: [
+        attachedImagesNote(message),
+        sql ? withAttachedSql(text, sql) : text,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      withheld: false,
+    }
   }
   if (message.role === "assistant") {
     const text = typeof message.content === "string" ? message.content : ""
     if (message.isRejected) {
-      const previousSQL = message.previousSQL?.trim()
-      return [
-        "The user rejected this SQL suggestion and reverted to the previous version.",
-        previousSQL && `Restored SQL at that point:\n${previousSQL}`,
-        text && `Historical reply (not an accepted draft):\n${text}`,
+      const rawPreviousSQL = message.previousSQL?.trim()
+      const previousSQLAllowed =
+        !rawPreviousSQL ||
+        canReplayCurrentSQL(
+          {
+            readAccess: message.previousSQLReadAccess,
+            schemaAccess: message.previousSQLSchemaAccess,
+          },
+          access,
+        )
+      const previousSQL = previousSQLAllowed ? rawPreviousSQL : undefined
+      return {
+        text: [
+          "The user rejected this SQL suggestion and reverted to the previous version.",
+          previousSQL && `Restored SQL at that point:\n${previousSQL}`,
+          text && `Historical reply (not an accepted draft):\n${text}`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        withheld: !previousSQLAllowed,
+      }
+    }
+    return {
+      text: [
+        text,
+        message.sql &&
+          `${message.isAccepted ? "SQL accepted at that point" : "Suggested SQL"}:\n${message.sql}`,
       ]
         .filter(Boolean)
-        .join("\n")
+        .join("\n"),
+      withheld: false,
     }
-    return [
-      text,
-      message.sql &&
-        `${message.isAccepted ? "SQL accepted at that point" : "Suggested SQL"}:\n${message.sql}`,
-    ]
-      .filter(Boolean)
-      .join("\n")
   }
-  return null
+  return { text: null, withheld: false }
 }
 
 // Whether the agent session received the turn this answer belongs to, and so
@@ -214,11 +239,12 @@ export const priorConversationFor = (
   let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
   // The newest messages that fit; the older ones are only counted.
   let omitted = 0
+  let previousSQLWithheld = false
   for (let i = unseen.length - 1; i >= 0; i--) {
     const message = unseen[i]
-    const text = withoutInlineImages(
-      visibleText(message, access.canRead) ?? "",
-    ).trim()
+    const visible = visibleText(message, access)
+    if (visible.withheld) previousSQLWithheld = true
+    const text = withoutInlineImages(visible.text ?? "").trim()
     if (!text) continue
     // A long cut-off reply keeps its note when it is shortened.
     const note = isIncompleteReply(message) ? `\n${INCOMPLETE_REPLY_NOTE}` : ""
@@ -254,7 +280,7 @@ export const priorConversationFor = (
         ].join("\n")
   const effectiveWithheld =
     withheld ??
-    (currentSQLWithheld
+    (currentSQLWithheld || previousSQLWithheld
       ? access.canAccessSchema
         ? READ_CONTEXT_WITHHELD
         : "Earlier conversation context was withheld because schema access is off."

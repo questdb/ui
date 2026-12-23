@@ -7,14 +7,18 @@ import { screen } from "@testing-library/react"
 import { renderComponent } from "../../test/component"
 import { ToastContainer } from "../../components/Toast"
 import rootReducer from "../../store/reducers"
+import type { ConversationMeta } from "../../store/db"
 import type { ConversationMessage } from "./types"
 import { aiConversationStore } from "../../store/aiConversations"
+import { createQueryKey } from "../../scenes/Editor/Monaco/utils"
 
 const store = vi.hoisted(() => ({
+  metas: [] as ConversationMeta[],
   messages: new Map<string, unknown[]>(),
   saveMessages: vi.fn<[string, unknown[], unknown?], Promise<unknown[]>>(
     (_id, messages) => Promise.resolve(messages),
   ),
+  updateMeta: vi.fn(),
 }))
 
 vi.mock("../../store/aiConversations", async (importOriginal) => ({
@@ -24,10 +28,11 @@ vi.mock("../../store/aiConversations", async (importOriginal) => ({
     openSnapshot: (id: string) =>
       Promise.resolve({ meta: { id }, messages: store.messages.get(id) ?? [] }),
     saveMessages: store.saveMessages,
+    updateMeta: store.updateMeta,
     deleteConversation: vi.fn(),
   },
 }))
-vi.mock("dexie-react-hooks", () => ({ useLiveQuery: () => [] }))
+vi.mock("dexie-react-hooks", () => ({ useLiveQuery: () => store.metas }))
 vi.mock("../EditorProvider", () => ({
   useEditor: () => ({ buffers: [], activeBuffer: { id: 1 } }),
 }))
@@ -58,6 +63,7 @@ const Probe = () => {
 }
 
 afterEach(() => {
+  store.metas = []
   store.messages.clear()
   vi.restoreAllMocks()
   vi.resetAllMocks()
@@ -298,5 +304,69 @@ describe("markHistorySeen", () => {
       failure,
     )
     logError.mockRestore()
+  })
+})
+
+describe("updateMessage previousSQL provenance", () => {
+  it.each([
+    {
+      label: "preserves granted queryKey access on previousSQL",
+      queryKeyReadAccess: "granted" as const,
+      queryKeySchemaAccess: "granted" as const,
+    },
+    {
+      label: "preserves restricted queryKey access on previousSQL",
+      queryKeyReadAccess: "restricted" as const,
+      queryKeySchemaAccess: "restricted" as const,
+    },
+    {
+      label: "leaves legacy unstamped queryKey access undefined on previousSQL",
+      queryKeyReadAccess: undefined,
+      queryKeySchemaAccess: undefined,
+    },
+  ])("$label", async ({ queryKeyReadAccess, queryKeySchemaAccess }) => {
+    // Given an open conversation whose queryKey holds an earlier accepted query
+    const priorSQL = "SELECT symbol FROM trades LIMIT 10"
+    const suggestion: ConversationMessage = {
+      id: "a1",
+      role: "assistant",
+      content: "Suggested a simpler query.",
+      timestamp: 1,
+      readAccess: "restricted",
+      schemaAccess: "restricted",
+    }
+    store.metas = [
+      {
+        id: "A",
+        conversationName: "Trades",
+        updatedAt: 1,
+        hasMessages: true,
+        queryKey: createQueryKey(priorSQL, 0),
+        ...(queryKeyReadAccess !== undefined && { queryKeyReadAccess }),
+        ...(queryKeySchemaAccess !== undefined && { queryKeySchemaAccess }),
+      },
+    ]
+    store.messages.set("A", [message("u1"), suggestion])
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+    store.saveMessages.mockClear()
+
+    // When a restricted suggestion updates the assistant message with new SQL
+    act(() => actions.updateMessage("A", "a1", { sql: "SELECT 1" }))
+    await act(() => actions.persistMessages("A"))
+
+    // Then the persisted message keeps previousSQL alongside the queryKey's access markers
+    const persisted = (
+      store.saveMessages.mock.lastCall?.[1] as ConversationMessage[]
+    ).find((m) => m.id === "a1")
+    expect(persisted?.previousSQL).toBe(priorSQL)
+    expect(persisted?.previousSQLReadAccess).toBe(queryKeyReadAccess)
+    expect(persisted?.previousSQLSchemaAccess).toBe(queryKeySchemaAccess)
   })
 })
