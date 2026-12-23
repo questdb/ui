@@ -2205,13 +2205,9 @@ const buildPresetOption = (
     (q) => q.type === "bar" || q.type === "stackedBar" || q.type === "rangeBar",
   )
 
-  const series: Series[] = []
-  const plottedQueries: ResolvedQuery[] = []
-  const slots: number[] = []
-  const seriesQueries: ResolvedQuery[] = []
   const colors = context.notebook ? context.colors : undefined
   const defaultColor = colors && notebookPalette(colors)
-  for (const q of contributors) {
+  const plots = contributors.flatMap((q) => {
     const drawn =
       q.type === "candlestick"
         ? buildCandlestickSeries(q, ctx)
@@ -2220,41 +2216,37 @@ const buildPresetOption = (
           : q.type === "rangeBar"
             ? buildRangeSeries(q, ctx)
             : buildCartesianSeries(q, ctx)
+    if (!drawn.length) return []
     if (defaultColor && colors)
       applyNotebookSeriesColors(drawn, q, defaultColor, colors, xMode)
-    if (drawn.length > 0) {
-      plottedQueries.push(q)
-      recordMarks?.(drawn, q, xMode)
-    }
-    series.push(...drawn)
-    for (const _series of drawn) {
-      seriesQueries.push(q)
-      if (context.notebook) slots.push(q.index)
-    }
-  }
-  const volumeQueries =
-    xMode === "category"
-      ? []
-      : plottedQueries.filter(
-          (q) => q.type === "candlestick" && volumesOf(q).length > 0,
-        )
-  const volumeBounds = volumeAxisBounds(volumeQueries.flatMap(volumesOf))
-  const volumeAxisIndex = plottedQueries.some((q) => q.axis === "right") ? 2 : 1
-  const volumeSeries = volumeQueries.flatMap((q) => {
-    const drawn = buildVolumeSeries(
-      q,
-      ctx,
-      volumeAxisIndex,
-      volumeBounds?.min ?? 0,
-    )
-    return drawn ? [{ query: q, drawn }] : []
+    const volumes =
+      xMode !== "category" && q.type === "candlestick" ? volumesOf(q) : []
+    return [{ query: q, drawn, volumes }]
   })
+  const plottedQueries = plots.map(({ query }) => query)
+  const volumeBounds = volumeAxisBounds(plots.flatMap(({ volumes }) => volumes))
+  const volumeAxisIndex = plottedQueries.some((q) => q.axis === "right") ? 2 : 1
+  const series: Series[] = []
+  const seriesQueries: ResolvedQuery[] = []
+  const volumeSeries: { query: ResolvedQuery; drawn: Series }[] = []
+  // Bars share one scale across queries. Once it is known, account for both
+  // panes together so each plotted statement contributes to freshness once.
+  for (const { query, drawn, volumes } of plots) {
+    series.push(...drawn)
+    for (const _series of drawn) seriesQueries.push(query)
+    const volume = volumes.length
+      ? buildVolumeSeries(query, ctx, volumeAxisIndex, volumeBounds?.min ?? 0)
+      : null
+    if (volume) volumeSeries.push({ query, drawn: volume })
+    recordMarks?.(volume ? [...drawn, volume] : drawn, query, xMode)
+  }
   const paned = volumeSeries.length > 0
+  const allSeries = [...series, ...volumeSeries.map(({ drawn }) => drawn)]
   if (context.notebook)
-    separateLegendLabels(
-      [...series, ...volumeSeries.map(({ drawn }) => drawn)],
-      [...slots, ...volumeSeries.map(({ query }) => query.index)],
-    )
+    separateLegendLabels(allSeries, [
+      ...seriesQueries.map((query) => query.index),
+      ...volumeSeries.map(({ query }) => query.index),
+    ])
 
   const overlaidByBars =
     series.some((s) => s.type === "bar") && series.some((s) => s.type !== "bar")
@@ -2684,10 +2676,7 @@ const buildPresetOption = (
       colorScales.length === 1 && volumeColors.length === 0
         ? colorScales[0]
         : [...colorScales, ...volumeColors],
-    series: [
-      ...series,
-      ...volumeSeries.map(({ drawn }) => drawn),
-    ] as EChartsOption["series"],
+    series: allSeries as EChartsOption["series"],
   }
   return horizontal ? layDown(option) : option
 }
