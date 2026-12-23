@@ -93,6 +93,45 @@ describe("persistMessages", () => {
     }
   })
 
+  it("keeps a reply that could not be saved in the open chat, and saves it next time", async () => {
+    // Given an open chat whose finished reply browser storage has no room for
+    store.messages.set("A", [message("a1")])
+    renderComponent(
+      <Provider store={createStore(rootReducer, undefined)}>
+        <AIConversationProvider>
+          <Probe />
+          <ToastContainer />
+        </AIConversationProvider>
+      </Provider>,
+    )
+    await act(() => actions.openChatWindow("A"))
+    act(() => actions.addMessage(message("a2")))
+    store.saveMessages.mockRejectedValueOnce(
+      new DOMException("Quota exceeded", "QuotaExceededError"),
+    )
+    vi.spyOn(console, "error").mockImplementation(() => {})
+
+    // When its save fails
+    await act(() => actions.persistMessages("A"))
+
+    // Then the user is told, and can still read the reply
+    expect(
+      await screen.findByText(
+        "Browser storage is full. The latest changes in this chat could not be saved.",
+      ),
+    ).toBeVisible()
+    expect(shownMessages).toEqual([message("a1"), message("a2")])
+
+    // And the next save stores it
+    act(() => actions.addMessage(message("a3")))
+    await act(() => actions.persistMessages("A"))
+    expect(store.saveMessages.mock.lastCall?.[1]).toEqual([
+      message("a1"),
+      message("a2"),
+      message("a3"),
+    ])
+  })
+
   // The user's decision: a chat that cannot be saved must not trap the user.
   it.each([
     {

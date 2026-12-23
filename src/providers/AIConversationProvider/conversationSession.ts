@@ -118,9 +118,8 @@ export class ConversationSession {
     this.base = saved
   }
 
-  // A failed save must not keep the chat dirty, or it could never be left or
-  // sent to again: show the saved copy instead. A running turn still holds
-  // its transcript; its final save reloads.
+  // The other tab wins a conflict: show its version. A running turn still
+  // holds its transcript; its final save reloads.
   private async reloadSaved() {
     if (this.busy) return
     let saved = this.base
@@ -286,8 +285,11 @@ export class ConversationSession {
               ? "Browser storage is full. The latest changes in this chat could not be saved."
               : "The latest changes in this chat could not be saved.",
         )
+        // After any other failure the unsaved messages stay in the open chat,
+        // for the user to read and for the next save to store.
+        if (!conflict) return "storageError"
         await this.reloadSaved()
-        return conflict ? "conflict" : "storageError"
+        return "conflict"
       }
     })
   }

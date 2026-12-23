@@ -366,10 +366,7 @@ export const AIConversationProvider: React.FC<{
     ) => {
       const session = sessionRef.current
       if (session?.id !== id) return false
-      const result = await session.commit(updateTimestamp, decision)
-      // A chat can always be left: a failed save has told the user and shows
-      // the saved copy. Only a saved SQL decision is applied.
-      return result === "saved" || !decision
+      return (await session.commit(updateTimestamp, decision)) === "saved"
     },
     [],
   )
@@ -751,7 +748,7 @@ export const AIConversationProvider: React.FC<{
 
       try {
         const switching = previous && prevId !== conversationId
-        if (switching && !(await saveTranscript(previous.id, false))) return
+        let saved = switching ? await previous.commit(false) : null
 
         // A closed drawer still owns its turn. Do not replace a dirty snapshot
         // or a session whose answer or late acknowledgement arrived mid-read.
@@ -767,8 +764,11 @@ export const AIConversationProvider: React.FC<{
                 )
               : []
           if (switching) {
-            while (previous.dirty) {
-              if (!(await saveTranscript(previous.id, false))) return
+            // A chat can always be left: a failed save has told the user, and
+            // what it could not store goes with the session.
+            while (previous.dirty && saved !== "storageError") {
+              if (sessionRef.current?.id !== previous.id) return
+              saved = await previous.commit(false)
             }
             discardEmptyDraft(previous)
           }
@@ -797,7 +797,6 @@ export const AIConversationProvider: React.FC<{
       activeSidebar,
       chatWindowState,
       discardEmptyDraft,
-      saveTranscript,
       showConversationMessages,
     ],
   )
