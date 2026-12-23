@@ -58,7 +58,10 @@ import {
   isLocalAgentModel,
   localAgentDisplayName,
 } from "../localAgent/localAgentModel"
-import { runLocalAgentTurn } from "../localAgent/runLocalAgentTurn"
+import {
+  runLocalAgentTurn,
+  type LocalAgentTurnError,
+} from "../localAgent/runLocalAgentTurn"
 import { localAgentPreferencesOf } from "../localAgent/localAgentSettings"
 import {
   priorConversationFor,
@@ -459,7 +462,7 @@ function formatErrorMessage(error: AiAssistantAPIError): string {
 
 type ProcessResultConfig = {
   type: AIFlowConfig["type"]
-  response: GeneratedSQL | AiAssistantAPIError
+  response: GeneratedSQL | LocalAgentTurnError
   conversationId: string
   anchorMessageId: string
   streamingAssistantMessageId: string
@@ -487,8 +490,13 @@ function processResult(config: ProcessResultConfig): AIFlowResult {
   }
   if (isAiAssistantError(response)) {
     const errorMessage = formatErrorMessage(response)
+    const errorCommand =
+      "command" in response && typeof response.command === "string"
+        ? response.command
+        : undefined
     callbacks.updateMessage(conversationId, anchorMessageId, {
       error: errorMessage,
+      ...(errorCommand && { errorCommand }),
       ...(response.type === "aborted" && { interrupted: "cancelled" }),
     })
     return { success: false, error: errorMessage }
@@ -1344,7 +1352,7 @@ export async function executeAIFlow(
       )
       return prior ? `${prior}\n\n${userMsg.content}` : userMsg.content
     }
-    const result: Awaited<ReturnType<typeof continueConversation>> =
+    const result: GeneratedSQL | LocalAgentTurnError =
       providerSettings
         ? await continueConversation({
             userMessage: userMsg.content,

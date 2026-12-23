@@ -1406,7 +1406,10 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
               color={theme.color.statusDanger}
               style={{ flexShrink: 0 }}
             />
-            <ChatErrorText error={message.error ?? ""} />
+            <ChatErrorText
+              error={message.error ?? ""}
+              command={message.errorCommand}
+            />
             {retryRequest && onRetry && (
               <RetryButton
                 size="sm"

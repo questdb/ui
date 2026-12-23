@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent } from "@testing-library/react"
+import { fireEvent, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { renderComponent } from "../../test/component"
+import { getHook, renderComponent } from "../../test/component"
+import { CopyableCommand } from "../../scenes/Footer/MCPBridgeStatus/CopyableCommand"
 import { CommandText, commandSegmentsOf } from "./index"
 
 describe("commandSegmentsOf", () => {
@@ -47,5 +48,34 @@ describe("CommandText", () => {
 
     // Then
     expect(setData).toHaveBeenCalledWith("text/plain", command)
+  })
+
+  it("normalizes embedded line breaks in CopyableCommand so displayed and copied text match", async () => {
+    // Given a command containing CR/LF line breaks and a clipboard stub
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    })
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+    const { container } = renderComponent(
+      <CopyableCommand
+        command={
+          'npx @questdb/mcp-server-questdb connect --workspace "a\nb"\r\necho hidden'
+        }
+      />,
+    )
+
+    // When the user copies via the copy button
+    fireEvent.click(getHook("copy-value"))
+
+    // Then both the rendered text and clipboard payload are identical single-line text without CR/LF
+    const expected =
+      'npx @questdb/mcp-server-questdb connect --workspace "a b" echo hidden'
+    expect(container.querySelector("code")?.textContent).toBe(expected)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
   })
 })

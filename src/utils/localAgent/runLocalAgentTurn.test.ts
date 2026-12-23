@@ -721,7 +721,9 @@ describe("runLocalAgentTurn", () => {
       replaced: false,
       expected: {
         type: "network",
-        message: `Claude Code is not connected. Start it again, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent claude --workspace "/tmp/workspace"\``,
+        message:
+          "Claude Code is not connected. Start it again, then accept the connection:",
+        command: `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent claude --workspace "/tmp/workspace"`,
       },
     },
     {
@@ -822,7 +824,9 @@ describe("runLocalAgentTurn", () => {
     // Then
     expect(codex).toEqual({
       type: "network",
-      message: `Codex is not connected. Start it again, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex --workspace "/tmp/workspace"\``,
+      message:
+        "Codex is not connected. Start it again, then accept the connection:",
+      command: `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000 --agent codex --workspace "/tmp/workspace"`,
     })
     expect(custom).toEqual({
       type: "network",
@@ -844,7 +848,9 @@ describe("runLocalAgentTurn", () => {
     // Then
     await expect(turn).resolves.toEqual({
       type: "network",
-      message: `Your agent is not connected. Start it, then accept the connection: \`npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000\``,
+      message:
+        "Your agent is not connected. Start it, then accept the connection:",
+      command: `npx @questdb/mcp-server-questdb@${EXPECTED_MCP_VERSION} connect http://localhost:9000`,
     })
     vi.unstubAllGlobals()
   })

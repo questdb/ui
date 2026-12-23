@@ -39,6 +39,8 @@ export type ConversationMessage = Message & {
   id: string
   timestamp: number
   error?: string
+  // Console-authored terminal command shown alongside an error (never parsed from error text).
+  errorCommand?: string
   interrupted?: "replaced" | "cancelled"
   // An agent stopped before finishing; keep its text but never reuse it as a completed answer.
   incomplete?: boolean

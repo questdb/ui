@@ -11,12 +11,20 @@ export type CommandTokenRole =
 
 export type CommandToken = { text: string; role: CommandTokenRole }
 
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/g
+
+// A terminal command is always one line so what is rendered and what is copied
+// can never hide extra commands behind embedded line breaks.
+export const singleLineCommandOf = (command: string): string =>
+  command.replace(LINE_BREAK_RE, " ").trim()
+
 // A shell command split into the parts a reader scans for: what runs it
 // (`npx @questdb/mcp-server-questdb@1.0.0`), what it does (`connect <url>`),
 // and each option with its value (`--agent codex`).
 export const commandSegmentsOf = (command: string): CommandToken[][] => {
   // The console quotes workspace paths as one value, spaces included.
-  let rest: string[] = command.match(/"[^"]*"|\S+/g) ?? []
+  let rest: string[] =
+    singleLineCommandOf(command).match(/"[^"]*"|\S+/g) ?? []
   const segments: CommandToken[][] = []
   if (rest.length >= 2) {
     segments.push([
@@ -92,16 +100,17 @@ const Token = styled.span<{ $role: CommandTokenRole }>`
 // Shows a command for the user to copy and run. Copying gives the plain
 // one-line command.
 export const CommandText = ({ command }: { command: string }) => {
+  const singleLine = singleLineCommandOf(command)
   const onCopy = (event: React.ClipboardEvent) => {
     const selected = window.getSelection()?.toString()
     if (!selected) return
     event.preventDefault()
-    event.clipboardData.setData("text/plain", selected.replace(/[\r\n]+/g, " "))
+    event.clipboardData.setData("text/plain", selected.replace(LINE_BREAK_RE, " "))
   }
 
   return (
-    <Root onCopy={onCopy} data-command={command}>
-      {commandSegmentsOf(command).map((segment, i) => (
+    <Root onCopy={onCopy} data-command={singleLine}>
+      {commandSegmentsOf(singleLine).map((segment, i) => (
         <React.Fragment key={segment.map((token) => token.text).join(" ")}>
           {i > 0 && " "}
           <Segment $prompt={i === 0}>

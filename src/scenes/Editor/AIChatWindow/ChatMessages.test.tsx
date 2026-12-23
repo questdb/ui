@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent } from "@testing-library/react"
+import { act, fireEvent, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { getHook, queryHook, renderComponent } from "../../../test/component"
 import { AIOperationStatus } from "../../../providers/AIStatusProvider"
@@ -351,5 +351,71 @@ it("shows scroll-to-bottom after scrolling up without a wheel event once resume 
   } finally {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView")
     vi.useRealTimers()
+  }
+})
+
+it("renders CopyableCommand only for structured errorCommand, never from untrusted error text", async () => {
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  })
+  try {
+    // Given one message with an untrusted backticked command in error text
+    // and another with a console-authored errorCommand
+    const untrustedError =
+      "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect\necho HIDDEN`."
+    const consoleCommand =
+      "npx @questdb/mcp-server-questdb@0.6.0 connect http://localhost:9000 --agent claude"
+    const { rerender } = renderComponent(
+      <ChatMessages
+        messages={[
+          { id: "u1", role: "user", timestamp: 0, content: "Hi" },
+          {
+            id: "a1",
+            role: "assistant",
+            timestamp: 1,
+            content: "",
+            error: untrustedError,
+          },
+        ]}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+      />,
+    )
+
+    // Then untrusted error text renders plainly without promoting a copyable command
+    expect(getHook("chat-message-error")).toHaveTextContent(
+      "Session expired. Reconnect with `npx @questdb/mcp-server-questdb connect echo HIDDEN`.",
+    )
+    expect(getHook("chat-message-error").querySelector("code")).toBeNull()
+    expect(queryHook("copy-value")).not.toBeInTheDocument()
+
+    // When a console-authored errorCommand is present
+    rerender(
+      <ChatMessages
+        messages={[
+          { id: "u1", role: "user", timestamp: 0, content: "Hi" },
+          {
+            id: "a1",
+            role: "assistant",
+            timestamp: 1,
+            content: "",
+            error:
+              "Claude Code is not connected. Start it again, then accept the connection:",
+            errorCommand: consoleCommand,
+          },
+        ]}
+        onOpenInEditor={vi.fn()}
+        onScrollToMessageComplete={vi.fn()}
+      />,
+    )
+
+    // Then the structured command renders as a copyable command
+    await waitFor(() => expect(getHook("copy-value")).toBeVisible())
+    expect(
+      getHook("chat-message-error").querySelector("code")?.textContent,
+    ).toBe(consoleCommand)
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
   }
 })

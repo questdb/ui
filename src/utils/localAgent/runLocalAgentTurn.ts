@@ -52,11 +52,16 @@ type LocalAgentTurnParams = {
   abortSignal?: AbortSignal
 }
 
+export type LocalAgentTurnError = AiAssistantAPIError & {
+  // Console-authored terminal command to show alongside a connection error.
+  command?: string
+}
+
 // Names the agent and the exact command that starts it again, as the
-// connect dialog does. The command ends the message in backticks, so the
-// chat can show it as a command to copy. A custom agent (--agent-command)
-// has no command the console could write.
-const notConnected = (info: AgentInfo | null): AiAssistantAPIError => {
+// connect dialog does. The command is carried separately so untrusted
+// error text is never parsed into a copyable command. A custom agent
+// (--agent-command) has no command the console could write.
+const notConnected = (info: AgentInfo | null): LocalAgentTurnError => {
   const names = chatAgentNames(info?.label ?? DEFAULT_AGENT_LABEL)
   const url =
     typeof window === "undefined" ? null : consoleUrlOf(window.location)
@@ -65,11 +70,16 @@ const notConnected = (info: AgentInfo | null): AiAssistantAPIError => {
     : info
       ? restartCommandOf(url, chatAgentOf(info), info.cwd)
       : connectCommandOf(url, "npx")
-  const message = command
-    ? `${names.subject} is not connected. Start it${info ? " again" : ""}, then accept the connection: \`${command}\``
-    : info
-      ? `${names.subject} is not connected. Run the connect command you started it with again, in your terminal.`
-      : `${names.subject} is not connected. Run the connect command in your terminal, then accept the connection.`
+  if (command) {
+    return {
+      type: "network",
+      message: `${names.subject} is not connected. Start it${info ? " again" : ""}, then accept the connection:`,
+      command,
+    }
+  }
+  const message = info
+    ? `${names.subject} is not connected. Run the connect command you started it with again, in your terminal.`
+    : `${names.subject} is not connected. Run the connect command in your terminal, then accept the connection.`
   return { type: "network", message }
 }
 
@@ -377,7 +387,7 @@ export const runLocalAgentTurn = async ({
   streaming,
   onPromptAccepted,
   abortSignal,
-}: LocalAgentTurnParams): Promise<GeneratedSQL | AiAssistantAPIError> => {
+}: LocalAgentTurnParams): Promise<GeneratedSQL | LocalAgentTurnError> => {
   // A stale channel still names the agent to start again.
   const staleInfo = channel?.info ?? null
   if (!isCurrentLocalAgentChannel(channel)) return notConnected(staleInfo)

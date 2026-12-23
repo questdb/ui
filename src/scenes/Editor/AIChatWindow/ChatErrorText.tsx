@@ -10,11 +10,17 @@ const Body = styled.div`
   flex: 1;
 `
 
-// An error in the chat; a command in it is shown like every other command,
-// to copy as one line.
-export const ChatErrorText = ({ error }: { error: string }) => {
-  const { text, command } = chatErrorPartsOf(error)
-  if (!command) return <>{error}</>
+// An error in the chat; a console-authored command alongside it is shown like
+// every other command, to copy as one line.
+export const ChatErrorText = ({
+  error,
+  command: errorCommand,
+}: {
+  error: string
+  command?: string
+}) => {
+  const { text, command } = chatErrorPartsOf(error, errorCommand)
+  if (!command) return <>{text}</>
   return (
     <Body>
       <span>{text}</span>

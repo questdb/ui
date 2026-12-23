@@ -1,7 +1,10 @@
 import React from "react"
 import styled from "styled-components"
 import { CopyButton } from "../../../components"
-import { CommandText } from "../../../components/CommandText"
+import {
+  CommandText,
+  singleLineCommandOf,
+} from "../../../components/CommandText"
 
 const Row = styled.div`
   display: flex;
@@ -35,11 +38,14 @@ export const CopyableCommand = ({
 }: {
   command: string
   onCopy?: () => void
-}) => (
-  <Row>
-    <Command>
-      <CommandText command={command} />
-    </Command>
-    <CopyAction text={command} iconOnly size="sm" onCopy={onCopy} />
-  </Row>
-)
+}) => {
+  const singleLine = singleLineCommandOf(command)
+  return (
+    <Row>
+      <Command>
+        <CommandText command={singleLine} />
+      </Command>
+      <CopyAction text={singleLine} iconOnly size="sm" onCopy={onCopy} />
+    </Row>
+  )
+}
