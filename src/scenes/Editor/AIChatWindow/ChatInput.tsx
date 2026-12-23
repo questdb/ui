@@ -510,7 +510,13 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         noteError(
           `Wait for the answer to finish to change the ${command.name}.`,
         )
-        if (!args) clearInput()
+        const kept =
+          draftCommand?.command.source === "console" &&
+          draftCommand.command.name === command.name
+            ? input
+            : typed
+        if (kept !== input) setInput(kept)
+        setDismissedAt(kept)
         return true
       }
       const picker = command.name === "effort" ? "effort" : "model"

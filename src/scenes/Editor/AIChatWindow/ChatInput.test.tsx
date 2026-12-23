@@ -808,7 +808,7 @@ it("prevents navigation and shows an alert when a non-image file is dropped", as
 })
 
 it.each(["model", "effort"] as const)(
-  "dismisses the slash menu and avoids stacking errors when /%s is chosen while streaming",
+  "dismisses the slash menu and keeps /%s in the draft when chosen while streaming",
   async (command) => {
     // Given an active reply and a model with an effort setting
     configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
@@ -820,20 +820,27 @@ it.each(["model", "effort"] as const)(
     const view = renderInput(fakeChannel("agent"), onCommandNote)
     const input = getHook("chat-input-textarea")
 
-    // When the user activates the command from the slash menu and hits Enter again
+    // When the user activates the command from the slash menu
     await userEvent.type(input, `/${command.slice(0, 2)}`)
-    expect(getHook("chat-command-menu")).toBeVisible()
-    await userEvent.keyboard("{Enter}{Enter}")
+    expect(screen.getByRole("listbox")).toBeVisible()
+    await userEvent.keyboard("{Enter}")
 
-    // Then the menu closes so the single error note is visible and nothing is queued
+    // Then the menu closes so the error note is visible and the command stays as a draft
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
     expect(queryHook("chat-command-menu")).not.toBeInTheDocument()
-    expect(input).toHaveValue("")
+    expect(input).toHaveValue(`/${command}`)
     expect(onCommandNote).toHaveBeenCalledTimes(1)
     expect(onCommandNote).toHaveBeenCalledWith({
       command: `/${command}`,
       text: `Wait for the answer to finish to change the ${command}.`,
       error: true,
     })
+    expect(view.submitted()).toBeUndefined()
+
+    // And pressing Enter again does not reopen the menu or queue the draft as a chat message
+    await userEvent.keyboard("{Enter}")
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+    expect(input).toHaveValue(`/${command}`)
     expect(view.submitted()).toBeUndefined()
   },
 )
