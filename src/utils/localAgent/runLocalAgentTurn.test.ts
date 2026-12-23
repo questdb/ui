@@ -3,6 +3,7 @@ import type { MCPBridgeClient } from "../mcp/MCPBridgeClient"
 import type {
   AgentInboundMessage,
   AgentOutboundMessage,
+  AgentToolContent,
   AgentTurnResult,
   AgentUpdate,
 } from "./protocol"
@@ -384,6 +385,62 @@ describe("runLocalAgentTurn", () => {
       [null],
     ])
   })
+
+  it.each<{ label: string; content: AgentToolContent[] | null }>([
+    { label: "null content", content: null },
+    { label: "empty content", content: [] },
+    {
+      label: "whitespace-only text",
+      content: [{ type: "text", text: "   \n" }],
+    },
+  ])(
+    "preserves prior tool output and diffs when a follow-up update carries $label",
+    async ({ content }) => {
+      // Given a tool call that already reported output and a diff
+      const bridge = createFakeBridge()
+      activeChannel = connectChannel(bridge.client).channel
+      const { turn, setStatus } = startTurn()
+      bridge.update({
+        ...toolCall("t1", "Edit notes.txt"),
+        toolKind: "edit",
+        content: [
+          { type: "text", text: "Replaced 1 block." },
+          { type: "diff", path: "/tmp/notes.txt", oldText: "a", newText: "b" },
+        ],
+      })
+
+      // When a follow-up completion update carries no displayable content
+      bridge.update({
+        kind: "tool_call_update",
+        toolCallId: "t1",
+        title: null,
+        status: "completed",
+        error: null,
+        content,
+      })
+      bridge.endTurn({
+        outcome: "completed",
+        stopReason: "end_turn",
+        usage: null,
+      })
+      await turn
+
+      // Then the step keeps its output and diffs and ends without wiping them
+      const step = {
+        name: "Edit notes.txt",
+        toolKind: "edit",
+        callId: "t1",
+        output: "Replaced 1 block.",
+        diffs: [{ path: "/tmp/notes.txt", oldText: "a", newText: "b" }],
+      }
+      expect(setStatus.mock.calls).toEqual([
+        [AIOperationStatus.UsingAgentTools, step],
+        [AIOperationStatus.UsingAgentTools, { ...step, ended: true }],
+        [AIOperationStatus.GeneratingResponse, { transient: true }],
+        [null],
+      ])
+    },
+  )
 
   it("reports how full the agent's context gets, and returns the latest", async () => {
     // Given

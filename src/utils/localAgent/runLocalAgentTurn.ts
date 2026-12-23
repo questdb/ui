@@ -90,16 +90,17 @@ const ABORTED: AiAssistantAPIError = {
 
 // After the user stops a turn the agent may still report work for a moment;
 // none of it may reopen the status the stop just closed.
-// A step with what its call reported: content replaces what it showed, and
-// null content leaves it.
+// A step with what its call reported: non-empty displayable content replaces
+// what it showed, and null or empty content leaves it.
 const withToolContent = (
   step: StatusArgs,
   content: AgentToolContent[] | null,
 ): StatusArgs => {
-  if (content === null) return step
-  const { output: _output, diffs: _diffs, ...rest } = step
+  if (!content || content.length === 0) return step
   const output = content
-    .flatMap((item) => (item.type === "text" ? [item.text] : []))
+    .flatMap((item) =>
+      item.type === "text" && item.text.trim() ? [item.text] : [],
+    )
     .join("\n\n")
   const diffs = content.flatMap((item) =>
     item.type === "diff"
@@ -113,6 +114,8 @@ const withToolContent = (
         ]
       : [],
   )
+  if (!output && diffs.length === 0) return step
+  const { output: _output, diffs: _diffs, ...rest } = step
   return {
     ...rest,
     ...(output && { output }),
