@@ -229,4 +229,42 @@ describe("LinkRequestCard", () => {
     expect(fallback).toBeVisible()
     expect(fallback).toHaveAttribute("title", "javascript:alert(1)")
   })
+
+  it.each([
+    ["username in authority", "https://alice@example.com/authorize"],
+    ["username and password", "https://alice:secret@example.com/authorize"],
+    ["password without username", "https://:secret@example.com/authorize"],
+    ["whitespace in address", "https://example.com/authorize?next=a b"],
+    ["backslash in address", "https://example.com\\authorize"],
+    ["missing host", "https:///authorize"],
+  ])("rejects a link with %s", async (_label, url) => {
+    // Given a link request with a disallowed or malformed HTTP(S) address
+    const open = vi.spyOn(window, "open").mockReturnValue(null)
+    const onAnswer = vi.fn(() => true)
+    renderComponent(
+      <LinkRequestCard
+        agentLabel="Codex"
+        question={{ ...question, url }}
+        onAnswer={onAnswer}
+        onStop={vi.fn()}
+      />,
+    )
+
+    // When inspecting the card and cancelling
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "valid HTTP or HTTPS link",
+    )
+    expect(screen.getByRole("button", { name: /Open page/ })).toBeDisabled()
+    expect(
+      screen.getByRole("button", { name: "I opened the page" }),
+    ).toBeDisabled()
+    expect(
+      screen.queryByRole("button", { name: "Copy link" }),
+    ).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    // Then the request is declined without opening a tab
+    expect(onAnswer).toHaveBeenCalledWith(null)
+    expect(open).not.toHaveBeenCalled()
+  })
 })

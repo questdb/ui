@@ -63,8 +63,10 @@ const webAddress = (value: string): URL | null => {
   if (!/^https?:\/\/[^/?#]/i.test(value) || /[\s\\]/.test(value)) return null
   try {
     const address = new URL(value)
-    return address.hostname &&
-      (address.protocol === "https:" || address.protocol === "http:")
+    return (address.protocol === "https:" || address.protocol === "http:") &&
+      Boolean(address.hostname) &&
+      !address.username &&
+      !address.password
       ? address
       : null
   } catch {
