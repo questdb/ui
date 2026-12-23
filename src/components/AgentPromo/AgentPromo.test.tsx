@@ -288,6 +288,26 @@ describe("the coding agent promo", () => {
     expect(connectCommand()).toHaveTextContent("--agent codex")
   })
 
+  it("flattens newlines when manually copying across the command and selected agent flag", () => {
+    // Given an agent is selected so --agent renders beside CommandText
+    renderComponent(<AgentPromoModal />)
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }))
+    const flag = within(connectCommand()).getByText("--agent")
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      toString: () => `${genericCommand}\n--agent codex`,
+    } as Selection)
+    const setData = vi.fn()
+
+    // When the user copies a selection that spans into the --agent sibling
+    fireEvent.copy(flag, { clipboardData: { setData } })
+
+    // Then the embedded newline is flattened to a single space
+    expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      `${genericCommand} --agent codex`,
+    )
+  })
+
   it("lists all eight agents in the gallery order", () => {
     renderComponent(<AgentPromoModal />)
     const badges = within(getHook("agent-promo-agents")).getAllByRole("button")

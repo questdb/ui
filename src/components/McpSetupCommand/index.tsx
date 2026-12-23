@@ -42,6 +42,17 @@ const CopyCommandButton = styled(CopyButton)`
   }
 `
 
+// Manual selections spanning CommandText and an `after` sibling (such as a
+// block-level `--agent` flag) include a newline between them; flatten it into
+// a single space so the pasted command stays one line.
+const flattenCopiedSelection = (event: React.ClipboardEvent) => {
+  if (event.defaultPrevented) return
+  const selected = window.getSelection()?.toString()
+  if (!selected) return
+  event.preventDefault()
+  event.clipboardData.setData("text/plain", selected.replace(/[\r\n]+/g, " "))
+}
+
 // A command in a notebook surface's command box, with a copy button.
 // `after` draws more of the command under it (an option that comes and goes),
 // and `copyText` is then the whole command the button copies.
@@ -59,7 +70,7 @@ export const TerminalCommand = ({
   copyText?: string
 }) => (
   <>
-    <Code>
+    <Code onCopy={flattenCopiedSelection}>
       <CommandText command={command} />
       {after}
     </Code>
