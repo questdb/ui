@@ -18,7 +18,10 @@ import type {
   NotebookViewState,
 } from "../../../store/notebook"
 import { normalizeVariableList } from "../Notebook/variables/normalizeVariables"
-import { isValidTimeRange } from "../Notebook/variables/timeRange"
+import {
+  hasExcessTimePrecision,
+  isValidTimeRange,
+} from "../Notebook/variables/timeRange"
 import { isAutoRefresh } from "../Notebook/notebookUtils"
 import {
   sanitizeNotebookCell,
@@ -112,6 +115,9 @@ const validateNotebookViewState = (item: unknown): ValidationResult => {
     return "notebookViewState.cells: must be an array"
   if (obj.cells.length > MAX_NOTEBOOK_CELLS)
     return `notebookViewState.cells: exceeds cell limit (${obj.cells.length} > ${MAX_NOTEBOOK_CELLS})`
+  const settings = obj.settings as Record<string, unknown> | undefined
+  if (hasExcessTimePrecision(settings?.timeRange))
+    return "notebookViewState.settings.timeRange: use at most six fractional digits"
   const ids = new Set<string>()
   for (let i = 0; i < obj.cells.length; i++) {
     const result = validateNotebookCell(obj.cells[i], i)

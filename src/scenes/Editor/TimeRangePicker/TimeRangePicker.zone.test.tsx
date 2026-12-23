@@ -3,6 +3,7 @@ import React from "react"
 import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { getHook, renderComponent } from "../../../test/component"
+import { timeRangeToDeclareEntries } from "../Notebook/variables/timeRange"
 import { TimeRangePicker } from "."
 import { TIME_PRESETS } from "./presets"
 import type { RangeZone } from "./utils"
@@ -44,15 +45,23 @@ const apply = async (onApply: Awaited<ReturnType<typeof open>>) => {
   return onApply.mock.calls[0].slice(0, 2)
 }
 
-it("applies the days picked in the calendar as UTC days", async () => {
+it("includes the last microsecond of a completed UTC day in the calendar range", async () => {
+  // Given
   const onApply = await open("utc")
+
+  // When
   await pickDays("September 1, 2026", "September 2, 2026")
+
+  // Then
   expect(field("dateFrom")).toHaveValue("2026-09-01 00:00:00")
-  expect(field("dateTo")).toHaveValue("2026-09-02 23:59:59")
-  expect(await apply(onApply)).toEqual([
-    "2026-09-01T00:00:00.000Z",
-    "2026-09-02T23:59:59.000Z",
-  ])
+  expect(field("dateTo")).toHaveValue("2026-09-02 23:59:59.999999")
+  const [from, to] = await apply(onApply)
+  expect(from).toBe("2026-09-01T00:00:00.000Z")
+  expect(to).toBe("2026-09-02T23:59:59.999999Z")
+  expect(timeRangeToDeclareEntries({ from, to })).toContainEqual({
+    name: "timeTo",
+    value: "'2026-09-02T23:59:59.999999Z'",
+  })
 })
 
 it("ends a range picked up to today now", async () => {

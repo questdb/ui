@@ -1,10 +1,12 @@
 import Joi from "joi"
 import { formatISO } from "date-fns"
 import {
-  absoluteInstant,
-  durationTokenToDate,
+  boundMicros,
+  exceedsMicrosecondPrecision,
   isDateToken,
+  utcTimestamp,
   type DateRange,
+  type RangeEdge,
   type RangeZone,
 } from "./utils"
 
@@ -19,9 +21,7 @@ export const toStoredBound = (
   zone: RangeZone = "browser",
 ): string => {
   if (isDateToken(value)) return value
-  return zone === "utc"
-    ? absoluteInstant(value, zone).toISOString()
-    : formatISO(value)
+  return zone === "utc" ? utcTimestamp(value).toISOString() : formatISO(value)
 }
 
 const siblingValues = (helpers: Joi.CustomHelpers): DateRange =>
@@ -40,6 +40,7 @@ export const timeRangeSchema = ({
     "string.empty": "Please enter a date or duration",
     "string.invalidDate":
       "Date format or duration is invalid. Examples: 2026-09-17 10:00, now-1h, now/d",
+    "string.precision": "Use at most six fractional digits for timestamps",
     "string.toIsBeforeFrom": "To date must be after From date",
     "string.dateInFuture": "Please set a date in the past or use `now`",
     "string.fromIsAfterTo": "From date must be before To date",
@@ -48,68 +49,49 @@ export const timeRangeSchema = ({
     "string.maxDateRange": `Date range cannot exceed ${maxRangeDays} days`,
   }
 
-  const exceedsMaxRange = (spanMs: number) =>
-    maxRangeSeconds !== undefined && spanMs > maxRangeSeconds * 1000
-
-  const bothEmpty = (helpers: Joi.CustomHelpers) => {
-    const values = siblingValues(helpers)
-    return !values.dateFrom && !values.dateTo
-  }
-
-  return Joi.object({
-    dateFrom: Joi.any()
+  const bound = (edge: RangeEdge) =>
+    Joi.any()
       .required()
       .custom((value: string, helpers) => {
-        if (allowEmpty && bothEmpty(helpers)) return value
+        const { dateFrom, dateTo } = siblingValues(helpers)
+        if (allowEmpty && !dateFrom && !dateTo) return value
         if (value === "") return helpers.error("string.empty")
-        const dateValue = durationTokenToDate(value, "from", zone)
-        const timeValue = new Date(dateValue).getTime()
-        const timeNow = new Date().getTime()
-        try {
-          const timeTo = new Date(
-            durationTokenToDate(siblingValues(helpers).dateTo, "to", zone),
-          ).getTime()
-          if (dateValue === "Invalid date") {
-            return helpers.error("string.invalidDate")
-          } else if (timeValue >= timeTo) {
-            return helpers.error("string.fromIsAfterTo")
-          } else if (timeValue > timeNow && !isDateToken(value)) {
-            return helpers.error("string.dateInFuture")
-          } else if (timeValue === timeNow) {
-            return helpers.error("string.sameValues")
-          } else if (exceedsMaxRange(timeTo - timeValue)) {
-            return helpers.error("string.maxDateRange")
-          }
-          return value
-        } catch (e) {
-          return helpers.error("any.custom")
+        const now = new Date()
+        const time = boundMicros(value, edge, zone, now)
+        if (time === null) {
+          return helpers.error(
+            zone === "utc" && exceedsMicrosecondPrecision(value)
+              ? "string.precision"
+              : "string.invalidDate",
+          )
         }
-      })
-      .messages(messages),
-    dateTo: Joi.any()
-      .required()
-      .custom((value: string, helpers) => {
-        if (allowEmpty && bothEmpty(helpers)) return value
-        if (value === "") return helpers.error("string.empty")
-        const dateValue = durationTokenToDate(value, "to", zone)
-        const timeValue = new Date(dateValue).getTime()
-        const timeNow = new Date().getTime()
-        const timeFrom = new Date(
-          durationTokenToDate(siblingValues(helpers).dateFrom, "from", zone),
-        ).getTime()
-        if (dateValue === "Invalid date") {
-          return helpers.error("string.invalidDate")
-        } else if (timeValue <= timeFrom) {
-          return helpers.error("string.toIsBeforeFrom")
-        } else if (timeValue > timeNow && !isDateToken(value)) {
+
+        const from =
+          edge === "from" ? time : boundMicros(dateFrom, "from", zone, now)
+        const to = edge === "to" ? time : boundMicros(dateTo, "to", zone, now)
+        const span = from !== null && to !== null ? to - from : null
+        if (span !== null && span <= 0) {
+          return helpers.error(
+            edge === "from" ? "string.fromIsAfterTo" : "string.toIsBeforeFrom",
+          )
+        }
+        const timeNow = BigInt(now.getTime()) * BigInt(1000)
+        if (!isDateToken(value) && time > timeNow) {
           return helpers.error("string.dateInFuture")
-        } else if (timeValue === timeNow) {
+        }
+        if (time === timeNow && (zone === "browser" || !isDateToken(value))) {
           return helpers.error("string.sameValues")
-        } else if (exceedsMaxRange(timeValue - timeFrom)) {
+        }
+        if (
+          span !== null &&
+          maxRangeSeconds !== undefined &&
+          span > maxRangeSeconds * 1_000_000
+        ) {
           return helpers.error("string.maxDateRange")
         }
         return value
       })
-      .messages(messages),
-  })
+      .messages(messages)
+
+  return Joi.object({ dateFrom: bound("from"), dateTo: bound("to") })
 }

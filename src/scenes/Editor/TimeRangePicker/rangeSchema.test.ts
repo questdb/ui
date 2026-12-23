@@ -19,6 +19,26 @@ describe("timeRangeSchema", () => {
     expect(validate("now-1h", tomorrow)).toContain("in the past")
   })
 
+  it("enforces UTC ordering, precision and span down to the last microsecond", () => {
+    // Given
+    const dateFrom = "2026-01-01T10:00:00.000001Z"
+    const schema = timeRangeSchema({ zone: "utc", maxRangeSeconds: 86400 })
+
+    // When
+    const error = (dateTo: string) =>
+      schema.validate({ dateFrom, dateTo }).error?.message
+
+    // Then
+    expect(error("2026-01-01T10:00:00.000000Z")).toContain("before To")
+    expect(error("2026-01-01T09:00:00.000001-01:00")).toContain("before To")
+    expect(error("2026-01-02T10:00:00.000001Z")).toBeUndefined()
+    expect(error("2026-01-01T24:00:00.000001Z")).toContain("invalid")
+    expect(error("2026-01-02T10:00:00.000002Z")).toContain("cannot exceed")
+    expect(error("2026-01-01T10:00:01.0000001Z")).toContain(
+      "six fractional digits",
+    )
+  })
+
   it("names the token grammar when a bound is unreadable", () => {
     // Given / When / Then
     expect(validate("now/x", "now")).toContain("now/d")

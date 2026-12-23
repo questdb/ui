@@ -30,10 +30,13 @@ const calendarBound = (
 ): string => {
   const date = new Date(value)
   if (zone === "browser") return utcToLocal(date.getTime())
-  // Today ends in the future, which no range can.
-  if (date > utcClock(new Date())) return "now"
-  const time = edge === "from" ? "00:00:00" : "23:59:59"
-  return `${format(date, "yyyy-MM-dd")} ${time}`
+  const day = format(date, "yyyy-MM-dd")
+  if (edge === "from") return `${day} 00:00:00`
+  // The interval includes its upper bound. Like Yesterday, a completed UTC
+  // day ends one microsecond before the next midnight.
+  return day === new Date().toISOString().slice(0, 10)
+    ? "now"
+    : `${day} 23:59:59.999999`
 }
 
 type Props = DateRange & {

@@ -1,8 +1,9 @@
 import type { DeclareEntry, TimeRange } from "../../../../store/notebook"
 import {
-  absoluteInstant,
   durationTokenToDate,
+  exceedsMicrosecondPrecision,
   parseRelativeToken,
+  utcTimestamp,
   type RangeEdge,
   type TimeUnit,
 } from "../../TimeRangePicker/utils"
@@ -15,6 +16,14 @@ export const isValidTimeRange = (raw: unknown): raw is TimeRange => {
   if (typeof raw !== "object" || raw === null) return false
   const { from, to } = raw as { from?: unknown; to?: unknown }
   return isBound(from) && isBound(to)
+}
+
+export const hasExcessTimePrecision = (raw: unknown): boolean => {
+  if (typeof raw !== "object" || raw === null) return false
+  const { from, to } = raw as { from?: unknown; to?: unknown }
+  return [from, to].some(
+    (value) => typeof value === "string" && exceedsMicrosecondPrecision(value),
+  )
 }
 
 export const TIME_VARIABLE_NAMES = ["timeFrom", "timeTo", "timeFilter"] as const
@@ -35,7 +44,7 @@ export type TimeShift = {
 }
 
 const utcLiteral = (bound: string): string =>
-  `'${absoluteInstant(bound, "utc").toISOString()}'`
+  `'${utcTimestamp(bound).toISOString()}'`
 
 const shifted = (expression: string, shift: TimeShift | undefined): string =>
   shift

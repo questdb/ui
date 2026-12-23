@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   cellTimeFormSchema,
+  cellTimeFormValues,
   cellTimeFromForm,
   previewEntries,
   type CellTimeFormValues,
@@ -44,6 +45,32 @@ describe("cellTimeFormSchema", () => {
 })
 
 describe("cellTimeFromForm", () => {
+  it("keeps adjacent microseconds through UTC conversion, Apply and reopen", () => {
+    // Given
+    const draft = values({
+      dateFrom: "2026-01-02T00:15:00.123455+05:45",
+      dateTo: "2026-01-01 18:30:00.123456",
+      shift: "-1h",
+    })
+
+    // When
+    const reopened = cellTimeFormValues(cellTimeFromForm(draft))
+
+    // Then
+    expect(validate(draft)).toEqual([])
+    expect(reopened.dateFrom).toBe("2026-01-01T18:30:00.123455Z")
+    expect(reopened.dateTo).toBe("2026-01-01T18:30:00.123456Z")
+    for (const input of [draft, reopened]) {
+      expect(
+        previewEntries(undefined, input).map(({ value }) => value),
+      ).toEqual([
+        "dateadd('h', -1, '2026-01-01T18:30:00.123456Z')",
+        "dateadd('h', -1, '2026-01-01T18:30:00.123455Z')",
+        "interval(@timeFrom, @timeTo)",
+      ])
+    }
+  })
+
   it("drops the header flag when neither a range nor a shift is set", () => {
     // Given
     const cleared = values({ showInHeader: true })

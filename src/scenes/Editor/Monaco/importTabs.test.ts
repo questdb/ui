@@ -179,6 +179,24 @@ describe("validateBufferSchema", () => {
       { label: "Notebook", value: "", position: 0, notebookViewState },
     ]
 
+    it.each(["settings", "cells[0]"])(
+      "rejects sub-microsecond %s bounds instead of losing the range",
+      (path) => {
+        // Given
+        const timeRange = { from: "2026-01-01T10:00:00.1234567Z", to: "now" }
+        const tab = notebookTab(
+          path === "settings"
+            ? { cells: [], settings: { timeRange } }
+            : { cells: [{ id: "c1", value: "SELECT 1", timeRange }] },
+        )
+
+        // When / Then
+        expect(validateBufferSchema(tab)).toBe(
+          `Item [0]: notebookViewState.${path}.timeRange: use at most six fractional digits`,
+        )
+      },
+    )
+
     it("rejects a non-object notebookViewState", () => {
       expect(validateBufferSchema(notebookTab("nope"))).toContain(
         "notebookViewState: must be an object",

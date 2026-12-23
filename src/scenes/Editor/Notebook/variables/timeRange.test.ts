@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   isTimeVariableName,
+  isValidTimeRange,
   timeRangeToDeclareEntries,
   type TimeShift,
 } from "./timeRange"
@@ -9,6 +10,24 @@ const entryMap = (from: string, to: string) =>
   Object.fromEntries(
     timeRangeToDeclareEntries({ from, to }).map((e) => [e.name, e.value]),
   )
+
+describe("isValidTimeRange", () => {
+  it("rejects finer than microsecond input without rounding stored bounds", () => {
+    // Given
+    const from = "2026-01-01T10:00:00.122000Z"
+    const to = "2026-01-01T10:00:00.123456789Z"
+    const exact = "2026-01-01T10:00:00.123456000Z"
+
+    // When / Then
+    expect(isValidTimeRange({ from, to })).toBe(false)
+    expect(isValidTimeRange({ from, to: exact })).toBe(true)
+    expect(entryMap(from, exact).timeTo).toBe("'2026-01-01T10:00:00.123456Z'")
+    expect(entryMap(from, to)).toMatchObject({
+      timeFrom: "'2026-01-01T10:00:00.122000Z'",
+      timeTo: "'2026-01-01T10:00:00.123456789Z'",
+    })
+  })
+})
 
 describe("timeRangeToDeclareEntries", () => {
   it("derives a relative range from a single now()", () => {

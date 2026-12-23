@@ -1,5 +1,4 @@
 import { format, formatISO } from "date-fns"
-import { TZDate } from "@date-fns/tz"
 import { isValidDate } from "../../../utils"
 import {
   alignInZone,
@@ -46,8 +45,22 @@ export const parseRelativeToken = (token: string): RelativeToken | null => {
   return align ? { ...offset, align: align as TimeUnit } : offset
 }
 
-const ISO_WITHOUT_ZONE_RE =
-  /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?))?$/
+const ISO_DATE_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:\s*(Z|[+-]\d{2}(?::?\d{2})?))?)?$/i
+
+// Date resolves the offset, but only the first three fractional digits fit.
+// Keep the rest as digits, including leading and trailing zeroes.
+const subMillisecondDigits = (value: string): string => {
+  const digits = /:\d{1,2}\.\d{3}(\d+)/.exec(value)?.[1]
+  if (!digits) return ""
+  // A nanosecond timestamp ending in 000 is still an exact microsecond.
+  return /[1-9]/.test(digits.slice(3))
+    ? digits
+    : digits.slice(0, 3).padEnd(3, "0")
+}
+
+export const exceedsMicrosecondPrecision = (value: string): boolean =>
+  subMillisecondDigits(value).length > 3
 
 // Wherever it stands in the text. A signed number is an offset after a time
 // only: "09-17-2026" ends in a year.
@@ -57,14 +70,51 @@ const NAMES_ZONE_RE =
 const utcInstant = (value: string): Date => {
   // A copied Date ends in the zone's name, in parentheses.
   const text = value.trim().replace(/\s*\([^)]*\)$/, "")
-  const iso = ISO_WITHOUT_ZONE_RE.exec(text)
-  if (iso) return new Date(`${iso[1]}T${iso[2] ?? "00:00"}Z`)
+  const iso = ISO_DATE_RE.exec(text)
+  if (iso) {
+    const offset = iso[3] ?? "Z"
+    const zone = offset.length === 3 ? `${offset}:00` : offset
+    return new Date(`${iso[1]}T${iso[2] ?? "00:00"}${zone}`)
+  }
   return new Date(NAMES_ZONE_RE.test(text) ? text : `${text} UTC`)
 }
 
-/** The instant of a date someone wrote. One without a zone is in `zone`. */
+/** Millisecond projection for Date consumers. Use utcTimestamp for notebook bounds. */
 export const absoluteInstant = (value: string, zone: RangeZone): Date =>
   zone === "utc" ? utcInstant(value) : new Date(value)
+
+const epochMicros = (date: Date, remainder = ""): bigint | null =>
+  isNaN(date.getTime()) || remainder.length > 3
+    ? null
+    : BigInt(date.getTime()) * BigInt(1000) + BigInt(remainder)
+
+export const utcTimestamp = (value: string) => {
+  const remainder = subMillisecondDigits(value)
+  const date = absoluteInstant(value, "utc")
+  return {
+    micros: epochMicros(date, remainder),
+    // Older notebooks may contain finer precision. Keep their literals intact
+    // even though new bounds must be representable as TIMESTAMPs.
+    toISOString: () => date.toISOString().replace(/Z$/, `${remainder}Z`),
+  }
+}
+
+const relativeDate = (
+  relative: RelativeToken,
+  edge: RangeEdge,
+  zone: RangeZone,
+  now: Date,
+): Date => {
+  const shifted = shiftUtc(now, -relative.amount, relative.unit)
+  return relative.align
+    ? alignInZone(
+        shifted,
+        relative.align,
+        edge,
+        zone === "utc" ? "UTC" : browserTimeZone(),
+      )
+    : shifted
+}
 
 export const durationTokenToDate = (
   token: string,
@@ -74,19 +124,28 @@ export const durationTokenToDate = (
   const relative = parseRelativeToken(token)
   if (!relative) {
     if (zone === "browser") return isValidDate(token) ? token : "Invalid date"
-    const instant = absoluteInstant(token, zone)
-    return isNaN(instant.getTime()) ? "Invalid date" : instant.toISOString()
+    const instant = utcTimestamp(token)
+    return instant.micros === null ? "Invalid date" : instant.toISOString()
   }
-  const shifted = shiftUtc(new Date(), -relative.amount, relative.unit)
-  const resolved = relative.align
-    ? alignInZone(
-        shifted,
-        relative.align,
-        edge,
-        zone === "utc" ? "UTC" : browserTimeZone(),
-      )
-    : shifted
-  return formatISO(resolved)
+  return formatISO(relativeDate(relative, edge, zone, new Date()))
+}
+
+export const boundMicros = (
+  value: string,
+  edge: RangeEdge,
+  zone: RangeZone,
+  now: Date,
+): bigint | null => {
+  if (zone === "browser") {
+    return epochMicros(new Date(durationTokenToDate(value, edge, zone)))
+  }
+  const relative = parseRelativeToken(value)
+  if (!relative) return utcTimestamp(value).micros
+  // alignInZone returns the last millisecond; interval() includes its last tick.
+  return epochMicros(
+    relativeDate(relative, edge, zone, now),
+    relative.align && edge === "to" ? "999" : "",
+  )
 }
 
 // Whether the bound is another instant in another zone.
@@ -104,11 +163,13 @@ export const durationToHumanReadable = (
   const preset = presets.find((d) => d.dateFrom === from && d.dateTo === to)
   const render = (bound: string) => {
     if (bound.startsWith("now")) return bound
-    const instant = absoluteInstant(bound, zone)
-    return format(
-      zone === "utc" ? new TZDate(instant.getTime(), "UTC") : instant,
-      DATETIME_FORMAT,
-    )
+    if (zone === "utc") {
+      return utcTimestamp(bound)
+        .toISOString()
+        .replace("T", " ")
+        .replace(/(?:\.0+)?Z$/, "")
+    }
+    return format(absoluteInstant(bound, zone), DATETIME_FORMAT)
   }
   const label = preset?.label ?? `${render(from)} - ${render(to)}`
   return zone === "utc" && (dependsOnZone(from) || dependsOnZone(to))
