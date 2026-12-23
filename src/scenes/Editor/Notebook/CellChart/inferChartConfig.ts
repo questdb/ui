@@ -169,6 +169,29 @@ const hasNumericText = (
   return hasReading
 }
 
+const capSeries = (cols: ColumnDefinition[]): string[] =>
+  cols.slice(0, MAX_DEFAULT_SERIES).map((column) => column.name)
+
+const scatterMeasures = (numeric: ColumnDefinition[], xColumn: string) =>
+  capSeries(numeric.filter((column) => column.name !== xColumn))
+
+/** Resolve automatic series only after the chart's shared X is known. */
+export const inferredChartAtX = (
+  chart: QueryChart,
+  columns: ColumnDefinition[],
+  xColumn: string | null,
+): QueryChart => {
+  if (xColumn === null || !chart.yColumns.includes(xColumn)) return chart
+  // Keep existing measures rather than turning a dimension (e.g. level) into
+  // a series. In a two-column scatter the old dimension is the only measure.
+  const measures = chart.yColumns.filter((name) => name !== xColumn)
+  const yColumns =
+    chart.type === "scatter" && measures.length === 0
+      ? scatterMeasures(groupColumns(columns).numeric, xColumn)
+      : measures
+  return { ...chart, yColumns }
+}
+
 export const inferChartConfig = (
   columns: ColumnDefinition[],
   dataset: (boolean | string | number | null)[][],
@@ -191,8 +214,6 @@ export const inferChartConfig = (
     "bucket",
   ])
   const numericX = axis(groups.numeric, ["x"])
-  const capSeries = (cols: ColumnDefinition[]): string[] =>
-    cols.slice(0, MAX_DEFAULT_SERIES).map((column) => column.name)
 
   if (time && groups.numeric.length >= 4) {
     const ohlc = findOhlc(groups.numeric)
@@ -274,10 +295,12 @@ export const inferChartConfig = (
 
   if (groups.numeric.length >= 2 && groups.temporal.length === 0) {
     const x = numericX ?? groups.numeric[0]
-    const measures = groups.numeric.filter((column) => column !== x)
     return {
       xColumn: x.name,
-      chart: { type: "scatter", yColumns: capSeries(measures) },
+      chart: {
+        type: "scatter",
+        yColumns: scatterMeasures(groups.numeric, x.name),
+      },
     }
   }
 

@@ -434,7 +434,11 @@ export const DrawCanvas: React.FC<Props> = ({
         onPlottedQuery: (index) => plotted.push(index),
       },
     })
-    return { ...draw, plotted }
+    const warnings = [
+      ...resolution.axisWarnings.map(({ message }) => message),
+      ...(draw.guideWarnings ?? []),
+    ]
+    return { ...draw, plotted, warnings }
   }, [
     drawKind,
     results,
@@ -591,9 +595,7 @@ export const DrawCanvas: React.FC<Props> = ({
           ? shown.message
           : ""}
       </VisuallyHiddenStatus>
-      {!shown && preset?.guideWarnings && (
-        <GuideWarnings messages={preset.guideWarnings} />
-      )}
+      {!shown && preset && <GuideWarnings messages={preset.warnings} />}
       {!shown && preset && click && (
         <PieMarkSelection
           option={preset.option}

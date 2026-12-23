@@ -154,6 +154,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         draft.references?.some((r) => r.source === tab.index)
       ),
   )
+  const anchorX = draft.xColumn ?? anchorTab?.inferredX ?? null
   const anchorGroups = anchorTab
     ? groupColumns(anchorTab.columns)
     : { temporal: [], numeric: [], categorical: [], other: [] }
@@ -260,7 +261,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
         <SettingsSelect
           name="x-axis"
           ariaLabel={xLabel}
-          value={draft.xColumn ?? ""}
+          value={anchorX ?? ""}
           placeholder="Select column"
           onValueChange={(value) => changeXColumn(value || null)}
           options={xCandidates.map((c) => ({
@@ -272,7 +273,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
 
       {anchorTab != null &&
         draft.queries[anchorTab.index]?.type === "stepArea" &&
-        anchorGroups.numeric.some(({ name }) => name === draft.xColumn) && (
+        anchorGroups.numeric.some(({ name }) => name === anchorX) && (
           <CheckboxRow>
             <Checkbox
               checked={draft.fitXAxisToData === true}
@@ -345,7 +346,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
           typeMode={tabs.length > 1 && !isAnchorTab ? "overlay" : "hidden"}
           activeTab={activeTab}
           query={query}
-          xColumn={isAnchorTab ? draft.xColumn : activeTab.xColumn}
+          xColumn={isAnchorTab ? anchorX : activeTab.xColumn}
           anchorLabel={queryLabel(anchorTab?.index ?? 0)}
           isAnchorTab={isAnchorTab}
           ohlcError={saveAttempted && candlestickMissingOhlc(query)}
@@ -372,7 +373,7 @@ export const PresetChartFields: React.FC<PresetFieldsProps> = ({
                 })
               }
             />
-            Horizontal bars ({draft.xColumn ?? "x"} down the side)
+            Horizontal bars ({anchorX ?? "x"} down the side)
           </CheckboxRow>
         </SettingsSection>
       )}

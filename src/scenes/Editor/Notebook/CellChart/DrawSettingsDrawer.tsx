@@ -25,9 +25,9 @@ import {
 import type { ChartSettingsTelemetry } from "./chartSettingsTelemetry"
 import {
   clickSourcesOf,
+  placeQuery,
   resolveDraw,
   successResults,
-  siblingXAxis,
   xRoleOf,
   type QueryTab,
 } from "../DrawCanvas/drawCanvasUtils"
@@ -267,17 +267,6 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
   )
   const standalone = draft.chart.singleQuery
   const guideOnly = guideOnlyMask(draft, queries.length)
-  const controlQueries = useMemo(
-    () => queriesForControls(draft.chart.queries, guideOnly),
-    [draft.chart.queries, guideOnly],
-  )
-  const chartControls = useMemo(
-    () =>
-      controlQueries === draft.chart.queries
-        ? draft.chart
-        : { ...draft.chart, queries: controlQueries },
-    [draft.chart, controlQueries],
-  )
   const seriesTabs = tabs.filter(
     (t) =>
       draft.chart.queries[t.index]?.type !== "events" &&
@@ -288,7 +277,36 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
       ? seriesTabs[0]
       : tabs.find((t) => t.index === standalone)
   const anchorIndex = standalone ?? anchorTab?.index ?? 0
-  const mainQuery = draft.chart.queries[anchorIndex]
+  const { overlayTabs, projectedQueries, controlQueries } = useMemo(() => {
+    const anchorX = draft.chart.xColumn ?? anchorTab?.inferredX ?? null
+    const anchorKind = xRoleOf(anchorTab?.columns ?? [], anchorX)
+    const projectedQueries = [...draft.chart.queries]
+    const overlayTabs = tabs.map((tab) => {
+      if (draft.chart.queries[tab.index]?.type === "events")
+        return { ...tab, compatible: anchorKind === "temporal" }
+      const placement = placeQuery(anchorTab, draft.chart.xColumn, tab)
+      if (!draft.authoredQueries[tab.index] && projectedQueries[tab.index])
+        projectedQueries[tab.index] = placement.inferredChart
+      return { ...tab, ...placement }
+    })
+    return {
+      overlayTabs,
+      projectedQueries,
+      controlQueries: queriesForControls(projectedQueries, guideOnly),
+    }
+  }, [
+    anchorTab,
+    draft.chart.queries,
+    draft.chart.xColumn,
+    draft.authoredQueries,
+    guideOnly,
+    tabs,
+  ])
+  const chartControls = useMemo(
+    () => ({ ...draft.chart, queries: controlQueries }),
+    [draft.chart, controlQueries],
+  )
+  const mainQuery = projectedQueries[anchorIndex]
   const anchorColumns =
     statements[anchorIndex]?.columns ?? anchorTab?.columns ?? []
   const ownType =
@@ -304,17 +322,10 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         )
   const timelineSelected = mainQuery?.type === "rangeBar" && ownType
   const single = standalone ?? (ownType ? anchorIndex : undefined)
-  const tabAt = (index: number) => tabs.find((t) => t.index === index)
-  const anchorKind = xRoleOf(anchorTab?.columns ?? [], draft.chart.xColumn)
-  const overlayTabs = tabs.map((t) => {
-    if (t.index === anchorIndex) return { ...t, compatible: true }
-    if (!anchorTab || draft.chart.queries[t.index]?.type === "events")
-      return { ...t, compatible: anchorKind === "temporal" }
-    return { ...t, ...siblingXAxis(anchorTab, draft.chart.xColumn, t) }
-  })
+  const tabAt = (index: number) => overlayTabs.find((t) => t.index === index)
   const fieldTabs =
     single !== undefined
-      ? tabs
+      ? overlayTabs
           .filter((t) => t.index === single)
           .map((t) => ({ ...t, compatible: true }))
       : overlayTabs.filter((t) => t.compatible)
@@ -411,7 +422,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const tab = tabAt(index)
     const columns = tab?.columns ?? statements[index]?.columns ?? []
     const prev = (forceSingle ? mainQuery : undefined) ??
-      draft.chart.queries[index] ??
+      projectedQueries[index] ??
       tab?.inferredChart ?? { type: "line" as const, yColumns: [] }
     const laneColumns = columns.filter(
       (column) => classifyColumn(column) === "categorical",
@@ -424,7 +435,12 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
         : index === anchorIndex
           ? draft.chart.xColumn
           : (tab?.xColumn ?? null)
-    const patch = chartTypePatch(type, prev, columns, xColumn)
+    const patch = chartTypePatch(
+      type,
+      prev,
+      columns,
+      xColumn ?? tab?.inferredX ?? null,
+    )
     const changes: Partial<QueryChart> = { ...patch, enabled: undefined }
 
     if (!forceSingle && type === "rangeBar") {
@@ -488,6 +504,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
     const selected = index === undefined ? seriesTabs[0] : tabAt(index)
     if (
       selected &&
+      chart.xColumn !== null &&
       !selected.columns.some(({ name }) => name === chart.xColumn)
     )
       chart.xColumn = selected.xColumn
@@ -903,7 +920,7 @@ export const DrawSettingsDrawer: React.FC<Props> = ({
                     return draft.chart.queries[i]
                   if (
                     q?.enabled === false &&
-                    chartControls.queries[i] !== draft.chart.queries[i]
+                    chartControls.queries[i] !== projectedQueries[i]
                   ) {
                     const { enabled: _guideOnly, ...edited } = q
                     return edited
