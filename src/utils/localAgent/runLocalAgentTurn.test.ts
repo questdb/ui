@@ -109,6 +109,7 @@ let activeChannel: LocalAgentChannel | null = null
 afterEach(() => {
   if (activeChannel) unregisterLocalAgentChannel(activeChannel)
   activeChannel = null
+  vi.unstubAllGlobals()
 })
 
 describe("runLocalAgentTurn", () => {
@@ -543,8 +544,32 @@ describe("runLocalAgentTurn", () => {
     ])
   })
 
-  it("returns the query the agent last suggested as the answer's SQL", async () => {
+  it.each([
+    ["completed", { ended: true }],
+    ["failed", { failed: "" }],
+  ] as const)(
+    "ends the step of a tool call the agent first reports as %s",
+    (status, outcome) => {
+      // Given a running turn
+      const bridge = createFakeBridge()
+      activeChannel = connectChannel(bridge.client).channel
+      const { setStatus } = startTurn()
+
+      // When the only report of a call says it is over, as Codex's of an
+      // image it viewed
+      bridge.update({ ...toolCall("t1", "View Image chart.png"), status })
+
+      // Then its step ends
+      expect(setStatus).toHaveBeenCalledWith(
+        AIOperationStatus.UsingAgentTools,
+        expect.objectContaining({ callId: "t1", ...outcome }),
+      )
+    },
+  )
+
+  it("returns the query the agent last suggested, formatted, as the answer's SQL", async () => {
     // Given a running turn
+    vi.stubGlobal("localStorage", { getItem: () => null })
     const bridge = createFakeBridge()
     const { channel } = connectChannel(bridge.client)
     activeChannel = channel
@@ -554,7 +579,7 @@ describe("runLocalAgentTurn", () => {
 
     // When the agent suggests a query, then a better one, and ends the turn
     suggest?.("SELECT * FROM trade")
-    suggest?.("SELECT * FROM trades")
+    suggest?.("SELECT * FROM trades WHERE price > 1")
     bridge.update({
       kind: "message_chunk",
       messageId: "m1",
@@ -566,9 +591,9 @@ describe("runLocalAgentTurn", () => {
       usage: null,
     })
 
-    // Then the answer suggests the last one
+    // Then the answer suggests the last one, laid out as Accept writes it
     await expect(turn).resolves.toEqual({
-      sql: "SELECT * FROM trades",
+      sql: "SELECT *\nFROM trades\nWHERE price > 1;",
       explanation: "The table is trades.",
     })
   })

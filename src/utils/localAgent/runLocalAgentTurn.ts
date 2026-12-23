@@ -15,6 +15,7 @@ import { questionRecordText, type QuestionRecord } from "./questionTranscript"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 import { classifyAgentToolCall, questdbToolName } from "./agentToolCalls"
 import { toolStatusOf } from "../tools/toolStatus"
+import { normalizeSql } from "../formatSql"
 import type { StatusArgs } from "../../providers/AIStatusProvider"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
@@ -190,11 +191,9 @@ const createUpdateHandler = (
     streaming.onThinkingChunk?.(chunk)
   }
 
-  const handleToolCall = (
+  const announceToolCall = (
     toolCall: Extract<AgentUpdate, { kind: "tool_call" }>,
   ) => {
-    if (reportedToolCalls.has(toolCall.toolCallId)) return
-    reportedToolCalls.add(toolCall.toolCallId)
     switch (classifyAgentToolCall(toolCall)) {
       case "questdb": {
         // Shown while the agent prepares the call; the console's own status
@@ -263,6 +262,27 @@ const createUpdateHandler = (
       )
     }
     handleStatus(AIOperationStatus.GeneratingResponse, { transient: true })
+  }
+
+  const handleToolCall = (
+    toolCall: Extract<AgentUpdate, { kind: "tool_call" }>,
+  ) => {
+    const { toolCallId, status } = toolCall
+    if (reportedToolCalls.has(toolCallId)) return
+    reportedToolCalls.add(toolCallId)
+    announceToolCall(toolCall)
+    // Some calls are reported once, when they are over, like Codex's views
+    // of an image: no update follows to end their step.
+    if (status === "completed" || status === "failed") {
+      handleToolCallUpdate({
+        kind: "tool_call_update",
+        toolCallId,
+        title: null,
+        status,
+        error: null,
+        content: null,
+      })
+    }
   }
 
   const handleUpdate = (update: LocalAgentUpdate): void => {
@@ -363,7 +383,7 @@ export const runLocalAgentTurn = async ({
   const { handleUpdate, handleStatus, reply, contextUsage } =
     createUpdateHandler(setStatus, streaming, abortSignal, channel)
   // The answer shows the agent's last suggest_query as its suggested change.
-  let suggestedSql: string | null = null
+  let suggestedSql = ""
   const prompt: LocalAgentPrompt = {
     conversationId,
     text: userMessage,
@@ -432,7 +452,9 @@ export const runLocalAgentTurn = async ({
   // each their own way, so those are not shown.
   const usage = contextUsage()
   return {
-    sql: suggestedSql,
+    // Formatted, as an API model's suggestion is and as Accept writes it: the
+    // chat then recognizes a query the user already accepted.
+    sql: suggestedSql.trim() ? normalizeSql(suggestedSql) : null,
     explanation: reply(),
     ...(result.stopReason !== "end_turn" && { incomplete: true }),
     ...(usage && { contextUsage: usage }),
