@@ -167,7 +167,14 @@ export const prepareNotebookVariables = async (
     settings,
     globalEntries,
     globalErrors,
-    global.waiting,
+    // A blank textbox is a valid definition with neither a binding nor an
+    // error. Locals still need to know it exists until a value is supplied.
+    [
+      ...global.waiting,
+      ...globals.flatMap((v) =>
+        v.kind === "text" && !v.value.trim() ? [v.name] : [],
+      ),
+    ],
   )
   return { global, notebook }
 }

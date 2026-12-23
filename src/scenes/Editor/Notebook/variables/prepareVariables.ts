@@ -224,9 +224,10 @@ export const prepareVariables = async ({
             variable,
             {
               declaredAbove,
-              definedAbove: variables
-                .slice(0, index)
-                .map((above) => above.name),
+              definedAbove: [
+                ...prefixWaiting,
+                ...variables.slice(0, index).map((above) => above.name),
+              ],
               hasTimeRange: settings.timeRange !== undefined,
             },
             references,

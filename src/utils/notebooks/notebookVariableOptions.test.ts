@@ -363,6 +363,45 @@ describe("prepareNotebookVariables", () => {
     expect(prepared.notebook.options.pair.options[0].label).toBe("GBPUSD")
   })
 
+  it("waits for a blank global textbox and resolves the local when filled", async () => {
+    // Given
+    const { quest, sent } = makeQuest([])
+    const prepare = (value: string) =>
+      prepareNotebookVariables(
+        {
+          quest,
+          signal: new AbortController().signal,
+          force: new Set(["tag"]),
+          validateAll: true,
+        },
+        BUFFER_ID,
+        {
+          variables: [
+            { name: "label", kind: "expression", value: "@tag || '!'" },
+          ],
+        },
+        [{ name: "Tag", kind: "text", value }],
+      )
+
+    // When
+    const blank = await prepare("")
+    const filled = await prepare("'QDB'")
+
+    // Then
+    expect(blank.global.errors).toEqual({})
+    expect(blank.notebook.waiting).toEqual(["label"])
+    expect(blank.notebook.errors.label).toBe(
+      "@tag has no value yet. Give it a value first.",
+    )
+    expect(blank.notebook.entries).toEqual([])
+    expect(filled.notebook.errors).toEqual({})
+    expect(filled.notebook.entries.map(({ name }) => name)).toEqual([
+      "Tag",
+      "label",
+    ])
+    expect(sent).toEqual([])
+  })
+
   it("rechecks a notebook variable that depends on a global the time range change repaired", async () => {
     // Given a global time-bound list that failed earlier and a notebook expression blocked by it
     const venue = queryList(
