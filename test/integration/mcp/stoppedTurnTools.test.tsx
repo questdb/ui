@@ -217,7 +217,10 @@ const fakeTimeouts = () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 }
 
-const connectLocalAgent = async (withWorkspace = false) => {
+const connectLocalAgent = async (
+  withWorkspace = false,
+  { terminal = false } = {},
+) => {
   const Workspace = withWorkspace ? EditorProvider : React.Fragment
   sockets.length = 0
   vi.stubGlobal("WebSocket", MemorySocket)
@@ -232,18 +235,41 @@ const connectLocalAgent = async (withWorkspace = false) => {
     }),
   )
   const Probe = () => {
-    const { connect, setPermissions } = useMCPBridge()
+    const { connect, disconnect, setPermissions } = useMCPBridge()
     return (
       <>
         <Button onClick={() => connect("ws://mock.invalid", "mock-token")}>
           Connect fake bridge
         </Button>
+        <Button onClick={disconnect}>Disconnect fake bridge</Button>
         <Button
           onClick={() =>
             setPermissions({ grantSchemaAccess: true, read: true, write: true })
           }
         >
           Grant write
+        </Button>
+        <Button
+          onClick={() =>
+            setPermissions({
+              grantSchemaAccess: true,
+              read: true,
+              write: false,
+            })
+          }
+        >
+          Grant read
+        </Button>
+        <Button
+          onClick={() =>
+            setPermissions({
+              grantSchemaAccess: true,
+              read: false,
+              write: false,
+            })
+          }
+        >
+          Revoke read
         </Button>
       </>
     )
@@ -272,11 +298,14 @@ const connectLocalAgent = async (withWorkspace = false) => {
     await screen.findByRole("button", { name: "Connect fake bridge" }),
   )
   const [socket] = sockets
-  openBridge(socket)
+  openBridge(socket, { terminal })
   return socket
 }
 
-const openBridge = (socket: MemorySocket, { resumed = false } = {}) =>
+const openBridge = (
+  socket: MemorySocket,
+  { resumed = false, terminal = false } = {},
+) =>
   act(() => {
     socket.open()
     socket.receive({
@@ -285,15 +314,25 @@ const openBridge = (socket: MemorySocket, { resumed = false } = {}) =>
       sessionId: "memory-session",
       seenToolCount: 0,
       resumed,
-      agent: { id: "mock-local", label: "Mock local agent", cwd: "/tmp/mock" },
+      ...(terminal
+        ? { mcpClient: { name: "claude-code" } }
+        : {
+            agent: {
+              id: "mock-local",
+              label: "Mock local agent",
+              cwd: "/tmp/mock",
+            },
+          }),
     })
-    socket.receive({
-      v,
-      type: "agent_status",
-      state: "ready",
-      config: null,
-      error: null,
-    })
+    if (!terminal) {
+      socket.receive({
+        v,
+        type: "agent_status",
+        state: "ready",
+        config: null,
+        error: null,
+      })
+    }
   })
 
 it("keeps notebook tool calls of a stopped local-agent turn from changing the notebook", async () => {
@@ -331,7 +370,7 @@ it("keeps notebook tool calls of a stopped local-agent turn from changing the no
     })
     expect(live.value()).toBe("ORIGINAL")
 
-    // And once the agent ends the stopped turn, edits commit again
+    // And once the agent ends the stopped turn, the next turn's edits commit again
     const prompt = socket.frames.find((f) => f.type === "agent_prompt")
     act(() => {
       socket.receive({
@@ -341,6 +380,9 @@ it("keeps notebook tool calls of a stopped local-agent turn from changing the no
         turnId: prompt?.turnId,
         result: { outcome: "completed", stopReason: "cancelled", usage: null },
       })
+    })
+    startStoppableTurn(socket)
+    act(() => {
       socket.receive(toolCall("after-end", "AFTER-END"))
     })
     await act(flush)
@@ -485,7 +527,7 @@ it.each([
       expect(live.value()).toBe("ORIGINAL")
       expect(executedSql).toEqual([])
 
-      // And once the agent ends the stopped turn, edits commit again
+      // And once the agent ends the stopped turn, edits commit again in a live turn
       act(() => {
         socket.receive({
           v,
@@ -498,6 +540,9 @@ it.each([
             usage: null,
           },
         })
+      })
+      if (rejectNext) startStoppableTurn(socket)
+      act(() => {
         socket.receive(toolCall("after-end", "AFTER-END"))
       })
       await act(flush)
@@ -581,6 +626,9 @@ it.each([
         turnId: prompt?.turnId,
         result: { outcome: "completed", stopReason: "cancelled", usage: null },
       })
+    })
+    startStoppableTurn(socket)
+    act(() => {
       socket.receive(runQueryCall("delivered", "SELECT 2"))
     })
     await act(flush)
@@ -702,11 +750,12 @@ it.each([
       })
       act(() => turn.stop())
 
-      // When the agent still calls the tool, then ends the stopped turn
+      // When the agent still calls the tool, then ends the stopped turn and starts a new one
       act(() => socket.receive(callOf(name, "late")))
       await act(flush)
       const calledBeforeEnd = workspace[method].mock.calls.length
       turn.end()
+      startStoppableTurn(socket)
       act(() => socket.receive(callOf(name, "after-end")))
       await act(flush)
 
@@ -1402,9 +1451,9 @@ describe.each(bridgeTools.map(({ name }) => name))(
 )
 
 it("leaves the permission notice for the next result when the bridge cancels a call", async () => {
-  // Given the user granted write while the agent's call runs
+  // Given the user granted write while the terminal agent's call runs
   stubQueries()
-  const socket = await connectLocalAgent()
+  const socket = await connectLocalAgent(false, { terminal: true })
   await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
   // An agent working from the terminal names no conversation.
   const terminalCall = (requestId: string, sql: string) => {
@@ -1425,5 +1474,122 @@ it("leaves the permission notice for the next result when the bridge cancels a c
   expect(resultOf(socket, "cancelled")).toBeUndefined()
   expect(resultOf(socket, "delivered")?.content[0].text).toMatch(
     PERMISSIONS_NOTICE,
+  )
+})
+
+const NO_ACTIVE_TURN_CALL_RESULT = {
+  v,
+  type: "tool_result",
+  content: [
+    {
+      type: "text",
+      text: "NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran.",
+    },
+  ],
+  isError: true,
+}
+
+it("rejects chat-mode tool calls without an active turn or conversation binding without dispatching them", async () => {
+  // Given a chat-mode bridge with None permissions, zero active turns, and a workspace
+  const workspace = {
+    createNotebook: vi.fn(),
+    duplicateNotebook: vi.fn(),
+    archiveTab: vi.fn(),
+    restoreTab: vi.fn(),
+    activateTab: vi.fn(),
+    renameTab: vi.fn(),
+    deleteTab: vi.fn(() => Promise.resolve()),
+    activateNotebook: vi.fn(() => Promise.resolve(true)),
+  }
+  registerWorkspace(workspace)
+  const query = stubQueries()
+  writePermissions({ grantSchemaAccess: false, read: false, write: false })
+  try {
+    const socket = await connectLocalAgent()
+    vi.mocked(dispatchMCPTool).mockClear()
+
+    // When tool calls arrive on an unclaimed route (no conversationId) or an idle chat
+    act(() => {
+      socket.receive({
+        v,
+        type: "tool_call",
+        requestId: "unclaimed-delete",
+        name: "delete_tab",
+        arguments: { buffer_id: 77 },
+        deadlineMs: null,
+      })
+      socket.receive(callOf("delete_tab", "idle-delete", { buffer_id: 77 }))
+    })
+    await act(flush)
+
+    // Then both fail closed without dispatching or mutating the workspace
+    expect(resultOf(socket, "unclaimed-delete")).toEqual({
+      ...NO_ACTIVE_TURN_CALL_RESULT,
+      requestId: "unclaimed-delete",
+    })
+    expect(resultOf(socket, "idle-delete")).toEqual({
+      ...NO_ACTIVE_TURN_CALL_RESULT,
+      requestId: "idle-delete",
+    })
+    expect(dispatchMCPTool).not.toHaveBeenCalled()
+    expect(workspace.deleteTab).not.toHaveBeenCalled()
+
+    // And an unclaimed-route query during a restricted turn cannot bypass limitToTurn
+    startStoppableTurn(socket)
+    await userEvent.click(screen.getByRole("button", { name: "Grant write" }))
+    act(() => {
+      socket.receive({
+        v,
+        type: "tool_call",
+        requestId: "unclaimed-query",
+        name: "run_query",
+        arguments: { sql: "SELECT 1", limit: null },
+        deadlineMs: null,
+      })
+    })
+    await act(flush)
+    expect(resultOf(socket, "unclaimed-query")).toEqual({
+      ...NO_ACTIVE_TURN_CALL_RESULT,
+      requestId: "unclaimed-query",
+    })
+    expect(query).not.toHaveBeenCalled()
+  } finally {
+    unregisterWorkspace()
+  }
+})
+
+it("resets the permission-change notice baseline on disconnect and new connection", async () => {
+  // Given a terminal bridge paired with Read that already executed a call
+  stubQueries()
+  writePermissions({ grantSchemaAccess: true, read: true, write: false })
+  const first = await connectLocalAgent(false, { terminal: true })
+  const terminalQuery = (requestId: string, sql: string) => {
+    const { conversationId: _, ...call } = runQueryCall(requestId, sql)
+    return call
+  }
+  act(() => first.receive(terminalQuery("first-call", "SELECT 1")))
+  await act(flush)
+  expect(resultOf(first, "first-call")?.isError).toBe(false)
+
+  // When the user disconnects, lowers permissions to Schema-only, connects a new
+  // bridge (whose hello announces read=false), and restores Read before its first call
+  await userEvent.click(
+    screen.getByRole("button", { name: "Disconnect fake bridge" }),
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Revoke read" }))
+  await userEvent.click(
+    screen.getByRole("button", { name: "Connect fake bridge" }),
+  )
+  const second = sockets.at(-1)!
+  openBridge(second, { terminal: true })
+  await userEvent.click(screen.getByRole("button", { name: "Grant read" }))
+
+  act(() => second.receive(terminalQuery("reconnected-call", "SELECT 2")))
+  await act(flush)
+
+  // Then the new connection sees the permission change from its own hello baseline
+  expect(resultOf(second, "reconnected-call")?.isError).toBe(false)
+  expect(resultOf(second, "reconnected-call")?.content[0].text).toMatch(
+    /^\[Permissions updated since last call: read=true, write=false\./,
   )
 })

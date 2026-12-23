@@ -163,6 +163,10 @@ const CONSENT_SUCCESS_AUTOCLOSE_MS = 3_000
 const STOPPED_TURN_CALL_RESULT =
   "CANCELLED: the user stopped this turn, so the call did not run."
 
+// The answer to a chat-mode tool call with no active turn or conversation binding.
+const NO_ACTIVE_TURN_CALL_RESULT =
+  "NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran."
+
 export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -184,10 +188,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const permissionsRef = useRef<Permissions>(permissions)
   const getPermissions = useCallback(() => permissionsRef.current, [])
   // An agent learns of a permission change from the next tool result sent
-  // that sees it.
-  const [permissionsNotice] = useState(() =>
-    createPermissionsNoticeState(permissions),
-  )
+  // that sees it. Reset on disconnect and on every new bridge connection so a
+  // prior connection's baseline never suppresses notices on a fresh handshake.
+  const permissionsNoticeRef = useRef(createPermissionsNoticeState(permissions))
   const [retryAttempt, setRetryAttempt] = useState(0)
   const [pendingConsent, setPendingConsent] = useState<{
     url: string
@@ -284,6 +287,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!url || !token) return
     digestRef.current = createUserActionDigestState()
     freshnessRef.current.reset()
+    permissionsNoticeRef.current = createPermissionsNoticeState(
+      permissionsRef.current,
+    )
     const client = new MCPBridgeClient({
       url,
       token,
@@ -301,9 +307,11 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setVersionMismatch(m),
     )
     let editAuthor: string | undefined
+    let isChatMode = false
     let connection = 0
     const offHelloAck = client.on("helloAck", (ack) => {
       connection += 1
+      isChatMode = Boolean(ack.agent)
       setLastError(null)
       const name = ack.mcpClient?.name
       const clientName =
@@ -333,10 +341,12 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const startedAt = Date.now()
       const requestConnection = connection
       const { conversationId } = call
+      const channel = getLocalAgentChannel()
+      const inChatMode = isChatMode || Boolean(channel?.isAttachedTo(client))
       const turn =
         conversationId === undefined
           ? undefined
-          : getLocalAgentChannel()?.captureToolRequest(client, conversationId)
+          : channel?.captureToolRequest(client, conversationId)
       // A stopped turn's call never runs: a tool that ignores the aborted
       // signal would still act, and what it reads would count as told.
       if (turn?.stopped) {
@@ -351,6 +361,25 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           void trackEvent(toolEvent, {
             ...notebookTelemetry,
             outcome: "aborted",
+            durationMs: Date.now() - startedAt,
+          })
+        }
+        return
+      }
+      // In chat mode, fail closed on any tool call without a live turn or
+      // conversation binding so Stop and per-turn permission ceilings always hold.
+      if (inChatMode && !turn) {
+        void client.sendToolResult({
+          v: EXPECTED_MCP_VERSION,
+          type: "tool_result",
+          requestId: call.requestId,
+          content: [{ type: "text", text: NO_ACTIVE_TURN_CALL_RESULT }],
+          isError: true,
+        })
+        if (toolEvent) {
+          void trackEvent(toolEvent, {
+            ...notebookTelemetry,
+            outcome: "denied",
             durationMs: Date.now() - startedAt,
           })
         }
@@ -428,7 +457,10 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           signal: aborter.signal,
         },
         {
-          permissionsNotice: permissionsNotice.of(conversationId, limitToTurn),
+          permissionsNotice: permissionsNoticeRef.current.of(
+            conversationId,
+            limitToTurn,
+          ),
           userActions,
           isOriginalConnection: () => connection === requestConnection,
         },
@@ -556,7 +588,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     connectAttempt,
     attachLocalAgent,
     agentFreshnessFor,
-    permissionsNotice,
     captureUserActionDigest,
   ])
 
@@ -612,6 +643,9 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
     setVersionMismatch(null)
     digestRef.current = createUserActionDigestState()
     freshnessRef.current.reset()
+    permissionsNoticeRef.current = createPermissionsNoticeState(
+      permissionsRef.current,
+    )
   }, [])
 
   useEffect(() => {

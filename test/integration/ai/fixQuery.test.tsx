@@ -99,8 +99,8 @@ const ConnectBridge = () => {
   )
 }
 
-// The chat, with a connected agent selected, ready to answer.
-const openChatWithAgent = async () => {
+// The chat, with a connected agent (or terminal MCP client) ready.
+const openChatWithAgent = async ({ terminal = false } = {}) => {
   const original = window.WebSocket
   installFakeWebSocket(window)
   const transport = window.WebSocket
@@ -124,16 +124,20 @@ const openChatWithAgent = async () => {
     expect(win.__mcpFakeWS.framesOfType("hello")).toHaveLength(1),
   )
   act(() => {
-    win.__mcpFakeWS.helloAck({
-      agent: { id: "mock-local", label: "Mock local agent", cwd: "/tmp" },
-    })
-    win.__mcpFakeWS.receive({
-      v,
-      type: "agent_status",
-      state: "ready",
-      config: null,
-      error: null,
-    })
+    if (terminal) {
+      win.__mcpFakeWS.helloAck({ mcpClient: { name: "claude-code" } })
+    } else {
+      win.__mcpFakeWS.helloAck({
+        agent: { id: "mock-local", label: "Mock local agent", cwd: "/tmp" },
+      })
+      win.__mcpFakeWS.receive({
+        v,
+        type: "agent_status",
+        state: "ready",
+        config: null,
+        error: null,
+      })
+    }
   })
   await openChat()
 }
@@ -227,13 +231,32 @@ it("shows an agent's Fix query answer as a change to accept or reject", async ()
 })
 
 it.each([
-  ["from the terminal, naming no chat", undefined],
-  ["naming a chat with no answer running", "chat-without-answer"],
+  {
+    label: "from the terminal, naming no chat",
+    terminal: true,
+    conversationId: undefined,
+    expected:
+      /^suggest_query works only during an AI Assistant chat answer; nothing was shown to the user\./,
+  },
+  {
+    label: "in chat mode, naming no chat",
+    terminal: false,
+    conversationId: undefined,
+    expected:
+      /^NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran\./,
+  },
+  {
+    label: "in chat mode, naming a chat with no answer running",
+    terminal: false,
+    conversationId: "chat-without-answer",
+    expected:
+      /^NO_ACTIVE_TURN: tool calls in agent chat require an active turn; nothing ran\./,
+  },
 ])(
-  "tells an agent that its suggest_query %s showed nothing",
-  async (_, conversationId) => {
-    // Given a connected agent, with no chat answer running
-    await openChatWithAgent()
+  "tells an agent that its suggest_query $label showed nothing",
+  async ({ terminal, conversationId, expected }) => {
+    // Given a connected bridge, with no chat answer running
+    await openChatWithAgent({ terminal })
 
     // When the agent suggests a query
     act(() =>
@@ -253,9 +276,7 @@ it.each([
       expect(win.__mcpFakeWS.framesOfType("tool_result")).toHaveLength(1),
     )
     expect(toolResult()).toMatchObject({ requestId: "suggest", isError: true })
-    expect(toolResult().content[0].text).toMatch(
-      /^suggest_query works only during an AI Assistant chat answer; nothing was shown to the user\./,
-    )
+    expect(toolResult().content[0].text).toMatch(expected)
     expect(queryByHook("inline-diff-container")).not.toBeInTheDocument()
   },
 )
