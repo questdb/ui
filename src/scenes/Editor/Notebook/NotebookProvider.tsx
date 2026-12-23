@@ -99,7 +99,11 @@ import {
   discardCellResult,
   releaseCellResultPatch,
 } from "./cellSizing"
-import { runCancelReasonOf, type RunCancelReason } from "./runCancellation"
+import {
+  runCancellationOf,
+  runCancelReasonOf,
+  type RunCancelReason,
+} from "./runCancellation"
 import { requestCellRun } from "./requestCellRun"
 import {
   snapshotResultsMatchQueries,
@@ -854,6 +858,7 @@ export const NotebookProvider: React.FC<{
   }, [bufferId, cellsRef])
 
   const execution = useCellExecution({
+    loadMissingLists: (sql) => loadMissingLists(requiredNames(sql)),
     captureExecution: captureVariableExecution,
     bufferId,
     cellsRef,
@@ -1361,7 +1366,12 @@ export const NotebookProvider: React.FC<{
           gate,
           fromEdit,
         )
-        if (outcome.sessionEndedError) return outcome
+        if (
+          outcome.sessionEndedError ||
+          outcome.notStarted ||
+          outcome.superseded
+        )
+          return outcome
         if (outcome.result) {
           cellRefreshEngineRef.current?.noteCellRan(cellId)
         }
@@ -1475,7 +1485,18 @@ export const NotebookProvider: React.FC<{
                 reject(error)
               })
             },
-            onDismiss: () => finish({ ok: false, superseded: false }, true),
+            onDismiss: () =>
+              finish(
+                {
+                  ok: false,
+                  superseded: false,
+                  ...(signal?.aborted && {
+                    notStarted: true,
+                    cancelled: runCancellationOf(signal),
+                  }),
+                },
+                true,
+              ),
             queryKey,
             scopeKey,
           },
@@ -1799,7 +1820,6 @@ export const NotebookProvider: React.FC<{
     readDocument,
     readRefreshState: () => cellRefreshEngine.readRefreshState(),
     readDeclareEntries: getCellDeclareEntries,
-    loadMissingLists: (sql) => loadMissingLists(requiredNames(sql)),
     readResultStatus: (cellId) => resultHydration.statusOf(cellId),
     noteResultMissing,
     flushChartSnapshots: () => cellRefreshEngine.flushPendingSnapshots(),

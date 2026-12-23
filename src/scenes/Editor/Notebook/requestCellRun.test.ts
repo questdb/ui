@@ -137,7 +137,10 @@ describe("requestCellRun", () => {
     },
   )
 
-  it.each(RUN_KINDS.filter(({ whileRunning }) => whileRunning === "leaves"))(
+  it.each([
+    ...RUN_KINDS.filter(({ whileRunning }) => whileRunning === "leaves"),
+    { run: "an already cancelled request", signal: AbortSignal.abort() },
+  ])(
     "leaves a cell whose user's run waits for the user's answer to $run",
     (kind) => {
       // Given a cell whose run is in flight, and the user's new run of it
@@ -153,10 +156,10 @@ describe("requestCellRun", () => {
       })
       const usersRun = requestNewRun(questExecution, {})
 
-      // When the console's automatic run of it is requested
+      // When another request arrives
       const { execute, onDismiss } = requestNewRun(questExecution, kind)
 
-      // Then the automatic run is dropped, and the run in flight and the
+      // Then the request is dropped, and the run in flight and the
       // user's question are left as they were
       expect(onDismiss).toHaveBeenCalledOnce()
       expect(execute).not.toHaveBeenCalled()

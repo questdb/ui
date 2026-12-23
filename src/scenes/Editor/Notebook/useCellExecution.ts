@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { MutableRefObject } from "react"
-import type { CapturedExecution } from "./variables/captureExecution"
+import {
+  untilReadyOrAborted,
+  type CapturedExecution,
+} from "./variables/captureExecution"
 import type {
   CellResult,
   NotebookCell,
@@ -174,6 +177,7 @@ export const launchStatement = async (
 }
 
 type Options = {
+  loadMissingLists?: (sql: string) => Promise<void>
   captureExecution: (
     cellId: string,
     sql: string,
@@ -197,6 +201,7 @@ type Options = {
 }
 
 export const useCellExecution = ({
+  loadMissingLists,
   captureExecution,
   bufferId,
   cellsRef,
@@ -764,7 +769,22 @@ export const useCellExecution = ({
           : "first-other"
         : "refresh"
       const claim = claimBarrier(cellId, externalSignal, presentation)
+      // Both list preparation and validation can outlive the cell, the SQL
+      // the agent read, or the run itself. Check before each submission.
+      const interruption = (): CellRunOutcome | undefined => {
+        if (claim.signal.aborted || externalSignal?.aborted)
+          return {
+            ...notRun,
+            notStarted: true,
+            cancelled: runCancellationOf(claim.signal),
+          }
+        const live = cellsRef.current.find((c) => c.id === cellId)
+        if (!live || live.type === "markdown") return notRun
+        if (expectFullValue && live.value !== valueAtRunStart)
+          return { ...notRun, cellChanged: true, notStarted: true }
+      }
       const bail = (outcome: CellRunOutcome): CellRunOutcome => {
+        claim.release()
         publishRunningCell(cellId)
         return outcome
       }
@@ -774,7 +794,16 @@ export const useCellExecution = ({
       let barrier: RunBarrierOutcome
       let captured: CapturedExecution
       try {
+        // An explicit agent run retries failed lists. The list is shared,
+        // but waiting for it belongs to this run, just like validation.
+        if (gate?.kind === "explicit" && loadMissingLists)
+          await untilReadyOrAborted(
+            () => loadMissingLists(queryText),
+            claim.signal,
+          )
         captured = await captureExecution(cellId, queryText, claim.signal)
+        const beforeValidation = interruption()
+        if (beforeValidation) return bail(beforeValidation)
         barrier = await resolveRunBarrier(
           queryText,
           queries.length,
@@ -786,31 +815,15 @@ export const useCellExecution = ({
             ),
         )
       } catch (error) {
-        // Released here, not in a finally: a second release could drop a
-        // newer claim's entry.
+        const stopped = interruption()
+        if (stopped) return bail(stopped)
         claim.release()
-        if (claim.signal.aborted || externalSignal?.aborted) {
-          return bail({
-            ...notRun,
-            notStarted: true,
-            cancelled: runCancellationOf(claim.signal),
-          })
-        }
         publishRunningCell(cellId)
         throw error
       }
-      claim.release()
 
-      // Re-check the claim after the barrier await: a cancel, delete, or
-      // mode change that landed during validation would otherwise launch —
-      // and commit — the run.
-      if (claim.signal.aborted || externalSignal?.aborted) {
-        return bail({
-          ...notRun,
-          notStarted: true,
-          cancelled: runCancellationOf(claim.signal),
-        })
-      }
+      const beforeLaunch = interruption()
+      if (beforeLaunch) return bail(beforeLaunch)
       if (barrier.action === "denied") {
         return bail({
           ok: false,
@@ -822,11 +835,9 @@ export const useCellExecution = ({
       if (barrier.action === "skipped") {
         return bail({ ok: false, superseded: false, skipped: barrier.reason })
       }
+      // The request takes over the running window synchronously.
+      claim.release()
       const classified = barrier.classified
-      const liveAfterBarrier = cellsRef.current.find((c) => c.id === cellId)
-      if (!liveAfterBarrier || liveAfterBarrier.type === "markdown") {
-        return bail(notRun)
-      }
 
       if (classified && !hasWriteStatement(classified)) {
         return runParallel(
@@ -939,6 +950,7 @@ export const useCellExecution = ({
     },
     [
       cellsRef,
+      loadMissingLists,
       captureExecution,
       updateCell,
       runScript,
