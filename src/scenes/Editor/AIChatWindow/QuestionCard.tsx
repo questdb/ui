@@ -476,7 +476,11 @@ const QuestionForm = ({
       event.stopPropagation()
       if (isImeKeyEvent(event)) return
       event.preventDefault()
-      if (field.kind === "text") return skip()
+      if (field.kind === "text") {
+        // Skipping would lose what the user typed.
+        if (!answerValues(answers, field.id)[0]) skip()
+        return
+      }
       clearCustomDraft(field.id)
       setEditing(false)
       questionTextRef.current?.focus()
