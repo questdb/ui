@@ -39,6 +39,32 @@ describe("listsAffectedByChange", () => {
     expect(affected.map((l) => l.name)).toEqual(["pair", "side"])
   })
 
+  it("follows the current expression without refetching its unchanged source or inactive alternatives", () => {
+    // Given
+    const choice: ListVariable = {
+      ...list("choice", "SELECT 4"),
+      selected: [{ value: "@rate", label: "rate" }],
+    }
+    const downstream = list("prices", "SELECT @choice AS price")
+    const alternative: ListVariable = {
+      ...choice,
+      source: { type: "custom", entries: "@rate, 4" },
+      selected: [{ value: "4", label: "Four" }],
+    }
+
+    // When
+    const picked = listsAffectedByChange([choice, downstream], ["rate"], [])
+    const unpicked = listsAffectedByChange(
+      [alternative, downstream],
+      ["rate"],
+      [],
+    )
+
+    // Then
+    expect(picked).toEqual([downstream])
+    expect(unpicked).toEqual([])
+  })
+
   it("follows the chain through a fixed variable that references a changed name", () => {
     // Given
     const variables: NotebookVariable[] = [

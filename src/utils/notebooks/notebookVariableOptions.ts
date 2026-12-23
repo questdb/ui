@@ -67,6 +67,7 @@ type Fetcher = {
   signal: AbortSignal
   force: Set<string>
   validateAll: boolean
+  partial?: boolean
   previousErrors?: (owner: string) => VariableFailures
   validateSql?: (sql: string) => Promise<ValidateQueryResult>
   onStep?: (step: VariableStep) => void
@@ -80,6 +81,7 @@ const prepareScope = async (
     signal,
     force,
     validateAll,
+    partial,
     previousErrors,
     onStep,
     validateSql,
@@ -124,6 +126,7 @@ const prepareScope = async (
     signal,
     onStep,
     validateAll,
+    partial,
     validateSql,
   })
 }
@@ -230,7 +233,6 @@ const resolveDeclareEntries = async (
   bufferId: number,
   settings: NotebookSettings,
   globals: StoredGlobals,
-  partial = false,
 ): Promise<HeadlessDeclareEntries> => {
   const prepared = await prepareNotebookVariables(
     fetcher,
@@ -246,7 +248,7 @@ const resolveDeclareEntries = async (
       globals.revision,
       () => Promise.resolve(),
       fetcher.signal,
-      partial,
+      fetcher.partial,
     ),
   ).catch((error) => {
     if (!(error instanceof GlobalsChangedError)) throw error
@@ -281,11 +283,11 @@ export const resolveHeadlessDeclareEntries = (args: {
       signal: args.signal,
       force: new Set(),
       validateAll: true,
+      partial: names !== null,
     },
     args.bufferId,
     { ...settings, variables: used(locals) },
     { ...globals, variables: used(globals.variables) },
-    names !== null,
   )
 }
 

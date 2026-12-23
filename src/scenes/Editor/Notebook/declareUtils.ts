@@ -1,5 +1,5 @@
 import { tokenize } from "@questdb/sql-parser"
-import type { DeclareEntry, NotebookVariable } from "../../../store/notebook"
+import type { DeclareEntry } from "../../../store/notebook"
 import type { Client } from "../../../utils/questdb/client"
 import { maskParserBlockComments } from "../../../utils/parserSql"
 
@@ -8,10 +8,11 @@ import { isValidVariableName, sameVariableName } from "./variableName"
 import {
   findVariableReferences,
   referencedDeclareEntries,
-  variableReferences,
+  resolveStatementBindings,
 } from "./variables/references"
 
 export { isValidVariableName }
+export { affectedVariables } from "./variables/variableChanges"
 
 export const findVariable = <T extends { name: string }>(
   variables: readonly T[] | undefined,
@@ -29,26 +30,6 @@ export const usesVariables = (
   sql: string,
   names: ReadonlySet<string>,
 ): boolean => [...findVariableReferences(sql)].some((name) => names.has(name))
-
-/** Includes values derived (transitively) from the changed variables. */
-export const affectedVariables = (
-  changed: readonly string[],
-  variables: readonly NotebookVariable[] | undefined,
-): ReadonlySet<string> => {
-  const dependents = new Map<string, string[]>()
-  for (const variable of variables ?? []) {
-    for (const dependency of variableReferences(variable)) {
-      const names = dependents.get(dependency) ?? []
-      names.push(variable.name.toLowerCase())
-      dependents.set(dependency, names)
-    }
-  }
-  const affected = new Set(changed.map((name) => name.toLowerCase()))
-  // Set iteration visits names added along the way and terminates on cycles.
-  for (const name of affected)
-    for (const dependent of dependents.get(name) ?? []) affected.add(dependent)
-  return affected
-}
 
 export const renderDeclareBlock = (variables: DeclareEntry[]): string => {
   const valid = variables.filter(({ name }) => isValidVariableName(name))
@@ -81,19 +62,11 @@ const bindingFromVariables = (
   sql: string,
   variables: readonly DeclareEntry[],
 ): string => {
-  const needed = findVariableReferences(sql)
-  const reads: Array<[string, string | null]> = []
-  // Each assignment reads earlier globals, even when a later declaration
-  // replaces one of its dependencies.
-  for (let i = variables.length - 1; needed.size && i >= 0; i--) {
-    const { name, value } = variables[i]
-    const key = name.toLowerCase()
-    if (!needed.delete(key)) continue
-    reads.push([key, value.trim()])
-    for (const dependency of findVariableReferences(value))
-      needed.add(dependency)
-  }
-  for (const missing of needed) reads.push([missing, null])
+  const { entries, missing } = resolveStatementBindings(sql, variables)
+  const reads: Array<[string, string | null]> = entries.map(
+    ({ name, value }) => [name.toLowerCase(), value.trim()],
+  )
+  for (const name of missing) reads.push([name, null])
   return JSON.stringify(reads.sort(([a], [b]) => a.localeCompare(b)))
 }
 

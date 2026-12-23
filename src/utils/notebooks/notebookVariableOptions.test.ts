@@ -77,6 +77,35 @@ describe("resolveHeadlessDeclareEntries", () => {
     await db.notebook_options.clear()
   })
 
+  it("prepares a retained pick's global input without waiting for unselected options", async () => {
+    // Given
+    const { quest, sent } = makeQuest([symbolRows(["LSE"])])
+    const available = queryList("available", "SELECT venue FROM other")
+    const current = queryList("current", "SELECT venue FROM trades")
+    const pick: ListVariable = {
+      ...queryList("pick", ""),
+      source: { type: "custom", entries: "@available" },
+      selected: [{ value: "@current", label: "Current" }],
+    }
+
+    // When
+    const { entries } = await resolveHeadlessDeclareEntries({
+      bufferId: BUFFER_ID,
+      quest,
+      settings: { variables: [pick] },
+      globals: { variables: [available, current], revision: 0 },
+      signal: new AbortController().signal,
+      sql: "SELECT @pick",
+    })
+
+    // Then
+    expect(sent).toEqual(["SELECT venue FROM trades"])
+    expect(entries).toEqual([
+      { name: "current", value: "'LSE'" },
+      { name: "pick", value: "@current" },
+    ])
+  })
+
   it("declares stored values without running the option query", async () => {
     // Given
     await saveStoredOptions({

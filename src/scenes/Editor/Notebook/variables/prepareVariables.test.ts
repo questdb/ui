@@ -9,6 +9,7 @@ import type { Client } from "../../../../utils/questdb/client"
 import { expressions } from "../../../../test/variables"
 import { blockingErrors, prepareVariables } from "./prepareVariables"
 import { queryPrecheck } from "./queryChecks"
+import { buildDeclareEntries } from "./declareEntries"
 
 const list = (name: string, query: string): ListVariable => ({
   name,
@@ -93,6 +94,100 @@ describe("prepareVariables", () => {
       ])
     },
   )
+
+  it.each(["notebook", "global"])(
+    "refetches through a retained %s selection without refreshing unrelated lists",
+    async (scope) => {
+      // Given a selection kept when its option was removed, and cached results for rate=2
+      const inputs: NotebookVariable[] = [
+        { kind: "text", name: "rate", value: "3" },
+        {
+          ...list("choice", ""),
+          source: { type: "custom", entries: "4,5,6" },
+          selected: [{ value: "@rate", label: "rate" }],
+        },
+      ]
+      const query = "SELECT @choice AS n"
+      const lists = [
+        list("downstream", query),
+        list("other", "DECLARE @rate := 2 SELECT @rate"),
+      ]
+      const cached = {
+        options: [{ value: "2", label: "2" }],
+        columns: ["n"],
+        truncated: false,
+        warnings: [],
+        fetchedAt: 1,
+      }
+      const quest = client([rows(3)])
+
+      // When
+      const prepared = await prepareVariables({
+        quest: quest as unknown as Client,
+        settings: {
+          variables: scope === "notebook" ? [...inputs, ...lists] : lists,
+        },
+        prefixEntries:
+          scope === "global" ? buildDeclareEntries({ variables: inputs }) : [],
+        options: { downstream: cached, other: cached },
+        errors: {},
+        changed: ["RATE"],
+        refresh: [],
+        signal: new AbortController().signal,
+      })
+
+      // Then
+      expect(prepared.errors).toEqual({})
+      expect(
+        quest.queryRaw.mock.calls.map(([sql, options]) => [
+          sql,
+          options?.variables,
+        ]),
+      ).toEqual([[query, "@rate := 3\n, @choice := @rate"]])
+      expect(prepared.entries).toEqual([
+        { name: "rate", value: "3" },
+        { name: "choice", value: "@rate" },
+        { name: "downstream", value: "3" },
+        { name: "other", value: "2" },
+      ])
+    },
+  )
+
+  it("rechecks a waiting definition and its dependents when an unselected choice gets its value", async () => {
+    // Given
+    const choice: ListVariable = {
+      ...list("choice", ""),
+      source: { type: "custom", entries: "@rate, 4" },
+      selected: [{ value: "4", label: "Four" }],
+    }
+    const prepare = (value: string, errors = {}) =>
+      prepareVariables({
+        quest: client([rows(4)]) as unknown as Client,
+        settings: {
+          variables: [
+            { name: "rate", kind: "text", value },
+            choice,
+            list("prices", "SELECT @choice"),
+          ],
+        },
+        prefixEntries: [],
+        options: {},
+        errors,
+        changed: ["rate"],
+        refresh: [],
+        validateAll: value === "",
+        signal: new AbortController().signal,
+      })
+    const waiting = await prepare("")
+    expect(waiting.waiting).toEqual(["choice", "prices"])
+
+    // When
+    const ready = await prepare("3", waiting.errors)
+
+    // Then
+    expect(ready.errors).toEqual({})
+    expect(ready.entries.at(-1)).toEqual({ name: "prices", value: "4" })
+  })
 
   it("fetches a changed chain in order using fresh values and leaves unrelated lists alone", async () => {
     // Given

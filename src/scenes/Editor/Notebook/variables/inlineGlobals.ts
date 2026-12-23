@@ -3,7 +3,11 @@ import type {
   NotebookViewState,
 } from "../../../../store/notebook"
 import { normalizeVariables } from "./normalizeVariables"
-import { findVariableReferences, variableReferences } from "./references"
+import {
+  findVariableReferences,
+  resolveBindings,
+  variableReferences,
+} from "./references"
 
 export const referencedGlobals = (
   view: NotebookViewState,
@@ -16,19 +20,13 @@ export const referencedGlobals = (
     for (const name of names) wanted.add(name)
   }
   for (const cell of view.cells) {
-    if (cell.type !== "markdown") collect(findVariableReferences(cell.value))
+    if (cell.type === "markdown") continue
+    collect(findVariableReferences(cell.value))
+    const target = cell.interactions?.click?.variable
+    if (typeof target === "string") wanted.add(target.toLowerCase())
   }
   for (const variable of local) collect(variableReferences(variable))
-  const included: NotebookVariable[] = []
-  for (let index = globals.length - 1; index >= 0; index -= 1) {
-    const global = globals[index]
-    if (!wanted.has(global.name.toLowerCase())) {
-      continue
-    }
-    included.unshift(global)
-    collect(variableReferences(global))
-  }
-  return included
+  return resolveBindings(wanted, globals, variableReferences).entries
 }
 
 export type ExportedNotebookViewState = NotebookViewState & {

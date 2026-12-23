@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { NotebookVariable } from "../../../../store/notebook"
 import { queryPrecheck, variablePrecheck } from "./queryChecks"
+import { createListVariable } from "./variableDrafts"
 
 const context = { declaredAbove: ["exchange"], hasTimeRange: true }
 
@@ -42,6 +43,30 @@ describe("queryPrecheck", () => {
 })
 
 describe("variablePrecheck", () => {
+  it("checks retained picks separately from the option query's local names", () => {
+    // Given
+    const list: NotebookVariable = {
+      ...createListVariable("venues"),
+      source: {
+        type: "query",
+        query: "DECLARE @retained := 'NYSE' SELECT @retained",
+      },
+      selected: [{ value: "@retained", label: "LSE" }],
+    }
+
+    // When
+    const problem = variablePrecheck(list, {
+      ...context,
+      definedAbove: ["retained"],
+    })
+
+    // Then
+    expect(problem).toEqual({
+      message: "@retained has no value yet. Give it a value first.",
+      waits: true,
+    })
+  })
+
   it("rejects an expression that references a variable declared below it", () => {
     // Given
     const variable: NotebookVariable = {

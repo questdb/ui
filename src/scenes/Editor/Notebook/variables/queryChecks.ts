@@ -54,8 +54,8 @@ export const queryPrecheck = (
 export const variablePrecheck = (
   variable: NotebookVariable,
   context: Context,
-): VariableProblem | null =>
-  referencePrecheck(variableReferences(variable), context)
+  references = variableReferences(variable),
+): VariableProblem | null => referencePrecheck(references, context)
 
 const SQL_LITERAL =
   /^(?:'(?:[^']|'')*'|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false|null)$/i

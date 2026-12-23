@@ -38,11 +38,11 @@ const listValue = (
   variable: ListVariable,
   listOptions: ListOptionsByName,
 ): string | null => {
-  const state = listOptionsFor(variable, listOptions)
   if (variable.selected === "all") {
     if (variable.all.mode === "custom") {
       return variable.all.value.trim() === "" ? null : variable.all.value
     }
+    const state = listOptionsFor(variable, listOptions)
     if (!state || state.options.length === 0) return null
     return renderValues(state.options.map((option) => option.value))
   }
@@ -84,9 +84,6 @@ export const variableToDeclareEntry = (
 ): DeclareEntry | null => {
   switch (variable.kind) {
     case "expression":
-      return variable.value.trim() === ""
-        ? null
-        : { name: variable.name, value: variable.value }
     case "text":
       return variable.value.trim() === ""
         ? null

@@ -23,11 +23,8 @@ import {
   type PrefetchedVariableOptions,
   type VariableValuesEntry,
 } from "./options/fetchVariableOptions"
-import {
-  referencedDeclareEntries,
-  referencesAny,
-  variableReferences,
-} from "./references"
+import { referencedDeclareEntries, variableReferences } from "./references"
+import { resolveVariableChanges } from "./variableChanges"
 import {
   isLiteralListSelection,
   variablePrecheck,
@@ -70,6 +67,9 @@ export type PrepareVariablesArgs = {
   refresh: string[]
   signal: AbortSignal
   validateAll?: boolean
+  // Only the inputs for the statement being run were loaded. Other choices
+  // are checked with the whole definition, not on a partial read.
+  partial?: boolean
   validateEntries?: boolean
   prefixErrors?: VariableErrors
   prefixWaiting?: string[]
@@ -122,6 +122,7 @@ export const prepareVariables = async ({
   prefixErrors = {},
   prefixWaiting = [],
   validateAll = false,
+  partial = false,
   validateEntries = true,
   validateSql,
   onStep,
@@ -137,10 +138,15 @@ export const prepareVariables = async ({
   const waiting = new Set(prefixWaiting.map((name) => name.toLowerCase()))
   const waitingHere: string[] = []
   const report: VariableValuesEntry[] = []
-  const affected = new Set(
-    [...changed, ...refresh].map((name) => name.toLowerCase()),
+  const { plan, affected } = resolveVariableChanges(
+    variables,
+    changed,
+    refresh,
+    prefixEntries,
   )
-  const refreshNames = new Set(refresh.map((name) => name.toLowerCase()))
+  // A definition can be waiting for an unselected alternative. Recheck it
+  // and its dependents without forcing a fetch for an unchanged binding.
+  const checking = new Set(affected)
   const entries = [
     ...(settings.timeRange
       ? timeRangeToDeclareEntries(settings.timeRange)
@@ -157,18 +163,19 @@ export const prepareVariables = async ({
     validateSql ??
     (quest ? (sql: string) => quest.validateQuery(sql, signal) : undefined)
 
-  for (const [index, variable] of variables.entries()) {
+  for (const [index, step] of plan.entries()) {
     requireNotAborted(signal)
+    const { variable, inputs, refreshQuery } = step
     const { name } = variable
-    const references = variableReferences(variable)
-    const dependencyChanged = [...references].some((ref) => affected.has(ref))
-    const needsCheck = affected.has(name.toLowerCase()) || dependencyChanged
+    const references = partial
+      ? inputs.required
+      : variableReferences(variable, inputs)
+    const dependencyChanged = [...references].some((ref) => checking.has(ref))
+    if (dependencyChanged) checking.add(name.toLowerCase())
+    const needsCheck = checking.has(name.toLowerCase())
     const needsFetch =
       isQueryList(variable) &&
-      (refreshNames.has(name.toLowerCase()) ||
-        !previousOptions[name] ||
-        previousStale.includes(name) ||
-        referencesAny(variable.source.query, affected))
+      (refreshQuery || !previousOptions[name] || previousStale.includes(name))
     const usesAllQueryOptions =
       isQueryList(variable) &&
       variable.selected === "all" &&
@@ -177,12 +184,10 @@ export const prepareVariables = async ({
       isQueryList(variable) &&
       variable.selected !== "all" &&
       needsCheck &&
-      !refreshNames.has(name.toLowerCase()) &&
       !dependencyChanged &&
       !previousErrors[name] &&
       !needsFetch &&
       isLiteralListSelection(variable.selected)
-    if (needsCheck) affected.add(name.toLowerCase())
     const found = draftProblem(drafts, index)
     // A variable from before the names were reserved works until the notebook
     // gets a time range, which then declares the name.
@@ -215,11 +220,17 @@ export const prepareVariables = async ({
       const declaredAbove = entries.map((entry) => entry.name)
       problem = draft
         ? failure(PROBLEM_MESSAGES[draft])
-        : variablePrecheck(variable, {
-            declaredAbove,
-            definedAbove: variables.slice(0, index).map((above) => above.name),
-            hasTimeRange: settings.timeRange !== undefined,
-          })
+        : variablePrecheck(
+            variable,
+            {
+              declaredAbove,
+              definedAbove: variables
+                .slice(0, index)
+                .map((above) => above.name),
+              hasTimeRange: settings.timeRange !== undefined,
+            },
+            references,
+          )
       if (
         problem?.waits &&
         isQueryList(variable) &&

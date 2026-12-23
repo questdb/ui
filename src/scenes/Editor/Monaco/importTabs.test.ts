@@ -1,4 +1,9 @@
 import { describe, it, expect, vi } from "vitest"
+import { expressions } from "../../../test/variables"
+import { variablesParameterFor } from "../Notebook/declareUtils"
+import { buildDeclareEntries } from "../Notebook/variables/declareEntries"
+import { inlineReferencedGlobals } from "../Notebook/variables/inlineGlobals"
+import { createListVariable } from "../Notebook/variables/variableDrafts"
 import {
   MAX_CELL_NAME_LENGTH,
   MAX_NOTEBOOK_CELLS,
@@ -2506,6 +2511,77 @@ describe("deduplication", () => {
         }),
       )
     })
+  })
+})
+
+describe("notebook variable round trip", () => {
+  it("keeps a global Textbox used only by a click, not the column or a SQL-local name", () => {
+    // Given
+    const venue = {
+      name: "Venue",
+      kind: "text" as const,
+      value: "'LSE'",
+      valueAuthored: true as const,
+    }
+    const click = { variable: "venue", column: "market" }
+    const cell = {
+      id: "a",
+      position: 0,
+      value: "DECLARE @local := 'NYSE' SELECT @local AS market",
+      interactions: { click },
+    }
+
+    // When
+    const notebookViewState = inlineReferencedGlobals({ cells: [cell] }, [
+      venue,
+      ...expressions({ market: "1", local: "2" }),
+    ])
+    const view = importBuffer({ notebookViewState }).notebookViewState!
+
+    // Then
+    expect(view.cells[0].interactions?.click).toEqual(click)
+    expect(view.settings?.variables).toEqual([venue])
+  })
+
+  it("keeps future choices and the inputs of a selection no longer offered, but binds only the selection", () => {
+    // Given
+    const globals = expressions({
+      base: "7",
+      rate: "@base",
+      future: "3",
+      fallback: "0",
+      unused: "9",
+    })
+    const choice = {
+      ...createListVariable("choice"),
+      source: { type: "custom" as const, entries: "@future AS @unused" },
+      all: { mode: "custom" as const, value: "@fallback" },
+      selected: [{ value: "@Rate", label: "@unused" }],
+    }
+    const cell = { id: "a", position: 0, value: "SELECT @choice" }
+
+    // When
+    const notebookViewState = inlineReferencedGlobals(
+      { cells: [cell], settings: { variables: [choice] } },
+      globals,
+    )
+    const { settings } = importBuffer({ notebookViewState }).notebookViewState!
+    const parameter = variablesParameterFor(
+      cell.value,
+      buildDeclareEntries(settings!),
+    )
+
+    // Then
+    expect(settings?.variables?.map(({ name }) => name)).toEqual([
+      "base",
+      "rate",
+      "future",
+      "fallback",
+      "choice",
+    ])
+    expect(parameter?.text).toBe(
+      "@base := 7\n, @rate := @base\n, @choice := @Rate",
+    )
   })
 })
 
