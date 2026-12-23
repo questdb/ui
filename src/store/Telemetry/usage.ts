@@ -20,20 +20,23 @@ export const readWalTable = async (quest: Pick<Client, "query">) => {
 const usageQuery = (walTable: string, since?: string) => {
   const from = since ? `'${since}'` : "-9223372036854775807"
   const interval = `created >= ${from} AND created < timestamp_floor('h', now())`
-  const wal = (event: number, aggregate: string) => `
-    SELECT created::long, ${event}::short, case when v > 32_767 or v < 0 then 32_767::short else v::short end FROM (
-      SELECT created, ${aggregate} AS v FROM "${walTable}"
-      WHERE ${interval} AND rowCount > 0 SAMPLE BY 1h ALIGN TO CALENDAR
-    )`
-
+  // Scan WAL once, then expand each hourly summary into the three metric rows.
   // Limit only raw events. /config follows the last row of the combined result.
   return `
     SELECT * FROM (
-      ${wal(1000, "ceil(sum(rowCount) / 1000.0)")}
-      UNION ALL
-      ${wal(2000, "count()")}
-      UNION ALL
-      ${wal(3000, "max(latency) / 1000.0")}
+      SELECT created::long, (x * 1000)::short, case x when 1 then rowsK when 2 then requests else latencyMax end FROM (
+        (
+          SELECT
+            created,
+            case when r > 32_767 or r < 0 then 32_767::short else r::short end AS rowsK,
+            case when c > 32_767 or c < 0 then 32_767::short else c::short end AS requests,
+            case when l > 32_767 then 32_767::short when l < 0 then 0::short else l::short end AS latencyMax
+          FROM (
+            SELECT created, ceil(sum(rowCount) / 1000.0) AS r, count() AS c, max(latency) / 1000.0 AS l
+            FROM "${walTable}" WHERE ${interval} AND rowCount > 0 SAMPLE BY 1h ALIGN TO CALENDAR
+          )
+        ) CROSS JOIN long_sequence(3)
+      )
       UNION ALL
       SELECT created::long, event, origin FROM (
         SELECT created, event, origin FROM ${TelemetryTable.MAIN} WHERE ${interval} LIMIT -10_000

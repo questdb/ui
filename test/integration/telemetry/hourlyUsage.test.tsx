@@ -173,19 +173,26 @@ describe("Hourly usage telemetry", () => {
       windows.forEach((sql, i) => {
         const since = `2026-12-10T${10 + i}:00:00.000Z`
         const interval = `created >= '${since}' AND created < timestamp_floor('h', now())`
-        expect(sql.split(interval)).toHaveLength(5)
-        expect(
-          sql.split(
-            `FROM "${prefix}telemetry_wal" WHERE ${interval} AND rowCount > 0`,
-          ),
-        ).toHaveLength(4)
+        // All three metrics share one WAL scan. Only the raw branch repeats the interval.
+        expect(sql.split(interval)).toHaveLength(3)
+        expect(sql.split(`FROM "${prefix}telemetry_wal"`)).toHaveLength(2)
+        expect(sql).toContain(
+          `FROM "${prefix}telemetry_wal" WHERE ${interval} AND rowCount > 0`,
+        )
+        expect(sql).toContain(
+          "ceil(sum(rowCount) / 1000.0) AS r, count() AS c, max(latency) / 1000.0 AS l",
+        )
+        expect(sql).toContain(") CROSS JOIN long_sequence(3)")
+        expect(sql).toContain(
+          "(x * 1000)::short, case x when 1 then rowsK when 2 then requests else latencyMax end",
+        )
         expect(
           sql.endsWith(
             `FROM telemetry WHERE ${interval} LIMIT -10_000 ) ) ORDER BY 1 ASC`,
           ),
         ).toBe(true)
         expect(sql.match(/LIMIT /g)).toHaveLength(1)
-        expect(sql.match(/SAMPLE BY 1h ALIGN TO CALENDAR/g)).toHaveLength(3)
+        expect(sql.match(/SAMPLE BY 1h ALIGN TO CALENDAR/g)).toHaveLength(1)
       })
     },
   )
