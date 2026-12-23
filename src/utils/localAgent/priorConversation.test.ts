@@ -514,7 +514,7 @@ describe("priorConversationFor for an agent without Read", () => {
     )
   })
 
-  it("withholds turns saved before turns were marked, and the summary of turns that ran with Read", () => {
+  it("withholds turns saved before turns were marked, unstamped SQL, and summaries that ran with Read", () => {
     // Given
     const history = [
       message({
@@ -529,17 +529,71 @@ describe("priorConversationFor for an agent without Read", () => {
     ]
 
     // When
-    const prior = priorConversationFor(
+    const unstamped = priorConversationFor(
       history,
       "agent-session",
       schemaOnly,
       "SELECT 1",
     )
+    const userAuthored = priorConversationFor(
+      history,
+      "agent-session",
+      schemaOnly,
+      { sql: "SELECT 1", readAccess: "restricted", schemaAccess: "restricted" },
+    )
 
-    // Then
-    expect(prior).toBe(
+    // Then unstamped legacy SQL is withheld, while restricted-origin SQL stays available
+    expect(unstamped).toBe(WITHHELD)
+    expect(userAuthored).toBe(
       `${WITHHELD}\n\nCurrent canonical SQL (use this version, not historical SQL above):\nSELECT 1`,
     )
+  })
+
+  it.each([
+    {
+      label: "withholds Read-granted canonical SQL when Read is off",
+      sql: {
+        sql: "SELECT secret FROM vault",
+        readAccess: "granted" as const,
+        schemaAccess: "granted" as const,
+      },
+      access: schemaOnly,
+      included: false,
+    },
+    {
+      label: "withholds schema-granted canonical SQL when schema access is off",
+      sql: {
+        sql: "SELECT secret FROM vault",
+        readAccess: "restricted" as const,
+        schemaAccess: "granted" as const,
+      },
+      access: { canRead: false, canAccessSchema: false },
+      included: false,
+    },
+    {
+      label: "keeps schema-granted canonical SQL for a schema-only agent",
+      sql: {
+        sql: "SELECT col FROM trades",
+        readAccess: "restricted" as const,
+        schemaAccess: "granted" as const,
+      },
+      access: schemaOnly,
+      included: true,
+    },
+  ])("$label", ({ sql, access, included }) => {
+    // Given an empty unseen history and a stamped canonical SQL
+    // When building the handover prompt for the agent's current permissions
+    const prior = priorConversationFor([], "agent-session", access, sql)
+
+    // Then the SQL is included only when its provenance fits the agent's access
+    if (included) {
+      expect(prior).toBe(
+        `Current canonical SQL (use this version, not historical SQL above):\n${sql.sql}`,
+      )
+    } else {
+      expect(prior).not.toContain(sql.sql)
+      expect(prior).not.toContain("Current canonical SQL")
+    }
   })
 
   it("mentions no withheld context when every earlier turn ran without Read", () => {

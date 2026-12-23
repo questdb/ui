@@ -55,9 +55,17 @@ export class SuggestionNotApplied extends Error {}
 
 export type AppliedSuggestion = { queryKey: QueryKey; bufferId?: number }
 
+export type ResolvedCurrentSQL = {
+  currentSQL: string
+  currentSQLReadAccess?: "granted" | "restricted"
+  currentSQLSchemaAccess?: "granted" | "restricted"
+  queryKeyReadAccess?: "granted" | "restricted"
+  queryKeySchemaAccess?: "granted" | "restricted"
+}
+
 export type SuggestionSQL = {
-  // Resolve against the committed key, not the drawer's snapshot before the save.
-  resolveCurrentSQL: (queryKey?: QueryKey) => string
+  // Resolve against the committed metadata, not the drawer's snapshot before the save.
+  resolveCurrentSQL: (meta: ConversationMeta) => ResolvedCurrentSQL
   tableId?: undefined
   // Within the write transaction: a synchronous editor change or an IndexedDB
   // tab insert. Switching tabs and waiting for the editor happen outside it.
@@ -366,9 +374,7 @@ export const aiConversationStore = {
         if (target === null) throw new SuggestionNotApplied()
         await db.ai_conversations.update(conversationId, {
           ...sql,
-          ...(resolveCurrentSQL && {
-            currentSQL: resolveCurrentSQL(meta.queryKey),
-          }),
+          ...(resolveCurrentSQL ? resolveCurrentSQL(meta) : {}),
           ...target,
           hasMessages: next.length > 0,
           messagesRevision: revision,

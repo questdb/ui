@@ -100,6 +100,13 @@ export type AIConversation = {
   bufferId?: number
   queryKey?: QueryKey
   currentSQL?: string
+  // What the turn that last set currentSQL could have seen.
+  // Missing markers on legacy chats do not prove a restriction.
+  currentSQLReadAccess?: "granted" | "restricted"
+  currentSQLSchemaAccess?: "granted" | "restricted"
+  // What the turn that last set queryKey could have seen (used on Reject).
+  queryKeyReadAccess?: "granted" | "restricted"
+  queryKeySchemaAccess?: "granted" | "restricted"
   // 1:1 notebook binding — persists via Dexie, never auto-cleared.
   notebookBufferId?: number
 }

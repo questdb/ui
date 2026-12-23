@@ -459,6 +459,12 @@ export const AIConversationProvider: React.FC<{
         tableId: options.tableId,
         notebookBufferId: options.notebookBufferId,
         currentSQL: queryText,
+        currentSQLReadAccess: "restricted",
+        currentSQLSchemaAccess: "restricted",
+        ...(options.queryKey && {
+          queryKeyReadAccess: "restricted",
+          queryKeySchemaAccess: "restricted",
+        }),
         conversationName: "AI Assistant",
         updatedAt: Date.now(),
         hasMessages: false,
@@ -575,10 +581,14 @@ export const AIConversationProvider: React.FC<{
       updates: Partial<ConversationMessage>,
     ) => {
       if (sessionRef.current?.id !== conversationId) return
-      const meta = conversationMetas.get(conversationId)
+      const meta =
+        conversationMetasRef.current.get(conversationId) ??
+        draftsRef.current.get(conversationId) ??
+        conversationMetas.get(conversationId)
 
       setActiveConversationMessages((prev) => {
         let hasSQLChange = false
+        let updatedMessage: ConversationMessage | undefined
         const updatedMessages = prev.map((msg) => {
           if (msg.id !== messageId) return msg
 
@@ -609,12 +619,16 @@ export const AIConversationProvider: React.FC<{
             }
           }
 
-          return { ...msg, ...finalUpdates }
+          const next = { ...msg, ...finalUpdates }
+          updatedMessage = next
+          return next
         })
 
         if (hasSQLChange && updates.sql) {
           void aiConversationStore.updateMeta(conversationId, {
             currentSQL: updates.sql,
+            currentSQLReadAccess: updatedMessage?.readAccess,
+            currentSQLSchemaAccess: updatedMessage?.schemaAccess,
             updatedAt: Date.now(),
           })
         }
@@ -1133,7 +1147,13 @@ export const AIConversationProvider: React.FC<{
           note: `${decision} Now the query is:\n\n\`\`\`sql\n${normalizedSQL}\n\`\`\``,
           sql: {
             apply,
-            resolveCurrentSQL: () => normalizedSQL,
+            resolveCurrentSQL: () => ({
+              currentSQL: normalizedSQL,
+              currentSQLReadAccess: message.readAccess,
+              currentSQLSchemaAccess: message.schemaAccess,
+              queryKeyReadAccess: message.readAccess,
+              queryKeySchemaAccess: message.schemaAccess,
+            }),
             ...(meta.tableId != null && { tableId: undefined }),
           },
           showNewTab: async () => {
@@ -1205,10 +1225,28 @@ export const AIConversationProvider: React.FC<{
         field: "isRejected",
         note: "User rejected your latest change. Please use the previous version as the base for future modifications.",
         sql: {
-          resolveCurrentSQL: (queryKey) =>
-            queryKey
-              ? getQueryInfoFromKey(queryKey).queryText
-              : (suggestion.previousSQL ?? ""),
+          resolveCurrentSQL: (committedMeta) => {
+            if (committedMeta.queryKey) {
+              return {
+                currentSQL: getQueryInfoFromKey(committedMeta.queryKey)
+                  .queryText,
+                currentSQLReadAccess: committedMeta.queryKeyReadAccess,
+                currentSQLSchemaAccess: committedMeta.queryKeySchemaAccess,
+              }
+            }
+            const currentSQL = suggestion.previousSQL ?? ""
+            return currentSQL.trim()
+              ? {
+                  currentSQL,
+                  currentSQLReadAccess: undefined,
+                  currentSQLSchemaAccess: undefined,
+                }
+              : {
+                  currentSQL,
+                  currentSQLReadAccess: "restricted",
+                  currentSQLSchemaAccess: "restricted",
+                }
+          },
         },
       })
       await closePreviewBuffer()

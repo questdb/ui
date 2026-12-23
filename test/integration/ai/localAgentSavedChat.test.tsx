@@ -70,7 +70,9 @@ const localAgentSettings = {
   selectedModel: "local-agent",
 }
 
-const mockAgent = () => {
+const mockAgent = (
+  access?: Partial<{ canRead: boolean; canAccessSchema: boolean }>,
+) => {
   const sent: AgentInboundMessage[] = []
   let deliver!: (message: AgentOutboundMessage) => void
   const client = {
@@ -86,6 +88,10 @@ const mockAgent = () => {
   } as unknown as MCPBridgeClient
   const channel = new LocalAgentChannel(client, {
     info: { id: "claude", label: "Mock local agent", cwd: "/tmp" },
+    ...(access?.canRead !== undefined && { canRead: () => access.canRead! }),
+    ...(access?.canAccessSchema !== undefined && {
+      canAccessSchema: () => access.canAccessSchema!,
+    }),
     onNotebookRead: vi.fn(),
   })
   bridge.channel = channel
@@ -364,7 +370,7 @@ it.each(["bound", "unbound"])(
         },
       ]),
     })
-    const agent = mockAgent()
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
     try {
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
@@ -567,7 +573,7 @@ it.each([
       queryKey: createQueryKey(currentSQL, 0),
     })
     expect(await aiConversationStore.getMessages(chat.id)).toEqual(messages)
-    const agent = mockAgent()
+    const agent = mockAgent({ canRead: true, canAccessSchema: true })
     try {
       renderChat("openai", undefined, localAgentSettings)
       await openChat()
@@ -764,5 +770,82 @@ it("keeps an agent turn's image, tool output and diff out of the saved transcrip
     ).toEqual([OLD_TEXT, NEW_TEXT])
   } finally {
     dispose()
+  }
+})
+
+it("withholds canonical SQL from a privileged suggest_query turn when handing over to a restricted agent", async () => {
+  // Given a blank chat where a privileged API turn suggests SQL without acceptance
+  const secretSql = "SELECT 'LIVE_SUGGEST_QUERY_SECRET_777' FROM vault"
+  chatServer("openai", [
+    fixtures.createToolCallResponse("openai", "suggest_query", {
+      query: secretSql,
+    }),
+    fixtures.createFinalResponse("openai", "Suggested a vault query."),
+  ])
+  const apiMount = renderChat("openai")
+  await openChat()
+  await sendMessage("Query the vault")
+  await screen.findByText("Suggested a vault query.")
+  const [chat] = await aiConversationStore.getAllMetas()
+  expect(chat.currentSQL).toContain("LIVE_SUGGEST_QUERY_SECRET_777")
+  apiMount.unmount()
+
+  // When switching to a restricted local agent (schema & read off) and continuing
+  const restricted = mockAgent({ canRead: false, canAccessSchema: false })
+  let restrictedMount!: ReturnType<typeof renderChat>
+  try {
+    restrictedMount = renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("continue")
+    const prompt = await waitForAgentPrompt(restricted.sent)
+    const text = prompt.prompt
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("")
+
+    // Then the handover withholds both the privileged turn and its canonical SQL
+    expect(text).toContain(
+      "Earlier conversation context was withheld because schema access is off.",
+    )
+    expect(text).not.toContain("LIVE_SUGGEST_QUERY_SECRET_777")
+    expect(text).not.toContain("Current canonical SQL")
+    act(() =>
+      restricted.deliver({
+        v: prompt.v,
+        conversationId: chat.id,
+        turnId: prompt.turnId,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  } finally {
+    restrictedMount?.unmount()
+    restricted.dispose()
+  }
+
+  // And a privileged agent still receives the canonical SQL on handover
+  const privileged = mockAgent({ canRead: true, canAccessSchema: true })
+  try {
+    renderChat("openai", undefined, localAgentSettings)
+    await openChat()
+    await sendMessage("refine it")
+    const prompt = await waitForAgentPrompt(privileged.sent)
+    const text = prompt.prompt
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("")
+    expect(text).toContain("Current canonical SQL")
+    expect(text).toContain("LIVE_SUGGEST_QUERY_SECRET_777")
+    act(() =>
+      privileged.deliver({
+        v: prompt.v,
+        conversationId: chat.id,
+        turnId: prompt.turnId,
+        type: "agent_turn_end",
+        result: { outcome: "completed", stopReason: "end_turn", usage: null },
+      }),
+    )
+    await waitFor(() => expect(getByHook("chat-window-history")).toBeEnabled())
+  } finally {
+    privileged.dispose()
   }
 })

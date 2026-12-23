@@ -64,9 +64,11 @@ import {
 } from "../localAgent/runLocalAgentTurn"
 import { localAgentPreferencesOf } from "../localAgent/localAgentSettings"
 import {
+  canReplayCurrentSQL,
   priorConversationFor,
   wasDeliveredTo,
   titleFromMessage,
+  type CanonicalSQLAccess,
 } from "../localAgent/priorConversation"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 
@@ -144,6 +146,7 @@ type ChatFlowConfig = BaseFlowConfig & {
   // user wrote it, since an agent reads a command only at the start.
   agentCommand?: boolean
   currentSQL?: string
+  currentSQLAccess?: CanonicalSQLAccess
   conversationHistory: ConversationMessage[]
   isFirstMessage: boolean
 }
@@ -333,6 +336,8 @@ export function buildUserMessage(
     config.aiAssistantSettings,
     config.settings.model,
   ),
+  canAccessSchema = config.localAgentChannel?.canAccessSchema ??
+    config.hasSchemaAccess,
 ): AIFlowUserMessage & { notebookRead: NotebookRead | null } {
   if (isAgentCommandFlow(config)) {
     return {
@@ -355,7 +360,7 @@ export function buildUserMessage(
     workspace,
     canRead,
   )
-  const msg = buildFlowSpecificUserMessage(config, canRead)
+  const msg = buildFlowSpecificUserMessage(config, canRead, canAccessSchema)
   return {
     ...msg,
     content: `${prefix}${msg.content}`,
@@ -373,16 +378,23 @@ export function buildUserMessage(
 function buildFlowSpecificUserMessage(
   config: AIFlowConfig,
   canRead: boolean,
+  canAccessSchema: boolean,
 ): AIFlowUserMessage {
   switch (config.type) {
     case "chat": {
-      const { userMessage, currentSQL, isFirstMessage } = config
+      const { userMessage, currentSQL, currentSQLAccess, isFirstMessage } =
+        config
+      const allowedCurrentSQL =
+        !currentSQLAccess ||
+        canReplayCurrentSQL(currentSQLAccess, { canRead, canAccessSchema })
+          ? currentSQL
+          : undefined
 
-      if (isFirstMessage && currentSQL && currentSQL.trim()) {
+      if (isFirstMessage && allowedCurrentSQL && allowedCurrentSQL.trim()) {
         return {
-          content: `Current SQL query:\n\`\`\`sql\n${currentSQL}\n\`\`\`\n\nUser request: ${userMessage}`,
+          content: `Current SQL query:\n\`\`\`sql\n${allowedCurrentSQL}\n\`\`\`\n\nUser request: ${userMessage}`,
           displayType: "ask_request",
-          sql: currentSQL.trim(),
+          sql: allowedCurrentSQL.trim(),
           displayUserMessage: userMessage,
         }
       }
@@ -673,6 +685,7 @@ export async function executeAIFlow(
           }
         : config,
       canRead,
+      canAccessSchema,
     )
   let capturedDigest = captureDigest()
   let userMsg = buildUserMessageWith(capturedDigest)
@@ -1340,13 +1353,19 @@ export async function executeAIFlow(
       if (localAgentSessionId === undefined) return userMsg.content
       if (restoreSession) carriesHistory = true
       if (!carriesHistory) return userMsg.content
+      const currentSQL =
+        config.type === "chat" &&
+        !config.isFirstMessage &&
+        config.currentSQL !== undefined
+          ? config.currentSQLAccess
+            ? { sql: config.currentSQL, ...config.currentSQLAccess }
+            : config.currentSQL
+          : undefined
       const prior = priorConversationFor(
         earlierTurns,
         localAgentSessionId,
         access,
-        config.type === "chat" && !config.isFirstMessage
-          ? config.currentSQL
-          : undefined,
+        currentSQL,
         restoreSession,
         localAgentChannel?.deliveredHistory(conversationId),
       )

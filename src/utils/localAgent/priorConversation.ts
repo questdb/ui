@@ -1,10 +1,26 @@
 import { withoutInlineImages } from "../ai/inlineImages"
 import { projectHistory, type HistoryAccess } from "../ai/historyAccess"
+import { READ_CONTEXT_WITHHELD } from "../tools/agentReadPolicy"
 import { getTableKindLabel } from "../questdb/types"
 import type {
   ConversationMessage,
   UserMessageDisplayType,
 } from "../../providers/AIConversationProvider/types"
+
+export type CanonicalSQLAccess = Pick<
+  ConversationMessage,
+  "readAccess" | "schemaAccess"
+>
+
+export type CanonicalSQL = string | ({ sql: string } & CanonicalSQLAccess)
+
+// Same rule as canReplayMessage: unstamped legacy SQL does not prove a restriction.
+export const canReplayCurrentSQL = (
+  sqlAccess: CanonicalSQLAccess | undefined,
+  access: HistoryAccess,
+): boolean =>
+  (access.canRead || sqlAccess?.readAccess === "restricted") &&
+  (access.canAccessSchema || sqlAccess?.schemaAccess === "restricted")
 
 const MAX_MESSAGES = 20
 const MAX_MESSAGE_CHARS = 2_000
@@ -132,7 +148,7 @@ export const priorConversationFor = (
   history: ConversationMessage[],
   sessionId: string,
   access: HistoryAccess,
-  currentSQL?: string,
+  currentSQL?: CanonicalSQL,
   restoreSession = false,
   delivered?: ReadonlySet<string>,
 ): string | null => {
@@ -174,14 +190,24 @@ export const priorConversationFor = (
     typeof summary === "string"
       ? `Summary of older turns: ${truncate(withoutInlineImages(summary.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length)).trim(), MAX_TOTAL_CHARS / 2)}`
       : null
-  const canonical = currentSQL?.trim()
+  const rawSQL =
+    typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
+  const canonical = rawSQL?.trim()
+  const currentSQLAccess =
+    typeof currentSQL === "object" && currentSQL !== null
+      ? currentSQL
+      : undefined
+  const currentSQLWithheld =
+    Boolean(canonical) && !canReplayCurrentSQL(currentSQLAccess, access)
   // Never cut: the agent rewrites from this copy, and no tool returns the
   // editor's text. A long query leaves less room for older messages.
-  const current = canonical
-    ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
-    : canonical === ""
-      ? "There is no current canonical SQL query."
-      : null
+  const current = currentSQLWithheld
+    ? null
+    : canonical
+      ? `Current canonical SQL (use this version, not historical SQL above):\n${canonical}`
+      : canonical === ""
+        ? "There is no current canonical SQL query."
+        : null
   let total = (carriedSummary?.length ?? 0) + (current?.length ?? 0)
   // The newest messages that fit; the older ones are only counted.
   let omitted = 0
@@ -223,8 +249,15 @@ export const priorConversationFor = (
           ...(current ? [current] : []),
           "</earlier_conversation>",
         ].join("\n")
-  if (!withheld) return prior
-  return prior ? `${withheld}\n\n${prior}` : withheld
+  const effectiveWithheld =
+    withheld ??
+    (currentSQLWithheld
+      ? access.canAccessSchema
+        ? READ_CONTEXT_WITHHELD
+        : "Earlier conversation context was withheld because schema access is off."
+      : null)
+  if (!effectiveWithheld) return prior
+  return prior ? `${effectiveWithheld}\n\n${prior}` : effectiveWithheld
 }
 
 const MAX_TITLE_LENGTH = 48

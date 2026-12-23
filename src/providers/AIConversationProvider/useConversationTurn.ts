@@ -106,9 +106,15 @@ export const useConversationTurn = () => {
               ...config,
               conversationHistory: history,
               isFirstMessage: !history.some((m) => m.role === "assistant"),
-              currentSQL:
-                config.currentSQL ||
-                trimSemicolonForDisplay(turn.meta.currentSQL),
+              ...(config.currentSQL
+                ? { currentSQL: config.currentSQL }
+                : {
+                    currentSQL: trimSemicolonForDisplay(turn.meta.currentSQL),
+                    currentSQLAccess: {
+                      readAccess: turn.meta.currentSQLReadAccess,
+                      schemaAccess: turn.meta.currentSQLSchemaAccess,
+                    },
+                  }),
             }
           : { ...config, conversationHistory: history }
 
