@@ -322,3 +322,34 @@ it("does not jump to the end after the answer when a wheel step near the end doe
     vi.useRealTimers()
   }
 })
+
+it("shows scroll-to-bottom after scrolling up without a wheel event once resume ran at the end", async () => {
+  try {
+    // Given the user scrolled back to the bottom so scheduleResume called scrollToEnd at distance 0
+    const { transcript, scrollIntoView, step } = await readDown({
+      inProgress: false,
+      movedPerStep: 39,
+    })
+    await step(40)
+    expect(scrollIntoView).toHaveBeenCalledOnce()
+    scrollIntoView.mockClear()
+
+    // When the user scrolls up via scrollbar or PageUp (no wheel event)
+    transcript.scrollTop = 1000
+    fireEvent.scroll(transcript, { bubbles: false })
+
+    // Then the scroll-to-bottom button is offered and works again
+    expect(getHook("chat-scroll-to-end")).toBeVisible()
+    fireEvent.click(getHook("chat-scroll-to-end"))
+    expect(scrollIntoView).toHaveBeenCalledOnce()
+    expect(queryHook("chat-scroll-to-end")).not.toBeInTheDocument()
+
+    // And scrolling upward mid-scroll clears the in-flight flag immediately
+    transcript.scrollTop = 500
+    fireEvent.scroll(transcript, { bubbles: false })
+    expect(getHook("chat-scroll-to-end")).toBeVisible()
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+    vi.useRealTimers()
+  }
+})

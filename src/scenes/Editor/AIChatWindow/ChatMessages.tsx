@@ -651,13 +651,16 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const scrollToEnd = useCallback(() => {
     userScrolledRef.current = false
-    scrollingToEndRef.current = true
+    scrollingToEndRef.current = false
     setShowScrollToEnd(false)
     const container = messagesContainerRef.current
     const end = messagesEndRef.current
     if (!container || !end) return
     const distanceToEnd =
       container.scrollHeight - container.scrollTop - container.clientHeight
+    if (distanceToEnd > FOLLOW_RESUME_DISTANCE_PX) {
+      scrollingToEndRef.current = true
+    }
     scrollIntoViewWithin(end, container, {
       behavior:
         distanceToEnd > SMOOTH_SCROLL_MAX_DISTANCE_PX ? "instant" : "smooth",
@@ -810,6 +813,9 @@ export const ChatMessages: React.FC<ChatMessagesProps> = ({
     const handleScroll = () => {
       const movedUp = container.scrollTop < lastScrollTop - 1
       lastScrollTop = container.scrollTop
+      if (movedUp) {
+        scrollingToEndRef.current = false
+      }
       updateScrollToEnd()
       if (!userScrolledRef.current) return
       // Output that shrinks above moves the view up too, but keeps it at the
