@@ -5,6 +5,7 @@ import { act, waitFor } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
 import type { NotebookCell } from "../../../src/store/notebook"
 import { toast } from "../../../src/components/Toast"
 import { QuestContext } from "../../../src/providers/QuestProvider"
@@ -23,7 +24,7 @@ import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
-    updateBuffer: () => Promise.resolve(),
+    updateBuffer: bufferStore.update,
     takeNotebookBatch: () => undefined,
   }),
 }))

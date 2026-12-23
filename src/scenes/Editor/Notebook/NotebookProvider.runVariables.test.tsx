@@ -201,31 +201,38 @@ const multiStatementRuns: MultiStatementRun[] = [
   },
 ]
 
-const mountCell = (
+const mountCell = async (
   statements: string[],
   cell: Partial<NotebookCell> = {},
   sym: NotebookVariable = { name: "sym", kind: "expression", value: "'A'" },
-) =>
-  renderComponent(
+) => {
+  const initialState = {
+    cells: [
+      {
+        id: "c",
+        position: 0,
+        value: statements.map((sql) => `${sql};`).join("\n"),
+        ...cell,
+      },
+    ],
+    settings: { variables: [sym] },
+  }
+  // A variable change is written to the stored notebook before it applies.
+  await db.buffers.put({
+    id: BUFFER_ID,
+    label: "Notebook",
+    position: 0,
+    value: "",
+    notebookViewState: initialState,
+  })
+  return renderComponent(
     <Provider store={createStore(rootReducer)}>
-      <NotebookProvider
-        bufferId={BUFFER_ID}
-        initialState={{
-          cells: [
-            {
-              id: "c",
-              position: 0,
-              value: statements.map((sql) => `${sql};`).join("\n"),
-              ...cell,
-            },
-          ],
-          settings: { variables: [sym] },
-        }}
-      >
+      <NotebookProvider bufferId={BUFFER_ID} initialState={initialState}>
         <Probe />
       </NotebookProvider>
     </Provider>,
   )
+}
 
 const applySym = (value: string) => {
   void probe.actions?.updateVariable("sym", (variable) => ({
@@ -243,17 +250,9 @@ const finishRun = async (ended: () => boolean) => {
   }
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   clearStatementClassCache()
   holdQueries()
-  // A variable change is written to the stored notebook before it applies.
-  await db.buffers.put({
-    id: BUFFER_ID,
-    label: "Notebook",
-    position: 0,
-    value: "",
-    notebookViewState: { cells: [] },
-  })
 })
 
 describe("NotebookProvider run variables", () => {
@@ -265,7 +264,7 @@ describe("NotebookProvider run variables", () => {
       effectiveQuery: `DECLARE @sym := 0\n${statements[0]}`,
       dataset: [[0]],
     })
-    mountCell(
+    await mountCell(
       statements,
       { result, autoRefresh: false },
       {
@@ -308,7 +307,7 @@ describe("NotebookProvider run variables", () => {
     "sends every statement of $name with the variables read at its start",
     async ({ statements, cell, sentBeforeChange, start }) => {
       // Given a run of several statements in flight with @sym = 'A'
-      mountCell(statements, cell)
+      await mountCell(statements, cell)
       let ended = false
       await act(async () => {
         void start()?.then(() => (ended = true))
@@ -335,7 +334,7 @@ describe("NotebookProvider run variables", () => {
     "sends %s started in the event that applied the variables with them",
     async (_, start) => {
       // Given a cell that reads @sym, with @sym = 'A'
-      mountCell(["SELECT @sym AS s1"])
+      await mountCell(["SELECT @sym AS s1"])
 
       // When one event applies @sym = 'B' and runs the cell, before a render
       let ended = false

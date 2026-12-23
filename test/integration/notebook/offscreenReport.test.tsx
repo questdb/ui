@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { Button } from "../../../src/components/Button"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
+import type { NotebookViewState } from "../../../src/store/notebook"
 import { Type } from "../../../src/utils/questdb/types"
 import { QuestContext } from "../../../src/providers/QuestProvider"
 import { QueryExecutionManager } from "../../../src/utils/questdb"
@@ -27,7 +29,7 @@ import { expressions } from "../../../src/test/variables"
 
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({
-    updateBuffer: () => Promise.resolve(),
+    updateBuffer: bufferStore.update,
     takeNotebookBatch: () => undefined,
   }),
 }))
@@ -121,7 +123,23 @@ it.each(["SQL", "binding", "held binding"])(
     const bufferId = edit === "SQL" ? 8021 : edit === "binding" ? 8022 : 8023
     // A variable change is written to the stored notebook before it applies.
     const variables = expressions({ cutoff: "0" })
-    await seedNotebookBuffer(bufferId, { cells: [], settings: { variables } })
+    const initialState: NotebookViewState = {
+      cells: [
+        {
+          id: cellId,
+          position: 0,
+          value: startSql,
+          mode: "draw",
+          chartConfig: {
+            xColumn: null,
+            queries: [],
+            visual: { type: "stat", columns: { value: "value" } },
+          },
+        },
+      ],
+      settings: { variables },
+    }
+    await seedNotebookBuffer(bufferId, initialState)
     const cutoffIs3 = () =>
       waitFor(async () => {
         const view = await getController(bufferId)?.readView()
@@ -153,25 +171,7 @@ it.each(["SQL", "binding", "held binding"])(
     } as unknown as React.ContextType<typeof QuestContext>
     renderWithRedux(
       <QuestContext.Provider value={context}>
-        <NotebookProvider
-          bufferId={bufferId}
-          initialState={{
-            cells: [
-              {
-                id: cellId,
-                position: 0,
-                value: startSql,
-                mode: "draw",
-                chartConfig: {
-                  xColumn: null,
-                  queries: [],
-                  visual: { type: "stat", columns: { value: "value" } },
-                },
-              },
-            ],
-            settings: { variables },
-          }}
-        >
+        <NotebookProvider bufferId={bufferId} initialState={initialState}>
           <Viewport />
         </NotebookProvider>
       </QuestContext.Provider>,

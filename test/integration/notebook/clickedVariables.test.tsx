@@ -7,7 +7,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { db } from "../../../src/store/db"
-import type { Buffer } from "../../../src/store/buffers"
+import { bufferStore, type Buffer } from "../../../src/store/buffers"
 import type {
   ListVariable,
   NotebookCell,
@@ -35,8 +35,8 @@ import type { Client } from "../../../src/utils/questdb/client"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 
 const { updateBuffer } = vi.hoisted(() => ({
-  updateBuffer: vi.fn((_id: number, _patch: Partial<Buffer>) =>
-    Promise.resolve(),
+  updateBuffer: vi.fn((id: number, patch: Partial<Buffer>) =>
+    bufferStore.update(id, patch),
   ),
 }))
 vi.mock("../../../src/providers/EditorProvider", () => ({

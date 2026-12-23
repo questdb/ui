@@ -205,10 +205,10 @@ export type CommitOutcome = "committed" | "archived" | "deleted"
 // here after the user archived/deleted the notebook; a bare update() would
 // silently overwrite the archived row (or report 0 rows on a deleted one) and
 // pretend it committed, surfacing the hidden edit when the notebook is restored.
-// Parts that depend on what is stored are built from the re-read row.
-export const commitView = async (
+// A settings-only patch can keep the rest of the stored view verbatim.
+export const updateNotebookView = async (
   bufferId: number,
-  parts: ViewParts | ((stored: NotebookViewState | undefined) => ViewParts),
+  update: (stored: NotebookViewState | undefined) => NotebookViewState,
 ): Promise<CommitOutcome> => {
   const outcome = await db.transaction(
     "rw",
@@ -218,14 +218,7 @@ export const commitView = async (
       if (!buffer) return "deleted"
       if (buffer.archived) return "archived"
       const updated = await bufferStore.update(bufferId, {
-        notebookViewState: buildPersistPayload(
-          typeof parts === "function"
-            ? parts(
-                buffer.notebookViewState &&
-                  migratePersistedNotebookView(buffer.notebookViewState),
-              )
-            : parts,
-        ),
+        notebookViewState: update(buffer.notebookViewState),
       })
       return updated === 0 ? "deleted" : "committed"
     },
@@ -233,6 +226,18 @@ export const commitView = async (
   if (outcome === "committed") schedulePublishSearchUpdate(bufferId)
   return outcome
 }
+
+export const commitView = (
+  bufferId: number,
+  parts: ViewParts | ((stored: NotebookViewState | undefined) => ViewParts),
+): Promise<CommitOutcome> =>
+  updateNotebookView(bufferId, (stored) =>
+    buildPersistPayload(
+      typeof parts === "function"
+        ? parts(stored && migratePersistedNotebookView(stored))
+        : parts,
+    ),
+  )
 
 export const requireCellIn = (
   cells: NotebookCell[],

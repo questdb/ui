@@ -627,12 +627,14 @@ export const NotebookProvider: React.FC<{
   )
 
   const {
+    documentToStore,
     persistCells,
     persistImmediately,
     persistDebounced,
     persistInterruptedRun,
   } = useNotebookPersistence({
     bufferId,
+    initialState,
     updateBuffer,
     readDocument,
     savedVariablesRef,
@@ -1532,6 +1534,7 @@ export const NotebookProvider: React.FC<{
     cellsRef: store.cellsRef,
     listOptionsRef,
     readDocument,
+    documentToStore,
     setSettingsState,
     getVariableErrors,
     applyVariableChanges,

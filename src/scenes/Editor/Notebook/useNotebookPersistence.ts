@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react"
+import { toast } from "../../../components/Toast"
 import { bufferStore } from "../../../store/buffers"
 import { db } from "../../../store/db"
 import type { useEditor } from "../../../providers/EditorProvider"
@@ -6,17 +7,21 @@ import type { NotebookCell, NotebookViewState } from "../../../store/notebook"
 import { enqueueBufferTask } from "../../../utils/notebooks/notebookBufferQueue"
 import {
   commitView,
+  migratePersistedNotebookView,
   partsOf,
   readNotebookBufferMeta,
   type ViewParts,
 } from "../../../utils/notebooks/notebookDexieView"
 import { getMountEpoch } from "../../../utils/notebooks/notebookController"
+import { NotebookStateChangedError } from "../../../utils/notebooks/notebookFreshness"
 import { buildPersistPayload as buildPersistPayloadPure } from "./notebookUtils"
+import { notebookDocumentToStore } from "./storedNotebook"
 import {
   storedVariableSettings,
   variableSettingsOf,
   variableSettingsToStore,
   withVariableSettings,
+  VariableEditConflict,
   type VariableSettings,
 } from "./variables/storedVariables"
 
@@ -26,6 +31,7 @@ type UpdateBuffer = ReturnType<typeof useEditor>["updateBuffer"]
 
 type Options = {
   bufferId: number
+  initialState: NotebookViewState
   updateBuffer: UpdateBuffer
   // Reads the latest document state besides the cells; must be ref-stable.
   readDocument: () => Omit<ViewParts, "cells">
@@ -39,6 +45,7 @@ type Options = {
 // switch can't drop the last edit.
 export const useNotebookPersistence = ({
   bufferId,
+  initialState,
   updateBuffer,
   readDocument,
   savedVariablesRef,
@@ -48,6 +55,7 @@ export const useNotebookPersistence = ({
   const persistTimeoutRef = useRef<number | null>(null)
   const pendingCellsRef = useRef<NotebookCell[] | null>(null)
   const disposedRef = useRef(false)
+  const savedDocumentRef = useRef(initialState)
 
   const buildPayload = useCallback(
     (cells: NotebookCell[]) =>
@@ -62,6 +70,30 @@ export const useNotebookPersistence = ({
   const bufferIdRef = useRef(bufferId)
   bufferIdRef.current = bufferId
 
+  // The direct agent commit and its queued save use the same baseline.
+  const documentToStore = useCallback(
+    (
+      stored: NotebookViewState | undefined,
+      state: NotebookViewState,
+      variables: VariableSettings,
+    ): NotebookViewState => {
+      const document = stored
+        ? notebookDocumentToStore(
+            buildPersistPayloadPure(
+              partsOf(migratePersistedNotebookView(stored)),
+            ),
+            buildPersistPayloadPure(partsOf(savedDocumentRef.current)),
+            state,
+          )
+        : state
+      return {
+        ...document,
+        settings: withVariableSettings(document.settings ?? {}, variables),
+      }
+    },
+    [],
+  )
+
   // Variables and the time range have one writer in this tab, whose change can
   // still wait for list values while this write does: take them as they are
   // now. Another tab can have stored others, which this save must not undo.
@@ -69,35 +101,46 @@ export const useNotebookPersistence = ({
     (build: () => NotebookViewState) => {
       const bufferId = bufferIdRef.current
       return enqueueBufferTask(bufferId, async () => {
-        savedVariablesRef.current = await db.transaction(
-          "rw",
-          db.buffers,
-          async () => {
+        const saved = await db
+          .transaction("rw", db.buffers, async () => {
             const view = (await bufferStore.getById(bufferId))
               ?.notebookViewState
-            const current = variableSettingsOf(readDocument().settings)
             const state = build()
+            const current = variableSettingsOf(readDocument().settings)
+            let variables = current
+            let baseline = current
+            if (view) {
+              const stored = storedVariableSettings(view)
+              try {
+                variables = variableSettingsToStore(
+                  stored,
+                  savedVariablesRef.current,
+                  current,
+                )
+              } catch (error) {
+                // A pick retained after storage filled can still conflict. Keep
+                // it unsaved, but do not lose a disjoint cell edit with it.
+                if (!(error instanceof VariableEditConflict)) throw error
+                toast.error(error.message)
+                variables = stored
+                baseline = savedVariablesRef.current
+              }
+            }
             await updateBufferRef.current(bufferId, {
-              notebookViewState: {
-                ...state,
-                settings: withVariableSettings(
-                  state.settings ?? {},
-                  view
-                    ? variableSettingsToStore(
-                        storedVariableSettings(view),
-                        savedVariablesRef.current,
-                        current,
-                      )
-                    : current,
-                ),
-              },
+              notebookViewState: documentToStore(view, state, variables),
             })
-            return current
-          },
-        )
+            return { state, baseline }
+          })
+          .catch((error: unknown) => {
+            if (error instanceof NotebookStateChangedError)
+              toast.error(error.message)
+            throw error
+          })
+        savedDocumentRef.current = saved.state
+        savedVariablesRef.current = saved.baseline
       })
     },
-    [readDocument, savedVariablesRef],
+    [documentToStore, readDocument, savedVariablesRef],
   )
 
   // Every write is a queued buffer task: zero contention while mounted (agent
@@ -113,7 +156,7 @@ export const useNotebookPersistence = ({
       pendingCellsRef.current = null
       persistTimeoutRef.current = null
       if (cells === null) return
-      void writeDocument(() => buildPayload(cells))
+      void writeDocument(() => buildPayload(cells)).catch(console.warn)
     }, PERSIST_DEBOUNCE_MS)
   }, [writeDocument, buildPayload, preview])
 
@@ -167,7 +210,7 @@ export const useNotebookPersistence = ({
     const cells = pendingCellsRef.current
     pendingCellsRef.current = null
     if (cells === null) return
-    void writeDocument(() => buildPayload(cells))
+    void writeDocument(() => buildPayload(cells)).catch(console.warn)
   }, [writeDocument, buildPayload, preview])
 
   const persistInterruptedRun = useCallback(
@@ -221,6 +264,7 @@ export const useNotebookPersistence = ({
   }, [flushPending])
 
   return {
+    documentToStore,
     persistCells,
     persistImmediately,
     persistDebounced,

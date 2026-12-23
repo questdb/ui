@@ -65,26 +65,21 @@ const setup = async (bufferId: number) => {
         answer: () => resolve({ query: sql, columns: [], timestamp: -1 }),
       })
     })
-  await seedNotebookBuffer(bufferId, {
-    cells: [],
+  const initialState = {
+    cells: [
+      { id: "c", position: 0, value: "SELECT 1" },
+      { id: "other", position: 1, value: "SELECT 2" },
+    ],
     settings: { variables: [saved] },
-  })
+  }
+  await seedNotebookBuffer(bufferId, initialState)
   const context = {
     questExecution: new QueryExecutionManager(),
     quest: { validateQuery, abort: () => undefined },
   } as unknown as React.ContextType<typeof QuestContext>
   renderWithRedux(
     <QuestContext.Provider value={context}>
-      <NotebookProvider
-        bufferId={bufferId}
-        initialState={{
-          cells: [
-            { id: "c", position: 0, value: "SELECT 1" },
-            { id: "other", position: 1, value: "SELECT 2" },
-          ],
-          settings: { variables: [saved] },
-        }}
-      >
+      <NotebookProvider bufferId={bufferId} initialState={initialState}>
         <NotebookRoot />
       </NotebookProvider>
     </QuestContext.Provider>,

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-// A notebook open in one browser tab while another tab replaces the globals.
+// Notebook edits made in different tabs sharing the same database.
 import "fake-indexeddb/auto"
 import React from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, expect, it, vi } from "vitest"
+import { ToastContainer } from "../../../src/components/Toast"
 import { renderWithRedux } from "../../../src/test/renderWithRedux"
 import { expressions } from "../../../src/test/variables"
 import { db } from "../../../src/store/db"
@@ -97,6 +98,139 @@ beforeEach(async () => {
     db.notebook_globals.clear(),
     db.notebook_options.clear(),
   ])
+})
+
+it("writes only a changed time range, even with a pending cell edit", async () => {
+  // Given two views and a newer query and layout in the first one
+  const range = { from: "now-5m", to: "now" }
+  const cells = [
+    { id: "c", position: 0, value: "SELECT 1" },
+    { id: "d", position: 1, value: "SELECT 3" },
+  ]
+  await seedNotebookBuffer(HERE, { cells, settings: { timeRange: range } })
+  const first = await openTab(HERE)
+  const second = await openTab(HERE)
+  const view = async () => (await db.buffers.get(HERE))!.notebookViewState!
+  act(() => {
+    first().updateCell("c", { value: "SELECT 2" })
+    first().updateSettings({ layoutMode: "grid" })
+  })
+  await waitFor(async () =>
+    expect((await view()).cells[0].value).toBe("SELECT 2"),
+  )
+
+  // When the second view reselects its preset, nothing is written
+  const written = vi.fn()
+  db.buffers.hook("updating", written)
+  try {
+    await act(() => second().setTimeRange(range))
+    expect(written).not.toHaveBeenCalled()
+  } finally {
+    db.buffers.hook("updating").unsubscribe(written)
+  }
+
+  // And when it picks a different range with a local edit still pending
+  const next = { from: "now-1h", to: "now" }
+  act(() => second().updateCell("d", { value: "SELECT 4" }))
+  await act(() => second().setTimeRange(next))
+
+  // Then the range and the debounced edit each preserve the peer's changes
+  const settings = { timeRange: next, layoutMode: "grid" }
+  expect((await view()).settings).toEqual(settings)
+  expect((await view()).cells[0].value).toBe("SELECT 2")
+  await waitFor(async () =>
+    expect((await view()).cells[1].value).toBe("SELECT 4"),
+  )
+  expect((await view()).cells.map(({ value }) => value)).toEqual([
+    "SELECT 2",
+    "SELECT 4",
+  ])
+  expect((await view()).settings).toEqual(settings)
+})
+
+it("keeps a conflicting SQL draft in the editor instead of overwriting saved SQL", async () => {
+  // Given two writers editing the same cell
+  await seed(HERE, [])
+  const first = await openTab(HERE)
+  const second = await openTab(HERE)
+  renderWithRedux(<ToastContainer />)
+  const saved = async () =>
+    (await db.buffers.get(HERE))?.notebookViewState?.cells[0].value
+  act(() => first().updateCell("c", { value: "SELECT 2" }))
+  await waitFor(async () => expect(await saved()).toBe("SELECT 2"))
+
+  // When the second writer changes the range and flushes a conflicting edit
+  act(() => second().updateCell("c", { value: "SELECT 3" }))
+  await act(() => second().setTimeRange({ from: "now-1h", to: "now" }))
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"))
+  })
+
+  // Then the user is warned and neither version is overwritten
+  expect(
+    await screen.findByText(/notebook changed in another tab/i),
+  ).toBeVisible()
+  expect(await saved()).toBe("SELECT 2")
+  expect(second().getCellsSnapshot()[0].value).toBe("SELECT 3")
+})
+
+it("saves the first cell and range of a new empty notebook", async () => {
+  // Given a notebook with no saved cells or settings
+  await seedNotebookBuffer(HERE, { cells: [] })
+  const tab = await openTab(HERE)
+
+  // When the first SQL and range are entered together
+  const timeRange = { from: "now-1h", to: "now" }
+  act(() => {
+    tab().addCell(undefined, "SELECT 1")
+  })
+  await act(() => tab().setTimeRange(timeRange))
+
+  // Then the resulting document has both changes
+  const stored = (await db.buffers.get(HERE))!.notebookViewState!
+  expect(stored.settings?.timeRange).toEqual(timeRange)
+  expect(stored.cells.map(({ value }) => value)).toEqual(["SELECT 1"])
+})
+
+it("keeps a peer's label when changing the value but refuses competing picks", async () => {
+  // Given two tabs and a label saved in just one of them
+  const desk: NotebookVariable = {
+    kind: "text",
+    name: "desk",
+    value: "'US'",
+    label: "Old",
+  }
+  await seed(HERE, [desk])
+  const first = await openTab(HERE)
+  const second = await openTab(HERE)
+  const renamed = { ...desk, label: "New" }
+  await act(() =>
+    first().applyVariables(
+      [renamed],
+      [],
+      { localVariables: [desk], timeRange: undefined, globalRevision: 0 },
+      new AbortController().signal,
+      () => undefined,
+    ),
+  )
+
+  // When the stale bar edits only the text and its origin
+  const edit = (tab: () => NotebookActions, value: string) =>
+    act(() =>
+      tab().updateVariable("desk", (v) => ({
+        ...v,
+        value,
+        valueAuthored: true,
+      })),
+    )
+  expect(await edit(second, "'EU'")).toBe(true)
+
+  // Then both changes survive, even if the first tab submits another value
+  const wanted = [{ ...renamed, value: "'EU'", valueAuthored: true }]
+  expect(await variablesOf(HERE)).toEqual(wanted)
+  expect(second().getVariables()).toEqual(wanted)
+  expect(await edit(first, "'UK'")).toBe(false)
+  expect(await variablesOf(HERE)).toEqual(wanted)
 })
 
 // What the user does in the first tab once the other one has written to its

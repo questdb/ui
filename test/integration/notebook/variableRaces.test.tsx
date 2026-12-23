@@ -322,12 +322,31 @@ it("keeps what the user picked when they leave before it was checked", async () 
   act(() => actions.setVariableValues({ region: "'EU'" }))
   act(() => actions.updateCell("c", { value: "SELECT 2" }))
   await waitFor(() => expect(server.held).not.toHaveLength(0))
+  // A peer renames the field while validation is pending.
+  const view = (await viewOf(9910))!
+  await db.buffers.update(9910, {
+    notebookViewState: {
+      ...view,
+      settings: {
+        variables: [
+          { ...variables[0], label: "Market" },
+          ...variables.slice(1),
+        ],
+      },
+    },
+  })
   server.unmount()
 
   // Then all of it is stored
   await waitFor(async () =>
     expect(await variablesOf(9910)).toEqual([
-      { name: "venue", kind: "text", value: "'XLON'", valueAuthored: true },
+      {
+        name: "venue",
+        kind: "text",
+        value: "'XLON'",
+        valueAuthored: true,
+        label: "Market",
+      },
       { name: "region", kind: "expression", value: "'EU'" },
       variables[2],
     ]),
@@ -706,6 +725,14 @@ it("loads a dependent list again for a global picked while an agent's change wai
     server.quest.validateQuery,
   )
   await waitFor(() => expect(server.held).not.toHaveLength(0))
+  // A different tab saves SQL the agent explicitly asked to preserve.
+  const peer = (await viewOf(9904))!
+  await db.buffers.update(9904, {
+    notebookViewState: {
+      ...peer,
+      cells: [{ ...peer.cells[0], value: "SELECT 2" }],
+    },
+  })
   act(() => actions.setVariableValues({ region: "'EU'" }))
   await waitFor(async () =>
     expect((await storedGlobals())?.[0]).toMatchObject({ value: "'EU'" }),
@@ -715,7 +742,8 @@ it("loads a dependent list again for a global picked while an agent's change wai
   expect((await applying).is_error).toBeFalsy()
   await settle()
 
-  // Then the list holds the values of the region picked
+  // Then the range and choices are saved without replacing the newer SQL
+  expect((await viewOf(9904))?.cells[0].value).toBe("SELECT 2")
   expect((await viewOf(9904))?.settings?.timeRange?.from).toBe("now-1d")
   expect(await stored()).toEqual([["DAX"]])
   expect(

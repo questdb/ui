@@ -17,9 +17,8 @@ import type {
 import type { Client } from "../../../../utils/questdb/client"
 import { enqueueBufferTask } from "../../../../utils/notebooks/notebookBufferQueue"
 import {
-  commitView,
-  partsOf,
   readNotebookView,
+  updateNotebookView,
   type ViewParts,
 } from "../../../../utils/notebooks/notebookDexieView"
 import {
@@ -58,13 +57,14 @@ import {
   sameTimeRange,
   TIME_VARIABLE_NAMES,
 } from "./timeRange"
+import { buildPersistPayload } from "../notebookUtils"
+import type { useNotebookPersistence } from "../useNotebookPersistence"
 import { sameVariableName } from "../variableName"
-import { changedVariableNames } from "./variableChanges"
+import { changedVariableNames, variablesEqual } from "./variableChanges"
 import {
   variableSettingsOf,
   storedVariableSettings,
   variableSettingsToStore,
-  withVariableSettings,
   type VariableSettings,
 } from "./storedVariables"
 import {
@@ -97,6 +97,7 @@ type Args = {
   cellsRef: MutableRefObject<NotebookCell[]>
   listOptionsRef: MutableRefObject<VariableOptionsByName>
   readDocument: () => Omit<ViewParts, "cells">
+  documentToStore: ReturnType<typeof useNotebookPersistence>["documentToStore"]
   setSettingsState: Dispatch<SetStateAction<NotebookSettings>>
   getVariableErrors: () => VariableFailures
   applyVariableChanges: ReturnType<typeof useVariableOptions>["apply"]
@@ -174,6 +175,7 @@ export const useNotebookVariableUpdates = ({
   cellsRef,
   listOptionsRef,
   readDocument,
+  documentToStore,
   setSettingsState,
   getVariableErrors,
   applyVariableChanges,
@@ -183,46 +185,78 @@ export const useNotebookVariableUpdates = ({
 }: Args) => {
   // Another tab can have stored other variables meanwhile. They stay, except
   // the ones changed here.
-  const settingsToStore = useCallback(
-    (settings: NotebookSettings, stored: NotebookViewState | undefined) =>
-      withVariableSettings(
-        settings,
-        stored
-          ? variableSettingsToStore(
-              storedVariableSettings(stored),
-              savedVariablesRef.current,
-              settings,
-            )
-          : settings,
-      ),
+  const variablesToStore = useCallback(
+    (settings: VariableSettings, stored: NotebookViewState | undefined) =>
+      stored
+        ? variableSettingsToStore(
+            storedVariableSettings(stored),
+            savedVariablesRef.current,
+            settings,
+          )
+        : settings,
     [savedVariablesRef],
   )
 
+  // A picker or dialog never saves the mounted cells. Even pending edits
+  // have their own queued write, which checks its own document baseline.
   const saveVariableSettings = useCallback(
-    async (prepared: PreparedVariables, baseline?: VariableApplyBaseline) => {
-      const outcome = await commitView(bufferId, (stored) => {
+    async (
+      prepared: Pick<PreparedVariables, "settings">,
+      field: keyof VariableSettings = "variables",
+      baseline?: VariableApplyBaseline,
+    ) => {
+      const { settings } = prepared
+      const outcome = await updateNotebookView(bufferId, (stored) => {
         if (baseline)
           assertNotebookVariablesUnchanged(
-            settingsToStore(settingsRef.current, stored),
+            variablesToStore(settingsRef.current, stored),
             baseline,
           )
-        return {
-          ...readDocument(),
-          cells: cellsRef.current,
-          settings: settingsToStore(
-            {
-              ...settingsRef.current,
-              variables: prepared.settings.variables,
-              timeRange: prepared.settings.timeRange,
-            },
-            stored,
-          ),
+        const view =
+          stored ??
+          buildPersistPayload({ ...readDocument(), cells: cellsRef.current })
+        const next = variablesToStore(
+          { ...savedVariablesRef.current, [field]: settings[field] },
+          stored,
+        )
+        // Publish the rebased picks too, without adopting unrelated bindings
+        // that were not part of this validation.
+        if (
+          field === "variables" &&
+          !baseline &&
+          settings.variables &&
+          next.variables !== settings.variables
+        ) {
+          const changed = new Set(
+            changedVariableNames(
+              savedVariablesRef.current.variables ?? [],
+              settings.variables,
+            ),
+          )
+          prepared.settings = {
+            ...settings,
+            variables: settings.variables.map((variable) =>
+              changed.has(variable.name)
+                ? (findVariable(next.variables, variable.name) ?? variable)
+                : variable,
+            ),
+          }
         }
+        const updated = { ...view.settings, [field]: next[field] }
+        if (next[field] === undefined) delete updated[field]
+        return { ...view, settings: updated }
       })
       if (outcome !== "committed")
         throw new Error("Notebook is no longer available.")
     },
-    [bufferId, cellsRef, readDocument, settingsRef, settingsToStore],
+    [
+      bufferId,
+      cellsRef,
+      readDocument,
+      savedVariablesRef,
+      settingsRef,
+      variablesToStore,
+    ],
   )
 
   // Picks still being checked when the user leaves the notebook. The checks
@@ -242,21 +276,14 @@ export const useNotebookVariableUpdates = ({
     const before = settingsRef.current
     // A pick changes the settings the one before it left.
     for (const pick of pendingPicksRef.current) settingsRef.current = pick()
-    const { variables, timeRange } = settingsRef.current
+    const settings = settingsRef.current
     settingsRef.current = before
-    if (variables === before.variables) return
+    if (variablesEqual(settings.variables ?? [], before.variables ?? [])) return
     signalUserEdit(bufferId)
-    void enqueueBufferTask(bufferId, async () => {
-      const parts = partsOf(await readNotebookView(bufferId))
-      await commitView(bufferId, (stored) => ({
-        ...parts,
-        settings: settingsToStore(
-          { ...parts.settings, variables, timeRange },
-          stored,
-        ),
-      }))
-    }).catch(() => undefined)
-  }, [bufferId, settingsRef, settingsToStore])
+    void enqueueBufferTask(bufferId, () =>
+      saveVariableSettings({ settings }),
+    ).catch(showVariableUpdateError)
+  }, [bufferId, settingsRef, saveVariableSettings])
   useEffect(() => {
     window.addEventListener("pagehide", savePendingPicks)
     return () => {
@@ -443,10 +470,18 @@ export const useNotebookVariableUpdates = ({
               },
               signal,
             )
-            await saveVariableSettings(prepared, dialog?.baseline)
+            if (dialog)
+              await saveVariableSettings(prepared, "variables", dialog.baseline)
+            else if (selection)
+              await saveVariableSettings(prepared, "timeRange")
           },
           onCommit: (prepared, saved) => {
-            publishVariableSettings(prepared, saved)
+            if (selection && saved)
+              savedVariablesRef.current = {
+                ...savedVariablesRef.current,
+                timeRange: prepared.settings.timeRange,
+              }
+            publishVariableSettings(prepared, saved && !selection)
             globals.adoptVariables(
               { variables: nextGlobals, revision },
               preparedGlobal,
@@ -464,6 +499,7 @@ export const useNotebookVariableUpdates = ({
       globals,
       publishVariableSettings,
       quest,
+      savedVariablesRef,
       saveVariableSettings,
       settingsRef,
     ],
@@ -645,24 +681,27 @@ export const useNotebookVariableUpdates = ({
               stored.revision,
               operationSignal,
             )
-            requireUnchanged()
-            committed = transition(readParts())
-            // Published in the same tick as the read, so a result landing
-            // during the write is not overwritten. The exact save this queues
-            // also drops any pending debounced write of older cells; the
-            // commit below reports a failed write.
-            void applyTransition(() => ({
-              ...committed,
-              variables: undefined,
-            })).catch(() => undefined)
             await commitPreparedVariables(
               GLOBAL_OPTIONS_OWNER,
               preparedGlobal,
               async () => {
-                const result = await commitView(bufferId, (stored) => ({
-                  ...committed.parts,
-                  settings: settingsToStore(committed.parts.settings, stored),
-                }))
+                const result = await updateNotebookView(bufferId, (view) => {
+                  requireUnchanged()
+                  committed = transition(readParts())
+                  const document = documentToStore(
+                    view,
+                    buildPersistPayload(committed.parts),
+                    variablesToStore(committed.parts.settings, view),
+                  )
+                  // Publish only after checking the stored row, in the same
+                  // tick as the read. The exact save this queues supersedes
+                  // any pending debounced write of older cells.
+                  void applyTransition(() => ({
+                    ...committed,
+                    variables: undefined,
+                  })).catch(() => undefined)
+                  return document
+                })
                 if (result !== "committed")
                   throw new Error("Notebook is no longer available.")
               },
@@ -687,8 +726,9 @@ export const useNotebookVariableUpdates = ({
       quest,
       cellsRef,
       readDocument,
+      documentToStore,
       savedVariablesRef,
-      settingsToStore,
+      variablesToStore,
     ],
   )
 
@@ -698,6 +738,8 @@ export const useNotebookVariableUpdates = ({
       signal: AbortSignal = new AbortController().signal,
       onStep?: (step: VariableStep) => void,
     ) => {
+      if (sameTimeRange(range ?? undefined, settingsRef.current.timeRange))
+        return
       await applyNotebookSettings(
         (settings) => ({ ...settings, timeRange: range ?? undefined }),
         {
@@ -715,7 +757,7 @@ export const useNotebookVariableUpdates = ({
         { notebookId: bufferId },
       )
     },
-    [applyNotebookSettings, bufferId],
+    [applyNotebookSettings, bufferId, settingsRef],
   )
 
   // Another tab changed this notebook's variables or time range, so an Apply

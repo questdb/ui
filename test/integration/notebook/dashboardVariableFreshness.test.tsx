@@ -12,6 +12,7 @@ import type {
 } from "../../../src/store/notebook"
 import { seedNotebookBuffer } from "./support/seedNotebookBuffer"
 import { db } from "../../../src/store/db"
+import { bufferStore } from "../../../src/store/buffers"
 import { eventBus } from "../../../src/modules/EventBus"
 import { EventType } from "../../../src/modules/EventBus/types"
 import { DrawCanvas } from "../../../src/scenes/Editor/Notebook/DrawCanvas"
@@ -34,8 +35,8 @@ import {
 } from "../../../src/utils/notebooks/notebookFreshness"
 
 const updateBuffer = vi.fn(
-  (_id: number, _patch: { notebookViewState: NotebookViewState }) =>
-    Promise.resolve(),
+  (id: number, patch: { notebookViewState: NotebookViewState }) =>
+    bufferStore.update(id, patch).then(() => undefined),
 )
 vi.mock("../../../src/providers/EditorProvider", () => ({
   useEditor: () => ({ updateBuffer, takeNotebookBatch: () => undefined }),
@@ -64,24 +65,22 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
   await db.open()
   // Given an agent baselined the notebook with station set to east
   const bufferId = 91
-  await seedNotebookBuffer(bufferId, { cells: [] })
-  renderWithRedux(
-    <NotebookProvider
-      bufferId={bufferId}
-      initialState={{
-        cells: [],
-        settings: {
-          variables: [
-            {
-              name: "station",
-              kind: "expression",
-              value: "'east'",
-              valueAuthored: true,
-            },
-          ],
+  const initialState: NotebookViewState = {
+    cells: [],
+    settings: {
+      variables: [
+        {
+          name: "station",
+          kind: "expression",
+          value: "'east'",
+          valueAuthored: true,
         },
-      }}
-    >
+      ],
+    },
+  }
+  await seedNotebookBuffer(bufferId, initialState)
+  renderWithRedux(
+    <NotebookProvider bufferId={bufferId} initialState={initialState}>
       <Selection />
     </NotebookProvider>,
   )
@@ -107,18 +106,16 @@ it("invalidates an agent's earlier notebook read only when a selection changes i
 
 it("neither saves nor re-queries when a selection sets the value it already has", async () => {
   await db.open()
-  await seedNotebookBuffer(92, { cells: [] })
   // Given a notebook with station set to east
+  const initialState: NotebookViewState = {
+    cells: [],
+    settings: {
+      variables: [{ name: "station", kind: "expression", value: "'east'" }],
+    },
+  }
+  await seedNotebookBuffer(92, initialState)
   renderWithRedux(
-    <NotebookProvider
-      bufferId={92}
-      initialState={{
-        cells: [],
-        settings: {
-          variables: [{ name: "station", kind: "expression", value: "'east'" }],
-        },
-      }}
-    >
+    <NotebookProvider bufferId={92} initialState={initialState}>
       <Selection />
     </NotebookProvider>,
   )
@@ -303,7 +300,6 @@ it("edits the click binding of an older time chart while preserving its variable
 })
 
 it("saves a chart variable's initial expression and sends it to dependent SQL before the first selection", async () => {
-  await seedNotebookBuffer(93, { cells: [] })
   // Given a chart with no notebook variables and a query that reads @desk
   const source = "select 'rates' as desk, 3 as price"
   const dependent = "select @desk as desk"
@@ -328,35 +324,34 @@ it("saves a chart variable's initial expression and sends it to dependent SQL be
       ),
     )
   })
-  renderWithRedux(
-    <NotebookProvider
-      bufferId={93}
-      initialState={{
-        cells: [
-          {
-            id: "chart",
-            mode: "draw",
-            position: 0,
-            value: source,
-            autoRefresh: false,
-            result: {
-              timestamp: 1,
-              activeResultIndex: 0,
-              results: [
-                {
-                  type: "dql",
-                  query: source,
-                  columns,
-                  dataset: [["rates", 3]],
-                  count: 1,
-                },
-              ],
+  const initialState: NotebookViewState = {
+    cells: [
+      {
+        id: "chart",
+        mode: "draw",
+        position: 0,
+        value: source,
+        autoRefresh: false,
+        result: {
+          timestamp: 1,
+          activeResultIndex: 0,
+          results: [
+            {
+              type: "dql",
+              query: source,
+              columns,
+              dataset: [["rates", 3]],
+              count: 1,
             },
-          },
-          { id: "dependent", position: 1, value: dependent },
-        ],
-      }}
-    >
+          ],
+        },
+      },
+      { id: "dependent", position: 1, value: dependent },
+    ],
+  }
+  await seedNotebookBuffer(93, initialState)
+  renderWithRedux(
+    <NotebookProvider bufferId={93} initialState={initialState}>
       <ChartAndDependentCell />
     </NotebookProvider>,
   )
