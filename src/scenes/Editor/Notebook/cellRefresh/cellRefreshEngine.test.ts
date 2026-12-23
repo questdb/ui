@@ -289,7 +289,8 @@ describe("CellRefreshEngine", () => {
     expect(captureExecution).toHaveBeenCalledWith(
       "c1",
       "select @a; select @a + 1",
-      expect.anything(),
+      expect.any(AbortSignal),
+      expect.any(Function),
     )
     expect(executeSingle).toHaveBeenCalledTimes(2)
     // A refresh is a background read through the captured execution too.

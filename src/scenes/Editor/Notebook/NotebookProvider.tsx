@@ -157,7 +157,10 @@ import {
   CellRefreshProvider,
   useCellRefreshEngine,
 } from "./cellRefresh/CellRefreshContext"
-import type { CellRefreshEngine } from "./cellRefresh/cellRefreshEngine"
+import type {
+  CellRefreshDeps,
+  CellRefreshEngine,
+} from "./cellRefresh/cellRefreshEngine"
 import {
   CellVirtualizationProvider,
   createVirtualizationEngine,
@@ -726,10 +729,20 @@ export const NotebookProvider: React.FC<{
       captureExecution(quest, () => whenValuesSettle(sql), read, signal),
     [quest, whenValuesSettle],
   )
-  const captureVariableExecution = useCallback(
-    (cellId: string, sql: string, signal?: AbortSignal) =>
-      captureFor(sql, () => getCellDeclareEntries(cellId), signal),
-    [captureFor, getCellDeclareEntries],
+  const captureVariableExecution = useCallback<
+    CellRefreshDeps["captureExecution"]
+  >(
+    (cellId, sql, signal, onCapture) =>
+      captureFor(
+        sql,
+        () => {
+          const entries = getCellDeclareEntries(cellId)
+          onCapture?.((statement) => bindingKeys.current(statement, entries))
+          return entries
+        },
+        signal,
+      ),
+    [bindingKeys, captureFor, getCellDeclareEntries],
   )
   useEffect(() => {
     const unpin = pinNotebookSnapshots(bufferId)

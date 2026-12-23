@@ -8,13 +8,19 @@ import React from "react"
 import { act, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { renderComponent } from "../../../test/component"
-import type { CellResult, NotebookCell } from "../../../store/notebook"
+import type {
+  CellResult,
+  NotebookCell,
+  NotebookVariable,
+} from "../../../store/notebook"
 import { questClient } from "../../../utils/questdb/queryClient"
 import { MAX_ACTIVE_STATEMENT_REQUESTS } from "../../../utils/questdb/requestLimiter"
 import { dispatchTool } from "../../../utils/tools/dispatch"
 import { clearStatementClassCache } from "../../../utils/tools/permissions"
 import type { CellRefreshEngine } from "./cellRefresh/cellRefreshEngine"
 import { useCellRefresh } from "./cellRefresh/CellRefreshContext"
+import { statementKeysFor } from "./statementIdentity"
+import { createListVariable } from "./variables/variableDrafts"
 import {
   NotebookProvider,
   useNotebookActions,
@@ -195,8 +201,11 @@ const multiStatementRuns: MultiStatementRun[] = [
   },
 ]
 
-// A notebook with @sym = 'A' and one SQL cell of the given statements.
-const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
+const mountCell = (
+  statements: string[],
+  cell: Partial<NotebookCell> = {},
+  sym: NotebookVariable = { name: "sym", kind: "expression", value: "'A'" },
+) =>
   renderComponent(
     <Provider store={createStore(rootReducer)}>
       <NotebookProvider
@@ -210,9 +219,7 @@ const mountCell = (statements: string[], cell: Partial<NotebookCell> = {}) =>
               ...cell,
             },
           ],
-          settings: {
-            variables: [{ name: "sym", kind: "expression", value: "'A'" }],
-          },
+          settings: { variables: [sym] },
         }}
       >
         <Probe />
@@ -250,6 +257,53 @@ beforeEach(async () => {
 })
 
 describe("NotebookProvider run variables", () => {
+  it("holds a stopped grid refresh at the binding captured after its list loaded", async () => {
+    // Given a grid with previous rows and a refresh waiting for All to load
+    const statements = selects(1)
+    const result = lastResultOf(statements)
+    Object.assign(result.results[0], {
+      effectiveQuery: `DECLARE @sym := 0\n${statements[0]}`,
+      dataset: [[0]],
+    })
+    mountCell(
+      statements,
+      { result, autoRefresh: false },
+      {
+        ...createListVariable("sym"),
+        source: { type: "query", query: "SELECT x FROM symbols" },
+      },
+    )
+    await waitFor(() => expect(server.held).toHaveLength(1))
+    const engine = probe.engine!
+    act(() => {
+      engine.setVisible("c", true)
+      probe.actions!.refreshAllCells()
+    })
+    expect(engine.isRefreshing("c")).toBe(true)
+    await answerHeldQueries()
+    await waitFor(() => expect(server.sent).toEqual([undefined, "@sym := 1"]))
+
+    // When Stop aborts the read and even a late answer arrives
+    act(() => engine.cancelSlot("c", statementKeysFor(statements)[0]))
+    await answerHeldQueries()
+
+    // Then the grid keeps its old rows until an explicit refresh
+    expect(questClient.abort).toHaveBeenCalledWith(2)
+    expect(server.sent).toEqual([undefined, "@sym := 1"])
+    expect(engine.isRefreshing("c")).toBe(false)
+    expect(probe.actions!.getCellsSnapshot()[0].result).toEqual(result)
+    act(() => {
+      probe.actions!.refreshAllCells()
+    })
+    await waitFor(() =>
+      expect(server.sent).toEqual([undefined, "@sym := 1", "@sym := 1"]),
+    )
+    await answerHeldQueries()
+    expect(
+      probe.actions!.getCellsSnapshot()[0].result?.results[0],
+    ).toMatchObject({ dataset: [[1]] })
+  })
+
   it.each(multiStatementRuns)(
     "sends every statement of $name with the variables read at its start",
     async ({ statements, cell, sentBeforeChange, start }) => {

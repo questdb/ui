@@ -122,6 +122,7 @@ export type CellRefreshDeps = {
     cellId: string,
     sql: string,
     signal?: AbortSignal,
+    onCapture?: (bindingFor: (statement: string) => string) => void,
   ) => Promise<CapturedExecution>
   setCellResult: (cellId: string, result: CellResult | undefined) => void
   getCellResult: (cellId: string) => CellResult | null | undefined
@@ -364,8 +365,9 @@ type Entry = {
   visible: boolean
   pendingManualRefresh: boolean
   manualRefreshInFlight: boolean
-  // The target each slot of the in-flight round reads.
-  roundTargets: Map<StatementKey, string>
+  // Only slots this round intends to read. Their targets can be unknown
+  // until the round captures the declarations for validation and execution.
+  roundTargets: Map<StatementKey, string | undefined>
   // A grid round swapped rows in that are not on disk yet.
   unsavedCommit: boolean
   // A zero-survivor collapse dropped the display but kept the disk snapshot;
@@ -653,13 +655,9 @@ export class CellRefreshEngine {
 
   private holdStopped(entry: Entry, keys: StatementKey[]) {
     for (const key of keys) {
-      const slot = this.slotTarget(entry.cellId, key)
       const target = entry.roundTargets.get(key)
-      // A round without a target for the slot does not read it, unless its
-      // values are not known yet.
-      if (!entry.roundTargets.delete(key) && slot.desired !== undefined)
-        continue
-      this.stopSlot(slot, slot.desired ?? target)
+      if (entry.roundTargets.delete(key))
+        this.stopSlot(this.slotTarget(entry.cellId, key), target)
     }
   }
 
@@ -1492,12 +1490,11 @@ export class CellRefreshEngine {
     const ac = new AbortController()
     entry.inFlight = ac
     statementKeysFor(queries).forEach((key, index) => {
-      const desired = this.getDeps().statementBinding?.(
-        entry.cellId,
-        queries[index],
-      )
       if (only && !only.has(key)) return
-      if (desired !== undefined) entry.roundTargets.set(key, desired)
+      entry.roundTargets.set(
+        key,
+        this.getDeps().statementBinding?.(entry.cellId, queries[index]),
+      )
       this.slotTarget(entry.cellId, key).stoppedUnbound = undefined
     })
     this.setState(entry, {
@@ -1549,6 +1546,14 @@ export class CellRefreshEngine {
       entry.cellId,
       entry.sql,
       round.signal,
+      (bindingFor) => {
+        if (entry.inFlight !== round) return
+        const { queries } = entry.state
+        statementKeysFor(queries).forEach((key, index) => {
+          if (entry.roundTargets.has(key))
+            entry.roundTargets.set(key, bindingFor(queries[index]))
+        })
+      },
     )
   }
 
@@ -1927,8 +1932,8 @@ export class CellRefreshEngine {
   // A slot's read ended: a target it did not land is held as failed.
   private settleTarget(entry: Entry, key: StatementKey) {
     const target = entry.roundTargets.get(key)
-    if (target === undefined) return
     entry.roundTargets.delete(key)
+    if (target === undefined) return
     const slot = this.slotTarget(entry.cellId, key)
     const result = this.currentSlotResult(entry.cellId, key)
     if (this.observedBinding(result, slot, target) !== target)
