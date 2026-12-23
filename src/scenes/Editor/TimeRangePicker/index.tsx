@@ -131,6 +131,7 @@ export const TimeRangePicker = ({
   const operationRef = useRef<{
     controller: AbortController
     committing: boolean
+    edited: boolean
   } | null>(null)
   const hasRange = dateFrom !== undefined && dateTo !== undefined
   const emptyDraft = draft.dateFrom === "" && draft.dateTo === ""
@@ -163,7 +164,11 @@ export const TimeRangePicker = ({
 
   const apply = async (action: ApplyAction) => {
     if (operationRef.current) return
-    const operation = { controller: new AbortController(), committing: false }
+    const operation = {
+      controller: new AbortController(),
+      committing: false,
+      edited: false,
+    }
     operationRef.current = operation
     setApplyError(null)
     setProgress("Checking variables...")
@@ -176,7 +181,8 @@ export const TimeRangePicker = ({
       await run(action, operation.controller.signal, onProgress)
       if (
         !operation.controller.signal.aborted &&
-        operationRef.current === operation
+        operationRef.current === operation &&
+        !operation.edited
       )
         setMainOpen(false)
     } catch (error) {
@@ -245,12 +251,15 @@ export const TimeRangePicker = ({
             <Form
               name="dateRanges"
               onSubmit={handleSubmit}
-              onChange={(values) =>
+              onChange={(values) => {
+                // Applying can wait for dependent lists. Its acknowledgement
+                // belongs to the submitted range, not to later edits.
+                if (operationRef.current) operationRef.current.edited = true
                 setDraft({
                   dateFrom: values.dateFrom ?? "",
                   dateTo: values.dateTo ?? "",
                 })
-              }
+              }}
               defaultValues={appliedRange}
               validationSchema={schema}
             >

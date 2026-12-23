@@ -64,6 +64,34 @@ it("includes the last microsecond of a completed UTC day in the calendar range",
   })
 })
 
+it("keeps edits made while the previous range was being applied", async () => {
+  // Given
+  const onApply = await open("utc")
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  onApply.mockReturnValueOnce(pending)
+  const changeFrom = (value: string) =>
+    fireEvent.change(field("dateFrom"), { target: { value } })
+  changeFrom("2026-09-01")
+  fireEvent.change(field("dateTo"), { target: { value: "2026-09-05" } })
+  await apply(onApply)
+
+  // When
+  changeFrom("2026-09-02")
+  await act(async () => {
+    finish()
+    await pending
+  })
+
+  // Then
+  expect(field("dateFrom")).toHaveValue("2026-09-02")
+  fireEvent.click(getHook("time-range-apply"))
+  await waitFor(() => expect(onApply).toHaveBeenCalledTimes(2))
+  expect(onApply.mock.calls[1][0]).toBe("2026-09-02T00:00:00.000Z")
+})
+
 it("ends a range picked up to today now", async () => {
   const onApply = await open("utc")
   await pickDays("September 15, 2026", "September 17, 2026")

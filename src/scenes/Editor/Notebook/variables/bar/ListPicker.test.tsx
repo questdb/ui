@@ -20,6 +20,28 @@ const variable: ListVariable = {
   selected: [{ value: "10", label: "10" }],
 }
 
+it("shows refreshed labels for current values and keeps missing selections visible", () => {
+  // Given
+  const selected = [
+    { value: "1", label: "Old" },
+    { value: "2", label: "Missing" },
+  ]
+
+  // When
+  renderComponent(
+    <ListPicker
+      variable={{ ...variable, multi: true, selected }}
+      options={[{ value: "1", label: "New" }]}
+      onChange={vi.fn()}
+    />,
+  )
+
+  // Then
+  expect(screen.getByRole("button", { name: "@instrument" })).toHaveTextContent(
+    "New, Missing",
+  )
+})
+
 it.each([
   ["", "10", null],
   ["1", "1", [{ value: "1", label: "1" }]],

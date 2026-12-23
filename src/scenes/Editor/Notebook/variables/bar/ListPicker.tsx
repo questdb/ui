@@ -75,7 +75,13 @@ const summarize = (
   if (selected === "all")
     return cutsAll ? `All (first ${options.length.toLocaleString()})` : "All"
   if (selected.length === 0) return "None selected"
-  if (selected.length <= 2) return selected.map((o) => o.label).join(", ")
+  if (selected.length <= 2)
+    return selected
+      .map(
+        (item) =>
+          options.find((o) => o.value === item.value)?.label ?? item.label,
+      )
+      .join(", ")
   return `${selected.length} of ${options.length}`
 }
 
