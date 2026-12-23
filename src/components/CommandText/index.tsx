@@ -23,8 +23,7 @@ export const singleLineCommandOf = (command: string): string =>
 // and each option with its value (`--agent codex`).
 export const commandSegmentsOf = (command: string): CommandToken[][] => {
   // The console quotes workspace paths as one value, spaces included.
-  let rest: string[] =
-    singleLineCommandOf(command).match(/"[^"]*"|\S+/g) ?? []
+  let rest: string[] = singleLineCommandOf(command).match(/"[^"]*"|\S+/g) ?? []
   const segments: CommandToken[][] = []
   if (rest.length >= 2) {
     segments.push([
@@ -105,7 +104,10 @@ export const CommandText = ({ command }: { command: string }) => {
     const selected = window.getSelection()?.toString()
     if (!selected) return
     event.preventDefault()
-    event.clipboardData.setData("text/plain", selected.replace(LINE_BREAK_RE, " "))
+    event.clipboardData.setData(
+      "text/plain",
+      selected.replace(LINE_BREAK_RE, " "),
+    )
   }
 
   return (

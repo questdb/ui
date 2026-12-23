@@ -380,6 +380,7 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
         ]}
         onOpenInEditor={vi.fn()}
         onScrollToMessageComplete={vi.fn()}
+        isStreaming={false}
       />,
     )
 
@@ -407,6 +408,7 @@ it("renders CopyableCommand only for structured errorCommand, never from untrust
         ]}
         onOpenInEditor={vi.fn()}
         onScrollToMessageComplete={vi.fn()}
+        isStreaming={false}
       />,
     )
 

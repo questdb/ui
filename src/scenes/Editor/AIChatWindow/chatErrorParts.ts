@@ -6,6 +6,8 @@ export const chatErrorPartsOf = (
   error: string,
   errorCommand?: string,
 ): { text: string; command: string | null } => {
-  const command = errorCommand ? singleLineCommandOf(errorCommand) || null : null
+  const command = errorCommand
+    ? singleLineCommandOf(errorCommand) || null
+    : null
   return { text: error, command }
 }

@@ -190,8 +190,7 @@ export const priorConversationFor = (
     typeof summary === "string"
       ? `Summary of older turns: ${truncate(withoutInlineImages(summary.slice(SUMMARY_PREFIX.length, -SUMMARY_SUFFIX.length)).trim(), MAX_TOTAL_CHARS / 2)}`
       : null
-  const rawSQL =
-    typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
+  const rawSQL = typeof currentSQL === "string" ? currentSQL : currentSQL?.sql
   const canonical = rawSQL?.trim()
   const currentSQLAccess =
     typeof currentSQL === "object" && currentSQL !== null
