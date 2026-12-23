@@ -106,17 +106,27 @@ const variablesFromParameter = (parameter: string): DeclareEntry[] => {
   })
 }
 
-export const bindingKey = (sql: string, effectiveSql: string): string => {
-  if (effectiveSql === sql) return bindingFromVariables(sql, [])
+// Inverse of effectiveQueryOf. An empty parameter means the statement ran
+// without bindings. Older snapshots can instead have one merged DECLARE.
+export const savedVariablesParameter = (
+  sql: string,
+  effectiveSql?: string,
+): string | undefined => {
+  if (effectiveSql === sql) return ""
   const suffix = "\n" + sql
-  // The server-parameter representation preserves the entire original SQL.
-  // Older snapshots instead have one merged DECLARE inside the statement.
+  return effectiveSql?.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
+    ? effectiveSql.slice("DECLARE ".length, -suffix.length)
+    : undefined
+}
+
+export const bindingKey = (sql: string, effectiveSql: string): string => {
+  const parameter = savedVariablesParameter(sql, effectiveSql)
   const variables =
-    effectiveSql.startsWith("DECLARE ") && effectiveSql.endsWith(suffix)
-      ? variablesFromParameter(
-          effectiveSql.slice("DECLARE ".length, -suffix.length),
-        )
-      : parseDeclareBlock(effectiveSql)
+    parameter === undefined
+      ? parseDeclareBlock(effectiveSql)
+      : parameter
+        ? variablesFromParameter(parameter)
+        : []
   return bindingFromVariables(sql, variables)
 }
 

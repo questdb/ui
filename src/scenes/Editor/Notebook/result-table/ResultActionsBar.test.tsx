@@ -47,16 +47,29 @@ const renderBar = (
     />,
   )
 
-const downloadAsCsv = async (query: string) => {
-  renderBar({ data: resultOf(query) })
+const downloadAsCsv = async (query: string, effectiveQuery?: string) => {
+  renderBar({ data: { ...resultOf(query), effectiveQuery } })
   await userEvent.click(screen.getByRole("button", { name: "Download result" }))
   await userEvent.click(
     await screen.findByRole("menuitem", { name: "Download as CSV" }),
   )
-  return new URL(document.querySelector("iframe")!.src)
+  return new URL(Array.from(document.querySelectorAll("iframe")).at(-1)!.src)
 }
 
 describe("ResultActionsBar download", () => {
+  it("uses the displayed result's bindings even before list options reload", async () => {
+    // Given a restored result whose query list is still loading
+    variables.current = []
+    const query = "select x from long_sequence(3) where x in @n"
+
+    // When
+    const url = await downloadAsCsv(query, `DECLARE @n := (1, 2)\n${query}`)
+
+    // Then
+    expect(url.searchParams.get("query")).toBe(query)
+    expect(url.searchParams.get("variables")).toBe("@n := (1, 2)")
+  })
+
   it("exports a cell result with the notebook variables it reads", async () => {
     // Given a notebook with a variable, and a cell result that reads it
     variables.current = [{ name: "sym", value: "'BTC-USD'" }]
