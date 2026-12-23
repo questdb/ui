@@ -52,6 +52,40 @@ describe("a range in UTC, in a browser that is not", () => {
     expect(at("to")).toBe("2026-09-17T23:59:59.000Z")
   })
 
+  it("uses local calendar days for Yesterday but elapsed time for the last day", () => {
+    // Given: 00:30 in New York after a 23-hour Sunday
+    vi.setSystemTime(new Date("2026-03-09T04:30:00Z"))
+
+    // When
+    const from = (token: string) =>
+      new Date(durationTokenToDate(token, "from")).toISOString()
+
+    // Then
+    expect(from("now-1d/d")).toBe("2026-03-08T05:00:00.000Z")
+    expect(from("now-1d")).toBe("2026-03-08T04:30:00.000Z")
+  })
+
+  it.each([
+    ["2026-03-31", "now-1M/M", "2026-02-01", "2026-02-28"],
+    ["2024-02-29", "now-1y/M", "2023-02-01", "2023-02-28"],
+  ])(
+    "clamps %s to the destination month before rounding",
+    (today, token, first, last) => {
+      // Given
+      vi.setSystemTime(new Date(`${today}T12:00:00Z`))
+
+      // When
+      const day = (edge: "from" | "to") =>
+        new Date(durationTokenToDate(token, edge, "utc"))
+          .toISOString()
+          .slice(0, 10)
+
+      // Then
+      expect(day("from")).toBe(first)
+      expect(day("to")).toBe(last)
+    },
+  )
+
   it("flags garbage", () => {
     expect(durationTokenToDate("soon", "from", "utc")).toBe("Invalid date")
   })

@@ -105,15 +105,19 @@ const relativeDate = (
   zone: RangeZone,
   now: Date,
 ): Date => {
-  const shifted = shiftUtc(now, -relative.amount, relative.unit)
-  return relative.align
+  const { amount, unit, align } = relative
+  return align
     ? alignInZone(
-        shifted,
-        relative.align,
+        now,
+        align,
         edge,
         zone === "utc" ? "UTC" : browserTimeZone(),
+        {
+          amount: -amount,
+          unit,
+        },
       )
-    : shifted
+    : shiftUtc(now, -amount, unit)
 }
 
 export const durationTokenToDate = (

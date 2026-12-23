@@ -35,9 +35,12 @@ export const browserTimeZone = (): string =>
 
 export const shiftUtc = (date: Date, amount: number, unit: TimeUnit): Date => {
   const out = new Date(date.getTime())
-  if (unit === "M") out.setUTCMonth(out.getUTCMonth() + amount)
-  else if (unit === "y") out.setUTCFullYear(out.getUTCFullYear() + amount)
-  else out.setTime(out.getTime() + amount * (UNIT_MS[unit] ?? 0))
+  if (unit === "M" || unit === "y") {
+    // Like dateadd: March 31 minus a month is the last day of February.
+    const months = unit === "y" ? 12 * amount : amount
+    out.setUTCMonth(out.getUTCMonth() + months + 1, 0)
+    out.setUTCDate(Math.min(date.getUTCDate(), out.getUTCDate()))
+  } else out.setTime(out.getTime() + amount * (UNIT_MS[unit] ?? 0))
   return out
 }
 
@@ -107,8 +110,20 @@ export const alignInZone = (
   unit: TimeUnit,
   edge: RangeEdge,
   zone: string,
+  offset?: { amount: number; unit: TimeUnit },
 ): Date => {
-  const start = startOfUtcUnit(toWallClock(instant, zone), unit)
+  // A calendar day back is not necessarily 24 hours ago. Shift calendar
+  // units on the wall clock; hours and smaller units are elapsed time.
+  const calendar = offset && !["s", "m", "h"].includes(offset.unit)
+  const shifted =
+    offset && !calendar
+      ? shiftUtc(instant, offset.amount, offset.unit)
+      : instant
+  const wall = toWallClock(shifted, zone)
+  const start = startOfUtcUnit(
+    calendar ? shiftUtc(wall, offset.amount, offset.unit) : wall,
+    unit,
+  )
   if (edge === "from") return fromWallClock(start, zone)
   return new Date(fromWallClock(shiftUtc(start, 1, unit), zone).getTime() - 1)
 }
