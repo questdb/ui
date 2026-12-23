@@ -1,9 +1,9 @@
-import { parse, tokenize } from "@questdb/sql-parser"
-import type { CstNode, IToken } from "@chevrotain/types"
+import { tokenize } from "@questdb/sql-parser"
 import type { DeclareEntry, NotebookVariable } from "../../../store/notebook"
 import type { Client } from "../../../utils/questdb/client"
 import { maskParserBlockComments } from "../../../utils/parserSql"
 
+import { extractLeadingDeclare } from "./declareClause"
 import { isValidVariableName, sameVariableName } from "./variableName"
 import {
   findVariableReferences,
@@ -64,93 +64,6 @@ export const renderDeclareValidationQuery = (
   return block ? `${block}\nSELECT 1` : "SELECT 1"
 }
 
-const isToken = (n: CstNode | IToken): n is IToken =>
-  (n as IToken).image !== undefined
-
-const findFirstNode = (root: CstNode, name: string): CstNode | null => {
-  if (root.name === name) return root
-  const children = root.children
-  for (const key of Object.keys(children)) {
-    for (const child of children[key]) {
-      if (isToken(child)) continue
-      const found = findFirstNode(child, name)
-      if (found) return found
-    }
-  }
-  return null
-}
-
-const subtreeRange = (node: CstNode): { start: number; end: number } | null => {
-  let start = Infinity
-  let end = -1
-  const visit = (n: CstNode): void => {
-    for (const key of Object.keys(n.children)) {
-      for (const child of n.children[key]) {
-        if (isToken(child)) {
-          if (child.startOffset < start) start = child.startOffset
-          const ce = child.endOffset ?? child.startOffset
-          if (ce > end) end = ce
-        } else {
-          visit(child)
-        }
-      }
-    }
-  }
-  visit(node)
-  return end < 0 ? null : { start, end }
-}
-
-type UserDeclareAssignment = {
-  name: string
-  originalText: string
-  nameOffset: number
-}
-
-type LeadingDeclareInfo = {
-  assignments: UserDeclareAssignment[]
-  hasInvalidAssignment: boolean
-}
-
-const extractLeadingDeclare = (text: string): LeadingDeclareInfo | null => {
-  const { cst } = parse(maskParserBlockComments(text))
-  if (!cst) return null
-
-  const decl = findFirstNode(cst, "declareClause")
-  if (!decl) return null
-
-  if (!subtreeRange(decl)) return null
-
-  const assignments: UserDeclareAssignment[] = []
-  let hasInvalidAssignment = false
-  const rawAssignments = decl.children.declareAssignment ?? []
-  for (const a of rawAssignments) {
-    if (isToken(a)) continue
-    const aRange = subtreeRange(a)
-    if (!aRange) {
-      hasInvalidAssignment = true
-      continue
-    }
-    const nameTok = a.children.VariableReference?.[0] as IToken | undefined
-    const exprNode = a.children.expression?.[0] as CstNode | undefined
-    const hasColonEquals = Boolean(a.children.ColonEquals)
-    if (!nameTok || !exprNode || !hasColonEquals) {
-      hasInvalidAssignment = true
-      continue
-    }
-    const name = nameTok.image.slice(1)
-    if (!isValidVariableName(name)) {
-      hasInvalidAssignment = true
-      continue
-    }
-    assignments.push({
-      name,
-      nameOffset: nameTok.startOffset,
-      originalText: text.slice(aRange.start, aRange.end + 1),
-    })
-  }
-  return { assignments, hasInvalidAssignment }
-}
-
 export const parseDeclareBlock = (text: string): DeclareEntry[] => {
   const info = extractLeadingDeclare(text)
   if (!info) return []
@@ -164,40 +77,11 @@ export const parseDeclareBlock = (text: string): DeclareEntry[] => {
   return out
 }
 
-// A top-level declaration replaces the global of that name from its assignment
-// onward. A global used in an earlier declaration still contributes to the key.
-const statementVariableNames = (sql: string): string[] => {
-  const { tokens } = tokenize(maskParserBlockComments(sql))
-  let start = 0
-  if (tokens[0]?.tokenType.name === "Explain") {
-    // EXPLAIN optionally puts (FORMAT TEXT|JSON) before the statement.
-    start =
-      tokens[1]?.tokenType.name === "LParen"
-        ? tokens.findIndex((token) => token.tokenType.name === "RParen") + 1
-        : 1
-  }
-  const localOffsets = new Map<string, number>()
-  if (tokens[start]?.tokenType.name === "Declare") {
-    for (const { name, nameOffset } of extractLeadingDeclare(sql)
-      ?.assignments ?? []) {
-      const key = name.toLowerCase()
-      if (!localOffsets.has(key)) localOffsets.set(key, nameOffset)
-    }
-  }
-  return tokens.flatMap((token) => {
-    if (token.tokenType.name !== "VariableReference") return []
-    const name = stripLeadingAt(token.image).toLowerCase()
-    return token.startOffset < (localOffsets.get(name) ?? Infinity)
-      ? [name]
-      : []
-  })
-}
-
 const bindingFromVariables = (
   sql: string,
   variables: readonly DeclareEntry[],
 ): string => {
-  const needed = new Set(statementVariableNames(sql))
+  const needed = findVariableReferences(sql)
   const reads: Array<[string, string | null]> = []
   // Each assignment reads earlier globals, even when a later declaration
   // replaces one of its dependencies.

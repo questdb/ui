@@ -8,6 +8,7 @@ import type {
 import type { Client } from "../../../../utils/questdb/client"
 import { expressions } from "../../../../test/variables"
 import { blockingErrors, prepareVariables } from "./prepareVariables"
+import { queryPrecheck } from "./queryChecks"
 
 const list = (name: string, query: string): ListVariable => ({
   name,
@@ -41,6 +42,58 @@ const rows = (n: number) => ({
 })
 
 describe("prepareVariables", () => {
+  it.each([
+    {
+      sql: "DECLARE @a := 5 SELECT @a",
+      prefixEntries: [],
+      parameter: undefined,
+    },
+    {
+      sql: "DECLARE @a := @base + 1 SELECT @A",
+      prefixEntries: [
+        { name: "base", value: "4" },
+        { name: "a", value: "99" },
+      ],
+      parameter: "@base := 4",
+    },
+  ])(
+    "previews and applies only the external inputs of $sql",
+    async ({ sql, prefixEntries, parameter }) => {
+      // Given
+      const quest = client([rows(5)])
+      const signal = new AbortController().signal
+      const declaredAbove = prefixEntries.map(({ name }) => name)
+
+      // When
+      const preview = queryPrecheck(sql, { declaredAbove, hasTimeRange: false })
+      const prepared = await prepareVariables({
+        quest: quest as unknown as Client,
+        settings: { variables: [list("choices", sql)] },
+        prefixEntries,
+        options: {},
+        errors: {},
+        changed: ["choices"],
+        refresh: ["choices"],
+        signal,
+      })
+
+      // Then
+      expect(preview).toBeNull()
+      expect(prepared.errors).toEqual({})
+      expect(quest.validateQuery).toHaveBeenCalledWith(sql, signal, parameter)
+      expect(
+        quest.queryRaw.mock.calls.map(([query, options]) => [
+          query,
+          options?.variables,
+        ]),
+      ).toEqual([[sql, parameter]])
+      expect(prepared.entries).toEqual([
+        ...prefixEntries,
+        { name: "choices", value: "5" },
+      ])
+    },
+  )
+
   it("fetches a changed chain in order using fresh values and leaves unrelated lists alone", async () => {
     // Given
     const quest = client([rows(2), rows(3)])

@@ -1,16 +1,7 @@
-import { tokenize } from "@questdb/sql-parser"
 import type { DeclareEntry, NotebookVariable } from "../../../../store/notebook"
-import { maskParserBlockComments } from "../../../../utils/parserSql"
+import { findVariableReferences } from "../declareClause"
 
-export const findVariableReferences = (sql: string): Set<string> => {
-  const names = new Set<string>()
-  for (const token of tokenize(maskParserBlockComments(sql)).tokens) {
-    if (token.tokenType.name === "VariableReference") {
-      names.add(token.image.slice(1).toLowerCase())
-    }
-  }
-  return names
-}
+export { findVariableReferences }
 
 const sourceText = (variable: NotebookVariable): string => {
   if (variable.kind !== "list") return variable.value
