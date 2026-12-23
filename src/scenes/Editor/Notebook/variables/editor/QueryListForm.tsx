@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from "react"
+import React, { useContext, useLayoutEffect, useRef, useState } from "react"
 import styled from "styled-components"
 import { PlayIcon } from "@phosphor-icons/react"
 import { Button, SelectMenuControl, Text } from "../../../../../components"
@@ -8,16 +8,20 @@ import type {
   DeclareEntry,
   ListSort,
   ListVariable,
-  VariableOption,
 } from "../../../../../store/notebook"
-import { fetchQueryRows } from "../options/fetchQueryRows"
+import { fetchQueryRows, type QueryRowsResult } from "../options/fetchQueryRows"
+import {
+  variableOptionsContext,
+  type FetchedVariableOptions,
+  type QueryListVariable,
+} from "../options/fetchVariableOptions"
 import {
   normalizeQueryOptions,
-  type QueryRows,
+  type NormalizeQueryOptionsResult,
 } from "../options/normalizeQueryOptions"
 import { queryPrecheck } from "../queryChecks"
+import { referencedDeclareEntries } from "../references"
 import type { DraftProblem } from "../variableDrafts"
-import type { QueryListVariable } from "../options/fetchVariableOptions"
 import type { VariableOptionsState } from "../useVariableOptions"
 import { Field, FieldRow, Fields, MonoInput } from "./Field"
 import { Notice } from "./Notice"
@@ -47,18 +51,15 @@ const Notices = styled.div`
   gap: 0.6rem;
 `
 
-type Preview = {
-  options: VariableOption[]
-  warnings: string[]
-}
-
 type Props = {
   variable: QueryListVariable
   problem: DraftProblem | null
   entriesAbove: DeclareEntry[]
   declaredAbove: string[]
   hasTimeRange: boolean
-  savedOptions: VariableOptionsState | undefined
+  savedOptions:
+    | (VariableOptionsState & Pick<FetchedVariableOptions, "context">)
+    | undefined
   onChange: (variable: ListVariable) => void
 }
 
@@ -72,22 +73,35 @@ export const QueryListForm = ({
   onChange,
 }: Props) => {
   const { quest } = useContext(QuestContext)
-  const [rows, setRows] = useState<QueryRows | null>(null)
-  const [rowsPreview, setRowsPreview] = useState<Preview | null>(null)
-  const [previewError, setPreviewError] = useState<string | null>(null)
-  const [filtering, setFiltering] = useState(false)
-  const [runError, setRunError] = useState<string | null>(null)
+  const [result, setResult] = useState<QueryRowsResult | null>(null)
+  const [normalized, setNormalized] =
+    useState<NormalizeQueryOptionsResult | null>(null)
+  const [savedColumns, setSavedColumns] = useState<string[] | null>(null)
   const [running, setRunning] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const { source } = variable
-  const saved = savedOptions?.status === "ready" ? savedOptions : undefined
-  const hasResult = rows !== null || saved !== undefined
-  const columns = rows
-    ? rows.columns.map((column) => column.name)
-    : (saved?.columns ?? [])
-  const preview: Preview | null =
-    rowsPreview ??
-    (saved ? { options: saved.options, warnings: saved.warnings } : null)
+  const precheck = queryPrecheck(source.query, { declaredAbove, hasTimeRange })
+  const queryInputs = JSON.stringify([
+    source.query,
+    referencedDeclareEntries(source.query, entriesAbove),
+    precheck,
+  ])
+  const rows = result?.kind === "rows" ? result.rows : null
+  const runError = result?.kind === "error" ? result.error : null
+  const previewError = normalized?.kind === "error" ? normalized.error : null
+  const filtering = !!rows && !!source.regex && !normalized
+  const saved =
+    !precheck &&
+    savedOptions?.status === "ready" &&
+    savedOptions.context === variableOptionsContext(variable, entriesAbove)
+      ? savedOptions
+      : null
+  const columns = rows?.columns.map((column) => column.name) ?? savedColumns
+  const preview = rows
+    ? normalized?.kind === "ready"
+      ? normalized
+      : null
+    : saved
   const showPreview = preview !== null && !runError && !previewError
   const returnedNoRows = rows !== null && rows.rows.length === 0
 
@@ -95,16 +109,15 @@ export const QueryListForm = ({
     onChange({ ...variable, source: { ...source, ...patch } })
 
   const runQuery = async () => {
-    const problem = queryPrecheck(source.query, { declaredAbove, hasTimeRange })
-    if (problem) {
-      setRunError(problem)
+    if (precheck) {
+      setResult({ kind: "error", error: precheck })
       return
     }
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
     setRunning(true)
-    const result = await fetchQueryRows(
+    const response = await fetchQueryRows(
       quest,
       source.query,
       entriesAbove,
@@ -112,22 +125,28 @@ export const QueryListForm = ({
     )
     if (controller.signal.aborted) return
     setRunning(false)
-    if (result.kind === "error") {
-      setRows(null)
-      setRowsPreview(null)
-      setRunError(result.error)
-      return
-    }
-    setRunError(null)
-    setRows(result.rows)
+    setResult(response)
   }
 
-  useEffect(() => () => abortRef.current?.abort(), [])
+  // The editor stays mounted, but neither a pending request nor its result
+  // belongs to the next SQL or set of bound values.
+  useLayoutEffect(() => {
+    setRunning(false)
+    setResult(null)
+    setSavedColumns(null)
+    return () => abortRef.current?.abort()
+  }, [queryInputs])
 
-  useEffect(() => {
+  // Changing the filter, sort or label column can invalidate the saved chips,
+  // but the column choices still belong to the same query.
+  useLayoutEffect(() => {
+    if (saved) setSavedColumns(saved.columns)
+  }, [saved])
+
+  useLayoutEffect(() => {
+    setNormalized(null)
     if (!rows) return
     const controller = new AbortController()
-    setFiltering(source.regex !== undefined)
     const timer = setTimeout(
       async () => {
         const result = await normalizeQueryOptions(
@@ -135,14 +154,7 @@ export const QueryListForm = ({
           variable,
           controller.signal,
         )
-        if (controller.signal.aborted) return
-        setFiltering(false)
-        if (result.kind === "error") {
-          setPreviewError(result.error)
-          return
-        }
-        setPreviewError(null)
-        setRowsPreview({ options: result.options, warnings: result.warnings })
+        if (!controller.signal.aborted) setNormalized(result)
       },
       source.regex ? REGEX_PREVIEW_DELAY_MS : 0,
     )
@@ -164,10 +176,7 @@ export const QueryListForm = ({
           invalid={runError !== null || problem === "emptyQuery"}
           ariaLabel="Option query"
           dataHook="variable-query"
-          onChange={(query) => {
-            setRunError(null)
-            setSource({ query })
-          }}
+          onChange={(query) => setSource({ query })}
           onSubmit={runQuery}
         />
       </Field>
@@ -206,7 +215,7 @@ export const QueryListForm = ({
             {previewError}
           </Notice>
         )}
-        {hasResult && columns.length > 1 && (
+        {columns && columns.length > 1 && (
           <Notice tone="warning" dataHook="variable-query-columns">
             Only the first column (<code>{columns[0]}</code>) is used as the
             value. Pick a label column below to show another column instead.
@@ -222,7 +231,7 @@ export const QueryListForm = ({
             </Notice>
           ))}
       </Notices>
-      {hasResult && (
+      {columns && (
         <>
           <FieldRow>
             <Field
