@@ -47,6 +47,7 @@ import {
   VariablesRejectedError,
   type RejectedVariables,
 } from "../useNotebookVariableUpdates"
+import { LocalVariablesChangedError } from "../globals/removeLocalVariables"
 import { effectiveVariables, type VariableScope } from "../scope"
 import {
   isTimeVariableName,
@@ -88,12 +89,12 @@ const ErrorIcon = styled(WarningCircleIcon)`
 const Trigger = styled(Button).attrs({ variant: "secondary" })``
 
 type ApplyPlan = {
-  overriddenNames?: string[]
+  overridden?: GlobalNameConflict[]
   demotion?: DemotionChoice
 }
 
 type ScopeConfirmation =
-  | { kind: "override"; conflicts: GlobalNameConflict[] }
+  | { kind: "override"; conflicts: GlobalNameConflict[]; changed?: boolean }
   | { kind: "demote"; references: GlobalReference[]; plan: ApplyPlan }
 
 const Content = styled(Dialog.Content).attrs({ maxwidth: "104rem" })`
@@ -419,7 +420,7 @@ export const VariablesDialog: React.FC = () => {
   }
 
   const applyPlan = async (signal: AbortSignal, plan: ApplyPlan) => {
-    if (globalDirty && plan.overriddenNames === undefined) {
+    if (globalDirty && plan.overridden === undefined) {
       const conflicts = await globalNameConflicts(globalVariables, bufferId)
       if (signal.aborted) return
       if (conflicts.length > 0) {
@@ -451,7 +452,7 @@ export const VariablesDialog: React.FC = () => {
       },
       {
         copied: plan.demotion === "copy" ? demotedGlobals() : [],
-        overridden: plan.overriddenNames ?? [],
+        overridden: plan.overridden ?? [],
       },
     )
     if (signal.aborted) return
@@ -495,6 +496,14 @@ export const VariablesDialog: React.FC = () => {
       ) {
         setConflictDetected(true)
         setApplyError(VARIABLES_UPDATED_MESSAGE)
+      } else if (error instanceof LocalVariablesChangedError) {
+        setApplyError(error.message)
+        if (error.conflicts.length > 0)
+          setConfirmation({
+            kind: "override",
+            conflicts: error.conflicts,
+            changed: true,
+          })
       } else if (error instanceof VariablesRejectedError) {
         showRejected(error.rejected)
       } else {
@@ -711,11 +720,10 @@ export const VariablesDialog: React.FC = () => {
       {confirmation?.kind === "override" && (
         <OverrideLocalsDialog
           conflicts={confirmation.conflicts}
+          changed={confirmation.changed}
           onCancel={() => setConfirmation(null)}
           onConfirm={() =>
-            void resumeApply({
-              overriddenNames: confirmation.conflicts.map((c) => c.name),
-            })
+            void resumeApply({ overridden: confirmation.conflicts })
           }
         />
       )}

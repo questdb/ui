@@ -42,7 +42,13 @@ describe("globalNameConflicts", () => {
 
     // Then
     expect(current).toEqual([])
-    expect(other).toEqual([{ name: "A", notebooks: ["Notebook"] }])
+    expect(other).toEqual([
+      {
+        name: "A",
+        notebooks: ["Notebook"],
+        targets: [{ bufferId: 1, variable: expression("a", "5") }],
+      },
+    ])
   })
 
   it("lists every notebook that defines each conflicting global", async () => {
@@ -64,8 +70,19 @@ describe("globalNameConflicts", () => {
 
     // Then
     expect(conflicts).toEqual([
-      { name: "symbol", notebooks: ["Trades", "FX"] },
-      { name: "venue", notebooks: ["FX"] },
+      {
+        name: "symbol",
+        notebooks: ["Trades", "FX"],
+        targets: [
+          { bufferId: 1, variable: expression("symbol", "'EURUSD'") },
+          { bufferId: 2, variable: expression("SYMBOL", "'GBPUSD'") },
+        ],
+      },
+      {
+        name: "venue",
+        notebooks: ["FX"],
+        targets: [{ bufferId: 2, variable: expression("venue", "'lmax'") }],
+      },
     ])
   })
 })

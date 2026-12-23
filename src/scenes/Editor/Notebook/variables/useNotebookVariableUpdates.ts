@@ -83,6 +83,7 @@ import { affectedVariables, findVariable, usesVariables } from "../declareUtils"
 import { listOptionsFor, listOptionsState } from "./declareEntries"
 import { isQueryList } from "./options/fetchVariableOptions"
 import { copyGlobalsToLocals } from "./globals/copyGlobalsToLocals"
+import type { GlobalNameConflict } from "./globals/globalNameConflict"
 import { removeLocalVariables } from "./globals/removeLocalVariables"
 import { withClickedValue, withCreatedVariables } from "./variableSelection"
 
@@ -129,7 +130,7 @@ type ApplySettingsOptions = {
 /** What replacing globals changes in the notebooks that use their names. */
 export type OtherNotebooksChange = {
   copied: NotebookVariable[]
-  overridden: string[]
+  overridden: GlobalNameConflict[]
 }
 
 export type RejectedVariables = {
@@ -426,7 +427,11 @@ export const useNotebookVariableUpdates = ({
                   // stored values.
                   const { copied, overridden } = dialog.otherNotebooks
                   await copyGlobalsToLocals(copied, bufferId)
-                  await removeLocalVariables(overridden, bufferId)
+                  await removeLocalVariables(
+                    nextGlobals.map(({ name }) => name),
+                    bufferId,
+                    overridden,
+                  )
                   revision = await replaceNotebookGlobals(
                     nextGlobals,
                     revision,

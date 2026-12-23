@@ -15,6 +15,7 @@ import { QueryExecutionManager } from "../../../src/utils/questdb"
 import {
   NotebookProvider,
   useNotebookActions,
+  useNotebookVariablesState,
   type NotebookActions,
 } from "../../../src/scenes/Editor/Notebook/NotebookProvider"
 import { VariablesDialog } from "../../../src/scenes/Editor/Notebook/variables/editor/VariablesDialog"
@@ -54,8 +55,10 @@ const byHook = (hook: string) => {
 // Each tab has its own React tree. They share only the database.
 const openTab = async (id: number, dialog = false) => {
   let actions!: NotebookActions
+  let pending = true
   const Probe = () => {
     actions = useNotebookActions()
+    pending = useNotebookVariablesState().variablesPending
     return null
   }
   const context = {
@@ -77,7 +80,7 @@ const openTab = async (id: number, dialog = false) => {
       </GlobalVariablesProvider>
     </QuestContext.Provider>,
   )
-  await act(() => new Promise((r) => setTimeout(r, 50)))
+  await waitFor(() => expect(pending).toBe(false))
   return () => actions
 }
 
@@ -152,13 +155,7 @@ it.each(["cell", "variable"] as const)(
   },
 )
 
-it("does not bring back a variable another tab overrode with a global", async () => {
-  // Given a notebook with its own @sym, open in this tab
-  await seed(HERE, [local, side])
-  await seed(OTHER, [sym])
-  const here = await openTab(HERE)
-
-  // When another tab makes its @sym global and overrides the local one
+const promoteSym = async () => {
   await openTab(OTHER, true)
   fireEvent.click(screen.getByRole("button", { name: /^Variables/ }))
   await screen.findByRole("dialog")
@@ -166,6 +163,50 @@ it("does not bring back a variable another tab overrode with a global", async ()
   scope.focus()
   fireEvent.keyDown(scope, { key: "Enter" })
   fireEvent.click(await waitFor(() => byHook("variable-scope-global")))
+}
+
+it("asks again before overriding a local added while the warning was open", async () => {
+  // Given a promotion whose warning names just the first notebook
+  await seed(HERE, [local, side])
+  await seed(OTHER, [sym])
+  await promoteSym()
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }))
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+    "@sym in Notebook",
+  )
+
+  // When another writer adds a same-name local and the old warning is confirmed
+  const added = expressions({ SYM: "'USDJPY'" })
+  await seed(9933, added)
+  await db.buffers.update(9933, { label: "New notebook" })
+  fireEvent.click(screen.getByRole("button", { name: "Override" }))
+
+  // Then no change is saved until both notebooks have been confirmed
+  expect(
+    await screen.findByText("@sym in Notebook, New notebook"),
+  ).toBeVisible()
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(
+    "Local variables changed",
+  )
+  expect(await getNotebookGlobals()).toBeNull()
+  expect(await variablesOf(OTHER)).toEqual([sym])
+  expect(await variablesOf(HERE)).toEqual([local, side])
+  expect(await variablesOf(9933)).toEqual(added)
+  fireEvent.click(screen.getByRole("button", { name: "Override" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect((await getNotebookGlobals())?.variables).toEqual([sym])
+  expect(await variablesOf(HERE)).toEqual([side])
+  expect(await variablesOf(9933)).toEqual([])
+})
+
+it("does not bring back a variable another tab overrode with a global", async () => {
+  // Given a notebook with its own @sym, open in this tab
+  await seed(HERE, [local, side])
+  await seed(OTHER, [sym])
+  const here = await openTab(HERE)
+
+  // When another tab makes its @sym global and overrides the local one
+  await promoteSym()
   await applyAndChoose("Override")
   expect((await getNotebookGlobals())?.variables).toEqual([sym])
 

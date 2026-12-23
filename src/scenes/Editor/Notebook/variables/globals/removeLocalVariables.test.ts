@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { db } from "../../../../../store/db"
 import type { NotebookVariable } from "../../../../../store/notebook"
 import { notebookOptionsOwner } from "../../../../../store/notebookOptions"
+import { globalNameConflicts } from "./globalNameConflict"
 import { removeLocalVariables } from "./removeLocalVariables"
 
 const expression = (name: string, value: string): NotebookVariable => ({
@@ -26,12 +27,51 @@ const putNotebook = (id: number, variables: NotebookVariable[]) =>
 const localVariables = async (id: number) =>
   (await db.buffers.get(id))?.notebookViewState?.settings?.variables
 
+const overrideSymbol = async (currentBufferId?: number) => {
+  const confirmed = await globalNameConflicts(
+    [expression("symbol", "'EURUSD'")],
+    currentBufferId,
+  )
+  await removeLocalVariables(["symbol"], currentBufferId, confirmed)
+}
+
 beforeEach(async () => {
   await db.buffers.clear()
   await db.notebook_options.clear()
 })
 
 describe("removeLocalVariables", () => {
+  it.each(["new definition", "replacement notebook", "first conflict"])(
+    "rejects a stale override after a %s, without removing any values",
+    async (change) => {
+      // Given the override targets at the time of the conflict scan
+      const original = expression("symbol", "'GBPUSD'")
+      if (change !== "first conflict") await putNotebook(2, [original])
+      const confirmed = await globalNameConflicts([original], 1)
+
+      // When a writer changes the definition or its owner before the commit
+      const id = change === "replacement notebook" ? 3 : 2
+      const updated =
+        change === "new definition" ? { ...original, label: "New" } : original
+      await db.buffers.delete(2)
+      await putNotebook(id, [updated])
+      await db.buffers.update(id, { label: "Notebook 2" })
+      const row = {
+        owner: notebookOptionsOwner(id),
+        name: "symbol",
+        options: [],
+        fetchedAt: 0,
+      }
+      await db.notebook_options.put(row)
+      const commit = removeLocalVariables(["symbol"], 1, confirmed)
+
+      // Then even identical notebook labels cannot authorize a different removal
+      await expect(commit).rejects.toThrow(/local variables changed/i)
+      expect(await localVariables(id)).toEqual([updated])
+      expect(await db.notebook_options.toArray()).toEqual([row])
+    },
+  )
+
   it("strips the named locals from every other notebook and keeps the rest of its settings", async () => {
     // Given
     await putNotebook(1, [expression("symbol", "'EURUSD'")])
@@ -42,7 +82,7 @@ describe("removeLocalVariables", () => {
     await putNotebook(3, [expression("venue", "'lmax'")])
 
     // When
-    await removeLocalVariables(["symbol"], 1)
+    await overrideSymbol(1)
 
     // Then
     expect(await localVariables(1)).toEqual([expression("symbol", "'EURUSD'")])
@@ -63,7 +103,7 @@ describe("removeLocalVariables", () => {
     ])
 
     // When
-    await removeLocalVariables(["symbol"])
+    await overrideSymbol()
 
     // Then
     const remaining = await db.notebook_options.toArray()
@@ -77,7 +117,7 @@ describe("removeLocalVariables", () => {
     await db.buffers.toCollection().modify({ templateId: "monitoring" })
 
     // When
-    await removeLocalVariables(["symbol"])
+    await overrideSymbol()
 
     // Then
     expect((await db.buffers.get(2))?.templateId).toBeUndefined()
@@ -95,7 +135,7 @@ describe("removeLocalVariables", () => {
     })
 
     // When
-    await removeLocalVariables(["symbol"])
+    await overrideSymbol()
 
     // Then
     expect(await localVariables(2)).toEqual([expression("venue", "'lmax'")])

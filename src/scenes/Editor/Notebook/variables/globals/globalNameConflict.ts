@@ -1,35 +1,44 @@
 import type { NotebookVariable } from "../../../../../store/notebook"
-import { normalizeVariables } from "../normalizeVariables"
+import { storedVariableSettings } from "../storedVariables"
 import { otherNotebooks } from "./globalReferences"
 
 export type GlobalNameConflict = {
   name: string
   notebooks: string[]
+  // Labels are for display only. A confirmation covers these exact locals.
+  targets: { bufferId: number; variable: NotebookVariable }[]
+}
+
+export const conflictsIn = (
+  names: string[],
+  notebooks: Awaited<ReturnType<typeof otherNotebooks>>,
+): GlobalNameConflict[] => {
+  const conflicts = new Map<string, GlobalNameConflict>()
+  for (const name of names)
+    conflicts.set(name.toLowerCase(), { name, notebooks: [], targets: [] })
+  for (const { id, label, notebookViewState } of notebooks) {
+    const { variables } = storedVariableSettings(notebookViewState)
+    for (const variable of variables ?? []) {
+      if (typeof variable.name !== "string") continue
+      const conflict = conflicts.get(variable.name.toLowerCase())
+      if (!conflict) continue
+      conflict.notebooks.push(label)
+      conflict.targets.push({ bufferId: id, variable })
+    }
+  }
+  return [...conflicts.values()].filter(({ targets }) => targets.length > 0)
 }
 
 export const globalNameConflicts = async (
   globals: NotebookVariable[],
   currentBufferId?: number,
-): Promise<GlobalNameConflict[]> => {
-  if (globals.length === 0) return []
-  const notebooksByName = new Map<string, string[]>()
-  for (const buffer of await otherNotebooks(currentBufferId)) {
-    const variables = normalizeVariables(
-      buffer.notebookViewState.settings?.variables,
-    )
-    for (const variable of variables) {
-      const key = variable.name.toLowerCase()
-      notebooksByName.set(key, [
-        ...(notebooksByName.get(key) ?? []),
-        buffer.label,
-      ])
-    }
-  }
-  return globals.flatMap((variable) => {
-    const notebooks = notebooksByName.get(variable.name.toLowerCase())
-    return notebooks ? [{ name: variable.name, notebooks }] : []
-  })
-}
+): Promise<GlobalNameConflict[]> =>
+  globals.length === 0
+    ? []
+    : conflictsIn(
+        globals.map(({ name }) => name),
+        await otherNotebooks(currentBufferId),
+      )
 
 const quoteList = (labels: string[]): string => {
   const quoted = labels.map((label) => `"${label}"`)
@@ -39,7 +48,7 @@ const quoteList = (labels: string[]): string => {
 
 export const describeGlobalNameConflict = ({
   notebooks,
-}: GlobalNameConflict): string =>
+}: Pick<GlobalNameConflict, "name" | "notebooks">): string =>
   `This variable is already defined in ${
     notebooks.length === 1 ? "notebook" : "notebooks"
   } ${quoteList(notebooks)}.`
