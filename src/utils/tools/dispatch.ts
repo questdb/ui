@@ -15,7 +15,7 @@ import {
   AIOperationStatus,
   type StatusArgs,
 } from "../../providers/AIStatusProvider"
-import { toolErrorDetail, toolStatusOf } from "./toolStatus"
+import { cutOffOutcome, toolErrorDetail, toolStatusOf } from "./toolStatus"
 import {
   backgroundOf,
   bringCellIntoView,
@@ -1893,6 +1893,7 @@ export const dispatchTool = async (
   } = { current: null }
   let outcome: StatusArgs = { ended: true }
   const report: StatusCallback = (status, args) => {
+    if (signal?.aborted) return
     // Some tools return a structured result even for a failed or cancelled
     // step. Publish its outcome only once, after the final Read check.
     if (args?.failed !== undefined || args?.cancelled !== undefined) {
@@ -1913,19 +1914,17 @@ export const dispatchTool = async (
     shown.current = { status, args: step }
     setStatus(status, step)
   }
-  // Validation may still be waiting for the server after the bridge stops
-  // waiting for us. Close the visible step before the agent ends the turn.
-  const stopValidation = () => {
-    if (shown.current?.status !== AIOperationStatus.ValidatingQuery) return
-    setStatus(shown.current.status, {
-      ...shown.current.args,
-      ...(signal?.reason === "deadline_exceeded"
-        ? { failed: "Query validation timed out." }
-        : { cancelled: "Query validation cancelled." }),
-    })
+  // The call can be cut off while the answer goes on: its deadline, a cancel
+  // from the bridge, or a permission the user lowered. The tool may still be
+  // waiting for the server, so close its step now, never as a success. After
+  // Stop the caller drops this, and the answer marks its open steps itself.
+  const closeCutOffStep = () => {
+    if (!shown.current) return
+    const { status, args } = shown.current
+    shown.current = null
+    setStatus(status, { ...args, ...cutOffOutcome(signal?.reason) })
   }
-  if (toolName === "validate_query")
-    signal?.addEventListener("abort", stopValidation, { once: true })
+  signal?.addEventListener("abort", closeCutOffStep, { once: true })
   // An edit counts even if its reply is withheld or cancelled. Duplicate
   // only reads its source; it doesn't change that buffer.
   const signalsEdit =
@@ -1950,7 +1949,7 @@ export const dispatchTool = async (
       onCommitted,
     )
   } finally {
-    signal?.removeEventListener("abort", stopValidation)
+    signal?.removeEventListener("abort", closeCutOffStep)
   }
   // apply_notebook_state commits outside the transitions above.
   if (signalsEdit && !signaled && !result.is_error) {

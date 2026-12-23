@@ -1,4 +1,7 @@
-import { AIOperationStatus } from "../../providers/AIStatusProvider"
+import {
+  AIOperationStatus,
+  type StatusArgs,
+} from "../../providers/AIStatusProvider"
 import { ownValue } from "../ownValue"
 
 // The status each tool shows while it runs; dispatchTool sets the same ones
@@ -57,6 +60,22 @@ const buildToolStatuses = (): Record<string, AIOperationStatus> => ({
 export const toolStatusOf = (toolName: string): AIOperationStatus | null => {
   toolStatuses ??= buildToolStatuses()
   return ownValue(toolStatuses, toolName) ?? null
+}
+
+// Why the bridge provider aborts a call whose answer goes on.
+export const TOOL_DEADLINE_REASON = "deadline_exceeded"
+export const PERMISSIONS_REVOKED_REASON = "permissions_revoked"
+
+// How the step of a call that was cut off ends, for the user.
+export const cutOffOutcome = (reason: unknown): StatusArgs => {
+  switch (reason) {
+    case TOOL_DEADLINE_REASON:
+      return { failed: "Timed out." }
+    case PERMISSIONS_REVOKED_REASON:
+      return { cancelled: "Stopped: a permission was lowered." }
+    default:
+      return { cancelled: "Cancelled." }
+  }
 }
 
 const ERROR_DETAIL_LIMIT = 300

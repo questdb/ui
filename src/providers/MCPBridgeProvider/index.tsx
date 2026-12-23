@@ -26,6 +26,10 @@ import {
 } from "../../utils/mcp/protocolVersion"
 import type { ToolCallMessage } from "../../utils/mcp/types"
 import {
+  PERMISSIONS_REVOKED_REASON,
+  TOOL_DEADLINE_REASON,
+} from "../../utils/tools/toolStatus"
+import {
   type PendingPairAgent,
   clearLegacyLocalStorage,
   clearPendingPair,
@@ -263,11 +267,6 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const inflightAbortersRef = useRef(new Map<string, AbortController>())
 
-  // Distinguishes a revocation-driven abort from other reasons so the
-  // toolCall handler sends an explicit error back to the bridge instead
-  // of silently letting the agent time out.
-  const PERMISSIONS_REVOKED_REASON = "permissions_revoked"
-
   const clientRef = useRef<MCPBridgeClient | null>(null)
   // Armed by accepting a pairing link; the first agent hello opens its chat.
   const opensAgentChatOnPairRef = useRef(false)
@@ -365,12 +364,14 @@ export const MCPBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const deadlineTimer =
         typeof call.deadlineMs === "number" && call.deadlineMs > 0
           ? window.setTimeout(
-              () => aborter.abort("deadline_exceeded"),
+              () => aborter.abort(TOOL_DEADLINE_REASON),
               call.deadlineMs,
             )
           : null
       const sendRevokedErrorIfNeeded = (): boolean => {
         if (!aborter.signal.aborted) return false
+        // The bridge does not know of a revocation: answer the call, so that
+        // the agent does not wait until its deadline.
         if (aborter.signal.reason === PERMISSIONS_REVOKED_REASON) {
           void client.sendToolResult({
             v: EXPECTED_MCP_VERSION,

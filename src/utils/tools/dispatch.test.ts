@@ -4,6 +4,7 @@ import type { Permissions } from "./permissions"
 import type { StatusCallback } from "../ai/aiAssistant"
 import { __resetNotebookAIBridgeForTests } from "../notebooks/notebookAIBridge"
 import { dispatchTool, withPicture } from "./dispatch"
+import { PERMISSIONS_REVOKED_REASON, TOOL_DEADLINE_REASON } from "./toolStatus"
 import { AIOperationStatus } from "../../providers/AIStatusProvider"
 
 const noop = () => undefined
@@ -301,54 +302,76 @@ describe("dispatch — failed steps", () => {
   )
 })
 
-describe("dispatch — validate_query", () => {
-  it.each(["deadline_exceeded", "cancelled"])(
-    "closes a pending validation immediately on %s and ignores a late result",
-    async (reason) => {
-      // Given a validation that cannot itself be aborted
-      const aborter = new AbortController()
-      const setStatus = vi.fn()
-      let resolve!: () => void
-      const pending = new Promise<void>((done) => {
-        resolve = done
-      })
-      const client = {
-        validateQuery: vi.fn(async () => {
-          await pending
-          return { valid: true }
-        }),
-      } as unknown as Parameters<typeof dispatchTool>[2]
-      const validating = dispatchTool(
-        "validate_query",
-        { query: "select 1" },
-        client,
-        setStatus,
-        ALL_GRANTED,
-        dqlValidator,
-        aborter.signal,
-      )
-      await vi.waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1))
+describe("dispatch — a call cut off while the answer goes on", () => {
+  // Tools whose request goes on after the abort, held until the test ends it.
+  const held = () => {
+    let finish!: () => void
+    const pending = new Promise<void>((done) => {
+      finish = done
+    })
+    const later =
+      <T>(value: T) =>
+      () =>
+        pending.then(() => value)
+    const client = {
+      validateQuery: later({ valid: true }),
+      runQueryRaw: later({ type: "ddl", query: "select 1" }),
+      getTableSchema: later("CREATE TABLE trades (price DOUBLE);"),
+    } as unknown as Parameters<typeof dispatchTool>[2]
+    return { client, finish }
+  }
 
-      // When the bridge cancels the request before the query returns
-      aborter.abort(reason)
+  it.each([
+    ["validate_query", { query: "select 1" }],
+    ["run_query", { sql: "select 1", limit: null }],
+    ["get_table_schema", { table_name: "trades" }],
+  ])(
+    "closes the step of %s at once, never as a success",
+    async (tool, input) => {
+      for (const [reason, outcome] of [
+        [TOOL_DEADLINE_REASON, { failed: "Timed out." }],
+        [
+          PERMISSIONS_REVOKED_REASON,
+          { cancelled: "Stopped: a permission was lowered." },
+        ],
+        [undefined, { cancelled: "Cancelled." }],
+      ] as const) {
+        // Given a call that waits for the server
+        const { client, finish } = held()
+        const aborter = new AbortController()
+        const setStatus = vi.fn()
+        const running = dispatchTool(
+          tool,
+          input,
+          client,
+          setStatus,
+          ALL_GRANTED,
+          dqlValidator,
+          aborter.signal,
+        )
+        await vi.waitFor(() => expect(setStatus).toHaveBeenCalledTimes(1))
 
-      // Then the same step settles before the query returns, never as success
-      const [status, step] = setStatus.mock.calls[0] as [
-        AIOperationStatus,
-        { content: string; callId: string },
-      ]
-      expect(setStatus).toHaveBeenLastCalledWith(status, {
-        ...step,
-        ...(reason === "deadline_exceeded"
-          ? { failed: "Query validation timed out." }
-          : { cancelled: "Query validation cancelled." }),
-      })
-      resolve()
-      await validating
-      expect(setStatus).toHaveBeenCalledTimes(2)
+        // When it is cut off
+        aborter.abort(reason)
+
+        // Then its step says so, and a late result changes nothing
+        const [status, step] = setStatus.mock.calls[0] as [
+          AIOperationStatus,
+          { callId: string },
+        ]
+        expect(setStatus).toHaveBeenLastCalledWith(status, {
+          ...step,
+          ...outcome,
+        })
+        finish()
+        await running
+        expect(setStatus).toHaveBeenCalledTimes(2)
+      }
     },
   )
+})
 
+describe("dispatch — validate_query", () => {
   it("shows the query it validates, and why it is invalid", async () => {
     // Given a query the server rejects
     const setStatus = vi.fn()
