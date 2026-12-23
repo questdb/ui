@@ -547,6 +547,63 @@ describe("runLocalAgentTurn", () => {
     ])
   })
 
+  it("keeps the same non-null messageId merged across an answered question", async () => {
+    // Given a running turn that opens a fenced block, asks a question, and resumes the same messageId
+    const bridge = createFakeBridge()
+    const { channel } = connectChannel(bridge.client)
+    activeChannel = channel
+    const { turn, streaming } = startTurn()
+    const onQuestionRecord = vi.fn()
+    Object.assign(streaming, { onQuestionRecord })
+
+    // When the same non-null messageId continues after the answered question
+    bridge.update({
+      kind: "message_chunk",
+      messageId: "reply",
+      text: "```sql\nSELECT 42",
+    })
+    bridge.deliver({
+      v: "0.6.0",
+      type: "agent_question",
+      conversationId: CONVERSATION_ID,
+      requestId: "q1",
+      message: "Which style?",
+      fields: [
+        {
+          id: "style",
+          kind: "text",
+          title: null,
+          prompt: "Which style?",
+          required: true,
+        },
+      ],
+    })
+    channel.answerQuestion("q1", { style: "compact" })
+    bridge.update({
+      kind: "message_chunk",
+      messageId: "reply",
+      text: "\n  + 1;\n```",
+    })
+    bridge.endTurn({
+      outcome: "completed",
+      stopReason: "end_turn",
+      usage: null,
+    })
+    const result = await turn
+
+    // Then the code block stays intact in one section before the question record
+    const expectedQuestion = "Question: Which style?\nAnswer: compact"
+    expect(result).toEqual({
+      sql: null,
+      explanation: `\`\`\`sql\nSELECT 42\n  + 1;\n\`\`\`\n\n${expectedQuestion}`,
+    })
+    expect(onQuestionRecord).toHaveBeenCalledOnce()
+    expect(streaming.onTextChunk.mock.calls).toEqual([
+      ["```sql\nSELECT 42"],
+      ["\n  + 1;\n```"],
+    ])
+  })
+
   it("says why a turn stopped short, after what the agent wrote", async () => {
     // Given
     const bridge = createFakeBridge()

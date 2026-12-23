@@ -168,7 +168,8 @@ const createUpdateHandler = (
 
   const handleMessageChunk = (messageId: string | null, text: string) => {
     const newMessage = messageId !== lastMessageId
-    const afterQuestion = Boolean(parts.at(-1)?.record)
+    const afterQuestion =
+      Boolean(parts.at(-1)?.record) && (newMessage || messageId === null)
     isThinking = false
     lastMessageId = messageId
     // The bridge assigns one ID per Gemini reset. A notice alone doesn't
@@ -304,7 +305,6 @@ const createUpdateHandler = (
         handleMessageChunk(update.messageId, update.text)
         return
       case "question_record":
-        lastMessageId = NO_MESSAGE
         parts.push({
           record: update.record,
           text: questionRecordText(update.record),
