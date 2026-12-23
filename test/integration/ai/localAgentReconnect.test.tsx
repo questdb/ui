@@ -198,7 +198,7 @@ const openLocalChat = async ({
   }
   let chat!: ReturnType<typeof useAIConversationActions>
   const Probe = () => {
-    const { connect, status } = useMCPBridge()
+    const { connect, disconnect, status } = useMCPBridge()
     chat = useAIConversationActions()
     const { openNotebookChat, handleGlyphClick } = chat
     const { canUse } = useAIStatus()
@@ -207,6 +207,7 @@ const openLocalChat = async ({
         <Button onClick={() => connect("ws://mock.invalid", "mock-token")}>
           Connect fake bridge
         </Button>
+        <Button onClick={() => disconnect()}>Disconnect fake bridge</Button>
         <Button
           onClick={() =>
             void (query
@@ -559,7 +560,7 @@ it("keeps a prepared prompt queued until the replacement socket acknowledges hel
 })
 
 it.each(["initial model only", "later model change"])(
-  "revalidates a startup prompt during notebook preparation: %s",
+  "sends a startup prompt once the agent is ready: %s",
   async (transition) => {
     const { bufferId, first, channel } = await openLocalChat({ starting: true })
     expect(channel?.getSnapshot().state).toBe("starting")
@@ -576,13 +577,6 @@ it.each(["initial model only", "later model change"])(
       })
       expect(getLocalAgentChannel()).toBe(channel)
       await release()
-      if (transition === "later model change") {
-        expect(first.prompts()).toHaveLength(0)
-        expect(getByHook("chat-queued-message")).toHaveTextContent(
-          "Restore the original destination",
-        )
-        act(() => reportReady(first, { model: "mock-default" }))
-      }
       await waitFor(() => expect(first.prompts()).toHaveLength(1))
       const firstBlock = first.prompts()[0].prompt[0]
       expect(firstBlock?.type === "text" && firstBlock.text).toContain(text)
@@ -1277,21 +1271,43 @@ it("sends a queued message to the same agent after a full reconnect", async () =
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it("keeps a queued message for its agent when another agent connects", async () => {
+it("sends a queued message to the agent that connects instead", async () => {
   // Given a follow-up queued while the agent answers
-  // When the connection is replaced and another agent answers
+  // When the connection is replaced and another agent comes
   const { replacement } = await queueThenReplace({
     id: "other-local",
     label: "Other local agent",
     cwd: "/tmp/other",
   })
 
-  // Then the follow-up is not sent to it, and waits for the user
-  expect(replacement.prompts()).toHaveLength(0)
-  expect(getByHook("chat-queued-message")).toHaveTextContent(
-    "Restore the original destination or edit the queued message.",
-  )
+  // Then the follow-up goes to it
+  await waitFor(() => expect(replacement.prompts()).toHaveLength(1))
+  expect(promptText(replacement.prompts()[0])).toContain("Keep this follow-up.")
+  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
   expect(fetch).not.toHaveBeenCalled()
+})
+
+it("sends a queued message to the API model when the agent goes away", async () => {
+  // Given a follow-up queued while the agent answers
+  const { first } = await openNotebookChat()
+  await sendMessage("Show a sample query.")
+  await waitFor(() => expect(first.prompts()).toHaveLength(1))
+  await sendMessage("Keep this follow-up.")
+  const server = chatServer("openai", [
+    fixtures.createFinalResponse("openai", "The API model answered."),
+  ])
+
+  // When the agent disconnects for good
+  await userEvent.click(
+    screen.getByRole("button", { name: "Disconnect fake bridge" }),
+  )
+
+  // Then the configured API model answers the follow-up
+  await screen.findByText("The API model answered.")
+  expect(JSON.stringify(server.requests[0].body.input)).toContain(
+    "Keep this follow-up.",
+  )
+  expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
 })
 
 it("does not resend a stopped turn to the agent that already received it", async () => {

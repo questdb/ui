@@ -16,13 +16,7 @@ import type {
   LocalAgentSnapshot,
 } from "../../../utils/localAgent/localAgentChannel"
 import type { AgentQuestionMessage } from "../../../utils/localAgent/protocol"
-import {
-  ChatInput,
-  matchesQueuedDestination,
-  retargetQueueToChannel,
-  type ChatQueue,
-  type QueuedEntry,
-} from "./ChatInput"
+import { ChatInput, type ChatQueue } from "./ChatInput"
 
 vi.mock("react-redux", () => ({ useSelector: () => [] }))
 vi.mock("../../../providers/AIStatusProvider", async (importOriginal) => ({
@@ -112,194 +106,71 @@ const renderInput = (initial: LocalAgentChannel | null = null) => {
   }
 }
 
-it("keeps a mismatched queue across composer remounts until explicit Edit", async () => {
+it("keeps a queued agent command an API model cannot run, until the user edits it", async () => {
+  // Given a command queued for the agent
   configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-  const channel = fakeChannel("original")
-  const view = renderInput(channel)
-  await userEvent.type(
-    getHook("chat-input-textarea"),
-    "Queued follow-up{Enter}",
-  )
+  const view = renderInput(fakeChannel("original"))
+  await userEvent.type(getHook("chat-input-textarea"), "/summary{Enter}")
   const entry = view.submitted()
 
+  // When an API model is selected, and the composer remounts
   configure(null, "openai:gpt-5-mini")
   view.rerender(null, "c2")
   view.rerender(null, "c1")
+
+  // Then the command waits, saying why
   expect(view.submitted()).toBe(entry)
   expect(getHook("chat-queued-message")).toHaveTextContent(
-    "Restore the original destination",
+    "The selected model does not have this command. Edit or remove it.",
   )
   expect(getHook("chat-input-textarea")).toHaveValue("")
 
   await userEvent.click(screen.getByRole("button", { name: "Edit" }))
   expect(view.submitted()).toBeUndefined()
   expect(queryHook("chat-queued-message")).not.toBeInTheDocument()
-  expect(getHook("chat-input-textarea")).toHaveValue("Queued follow-up")
+  expect(getHook("chat-input-textarea")).toHaveValue("/summary")
 })
 
-it("holds the queued destination when Stop is pressed after switching models", async () => {
-  const controller = new AbortController()
-  const abortOperation = vi.fn(() => controller.abort())
-  const operations = {
-    abortOperation,
-    getOperationSignal: () => controller.signal,
-  }
-  configure(AIOperationStatus.Processing, "openai:gpt-5.4", operations)
-  const view = renderInput()
-  await userEvent.type(
-    getHook("chat-input-textarea"),
-    "Follow-up{Enter}Separate draft",
-  )
-  configure(AIOperationStatus.Processing, "openai:gpt-5-mini", operations)
-  view.rerender()
-  await userEvent.click(getHook("chat-stop-button"))
-  expect(abortOperation).toHaveBeenCalledOnce()
-  expect(view.submitted()).toMatchObject({
-    text: "Follow-up",
-    model: "openai:gpt-5.4",
-    heldByStop: true,
-  })
-  expect(getHook("chat-input-textarea")).toHaveValue("Separate draft")
-
-  configure(null, "openai:gpt-5.4", operations)
-  view.rerender()
-  expect(getHook("chat-queued-message")).toHaveTextContent("Follow-up")
-  await userEvent.click(screen.getByRole("button", { name: "Edit" }))
-  expect(view.submitted()).toBeUndefined()
-  expect(getHook("chat-input-textarea")).toHaveValue(
-    "Follow-up\n\nSeparate draft",
-  )
-})
-
-it("cannot steer or append a new draft to a queue for a replaced local connection", async () => {
+it("cannot send now, or add to, a queued image an API model does not read", async () => {
+  // Given an image queued for the agent
   const steerOperation = vi.fn()
   configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL, { steerOperation })
-  const original = fakeChannel("agent")
-  const view = renderInput(original)
+  const agent = fakeChannel("agent")
+  const view = renderInput(agent)
   const input = getHook("chat-input-textarea")
-  await userEvent.type(input, "Follow-up{Enter}")
+  await userEvent.upload(
+    getHook("chat-attach-image-input"),
+    new File(["chart"], "chart.png", { type: "image/png" }),
+  )
+  await screen.findByRole("img", { name: "Attachment 1" })
+  await userEvent.type(input, "Explain it{Enter}")
   const entry = view.submitted()
 
-  // Matching the name does not make a fresh connection the same destination.
-  view.rerender(fakeChannel("agent"))
+  // When an API model is selected
+  configure(AIOperationStatus.Processing, "openai:gpt-5-mini", {
+    steerOperation,
+  })
+  view.rerender()
+
+  // Then neither Send now nor a new message moves it
+  expect(getHook("chat-queued-message")).toHaveTextContent(
+    "The selected model does not read images. Edit or remove this message.",
+  )
   expect(getHook("chat-queued-send-now")).toBeDisabled()
-  await userEvent.click(getHook("chat-queued-send-now"))
-  await userEvent.keyboard("{Control>}{Enter}{/Control}")
   await userEvent.type(input, "New draft{Enter}")
   await userEvent.keyboard("{Control>}{Enter}{/Control}")
   expect(steerOperation).not.toHaveBeenCalled()
   expect(view.submitted()).toBe(entry)
   expect(input).toHaveValue("New draft")
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Edit or remove the queued message before sending.",
+  )
 
-  view.rerender(original)
-  expect(getHook("chat-queued-send-now")).toBeEnabled()
+  // And it can go once the agent is selected again
+  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL, { steerOperation })
+  view.rerender()
   await userEvent.click(getHook("chat-queued-send-now"))
   expect(steerOperation).toHaveBeenCalledOnce()
-})
-
-const agentChannel = (id: string) =>
-  ({ info: { id, label: id, cwd: "/tmp" } }) as unknown as LocalAgentChannel
-const queuedFor = (channel: LocalAgentChannel | null): QueuedEntry => ({
-  text: "Follow-up",
-  images: [],
-  agentCommand: false,
-  model: channel ? LOCAL_AGENT_MODEL : "openai:gpt-5-mini",
-  channel,
-  agentModel: "fast",
-  agentModelPreference: null,
-  awaitingInitialAgentModel: false,
-  heldByStop: true,
-})
-
-it("recognizes a reselected default model only when the queued model was known", () => {
-  // Given a message queued for the agent's implicit Fast model
-  const entry = { ...queuedFor(agentChannel("agent")), heldByStop: false }
-
-  // When Fast is selected explicitly on the same connection
-  const destination = {
-    model: entry.model,
-    channel: entry.channel,
-    agentModel: "fast",
-    agentModelPreference: "fast",
-    initialAgentModel: "fast",
-    acceptsImages: false,
-  }
-
-  // Then the known model matches, but a change before discovery still blocks
-  expect(matchesQueuedDestination(entry, destination)).toBe(true)
-  expect(
-    matchesQueuedDestination(
-      { ...entry, agentModel: null, awaitingInitialAgentModel: true },
-      destination,
-    ),
-  ).toBe(false)
-})
-
-it("moves only messages queued for the same agent to its new channel", () => {
-  // Given messages queued for the agent's replaced channel, for another
-  // agent, for the agent's new channel, and for an API model
-  const replaced = agentChannel("agent")
-  const next = agentChannel("agent")
-  const queue: ChatQueue = {
-    replaced: queuedFor(replaced),
-    other: queuedFor(agentChannel("other")),
-    current: queuedFor(next),
-    api: queuedFor(null),
-  }
-
-  // When the agent's new channel arrives
-  const retargeted = retargetQueueToChannel(queue, next)
-
-  // Then only the replaced channel's message moves, keeping all else
-  expect(retargeted.replaced).toEqual({ ...queue.replaced, channel: next })
-  expect(retargeted.replaced.channel).toBe(next)
-  expect(retargeted.other).toBe(queue.other)
-  expect(retargeted.current).toBe(queue.current)
-  expect(retargeted.api).toBe(queue.api)
-  expect(queue.replaced.channel).toBe(replaced)
-})
-
-it("keeps the same queue when no message is for a replaced channel of the agent", () => {
-  // Given messages for another agent, the new channel and an API model
-  const next = agentChannel("agent")
-  const queue: ChatQueue = {
-    other: queuedFor(agentChannel("other")),
-    current: queuedFor(next),
-    api: queuedFor(null),
-  }
-
-  // When the agent's new channel arrives
-  // Then the queue is unchanged, so nothing re-renders
-  expect(retargetQueueToChannel(queue, next)).toBe(queue)
-})
-
-it("keeps the queue for its original model on the same agent channel", async () => {
-  configure(AIOperationStatus.Processing, LOCAL_AGENT_MODEL)
-  const model = {
-    id: "model",
-    current: "fast",
-    choices: [
-      { value: "fast", name: "Fast" },
-      { value: "deep", name: "Deep" },
-    ],
-  }
-  const view = renderInput(fakeChannel("agent", model))
-  await userEvent.type(getHook("chat-input-textarea"), "Follow-up{Enter}")
-  expect(view.submitted()?.agentModel).toBe("fast")
-
-  model.current = "deep"
-  configure(null, LOCAL_AGENT_MODEL)
-  view.rerender()
-  expect(view.submitted()?.agentModel).toBe("fast")
-  expect(getHook("chat-queued-message")).toHaveTextContent(
-    "Restore the original destination",
-  )
-  expect(getHook("chat-input-textarea")).toHaveValue("")
-  model.current = "fast"
-  view.rerender()
-  expect(getHook("chat-queued-message")).not.toHaveTextContent(
-    "Restore the original destination",
-  )
 })
 
 beforeEach(() => {

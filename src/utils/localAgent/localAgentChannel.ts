@@ -107,8 +107,6 @@ export type LocalAgentSnapshot = {
   state: AgentState
   error: string | null
   config: AgentConfig | null
-  // The first reported model is the baseline for prompts queued before it.
-  initialModelConfig?: NonNullable<AgentConfig["model"]>
   // Questions the agent waits on the user to answer.
   questions: AgentQuestionMessage[]
   // The commands the agent takes, like /review.
@@ -608,13 +606,10 @@ export class LocalAgentChannel {
   private handleMessage(msg: AgentOutboundMessage): void {
     switch (msg.type) {
       case "agent_status": {
-        const initialModelConfig =
-          this.snapshot.initialModelConfig ?? msg.config?.model
         this.update({
           state: msg.state,
           error: msg.error && agentErrorForDisplay(this.info.label, msg.error),
           config: msg.config,
-          ...(initialModelConfig && { initialModelConfig }),
           commands: msg.commands ?? [],
           acceptsImages: msg.acceptsImages === true,
         })

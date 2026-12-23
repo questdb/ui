@@ -53,13 +53,7 @@ import {
   readImages,
 } from "./ImageAttachments"
 import type { AgentPromptImage } from "../../../utils/localAgent/protocol"
-import {
-  effectiveAgentModel,
-  modelFromAgentConfig,
-  LOCAL_AGENT_MODEL,
-} from "../../../utils/localAgent/localAgentModel"
-import { localAgentPreferencesOf } from "../../../utils/localAgent/localAgentSettings"
-import type { AiAssistantSettings } from "../../../providers/LocalStorageProvider/types"
+import { LOCAL_AGENT_MODEL } from "../../../utils/localAgent/localAgentModel"
 import {
   CommandArgumentHint,
   SlashCommandMenu,
@@ -67,6 +61,7 @@ import {
 } from "./SlashCommandMenu"
 import {
   availableCommands,
+  isAgentCommand,
   matchingCommands,
   parseCommand,
   resolveEffort,
@@ -171,12 +166,9 @@ export type QueuedEntry = {
   text: string
   images: AgentPromptImage[]
   agentCommand: boolean
-  model: string | null
-  channel: ReturnType<typeof useLocalAgentChannel>
-  agentModel: string | null
-  agentModelPreference: string | null
-  awaitingInitialAgentModel: boolean
   saving?: boolean
+  // The agent it goes to, known once it is being saved.
+  channel?: ReturnType<typeof useLocalAgentChannel>
   heldByStop?: boolean
   preparationFailed?: boolean
   waitingFor?: AbortSignal
@@ -184,87 +176,17 @@ export type QueuedEntry = {
 
 export type ChatQueue = Record<string, QueuedEntry>
 
-export const agentDestination = (
-  agent: ReturnType<typeof useLocalAgent>,
-  settings: AiAssistantSettings,
-) => {
-  const agentModelPreference = localAgentPreferencesOf(
-    settings,
-    agent?.info.id,
-  ).model
-  return {
-    agentModelPreference,
-    agentModel: agent && effectiveAgentModel(agent, agentModelPreference),
-    initialAgentModel: modelFromAgentConfig(
-      agent?.initialModelConfig,
-      agentModelPreference,
-    ),
-  }
-}
-
-export const queuedAgentModel = (
-  agent: ReturnType<typeof useLocalAgent>,
-  settings: AiAssistantSettings,
-) => agentDestination(agent, settings).agentModel
-
-// Where a message sent now goes. The composer and the queue dispatch must
-// derive it the same way, or a queued message goes where it was not meant to.
-export const sendDestination = (
-  model: string | null,
-  channel: QueuedEntry["channel"],
-  agent: ReturnType<typeof useLocalAgent>,
-  settings: AiAssistantSettings,
-) => {
-  const agentChannel = model === LOCAL_AGENT_MODEL ? channel : null
-  const agentSnapshot = agentChannel ? agent : null
-  return {
-    model,
-    channel: agentChannel,
-    acceptsImages: agentSnapshot?.acceptsImages === true,
-    ...agentDestination(agentSnapshot, settings),
-  }
-}
-
-type SendDestination = ReturnType<typeof sendDestination>
-
-export const matchesQueuedDestination = (
+// A queued message goes to the model selected when it is sent. This is why
+// that model cannot take it; `agent` is null for an API model.
+export const queueBlockedReason = (
   entry: QueuedEntry,
-  destination: SendDestination,
-) =>
-  entry.model === destination.model &&
-  (destination.model !== LOCAL_AGENT_MODEL ||
-    (destination.channel !== null &&
-      entry.channel === destination.channel &&
-      // Explicitly choosing the known default still reaches the same model.
-      // Before discovery the preference is all we can compare.
-      (entry.agentModelPreference === destination.agentModelPreference ||
-        (entry.agentModel !== null &&
-          entry.agentModel === destination.agentModelPreference)) &&
-      (entry.awaitingInitialAgentModel
-        ? destination.initialAgentModel
-        : entry.agentModel) === destination.agentModel)) &&
-  (entry.images.length === 0 || destination.acceptsImages)
-
-// A full reconnect replaces the channel, and the replaced one never comes
-// back. Messages queued for the same agent move to the new channel; those
-// for another agent stay where they were.
-export const retargetQueueToChannel = (
-  queue: ChatQueue,
-  channel: NonNullable<QueuedEntry["channel"]>,
-): ChatQueue => {
-  let retargeted: ChatQueue | undefined
-  for (const [id, entry] of Object.entries(queue)) {
-    if (
-      entry.saving ||
-      !entry.channel ||
-      entry.channel === channel ||
-      entry.channel.info.id !== channel.info.id
-    )
-      continue
-    retargeted ??= { ...queue }
-    retargeted[id] = { ...entry, channel }
-  }
-  return retargeted ?? queue
+  agent: ReturnType<typeof useLocalAgent>,
+): string | null => {
+  if (entry.images.length > 0 && !agent?.acceptsImages)
+    return "The selected model does not read images. Edit or remove this message."
+  if (entry.agentCommand && !isAgentCommand(entry.text, agent))
+    return "The selected model does not have this command. Edit or remove it."
+  return null
 }
 
 export const wasQueueCancelled = (entry: QueuedEntry) =>
@@ -417,7 +339,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       steerOperation,
       unavailableReason,
       currentModel,
-      aiAssistantSettings,
     } = useAIStatus()
 
     const isAIInProgress = isBlockingAIStatus(aiStatus)
@@ -442,18 +363,13 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const localAgent = useLocalAgent()
     const localAgentChannel = useLocalAgentChannel()
     const composerModel = useComposerModel()
-    const destination = sendDestination(
-      currentModel,
-      localAgentChannel,
-      localAgent,
-      aiAssistantSettings,
-    )
-    const { acceptsImages } = destination
+    const selectedAgent = currentModel === LOCAL_AGENT_MODEL ? localAgent : null
+    const acceptsImages = selectedAgent?.acceptsImages === true
     // Unlike API requests, agent prompts use the channel's live preferences.
     // A claimed first write still owns them if the user switches chats.
     const selectionLocked =
       isAIInProgress ||
-      (preparing && submission?.model === LOCAL_AGENT_MODEL) ||
+      (preparing && currentModel === LOCAL_AGENT_MODEL) ||
       (localAgentChannel !== null &&
         Object.values(queue).some(
           (entry) => entry.saving && entry.channel === localAgentChannel,
@@ -469,9 +385,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       [setQueue],
     )
 
-    const matchesDestination = (entry: QueuedEntry) =>
-      matchesQueuedDestination(entry, destination)
-    const queueMismatch = queued !== undefined && !matchesDestination(queued)
+    const queueBlocked = queued && queueBlockedReason(queued, selectedAgent)
     const waitingForBridge =
       currentModel === LOCAL_AGENT_MODEL && !localAgentTransportReady
     const queueHeld =
@@ -504,12 +418,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     })()
 
     useEffect(() => {
-      // Preserve the existing recovery for a cancelled turn. A mismatched
-      // destination stays queued until the user acts or it matches again.
       if (
         isAIInProgress ||
         disabled ||
-        queueMismatch ||
         !conversationId ||
         !queued ||
         queued.agentCommand ||
@@ -525,7 +436,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     }, [
       isAIInProgress,
       disabled,
-      queueMismatch,
       conversationId,
       queued,
       queueHeld,
@@ -656,19 +566,20 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const submitted = setQueue((current) => {
         const previous = current[conversationId]
         if (previous?.saving) return current
-        if (previous?.heldByStop && !previous.agentCommand) {
-          error = "Edit or remove the held queued message before sending."
-          return current
-        }
-        if (previous && !matchesDestination(previous)) {
-          error =
-            "Restore the queued message’s destination, or edit or remove it first."
+        if (
+          previous &&
+          !previous.agentCommand &&
+          (previous.heldByStop || queueBlockedReason(previous, selectedAgent))
+        ) {
+          error = "Edit or remove the queued message before sending."
           return current
         }
         if (previous && (agentCommand || previous.agentCommand)) {
           error =
             previous.agentCommand &&
-            (previous.heldByStop || wasQueueCancelled(previous))
+            (previous.heldByStop ||
+              wasQueueCancelled(previous) ||
+              queueBlockedReason(previous, selectedAgent))
               ? "Agent commands must send separately. Edit or remove the held command first."
               : "Agent commands must send separately."
           return current
@@ -689,13 +600,6 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 text,
                 images,
                 agentCommand,
-                model: destination.model,
-                channel: destination.channel,
-                agentModel: destination.agentModel,
-                agentModelPreference: destination.agentModelPreference,
-                awaitingInitialAgentModel:
-                  destination.agentModel === null &&
-                  destination.initialAgentModel === null,
                 waitingFor: isAIInProgress ? getOperationSignal() : undefined,
               },
         }
@@ -868,11 +772,10 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
         queued &&
         (queued.agentCommand ||
           queueHeld ||
-          queueMismatch ||
           queueEditHint ||
           readingAttachment.current)
       ) {
-        // Preserve the destination and both buffers until the user chooses Edit or Remove.
+        // Keep both messages until the user chooses Edit or Remove.
         setQueue((current) =>
           current[conversationId] === queued && !queued.heldByStop
             ? { ...current, [conversationId]: { ...queued, heldByStop: true } }
@@ -888,7 +791,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // both controls, sampling the live transport and image read on activation.
     const canSteer = (reading: boolean, transportReady: boolean) =>
       !disabled &&
-      !queueMismatch &&
+      !queueBlocked &&
       !reading &&
       (!queued || (!queued.heldByStop && !wasQueueCancelled(queued))) &&
       (currentModel !== LOCAL_AGENT_MODEL || transportReady)
@@ -896,7 +799,7 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
       if (
         canSteer(
           readingAttachment.current,
-          destination.channel?.isTransportReady() ?? false,
+          localAgentChannel?.isTransportReady() ?? false,
         )
       )
         steerOperation()
@@ -996,11 +899,9 @@ const ConversationInput = forwardRef<ChatInputHandle, ChatInputProps>(
               queueEditHint ??
               (queueHeld
                 ? `${queued.agentCommand ? "Command" : "Queued message"} held. Choose Edit to restore it, or remove it.`
-                : queueMismatch
-                  ? "Restore the original destination or edit the queued message."
-                  : waitingForBridge
-                    ? `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
-                    : undefined)
+                : waitingForBridge
+                  ? `Waiting for ${localAgentChannel?.info.label ?? "your agent"}.`
+                  : (queueBlocked ?? undefined))
             }
             editDisabled={Boolean(queueEditHint)}
             onEdit={editQueued}

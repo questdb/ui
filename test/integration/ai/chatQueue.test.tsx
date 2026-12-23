@@ -618,33 +618,22 @@ it.each(["chat switch", "model change"])(
         await userEvent.click(
           await screen.findByRole("option", { name: "GPT 5" }),
         )
-        expect(getByHook("chat-queued-message")).toHaveTextContent(
-          "Restore the original destination",
-        )
-        expect(getByHook("chat-input-textarea")).toHaveValue("")
       }
-      await snapshot.release()
       expect(server.requests).toHaveLength(1)
-      expect(
-        getAllByHook("chat-message-user").map((node) => node.textContent),
-      ).not.toContain("Group the sample by symbol.")
-
+      await snapshot.release()
       if (change === "chat switch") {
-        await openHistoryChat("Original sample chat")
-      } else {
-        await userEvent.click(getByHook("chat-window-history"))
-        await userEvent.click(
-          screen.getByRole("button", { name: "Back to chat" }),
-        )
-        expect(getByHook("chat-queued-message-text")).toHaveTextContent(
-          "Group the sample by symbol.",
-        )
-        await userEvent.click(getByHook("chat-model-picker"))
-        await userEvent.click(
-          await screen.findByRole("option", { name: "GPT 5 Mini" }),
-        )
+        expect(server.requests).toHaveLength(1)
+        expect(
+          getAllByHook("chat-message-user").map((node) => node.textContent),
+        ).not.toContain("Group the sample by symbol.")
       }
+
+      if (change === "chat switch")
+        await openHistoryChat("Original sample chat")
       await waitFor(() => expect(server.requests).toHaveLength(2))
+      expect(server.requests[1].body.model).toBe(
+        change === "chat switch" ? "gpt-5-mini" : "gpt-5",
+      )
       expect(lastRequestText(server)).toContain("Group the sample by symbol.")
       await screen.findByText("The second answer.")
     } finally {
@@ -706,7 +695,7 @@ it("answers on the API model while the selected local agent is unavailable", asy
   expect(selectedModel()).toBe(LOCAL_AGENT_MODEL)
 })
 
-it("does not interrupt an answer when the queued destination changes in Settings", async () => {
+it("sends a queued message to the model selected in Settings during the answer", async () => {
   const { first, server } = slowFirstAnswer()
   server.other = () =>
     Response.json({
@@ -745,20 +734,17 @@ it("does not interrupt an answer when the queued destination changes in Settings
     await userEvent.click(getByHook("manage-models-save"))
     await userEvent.click(getByHook("ai-settings-save"))
     expect(getByHook("chat-model-picker")).toHaveTextContent("GPT 5 Mini")
-    expect(getByHook("chat-queued-send-now")).toBeDisabled()
-    await userEvent.click(getByHook("chat-queued-send-now"))
-    await userEvent.click(getByHook("chat-input-textarea"))
-    await userEvent.keyboard("{Meta>}{Enter}{/Meta}")
     expect(server.requests[0].request.signal.aborted).toBe(false)
     expect(server.requests).toHaveLength(1)
-    expect(getByHook("chat-queued-message-text")).toHaveTextContent(
-      "Group them by symbol.",
-    )
+    vi.setSystemTime(Date.now() + 3000)
     await first.release()
-    await screen.findByText("The first answer.")
-    expect(getByHook("chat-queued-message-text")).toHaveTextContent(
-      "Group them by symbol.",
-    )
+    await screen.findByText("The second answer.")
+    expect(server.requests.map(({ body }) => body.model)).toEqual([
+      "gpt-5.4",
+      "gpt-5-mini",
+    ])
+    expect(lastRequestText(server)).toContain("Group them by symbol.")
+    expect(queryByHook("chat-queued-message")).not.toBeInTheDocument()
   } finally {
     await first.release()
   }

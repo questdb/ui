@@ -1,3 +1,4 @@
+import type { LocalAgentSnapshot } from "../../../utils/localAgent/localAgentChannel"
 import { stripModelNamespace } from "../../../utils/ai/settings"
 import type {
   AgentCommand,
@@ -123,6 +124,17 @@ export const parseCommand = (
   )
   return command ? { command, args: (match[2] ?? "").trim() } : null
 }
+
+// Whether a message is a command the selected agent offers, and so may be sent
+// as one.
+export const isAgentCommand = (
+  text: string,
+  agent: Pick<LocalAgentSnapshot, "commands" | "config"> | null,
+): boolean =>
+  parseCommand(
+    text,
+    availableCommands(agent?.commands ?? [], true, agent?.config ?? null),
+  )?.command.source === "agent"
 
 export type Resolved<T> = { ok: true; value: T } | { ok: false; error: string }
 

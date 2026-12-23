@@ -3,13 +3,18 @@ import {
   isCurrentLocalAgentChannel,
   type LocalAgentSnapshot,
 } from "../../../utils/localAgent/localAgentChannel"
-import { LOCAL_AGENT_MODEL } from "../../../utils/localAgent/localAgentModel"
+import {
+  effectiveAgentModel,
+  LOCAL_AGENT_MODEL,
+} from "../../../utils/localAgent/localAgentModel"
+import { localAgentPreferencesOf } from "../../../utils/localAgent/localAgentSettings"
+import type { AiAssistantSettings } from "../../../providers/LocalStorageProvider/types"
 import {
   useLocalAgent,
   useLocalAgentChannel,
   useLocalAgentTransportReady,
 } from "../../../utils/localAgent/LocalAgentContext"
-import { availableCommands, parseCommand } from "./slashCommands"
+import { isAgentCommand } from "./slashCommands"
 import { canReplayMessage } from "../../../utils/ai/historyAccess"
 import { READ_CONTEXT_WITHHELD } from "../../../utils/tools/agentReadPolicy"
 import React, {
@@ -56,11 +61,8 @@ import { ChatMessages } from "./ChatMessages"
 import type { QuestionDrafts } from "./QuestionCard"
 import {
   ChatInput,
-  matchesQueuedDestination,
-  retargetQueueToChannel,
-  sendDestination,
+  queueBlockedReason,
   wasQueueCancelled,
-  queuedAgentModel,
   type QueuedEntry,
   type ChatInputHandle,
   type ChatQueue,
@@ -107,6 +109,16 @@ import {
 } from "../../../utils/ai/turnView"
 import { runDetachedQuery } from "../../../utils/runDetachedQuery"
 
+const selectedAgentModel = (
+  agent: LocalAgentSnapshot | null,
+  settings: AiAssistantSettings,
+) =>
+  agent &&
+  effectiveAgentModel(
+    agent,
+    localAgentPreferencesOf(settings, agent.info.id).model,
+  )
+
 // The command of an agent-command turn that the agent does not list, like
 // "/compact", or null. As in the composer, only a listed command reaches an
 // agent as one; an API model takes none.
@@ -118,13 +130,7 @@ const unlistedAgentCommand = (
   const typed =
     request.displayUserMessage ??
     (typeof request.content === "string" ? request.content : "")
-  const commands = availableCommands(
-    agent?.commands ?? [],
-    true,
-    agent?.config ?? null,
-  )
-  if (parseCommand(typed, commands)?.command.source === "agent") return null
-  return typed.trim().split(/\s/)[0]
+  return isAgentCommand(typed, agent) ? null : typed.trim().split(/\s/)[0]
 }
 
 const CancelButton = styled(Button)`
@@ -347,12 +353,6 @@ const AIChatWindow: React.FC = () => {
     },
     [setHasPendingSubmission],
   )
-  useEffect(() => {
-    if (localAgentChannel)
-      setChatQueue((current) =>
-        retargetQueueToChannel(current, localAgentChannel),
-      )
-  }, [localAgentChannel, setChatQueue])
   const hasAutoFocusedRef = useRef(false)
   const notificationTimeoutRef = useRef<number | null>(null)
 
@@ -594,15 +594,12 @@ const AIChatWindow: React.FC = () => {
     !wasQueueCancelled(entry) &&
     (currentModel !== LOCAL_AGENT_MODEL ||
       hasReadyLocalAgent(localAgentChannel)) &&
-    matchesQueuedDestination(
+    queueBlockedReason(
       entry,
-      sendDestination(
-        currentModel,
-        localAgentChannel,
-        localAgentChannel?.getSnapshot() ?? null,
-        aiAssistantSettings,
-      ),
-    )
+      currentModel === LOCAL_AGENT_MODEL
+        ? (localAgentChannel?.getSnapshot() ?? null)
+        : null,
+    ) === null
 
   const dispatchQueuedRef = useRef<
     | ((
@@ -631,7 +628,9 @@ const AIChatWindow: React.FC = () => {
 
       // The snapshot is revocable. Once storage starts, claim the exact entry
       // so stale composer actions cannot withdraw or replace it during the write.
-      const submission = { ...entry, saving: true }
+      const channel =
+        currentModel === LOCAL_AGENT_MODEL ? localAgentChannel : null
+      const submission = { ...entry, saving: true, channel }
       setChatQueue((current) => ({ ...current, [id]: submission }))
 
       void trackEvent(ConsoleEvent.AI_CHAT_SEND)
@@ -647,7 +646,7 @@ const AIChatWindow: React.FC = () => {
           ...(entry.images.length > 0 && { images: entry.images }),
           ...(entry.agentCommand && { agentCommand: true }),
           settings: { model: currentModel, apiKey },
-          localAgentChannel: entry.channel,
+          localAgentChannel: channel,
           aiAssistantSettings,
           questClient: quest,
           tables,
@@ -1008,7 +1007,7 @@ const AIChatWindow: React.FC = () => {
     const channel = usesLocalAgent ? localAgentChannel : null
     if (usesLocalAgent && !hasReadyLocalAgent(channel)) return
     const agent = channel?.getSnapshot() ?? null
-    const agentModel = queuedAgentModel(agent, aiAssistantSettings)
+    const agentModel = selectedAgentModel(agent, aiAssistantSettings)
     if (userMessage.images?.length && !agent?.acceptsImages) {
       toast.error("Select an agent that reads images before retrying.")
       return
@@ -1041,7 +1040,8 @@ const AIChatWindow: React.FC = () => {
         (!usesLocalAgent ||
           (selection.channel === channel &&
             hasReadyLocalAgent(channel) &&
-            queuedAgentModel(currentAgent, selection.settings) === agentModel &&
+            selectedAgentModel(currentAgent, selection.settings) ===
+              agentModel &&
             (!userMessage.images?.length || currentAgent?.acceptsImages) &&
             !unlistedAgentCommand(userMessage, currentAgent)))
       )
