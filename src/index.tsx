@@ -52,6 +52,8 @@ import { ScreenSizeProvider } from "./hooks"
 import { rootEpic, rootReducer } from "./store"
 import { clearLoginDataOnSessionEnd } from "./store/clearLoginDataOnSessionEnd"
 import { StoreAction, StoreShape } from "./types"
+import { questClient } from "./utils/questdb/queryClient"
+import { isQwpEnabled, loadQwpTransport } from "./utils/questdb/qwp"
 
 import Layout from "./scenes/Layout"
 import { LocalStorageProvider } from "./providers/LocalStorageProvider"
@@ -62,6 +64,18 @@ import {
   PosthogProviderWrapper,
   ThemeModeProvider,
 } from "./providers"
+
+// Console SQL runs over QWP, and over HTTP where QWP is not available. QWP
+// connections authenticate with the credential this tab's HTTP requests carry.
+// The QWP client loads beside the console: until it has, SQL goes over HTTP,
+// as it does anyway while the first QWP connection opens.
+if (isQwpEnabled())
+  loadQwpTransport(() => questClient.currentAuthorization()).then(
+    (transport) => questClient.setQwpTransport(transport),
+    (error: unknown) => {
+      console.warn("The QWP client did not load. SQL runs over HTTP.", error)
+    },
+  )
 
 const epicMiddleware = createEpicMiddleware<
   StoreAction,

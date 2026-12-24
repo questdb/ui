@@ -1,5 +1,9 @@
 /// <reference types="cypress" />
 
+// The test holds back the `/exec` request of one selection, which carries the
+// console's SQL only over HTTP.
+Cypress.expose("sqlTransport", "http")
+
 const SOURCE = '[data-cell-id="desk-picker"]'
 const DEPENDENT = '[data-cell-id="selected-desk"]'
 

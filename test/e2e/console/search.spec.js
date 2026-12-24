@@ -530,6 +530,7 @@ describe("search browser navigation", () => {
 
 describe("search while a script runs", () => {
   it("keeps the editor read-only when a match in the running tab is opened", () => {
+    cy.useSqlOverHttp()
     // Given a script the user has just written, whose first statement is held
     // in flight (the edit gives the tab list a newer copy of the buffer than
     // the active one, which a re-activation then swaps in)
@@ -579,6 +580,7 @@ describe("search while a script runs", () => {
   })
 
   it("refuses another tab's match while a notebook runs the script", () => {
+    cy.useSqlOverHttp()
     // Given a two-statement script running in its notebook, with its first
     // statement held in flight
     loadSearchConsole([

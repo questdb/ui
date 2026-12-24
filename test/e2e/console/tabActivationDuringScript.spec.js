@@ -27,6 +27,7 @@ const activateTab = (bufferId, requestId, expectedError) => {
 
 describe("tab activation during scripts", () => {
   it("rejects agent activation during a script and keeps both results in the notebook", () => {
+    cy.useSqlOverHttp()
     // Given a paired MCP client and a SQL script with its first query pending
     let releaseQuery
     let queryPending = false
